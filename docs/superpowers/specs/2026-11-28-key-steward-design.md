@@ -1,7 +1,7 @@
 # Key Steward, design
 
-Date: 2026-11-28, amended the same day with the owner's answers. **Status: draft for the
-owner's approval.** Nothing here is built.
+Date: 2026-11-28, amended the same day with the owner's answers to questions 1-14 and the
+web trust decision. **Status: draft for the owner's approval.** Nothing here is built.
 
 The **Key Steward** is one key per Enterprise install that can open the end-to-end encrypted
 data of every member on it: KyDrive vaults, KyPost mailboxes, KyMessages rooms and KyNotes
@@ -48,6 +48,18 @@ The owner's answers to the first draft's questions:
 | 5. Which apps | **Changed:** design all four now, KyDrive, KyPost, KyMessages and KyNotes. The steward can open members' mail, chat and notes, and it is **always visible** to members. | §4-§8 |
 | 6. Where the key is made | **Changed:** inside the signed Ky browser extension, from the KyIdentity admin pane. Not the KyDrive desktop app, not the KyIdentity server, never in code a server serves. | §2 |
 | 7. Step-up on the access device | (a) a web step-up grant to the device that does the access. | §9 |
+| 8. KyPost mailboxes on v4 | (a) the steward has only a v6 certificate. A v4 mailbox gets no steward copy until it moves to v6. The gap is shown: an admin list of uncovered mailboxes with the reason "v4 key", and "not yet covered (v4 key)" in the member's mailbox. Coverage starts with the move to v6, in the P6 job; back-fill follows Q12. | §6 |
+| 9. KyPost outbound mail | (a) stored copies only (incoming, Sent, drafts), never outbound deliveries. | §6 |
+| 10. KyMessages model | (b) each sender device seals each Megolm session to the steward. Every room lists a visible steward entry. | §7 |
+| 11. KyMessages calls | (a) no call keys. The call screen shows the steward entry and says the steward can't join or hear calls. | §7 |
+| 12. Data from before a steward | (a) back-fill, with the notice "the Enterprise steward can now read this, including earlier history" on each target. | §5-§8 |
+| 13. Access scope | (a) one grant covers one target, or every target of one leaver, for one successor. Each target gets its own access record. | §9 |
+| 14. KyDrive access before the extension | (a) none. No steward use before the extension ships. | §2 |
+
+**Web trust (owner, 28 Nov, new):** the signed extension's page-code checks cover **KyPost,
+KyMessages and KyNotes web as well as KyDrive**, under the same rule as KyDrive decision 13
+(decisions D13). In those web apps encrypted content opens only with the extension. §3, §9,
+§10 and the build plan follow it.
 
 ## What changes from the vault spec
 
@@ -76,8 +88,9 @@ together in the extension (§2):
 | `recipient` | age hybrid recipient, ML-KEM-768 + X25519 (`kydrive:internal/vault/record.go:65-71`) | KyDrive |
 | `xwing` | X-Wing public key, ky-primitives `xwing` (KEM 0x647A) | KyMessages, KyNotes |
 | `openpgp_v6` | OpenPGP v6 certificate: ML-DSA-65+Ed25519 primary, ML-KEM-768+X25519 (ID 35) subkey, KyPost's profile (`kypost:docs/superpowers/specs/2026-11-25-pqc-openpgp-v6-design.md:56-60`) | KyPost |
-| `openpgp_v4` | OpenPGP v4 certificate, only if open question 8 picks (b) | KyPost |
 | `signing` | ky-primitives `hybridsig`, ML-DSA-65 + Ed25519 | statements, KyDrive `steward-access`, KyNotes envelopes, every access record |
+
+There is no v4 certificate (owner Q8 (a)).
 
 age's hybrid recipient is HPKE with `MLKEM768X25519`, which is X-Wing (filippo.io/age
 v1.3.2 `pq.go:36`). If its raw public key is byte-identical to ky-primitives' `xwing`
@@ -190,9 +203,8 @@ instead, and clients pin (§10).
 **Access also runs in the extension**, for all four apps. Reasons: the key is made and
 imported there, so it is never typed into a second program; it is the one signed artifact
 that holds the crypto of all four apps; and KyPost, KyMessages and KyNotes have no signed
-desktop app to do it in. KyDrive's desktop app could open a vault with the steward too, but
-then the steward key would be imported into two programs. If the owner wants KyDrive access
-before the extension ships, that is open question 14.
+desktop app to do it in. **No steward use before the extension ships** (owner Q14 (a)), KyDrive
+included: the KyDrive desktop app never imports the steward key.
 
 ## 3. Enterprise-only enforcement at every layer
 
@@ -226,10 +238,9 @@ The server rows stop mistakes and a single compromised server. They cannot stop 
 hosted service's own operator, who runs every server there and could change any of them.
 Against that operator, only the signed extension's and native clients' built-in list of
 hosted origins holds. The `org_id` check also comes from a token that operator issues.
-KyPost, KyMessages and KyNotes run web clients their own servers serve, so for them that
-operator could also serve client code that ignores the list; the extension's page checks
-cover KyDrive pages only (extension spec, "Release verification"). Unproven for the other
-three apps.
+Since the web trust decision, encrypted content in KyPost, KyMessages and KyNotes web opens
+only in the extension, as in KyDrive, so a served page that ignores the list never holds a
+key to wrap with. What the extension still can't see is in §10, "Web pages".
 
 Tests: each row gets a test that fails with its check removed.
 
@@ -255,7 +266,10 @@ Each app does the same four things, in its own format:
    its fingerprint, in the same place it lists members or recipients. Members cannot remove
    or hide the entry. Clients show it from the pinned chain, not from a server flag, so a
    server can't hide it either. Each app's access record (§9) appears in the member's own
-   history.
+   history. A target the steward does not cover yet says "not yet covered" with the reason,
+   never "covered", and the app's admin screen lists every such target. When back-fill
+   reaches a target (owner Q12 (a)), it shows "The Enterprise steward can now read this,
+   including earlier history".
 
 KyNotes already uses "key steward" for an owner or admin member who shares keys
 (`kynotes:docs/superpowers/specs/2026-10-07-team-keys-design.md:91-95`). To keep the two
@@ -285,8 +299,10 @@ a steward is registered:
 
 **Back-fill.** A new change, `steward`, which a manager signs, sets, replaces or (after a
 verified `retire`) clears `state.steward` and keeps the generation. A manager's client sends
-it when it opens a vault whose head has no steward wrap, or one for an older fingerprint. A
-vault whose managers never open it stays without a wrap. KyDrive's admin screen lists such
+it when it opens a vault whose head has no steward wrap, or one for an older fingerprint
+(owner Q12 (a)). One wrap of the current generation opens the whole history, so the vault
+then shows the back-fill notice (§4). A vault whose managers never open it stays without a
+wrap and shows "not yet covered". KyDrive's admin screen lists such
 vaults by ID and head only, never by name (vault spec `:383-385`). The `steward` change is a
 new case in `VerifyRecord`'s switch (`kydrive:internal/vault/record.go:150-176`), beside
 the merged `rekey` (`:165-169`).
@@ -333,19 +349,28 @@ and the stored replacement is "encrypted solely to the user's public key"
 
 **The steward as an extra recipient of stored copies.**
 
-- `EncryptStoredMIME` and `sealTo` take a list of keys: the user's key and the steward's
-  certificate of the **same version**. RFC 9580 forbids mixing v6 and v3 PKESKs in one
-  message, and KyPost already refuses to (`kypost:frontend/src/lib/pgpClient.ts:444`;
-  v6 spec `:124`). So a mailbox still sealed to v4 needs a v4 steward certificate, or gets
-  no steward copy until it moves to v6. Open question 8.
+- `EncryptStoredMIME` and `sealTo` take a list of keys: the user's v6 key and the
+  steward's v6 certificate. RFC 9580 forbids mixing v6 and v3 PKESKs in one message, and
+  KyPost already refuses to (`kypost:frontend/src/lib/pgpClient.ts:444`; v6 spec `:124`).
+- **v4 mailboxes are not covered** (owner Q8 (a)). The steward has only a v6 certificate, so
+  a mailbox still sealed to v4 gets no steward copy, and the server expects the user's key
+  alone for it. The gap is shown, never hidden:
+  - KyPost's admin screen, and the KyIdentity steward pane, list every mailbox the steward
+    does not cover, with the reason "v4 key". KyIdentity reads that list from KyPost over
+    the suite client channel (the route is a build detail).
+  - The member's mailbox shows the steward entry as "not yet covered (v4 key)", never as
+    covered.
+  - Coverage starts when the mailbox moves to v6: the P6 job that re-encrypts stored mail to
+    v6 adds the steward in the same pass, and from then on every new copy carries it.
 - **Incoming sealing.** `IncomingSeal` adds the steward when one is active. If PR #772 is not
   merged when this is built, the same change goes into `incoming_encryption.go`. The server
   sees the plaintext at arrival in any case, so adding the steward here gives it nothing new.
-- **Client v6 sends.** The Sent copy and drafts add the steward. The browser takes the
-  steward certificate from its pinned chain (§10), never from a KyPost answer alone, the same
-  reason it derives the user's own key locally (`pgpClient.ts:503-507`).
-- **Outbound deliveries do not carry the steward.** An outside recipient would see a PKESK
-  for an unknown key, and the Sent copy already holds the same content. Open question 9.
+- **Client v6 sends.** The Sent copy and drafts add the steward. The client (the extension
+  on the web, §10) takes the steward certificate from its pinned chain, never from a KyPost
+  answer alone, the same reason it derives the user's own key locally
+  (`pgpClient.ts:503-507`).
+- **Outbound deliveries never carry the steward** (owner Q9 (a)). The Sent copy holds the
+  same content, and an outside recipient would see a PKESK for an unknown key.
 - **The server's check.** KyPost already accepts a client re-encryption only if its PKESKs
   name exactly the expected key (v6 spec `:286`). That rule becomes "the account's current
   key plus the current steward", and the same rule applies to Sent and draft APPENDs from
@@ -356,11 +381,12 @@ re-encrypted. KyPost already has the mechanism: the P6 client job that re-encryp
 mail to v6 (v6 spec `:276-297`). With a steward, the same job also re-encrypts any stored
 message whose PKESKs lack the current steward, on any unlocked client, compare-and-swap on
 the old ciphertext. Mail on accounts that never turned incoming encryption on is plaintext
-on the server and out of scope (v6 spec `:295-296`). Whether to back-fill at all is open
-question 12.
+on the server and out of scope (v6 spec `:295-296`). Back-fill is decided (owner Q12 (a)):
+when the job has re-encrypted a mailbox, it shows the back-fill notice (§4).
 
 **Visible marker.** Security › Encryption and the mailbox header show "Enterprise steward
-can read this mailbox", with the fingerprint. Each message's details list its recipients from
+can read this mailbox", with the fingerprint, or "not yet covered (v4 key)" for a v4
+mailbox. Each message's details list its recipients from
 the PKESKs, and the steward appears there by name.
 
 **Steward access.** The admin grants access for one mailbox to one successor (§9). The
@@ -383,21 +409,15 @@ or is removed, when a member's device is removed, after 100 messages or after 7 
 user's backup key (`:232-240`). Calls (E6) are not built: the plan is a call key sent over
 Olm, rotated when a participant leaves (`:540-542`, `:721-723`).
 
-**Two ways to add the steward.**
+**Steward-sealed session copies** (owner Q10 (b)). Each sender device seals each new Megolm
+session, exported at its first index, to the steward's `xwing` key and uploads it beside the
+room, the same construction as the key backup. Sealing needs only the public key, so nothing
+has to stay online for an offline steward key, and the server can refuse an `e2ee_room_v1`
+message whose `session_id` has no steward copy (`kymsg:internal/api/e2ee_messages.go:62-67`;
+the envelope carries `session_id`, `:46-47`). Every room's member list shows an "Enterprise
+steward" entry drawn from the pinned chain.
 
-| | A. Steward as an Olm device in every room | B. Steward-sealed session copies (recommended) |
-|---|---|---|
-| Shape | A pseudo-device with its own vodozemac account, listed as a member of every room. Senders share room keys to it over Olm like any device. | Each sender device seals each new Megolm session, exported at its first index, to the steward's `xwing` key and uploads it beside the room. Same construction as the key backup. |
-| Offline key | Olm needs the receiving device to publish one-time keys and read its to-device mailbox. The steward's key is offline, so the server would have to hold its mailbox forever (today 30 days) and the steward could never refresh one-time keys. | Nothing to keep online. Sealing needs only the public key. |
-| Server check | The server can't tell whether a room key was sent to the steward device without reading Olm. | The server refuses an `e2ee_room_v1` message whose `session_id` has no steward copy (`kymsg:internal/api/e2ee_messages.go:62-67`, the envelope carries `session_id`, `:46-47`). |
-| Visible | The steward shows as a member, which members see. | The room's member list shows an "Enterprise steward" entry drawn from the pinned chain. Members see it the same way. |
-| Fit | Would reuse the bot-device code (§8 of the E2E spec), but bots are online. | Reuses `xwing.Seal` and the backup's page format. |
-
-**Recommendation: B.** The owner's requirement is that the steward is always visible, and B
-shows it as plainly as A does. A cannot work with a key that is offline by design. Open
-question 10 asks the owner to confirm.
-
-**B in detail.**
+**In detail.**
 
 - **The copy.** `xwing.Seal` to the steward's `xwing` key, info `kymessages.steward.v1`, AAD
   Fields(tenant, room ID, sender curve25519 key, session ID, first index), the same fields as
@@ -412,9 +432,12 @@ question 10 asks the owner to confirm.
 - **Rotation.** Every new session gets its own copy, so rotation on leave, removal, device
   removal, 100 messages or 7 days needs nothing more. A removed member's sessions keep their
   copies: the steward's purpose is to read history.
-- **Calls.** The steward gets no call keys. No call media is stored, so a call key opens
-  nothing later unless someone also recorded the encrypted frames. The call screen shows the
-  steward entry and says it cannot join or hear calls. Open question 11.
+- **Calls** (owner Q11 (a)). The steward gets no call keys. No call media is stored, so a call
+  key would open nothing later unless someone also recorded the encrypted frames. The call
+  screen shows the steward entry and says the steward can't join or hear calls.
+- **Back-fill** (owner Q12 (a)). A device seals a steward copy of each session it already
+  holds, in its store or its key backup, that has none. When it has done so for a room, the
+  room shows the back-fill notice (§4).
 - **Bots** seal their sessions like any device.
 - **Steward access.** The admin grants access for one room, or every room of one leaver, to
   one successor (§9). The extension reads the steward copies, checks each signature, and
@@ -447,8 +470,9 @@ generation, forward only (`:101-105`). Administrators hold no membership in team
   body has no steward envelope for the current fingerprint.
 - **Back-fill.** The existing sweep adds one step: when the current generation has no steward
   envelope, it writes one, and it writes one for each older generation the client holds a key
-  for (open question 12). A notebook whose owners never open it stays without one, and the
-  KyNotes admin screen lists such notebooks by ID only.
+  for (owner Q12 (a)), then shows the back-fill notice (§4). A notebook whose owners never open
+  it stays without one and shows "not yet covered", and the KyNotes admin screen lists such
+  notebooks by ID only.
 - **Rotation and removal** need nothing more: each new generation gets a steward envelope in
   the same `key-rotations` call.
 - **Steward access.** The admin adds the successor to the notebook with the existing admin add,
@@ -463,12 +487,12 @@ generation, forward only (`:101-105`). Administrators hold no membership in team
 
 ## 9. Steward access, the shared flow
 
-Owner Q3 (b) and Q7 (a). It takes two server events per app, and both are audited:
+Owner Q3 (b), Q7 (a) and Q13 (a). It takes two server events per app, and both are audited:
 
 1. **Request.** In the app's web client, any administrator with a fresh step-up asks for
    steward access to one vault, mailbox, room or notebook, or to everything of one leaver,
-   for one named successor (themselves or another account). KyDrive's step-up is tied to a
-   browser session (`kydrive:internal/api/step_up.go:12`, `:27-36`), and SSO accounts confirm
+   for one named successor (themselves or another account). One grant never spans two
+   leavers or two successors. KyDrive's step-up is tied to a browser session (`kydrive:internal/api/step_up.go:12`, `:27-36`), and SSO accounts confirm
    through KyIdentity (`:47`). Device approval already works this way
    (`kydrive:internal/api/devices.go:28`). The request creates a one-time grant bound to the
    admin's linked **extension** device, the target and the successor, valid for 5 minutes.
@@ -478,7 +502,8 @@ Owner Q3 (b) and Q7 (a). It takes two server events per app, and both are audite
    them, never anything the steward copies don't open. The extension opens them locally,
    re-wraps to the successor as §5-§8 describe, and commits. Audit: `<app>.steward_access`.
 
-**The member sees it** (Q3 (b)). Each app writes an access record the member's own client
+**The member sees it** (Q3 (b)). Each target a grant opens gets its own access record, a
+leaver-wide grant included (Q13 (a)). Each app writes an access record the member's own client
 shows in their history, in words: "The Enterprise steward opened this … for <successor>, at
 <time>, requested by <admin>."
 
@@ -487,9 +512,20 @@ shows in their history, in words: "The Enterprise steward opened this … for <s
   them as a steward access.
 - KyPost and KyMessages: a system entry in the mailbox or room, signed by the steward's
   `signing` key over (app, target, successor, grant ID, time). The server stores and serves
-  it. **Residual:** in these two apps a server can withhold the entry, because neither has a
-  signed log the client checks for gaps. The admin's audit row is still written. Unproven
-  that this can be closed without a per-target signed log.
+  it.
+
+**Residual: hidden access records in KyPost and KyMessages.** Neither app has a signed
+history a member's client can check for gaps, so a hostile server can withhold the entry:
+the client can verify an entry it is shown but can't notice one it isn't. The extension does
+not change that. It proves the code a page runs, not that the server served every record.
+The admin's audit row is still written, so the risk is a member not learning of an access,
+not the access going unrecorded. This stays a stated risk until open question 15 is
+answered.
+
+One thing the extension does give: every real steward access runs in it, because only it can
+open a steward copy. So an access log the extension appends to *before* it re-wraps cannot
+be skipped by a server; a server could only withhold the log from readers. That is the basis
+of question 15.
 
 The server cannot see the local unwrap. The grant, the route call and the commit are what it
 audits.
@@ -516,9 +552,17 @@ receives every key wrapped to it. Here KyIdentity or any app server could try.
   mismatch is a warning and nothing is wrapped. On an Enterprise install every server and
   the steward belong to the same customer, so this protects against a compromised server,
   not against the customer's own admin. That is intended: the admin holds the steward.
-- **Web clients.** KyPost, KyMessages and KyNotes web clients are served by their own
-  servers, which could serve code that skips the pin. The pin in those apps is as strong as
-  their web E2E is today. The extension and native clients are not affected.
+- **Web pages.** Closed by the extension, apart from what it still can't see. Under the web
+  trust decision, KyPost, KyMessages and KyNotes web open encrypted content, and wrap to the
+  steward, only in the extension, under KyDrive decision 13's rule: the extension carries the
+  crypto, the keys and the pin, checks its code against the signed release manifest, and
+  gives a server page only coarse results (extension spec, "Trust boundary" and "Release
+  verification"). A served page that skips the pin holds no key. Without the extension these
+  web apps manage mail, rooms and notebooks and their metadata, but can't decrypt. What the
+  extension still can't see: the live server page's own code (Chrome and Edge Manifest V3
+  can't hash the bytes a page ran, extension spec), so anything shown or typed in a server
+  page instead of an extension page is outside the boundary; and the metadata each server
+  holds (who, when, sizes), plus, for KyPost, each incoming message at arrival over SMTP.
 - **Pinned for good.** After first sight a client accepts a new steward only through a
   `rotate` signed by the pinned key. A new `register` that is not chained to it, which is what
   a lost-key replacement looks like, is a loud warning, and nothing is wrapped to it until the
@@ -546,46 +590,26 @@ spec `:412`).
 
 ## 11. Questions for the owner
 
-Questions 1-7 are answered (top). New questions from the four-app design:
+Questions 1-14 are answered (top). One new question, from the web trust decision:
 
-8. **KyPost mailboxes still on v4.** One message can't mix v4 and v6 recipients. (a) The
-   steward has only a v6 certificate; a mailbox sealed to v4 gets no steward copy until it
-   moves to v6, and the server can't enforce the steward for it. (b) **Recommended:** the
-   steward has a v4 and a v6 certificate, and each stored copy uses the one that matches the
-   user's current key. (c) Mailboxes on an Enterprise install with a steward must move to v6
-   first; incoming mail stays plaintext until then. Why (b): the user's own copy of that mail
-   is already classical, so a v4 steward copy adds no exposure that isn't there, and the
-   steward's coverage has no gap. The P6 job moves both to v6 together.
-9. **KyPost outbound mail.** (a) **Recommended:** the steward is added only to the copies
-   KyPost stores (incoming, Sent, drafts), never to mail sent out. (b) Also add the steward to
-   every outbound delivery. Why (a): the Sent copy holds the same content, and (b) shows every
-   outside recipient a PKESK for an unknown key, and doubles the steward's copies of mail
-   between two Ky mailboxes on the same install.
-10. **KyMessages model.** (a) The steward is an Olm device in every room. (b)
-    **Recommended:** each sender device seals each Megolm session to the steward, and every
-    room lists the steward as a visible entry (§7). Why (b): Olm needs an online device and
-    the steward's key is offline by design; (b) is equally visible and lets the server check
-    for the copy.
-11. **KyMessages calls (E6).** (a) **Recommended:** the steward gets no call keys; the call
-    screen shows the steward entry and says it cannot join or hear calls. (b) Each call key is
-    sealed to the steward too. Why (a): no call media is stored, so a steward call key opens
-    nothing for recovery. It would only help someone who also recorded the encrypted frames.
-12. **Data from before a steward existed.** (a) **Recommended:** back-fill. Clients add a
-    steward copy to what they already hold (KyDrive vaults, KyNotes generations, KyMessages
-    sessions in a device's store or backup, KyPost mail through the P6 job), and each target
-    shows "the Enterprise steward can now read this … including earlier history" when it
-    happens. (b) Only data made after registration. Why (a): KyDrive's design already gives
-    the steward a vault's whole history through one wrap of the current generation, and the
-    point is to recover a leaver's data, most of which predates the steward. The notice keeps
-    it visible.
-13. **Access scope.** (a) **Recommended:** one grant covers one target, or every target of
-    one leaver, for one successor, as §9 says. (b) Per target only. Why (a): handing over a
-    leaver means every mailbox folder, room and notebook at once, and each target still gets
-    its own access record.
-14. **KyDrive steward access before the extension ships.** (a) **Recommended:** none; all
-    steward use waits for the extension. (b) The KyDrive desktop app may open vaults with the
-    steward as an interim. Why (a): the key is made in the extension anyway, so (b) only helps
-    a steward that already exists, and it means a second program that imports the key.
+15. **A signed access log against hidden access records** (§9). Options:
+    (a) **Recommended: one steward access log per install.** An append-only chain of entries,
+    each signed by the steward's `signing` key over (serial, previous entry hash, app,
+    target ID, successor, grant ID, time). Serials have no gaps. The extension appends the
+    entry to KyIdentity (`POST /api/key-steward/access-log`, admin step-up) before it
+    re-wraps anything, and hands the same signed entry to the app, which keeps a copy; each
+    app's steward-access route refuses a grant whose entry KyIdentity doesn't hold. A
+    member's client reads the log from KyIdentity and from the app, keeps the highest serial
+    and hash it has seen, checks the chain has no gaps and that the two heads agree, and
+    shows every entry naming one of its targets. Entries carry target IDs, never names. It covers
+    all four apps; KyDrive and KyNotes keep their in-target records too. Residual: KyIdentity
+    and the app server together can still show a member a stale log (a frozen tail), not a
+    gapped one. (b) A signed per-target log in KyPost and KyMessages: closes the same gap
+    target by target, but two new log formats and checks, one per app. (c) None: keep hidden
+    access records as a stated risk; the admin's audit row is the only record a server can't
+    drop. Why (a): one small table and one route in KyIdentity, which already keeps a signed
+    chain for the steward; the extension is the only thing that can do an access, so making
+    it log first is cheap, and a hostile app server alone can no longer hide an access.
 
 ## Build plan (after approval)
 
@@ -593,17 +617,27 @@ Questions 1-7 are answered (top). New questions from the four-app design:
    generation, the passphrase-encrypted export, import for one operation, statement signing,
    access for the four apps, the managed and out-of-band pins. It needs the extension spec's
    gates first, plus gopenpgp WebAssembly and ky-primitives `xwing`/`hybridsig` in the package.
+   **Page checks for KyPost, KyMessages and KyNotes web** (web trust decision), under the
+   same rule as KyDrive: each app's signed releases publish the hashes of its web scripts;
+   the release manifest records them; encrypted content in each app opens only in an
+   extension-owned page, with the extension spec's gates repeated per app. This moves
+   KyPost's browser private key (`kypost:docs/E2E_PGP.md:12-17`) and the KyMessages and
+   KyNotes web keys into the extension; without it those web apps manage, never decrypt.
 2. **ky-primitives:** the statement type and its checks, the bundle fingerprint, and the
    `suitedir` client for both routes, so every server shares one implementation.
 3. **KyIdentity:** the `key_stewards` table, admin and suite routes, `KYIDENTITY_KEY_STEWARD`
-   and every multi-tenant refusal, audit, and the admin pane's hand-off to the extension.
+   and every multi-tenant refusal, audit, the admin pane's hand-off to the extension, and the
+   pane's list of mailboxes KyPost reports as not covered ("v4 key").
 4. **KyDrive server:** the cache, `state.steward` checks, the `steward` and `steward-access`
    changes, the grant and route, the multi-tenant refusals, audit, and the list of vaults
    without a wrap. Desktop and extension clients wrap and back-fill.
 5. **KyPost:** multi-key `EncryptStoredMIME`/`sealTo`, the client Sent and draft steward
-   copy, the PKESK check, the P6 extension, the grant and route, the visible marker.
+   copy, the PKESK check, the P6 extension (v6 move adds the steward, back-fill), the
+   uncovered-mailbox list and "not yet covered (v4 key)" marker, the grant and route, the
+   visible marker.
 6. **KyMessages:** `e2ee_steward_sessions`, the per-session copy and its check in
-   `messageEncoding`, the grant and route, the visible entry.
+   `messageEncoding`, back-fill of held sessions, the grant and route, the visible entry and
+   the call screen's "can't join or hear calls" line.
 7. **KyNotes:** `steward_envelopes`, the `key-rotations` check, the sweep step, envelope rule
    (d), the grant, the visible entry.
 
@@ -618,10 +652,13 @@ Each security rule gets a test that fails without it. These are easy to get wron
   carries the retired fingerprint is refused.
 - **Multi-tenant:** in each app, every steward artefact in §3's store row is refused in
   multi-tenant mode.
-- **KyPost:** a stored copy whose PKESKs name the user but not the active steward is refused,
-  and so is one that names a different steward.
+- **KyPost:** a stored copy whose PKESKs name the user's v6 key but not the active steward is
+  refused, and so is one that names a different steward; a v4 mailbox is listed as not
+  covered and never shown as covered.
 - **KyMessages:** a message under a session with no steward copy is refused; a steward copy
   with a bad sender signature is skipped at access.
 - **KyNotes:** a `key-rotations` body without the steward envelope is refused; a successor's
   client accepts a steward-signed envelope only from the pinned steward.
 - **No private key:** no handler in any server accepts the steward seed formats.
+- **Web pages:** in each of the four web apps, a substituted page script gets no plaintext or
+  key operation from the extension (the extension spec's substituted-page gate, per app).
