@@ -1,7 +1,7 @@
 # Key Steward, design
 
-Date: 2026-11-28, amended the same day with the owner's answers to questions 1-14 and the
-web trust decision. **Status: draft for the owner's approval.** Nothing here is built.
+Date: 2026-11-28, amended the same day with the owner's answers to questions 1-15 and the
+web trust decision. **Status: approved by the owner, 28 Nov 2026.** Nothing here is built.
 
 The **Key Steward** is one key per Enterprise install that can open the end-to-end encrypted
 data of every member on it: KyDrive vaults, KyPost mailboxes, KyMessages rooms and KyNotes
@@ -37,7 +37,7 @@ From the brief:
 4. "We say E2E and mean it" (decisions `:15`). The steward's private key never reaches any
    server, KyIdentity included.
 
-The owner's answers to the first draft's questions:
+The owner's answers to questions 1-15:
 
 | Q | Answer | Where it lands |
 |---|---|---|
@@ -55,6 +55,7 @@ The owner's answers to the first draft's questions:
 | 12. Data from before a steward | (a) back-fill, with the notice "the Enterprise steward can now read this, including earlier history" on each target. | §5-§8 |
 | 13. Access scope | (a) one grant covers one target, or every target of one leaver, for one successor. Each target gets its own access record. | §9 |
 | 14. KyDrive access before the extension | (a) none. No steward use before the extension ships. | §2 |
+| 15. Hidden access records | (a) one steward access log per install: a gap-free, steward-signed chain in KyIdentity. The extension appends the entry before it re-wraps anything, each app refuses a grant KyIdentity doesn't hold, and members' clients check the chain and both heads. KyIdentity and an app server together can still show a stale tail; that stays a stated risk. | §9 |
 
 **Web trust (owner, 28 Nov, new):** the signed extension's page-code checks cover **KyPost,
 KyMessages and KyNotes web as well as KyDrive**, under the same rule as KyDrive decision 13
@@ -76,7 +77,7 @@ follows:
 - The whole drive becomes E2E (decisions `:6`), so on an Enterprise install the steward
   covers all of a member's files, personal ones included. That is what decision 3 needs.
 - The vault spec has the desktop app make the escrow key (`:377`). Owner Q6 moves that to the
-  extension (§2). The vault spec should say so when this design is approved.
+  extension (§2). The vault spec should now say so (follow-up).
 
 ## Keys and statements
 
@@ -153,7 +154,7 @@ It reuses what it already has:
   registered_by)` in a new migration on both backends (AGENTS.md "Database backends"). It
   is a platform table, not org-owned, and goes in the tenancy classification test
   (`internal/store/tenancy_test.go`). A table, not a `system_settings` key, because clients
-  need the whole chain.
+  need the whole chain. A second table holds the access log (§9).
 - **Publishing.** Two copies, so a client can compare two servers:
   - `GET /api/suite/key-steward` for suite apps, with the suite directory's client
     authentication, rate limits and `no-store` (`docs/SUITE-DIRECTORY.md:11-16`,
@@ -228,7 +229,7 @@ a deliberate switch, not a licence.
 | KyIdentity config | `KYIDENTITY_KEY_STEWARD=on` with `KYIDENTITY_TENANCY=multi` refuses to start. | `internal/config/config.go:346-360` |
 | KyIdentity startup | A multi-tenant start refuses if `key_stewards` has any row. The recorded mode can't change (`cmd/kyidentity/replica.go:66-73`), so this is a second layer for a database copied by hand. | `checkTenancy`, `cmd/kyidentity/replica.go:66` |
 | KyIdentity routes | Every steward route answers `404` in multi-tenant mode, admin and suite alike, like the routes listed as off for multi-tenant (`docs/superpowers/specs/2026-11-19-tenancy-design.md:1348-1349`). | the route table, `internal/api/server.go:392` |
-| KyIdentity store | An insert into `key_stewards` raises when `system_settings.tenancy_mode='multi'`, by trigger. Same predicate as `orgEnrollmentEnabled` (`internal/store/org_enrollment.go:13`). | new migration |
+| KyIdentity store | An insert into `key_stewards` or `key_steward_access_log` raises when `system_settings.tenancy_mode='multi'`, by trigger. Same predicate as `orgEnrollmentEnabled` (`internal/store/org_enrollment.go:13`). | new migration |
 | Each app's config | In multi-tenant mode the app never reads `/api/suite/key-steward`. | `kydrive:internal/config/config.go:263-267`, `kypost:backend/internal/config/config.go:140-144`, `kymsg:internal/config/config.go:129`, `kynotes:internal/config/config.go:374-378` |
 | Each app's store | In multi-tenant mode the app refuses every steward artefact: a KyDrive record with a steward wrap or a `steward-access` change; a KyPost replacement whose PKESKs name a steward; a KyMessages steward session copy; a KyNotes steward envelope. A multi-tenant start refuses if the app's cached steward table has a row. | §4-§8 |
 | Clients and the extension | Refuse a steward for an account whose ID token has an `org_id` claim, which only multi-tenant tokens carry (tenancy D4, `docs/superpowers/specs/2026-11-19-tenancy-design.md:53`). Also refuse it for any origin on the built-in list of hosted-service origins. | the extension and each app's clients |
@@ -514,18 +515,46 @@ shows in their history, in words: "The Enterprise steward opened this … for <s
   `signing` key over (app, target, successor, grant ID, time). The server stores and serves
   it.
 
-**Residual: hidden access records in KyPost and KyMessages.** Neither app has a signed
-history a member's client can check for gaps, so a hostile server can withhold the entry:
-the client can verify an entry it is shown but can't notice one it isn't. The extension does
-not change that. It proves the code a page runs, not that the server served every record.
-The admin's audit row is still written, so the risk is a member not learning of an access,
-not the access going unrecorded. This stays a stated risk until open question 15 is
-answered.
+**The steward access log** (owner Q15 (a)). The in-target records above can be withheld by a
+KyPost or KyMessages server: a client can verify an entry it is shown, not notice one it isn't.
+Every real access runs in the extension, because only it can open a steward copy, so the
+extension logs each access first, in one chain per install that a server can't skip:
 
-One thing the extension does give: every real steward access runs in it, because only it can
-open a steward copy. So an access log the extension appends to *before* it re-wraps cannot
-be skipped by a server; a server could only withhold the log from readers. That is the basis
-of question 15.
+- **Entry.** Canonical JSON signed with the steward's `signing` key under the domain
+  `ky-key-steward-access-v1`, over (`issuer`, `serial`, `previous` = SHA-256 of the previous
+  entry, app, target ID, successor account ID, grant ID, time). Serials start at 1 and have no
+  gaps. IDs only, never names.
+- **KyIdentity holds the chain.** A table `key_steward_access_log(serial PK, entry_hash,
+  entry, appended_at, appended_by)` on both backends, a platform table like `key_stewards`.
+  `POST /api/admin/key-steward/access-log` (`permAdmin`, step-up) takes one entry and stores
+  it only if the signature is the current steward's, `issuer` is its own, `serial` is the head
+  plus one and `previous` is the head's hash; otherwise `409`, and the extension re-reads the
+  head and signs again. Audit: `admin.key_steward_access_logged`. Reads:
+  `GET /api/suite/key-steward/access-log` for app servers, and
+  `GET /api/key-steward/access-log` for any signed-in account on the install (not public: the
+  entries show who was opened, by ID). Both return the whole chain.
+- **Order.** The extension appends the entry to KyIdentity, then hands the same entry to the
+  app with the grant, then re-wraps. It re-wraps nothing if the append fails.
+- **Each app refuses a grant KyIdentity doesn't hold.** The app's steward-access route reads
+  the entry for that grant ID from KyIdentity's suite route, checks it is byte-equal to the one
+  the extension sent, signed by the current steward and naming this app, target and successor,
+  and only then spends the grant. If KyIdentity can't be reached, the route refuses. The app
+  keeps its copy of every entry and serves its own copy of the chain to members.
+- **Members' clients check it.** A client reads the chain from KyIdentity and from the app,
+  verifies each signature and `previous` link and that serials have no gaps, checks that both
+  heads match, keeps the highest serial and hash it has seen and refuses to go back below it,
+  and shows every entry that names one of its targets. A gap, a broken link, a head lower than
+  the one kept, or two heads that differ is a loud warning.
+- **All four apps** write to the one log. KyDrive and KyNotes keep their in-target records too.
+
+What it closes: an app server alone can no longer hide an access, since the member's client
+compares its head with KyIdentity's, and KyIdentity alone can't either, since the app holds a
+copy. The admin's audit row is still written in each app and in KyIdentity.
+
+**Residual: a stale tail.** KyIdentity and an app server working together can show a member
+the same older head and leave off the newest entries. The client can't tell a frozen tail from
+"no access since", only refuse a head lower than one it has already seen. This is a stated
+risk. Key transparency (§10) is the later step that would close it.
 
 The server cannot see the local unwrap. The grant, the route call and the commit are what it
 audits.
@@ -585,33 +614,14 @@ receives every key wrapped to it. Here KyIdentity or any app server could try.
   Retiring does not make old copies useless: whoever holds the old private key can still open
   everything it was given before rotation. Clients show "steward retired" and when.
 
-Key transparency for the steward chain is a later step, as it is for member keys (vault
-spec `:412`).
+Key transparency for the steward chain and its access log is a later step, as it is for
+member keys (vault spec `:412`).
 
 ## 11. Questions for the owner
 
-Questions 1-14 are answered (top). One new question, from the web trust decision:
+None open. Questions 1-15 are answered (top).
 
-15. **A signed access log against hidden access records** (§9). Options:
-    (a) **Recommended: one steward access log per install.** An append-only chain of entries,
-    each signed by the steward's `signing` key over (serial, previous entry hash, app,
-    target ID, successor, grant ID, time). Serials have no gaps. The extension appends the
-    entry to KyIdentity (`POST /api/key-steward/access-log`, admin step-up) before it
-    re-wraps anything, and hands the same signed entry to the app, which keeps a copy; each
-    app's steward-access route refuses a grant whose entry KyIdentity doesn't hold. A
-    member's client reads the log from KyIdentity and from the app, keeps the highest serial
-    and hash it has seen, checks the chain has no gaps and that the two heads agree, and
-    shows every entry naming one of its targets. Entries carry target IDs, never names. It covers
-    all four apps; KyDrive and KyNotes keep their in-target records too. Residual: KyIdentity
-    and the app server together can still show a member a stale log (a frozen tail), not a
-    gapped one. (b) A signed per-target log in KyPost and KyMessages: closes the same gap
-    target by target, but two new log formats and checks, one per app. (c) None: keep hidden
-    access records as a stated risk; the admin's audit row is the only record a server can't
-    drop. Why (a): one small table and one route in KyIdentity, which already keeps a signed
-    chain for the steward; the extension is the only thing that can do an access, so making
-    it log first is cheap, and a hostile app server alone can no longer hide an access.
-
-## Build plan (after approval)
+## Build plan
 
 1. **The Ky browser extension** (dependency; it does not exist). The steward page: bundle
    generation, the passphrase-encrypted export, import for one operation, statement signing,
@@ -623,11 +633,13 @@ Questions 1-14 are answered (top). One new question, from the web trust decision
    extension-owned page, with the extension spec's gates repeated per app. This moves
    KyPost's browser private key (`kypost:docs/E2E_PGP.md:12-17`) and the KyMessages and
    KyNotes web keys into the extension; without it those web apps manage, never decrypt.
-2. **ky-primitives:** the statement type and its checks, the bundle fingerprint, and the
-   `suitedir` client for both routes, so every server shares one implementation.
+2. **ky-primitives:** the statement type and its checks, the bundle fingerprint, the access
+   log entry and chain checks, and the `suitedir` client for the chain and the log, so every
+   server and client shares one implementation.
 3. **KyIdentity:** the `key_stewards` table, admin and suite routes, `KYIDENTITY_KEY_STEWARD`
-   and every multi-tenant refusal, audit, the admin pane's hand-off to the extension, and the
-   pane's list of mailboxes KyPost reports as not covered ("v4 key").
+   and every multi-tenant refusal, audit, the admin pane's hand-off to the extension, the
+   pane's list of mailboxes KyPost reports as not covered ("v4 key"), and the access log: the
+   `key_steward_access_log` table, the append route and both read routes (§9).
 4. **KyDrive server:** the cache, `state.steward` checks, the `steward` and `steward-access`
    changes, the grant and route, the multi-tenant refusals, audit, and the list of vaults
    without a wrap. Desktop and extension clients wrap and back-fill.
@@ -640,6 +652,9 @@ Questions 1-14 are answered (top). One new question, from the web trust decision
    the call screen's "can't join or hear calls" line.
 7. **KyNotes:** `steward_envelopes`, the `key-rotations` check, the sweep step, envelope rule
    (d), the grant, the visible entry.
+
+In steps 4-7 each app's steward-access route also checks the grant's log entry against
+KyIdentity and keeps a copy, and its member clients check the log (§9).
 
 Steps 4-7 each need step 2 and step 3. None of them ships before step 1.
 
@@ -659,6 +674,11 @@ Each security rule gets a test that fails without it. These are easy to get wron
   with a bad sender signature is skipped at access.
 - **KyNotes:** a `key-rotations` body without the steward envelope is refused; a successor's
   client accepts a steward-signed envelope only from the pinned steward.
+- **Access log:** KyIdentity refuses an entry with a skipped serial, a wrong `previous`, a
+  foreign `issuer` or a non-steward signature; each app's steward-access route refuses a grant
+  whose entry KyIdentity doesn't hold, holds a different version of, or can't be reached for;
+  a member's client warns on a gap, a broken link, a head below the one it kept, or KyIdentity
+  and app heads that differ.
 - **No private key:** no handler in any server accepts the steward seed formats.
 - **Web pages:** in each of the four web apps, a substituted page script gets no plaintext or
   key operation from the extension (the extension spec's substituted-page gate, per app).
