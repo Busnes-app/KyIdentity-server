@@ -17,6 +17,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
+	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -32,11 +33,22 @@ type PlatformHandler struct {
 	middleware *MiddlewareManager
 	issuerURL  string
 	encKey     []byte
+	oauth      *oauth.Engine
+	// portalClient is the OAuth client a member write's holder token must be issued to.
+	portalClient string
 	// mailer returns the platform mail sender, nil when mail is not configured.
 	mailer func() (func(to, subject, body string) error, error)
 }
 
 type platformTokenKey struct{}
+
+// holderKey carries a member write's verified holder token to write's transaction.
+type holderKey struct{}
+
+type holderToken struct{ sub, jti string }
+
+// holderHeader is the account holder's KyIdentity access token on every member write.
+const holderHeader = "KyIdentity-Holder-Token"
 
 // Failed authentications per IP: 10 at once, then one every 6 seconds.
 const (
@@ -48,7 +60,8 @@ func newPlatformHandler(s *Server) http.Handler { return newPlatformAPI(s).route
 
 func newPlatformAPI(s *Server) *PlatformHandler {
 	key := s.cfg.EncryptionKey
-	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key}
+	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key,
+		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID}
 	h.mailer = func() (func(to, subject, body string) error, error) {
 		settings, err := mail.Load(s.store, key)
 		if err != nil || settings == nil {
@@ -196,6 +209,15 @@ func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any,
 		return false
 	}
 	hash := crypto.HashSHA256(r.Method + " " + r.URL.Path + "\n" + string(body))
+	if ht, ok := r.Context().Value(holderKey{}).(holderToken); ok {
+		inner := fn
+		fn = func(tx *sql.Tx, now time.Time) (int, any, error) {
+			if err := h.store.Platform().CheckHolderToken(tx, now, org, ht.sub, h.portalClient, ht.jti); err != nil {
+				return 0, nil, err
+			}
+			return inner(tx, now)
+		}
+	}
 	ans, replayed, err := h.store.Platform().PlatformWrite(tok.ID, key, hash, fn)
 	if err != nil {
 		status, code, extra := platformErrorFor(err)
@@ -243,6 +265,8 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 		return http.StatusConflict, "org_state", nil
 	case errors.Is(err, store.ErrOrgErased):
 		return http.StatusConflict, "org_erased", nil
+	case errors.Is(err, store.ErrHolderToken):
+		return http.StatusForbidden, "holder_token_invalid", nil
 	case errors.Is(err, store.ErrAccountHolder):
 		return http.StatusConflict, "account_holder", nil
 	case errors.Is(err, store.ErrNotFound):
@@ -460,14 +484,32 @@ func openSealedEmail(secret []byte, v string) string {
 }
 
 // memberWrite rate limits member writes per org (the portal acts for people, so a burst is
-// a bug or abuse) before the write.
+// a bug or abuse), then needs the account holder's access token for the portal's client
+// (tenancy design, "The account holder's token on member writes"): its signature here,
+// and its live state in write's transaction. Every refusal is one answer.
 func (h *PlatformHandler) memberWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !h.middleware.allowRateLimit("platform_org:"+r.PathValue("id"), 30, 0.5) {
+		org := r.PathValue("id")
+		if !h.middleware.allowRateLimit("platform_org:"+org, 30, 0.5) {
 			platformError(w, http.StatusTooManyRequests, "rate_limited", nil)
 			return
 		}
-		next(w, r)
+		if h.portalClient == "" {
+			platformError(w, http.StatusServiceUnavailable, "portal_client_not_configured", nil)
+			return
+		}
+		// The signature here; the client, holder and org are bound in CheckHolderToken.
+		raw := r.Header.Get(holderHeader)
+		sub, jti, ok := "", "", false
+		if raw != "" && len(raw) <= 16384 {
+			sub, _, jti, _, ok = h.oauth.KeyringAccessToken(raw)
+		}
+		if !ok {
+			h.observe(r, platformTokenFrom(r), org, "platform.refused", "denied", map[string]any{"error": "holder_token_invalid", "method": r.Method, "path": r.URL.Path})
+			platformError(w, http.StatusForbidden, "holder_token_invalid", nil)
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), holderKey{}, holderToken{sub, jti})))
 	}
 }
 

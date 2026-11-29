@@ -151,6 +151,10 @@ type Config struct {
 	// PlatformEventsURL is KYIDENTITY_PLATFORM_EVENTS_URL, where events to billing are
 	// POSTed (multi-tenant only): https, or http to a loopback or private IP literal.
 	PlatformEventsURL string
+	// PlatformPortalClientID is KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID, the customer portal's
+	// OAuth client: a member write needs the account holder's access token issued to it
+	// (multi-tenant only). Empty refuses every member write.
+	PlatformPortalClientID string
 }
 
 var certDigestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -382,6 +386,10 @@ func Load() (*Config, error) {
 			return nil, errors.New("KYIDENTITY_PLATFORM_EVENTS_URL is for multi-tenant mode only")
 		}
 	}
+	platformPortalClient := strings.TrimSpace(os.Getenv("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID"))
+	if platformPortalClient != "" && tenancy != "multi" {
+		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
+	}
 	if replicated && databaseURL == "" {
 		return nil, errors.New("KYIDENTITY_REPLICATED is set but the database is a local SQLite file: replicas must share one database, so set KYIDENTITY_DATABASE_URL or KYIDENTITY_DATABASE_URL_FILE")
 	}
@@ -431,6 +439,7 @@ func Load() (*Config, error) {
 		Tenancy:                    tenancy,
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
+		PlatformPortalClientID:     platformPortalClient,
 	}, nil
 }
 

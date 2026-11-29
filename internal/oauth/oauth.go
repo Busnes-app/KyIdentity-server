@@ -784,7 +784,8 @@ func (e *Engine) verifyAccessToken(tokenString string) (map[string]any, error) {
 }
 
 // KeyringAccessToken verifies the signature and purpose. The keyring store checks the
-// registered token, exact audience, user and session together with current app access.
+// registered token, exact audience, user and session together with current app access;
+// the platform API's member writes check the holder's the same way (CheckHolderToken).
 func (e *Engine) KeyringAccessToken(raw string) (sub, client, jti, org string, valid bool) {
 	claims, err := e.keyManager.VerifyJWT(raw, e.issuerURL, "access_token")
 	if err != nil || claims["export_only"] == true {
