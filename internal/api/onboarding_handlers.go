@@ -156,6 +156,10 @@ func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
 		if kind == "activation" {
 			action = "auth.account_activated"
 		}
+		if err := auth.CheckPolicy(req.Password); err != nil {
+			writeInputError(w, "password_policy", err)
+			return
+		}
 		// A dead link is refused before the Argon2id hash, so guessing links costs the
 		// server one indexed read, not a hash slot every tenant shares. Redemption still
 		// checks and spends the link in its own transaction.
