@@ -97,6 +97,19 @@ func memberWriteTx(tx *sql.Tx, now time.Time, c PlatformCaller, org, holder stri
 	return &HolderNotice{Email: h.Email, Name: h.DisplayName, Change: change, Member: u.Email}, nil
 }
 
+// EmailAvailable reports whether CreateOrg could take email as holder_email: no account's
+// sign-in email, username or mailbox address is it, in any org (D5). A pending account
+// holds its address. Not an address is an InputError.
+func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if !validMemberEmail(email) {
+		return false, InputError("not an address")
+	}
+	var taken bool
+	err := p.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
+	return !taken, err
+}
+
 // AddMember creates a pending member with its activation link. An existing member of this
 // org with that email is the same answer (200), its mailbox address set if it has none.
 func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, email, name, mailbox string) (int, *MemberResult, *Invite, *HolderNotice, error) {
