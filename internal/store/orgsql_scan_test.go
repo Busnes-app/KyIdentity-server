@@ -158,6 +158,13 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"Store.stampSuiteGroups":                        "platform: the install-wide suite group revision counter stamps every org's changed groups",
+	"clearRevisionSQL":                              "platform: trigger marks clear a revision by the changed row's own keys, in any org",
+	"markUser":                                      "platform: trigger mark keyed by the changed row's user",
+	"markMembers":                                   "platform: trigger mark keyed by the changed row's group",
+	"migrateSuiteGroupRevisions":                    "migration: adds the revision column",
+	"migrateSuiteGroupRevisionsPostgres":            "migration: adds the revision column",
+	"suiteRevisionColumnsSQL":                       "migration: revision indexes",
 	"PlatformStore.AuditByActor":                    "platform: bounded staff-only cross-org audit query",
 	"orgRequirementsSQL":                            "migration: org-bound policy scopes through enrollmentScopesSQL",
 	"OrgStore.AcknowledgeAlert":                     "fragment: alertVisibleSQL binds the org (a.org_id=?)",

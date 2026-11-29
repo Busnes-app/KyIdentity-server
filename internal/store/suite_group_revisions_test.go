@@ -315,6 +315,11 @@ func TestSuiteGroupChangesAreScoped(t *testing.T) {
 // Writers commit while readers page and stamp concurrently: every reader that pages to the
 // end after the last write holds each group's final entry, and revisions never repeat.
 func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
+	if !OnPostgresTest() {
+		// The feed is multi-tenant, which runs on Postgres. SQLite has one writer, so stamps
+		// cannot interleave, and six goroutines on it starve each other past the busy timeout.
+		t.Skip("Postgres only: concurrent stamping")
+	}
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	f := newSuiteRevFixture(t, s)
@@ -378,7 +383,7 @@ func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
 			for i := 0; i < 40; i++ {
 				g, u := groups[(w*7+i)%len(groups)], users[(w+i)%len(users)]
 				if err := o.SetGroupMembership(g, u.ID, (i+w)%3 != 0, nil); err != nil {
-					errs <- err
+					errs <- fmt.Errorf("writer %d: %w", w, err)
 					return
 				}
 			}
@@ -396,7 +401,7 @@ func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
 				default:
 				}
 				if err := page(r); err != nil {
-					errs <- err
+					errs <- fmt.Errorf("reader: %w", err)
 					return
 				}
 			}
