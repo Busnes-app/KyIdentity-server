@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -218,11 +219,17 @@ func (h *SuiteHandler) Peer(w http.ResponseWriter, r *http.Request, caller *stor
 }
 
 // Groups lists the suite groups for the calling app (docs/SUITE-DIRECTORY.md): the
-// install's in single-tenant mode, else the org_id one's, which is required.
+// install's in single-tenant mode, else the org_id one's, or with no org_id the changed
+// groups of every org the app is told about (GroupChanges).
 func (h *SuiteHandler) Groups(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
 	org := h.store.DefaultOrg()
+	q := r.URL.Query()
+	if !q.Has("org_id") && (q.Has("since") || q.Has("cursor")) {
+		h.GroupChanges(w, r, caller)
+		return
+	}
 	if h.multiTenant {
-		id := r.URL.Query().Get("org_id")
+		id := q.Get("org_id")
 		if id == "" {
 			suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 			return
@@ -246,20 +253,40 @@ func (h *SuiteHandler) Groups(w http.ResponseWriter, r *http.Request, caller *st
 	suiteJSON(w, http.StatusOK, map[string]any{"groups": groups})
 }
 
-// suiteOrgsLimit bounds one /api/suite/orgs page.
-const suiteOrgsLimit = 500
-
-// Orgs lists the orgs the calling app serves, with that app's enablement and quotas, in
-// revision order (docs/SUITE-DIRECTORY.md). Multi-tenant only.
-func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
+// GroupChanges lists, after since=<revision> or cursor=<next>, a full snapshot of each of
+// the caller's suite groups that changed, across every org /api/suite/orgs tells it
+// about, in revision order. Multi-tenant only.
+func (h *SuiteHandler) GroupChanges(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
 	if !h.multiTenant {
 		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
-	q := r.URL.Query()
-	var after int64
-	var afterID string
-	limit, ok := 100, !(q.Has("since") && q.Has("cursor"))
+	after, afterID, limit, ok := suitePage(r.URL.Query())
+	if !ok {
+		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	groups, err := h.store.Platform().SuiteGroupChanges(caller.ID, after, afterID, limit)
+	if err != nil {
+		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+	body, ok := h.restoreChecked(w, r, after, afterID)
+	if !ok {
+		return
+	}
+	body["groups"] = groups
+	if len(groups) == limit {
+		last := groups[len(groups)-1]
+		body["next"] = strconv.FormatInt(last.Revision, 10) + "." + last.ID
+	}
+	suiteJSON(w, http.StatusOK, body)
+}
+
+// suitePage reads since=<revision> or cursor=<revision>.<id> (never both) and limit
+// (1 to suiteOrgsLimit, default 100).
+func suitePage(q url.Values) (after int64, afterID string, limit int, ok bool) {
+	limit, ok = 100, !(q.Has("since") && q.Has("cursor"))
 	var err error
 	if q.Has("since") {
 		after, err = strconv.ParseInt(q.Get("since"), 10, 64)
@@ -275,6 +302,41 @@ func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *stor
 		limit, err = strconv.Atoi(q.Get("limit"))
 		ok = ok && err == nil && limit >= 1 && limit <= suiteOrgsLimit
 	}
+	return after, afterID, limit, ok
+}
+
+// restoreChecked answers 409 org_resync_required to a caller paging from before the
+// directory was restored, and otherwise starts the body with the restore generation. It is
+// read after the page, so a page read before a restore is never sent as current.
+func (h *SuiteHandler) restoreChecked(w http.ResponseWriter, r *http.Request, after int64, afterID string) (map[string]any, bool) {
+	generation, err := h.store.Platform().OrgRestoreGeneration()
+	if err != nil {
+		suiteJSON(w, 500, map[string]string{"error": "internal_error"})
+		return nil, false
+	}
+	// A restored directory requires replacing caches, including entries missing from it.
+	if generation != "" && (after > 0 || afterID != "") && r.URL.Query().Get("restore_generation") != generation {
+		suiteJSON(w, 409, map[string]string{"error": "org_resync_required", "restore_generation": generation})
+		return nil, false
+	}
+	body := map[string]any{}
+	if generation != "" {
+		body["restore_generation"] = generation
+	}
+	return body, true
+}
+
+// suiteOrgsLimit bounds one /api/suite/orgs page.
+const suiteOrgsLimit = 500
+
+// Orgs lists the orgs the calling app serves, with that app's enablement and quotas, in
+// revision order (docs/SUITE-DIRECTORY.md). Multi-tenant only.
+func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
+	if !h.multiTenant {
+		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	after, afterID, limit, ok := suitePage(r.URL.Query())
 	if !ok {
 		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
@@ -284,20 +346,11 @@ func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *stor
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}
-	generation, err := h.store.Platform().OrgRestoreGeneration()
-	if err != nil {
-		suiteJSON(w, 500, map[string]string{"error": "internal_error"})
+	body, ok := h.restoreChecked(w, r, after, afterID)
+	if !ok {
 		return
 	}
-	// A restored directory requires replacing caches, including orgs missing from it.
-	if generation != "" && (after > 0 || afterID != "") && q.Get("restore_generation") != generation {
-		suiteJSON(w, 409, map[string]string{"error": "org_resync_required", "restore_generation": generation})
-		return
-	}
-	body := map[string]any{"orgs": orgs}
-	if generation != "" {
-		body["restore_generation"] = generation
-	}
+	body["orgs"] = orgs
 	if len(orgs) == limit {
 		last := orgs[len(orgs)-1]
 		body["next"] = strconv.FormatInt(last.Revision, 10) + "." + last.ID
