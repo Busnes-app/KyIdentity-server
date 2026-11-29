@@ -163,7 +163,7 @@ var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.p
  COALESCE(o.account_holder_user_id,''),
  EXISTS(SELECT 1 FROM users u WHERE u.id=o.account_holder_user_id AND NOT u.pending),
  o.delete_after,o.storage_bytes,o.storage_per_seat_bytes,o.storage_over_since,
- (SELECT hosted_passkey_activated_at FROM users WHERE id=o.account_holder_user_id)`
+ (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id)`
 
 func scanPlatformOrg(r interface{ Scan(...any) error }) (*PlatformOrg, error) {
 	var o PlatformOrg
@@ -389,7 +389,7 @@ func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, n
 		return nil, err
 	}
 	if grantHash != "" {
-		if err := stageHostedPasskey(tx, u.ID, grantHash, now); err != nil {
+		if err := stageHostedPasskey(tx, org, u.ID, grantHash, now); err != nil {
 			return nil, err
 		}
 		return &Invite{UserID: u.ID}, nil

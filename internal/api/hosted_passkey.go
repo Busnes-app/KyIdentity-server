@@ -71,7 +71,7 @@ func (h *WebAuthnHandler) activateHostedPasskey(w http.ResponseWriter, r *http.R
 	}
 	enrolled := h.audit.Prepare("mfa.passkey_enrol", u.ID, u.Username, u.ID, "user",
 		h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"source": "hosted_signup"})
-	err = h.store.ActivateHostedPasskey(req.Grant, &store.WebAuthnCredential{
+	err = h.store.Org(u.Org()).ActivateHostedPasskey(req.Grant, &store.WebAuthnCredential{
 		ID: uuid.NewString(), UserID: u.ID, CredentialID: passkeyB64.EncodeToString(id),
 		PublicKeySPKI: passkeyB64.EncodeToString(reg.PublicKeySPKI), SignCount: reg.SignCount,
 		Name: "Passkey", BackupEligible: reg.BackupEligible(), BackupState: reg.BackupState(),

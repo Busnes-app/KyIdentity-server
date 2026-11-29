@@ -707,7 +707,7 @@ configured suite mail domain. The browser opens `/enroll-passkey#grant=…` and 
 removes the fragment before starting the ceremony. The grant lasts 30 minutes and
 is spent with credential creation and activation in one transaction. The server
 records the activation time and queues `org.holder_activated` with a new org revision.
-The signed platform org response exposes `hosted_holder_activated_at` when present.
+The private platform org response exposes `hosted_holder_activated_at` when present.
 
 - The first credential and later credentials for the passwordless holder use user
   verification and discoverable credentials. The grant alone never issues a session.

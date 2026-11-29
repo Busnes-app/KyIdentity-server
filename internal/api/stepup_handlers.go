@@ -66,8 +66,7 @@ func (h *AuthHandler) hostedStepUp(user *store.User) (bool, error) {
 	if user.PasswordHash != "" {
 		return false, nil
 	}
-	hosted, err := h.store.HostedPasskeyUser(user.Username)
-	return hosted != nil && hosted.ID == user.ID, err
+	return h.store.Org(user.Org()).IsHostedPasskeyOnly(user.ID)
 }
 
 func (h *AuthHandler) StepUpMethods(w http.ResponseWriter, r *http.Request) {

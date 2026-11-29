@@ -12,15 +12,34 @@ import (
 
 const hostedPasskeyGrant = "hosted_passkey_grant"
 
+var hostedPasskeyColumns = []struct{ table, column, kind string }{
+	{"users", "hosted_passkey", "BOOLEAN NOT NULL DEFAULT FALSE"},
+	{"users", "hosted_passkey_activated_at", "BIGINT"},
+	{"orgs", "hosted_expiry_at", "BIGINT"},
+}
+
 func migrateHostedPasskey(tx *sql.Tx) error {
-	if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN hosted_passkey BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
-		return err
+	for _, c := range hostedPasskeyColumns {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name=?)`, c.table, c.column).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.column + ` ` + c.kind); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN hosted_passkey_activated_at BIGINT`); err != nil {
-		return err
+	return nil
+}
+
+func migrateHostedPasskeyPostgres(tx *sql.Tx) error {
+	for _, c := range hostedPasskeyColumns {
+		if _, err := tx.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN IF NOT EXISTS ` + c.column + ` ` + c.kind); err != nil {
+			return err
+		}
 	}
-	_, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN hosted_expiry_at BIGINT`)
-	return err
+	return nil
 }
 
 func validPasskeyGrant(value string) bool {
@@ -28,8 +47,8 @@ func validPasskeyGrant(value string) bool {
 	return err == nil && len(raw) == 32 && hex.EncodeToString(raw) == value
 }
 
-func stageHostedPasskey(tx *sql.Tx, userID, grantHash string, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE users SET hosted_passkey=TRUE WHERE id=?`, userID); err != nil {
+func stageHostedPasskey(tx *sql.Tx, orgID, userID, grantHash string, now time.Time) error {
+	if _, err := tx.Exec(`UPDATE users SET hosted_passkey=TRUE WHERE org_id=? AND id=?`, orgID, userID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`INSERT INTO webauthn_challenges (id,user_id,challenge,purpose,expires_at,created_at)
@@ -52,11 +71,11 @@ func (s *Store) HostedPasskeyHolder(grant string) (*User, error) {
 
 // ActivateHostedPasskey spends the signup grant and activates the same account as the
 // credential in one write. The caller must have verified and consumed the ceremony challenge.
-func (s *Store) ActivateHostedPasskey(grant string, c *WebAuthnCredential, audit *AuditEvent) error {
+func (o *OrgStore) ActivateHostedPasskey(grant string, c *WebAuthnCredential, audit *AuditEvent) error {
 	if !validPasskeyGrant(grant) {
 		return ErrNotFound
 	}
-	return s.auditedTx(audit, func(tx *sql.Tx) error {
+	return o.s.auditedTx(audit, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		res, err := tx.Exec(`UPDATE webauthn_challenges SET used_at=? WHERE challenge=? AND purpose=? AND user_id=? AND used_at IS NULL AND expires_at>?`,
 			now, crypto.HashSHA256(grant), hostedPasskeyGrant, c.UserID, now)
@@ -66,7 +85,7 @@ func (s *Store) ActivateHostedPasskey(grant string, c *WebAuthnCredential, audit
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrNotFound
 		}
-		res, err = tx.Exec(`UPDATE users SET pending=FALSE,status='active',updated_at=?,hosted_passkey_activated_at=? WHERE id=? AND `+hostedPendingHolder, now, now.Unix(), c.UserID)
+		res, err = tx.Exec(`UPDATE users SET pending=FALSE,status='active',updated_at=?,hosted_passkey_activated_at=? WHERE org_id=? AND id=? AND `+hostedPendingHolder, now, now.Unix(), o.org, c.UserID)
 		if errors.Is(staffOrgError(err), ErrSeatLimit) {
 			return ErrNotFound
 		}
@@ -84,14 +103,10 @@ func (s *Store) ActivateHostedPasskey(grant string, c *WebAuthnCredential, audit
 		if err := reconcileProvisioningTx(tx, now); err != nil {
 			return err
 		}
-		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, c.UserID))
-		if err != nil {
+		if _, err := tx.Exec(`UPDATE orgs SET revision=`+nextOrgRevisionSQL+` WHERE id=?`, o.org); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE orgs SET revision=`+nextOrgRevisionSQL+` WHERE id=?`, u.orgID); err != nil {
-			return err
-		}
-		return queuePlatformEventTx(tx, u.orgID, "org.holder_activated", u.ID, "", now)
+		return queuePlatformEventTx(tx, o.org, "org.holder_activated", c.UserID, "", now)
 	})
 }
 
@@ -100,6 +115,12 @@ const hostedPasskeyLoginUser = `hosted_passkey AND status='active' AND NOT pendi
 // HostedPasskeyUser is the pre-session lookup for passwordless sign-in.
 func (s *Store) HostedPasskeyUser(address string) (*User, error) {
 	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE username=? AND `+hostedPasskeyLoginUser, address))
+}
+
+func (o *OrgStore) IsHostedPasskeyOnly(userID string) (bool, error) {
+	var enabled bool
+	err := o.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE org_id=? AND id=? AND `+hostedPasskeyLoginUser+`)`, o.org, userID).Scan(&enabled)
+	return enabled, err
 }
 
 // ExpireHostedOrg schedules a hosted account for deletion at the caller's absolute
@@ -117,7 +138,7 @@ func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 		return nil, ErrOrgState
 	}
 	var hosted bool
-	if err := tx.QueryRow(`SELECT hosted_passkey FROM users WHERE id=?`, o.AccountHolderUserID).Scan(&hosted); err != nil {
+	if err := tx.QueryRow(`SELECT hosted_passkey FROM users WHERE org_id=? AND id=?`, id, o.AccountHolderUserID).Scan(&hosted); err != nil {
 		return nil, err
 	}
 	switch {
