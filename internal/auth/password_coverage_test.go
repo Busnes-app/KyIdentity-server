@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -61,7 +62,7 @@ func TestHashPasswordUpperBoundIsPolicy(t *testing.T) {
 // DummyVerify must accept any input length without error, including one past the limit
 // that a real login would truncate the same way.
 func TestDummyVerifyAcceptsOverlongInput(t *testing.T) {
-	if err := DummyVerify(strings.Repeat("x", 10*MaxPasswordLength)); err != nil {
+	if err := DummyVerifyContext(context.Background(), strings.Repeat("x", 10*MaxPasswordLength)); err != nil {
 		t.Fatalf("DummyVerify on an over-long password: %v", err)
 	}
 }

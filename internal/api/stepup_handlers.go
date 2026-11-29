@@ -82,7 +82,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
 	var req stepUpRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" || !validStepUpOperation(req.Operation) {
-		if argonBusy(w, auth.DummyVerify(req.Password)) {
+		if argonBusy(w, auth.DummyVerifyContext(r.Context(), req.Password)) {
 			return
 		}
 		http.Error(w, `{"error":"invalid_request","error_description":"Password and target operation are required"}`, 400)
@@ -111,7 +111,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		http.Error(w, `{"error":"account_locked"}`, 429)
 		return
 	}
-	valid, err := auth.VerifyPassword(req.Password, user.PasswordHash)
+	valid, err := auth.VerifyPasswordContext(r.Context(), req.Password, user.PasswordHash)
 	if argonBusy(w, err) {
 		return
 	}

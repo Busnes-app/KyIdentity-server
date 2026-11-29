@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,7 +29,7 @@ func TestArgonSlotsBoundConcurrency(t *testing.T) {
 	if _, err := HashPassword("correct-horse-battery-staple-123"); !errors.Is(err, ErrBusy) {
 		t.Errorf("HashPassword while saturated: %v, want ErrBusy", err)
 	}
-	if err := DummyVerify("anything"); !errors.Is(err, ErrBusy) {
+	if err := DummyVerifyContext(context.Background(), "anything"); !errors.Is(err, ErrBusy) {
 		t.Errorf("DummyVerify while saturated: %v, want ErrBusy", err)
 	}
 	release()
@@ -36,7 +37,7 @@ func TestArgonSlotsBoundConcurrency(t *testing.T) {
 	if ok, err := VerifyPassword("correct-horse-battery-staple-123", hash); err != nil || !ok {
 		t.Fatalf("VerifyPassword after release: %v %v", ok, err)
 	}
-	if err := DummyVerify("anything"); err != nil {
+	if err := DummyVerifyContext(context.Background(), "anything"); err != nil {
 		t.Fatalf("DummyVerify after release: %v", err)
 	}
 }

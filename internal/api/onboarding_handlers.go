@@ -173,7 +173,7 @@ func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
 			h.invalidLink(w, r, action, kind)
 			return
 		}
-		hash, err := auth.HashPassword(req.Password)
+		hash, err := auth.HashPasswordContext(r.Context(), req.Password)
 		if argonBusy(w, err) {
 			return
 		}
@@ -279,7 +279,7 @@ func (h *OnboardingHandler) ChangePassword(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.CurrentPassword != "" {
-		ok, err := auth.VerifyPassword(req.CurrentPassword, user.PasswordHash)
+		ok, err := auth.VerifyPasswordContext(r.Context(), req.CurrentPassword, user.PasswordHash)
 		if argonBusy(w, err) {
 			return
 		}
@@ -290,7 +290,7 @@ func (h *OnboardingHandler) ChangePassword(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if user.PasswordChangeRequired {
-		reused, err := auth.VerifyPassword(req.NewPassword, user.PasswordHash)
+		reused, err := auth.VerifyPasswordContext(r.Context(), req.NewPassword, user.PasswordHash)
 		if argonBusy(w, err) {
 			return
 		}
@@ -304,7 +304,7 @@ func (h *OnboardingHandler) ChangePassword(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	hash, err := auth.HashPassword(req.NewPassword)
+	hash, err := auth.HashPasswordContext(r.Context(), req.NewPassword)
 	if argonBusy(w, err) {
 		return
 	}
