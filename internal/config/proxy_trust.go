@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -31,6 +32,25 @@ func validateProxyTrust(cidrs []string, header string) error {
 		}
 		if ones < floor {
 			return fmt.Errorf("TRUSTED_PROXY_CIDRS range %s is too broad for KYIDENTITY_FORWARDED_HEADER=%s; narrow trust to the proxy address (/32 or /128), or select a single-IP header the proxy must overwrite (Cloudflare: KYIDENTITY_FORWARDED_HEADER=CF-Connecting-IP). With broad trust, only that proxy may reach the KyIdentity port", cidr, header)
+		}
+	}
+	return nil
+}
+
+// validateMultiProxyTrust holds a multi-tenant install to its edge proxy's own addresses.
+// Client addresses key every tenant's lockouts and rate limits, and any range a proxy sits
+// in also holds other hosts (on a cluster, every app pod) that could claim any address.
+func validateMultiProxyTrust(cidrs []string, header string) error {
+	if len(cidrs) == 0 {
+		return errors.New("KYIDENTITY_TENANCY=multi requires TRUSTED_PROXY_CIDRS: the edge proxy's own addresses, one /32 or /128 each")
+	}
+	if strings.EqualFold(header, "Forwarded") {
+		return errors.New("KYIDENTITY_TENANCY=multi cannot use KYIDENTITY_FORWARDED_HEADER=Forwarded, which this server does not parse; use X-Forwarded-For")
+	}
+	for _, cidr := range cidrs {
+		_, network, _ := net.ParseCIDR(cidr)
+		if ones, bits := network.Mask.Size(); ones != bits {
+			return fmt.Errorf("TRUSTED_PROXY_CIDRS range %s is not one address; with KYIDENTITY_TENANCY=multi name each edge proxy address (/32 or /128)", cidr)
 		}
 	}
 	return nil

@@ -127,7 +127,9 @@ func (m *MiddlewareManager) ClientIP(r *http.Request) string {
 	// skipped; the first entry that is not one of ours is the closest hop we can attribute,
 	// and anything further left was written by someone we have no reason to believe.
 	// A single-value header (CF-Connecting-IP, X-Real-IP) is simply a chain of length one.
-	parts := strings.Split(r.Header.Get(m.forwardedHeader), ",")
+	// Repeated header lines are one list (RFC 9110 5.3): a proxy that appends its own line
+	// (HAProxy) puts the address it saw last, after any line the client sent.
+	parts := strings.Split(strings.Join(r.Header.Values(m.forwardedHeader), ","), ",")
 	var ip net.IP
 	for i := len(parts) - 1; i >= 0; i-- {
 		if ip = net.ParseIP(strings.TrimSpace(parts[i])); ip == nil {
