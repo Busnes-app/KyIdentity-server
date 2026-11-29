@@ -165,7 +165,7 @@ func (p *PlatformStore) AuthenticatePlatformToken(raw string) (*PlatformToken, e
 	}
 	// At most once a minute, so a busy token does not write on every call.
 	if t.LastUsedAt == nil || now.Sub(*t.LastUsedAt) > time.Minute {
-		if _, err := p.s.db.Exec(`UPDATE platform_tokens SET last_used_at=? WHERE id=?`, now, t.ID); err != nil {
+		if _, err := p.s.atomicDB().Exec(`UPDATE platform_tokens SET last_used_at=? WHERE id=?`, now, t.ID); err != nil {
 			return nil, err
 		}
 	}

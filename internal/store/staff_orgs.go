@@ -112,7 +112,7 @@ func (o *OrgStore) RecordStaffRead(e *AuditEvent) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
-	_, err := insertAuditEventInOrg(o.s.db, o.org, e)
+	_, err := insertAuditEventInOrg(o.s.atomicDB(), o.org, e)
 	return err
 }
 
