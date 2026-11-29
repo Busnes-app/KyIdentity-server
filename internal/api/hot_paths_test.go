@@ -96,7 +96,11 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 
 	const bound = 2 * time.Second
 	// Three flows per write-pool connection, and well inside the platform tokens' limits.
-	const flows = 24
+	// SQLite has one writer and a 5 s busy timeout, so it gets half as many under -race.
+	flows := 24
+	if !ps.db.Postgres() {
+		flows = 12
+	}
 	ps.db.SetWritePoolSizeForTest(flows / 3)
 	errs := make(chan string, flows*3)
 	slowest := make(chan time.Duration, flows*2)
