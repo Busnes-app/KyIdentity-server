@@ -225,6 +225,10 @@ func Load() (*Config, error) {
 		}
 	}
 
+	// A hosted build has no single-tenant mode to fall back to (ky-kubernetes docs/HOSTED-BUILD.md).
+	if HostedBuild && os.Getenv("KYIDENTITY_TENANCY") != "multi" {
+		return nil, errors.New("this is a hosted build: KYIDENTITY_TENANCY=multi is required")
+	}
 	port := getEnv("KYIDENTITY_PORT", "5867")
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
 		return nil, fmt.Errorf("KYIDENTITY_PORT must be a port number from 1 to 65535, got %q", port)
@@ -239,8 +243,11 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("KYIDENTITY_ISSUER_URL must be an https URL (http is allowed only on loopback)")
 	}
 	// A test build serves only the reserved .test domain (RFC 2606), never a real issuer.
-	if multiTenantBuild && !strings.HasSuffix(strings.ToLower(issuer.Hostname()), ".test") {
+	if multiTenantBuild && !HostedBuild && !strings.HasSuffix(strings.ToLower(issuer.Hostname()), ".test") {
 		return nil, errors.New("this is an end-to-end test build: KYIDENTITY_ISSUER_URL must be a host under .test")
+	}
+	if HostedBuild && !hostedIssuer(issuer) {
+		return nil, errors.New("this is a hosted build: KYIDENTITY_ISSUER_URL must be https://" + strings.Join(hostedIssuerHosts, " or https://"))
 	}
 	rpID, rpOrigin, err := webauthn.RPIDFromIssuer(issuerURL)
 	if err != nil {

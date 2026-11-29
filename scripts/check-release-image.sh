@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: check-release-image.sh IMAGE
-# Fails unless IMAGE's binary is a release build: no kye2e build tag in its build info, and a
+# Fails unless IMAGE's binary is a release build: no kye2e or kyhosted build tag in its build info, and a
 # complete multi-tenant configuration ends in the release refusal (internal/config/gate_*.go).
 set -euo pipefail
 image=${1:?usage: check-release-image.sh IMAGE}
@@ -11,8 +11,8 @@ trap 'docker rm -f "$cid" >/dev/null; rm -rf "$work"' EXIT
 docker cp -q "$cid:/usr/local/bin/kyidentity" "$work/kyidentity"
 info=$(go version -m "$work/kyidentity")
 grep -qE '^[[:space:]]+path[[:space:]]' <<<"$info" || { echo "no build info in the binary:"; echo "$info"; exit 1; }
-if grep -E '^[[:space:]]+build[[:space:]]+-tags=' <<<"$info" | grep -q kye2e; then
-	echo "the release binary was built with the kye2e tag:"; echo "$info"; exit 1
+if grep -E '^[[:space:]]+build[[:space:]]+-tags=' <<<"$info" | grep -qE 'kye2e|kyhosted'; then
+	echo "the release binary was built with the kye2e or kyhosted tag:"; echo "$info"; exit 1
 fi
 
 # Key files are only checked for presence before the gate; the database is never reached.
