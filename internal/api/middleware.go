@@ -39,14 +39,24 @@ const overflowScale = 64
 // "login:overflow"); there is one per limit name, so these few keys may pass the cap. A
 // limit keyed on an account or a client has none ("", false): its budget is a ceiling
 // for that account, so at the cap it is refused, never widened.
+// The name may hold colons itself ("authorize:ip:192.0.2.1"), and so may an IPv6 prefix,
+// so each split is tried, shortest name first.
 func overflowKey(key string) (string, bool) {
-	name, id, _ := strings.Cut(key, ":")
-	if _, err := netip.ParseAddr(id); err != nil {
-		if _, err := netip.ParsePrefix(id); err != nil {
-			return "", false
+	for i := strings.IndexByte(key, ':'); i >= 0; {
+		id := key[i+1:]
+		if _, err := netip.ParseAddr(id); err == nil {
+			return key[:i] + ":overflow", true
 		}
+		if _, err := netip.ParsePrefix(id); err == nil {
+			return key[:i] + ":overflow", true
+		}
+		next := strings.IndexByte(id, ':')
+		if next < 0 {
+			break
+		}
+		i += next + 1
 	}
-	return name + ":overflow", true
+	return "", false
 }
 
 // limiterEvictionProbe bounds the buckets inspected per refused-at-capacity request, so a

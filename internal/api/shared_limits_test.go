@@ -166,4 +166,24 @@ func TestOverflowNeverWidensAccountLimits(t *testing.T) {
 	if !local.allowRateLimit("login:198.51.100.7", 3, 1) {
 		t.Fatal("a per-address limit did not use the in-memory overflow bucket")
 	}
+	if !local.allowRateLimit("authorize:ip:198.51.100.8", 3, 1) {
+		t.Fatal("a compound per-address limit did not use the in-memory overflow bucket")
+	}
+}
+
+func TestOverflowKey(t *testing.T) {
+	for key, want := range map[string]string{
+		"login:192.0.2.1":            "login:overflow",
+		"authorize:ip:192.0.2.1":     "authorize:ip:overflow",
+		"login:2001:db8:1:2::/64":    "login:overflow",
+		"authorize:ip:2001:db8::/64": "authorize:ip:overflow",
+		"reset:6f1c7c2e-account":     "",
+		"login_push:user-1":          "",
+		"suite_client:kycalendar":    "",
+	} {
+		got, ok := overflowKey(key)
+		if got != want || ok != (want != "") {
+			t.Errorf("overflowKey(%q) = %q %v, want %q", key, got, ok, want)
+		}
+	}
 }
