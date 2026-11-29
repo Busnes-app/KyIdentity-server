@@ -36,7 +36,10 @@ func migrateTerminationGrantsWith(tx *sql.Tx, now string, triggerSQL func(tenanc
 	spent := func(org string) string {
 		return `EXISTS(SELECT 1 FROM termination_grants g WHERE g.org_id=` + org + `.id AND g.holder_id=` + org + `.account_holder_user_id AND g.revision=` + org + `.revision AND g.consumed)`
 	}
+	refusals := tenancyRefusals(now)
 	for _, t := range []tenancyTrigger{
+		{"termination_grants_org_exists", "BEFORE INSERT", "termination_grants", refusals["org_missing"], msgOrgMissing},
+		{"termination_grants_org_immutable", "BEFORE UPDATE OF org_id", "termination_grants", refusals["org_changed"], msgOrgChanged},
 		{"orgs_account_holder_update", "BEFORE UPDATE OF account_holder_user_id", "orgs", `NEW.account_holder_user_id IS DISTINCT FROM OLD.account_holder_user_id AND CASE WHEN NEW.account_holder_user_id IS NULL
  THEN NOT (NEW.status='deleted' AND (OLD.status='deletion_scheduled' OR ` + holderErasedSQL + ` AND (OLD.status='active' OR OLD.status='suspended' AND ` + spent("OLD") + `)))
  ELSE NOT EXISTS(SELECT 1 FROM users u WHERE u.id=NEW.account_holder_user_id AND u.org_id=NEW.id AND ` + liveHolder("u") + `) END`, msgHolderNotLive},
@@ -48,7 +51,7 @@ func migrateTerminationGrantsWith(tx *sql.Tx, now string, triggerSQL func(tenanc
  OR (NEW.immediate) <> (NOT ` + otherLiveSQL("NEW.org_id", "NEW.holder_user_id") + `)`, msgErasureAskCustomer},
 	} {
 		if postgres {
-			fmt.Fprintf(&b, "DROP TRIGGER %s ON %s;\nDROP FUNCTION %s();\n", t.name, t.table, t.name)
+			fmt.Fprintf(&b, "DROP TRIGGER IF EXISTS %s ON %s;\nDROP FUNCTION IF EXISTS %s();\n", t.name, t.table, t.name)
 		} else {
 			fmt.Fprintf(&b, "DROP TRIGGER IF EXISTS %s;\n", t.name)
 		}

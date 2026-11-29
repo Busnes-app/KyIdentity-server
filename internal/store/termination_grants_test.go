@@ -76,6 +76,8 @@ func TestTerminationGrantSingleUseAndRollback(t *testing.T) {
 		t.Fatal("no grant")
 	}
 	refused(t, s, msgErasureAskCustomer, `INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES('proof-org','proof-org-holder',TRUE,CURRENT_TIMESTAMP)`)
+	newTestOrg(t, s, "other-proof-org", "suspended")
+	refused(t, s, msgOrgChanged, `UPDATE termination_grants SET org_id='other-proof-org' WHERE org_id='proof-org'`)
 	rollback := errors.New("rollback test transaction")
 	now := rowTime()
 	err := s.inTx(func(tx *sql.Tx) error {
