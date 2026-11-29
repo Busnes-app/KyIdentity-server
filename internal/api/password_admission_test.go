@@ -36,4 +36,10 @@ func TestHostedIPv6PasswordBudgetIsShared(t *testing.T) {
 	if rr := anonPostFrom(t, other, "[2001:db8:43::1]", paths[0], invalid); rr.Code != http.StatusBadRequest {
 		t.Fatalf("another prefix hit the first prefix's budget: %d", rr.Code)
 	}
+	for range preAuthIPv6Burst {
+		anonPostFrom(t, srv, "[2001:db8:44::1]", paths[0], invalid)
+	}
+	if rr := anonPostFrom(t, other, "[2001:db8:44:1::1]", paths[0], invalid); rr.Code != http.StatusBadRequest {
+		t.Fatalf("requests refused by the /64 limiter spent the /48 budget: %d", rr.Code)
+	}
 }
