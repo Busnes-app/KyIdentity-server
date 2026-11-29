@@ -636,8 +636,16 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Today's store code reads users.mailbox_address (version 12); the upgrade keeps it.
+	// Today's store code reads users.mailbox_address (version 12) and writes admin_since
+	// (version 23); the upgrade keeps them.
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN mailbox_address TEXT`); err != nil {
+		t.Fatal(err)
+	}
+	colType := "DATETIME"
+	if s.postgres {
+		colType = "TIMESTAMPTZ"
+	}
+	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN admin_since ` + colType); err != nil {
 		t.Fatal(err)
 	}
 	admin := alertAdmin(t, s, "root")

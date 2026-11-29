@@ -32,31 +32,45 @@ var ErrSecondApprover = errors.New("store: a second staff administrator must app
 // migrateMFAResetRequests is schema version 23: pending requests, when each account became
 // an administrator (existing ones count from now), and which passkeys qualify an approver.
 func migrateMFAResetRequests(tx *sql.Tx) error {
-	var n int
-	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('users') WHERE name='admin_since'`).Scan(&n); err != nil || n == 1 {
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS mfa_reset_requests (
+ user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ requested_by TEXT NOT NULL, created_at DATETIME NOT NULL)`); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS mfa_reset_requests (
- user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
- requested_by TEXT NOT NULL, created_at DATETIME NOT NULL);
-ALTER TABLE users ADD COLUMN admin_since DATETIME;
-ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at TIMESTAMP;`)
-	if err == nil {
-		_, err = tx.Exec(`UPDATE users SET admin_since=? WHERE role='admin'`, time.Now().UTC())
+	// Each column on its own, so a file that already has some still gets the rest.
+	for _, c := range [][3]string{
+		{"users", "admin_since", "DATETIME"},
+		{"webauthn_credentials", "self_enrolled", "BOOLEAN NOT NULL DEFAULT FALSE"},
+		{"webauthn_credentials", "signed_in_at", "TIMESTAMP"},
+	} {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, c[0], c[1]).Scan(&n); err != nil {
+			return err
+		}
+		if n == 1 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` ` + c[2]); err != nil {
+			return err
+		}
+		if c[1] == "admin_since" {
+			if _, err := tx.Exec(`UPDATE users SET admin_since=? WHERE role='admin'`, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
 	}
-	return err
+	return nil
 }
 
 func migrateMFAResetRequestsPostgres(tx *sql.Tx) error {
-	_, err := tx.Exec(`CREATE TABLE mfa_reset_requests (
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS mfa_reset_requests (
  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  requested_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL);
-ALTER TABLE users ADD COLUMN admin_since TIMESTAMPTZ;
-ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at TIMESTAMPTZ;`)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_since TIMESTAMPTZ;
+ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS self_enrolled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS signed_in_at TIMESTAMPTZ;`)
 	if err == nil {
-		_, err = tx.Exec(`UPDATE users SET admin_since=? WHERE role='admin'`, time.Now().UTC())
+		_, err = tx.Exec(`UPDATE users SET admin_since=? WHERE role='admin' AND admin_since IS NULL`, time.Now().UTC())
 	}
 	return err
 }
