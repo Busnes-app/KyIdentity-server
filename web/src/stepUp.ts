@@ -59,7 +59,7 @@ export async function verifyStepUp(
     if (reply.kind === 'challenge') {
       const challenge = reply;
       const assertion = challenge.method === 'webauthn'
-        ? await getPasskeyAssertion(challenge.passkey, signal) : undefined;
+        ? await getPasskeyAssertion(challenge.passkey, signal, credentials.password ? 'preferred' : 'required') : undefined;
       if (challenge.method === 'push') showPush(challenge.matchDigits);
       do {
         check();

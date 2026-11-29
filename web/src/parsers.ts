@@ -292,6 +292,7 @@ export function parseBeginRegistration(value: unknown): BeginRegistration {
     userHandle: str(o, 'userHandle'),
     username: str(o, 'username'),
     excludeCredentials: strArray(o.excludeCredentials),
+    ...(o.signIn === true ? { signIn: true } : {}),
   };
 }
 

@@ -62,8 +62,25 @@ func (h *AuthHandler) stepUpMethods(userID, operation string) ([]string, error) 
 	return methods, nil
 }
 
+func (h *AuthHandler) hostedStepUp(user *store.User) (bool, error) {
+	if user.PasswordHash != "" {
+		return false, nil
+	}
+	return h.store.Org(user.Org()).IsHostedPasskeyOnly(user.ID)
+}
+
 func (h *AuthHandler) StepUpMethods(w http.ResponseWriter, r *http.Request) {
-	methods, err := h.stepUpMethods(GetUserFromContext(r.Context()).ID, stepUpOperation(r.URL.Query().Get("operation")))
+	user := GetUserFromContext(r.Context())
+	hosted, err := h.hostedStepUp(user)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if hosted {
+		writeStepUpJSON(w, map[string]any{"methods": []string{"webauthn"}, "passwordless": true})
+		return
+	}
+	methods, err := h.stepUpMethods(user.ID, stepUpOperation(r.URL.Query().Get("operation")))
 	if err != nil {
 		stepUpInternalError(w)
 		return
@@ -80,8 +97,14 @@ type stepUpRequest struct {
 
 func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *WebAuthnHandler) {
 	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
+	hosted, err := h.hostedStepUp(user)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
 	var req stepUpRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" || !validStepUpOperation(req.Operation) {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validStepUpOperation(req.Operation) ||
+		(hosted && (req.Password != "" || req.Method != "webauthn")) || (!hosted && req.Password == "") {
 		if argonBusy(w, auth.DummyVerifyContext(r.Context(), req.Password)) {
 			return
 		}
@@ -111,13 +134,16 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		http.Error(w, `{"error":"account_locked"}`, 429)
 		return
 	}
-	valid, err := auth.VerifyPasswordContext(r.Context(), req.Password, user.PasswordHash)
-	if argonBusy(w, err) {
-		return
-	}
-	if err != nil || !valid {
-		h.stepUpFailure(w, r, "bad_password")
-		return
+	var valid bool
+	if !hosted {
+		valid, err = auth.VerifyPasswordContext(r.Context(), req.Password, user.PasswordHash)
+		if argonBusy(w, err) {
+			return
+		}
+		if err != nil || !valid {
+			h.stepUpFailure(w, r, "bad_password")
+			return
+		}
 	}
 	primaryAt := time.Now().UTC()
 	req.Operation = stepUpOperation(req.Operation)
@@ -268,7 +294,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		http.Error(w, `{"error":"push_denied","error_description":"Approval was denied or expired; restart re-authentication"}`, 400)
 		return
 	case "webauthn":
-		if err := wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion); err != nil {
+		if err := wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, user.PasswordHash == ""); err != nil {
 			if err := h.store.FailStepUpChallenge(c.TokenHash); err != nil {
 				stepUpInternalError(w)
 				return
@@ -296,7 +322,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 	writeStepUpJSON(w, map[string]any{"kind": "grant", "stepUpToken": req.ChallengeToken, "expiresAt": c.ExpiresAt})
 }
 
-func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req finishLoginRequest) error {
+func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req finishLoginRequest, requireUV bool) error {
 	cred, err := h.store.GetWebAuthnCredential(userID, req.CredentialID)
 	if err != nil {
 		return err
@@ -315,6 +341,9 @@ func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req fi
 	ad, err := webauthn.VerifyAssertion(webauthn.AssertionInput{CredentialID: credentialID, UserHandle: []byte(userID), AuthenticatorData: authData, ClientDataJSON: clientData, Signature: signature, PublicKeySPKI: key, Challenge: challenge, Origin: h.origin, RPID: h.rpID, StoredSignCount: cred.SignCount, BackupEligible: cred.BackupEligible})
 	if err != nil {
 		return err
+	}
+	if requireUV && !ad.UserVerified() {
+		return errors.New("passkey must verify the user")
 	}
 	return h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), false, time.Now().UTC())
 }

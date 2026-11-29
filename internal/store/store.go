@@ -1207,12 +1207,18 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	// The org must be active, or this be its one export-only exception.
 	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR users.password_hash=?)
  AND (o.status='active' OR ` + exportOnlySQL("users", "o") + `))`
+	args := []any{sess.UserID, sess.ProvenPasswordHash, sess.ProvenPasswordHash}
+	if sess.ProvenHostedPasskey != "" {
+		eligible += ` AND EXISTS(SELECT 1 FROM users JOIN webauthn_credentials c ON c.user_id=users.id
+ WHERE ` + hostedPasskeyLoginUser + ` AND users.id=? AND c.id=?)`
+		args = append(args, sess.UserID, sess.ProvenHostedPasskey)
+	}
 	query := `INSERT INTO sessions (session_token_hash, ip_address, user_agent, expires_at, created_at, last_active_at, primary_authenticated_at, factor_authenticated_at, factor_method, id, user_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ` + eligible
 	if renew {
 		// enrollment_only starts clear, as on a new session: the fresh login decides it below.
 		query = `UPDATE sessions SET session_token_hash=?, ip_address=?, user_agent=?, expires_at=?, created_at=?, last_active_at=?, primary_authenticated_at=?, factor_authenticated_at=?, factor_method=?, enrollment_only=FALSE WHERE id=? AND user_id=? AND ` + eligible
 	}
-	result, err := tx.Exec(query, sess.SessionTokenHash, sess.IPAddress, sess.UserAgent, sess.ExpiresAt, now, now, sess.PrimaryAuthenticatedAt, sess.FactorAuthenticatedAt, sess.FactorMethod, id, sess.UserID, sess.UserID, sess.ProvenPasswordHash, sess.ProvenPasswordHash)
+	result, err := tx.Exec(query, append([]any{sess.SessionTokenHash, sess.IPAddress, sess.UserAgent, sess.ExpiresAt, now, now, sess.PrimaryAuthenticatedAt, sess.FactorAuthenticatedAt, sess.FactorMethod, id, sess.UserID}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -2397,6 +2403,14 @@ func (s *Store) DeleteWebAuthnCredential(id, userID string, audit *AuditEvent) (
 	if err = preserveCompliantEnrollmentTx(tx, userID, wasCompliant); err != nil {
 		return false, err
 	}
+	var lockedOut bool
+	if err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE id=? AND hosted_passkey AND password_hash=''
+ AND NOT EXISTS(SELECT 1 FROM webauthn_credentials c WHERE c.user_id=users.id))`, userID).Scan(&lockedOut); err != nil {
+		return false, err
+	}
+	if lockedOut {
+		return false, ErrLastCompliantFactor
+	}
 	return true, tx.Commit()
 }
 
@@ -3161,6 +3175,9 @@ func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
 		return err
 	}
 	if err := denyApprovedDeviceCodesTx(tx, userID, ""); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE webauthn_challenges SET used_at=? WHERE user_id=? AND used_at IS NULL`, now, userID); err != nil {
 		return err
 	}
 	// An outstanding activation or reset link is a credential too.

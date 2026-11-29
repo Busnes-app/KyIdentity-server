@@ -698,6 +698,31 @@ After that:
 - Delivery is at least once and unordered. Billing de-duplicates by `event_id` and orders
   by `revision`.
 
+**Hosted passkey holder signup.** On the private platform listener,
+`POST /platform/v1/orgs/passkey` (`orgs:write`) accepts the ordinary org creation body
+and `passkey_grant_hash`. The signup browser creates 32 random bytes and represents
+them as lowercase hex. The private request carries SHA-256 of that hex string,
+also lowercase hex. The holder's login and mailbox must be the same address on a
+configured suite mail domain. The browser opens `/enroll-passkey#grant=…` and KyIdentity
+removes the fragment before starting the ceremony. The grant lasts 30 minutes and
+is spent with credential creation and activation in one transaction. The server
+records the activation time and queues `org.holder_activated` with a new org revision.
+The private platform org response exposes `hosted_holder_activated_at` when present.
+
+- The first credential and later credentials for the passwordless holder use user
+  verification and discoverable credentials. The grant alone never issues a session.
+  A user-verified assertion with a fresh challenge issues the session. The holder can
+  use a user-verified passkey for step-up actions. Email activation and password reset
+  exclude this account type.
+- `POST /platform/v1/orgs/{id}/expire-hosted` (`orgs:write`) carries `revision`,
+  `delete_after` (absolute Unix seconds), and `activated_at` when the holder activated.
+  If there is no activation timestamp, the signup grant must be expired and the holder
+  still pending. The successful transition queues `org.hosted_expired`.
+- `POST /platform/v1/orgs/{id}/resume-hosted` (`orgs:write`) carries the same
+  `delete_after` plus a new revision. It can complete an accepted conversion after
+  the previous deadline while the org still exists. It applies only to the exact
+  hosted expiry, respects restore and erasure holds, and queues `org.resumed`.
+
 **Email availability before checkout** (*amended 29 Nov 2026, owner*; billing design
 question 7 (b)). Billing's worker asks before it mails a buyer, so a taken address gets
 "sign in instead" and no checkout link. The browser never learns the answer.

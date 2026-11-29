@@ -6,6 +6,7 @@ import { getPasskeyAssertion, isPasskeySupported } from '../webauthn';
 import type { User } from '../types';
 import { ScanFace, RefreshCw, AlertCircle, LogIn } from 'lucide-react';
 import { AuthFrame } from './AuthFrame';
+import { hostedPasskeyLogin } from '../hostedPasskey';
 
 interface LoginViewProps {
   onLoginSuccess: (user: User) => void;
@@ -39,6 +40,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [authorizationRestarted, setAuthorizationRestarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hostedPasskey, setHostedPasskey] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void apiJson('/api/auth/hosted-passkey/enabled', parseSuccess)
+      .then(() => { if (active) setHostedPasskey(true); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   // MFA State
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -217,6 +226,23 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     }
   };
 
+  const signInWithHostedPasskey = async () => {
+    if (!username.trim()) {
+      setError('Enter your Zentri address to continue with a passkey.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const resp = await hostedPasskeyLogin({ address: username, interaction: interaction ?? '' });
+      if (resp.success) finishLogin(resp.user, resp.restartAuthorization);
+    } catch (err) {
+      setError(errorMessage(err, 'Could not sign in with this passkey'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const submitPasskey = async () => {
     setError(null);
     setLoading(true);
@@ -349,6 +375,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             {loading ? spinner : <LogIn aria-hidden="true" />}
             <span>Sign in</span>
           </button>
+          {hostedPasskey && isPasskeySupported() && (
+            <button type="button" className="ky-auth-link" onClick={signInWithHostedPasskey}
+              disabled={loading || Boolean(interaction && !interactionDetails)}>Sign in with a passkey</button>
+          )}
           {!interaction && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
         </form>
       )}

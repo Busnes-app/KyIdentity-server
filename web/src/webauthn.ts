@@ -29,6 +29,7 @@ export interface BeginRegistration {
   userHandle: string;
   username: string;
   excludeCredentials: string[];
+  signIn?: boolean;
 }
 
 export interface FinishRegistration {
@@ -58,7 +59,9 @@ export async function createPasskey(opts: BeginRegistration): Promise<FinishRegi
       // Attestation is not trusted server-side, so requesting it would only add a
       // consent prompt for data nobody acts on.
       attestation: 'none',
-      authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
+      authenticatorSelection: opts.signIn
+        ? { userVerification: 'required', residentKey: 'required' }
+        : { userVerification: 'preferred', residentKey: 'preferred' },
       excludeCredentials: opts.excludeCredentials.map((id) => ({
         type: 'public-key' as const,
         id: fromBase64Url(id),
@@ -88,9 +91,10 @@ export interface FinishAssertion {
   authenticatorData: string;
   clientDataJSON: string;
   signature: string;
+  userHandle?: string;
 }
 
-export async function getPasskeyAssertion(opts: BeginLogin, signal?: AbortSignal): Promise<FinishAssertion> {
+export async function getPasskeyAssertion(opts: BeginLogin, signal?: AbortSignal, verification: UserVerificationRequirement = 'preferred'): Promise<FinishAssertion> {
   const credential = await navigator.credentials.get({
     signal,
     publicKey: {
@@ -100,7 +104,7 @@ export async function getPasskeyAssertion(opts: BeginLogin, signal?: AbortSignal
         type: 'public-key' as const,
         id: fromBase64Url(id),
       })),
-      userVerification: 'preferred',
+      userVerification: verification,
       timeout: 120_000,
     },
   });
@@ -114,5 +118,6 @@ export async function getPasskeyAssertion(opts: BeginLogin, signal?: AbortSignal
     authenticatorData: toBase64Url(response.authenticatorData),
     clientDataJSON: toBase64Url(response.clientDataJSON),
     signature: toBase64Url(response.signature),
+    ...(response.userHandle ? { userHandle: toBase64Url(response.userHandle) } : {}),
   };
 }

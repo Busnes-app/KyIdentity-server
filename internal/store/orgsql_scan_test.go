@@ -158,6 +158,9 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
+	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",
+
 	"Store.CreateWebAuthnCredential":                "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
 	"migrateMFAResetRequests":                       "migration: adds the table and columns, admin_since for every org's administrators",
 	"migrateMFAResetRequestsPostgres":               "migration: adds the table and columns, admin_since for every org's administrators",
@@ -317,6 +320,11 @@ var orgSQLAllowlist = map[string]string{
 // single-tenant org without one. Outside the store each call site is listed here, keyed
 // "file:function", so a handler cannot reach a user by a request-chosen name or ID.
 var preOrgCallers = map[string]string{
+	"internal/api/hosted_passkey.go:WebAuthnHandler.beginHostedPasskey":       "resolve the holder from a live signup grant",
+	"internal/api/hosted_passkey.go:WebAuthnHandler.activateHostedPasskey":    "resolve the holder from a live signup grant before the bound registration",
+	"internal/api/hosted_passkey.go:WebAuthnHandler.beginHostedPasskeyLogin":  "passwordless login before an org is known",
+	"internal/api/hosted_passkey.go:WebAuthnHandler.finishHostedPasskeyLogin": "verify the credential and its signed challenge before getting a session",
+
 	"cmd/kyidentity/main.go:bootstrapAdmin":                                      "operator bootstrap; default org in single-tenant mode, staff org in multi-tenant mode",
 	"cmd/kyidentity/main.go:clearFirstRunPasswordFile":                           "operator start-up: the first-run administrator, by username",
 	"internal/api/alert_handlers.go:AlertHandler.PutSettings":                    "a recipient named by username must be in the caller's org (checked)",
@@ -338,7 +346,7 @@ var preOrgCallers = map[string]string{
 }
 
 func TestPreOrgCallers(t *testing.T) {
-	preOrg := map[string]bool{"PrincipalByID": true, "GetUserByUsername": true, "GetUserByEmail": true, "DefaultOrg": true}
+	preOrg := map[string]bool{"PrincipalByID": true, "GetUserByUsername": true, "GetUserByEmail": true, "DefaultOrg": true, "HostedPasskeyHolder": true, "HostedPasskeyUser": true}
 	seen := map[string]bool{}
 	fset := token.NewFileSet()
 	for _, dir := range []string{"../../cmd", "../../internal"} {
