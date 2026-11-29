@@ -619,13 +619,20 @@ func (p *PlatformStore) DeleteOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 
 // TerminateOrg is the holder's immediate termination through billing (tenancy design,
 // "Immediate termination"): Delete everything's holder-alone transaction, members or not.
-// The caller has checked the holder's token in tx, which needs an active org.
-func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string) (*PlatformOrg, error) {
+// Without a grant, the caller must have checked the active holder's access token in tx.
+func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, grant string) (*PlatformOrg, error) {
+	wantStatus := "active"
+	if grant != "" {
+		if err := consumeTerminationGrantTx(tx, now, id, grant); err != nil {
+			return nil, err
+		}
+		wantStatus = "suspended"
+	}
 	o, err := platformOrgTx(tx, id)
 	if err != nil {
 		return nil, err
 	}
-	if o.Status != "active" || o.AccountHolderUserID == "" {
+	if o.Status != wantStatus || o.AccountHolderUserID == "" {
 		return nil, ErrOrgState
 	}
 	// The other members stop being live first, so the holder-alone path applies; they are

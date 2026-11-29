@@ -43,6 +43,7 @@ var migrations = []migration{
 	{version: 21, name: "oauth_client_signing_alg", up: migrateOAuthClientSigningAlg, pgUp: migrateOAuthClientSigningAlgPostgres},
 	{version: 22, name: "suite_group_revisions", up: migrateSuiteGroupRevisions, pgUp: migrateSuiteGroupRevisionsPostgres},
 	{version: 23, name: "mfa_reset_requests", up: migrateMFAResetRequests, pgUp: migrateMFAResetRequestsPostgres},
+	{version: 24, name: "termination_grants", up: migrateTerminationGrants, pgUp: migrateTerminationGrantsPostgres},
 }
 
 // migrateOAuthClientSigningAlg records the per-client JWS signing algorithm preference

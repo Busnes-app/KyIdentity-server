@@ -765,26 +765,37 @@ access and deletes active account data immediately". Delete everything does that
 holder alone, and the billing API only after a grace of at least 7 days.
 
 - `POST /platform/v1/orgs/{id}/terminate`, scope `orgs:delete`, with
-  `KyIdentity-Holder-Token` checked exactly as on member writes (same client, same checks
-  in the write's transaction, same `403 holder_token_invalid` and
+  `KyIdentity-Holder-Token` on an active org checked exactly as on member writes (same client,
+  same checks in the write's transaction, same `403 holder_token_invalid` and
   `503 portal_client_not_configured`, and the same per-org rate limit). The billing token
   alone deletes nothing at once: a stolen billing token still needs the 7-day grace.
-- The owner asked for `active` or `suspended`. Only `active` works: suspension revokes
-  every grant and a suspended org signs nobody in, so a suspended org's holder has no token
-  to send, and the holder check refuses (`403 holder_token_invalid`), as it does for a
-  deleted org. A suspended org's termination stays with staff or the scheduled path until
-  the owner decides otherwise (open question: let billing alone terminate a suspended org,
-  which gives up the protection above, or keep this).
+- **Suspended holders (owner decision, 29 Nov 2026).** Suspension still ends all normal access.
+  `POST /api/auth/termination/request` with `{"email"}` is multi-tenant only and uses the
+  same mailbox verification as activation resend: a generic `200 {"success":true}` before
+  lookup, and delivery only to the current holder's sign-in address on file. The mail carries
+  a code, not a sign-in link. The request is limited per IP (5, refilling at 1 per 20 seconds)
+  and per eligible holder (3, refilling at 3 per hour). Requests reaching the handler are
+  audited even when denied. Each issuance commits its own audit record and queues a notice
+  for every active staff administrator; neither contains the code or the requested address.
+- The `kyt_` grant goes in `KyIdentity-Holder-Token` only on `/terminate`, alongside the
+  billing bearer with `orgs:delete`. The active path still requires its normal holder token.
+  The grant lasts 10 minutes, is stored hashed, and a new one replaces the old one. Its org,
+  holder, sign-in address and org revision must still match at redemption. A restore clears
+  it. Redemption requires a suspended customer org and consumes the grant in the same
+  transaction that deletes the org. No sign-in, member operation, read, or resume accepts it.
 - One transaction, Delete everything's holder-alone path: the other members are disabled
   first so that none is live, an `org_erasures` row with `immediate` set records the
   holder's request, then every member is offboarded (`user.erased`, `user.deleted`,
   back-channel logouts, tombstones) and the org's rows are deleted under the existing
-  `holder_erased` trigger path. No trigger changes. The audit row is the platform row
-  `platform.org_terminated` naming the token, with the row counts, and `org.deleted` is
+  `holder_erased` trigger path. Migration 24 permits that path from `suspended` only for
+  an immediate erasure with a grant consumed in the same transaction. The platform audit
+  row `platform.org_terminated` names the billing token and row counts, and `org.deleted` is
   queued. The answer is the org as `GET /orgs/{id}` shows it, `status: deleted`.
-- Idempotent per `Idempotency-Key`, like every platform write. After success the holder no
-  longer exists, so a new call cannot pass the holder check: billing reads the outcome from
-  `org.deleted` or `GET /orgs/{id}`.
+- Idempotent per `Idempotency-Key`, like every platform write. A grant's successful
+  response can be replayed only with the same billing token, key, request and grant; this
+  returns the stored receipt, not a second redemption or a live read. After success a new
+  call cannot pass the holder check. Billing can also read the outcome from `org.deleted`
+  or `GET /orgs/{id}`.
 - Members get no notice mail: their addresses go in the same transaction. The portal warns
   the holder before it asks.
 
@@ -1820,6 +1831,7 @@ Tables this spec adds (the tenancy migration, both backends):
 | `platform_requests` | P | Idempotency records, keyed by token and kept 30 days. Stored responses hold IDs and states only (member writes answer `{user_id, status}`), so no user data outlives a deleted org here. |
 | `platform_events` | P | Outbox to billing. `org_id` is a plain reference with no FK, because `org.deleted` must still be delivered after the org's rows are gone. Bodies carry no personal data (see Events back to billing). Delivered rows are removed after 30 days. |
 | `org_erasures` | P | A holder's Delete everything request (amendment). Opaque IDs only, never changed or deleted, and it must outlive the org's rows, which its trigger path deletes. |
+| `termination_grants` | O | One hashed grant per suspended org (migration 24). Deleted with the org and cleared on restore. |
 | `erased_subjects` | P | Tombstones of erased subjects, listed by `GET /api/suite/erased`. Opaque IDs only, never changed or deleted. |
 | `org_storage` | O | Each app's reported bytes and grant for one org (Org storage pool). `org_id` is in its key; removed with the org. Byte counts only. |
 

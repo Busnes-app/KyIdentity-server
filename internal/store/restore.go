@@ -45,6 +45,7 @@ var restoredCleared = []string{
 	"step_up_challenges",
 	"step_up_tokens",
 	"account_tokens",
+	"termination_grants",
 	"device_pairing_tokens",
 	"login_failures",
 	"mfa_reset_requests",
