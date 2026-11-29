@@ -48,7 +48,7 @@ func TestPlatformWritesDoNotHoldTheWriterLockAcrossMail(t *testing.T) {
 	ps.h = api.routes()
 
 	id := ps.create("l1", "l1@example.test")["id"].(string)
-	ps.activate("l1@example.test")
+	ps.holderToken(id, ps.activate("l1@example.test"))
 	code, out, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+id+"/members", "m1", `{"email":"m1@example.test","name":"M1"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("add member: %d %s", code, raw)
@@ -72,7 +72,7 @@ func TestPlatformWritesDoNotHoldTheWriterLockAcrossMail(t *testing.T) {
 	}
 }
 
-// Onboarding in many orgs at once (create the org, invite a member, activate the holder),
+// Onboarding in many orgs at once (create the org, activate the holder, invite a member),
 // with more flows than the pool has connections and mail that is slow to answer, finishes
 // with every write answered and no long wait for the writer lock. Before KI-2 a platform
 // write held the lock while it waited for a second connection: waits reached lock_timeout.
@@ -98,6 +98,7 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 	const bound = 2 * time.Second
 	flows := runtime.NumCPU() + 12 // more than the write pool's NumCPU()+4 connections
 	var wg sync.WaitGroup
+	var holderMu sync.Mutex
 	errs := make(chan string, flows*3)
 	slowest := make(chan time.Duration, flows*2)
 	start := make(chan struct{})
@@ -108,31 +109,39 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 			<-start
 			ref, holder := fmt.Sprintf("c%d", i), fmt.Sprintf("c%d@example.test", i)
 			began := time.Now()
-			code, out, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs", "create-"+ref, orgBody(ref, holder, 1, ""))
+			code, out, raw := ps.callHolder(ps.billing, "POST", "/platform/v1/orgs", "create-"+ref, orgBody(ref, holder, 1, ""), "")
 			slowest <- time.Since(began)
 			if code != http.StatusCreated {
 				errs <- fmt.Sprintf("create %s: %d %s", ref, code, raw)
-				return
-			}
-			began = time.Now()
-			code, _, raw = ps.call(ps.portal, "POST", "/platform/v1/orgs/"+out["id"].(string)+"/members", "add-"+ref,
-				fmt.Sprintf(`{"email":"m%d@example.test","name":"M%d"}`, i, i))
-			slowest <- time.Since(began)
-			if code != http.StatusCreated {
-				errs <- fmt.Sprintf("add member %s: %d %s", ref, code, raw)
 				return
 			}
 			// Activation pays an Argon2id hash; a busy slot is retried, it is not what is measured.
 			for try := 0; ; try++ {
 				rr := anonPostFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 10+i%240), "/api/auth/activate", map[string]string{"token": ps.activationLinkAsync(holder), "password": "correct-horse-battery"})
 				if rr.Code == http.StatusOK {
-					return
+					break
 				}
 				if rr.Code != http.StatusServiceUnavailable || try == 20 {
 					errs <- fmt.Sprintf("activate %s: %d %s", ref, rr.Code, rr.Body.String())
 					return
 				}
 				time.Sleep(100 * time.Millisecond)
+			}
+			org := out["id"].(string)
+			u, err := ps.db.GetUserByEmail(holder)
+			if err != nil || u == nil {
+				errs <- fmt.Sprintf("holder %s: %v", ref, err)
+				return
+			}
+			holderMu.Lock() // holderToken writes the suite's map
+			token, _, _ := ps.holderToken(org, u)
+			holderMu.Unlock()
+			began = time.Now()
+			code, _, raw = ps.callHolder(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members", "add-"+ref,
+				fmt.Sprintf(`{"email":"m%d@example.test","name":"M%d"}`, i, i), token)
+			slowest <- time.Since(began)
+			if code != http.StatusCreated {
+				errs <- fmt.Sprintf("add member %s: %d %s", ref, code, raw)
 			}
 		}()
 	}

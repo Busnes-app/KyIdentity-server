@@ -133,3 +133,37 @@ func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 		t.Fatal("a new bucket was refused after the old ones refilled and were swept")
 	}
 }
+
+// Only per-address limits share the overflow bucket at the cap; a limit keyed on an
+// account (here the password-reset mail limit) keeps its own ceiling and is refused, in
+// memory and in the shared table alike.
+func TestOverflowNeverWidensAccountLimits(t *testing.T) {
+	m := replicaLimiters(t, 1)[0]
+	clock := time.Now()
+	m.now = func() time.Time { return clock }
+	m.maxLimiters = 3
+	for _, k := range []string{"a:1", "a:2", "a:3"} {
+		m.allowRateLimit(k, 1, 0)
+	}
+	m.sweepLimiters() // the shared table is now full
+	m.maxLimiters = 1 << 20
+	if m.allowRateLimit("reset:fresh-account", 3, 1.0/3600) {
+		t.Fatal("a reset for an untracked account was admitted at the shared cap")
+	}
+	if !m.allowRateLimit("login:198.51.100.7", 3, 1) {
+		t.Fatal("a per-address limit did not use the overflow bucket")
+	}
+
+	local := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
+	local.now = m.now
+	local.maxLimiters = 3
+	for _, k := range []string{"a:1", "a:2", "a:3"} {
+		local.allowRateLimit(k, 1, 0) // spent and never refilled: live
+	}
+	if local.allowRateLimit("reset:fresh-account", 3, 1.0/3600) {
+		t.Fatal("a reset for an untracked account was admitted at the in-memory cap")
+	}
+	if !local.allowRateLimit("login:198.51.100.7", 3, 1) {
+		t.Fatal("a per-address limit did not use the in-memory overflow bucket")
+	}
+}

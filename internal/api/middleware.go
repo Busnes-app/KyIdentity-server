@@ -28,18 +28,25 @@ const (
 // defaultMaxLimiters caps the bucket map so a stream of distinct clients cannot exhaust
 // memory. At the cap a new bucket replaces a fully refilled one; when a bounded probe finds
 // none, a live bucket is never evicted: the newcomer spends from its limit's overflow
-// bucket instead (overflowKey).
+// bucket instead when the limit is per address (overflowKey).
 const defaultMaxLimiters = 100_000
 
 // overflowScale sizes the bucket every newcomer to a limit shares while the table is full.
 // Refusing them all would let one IPv6 /48 lock every first-time visitor out.
 const overflowScale = 64
 
-// overflowKey is the shared bucket of key's limit ("login:192.0.2.1" -> "login:overflow").
-// There is one per limit name, so these few keys may pass the cap.
-func overflowKey(key string) string {
-	name, _, _ := strings.Cut(key, ":")
-	return name + ":overflow"
+// overflowKey is the shared bucket of a per-address limit ("login:192.0.2.1" ->
+// "login:overflow"); there is one per limit name, so these few keys may pass the cap. A
+// limit keyed on an account or a client has none ("", false): its budget is a ceiling
+// for that account, so at the cap it is refused, never widened.
+func overflowKey(key string) (string, bool) {
+	name, id, _ := strings.Cut(key, ":")
+	if _, err := netip.ParseAddr(id); err != nil {
+		if _, err := netip.ParsePrefix(id); err != nil {
+			return "", false
+		}
+	}
+	return name + ":overflow", true
 }
 
 // limiterEvictionProbe bounds the buckets inspected per refused-at-capacity request, so a
@@ -314,7 +321,10 @@ func (m *MiddlewareManager) allowRateLimit(key string, maxTokens, refillRate flo
 	// request rather than waving it through.
 	ok, err := m.store.AllowRate(key, maxTokens, refillRate, now, !m.sharedFull.Load())
 	if errors.Is(err, store.ErrNoBucket) {
-		ok, err = m.store.AllowRate(overflowKey(key), maxTokens*overflowScale, refillRate*overflowScale, now, true)
+		ok, err = false, nil
+		if ov, shared := overflowKey(key); shared {
+			ok, err = m.store.AllowRate(ov, maxTokens*overflowScale, refillRate*overflowScale, now, true)
+		}
 	}
 	if err != nil {
 		log.Printf("rate limit: refusing, the shared limiter is unavailable: %v", err)
@@ -341,9 +351,9 @@ func (m *MiddlewareManager) allowLocal(key string, maxTokens, refillRate float64
 	limiter, exists := m.rateLimiters[key]
 	if !exists {
 		// Keep live buckets at capacity: evicting them would reset an attacker's allowance.
-		if ov := overflowKey(key); key != ov && len(m.rateLimiters) >= m.maxLimiters && !m.evictRefilledLocked(now) {
+		if ov, shared := overflowKey(key); !strings.HasSuffix(key, ":overflow") && len(m.rateLimiters) >= m.maxLimiters && !m.evictRefilledLocked(now) {
 			m.rateLimitersMutex.Unlock()
-			return m.allowLocal(ov, maxTokens*overflowScale, refillRate*overflowScale, now)
+			return shared && m.allowLocal(ov, maxTokens*overflowScale, refillRate*overflowScale, now)
 		}
 		limiter = &RateLimiter{tokens: maxTokens, maxTokens: maxTokens, refillRate: refillRate, lastRefill: now}
 		m.rateLimiters[key] = limiter
