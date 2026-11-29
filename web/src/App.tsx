@@ -26,6 +26,7 @@ import { AdminAccessRequests } from './components/AdminAccessRequests';
 import { AdminAlerts } from './components/AdminAlerts';
 import { OrgPicker } from './components/OrgPicker';
 import { AccountLinkView } from './components/AccountLinkView';
+import { HostedPasskeySignup } from './components/HostedPasskeySignup';
 import { PasswordChangeRequired } from './components/PasswordChangeRequired';
 import { LicenseFooter } from './components/LicenseFooter';
 import { SessionUnavailable } from './components/SessionUnavailable';
@@ -49,6 +50,7 @@ export const App: React.FC = () => {
     else window.location.hash = hashFor(tab);
   };
   useEffect(() => {
+    if (window.location.pathname === '/enroll-passkey') return;
     const sync = () => {
       const tab = tabFromHash(window.location.hash);
       // A moved or unknown hash is rewritten in place, not added to history.
@@ -106,6 +108,8 @@ export const App: React.FC = () => {
     setActiveTab('dashboard');
   };
   const logoutAlert = logoutFailed && <div className="alert-box error" role="alert"><p>Sign-out did not reach the server, so this browser is still signed in. Check the connection and sign out again.</p></div>;
+
+  if (window.location.pathname === '/enroll-passkey') return <HostedPasskeySignup />;
 
   if (loading) {
     return (

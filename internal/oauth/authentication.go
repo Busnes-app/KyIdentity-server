@@ -4,7 +4,7 @@ import "github.com/Busnes-app/kyidentity-server/internal/store"
 
 // These context classes describe KyIdentity's verified login flow, not a NIST AAL
 // or a guarantee about hardware key storage. Recovery never claims ordinary MFA.
-func addAuthenticationClaims(claims map[string]any, evidence store.AuthenticationEvidence) {
+func addAuthenticationClaims(claims map[string]any, evidence store.AuthenticationEvidence, passwordless bool) {
 	if evidence.PrimaryAuthenticatedAt == nil {
 		return
 	}
@@ -16,6 +16,9 @@ func addAuthenticationClaims(claims map[string]any, evidence store.Authenticatio
 			methods = append(methods, "otp", "mfa")
 			context = "urn:kysignon:acr:mfa"
 		case "push", "webauthn":
+			if passwordless && evidence.FactorMethod == "webauthn" {
+				methods = methods[:0]
+			}
 			methods = append(methods, "urn:kysignon:amr:"+evidence.FactorMethod, "mfa")
 			context = "urn:kysignon:acr:mfa"
 		case "recovery":

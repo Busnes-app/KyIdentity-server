@@ -67,6 +67,8 @@ type Session struct {
 	// ProvenPasswordHash, when set, creates the session only while the account still has
 	// the password the sign-in proved. Not persisted.
 	ProvenPasswordHash string `json:"-"`
+	// ProvenHostedPasskey must still belong to a passwordless account when a session starts.
+	ProvenHostedPasskey string `json:"-"`
 }
 
 type PairedSystem struct {

@@ -320,6 +320,10 @@ func (h *AuthHandler) loginRefusal(user *store.User, source string) (string, err
 }
 
 func (h *AuthHandler) createSessionAndRespond(w http.ResponseWriter, r *http.Request, user *store.User, evidence store.AuthenticationEvidence, interactionHash string) {
+	h.respondWithSession(w, r, user, evidence, interactionHash, "")
+}
+
+func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request, user *store.User, evidence store.AuthenticationEvidence, interactionHash, hostedPasskeyID string) {
 	rawToken, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
@@ -340,6 +344,7 @@ func (h *AuthHandler) createSessionAndRespond(w http.ResponseWriter, r *http.Req
 		UserAgent:              ua,
 		ExpiresAt:              expiresAt,
 		ProvenPasswordHash:     user.PasswordHash,
+		ProvenHostedPasskey:    hostedPasskeyID,
 	}
 
 	restartAuthorization := false

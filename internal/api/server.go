@@ -182,6 +182,21 @@ func (s *Server) routes() *http.ServeMux {
 		webauthnH.FinishLogin(w, r, authH)
 	})))
 
+	if s.cfg.Tenancy == "multi" {
+		mux.HandleFunc("GET /api/auth/hosted-passkey/enabled", func(w http.ResponseWriter, _ *http.Request) {
+			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true})
+		})
+		passkeyRoute := func(path string, fn http.HandlerFunc) {
+			mux.Handle("POST /api/auth/hosted-passkey/"+path, s.middleware.RateLimit("hosted_passkey", 15, 0.3)(preAuth(fn)))
+		}
+		passkeyRoute("enroll/begin", webauthnH.beginHostedPasskey)
+		passkeyRoute("enroll/finish", webauthnH.activateHostedPasskey)
+		passkeyRoute("login/begin", webauthnH.beginHostedPasskeyLogin)
+		passkeyRoute("login/finish", func(w http.ResponseWriter, r *http.Request) {
+			webauthnH.finishHostedPasskeyLogin(w, r, authH)
+		})
+	}
+
 	// Native device routes authenticate with a short-lived pairing token or enrolled device key.
 	mux.Handle("POST /api/notifications/native/register", s.middleware.RateLimit("device_reg", 10, 0.2)(http.HandlerFunc(devH.RegisterNativeDevice)))
 	mux.Handle("PUT /api/notifications/native/devices/{id}/push-token", s.middleware.RateLimit("push_token", 10, 0.2)(http.HandlerFunc(devH.RefreshNativeDevicePushToken)))

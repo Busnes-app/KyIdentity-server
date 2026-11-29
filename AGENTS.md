@@ -241,6 +241,18 @@ that a KyIdentity login credential must live in KyAuth's device-local `totp_vaul
 than the KyPasswords-synced `passwords_vault.kdbx` is enforced in KyAuth, where the vault is
 chosen.
 
+Hosted passkey signup (multi-tenant only) uses the platform's
+`POST /platform/v1/orgs/passkey` with a browser-generated grant digest. The pending
+holder's sign-in and mailbox address match on a configured suite mail domain. The
+`/enroll-passkey` page enrolls a discoverable, user-verified credential by spending
+the grant, and `/api/auth/hosted-passkey/login/*` signs in through a separate verified
+assertion. Email activation and reset exclude these users. A hosted holder can confirm
+actions and enroll another passkey with user-verified step-up. The last credential
+cannot be removed while it is the account's only sign-in method. The platform
+`expire-hosted` and `resume-hosted` writes bind lifecycle changes to the confirmed
+activation and recorded deletion deadline. The full wire contract is in the
+[tenancy design](docs/superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
+
 # Ponytail, lazy senior dev mode
 
 Use the smallest correct change.
