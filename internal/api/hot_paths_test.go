@@ -94,7 +94,9 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 	ps.h = api.routes()
 	ps.db.ResetWriterLockWait()
 
-	const bound = 2 * time.Second
+	// Under lock_timeout (5 s), where the failure this guards against begins; a slow -race
+	// runner queues 24 short transactions for about 2 s.
+	const bound = 4 * time.Second
 	// Three flows per write-pool connection, and well inside the platform tokens' limits.
 	// SQLite has one writer and a 5 s busy timeout, so it gets half as many under -race.
 	flows := 24
