@@ -328,8 +328,8 @@ func TestRateLimiterIsHardCapped(t *testing.T) {
 		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.%d.%d", i/250, i%250+1))
 		h.ServeHTTP(httptest.NewRecorder(), req)
 	}
-	if got := mm.TrackedLimiters(); got > 50 {
-		t.Errorf("limiter map grew to %d entries past its %d cap", got, 50)
+	if got := mm.TrackedLimiters(); got > 51 {
+		t.Errorf("limiter map grew to %d entries past its %d cap and the overflow bucket", got, 50)
 	}
 }
 
@@ -395,16 +395,25 @@ func TestRateLimiterAtCapacityReplacesRefilledBucket(t *testing.T) {
 	for i := range 20 {
 		hit(i)
 	}
+	// With only spent buckets, newcomers share the overflow bucket (H8) until it is spent.
+	for i := range overflowScale {
+		if code := hit(100 + i); code != http.StatusOK {
+			t.Fatalf("newcomer %d at capacity with only spent buckets: %d, want the overflow bucket", i, code)
+		}
+	}
 	if code := hit(20); code != http.StatusTooManyRequests {
-		t.Fatalf("new client at capacity with only spent buckets: %d, want 429", code)
+		t.Fatalf("new client at capacity with the overflow spent: %d, want 429", code)
+	}
+	if got := mm.TrackedLimiters(); got != 21 {
+		t.Fatalf("map holds %d buckets, want the cap of 20 and the overflow bucket", got)
 	}
 	// One second refills every bucket; well inside the minute the sweep waits for.
 	clock = clock.Add(time.Second)
 	if code := hit(20); code != http.StatusOK {
 		t.Fatalf("new client refused while every bucket was refilled: %d", code)
 	}
-	if got := mm.TrackedLimiters(); got != 20 {
-		t.Fatalf("map holds %d buckets, want the cap of 20", got)
+	if got := mm.TrackedLimiters(); got != 21 {
+		t.Fatalf("map holds %d buckets, want the cap of 20 and the overflow bucket", got)
 	}
 }
 

@@ -27,6 +27,27 @@ import (
 // Postgres reports whether this store runs on Postgres.
 func (s *Store) Postgres() bool { return s.postgres }
 
+// atomicDB is the pool for a statement that is atomic on its own (see
+// pgdialect.NewUnlockedConnector): on Postgres it skips the writer lock, so rate limits,
+// session touches and sign-in counters never queue behind other writes.
+func (s *Store) atomicDB() *sql.DB {
+	if s.free != nil {
+		return s.free
+	}
+	return s.db
+}
+
+// MaxWriterLockWait is the longest this process has waited for the store's writer lock,
+// 0 on SQLite. ResetWriterLockWait starts the count again.
+func (s *Store) MaxWriterLockWait() time.Duration {
+	if !s.postgres {
+		return 0
+	}
+	return pgdialect.MaxLockWait(s.writerKey)
+}
+
+func (s *Store) ResetWriterLockWait() { pgdialect.ResetLockWait(s.writerKey) }
+
 // NewPostgres opens the shared Postgres database at rawURL and brings its schema to the
 // version this code knows. Logs and errors name only the host and the database.
 func NewPostgres(rawURL string) (*Store, error) {
@@ -73,6 +94,21 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 		}
 	}
 	s.rdb = openPool(read)
+	if !readOnly {
+		u := rawURL
+		if searchPath != "" {
+			u = withSearchPath(rawURL, searchPath)
+		}
+		free, err := pgdialect.NewUnlockedConnector(u)
+		if err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		// Atomic statements are short; a few connections keep them off the locked pool,
+		// whose connections can all be waiting for the writer lock.
+		s.free = openPool(free)
+		s.free.SetMaxOpenConns(8)
+	}
 	log.Printf("database: Postgres at %s", where)
 	return s, nil
 }
@@ -97,8 +133,8 @@ func connectPostgres(rawURL, searchPath string, readOnly bool) (*Store, driver.C
 		_ = db.Close()
 		return nil, nil, fmt.Errorf("connecting to Postgres at %s: %w", where, err)
 	}
-	_, migrationKey := pgdialect.LockKeys(searchPath)
-	return &Store{db: db, rdb: db, postgres: true, migrationKey: migrationKey}, read, nil
+	writerKey, migrationKey := pgdialect.LockKeys(searchPath)
+	return &Store{db: db, rdb: db, postgres: true, writerKey: writerKey, migrationKey: migrationKey}, read, nil
 }
 
 // openPool bounds a pool and retires each connection after five minutes, so the pool
@@ -334,4 +370,41 @@ func SkipOnPostgres(t testing.TB, reason string) {
 	if OnPostgresTest() {
 		t.Skip("SQLite only: " + reason)
 	}
+}
+
+// WriterLockHeldForTest reports, without waiting, whether a transaction holds the writer
+// lock: the advisory lock on Postgres, a write transaction on SQLite. Test binaries only.
+func (s *Store) WriterLockHeldForTest() (bool, error) {
+	if !testing.Testing() {
+		return false, errors.New("WriterLockHeldForTest is for tests")
+	}
+	ctx := context.Background()
+	if s.postgres {
+		tx, err := s.atomicDB().BeginTx(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback() // releases the lock if it was free
+		var got bool
+		err = tx.QueryRow(`SELECT pg_try_advisory_xact_lock(?)`, s.writerKey).Scan(&got)
+		return !got, err
+	}
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, `PRAGMA busy_timeout=0`); err != nil {
+		return false, err
+	}
+	defer func() { _, _ = c.ExecContext(ctx, `PRAGMA busy_timeout=5000`) }()
+	tx, err := c.BeginTx(ctx, nil) // BEGIN IMMEDIATE
+	var busy *sqlite.Error
+	if errors.As(err, &busy) && busy.Code()&0xff == 5 {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, tx.Rollback()
 }

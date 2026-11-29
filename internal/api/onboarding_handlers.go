@@ -152,6 +152,23 @@ func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
 			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 			return
 		}
+		action := "auth.password_reset"
+		if kind == "activation" {
+			action = "auth.account_activated"
+		}
+		// A dead link is refused before the Argon2id hash, so guessing links costs the
+		// server one indexed read, not a hash slot every tenant shares. Redemption still
+		// checks and spends the link in its own transaction.
+		live, err := h.store.AccountTokenLive(req.Token, kind)
+		if err != nil {
+			log.Printf("redeem %s link: %v", kind, err)
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
+		if !live {
+			h.invalidLink(w, r, action, kind)
+			return
+		}
 		hash, err := auth.HashPassword(req.Password)
 		if argonBusy(w, err) {
 			return
@@ -160,15 +177,10 @@ func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
 			writeInputError(w, "password_policy", err)
 			return
 		}
-		action := "auth.password_reset"
-		if kind == "activation" {
-			action = "auth.account_activated"
-		}
 		pending := h.audit.Prepare(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind})
 		u, err := h.store.RedeemAccountToken(req.Token, kind, hash, pending.Row)
 		if errors.Is(err, store.ErrNotFound) {
-			h.audit.Observe(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"kind": kind, "reason": "invalid_link"})
-			http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
+			h.invalidLink(w, r, action, kind)
 			return
 		}
 		if err != nil {
@@ -181,6 +193,11 @@ func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
 		queueDirectoryPassword(store.NewADKeys(h.encryptionKey), h.store, h.audit, h.middleware, r, u.ID, u.Username, u.ID, hash, req.Password, false)
 		writeGroupJSON(w, map[string]any{"success": true, "username": u.Username})
 	}
+}
+
+func (h *OnboardingHandler) invalidLink(w http.ResponseWriter, r *http.Request, action, kind string) {
+	h.audit.Observe(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"kind": kind, "reason": "invalid_link"})
+	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
 }
 
 // Forgot starts a reset: POST /api/auth/password/forgot. The answer never says whether

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -95,7 +97,8 @@ func TestSharedLimiterFailsClosed(t *testing.T) {
 	}
 }
 
-// At the cap a new key is refused and a live bucket keeps counting, as in memory; the
+// At the cap a new key adds no row: it spends from its limit's shared overflow bucket
+// (H8), which runs out like any bucket, and a live bucket keeps counting, as in memory; the
 // sweep reopens the table once buckets have refilled.
 func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 	m := replicaLimiters(t, 1)[0]
@@ -108,9 +111,19 @@ func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 		}
 	}
 	m.sweepLimiters()
-	if m.allowRateLimit("d", 2, 1) {
-		t.Fatal("a new bucket was admitted at the cap")
+	m.maxLimiters = 1 << 20 // the shared table is full; only the in-memory map has room
+	for i := range 2 * overflowScale {
+		if !m.allowRateLimit(fmt.Sprintf("new:%d", i), 2, 1) {
+			t.Fatalf("newcomer %d refused while the overflow bucket had room", i)
+		}
 	}
+	if m.allowRateLimit("new:last", 2, 1) {
+		t.Fatal("a newcomer was admitted past the overflow bucket")
+	}
+	if ok, err := m.store.AllowRate("new:0", 2, 1, clock, false); !errors.Is(err, store.ErrNoBucket) || ok {
+		t.Fatalf("a newcomer at the cap added its own row: %v %v", ok, err)
+	}
+	m.maxLimiters = 3
 	if !m.allowRateLimit("a", 2, 1) || m.allowRateLimit("a", 2, 1) {
 		t.Fatal("an existing bucket did not keep its count at the cap")
 	}
