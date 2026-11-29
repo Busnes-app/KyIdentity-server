@@ -6,23 +6,20 @@ import (
 	"time"
 )
 
-// ErrApproverNotIndependent is an approval by an account that shares a controller with the
-// requester through account management (one controls the other, or a third both).
-var ErrApproverNotIndependent = errors.New("store: the approver is not independent of the requester")
+// ErrApproverNotEligible is an approval by an administrator without a passkey of their own
+// that is old enough (owner rule, 29 Nov 2026; see ApproveMFAReset).
+var ErrApproverNotEligible = errors.New("store: the approver has no eligible passkey")
 
-// controlActions are the audited changes that hand their actor control of the target
-// account: creating it, changing it (role, password, email), recovering it, delegating.
-const controlActions = `'admin.user_created','admin.user_updated','admin.user_mfa_reset','admin.account_link_issued','admin.delegations_updated','admin.user_mailbox_address_changed'`
+// ApproverMinAge is how long an approver must have been an administrator and held the
+// passkey that qualifies them.
+const ApproverMinAge = 72 * time.Hour
 
-// sharedControlSQL reports whether accounts ? and ? have a controller in common: each
-// account with every account that holds it through a chain of controlActions rows. One
-// controls the other, or a third controls both: either way one person may hold both.
-const sharedControlSQL = `WITH RECURSIVE
- a(id) AS (SELECT ? UNION SELECT e.actor_id FROM audit_events e JOIN a ON e.target_id=a.id
-  WHERE e.action IN (` + controlActions + `) AND e.outcome='success' AND e.actor_id<>''),
- b(id) AS (SELECT ? UNION SELECT e.actor_id FROM audit_events e JOIN b ON e.target_id=b.id
-  WHERE e.action IN (` + controlActions + `) AND e.outcome='success' AND e.actor_id<>'')
- SELECT EXISTS(SELECT 1 FROM a JOIN b ON a.id=b.id)`
+// approverEligibleSQL: the approver (?) is an administrator since before the cutoff (?),
+// with a passkey enrolled before the cutoff (?) in a session not signed in with an
+// administrator-set password, and used since for a sign-in of its own.
+const approverEligibleSQL = `SELECT EXISTS(SELECT 1 FROM users u JOIN webauthn_credentials c ON c.user_id=u.id
+ WHERE u.id=? AND u.role='admin' AND u.status='active' AND u.admin_since<=?
+ AND c.self_enrolled AND c.signed_in_at IS NOT NULL AND c.created_at<=?)`
 
 // MFAResetApprovalTTL is how long a staff request to reset a customer's MFA waits for a
 // second staff administrator (D14: two-person approval).
@@ -32,18 +29,44 @@ const MFAResetApprovalTTL = 24 * time.Hour
 // requested yet.
 var ErrSecondApprover = errors.New("store: a second staff administrator must approve")
 
+// migrateMFAResetRequests is schema version 23: pending requests, when each account became
+// an administrator (existing ones count from now), and which passkeys qualify an approver.
 func migrateMFAResetRequests(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('users') WHERE name='admin_since'`).Scan(&n); err != nil || n == 1 {
+		return err
+	}
 	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS mfa_reset_requests (
  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
- requested_by TEXT NOT NULL, created_at DATETIME NOT NULL)`)
+ requested_by TEXT NOT NULL, created_at DATETIME NOT NULL);
+ALTER TABLE users ADD COLUMN admin_since DATETIME;
+ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at TIMESTAMP;`)
+	if err == nil {
+		_, err = tx.Exec(`UPDATE users SET admin_since=? WHERE role='admin'`, time.Now().UTC())
+	}
 	return err
 }
 
 func migrateMFAResetRequestsPostgres(tx *sql.Tx) error {
 	_, err := tx.Exec(`CREATE TABLE mfa_reset_requests (
  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
- requested_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL)`)
+ requested_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL);
+ALTER TABLE users ADD COLUMN admin_since TIMESTAMPTZ;
+ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at TIMESTAMPTZ;`)
+	if err == nil {
+		_, err = tx.Exec(`UPDATE users SET admin_since=? WHERE role='admin'`, time.Now().UTC())
+	}
 	return err
+}
+
+// adminSince is the admin_since a new account with role starts with.
+func adminSince(role string, now time.Time) any {
+	if role == "admin" {
+		return now
+	}
+	return nil
 }
 
 // RequestMFAReset records staffID's request to reset userID's MFA, replacing one that has
@@ -79,21 +102,23 @@ func (o *OrgStore) PendingMFAReset(userID string) (string, error) {
 
 // ApproveMFAReset resets userID's MFA as ResetUserMFA does, in the transaction that
 // spends requester's live request; approverID must be someone else. Without that request
-// it is ErrSecondApprover and changes nothing.
+// it is ErrSecondApprover and changes nothing. The approver must have been an administrator
+// for ApproverMinAge and hold a passkey as old that they enrolled themselves and have signed
+// in with (ErrApproverNotEligible), so a fresh account another administrator made is not a
+// second person. Every approval is mailed to all staff administrators (alert rule
+// mfa_reset_approved).
 func (o *OrgStore) ApproveMFAReset(userID, requester, approverID string, audit *AuditEvent) error {
 	if requester == "" || requester == approverID {
 		return ErrSecondApprover
 	}
 	return o.resetUserMFA(userID, audit, func(tx *sql.Tx, now time.Time) error {
-		// Two accounts are not two people when one administrator may hold both: neither may
-		// control the other, nor any account control both, through a chain of created,
-		// changed, recovered or delegated accounts (audit trail, every org).
-		var shared bool
-		if err := tx.QueryRow(sharedControlSQL, requester, approverID).Scan(&shared); err != nil {
+		cutoff := now.Add(-ApproverMinAge)
+		var ok bool
+		if err := tx.QueryRow(approverEligibleSQL, approverID, cutoff, cutoff).Scan(&ok); err != nil {
 			return err
 		}
-		if shared {
-			return ErrApproverNotIndependent
+		if !ok {
+			return ErrApproverNotEligible
 		}
 		res, err := tx.Exec(`DELETE FROM mfa_reset_requests WHERE user_id=? AND requested_by=? AND created_at>?`,
 			userID, requester, now.Add(-MFAResetApprovalTTL))

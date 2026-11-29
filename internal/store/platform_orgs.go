@@ -355,7 +355,7 @@ func validMemberEmail(e string) bool {
 // anywhere is ErrEmailInUse; a full org is ErrSeatLimit.
 func addPendingMemberTx(tx *sql.Tx, org, email, name, mailbox string, now time.Time) (*Invite, error) {
 	u := &User{ID: uuid.NewString(), Username: email, DisplayName: name, Email: email, Role: "user", Status: "disabled", Pending: true}
-	if _, err := tx.Exec(insertUserSQL, org, u.ID, u.Username, u.DisplayName, u.Email, "", u.Role, u.Status, u.Pending, false, now, now); err != nil {
+	if _, err := tx.Exec(insertUserSQL, org, u.ID, u.Username, u.DisplayName, u.Email, "", u.Role, u.Status, u.Pending, false, now, now, adminSince(u.Role, now)); err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrEmailInUse
 		}

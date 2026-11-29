@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +21,7 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
 	first := newSession(t, db, newOrgUser(t, db, staff, "admin"), exp)
-	second := newSession(t, db, newOrgUser(t, db, staff, "admin"), exp)
+	second := newSession(t, db, eligibleApprover(t, srv, db, staff), exp)
 	victim := newOrgUser(t, db, customer, "user")
 	factor := func(u *store.User) {
 		if err := db.SetMFAMethod(&store.MFAMethod{ID: uuid.NewString(), UserID: u.ID, MethodType: "totp", EncryptedSecret: "x", IsPrimary: true}, nil); err != nil {
@@ -73,7 +76,7 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 // A request cannot be approved by its requester, nor once it has expired.
 func TestStaffMFAResetRequestExpires(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
-	a, b := newOrgUser(t, db, staff, "admin"), newOrgUser(t, db, staff, "admin")
+	a, b := newOrgUser(t, db, staff, "admin"), eligibleApprover(t, srv, db, staff)
 	victim := newOrgUser(t, db, customer, "user")
 	org := db.Org(customer)
 	if _, err := org.RequestMFAReset(victim.ID, a.ID, nil); err != nil {
@@ -101,11 +104,55 @@ func TestStaffMFAResetRequestExpires(t *testing.T) {
 	}
 }
 
-// Security review P1: a staff administrator the requester provisioned is the requester's
-// second identity, not a second person, so its approval resets nothing; nor does one
-// reached through a chain of accounts, in either direction, nor two accounts a third
-// administrator controls.
-func TestStaffMFAResetNeedsAnIndependentApprover(t *testing.T) {
+// ownPasskey enrols a passkey for u as u's own session does (CreateWebAuthnCredential)
+// and, with signIn, signs in with it once.
+func ownPasskey(t *testing.T, db *store.Store, u *store.User, signIn bool) {
+	t.Helper()
+	c := &store.WebAuthnCredential{ID: uuid.NewString(), UserID: u.ID, CredentialID: uuid.NewString(), PublicKeySPKI: "x", Name: "key"}
+	if err := db.CreateWebAuthnCredential(c, nil); err != nil {
+		t.Fatal(err)
+	}
+	if signIn {
+		if err := db.RecordWebAuthnUse(c.ID, 1, false, true, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// ageApprover moves u's promotion to administrator and its passkeys into the past.
+func ageApprover(t *testing.T, srv *Server, u *store.User, admin, key time.Duration) {
+	t.Helper()
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	now := time.Now().UTC()
+	if _, err := raw.Exec(`UPDATE users SET admin_since=? WHERE id=?`, now.Add(-admin), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE webauthn_credentials SET created_at=? WHERE user_id=?`, now.Add(-key), u.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const pastApproverAge = store.ApproverMinAge + time.Hour
+
+// eligibleApprover is a staff administrator who may approve: a passkey of its own, signed
+// in with, and both it and the role older than store.ApproverMinAge.
+func eligibleApprover(t *testing.T, srv *Server, db *store.Store, staff store.OrgID) *store.User {
+	t.Helper()
+	u := newOrgUser(t, db, staff, "admin")
+	ownPasskey(t, db, u, true)
+	ageApprover(t, srv, u, pastApproverAge, pastApproverAge)
+	return u
+}
+
+// Owner rule (29 Nov 2026): an approver needs a passkey it enrolled itself (not in a session
+// signed in with the password an administrator set) and signed in with once, and both the
+// passkey and its administrator role at least 72 hours old. Who created the account does
+// not matter: at launch one administrator creates every other.
+func TestStaffMFAResetApproverEligibility(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
 	requester := newOrgUser(t, db, staff, "admin")
@@ -114,84 +161,153 @@ func TestStaffMFAResetNeedsAnIndependentApprover(t *testing.T) {
 	if err := db.SetMFAMethod(&store.MFAMethod{ID: uuid.NewString(), UserID: victim.ID, MethodType: "totp", EncryptedSecret: "x", IsPrimary: true}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), `{"username":"puppet","email":"puppet@x.test","role":"admin","password":"correct-horse-battery-staple"}`); rr.Code != http.StatusOK {
-		t.Fatalf("create staff admin: %d %s", rr.Code, rr.Body.String())
-	}
-	puppet, err := db.GetUserByEmail("puppet@x.test")
-	if err != nil || puppet == nil {
-		t.Fatal(err)
-	}
-	// The requester knows the password it set; the account's first-sign-in change and passkey
-	// are the requester's to complete too, so the test skips them.
 	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.Exec(`UPDATE users SET password_change_required=FALSE WHERE id=?`, puppet.ID); err != nil {
-		t.Fatal(err)
+	defer raw.Close()
+	n := 0
+	// created makes an administrator as the requester does, with a password it sets; the
+	// account must change that password at first sign-in.
+	created := func() *store.User {
+		n++
+		email := fmt.Sprintf("made%d@x.test", n)
+		if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), fmt.Sprintf(`{"username":"made%d","email":%q,"role":"admin","password":"correct-horse-battery-staple"}`, n, email)); rr.Code != http.StatusOK {
+			t.Fatalf("create staff admin: %d %s", rr.Code, rr.Body.String())
+		}
+		u, err := db.GetUserByEmail(email)
+		if err != nil || u == nil || !u.PasswordChangeRequired {
+			t.Fatalf("created admin: %+v %v", u, err)
+		}
+		return u
 	}
-	raw.Close()
+	ownPassword := func(u *store.User) {
+		if _, err := raw.Exec(`UPDATE users SET password_change_required=FALSE WHERE id=?`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	path := "/api/admin/users/" + victim.ID + "/reset-mfa"
-	if rr := staffCall(t, srv, http.MethodPost, path, first, customer.String(), ""); rr.Code != http.StatusAccepted {
-		t.Fatalf("request: %d %s", rr.Code, rr.Body.String())
+	approve := func(u *store.User) *httptest.ResponseRecorder {
+		t.Helper()
+		if _, err := raw.Exec(`DELETE FROM mfa_reset_requests`); err != nil {
+			t.Fatal(err)
+		}
+		if rr := staffCall(t, srv, http.MethodPost, path, first, customer.String(), ""); rr.Code != http.StatusAccepted {
+			t.Fatalf("request: %d %s", rr.Code, rr.Body.String())
+		}
+		return staffCall(t, srv, http.MethodPost, path, newSession(t, db, u, exp), customer.String(), "")
 	}
-	if rr := staffCall(t, srv, http.MethodPost, path, newSession(t, db, puppet, exp), customer.String(), ""); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "approver_not_independent") {
-		t.Fatalf("approval by a provisioned account: %d %s", rr.Code, rr.Body.String())
-	}
-	if m, _ := db.ListUserMFAMethods(victim.ID); len(m) != 1 {
-		t.Fatal("a provisioned account approved the reset")
+	refused := func(name string, u *store.User) {
+		t.Helper()
+		if rr := approve(u); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "approver_not_eligible") {
+			t.Fatalf("%s: %d %s", name, rr.Code, rr.Body.String())
+		}
+		if holder, _ := db.Org(customer).PendingMFAReset(victim.ID); holder != requester.ID {
+			t.Fatalf("%s: a refused approval spent the request: %q", name, holder)
+		}
+		if m, _ := db.ListUserMFAMethods(victim.ID); len(m) != 1 {
+			t.Fatalf("%s: approved the reset", name)
+		}
 	}
 
-	// A chain: the requester recovered an account that later changed the approver.
-	middle, approver := newOrgUser(t, db, staff, "admin"), newOrgUser(t, db, staff, "admin")
-	for _, e := range [][3]string{{"admin.user_mfa_reset", requester.ID, middle.ID}, {"admin.user_updated", middle.ID, approver.ID}} {
-		if err := db.RecordAuditEvent(&store.AuditEvent{ID: uuid.NewString(), Action: e[0], ActorID: e[1], TargetID: e[2], TargetType: "user", Outcome: "success"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	org := db.Org(customer)
-	for _, c := range [][2]string{{requester.ID, approver.ID}, {approver.ID, requester.ID}} {
-		if _, err := org.RequestMFAReset(victim.ID, c[0], nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := org.ApproveMFAReset(victim.ID, c[0], c[1], nil); err != store.ErrApproverNotIndependent {
-			t.Fatalf("chain %v: %v", c, err)
-		}
-		raw, _ := store.OpenRawForTest(srv.cfg.DBPath)
-		_, _ = raw.Exec(`DELETE FROM mfa_reset_requests`)
-		raw.Close()
-	}
-	if m, _ := db.ListUserMFAMethods(victim.ID); len(m) != 1 {
-		t.Fatal("a chained account approved the reset")
-	}
-	// A shared controller: a third administrator created both accounts.
-	boss, x, y := newOrgUser(t, db, staff, "admin"), newOrgUser(t, db, staff, "admin"), newOrgUser(t, db, staff, "admin")
-	for _, target := range []string{x.ID, y.ID} {
-		if err := db.RecordAuditEvent(&store.AuditEvent{ID: uuid.NewString(), Action: "admin.user_created", ActorID: boss.ID, TargetID: target, TargetType: "user", Outcome: "success"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := org.RequestMFAReset(victim.ID, x.ID, nil); err != nil {
+	// Enrolled while the creator's password was the one in use: the creator's passkey.
+	puppet := created()
+	ownPasskey(t, db, puppet, true)
+	ownPassword(puppet)
+	ageApprover(t, srv, puppet, pastApproverAge, pastApproverAge)
+	refused("passkey enrolled with the creator's password", puppet)
+
+	young := created()
+	ownPassword(young)
+	ownPasskey(t, db, young, true)
+	ageApprover(t, srv, young, store.ApproverMinAge-time.Hour, store.ApproverMinAge-time.Hour)
+	refused("younger than 72 hours", young)
+	// The later of the role and the passkey counts.
+	ageApprover(t, srv, young, pastApproverAge, store.ApproverMinAge-time.Hour)
+	refused("passkey younger than 72 hours", young)
+	ageApprover(t, srv, young, store.ApproverMinAge-time.Hour, pastApproverAge)
+	refused("administrator for under 72 hours", young)
+
+	unused := created()
+	ownPassword(unused)
+	ownPasskey(t, db, unused, false)
+	ageApprover(t, srv, unused, pastApproverAge, pastApproverAge)
+	refused("passkey never signed in with", unused)
+
+	// An old account and passkey count from the promotion, not the account's creation.
+	promoted := newOrgUser(t, db, staff, "user")
+	ownPasskey(t, db, promoted, true)
+	ageApprover(t, srv, promoted, pastApproverAge, pastApproverAge)
+	if _, err := db.Org(staff).EditUser(promoted.ID, nil, func(u *store.User) (bool, error) { u.Role = "admin"; return false, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := org.ApproveMFAReset(victim.ID, x.ID, y.ID, nil); err != store.ErrApproverNotIndependent {
-		t.Fatalf("shared controller: %v", err)
+	refused("promoted under 72 hours ago", promoted)
+
+	// The requester's own creation, with its own passkey, old enough, approves.
+	ageApprover(t, srv, young, pastApproverAge, pastApproverAge)
+	if rr := approve(young); rr.Code != http.StatusOK {
+		t.Fatalf("creator-made admin with its own passkey: %d %s", rr.Code, rr.Body.String())
 	}
-	if holder, _ := org.PendingMFAReset(victim.ID); holder != x.ID {
-		t.Fatalf("a refused approval spent the request: %q", holder)
+	if m, _ := db.ListUserMFAMethods(victim.ID); len(m) != 0 {
+		t.Fatal("the approved reset left a factor")
 	}
-	if m, _ := db.ListUserMFAMethods(victim.ID); len(m) != 1 {
-		t.Fatal("accounts with a shared controller approved the reset")
+}
+
+// Every approval is mailed to every staff administrator, configured alert recipient or
+// not, naming the requester, the approver and the customer org; the audit row names them too.
+func TestStaffMFAResetApprovalNotifiesAllAdmins(t *testing.T) {
+	srv, db, customer, staff := staffCredentialOrgs(t)
+	exp := time.Now().Add(time.Hour)
+	requester := newOrgUser(t, db, staff, "admin")
+	approver := eligibleApprover(t, srv, db, staff)
+	bystander := newOrgUser(t, db, staff, "admin")
+	newOrgUser(t, db, staff, "user")
+	customerMember := newOrgUser(t, db, customer, "user")
+	victim := newOrgUser(t, db, customer, "user")
+	path := "/api/admin/users/" + victim.ID + "/reset-mfa"
+	if rr := staffCall(t, srv, http.MethodPost, path, newSession(t, db, requester, exp), customer.String(), ""); rr.Code != http.StatusAccepted {
+		t.Fatalf("request: %d %s", rr.Code, rr.Body.String())
 	}
-	raw2, _ := store.OpenRawForTest(srv.cfg.DBPath)
-	_, _ = raw2.Exec(`DELETE FROM mfa_reset_requests`)
-	raw2.Close()
-	// An unrelated administrator still can.
-	other := newOrgUser(t, db, staff, "admin")
-	if _, err := org.RequestMFAReset(victim.ID, requester.ID, nil); err != nil {
+	if rr := staffCall(t, srv, http.MethodPost, path, newSession(t, db, approver, exp), customer.String(), ""); rr.Code != http.StatusOK {
+		t.Fatalf("approval: %d %s", rr.Code, rr.Body.String())
+	}
+	done := staffAudit(t, db, customer, "admin.user_mfa_reset")
+	if len(done) != 1 || done[0].ActorID != approver.ID || !strings.Contains(done[0].DetailsJSON, requester.ID) {
+		t.Fatalf("approval audit: %+v", done)
+	}
+	if err := db.EvaluateAlerts(time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	if err := org.ApproveMFAReset(victim.ID, requester.ID, other.ID, nil); err != nil {
-		t.Fatalf("independent approval: %v", err)
+	var orgName string
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := raw.QueryRow(`SELECT name FROM orgs WHERE id=?`, customer.String()).Scan(&orgName); err != nil {
+		t.Fatal(err)
+	}
+	mailed := map[string]string{}
+	if _, err := db.DeliverAlerts(context.Background(), time.Now().UTC().Add(time.Second), func(to, subject, body string) error {
+		if strings.Contains(subject, "MFA reset approved") {
+			mailed[to] = body
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []*store.User{requester, approver, bystander} {
+		body, ok := mailed[u.Email]
+		if !ok {
+			t.Fatalf("%s was not mailed: %v", u.Username, mailed)
+		}
+		for _, name := range []string{requester.Username, approver.Username, victim.Username, orgName} {
+			if !strings.Contains(body, name) {
+				t.Fatalf("mail to %s does not name %q: %s", u.Username, name, body)
+			}
+		}
+	}
+	if len(mailed) != 3 {
+		t.Fatalf("mailed beyond staff administrators: %v (customer member %s)", mailed, customerMember.Email)
 	}
 }

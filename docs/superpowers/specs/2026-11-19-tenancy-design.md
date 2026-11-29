@@ -447,15 +447,20 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
   - **Two-person MFA reset.** A staff `reset-mfa` on a customer account records a request
     (202 `approval_required`, audit `admin.user_mfa_reset_requested`) and changes nothing. A
     different staff administrator's `reset-mfa` within 24 h performs it, spending the
-    request in the reset's transaction; the audit row names `requested_by`. Two accounts one
-    person controls are not two people: the approval is refused (403 `approver_not_independent`)
-    when the two accounts share a controller by the audit trail: one created, changed, recovered
-    or delegated to the other, or a third account did so to both, directly or through a chain.
-    Staff approvers must therefore be provisioned independently (for example each by
-    `bootstrap-admin`, which no administrator account controls). The customer
-    proves nothing, so this works when they have lost every factor. One staff session can
-    still mail a reset link, but can no longer also clear the factors. Staff accounts and a
-    customer admin's own org stay one-person. A restore drops pending requests.
+    request in the reset's transaction; the audit row names `requested_by`. The approver
+    must hold a passkey they enrolled themselves, in a session not signed in with the
+    password an administrator set for them, and have signed in with it once since; both that
+    passkey and their administrator role must be at least 72 hours old (403
+    `approver_not_eligible`). Who created the approver is not checked: at launch one
+    administrator creates every other (owner, 29 Nov 2026, replacing a creator-lineage
+    rule). Every approval is mailed to all staff administrators and audited, naming the
+    requester, the approver and the customer org. Residual: an administrator who sets a new
+    account's password can sign in first, choose the next password and enrol a passkey
+    themselves; the 72 hours and the mail to every administrator are what surface that. The
+    customer proves nothing, so this works when they have lost every factor. One staff
+    session can still mail a reset link, but can no longer also clear the factors. Staff
+    accounts and a customer admin's own org stay one-person. A restore drops pending
+    requests.
   - **Hosted MFA required.** An org billing creates starts with its org enrollment policy
     required, 14 days' grace (`store.HostedMFAGrace`), counted from the account's creation.
   - **Attestation capped at `none`.** In multi-tenant mode a `tee` or `strongbox` device
