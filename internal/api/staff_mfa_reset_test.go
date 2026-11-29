@@ -103,7 +103,8 @@ func TestStaffMFAResetRequestExpires(t *testing.T) {
 
 // Security review P1: a staff administrator the requester provisioned is the requester's
 // second identity, not a second person, so its approval resets nothing; nor does one
-// reached through a chain of accounts, in either direction.
+// reached through a chain of accounts, in either direction, nor two accounts a third
+// administrator controls.
 func TestStaffMFAResetNeedsAnIndependentApprover(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
@@ -163,6 +164,28 @@ func TestStaffMFAResetNeedsAnIndependentApprover(t *testing.T) {
 	if m, _ := db.ListUserMFAMethods(victim.ID); len(m) != 1 {
 		t.Fatal("a chained account approved the reset")
 	}
+	// A shared controller: a third administrator created both accounts.
+	boss, x, y := newOrgUser(t, db, staff, "admin"), newOrgUser(t, db, staff, "admin"), newOrgUser(t, db, staff, "admin")
+	for _, target := range []string{x.ID, y.ID} {
+		if err := db.RecordAuditEvent(&store.AuditEvent{ID: uuid.NewString(), Action: "admin.user_created", ActorID: boss.ID, TargetID: target, TargetType: "user", Outcome: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := org.RequestMFAReset(victim.ID, x.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := org.ApproveMFAReset(victim.ID, x.ID, y.ID, nil); err != store.ErrApproverNotIndependent {
+		t.Fatalf("shared controller: %v", err)
+	}
+	if holder, _ := org.PendingMFAReset(victim.ID); holder != x.ID {
+		t.Fatalf("a refused approval spent the request: %q", holder)
+	}
+	if m, _ := db.ListUserMFAMethods(victim.ID); len(m) != 1 {
+		t.Fatal("accounts with a shared controller approved the reset")
+	}
+	raw2, _ := store.OpenRawForTest(srv.cfg.DBPath)
+	_, _ = raw2.Exec(`DELETE FROM mfa_reset_requests`)
+	raw2.Close()
 	// An unrelated administrator still can.
 	other := newOrgUser(t, db, staff, "admin")
 	if _, err := org.RequestMFAReset(victim.ID, requester.ID, nil); err != nil {

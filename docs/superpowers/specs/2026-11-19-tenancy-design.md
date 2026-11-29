@@ -449,8 +449,10 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
     different staff administrator's `reset-mfa` within 24 h performs it, spending the
     request in the reset's transaction; the audit row names `requested_by`. Two accounts one
     person controls are not two people: the approval is refused (403 `approver_not_independent`)
-    when either administrator created, changed, recovered or delegated to the other, directly or
-    through a chain of accounts, by the audit trail. The customer
+    when the two accounts share a controller by the audit trail: one created, changed, recovered
+    or delegated to the other, or a third account did so to both, directly or through a chain.
+    Staff approvers must therefore be provisioned independently (for example each by
+    `bootstrap-admin`, which no administrator account controls). The customer
     proves nothing, so this works when they have lost every factor. One staff session can
     still mail a reset link, but can no longer also clear the factors. Staff accounts and a
     customer admin's own org stay one-person. A restore drops pending requests.
