@@ -59,6 +59,8 @@ var replicaShared = map[string]string{
 	"Tenancy":                    "KYIDENTITY_TENANCY",
 }
 
+// TrustedProxyCIDRs, ForwardedHeader and PlatformEventsURL are per host only single-tenant,
+// where replicas may sit behind different proxies; sharedValues adds them in multi-tenant.
 // RSAKeyPath, MLDSAKeyPath and VAPIDKeyPath are paths, so per host; the keys they name are
 // compared as RSAPublicKeyField, MLDSAPublicKeyField and VAPIDPublicKeyField. RecoveryKeyID
 // stays per host so the documented rolling recovery-key replacement keeps working. RPID and
@@ -67,6 +69,7 @@ var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
+	"PlatformPortalClientID",
 }
 
 // The key files' public halves, reported under the variables that name the files.
@@ -96,7 +99,7 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 		mldsaFP = hex.EncodeToString(mldsaSum[:])
 	}
 	f := replicaShared
-	return [][2]string{
+	values := [][2]string{
 		{f["IssuerURL"], c.IssuerURL},
 		{f["SecretKey"], hex.EncodeToString(c.SecretKey)},
 		{RSAPublicKeyField, hex.EncodeToString(rsaSum[:])},
@@ -123,7 +126,16 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 		{f["AppAttestAppIDs"], strings.Join(c.AppAttestAppIDs, ",")},
 		{f["AppAttestAllowDevelopment"], b(c.AppAttestAllowDevelopment)},
 		{f["Tenancy"], c.Tenancy},
-	}, nil
+	}
+	if c.Tenancy == "multi" {
+		// Replicas that disagree on proxy trust key one client's lockouts differently, and
+		// two events URLs split billing's feed.
+		values = append(values,
+			[2]string{"TRUSTED_PROXY_CIDRS", strings.Join(slices.Sorted(slices.Values(c.TrustedProxyCIDRs)), ",")},
+			[2]string{"KYIDENTITY_FORWARDED_HEADER", c.ForwardedHeader},
+			[2]string{"KYIDENTITY_PLATFORM_EVENTS_URL", c.PlatformEventsURL})
+	}
+	return values, nil
 }
 
 // ReplicaFingerprint maps each shared field to HMAC-SHA256 under a subkey of the encryption

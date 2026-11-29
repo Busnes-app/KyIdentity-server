@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/syncauth"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	kysync "github.com/Busnes-app/kyidentity-server/internal/sync"
+	"github.com/google/uuid"
 )
 
 func (ps *platformSuite) activate(addr string) *store.User {
@@ -23,6 +25,44 @@ func (ps *platformSuite) activate(addr string) *store.User {
 	}
 	u, _ := ps.db.GetUserByEmail(addr)
 	return u
+}
+
+// holderToken signs the activated holder in to the portal (org_apps enables it, as billing
+// does) and records the portal access token the org's member writes then carry.
+func (ps *platformSuite) holderToken(org string, holder *store.User) (token, jti, session string) {
+	ps.t.Helper()
+	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		ps.t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`INSERT INTO org_apps(org_id,app_id,enabled) SELECT ?,id,TRUE FROM app_registry WHERE client_id='portal' ON CONFLICT DO NOTHING`, org); err != nil {
+		ps.t.Fatal(err)
+	}
+	cookie := newSession(ps.t, ps.db, holder, time.Now().UTC().Add(time.Hour))
+	sess, err := ps.db.GetSessionByTokenHash(crypto.HashSHA256(cookie), time.Hour)
+	if err != nil || sess == nil {
+		ps.t.Fatal(sess, err)
+	}
+	jti = uuid.NewString()
+	exp := time.Now().UTC().Add(15 * time.Minute)
+	if err := ps.db.RecordIssuedToken(&store.IssuedToken{JTI: jti, UserID: holder.ID, ClientID: "portal", SessionID: sess.ID, ExpiresAt: exp}); err != nil {
+		ps.t.Fatal(err)
+	}
+	token = ps.signAccess(holder.ID, "portal", jti, org, exp)
+	ps.holders[org] = token
+	return token, jti, sess.ID
+}
+
+// signAccess is an access token as /oauth/token signs it.
+func (ps *platformSuite) signAccess(sub, aud, jti, org string, exp time.Time) string {
+	ps.t.Helper()
+	tok, err := ps.srv.keyManager.SignJWT(map[string]any{"iss": ps.srv.cfg.IssuerURL, "sub": sub, "aud": aud, "exp": exp.Unix(),
+		"iat": time.Now().Unix(), "jti": jti, "scope": "openid", "token_use": "access_token", "org_id": org})
+	if err != nil {
+		ps.t.Fatal(err)
+	}
+	return tok
 }
 
 func (ps *platformSuite) mailsTo(addr string) int {
@@ -67,6 +107,7 @@ func TestPlatformMembers(t *testing.T) {
 	ps := newPlatformSuite(t)
 	org := ps.create("m1", "holder-m1@example.test")["id"].(string)
 	holder := ps.activate("holder-m1@example.test")
+	ps.holderToken(org, holder)
 	base := "/platform/v1/orgs/" + org + "/members"
 	add := func(key, body string) (int, map[string]any) {
 		code, out, _ := ps.call(ps.portal, "POST", base, key, body)
@@ -170,7 +211,10 @@ func TestPlatformMembers(t *testing.T) {
 		t.Fatalf("holder after the refusals: %+v", o)
 	}
 	// Another org's member is not found; an orgs:* token reaches no member route.
-	other := "/platform/v1/orgs/" + ps.create("m3", "holder-m3@example.test")["id"].(string) + "/members/" + kid
+	m3 := ps.create("m3", "holder-m3@example.test")["id"].(string)
+	m3Holder := ps.activate("holder-m3@example.test")
+	ps.holderToken(m3, m3Holder)
+	other := "/platform/v1/orgs/" + m3 + "/members/" + kid
 	if code, _, _ := ps.call(ps.portal, "POST", other+"/disable", "o1", ""); code != 404 {
 		t.Fatalf("another org's member: %d", code)
 	}
@@ -194,15 +238,16 @@ func TestPlatformMembers(t *testing.T) {
 	if got := strings.Join(changes, " "); got != want {
 		t.Fatalf("changes: %s, want %s", got, want)
 	}
-	// In a suspended org nobody is added or re-invited.
+	// In a suspended org nobody is added or re-invited: suspension ended the holder's
+	// session, so the holder token no longer passes.
 	if code, _, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+org+"/suspend", "sus", `{"reason":"payment","revision":2}`); code != 200 {
 		t.Fatalf("suspend: %d %s", code, raw)
 	}
-	if code, out := add("late", `{"email":"late@example.test","name":"L"}`); code != 409 || out["error"] != "org_not_active" {
+	if code, out := add("late", `{"email":"late@example.test","name":"L"}`); code != 403 || out["error"] != "holder_token_invalid" {
 		t.Fatalf("add while suspended: %d %v", code, out)
 	}
 	c, _ := ps.db.GetUserByEmail("c@example.test")
-	if code, out, _ := ps.call(ps.portal, "POST", base+"/"+c.ID+"/resend-invite", "late-r", ""); code != 409 || out["error"] != "org_not_active" {
+	if code, out, _ := ps.call(ps.portal, "POST", base+"/"+c.ID+"/resend-invite", "late-r", ""); code != 403 || out["error"] != "holder_token_invalid" {
 		t.Fatalf("resend while suspended: %d %v", code, out)
 	}
 }
@@ -211,6 +256,7 @@ func TestPlatformMembers(t *testing.T) {
 func TestPlatformMembersNeedMail(t *testing.T) {
 	ps := newPlatformSuite(t)
 	org := ps.create("n1", "holder-n1@example.test")["id"].(string)
+	ps.holderToken(org, ps.activate("holder-n1@example.test"))
 	ps.noMail = true
 	if code, out, _ := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members", "k", `{"email":"n@example.test","name":"N"}`); code != 503 || out["error"] != "mail_not_configured" {
 		t.Fatalf("add: %d %v", code, out)
@@ -279,7 +325,7 @@ func TestPlatformEventsAreSignedAndRetried(t *testing.T) {
 func TestPlatformMissedNoticeIsAudited(t *testing.T) {
 	ps := newPlatformSuite(t)
 	org := ps.create("q1", "holder-q1@example.test")["id"].(string)
-	ps.activate("holder-q1@example.test")
+	ps.holderToken(org, ps.activate("holder-q1@example.test"))
 	_, a, _ := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members", "a", `{"email":"q@example.test","name":"Q"}`)
 	ps.activate("q@example.test")
 	ps.noMail = true

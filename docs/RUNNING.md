@@ -29,6 +29,8 @@ KYIDENTITY_ISSUER_URL=https://auth.yourdomain.com
 TRUSTED_PROXY_CIDRS=<proxy-ip>/32
 # Startup refuses wider-than-private ranges with X-Forwarded-For / Forwarded.
 # A Cloudflare-only tunnel may use CF-Connecting-IP with proxy-only port access.
+# Multi-tenant (KYIDENTITY_TENANCY=multi) requires it, one /32 or /128 per edge proxy
+# host, and refuses KYIDENTITY_FORWARDED_HEADER=Forwarded.
 
 # Optional: office networks that skip the per-address sign-in limit (SECURITY.md).
 # RATE_LIMIT_EXEMPT_CIDRS=203.0.113.0/24
@@ -245,11 +247,12 @@ Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing
 `KYIDENTITY_BACKUP_DEPOSIT_INTERVAL`, `KYIDENTITY_BACKUP_ALLOW_PRIVATE_RECOVERY`,
 `KYIDENTITY_ATTESTATION_STATUS_URL`, the content of `KYIDENTITY_ATTESTATION_EXTRA_ROOTS`,
 `KYIDENTITY_KYAUTH_CERT_SHA256`, `KYIDENTITY_APPATTEST_APP_IDS` and `_ALLOW_DEVELOPMENT`,
-`KYIDENTITY_TENANCY`.
+`KYIDENTITY_TENANCY`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
+order), `KYIDENTITY_FORWARDED_HEADER` and `KYIDENTITY_PLATFORM_EVENTS_URL`.
 
 Per host, free to differ: port and listen host, data directory and SQLite path, the
-database URL (host lists may differ), key file paths, `TRUSTED_PROXY_CIDRS`,
-`KYIDENTITY_FORWARDED_HEADER`, `KYIDENTITY_PLATFORM_LISTEN` and `KYIDENTITY_PLATFORM_EVENTS_URL` (multi-tenant only), `KYIDENTITY_BACKUP_DIR`/`_KEEP`, `BOOTSTRAP_ADMIN_*` and
+database URL (host lists may differ), key file paths, `TRUSTED_PROXY_CIDRS` and
+`KYIDENTITY_FORWARDED_HEADER` (single-tenant only), `KYIDENTITY_PLATFORM_LISTEN` and `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID` (multi-tenant only), `KYIDENTITY_BACKUP_DIR`/`_KEEP`, `BOOTSTRAP_ADMIN_*` and
 `KYIDENTITY_RECOVERY_KEY_ID`, so the rolling recovery-key replacement under Keys still works.
 
 Each value is an HMAC under a subkey of the encryption key, so someone who can read the
