@@ -1,7 +1,9 @@
 # Key Steward, design
 
 Date: 2026-11-28, amended the same day with the owner's answers to questions 1-15 and the
-web trust decision. **Status: approved by the owner, 28 Nov 2026.** Nothing here is built.
+web trust decision, and on 29 Nov with the signed "require KyVerify" policy. **Status:
+approved by the owner, 28 Nov 2026; amended by the owner, 29 Nov 2026.** Nothing here is
+built.
 
 The **Key Steward** is one key per Enterprise install that can open the end-to-end encrypted
 data of every member on it: KyDrive vaults, KyPost mailboxes, KyMessages rooms and KyNotes
@@ -57,10 +59,32 @@ The owner's answers to questions 1-15:
 | 14. KyDrive access before the extension | (a) none. No steward use before the extension ships. | §2 |
 | 15. Hidden access records | (a) one steward access log per install: a gap-free, steward-signed chain in KyIdentity. The extension appends the entry before it re-wraps anything, each app refuses a grant KyIdentity doesn't hold, and members' clients check the chain and both heads. KyIdentity and an app server together can still show a stale tail; that stays a stated risk. | §9 |
 
-**Web trust (owner, 28 Nov, new):** the signed extension's page-code checks cover **KyPost,
-KyMessages and KyNotes web as well as KyDrive**, under the same rule as KyDrive decision 13
-(decisions D13). In those web apps encrypted content opens only with the extension. §3, §9,
-§10 and the build plan follow it.
+**Web trust (owner, 28 Nov, amended 29 Nov):** the signed extension's page-code checks cover
+**KyPost, KyMessages and KyNotes web as well as KyDrive**, under the same rule as KyDrive
+decision 13 (decisions D13). The extension is optional by default:
+
+- **Without it**, the web apps still open encrypted content, with a clear, persistent
+  notice: "Code not verified: you're trusting Zentri's server for this page."
+- **With it**, the notice turns to verified.
+- **Enterprise policy** can require it. The policy is a `policy` statement signed by the
+  steward key ("Keys and statements"), so a server can't forge or drop it. That org's web
+  apps refuse encrypted content without the extension, and members' clients (the extension
+  and the native apps) wrap no keys to a browser device that isn't the extension (§10).
+- **Steward use always requires the extension.**
+
+§3, §9, §10 and the build plan follow this rule.
+
+> **Amended 29 Nov (owner).** This replaces the 28 Nov rule that encrypted content opens
+> only with the extension. The extension is now **KyVerify**, designed in
+> `Busnes-app/kyverify` `docs/specs/2026-11-29-kyverify-design.md`. Why: making it
+> mandatory for everyone causes churn. Steward use is unchanged: it always needs the
+> extension (§2, §9).
+>
+> **Amended 29 Nov (owner).** "Require KyVerify" is fully enforced at launch. It is a new
+> steward statement, action `policy`, signed by the steward key. Members' clients refuse to
+> wrap keys to browser devices that aren't KyVerify. This changes the statement format
+> ("Keys and statements"), §1, §3, §10 and the build plan. The design is §5 of the KyVerify
+> spec. "The extension" and "the Ky browser extension" in this spec mean KyVerify.
 
 ## What changes from the vault spec
 
@@ -109,17 +133,27 @@ hybridsig under its own domain `ky-key-steward-v1`.
 |---|---|
 | `issuer` | The KyIdentity issuer URL. A statement made for one install is refused on another. |
 | `serial` | 1, 2, 3 … with no gaps. |
-| `action` | `register`, `rotate` or `retire`. |
+| `action` | `register`, `rotate`, `retire` or `policy`. |
 | `keys` | The public bundle above (`register`, `rotate`). |
-| `fingerprint` | Its fingerprint. |
+| `fingerprint` | Its fingerprint. For `policy`, the current steward's fingerprint. |
 | `previous` | The fingerprint of the steward this replaces (`rotate`, `retire`). |
 | `created` | Time, informational. |
-| `signature` | By the statement's own `signing` key (proof of possession). |
+| `signature` | By the statement's own `signing` key (proof of possession). For `policy` and `retire`, by the current steward's `signing` key. |
 | `previous_signature` | `rotate` only: by the previous steward's signing key. |
+| `policy` | `policy` only: `{"require_kyverify": bool, "require_unlock_passphrase": bool}`. Both fields are required, and unknown fields are refused. |
 
 The statements form a chain. A client that pinned serial 3 can check serials 4, 5 … up to
 the current one with no human involved, as long as each `rotate` is signed by the key
 before it. Nothing in a statement names an app: one steward, many apps.
+
+**The policy (amended 29 Nov).** The effective policy is the `policy` field of the newest
+`policy` statement in the verified chain. With no `policy` statement, both fields are
+`false`. A `rotate` or a `retire` keeps it, so it can be loosened only by a new `policy`
+statement, which needs the steward key. Only the steward key signs one, so no server can
+forge it. To drop it a server would have to serve the chain cut off before it. Clients keep
+the highest serial and statement hash they have seen and refuse a chain that ends lower, and
+compare KyIdentity's head with the app's (§10). `require_kyverify` is enforced in §3 and
+§10. `require_unlock_passphrase` makes the extension's optional unlock passphrase required.
 
 ## 1. What KyIdentity owns
 
@@ -136,8 +170,9 @@ It reuses what it already has:
   with `permAdmin` and step-up on (the `stepUp` column, `internal/api/permissions.go:92`;
   the grant is single-use, `internal/api/stepup.go:40-57`):
   - `GET /api/admin/key-steward`: the chain and the current fingerprint.
-  - `POST /api/admin/key-steward`: body is one public statement, `register`, `rotate` or
-    `retire`.
+  - `POST /api/admin/key-steward`: body is one public statement, `register`, `rotate`,
+    `retire` or `policy`. For `policy`, KyIdentity also checks that the signer is the current
+    steward and the policy's shape.
 - **The pane hands off to the extension.** The pane is page code KyIdentity serves, so it
   touches only public material. Its "Create steward key" button asks the Ky extension to
   open its own steward page. The extension makes and exports the key there (§2) and hands
@@ -148,8 +183,8 @@ It reuses what it already has:
 - **Audit.** Same pattern as the suite settings: `audit.Prepare` before the write, the row
   committed in the same transaction, `Committed()` after
   (`internal/api/suite_settings_handlers.go:118-123`, `internal/audit/audit.go:114`). Actions
-  `admin.key_steward_registered`, `…_rotated`, `…_retired`, with serial and fingerprints in
-  the details. A refused statement is audited as `failure` with the reason.
+  `admin.key_steward_registered`, `…_rotated`, `…_retired` and `…_policy_set`, with serial
+  and fingerprints in the details, and for `policy` both values. A refused statement is audited as `failure` with the reason.
 - **Storage.** A new table `key_stewards(serial PK, fingerprint, statement, registered_at,
   registered_by)` in a new migration on both backends (AGENTS.md "Database backends"). It
   is a platform table, not org-owned, and goes in the tenancy classification test
@@ -239,9 +274,10 @@ The server rows stop mistakes and a single compromised server. They cannot stop 
 hosted service's own operator, who runs every server there and could change any of them.
 Against that operator, only the signed extension's and native clients' built-in list of
 hosted origins holds. The `org_id` check also comes from a token that operator issues.
-Since the web trust decision, encrypted content in KyPost, KyMessages and KyNotes web opens
-only in the extension, as in KyDrive, so a served page that ignores the list never holds a
-key to wrap with. What the extension still can't see is in §10, "Web pages".
+Under the web trust decision as amended on 29 Nov, a member's browser **with** the
+extension holds the keys and the list. Without the extension, a served page can hold a key
+and ignore the list, so that member trusts the server. The signed policy can require the
+extension, and then members' clients wrap nothing to such a page's device (§10). What the extension still can't see is in §10, "Web pages".
 
 Tests: each row gets a test that fails with its check removed.
 
@@ -581,17 +617,32 @@ receives every key wrapped to it. Here KyIdentity or any app server could try.
   mismatch is a warning and nothing is wrapped. On an Enterprise install every server and
   the steward belong to the same customer, so this protects against a compromised server,
   not against the customer's own admin. That is intended: the admin holds the steward.
-- **Web pages.** Closed by the extension, apart from what it still can't see. Under the web
-  trust decision, KyPost, KyMessages and KyNotes web open encrypted content, and wrap to the
-  steward, only in the extension, under KyDrive decision 13's rule: the extension carries the
-  crypto, the keys and the pin, checks its code against the signed release manifest, and
-  gives a server page only coarse results (extension spec, "Trust boundary" and "Release
-  verification"). A served page that skips the pin holds no key. Without the extension these
-  web apps manage mail, rooms and notebooks and their metadata, but can't decrypt. What the
-  extension still can't see: the live server page's own code (Chrome and Edge Manifest V3
+- **Web pages.** Closed by the extension, apart from what it still can't see. With the
+  extension, the four web apps open encrypted content and wrap to the steward under KyDrive
+  decision 13's rule. The extension carries the crypto, the keys and the pin. It checks its
+  code against the signed release manifest. It gives a server page only coarse results
+  (extension spec, "Trust boundary" and "Release verification"). What the extension still
+  can't see: the live server page's own code (Chrome and Edge Manifest V3
   can't hash the bytes a page ran, extension spec), so anything shown or typed in a server
   page instead of an extension page is outside the boundary; and the metadata each server
   holds (who, when, sizes), plus, for KyPost, each incoming message at arrival over SMTP.
+  - **Without the extension** (amended 29 Nov), the web apps still decrypt, with the "Code
+    not verified" notice. A served page's steward pin is then only as good as the server
+    that served it.
+  - **Enterprise policy** can require the extension (amended 29 Nov). The policy is a
+    steward-signed `policy` statement ("Keys and statements"). Every device record carries a
+    `kind` (`native`, `kyverify` or `page`), signed by the account key that approved the
+    link. With `require_kyverify` on, the extension and the native apps refuse to approve a
+    `page` device's link, and wrap nothing to a browser device whose signed kind isn't
+    `kyverify`: no KyDrive vault keys, KyPost private key, KyMessages session keys or
+    KyNotes envelopes. App servers also refuse to register a `page` device, which stops
+    honest mistakes only. A managed `steward_fingerprint` covers browsers with managed
+    config.
+  - **What the policy leaves open:** a hostile page that imitates the extension's link flow
+    and gets the user to approve it; an account whose first device was made in a hostile
+    page (the member key authenticity gap, vault spec `:399-412`); and a stale tail on first
+    contact, as for the access log (§9).
+  - **Steward use always runs in the extension.**
 - **Pinned for good.** After first sight a client accepts a new steward only through a
   `rotate` signed by the pinned key. A new `register` that is not chained to it, which is what
   a lost-key replacement looks like, is a loud warning, and nothing is wrapped to it until the
@@ -630,10 +681,13 @@ None open. Questions 1-15 are answered (top).
    **Page checks for KyPost, KyMessages and KyNotes web** (web trust decision), under the
    same rule as KyDrive: each app's signed releases publish the hashes of its web scripts;
    the release manifest records them; encrypted content in each app opens only in an
-   extension-owned page, with the extension spec's gates repeated per app. This moves
-   KyPost's browser private key (`kypost:docs/E2E_PGP.md:12-17`) and the KyMessages and
-   KyNotes web keys into the extension; without it those web apps manage, never decrypt.
-2. **ky-primitives:** the statement type and its checks, the bundle fingerprint, the access
+   extension-owned page, with the extension spec's gates repeated per app. With the
+   extension, KyPost's browser private key (`kypost:docs/E2E_PGP.md:12-17`) and the
+   KyMessages and KyNotes web keys live in it. Without it, those web apps still decrypt and
+   show the "Code not verified" notice, unless the signed policy requires the extension
+   (amended 29 Nov).
+2. **ky-primitives:** the statement type and its checks (`policy` included), the effective
+   policy, the device `kind` check, the bundle fingerprint, the access
    log entry and chain checks, and the `suitedir` client for the chain and the log, so every
    server and client shares one implementation.
 3. **KyIdentity:** the `key_stewards` table, admin and suite routes, `KYIDENTITY_KEY_STEWARD`
@@ -680,5 +734,9 @@ Each security rule gets a test that fails without it. These are easy to get wron
   a member's client warns on a gap, a broken link, a head below the one it kept, or KyIdentity
   and app heads that differ.
 - **No private key:** no handler in any server accepts the steward seed formats.
+- **Signed policy:** KyIdentity refuses a `policy` statement not signed by the current
+  steward, or with an unknown field; a client refuses a chain that ends below the highest
+  serial it has seen; with `require_kyverify` on, the extension and each native app wrap
+  nothing to a `page` device or one with no signed kind.
 - **Web pages:** in each of the four web apps, a substituted page script gets no plaintext or
   key operation from the extension (the extension spec's substituted-page gate, per app).
