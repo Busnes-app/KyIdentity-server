@@ -129,6 +129,37 @@ list holds that organisation's groups only. Without it the answer is
 `400 {"error":"invalid_request"}`; an organisation the caller is not told about by
 `/api/suite/orgs` is `404 {"error":"unknown_org"}`. A single-tenant install ignores it.
 
+### Groups across orgs: `since` and `cursor`
+
+In a multi-tenant install, `GET /api/suite/groups` without `org_id` and with
+`since=<revision>` (0 lists everything) or `cursor=<next>` (never both) lists the caller's
+suite groups across every organisation `/api/suite/orgs` tells it about: a full snapshot of
+each group that changed after `since`, with its `org_id` and `revision`. Same entries and
+rules as the per-organisation list, tombstones included.
+
+```json
+{"groups": [{"org_id": "…", "id": "…", "name": "Sales", "slug": "sales", "state": "active",
+             "members": ["<sub>"], "revision": 812}],
+ "next": "812.…"}
+```
+
+- `revision` is one install-wide counter. A group's rises with every change that can alter
+  its entry for any caller: its name, state and app switches, its organisation's status and
+  apps, the install's app settings, and its members (a membership, an account's role,
+  status, pending flag or end, its direct or group app access, an erasure). Database
+  triggers record each such row change, so no write path can skip it. A membership or
+  access that lapses at its expiry instant is listed once the expiry sweep removes it (the
+  sync worker's reconcile tick); the per-organisation list drops it at once.
+- Ordered by `revision`, then `id`. `limit` 1 to 500, default 100. A full page carries
+  `next`; pass it back as `cursor`. Apps move their stored position only after a page is
+  reconciled, so a failed or refused call changes nothing.
+- `restore_generation` works as on `/api/suite/orgs` (see Org cache reset after a
+  KyIdentity restore), with the same `409 org_resync_required`: a restored directory's
+  revisions are not the ones a cursor counted, so resync from `since=0`.
+- A single-tenant install answers `404 {"error":"not_found"}` to `since` or `cursor`
+  without `org_id`, and keeps the answer above otherwise. Client: `ky-primitives/suitedir`
+  `GroupChanges`.
+
 Apps reconcile, keyed on `id` only: poll about every 60 s; on an error change nothing; for
 an `active` group ensure one resource (create, or un-archive), set its name, and set its
 members to exactly the listed subjects that have a local SSO account; for an `archived`
@@ -159,7 +190,7 @@ always comes from KyIdentity's data, never from the calling app:
 - `/api/suite/apps?sub=` and `/api/suite/people?sub=` answer for the `sub` user's
   organisation: people lists only its users, and apps only the apps its plan enables. `/apps`
   without `sub` stays global.
-- `/api/suite/groups` requires `org_id` (above).
+- `/api/suite/groups` requires `org_id`, or `since`/`cursor` for every organisation (above).
 - Tokens and UserInfo carry `org_id`, and so does the body of every signed suite webhook,
   inside the `ky-primitives/syncauth` signature.
 - While an organisation is `deletion_scheduled`, the people allowed to export sign in with
