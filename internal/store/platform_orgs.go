@@ -617,6 +617,33 @@ func (p *PlatformStore) DeleteOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 	return platformOrgTx(tx, id)
 }
 
+// TerminateOrg is the holder's immediate termination through billing (tenancy design,
+// "Immediate termination"): Delete everything's holder-alone transaction, members or not.
+// The caller has checked the holder's token in tx, which needs an active org.
+func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string) (*PlatformOrg, error) {
+	o, err := platformOrgTx(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if o.Status != "active" || o.AccountHolderUserID == "" {
+		return nil, ErrOrgState
+	}
+	// The other members stop being live first, so the holder-alone path applies; they are
+	// offboarded and deleted with the org below.
+	if _, err := tx.Exec(`UPDATE users SET status='disabled',pending=FALSE WHERE org_id=? AND id<>?`, id, o.AccountHolderUserID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,TRUE,?)`, id, o.AccountHolderUserID, now); err != nil {
+		return nil, erasureError(err)
+	}
+	audit := c.audit("platform.org_terminated", id, "org", now)
+	setAuditDetails(audit, map[string]any{"org_id": id})
+	if err := deleteOrgTx(tx, id, audit, now); err != nil {
+		return nil, err
+	}
+	return platformOrgTx(tx, id)
+}
+
 // ResumeOrgForStaff resumes a customer org suspended after a restore. It refuses orgs
 // held for any other reason (including payment, abuse, deletion_scheduled or deleted),
 // requires a non-empty matching restore generation, and uses the org's own revision as

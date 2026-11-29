@@ -11,7 +11,8 @@ Amended 2026-11-23 again with the owner's answers to Plans and orgs owner questi
 content under Delete everything, no automatic version pruning, and object storage only in multi-tenant
 mode (ky-launch#4). Amended 29 Nov 2026 (owner) with the two platform API additions the billing service
 needs (billing design questions 7 and 10): email availability before checkout, and the account holder's
-access token on member writes, which closes open question 11.
+access token on member writes, which closes open question 11. Amended 29 Nov 2026 (owner) again with
+immediate termination and the self-service activation resend (billing design questions ZB-Q2 and ZB-Q1).
 
 KyIdentity today is one organisation per install (`AGENTS.md:3`, `design.md:31` defers
 multi-tenancy). This spec adds a second mode to the same binary. **Single-tenant** is
@@ -584,6 +585,7 @@ holder's name and email on create.
 | `POST /orgs/{id}/suspend` | `orgs:write` | `{reason: payment\|abuse, revision}`. Semantics below. |
 | `POST /orgs/{id}/resume` | `orgs:write` | `{revision}`. From `suspended`, or from `deletion_scheduled` before `delete_after`. Sign-in works again. Sessions do not come back. |
 | `POST /orgs/{id}/schedule-deletion` | `orgs:write` | `{grace_days 7–90, revision}`. Suspends the org and sets `delete_after`. The account holder can still sign in to a restricted, export-only session (the `active_principals` exception under Views). |
+| `POST /orgs/{id}/terminate` | `orgs:delete` | *Amended 29 Nov 2026 (owner).* No body and no `revision`. Needs the account holder's token. Deletes the org at once, members included: see Immediate termination. |
 | `DELETE /orgs/{id}` | `orgs:delete` | No `revision`: the state gate replaces it. Only for `deletion_scheduled` once `delete_after` has passed, otherwise `409`, so a late `DELETE` after a resume does nothing. Deletes every org-owned and derived row in one transaction and leaves the tombstone. That includes the org's `audit_events`. This is a second, named audit-deletion path beside `DeleteAuditEventsOlderThan`, and the audit retention contract in `AGENTS.md` must be amended to say so. The org's audit is in the account holder's export. In the same transaction, a platform audit row (`org_id` NULL), `platform.org_deleted`, records the org ID, the token and row counts per table, with no content. If it cannot be written, nothing is deleted (fail closed). A test proves both. |
 
 **Member endpoints.** A customer org (a household or a business) still invites and removes
@@ -641,7 +643,8 @@ backends:
 A pending holder whose activation token expires is not deleted. The open question 3 cleanup
 skips any account named as holder. The org stays `active` with `holder_activated: false`, and
 a new `org.holder_invite_expired` event tells billing. Billing then calls `resend-invite`
-(the holder is still pending) or names another member with `PATCH /orgs/{id}`. If such an
+(the holder is still pending) or names another member with `PATCH /orgs/{id}`. *Amended 29 Nov
+2026 (owner):* the holder can also ask for a new link themselves (Self-service activation resend). If such an
 org reaches scheduled deletion, nobody can open the export session, so staff export on
 request (open question 9, (c)).
 
@@ -755,6 +758,55 @@ through KyIdentity for its member pages anyway.
   client in every org's `apps`, like any app the org uses. `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`
   is per host, like the other platform settings, and must name the same client on every
   replica.
+
+**Immediate termination** (*amended 29 Nov 2026, owner*; billing design question ZB-Q2,
+approved before launch). The owner's refund policy says "Immediate termination: disables
+access and deletes active account data immediately". Delete everything does that only for a
+holder alone, and the billing API only after a grace of at least 7 days.
+
+- `POST /platform/v1/orgs/{id}/terminate`, scope `orgs:delete`, with
+  `KyIdentity-Holder-Token` checked exactly as on member writes (same client, same checks
+  in the write's transaction, same `403 holder_token_invalid` and
+  `503 portal_client_not_configured`, and the same per-org rate limit). The billing token
+  alone deletes nothing at once: a stolen billing token still needs the 7-day grace.
+- The owner asked for `active` or `suspended`. Only `active` works: suspension revokes
+  every grant and a suspended org signs nobody in, so a suspended org's holder has no token
+  to send, and the holder check refuses (`403 holder_token_invalid`), as it does for a
+  deleted org. A suspended org's termination stays with staff or the scheduled path until
+  the owner decides otherwise (open question: let billing alone terminate a suspended org,
+  which gives up the protection above, or keep this).
+- One transaction, Delete everything's holder-alone path: the other members are disabled
+  first so that none is live, an `org_erasures` row with `immediate` set records the
+  holder's request, then every member is offboarded (`user.erased`, `user.deleted`,
+  back-channel logouts, tombstones) and the org's rows are deleted under the existing
+  `holder_erased` trigger path. No trigger changes. The audit row is the platform row
+  `platform.org_terminated` naming the token, with the row counts, and `org.deleted` is
+  queued. The answer is the org as `GET /orgs/{id}` shows it, `status: deleted`.
+- Idempotent per `Idempotency-Key`, like every platform write. After success the holder no
+  longer exists, so a new call cannot pass the holder check: billing reads the outcome from
+  `org.deleted` or `GET /orgs/{id}`.
+- Members get no notice mail: their addresses go in the same transaction. The portal warns
+  the holder before it asks.
+
+**Self-service activation resend** (*amended 29 Nov 2026, owner*; billing design question
+ZB-Q1). A holder who never activated has no token, so the portal cannot resend their invite.
+
+- `POST /api/auth/activation/resend` `{"email"}` on the public listener, multi-tenant only
+  (`404` in a single-tenant install). No token or session. CSRF as for every browser `POST`.
+- It acts only for the pending account holder of an active customer org whose sign-in
+  email is the address given: it issues a new activation link (7 days), which ends the old
+  one, and mails it to that address on file. It is audited in the org's log as
+  `account.activation_resent`. Anyone else gets nothing issued and nothing mailed.
+- The answer is always `200 {"success":true}` (`400` only for a body without an address).
+  It is written before the lookup, which runs after the response with the mail, so neither
+  the answer nor its timing says whether the address has an account.
+- Rate limited per IP (5 at once, then one every 20 seconds, `429`) and per holder
+  (3 at once, refilling at 3 an hour, from any IP, silently: the answer stays the same). The holder limit is keyed by
+  the user ID after the lookup, so addresses without an account never fill the limiter.
+  Without platform mail nothing is issued, so the old link keeps working.
+- A stranger who knows a pending holder's address can at most make KyIdentity mail that
+  holder a fresh link, 3 times an hour; the newest link always works, and nobody but the
+  address's owner receives one.
 
 ## Delete everything (amendment, 2026-11-21)
 

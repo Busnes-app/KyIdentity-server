@@ -29,6 +29,7 @@ type OnboardingHandler struct {
 	middleware    *MiddlewareManager
 	issuerURL     string
 	encryptionKey []byte
+	multiTenant   bool
 }
 
 func NewOnboardingHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, issuerURL string, encryptionKey []byte) *OnboardingHandler {
@@ -261,6 +262,47 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		if err := settings.Send(u.Email, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
 			h.audit.Observe("auth.password_reset_delivery", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
+		}
+	}()
+}
+
+// ResendActivation is the self-service activation resend (tenancy design, "Self-service
+// activation resend"): POST /api/auth/activation/resend {"email"}, multi-tenant only. A
+// never-activated account holder gets a new link at the address on file. The answer is
+// written before any lookup, so neither it nor its timing says whether the address has an
+// account; the route's per-IP limit and a per-holder limit bound abuse.
+func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Request) {
+	if !h.multiTenant {
+		writeAPIError(w, http.StatusNotFound, "not_found", "")
+		return
+	}
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Email) == "" {
+		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	writeGroupJSON(w, map[string]any{"success": true})
+	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
+	go func() {
+		settings, err := mail.Load(h.store, h.encryptionKey)
+		if err != nil || settings == nil {
+			return // nothing issued, so the old link still works
+		}
+		// Per holder, so only real accounts hold a bucket: 3 an hour, whichever IP asks.
+		allow := func(id string) bool { return h.middleware.allowRateLimit("activation_resend:"+id, 3, 3.0/3600) }
+		inv, err := h.store.Platform().ResendHolderActivation(email, ip, ua, time.Now().UTC(), allow)
+		if err != nil {
+			log.Printf("activation resend: %v", err)
+			return
+		}
+		if inv == nil {
+			return
+		}
+		if err := settings.Send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
+			h.audit.Observe("account.activation_delivery", inv.UserID, "", inv.UserID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
 		}
 	}()
 }
