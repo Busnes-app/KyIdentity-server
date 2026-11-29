@@ -119,7 +119,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if reason != "" {
-		if argonBusy(w, auth.DummyVerify(req.Password)) {
+		if argonBusy(w, auth.DummyVerifyContext(r.Context(), req.Password)) {
 			return
 		}
 		if user == nil {
@@ -131,7 +131,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	validPass, err := auth.VerifyPassword(req.Password, user.PasswordHash)
+	validPass, err := auth.VerifyPasswordContext(r.Context(), req.Password, user.PasswordHash)
 	if errors.Is(err, auth.ErrBusy) || (err == nil && validPass) {
 		if rerr := h.store.ReleaseFailedLogin(user.ID, source); rerr != nil {
 			log.Printf("releasing a sign-in attempt for %s: %v", user.ID, rerr)

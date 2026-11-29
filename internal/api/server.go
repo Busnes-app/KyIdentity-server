@@ -160,9 +160,13 @@ func (s *Server) routes() *http.ServeMux {
 
 	// Auth Endpoints
 	mux.HandleFunc("GET /api/auth/csrf", authH.GetCSRFToken)
-	mux.Handle("POST /api/auth/login", s.middleware.RateLimitExemptible("login", 10, 0.2)(http.HandlerFunc(authH.Login)))
-	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(onboardH.Redeem("activation")))
-	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(onboardH.Redeem("reset")))
+	preAuth := func(next http.Handler) http.Handler { return next }
+	if s.cfg.Tenancy == "multi" {
+		preAuth = s.middleware.preAuthIPv6Budget
+	}
+	mux.Handle("POST /api/auth/login", s.middleware.RateLimitExemptible("login", 10, 0.2)(preAuth(http.HandlerFunc(authH.Login))))
+	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(onboardH.Redeem("activation"))))
+	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(onboardH.Redeem("reset"))))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(http.HandlerFunc(onboardH.ResendActivation)))
 	mux.HandleFunc("POST /api/auth/termination/request", onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(http.HandlerFunc(onboardH.Forgot)))

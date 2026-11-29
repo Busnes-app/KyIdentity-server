@@ -315,6 +315,24 @@ func (m *MiddlewareManager) RateLimit(bucket string, maxTokens, refillRate float
 	}
 }
 
+const (
+	preAuthIPv6Burst  = 60
+	preAuthIPv6Refill = 2
+)
+
+func (m *MiddlewareManager) preAuthIPv6Budget(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if addr, err := netip.ParseAddr(m.ClientIP(r)); err == nil && addr.Unmap().Is6() {
+			prefix, _ := addr.Prefix(48)
+			if !m.allowRateLimit("preauth_ipv6:"+prefix.String(), preAuthIPv6Burst, preAuthIPv6Refill) {
+				http.Error(w, `{"error":"rate_limit_exceeded","error_description":"Too many requests"}`, http.StatusTooManyRequests)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // Protocol endpoints can reuse the same bounded limiter and send their own error.
 // With shared set the request must also fit the database bucket all replicas spend from;
 // the in-memory bucket still goes first, so a flood is refused without a query.

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -36,8 +37,8 @@ var DefaultParams = &Argon2Params{
 // unbounded password turns every login into a memory amplifier.
 const MaxPasswordLength = 1024
 
-// ErrBusy means every Argon2 slot stayed taken for argonWait. It is load, not a wrong
-// password: callers answer 503 and never count it as a failed login.
+// ErrBusy means no hash started, because all slots stayed in use or the request ended.
+// Callers answer 503 and never count it as a failed login.
 var ErrBusy = errors.New("password hashing is at capacity")
 
 // argonSlots caps concurrent Argon2id calls, so a login flood costs at most
@@ -98,15 +99,20 @@ func cgroupMemoryLimit(root, procCgroup string) int64 {
 	}
 }
 
-func idKey(password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
+func idKey(ctx context.Context, password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
 	wait := time.NewTimer(argonWait)
 	defer wait.Stop()
 	select {
 	case argonSlots <- struct{}{}:
 	case <-wait.C:
 		return nil, ErrBusy
+	case <-ctx.Done():
+		return nil, ErrBusy
 	}
 	defer func() { <-argonSlots }()
+	if ctx.Err() != nil {
+		return nil, ErrBusy
+	}
 	return argon2.IDKey(password, salt, iterations, memory, threads, keyLen), nil
 }
 
@@ -140,6 +146,10 @@ func CheckPolicy(password string) error {
 
 // HashPassword generates an Argon2id hash with standard encoded representation.
 func HashPassword(password string) (string, error) {
+	return HashPasswordContext(context.Background(), password)
+}
+
+func HashPasswordContext(ctx context.Context, password string) (string, error) {
 	if err := CheckPolicy(password); err != nil {
 		return "", err
 	}
@@ -150,6 +160,7 @@ func HashPassword(password string) (string, error) {
 	}
 
 	hash, err := idKey(
+		ctx,
 		[]byte(password),
 		salt,
 		DefaultParams.Iterations,
@@ -195,14 +206,14 @@ func init() {
 	dummyHash = h
 }
 
-// DummyVerify burns the same work a real verification costs. Call it on every path that
+// DummyVerifyContext burns the same work a real verification costs. Call it on every path that
 // rejects a login before reaching VerifyPassword. It returns only ErrBusy, which callers
 // must answer as the real path would, or the busy reply becomes a username oracle.
-func DummyVerify(password string) error {
+func DummyVerifyContext(ctx context.Context, password string) error {
 	if len(password) > MaxPasswordLength {
 		password = password[:MaxPasswordLength]
 	}
-	if _, err := VerifyPassword(password, dummyHash); errors.Is(err, ErrBusy) {
+	if _, err := VerifyPasswordContext(ctx, password, dummyHash); errors.Is(err, ErrBusy) {
 		return err
 	}
 	return nil
@@ -210,6 +221,10 @@ func DummyVerify(password string) error {
 
 // VerifyPassword verifies a plaintext password against an Argon2id encoded hash.
 func VerifyPassword(password, encodedHash string) (bool, error) {
+	return VerifyPasswordContext(context.Background(), password, encodedHash)
+}
+
+func VerifyPasswordContext(ctx context.Context, password, encodedHash string) (bool, error) {
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 6 {
 		return false, errors.New("invalid hash format")
@@ -244,6 +259,7 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 	}
 
 	calculatedHash, err := idKey(
+		ctx,
 		[]byte(password),
 		salt,
 		iterations,

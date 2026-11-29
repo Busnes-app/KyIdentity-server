@@ -134,7 +134,7 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Password == "" {
 		user.Pending, user.Status = true, "disabled"
 	} else {
-		passHash, err := auth.HashPassword(req.Password)
+		passHash, err := auth.HashPasswordContext(r.Context(), req.Password)
 		if argonBusy(w, err) {
 			return
 		}
@@ -211,7 +211,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	var passHash string
 	if req.Password != "" {
 		var err error
-		passHash, err = auth.HashPassword(req.Password)
+		passHash, err = auth.HashPasswordContext(r.Context(), req.Password)
 		if argonBusy(w, err) {
 			return
 		}
