@@ -6,6 +6,20 @@ import (
 	"time"
 )
 
+// ErrApproverNotIndependent is an approval by an account the requester controls through
+// account management, or one that controls the requester.
+var ErrApproverNotIndependent = errors.New("store: the approver is not independent of the requester")
+
+// controlActions are the audited changes that hand their actor control of the target
+// account: creating it, changing it (role, password, email), recovering it, delegating.
+const controlActions = `'admin.user_created','admin.user_updated','admin.user_mfa_reset','admin.account_link_issued','admin.delegations_updated','admin.user_mailbox_address_changed'`
+
+// controlsSQL reports whether account ? controls account ?, through any chain of
+// controlActions rows.
+const controlsSQL = `WITH RECURSIVE ctl(id) AS (SELECT ? UNION SELECT e.target_id FROM audit_events e JOIN ctl ON e.actor_id=ctl.id
+ WHERE e.action IN (` + controlActions + `) AND e.outcome='success' AND e.target_id<>'')
+ SELECT EXISTS(SELECT 1 FROM ctl WHERE id=?)`
+
 // MFAResetApprovalTTL is how long a staff request to reset a customer's MFA waits for a
 // second staff administrator (D14: two-person approval).
 const MFAResetApprovalTTL = 24 * time.Hour
@@ -67,6 +81,18 @@ func (o *OrgStore) ApproveMFAReset(userID, requester, approverID string, audit *
 		return ErrSecondApprover
 	}
 	return o.resetUserMFA(userID, audit, func(tx *sql.Tx, now time.Time) error {
+		// Two accounts are not two people when one administrator controls both: neither may
+		// have created, changed, recovered or delegated to the other, directly or through a
+		// chain of accounts (audit trail, staff and customer orgs alike).
+		for _, pair := range [][2]string{{requester, approverID}, {approverID, requester}} {
+			var controls bool
+			if err := tx.QueryRow(controlsSQL, pair[0], pair[1]).Scan(&controls); err != nil {
+				return err
+			}
+			if controls {
+				return ErrApproverNotIndependent
+			}
+		}
 		res, err := tx.Exec(`DELETE FROM mfa_reset_requests WHERE user_id=? AND requested_by=? AND created_at>?`,
 			userID, requester, now.Add(-MFAResetApprovalTTL))
 		if err != nil {

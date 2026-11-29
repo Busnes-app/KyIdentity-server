@@ -380,6 +380,11 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "second_approver_required", "The request expired or was approved meanwhile; ask again.")
 		return
 	}
+	if errors.Is(err, store.ErrApproverNotIndependent) {
+		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"username": user.Username, "requested_by": requester, "reason": "approver_not_independent"})
+		writeAPIError(w, http.StatusForbidden, "approver_not_independent", "You manage, or are managed by, the administrator who asked for this reset. Another staff administrator must approve it.")
+		return
+	}
 	if err != nil {
 		log.Printf("MFA reset for user %s failed: %v", user.ID, err)
 		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{

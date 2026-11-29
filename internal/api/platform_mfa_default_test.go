@@ -25,7 +25,7 @@ func TestPlatformOrgRequiresMFAWithGrace(t *testing.T) {
 func TestPlatformHolderChangeMailsTheOldHolder(t *testing.T) {
 	ps := newPlatformSuite(t)
 	id := ps.create("hc1", "old@example.test")["id"].(string)
-	ps.activate("old@example.test")
+	ps.holderToken(id, ps.activate("old@example.test"))
 	code, out, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+id+"/members", "m1", `{"email":"new@example.test","name":"New"}`)
 	if code != 201 {
 		t.Fatalf("add member: %d %s", code, raw)

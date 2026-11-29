@@ -447,7 +447,10 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
   - **Two-person MFA reset.** A staff `reset-mfa` on a customer account records a request
     (202 `approval_required`, audit `admin.user_mfa_reset_requested`) and changes nothing. A
     different staff administrator's `reset-mfa` within 24 h performs it, spending the
-    request in the reset's transaction; the audit row names `requested_by`. The customer
+    request in the reset's transaction; the audit row names `requested_by`. Two accounts one
+    person controls are not two people: the approval is refused (403 `approver_not_independent`)
+    when either administrator created, changed, recovered or delegated to the other, directly or
+    through a chain of accounts, by the audit trail. The customer
     proves nothing, so this works when they have lost every factor. One staff session can
     still mail a reset link, but can no longer also clear the factors. Staff accounts and a
     customer admin's own org stay one-person. A restore drops pending requests.
