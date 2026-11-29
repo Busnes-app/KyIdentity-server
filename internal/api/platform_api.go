@@ -74,13 +74,16 @@ func newPlatformAPI(s *Server) *PlatformHandler {
 func (h *PlatformHandler) routes() http.Handler {
 	mux := http.NewServeMux()
 	route := func(pattern, scope string, fn http.HandlerFunc) { mux.Handle(pattern, h.authenticate(scope, fn)) }
-	route("POST /platform/v1/orgs", store.ScopeOrgsWrite, h.createOrg)
+	route("POST /platform/v1/orgs", store.ScopeOrgsWrite, h.createOrg(false))
+	route("POST /platform/v1/orgs/passkey", store.ScopeOrgsWrite, h.createOrg(true))
 	route("GET /platform/v1/orgs", store.ScopeOrgsRead, h.listOrgs)
 	route("GET /platform/v1/orgs/{id}", store.ScopeOrgsRead, h.getOrg)
 	route("PATCH /platform/v1/orgs/{id}", store.ScopeOrgsWrite, h.patchOrg)
 	route("POST /platform/v1/orgs/{id}/suspend", store.ScopeOrgsWrite, h.suspendOrg)
 	route("POST /platform/v1/orgs/{id}/resume", store.ScopeOrgsWrite, h.resumeOrg)
 	route("POST /platform/v1/orgs/{id}/schedule-deletion", store.ScopeOrgsWrite, h.scheduleDeletion)
+	route("POST /platform/v1/orgs/{id}/expire-hosted", store.ScopeOrgsWrite, h.expireHosted)
+	route("POST /platform/v1/orgs/{id}/resume-hosted", store.ScopeOrgsWrite, h.resumeHosted)
 	route("DELETE /platform/v1/orgs/{id}", store.ScopeOrgsDelete, h.deleteOrg)
 	route("POST /platform/v1/orgs/{id}/terminate", store.ScopeOrgsDelete, h.terminateOrg)
 	route("GET /platform/v1/emails/{hash}/available", store.ScopeOrgsRead, h.emailAvailable)
@@ -311,22 +314,30 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 	return http.StatusInternalServerError, "internal_error", nil
 }
 
-func (h *PlatformHandler) createOrg(w http.ResponseWriter, r *http.Request) {
-	var req store.NewOrg
-	var invite *store.Invite
-	var m memberMail
-	mailErr := h.needMail(&m)
-	fresh := h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		if mailErr != nil {
-			return 0, nil, mailErr
+func (h *PlatformHandler) createOrg(passkey bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req store.NewOrg
+		var invite *store.Invite
+		var m memberMail
+		var mailErr error
+		if !passkey {
+			mailErr = h.needMail(&m)
 		}
-		hash := crypto.HashSHA256(canonicalJSON(req))
-		status, org, inv, err := h.store.Platform().CreateOrg(tx, now, h.caller(r), req, hash)
-		invite = inv
-		return status, org, err
-	})
-	if fresh && invite != nil {
-		h.mailInvite(r, m.send, invite)
+		fresh := h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
+			if passkey != (req.PasskeyGrantHash != "") {
+				return 0, nil, store.ErrInvalidOrg
+			}
+			if mailErr != nil {
+				return 0, nil, mailErr
+			}
+			hash := crypto.HashSHA256(canonicalJSON(req))
+			status, org, inv, err := h.store.Platform().CreateOrg(tx, now, h.caller(r), req, hash)
+			invite = inv
+			return status, org, err
+		})
+		if fresh && invite != nil && !passkey {
+			h.mailInvite(r, m.send, invite)
+		}
 	}
 }
 
@@ -424,6 +435,29 @@ func (h *PlatformHandler) scheduleDeletion(w http.ResponseWriter, r *http.Reques
 	}
 	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		o, err := h.store.Platform().ScheduleDeletion(tx, now, h.caller(r), r.PathValue("id"), req.GraceDays, req.Revision)
+		return http.StatusOK, o, err
+	})
+}
+
+func (h *PlatformHandler) expireHosted(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Revision    int64  `json:"revision"`
+		DeleteAfter int64  `json:"delete_after"`
+		ActivatedAt *int64 `json:"activated_at"`
+	}
+	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		o, err := h.store.Platform().ExpireHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.ActivatedAt, req.DeleteAfter)
+		return http.StatusOK, o, err
+	})
+}
+
+func (h *PlatformHandler) resumeHosted(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Revision    int64 `json:"revision"`
+		DeleteAfter int64 `json:"delete_after"`
+	}
+	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		o, err := h.store.Platform().ResumeHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.DeleteAfter)
 		return http.StatusOK, o, err
 	})
 }

@@ -132,28 +132,29 @@ type ReportedStorage struct {
 
 // PlatformOrg is GET /platform/v1/orgs/{id}: no user's name or email.
 type PlatformOrg struct {
-	RestoreGeneration   string                     `json:"restore_generation,omitempty"`
-	StorageUsage        map[string]ReportedStorage `json:"storage_usage"`
-	UsedBytes           int64                      `json:"used_bytes"`
-	ID                  string                     `json:"id"`
-	Name                string                     `json:"name"`
-	Status              string                     `json:"status"`
-	StatusReason        string                     `json:"status_reason"`
-	HomeRegion          string                     `json:"home_region"`
-	Plan                string                     `json:"plan"`
-	BillingRef          string                     `json:"billing_ref"`
-	Revision            int64                      `json:"revision"`
-	OrgRevision         int64                      `json:"org_revision"`
-	MaxSeats            int64                      `json:"max_seats"`
-	SeatsUsed           int64                      `json:"seats_used"`
-	PendingInvites      int64                      `json:"pending_invites"`
-	AccountHolderUserID string                     `json:"account_holder_user_id,omitempty"`
-	HolderActivated     bool                       `json:"holder_activated"`
-	DeleteAfter         *int64                     `json:"delete_after"`
-	StorageBytes        int64                      `json:"storage_bytes"`
-	StoragePerSeatBytes int64                      `json:"storage_per_seat_bytes"`
-	PoolBytes           int64                      `json:"pool_bytes"`
-	StorageOverSince    *int64                     `json:"storage_over_since"`
+	RestoreGeneration       string                     `json:"restore_generation,omitempty"`
+	StorageUsage            map[string]ReportedStorage `json:"storage_usage"`
+	UsedBytes               int64                      `json:"used_bytes"`
+	ID                      string                     `json:"id"`
+	Name                    string                     `json:"name"`
+	Status                  string                     `json:"status"`
+	StatusReason            string                     `json:"status_reason"`
+	HomeRegion              string                     `json:"home_region"`
+	Plan                    string                     `json:"plan"`
+	BillingRef              string                     `json:"billing_ref"`
+	Revision                int64                      `json:"revision"`
+	OrgRevision             int64                      `json:"org_revision"`
+	MaxSeats                int64                      `json:"max_seats"`
+	SeatsUsed               int64                      `json:"seats_used"`
+	PendingInvites          int64                      `json:"pending_invites"`
+	AccountHolderUserID     string                     `json:"account_holder_user_id,omitempty"`
+	HostedHolderActivatedAt *int64                     `json:"hosted_holder_activated_at,omitempty"`
+	HolderActivated         bool                       `json:"holder_activated"`
+	DeleteAfter             *int64                     `json:"delete_after"`
+	StorageBytes            int64                      `json:"storage_bytes"`
+	StoragePerSeatBytes     int64                      `json:"storage_per_seat_bytes"`
+	PoolBytes               int64                      `json:"pool_bytes"`
+	StorageOverSince        *int64                     `json:"storage_over_since"`
 }
 
 var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.plan,COALESCE(o.billing_ref,''),o.billing_revision,o.revision,o.max_seats,
@@ -161,13 +162,14 @@ var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.p
  (SELECT COUNT(*) FROM users u WHERE u.org_id=o.id AND u.pending),
  COALESCE(o.account_holder_user_id,''),
  EXISTS(SELECT 1 FROM users u WHERE u.id=o.account_holder_user_id AND NOT u.pending),
- o.delete_after,o.storage_bytes,o.storage_per_seat_bytes,o.storage_over_since`
+ o.delete_after,o.storage_bytes,o.storage_per_seat_bytes,o.storage_over_since,
+ (SELECT hosted_passkey_activated_at FROM users WHERE id=o.account_holder_user_id)`
 
 func scanPlatformOrg(r interface{ Scan(...any) error }) (*PlatformOrg, error) {
 	var o PlatformOrg
 	var del, over sql.NullInt64
 	if err := r.Scan(&o.ID, &o.Name, &o.Status, &o.StatusReason, &o.HomeRegion, &o.Plan, &o.BillingRef, &o.Revision, &o.OrgRevision, &o.MaxSeats,
-		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over); err != nil {
+		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt); err != nil {
 		return nil, err
 	}
 	if del.Valid {
@@ -269,7 +271,8 @@ type NewOrg struct {
 	BillingRef           string `json:"billing_ref"`
 	Revision             int64  `json:"revision"`
 	// Apps is omitted from the create hash when empty, so a create without it hashes as before.
-	Apps map[string]OrgApp `json:"apps,omitempty"`
+	Apps             map[string]OrgApp `json:"apps,omitempty"`
+	PasskeyGrantHash string            `json:"passkey_grant_hash,omitempty"`
 }
 
 // Invite is an activation link to mail after the transaction commits. Raw is never stored.
@@ -307,6 +310,9 @@ func (p *PlatformStore) CreateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	if !validMemberEmail(email) || !validOrgText(req.HolderName, "") {
 		return 0, nil, nil, InputError("holder_email must be an address and holder_name 1-200 characters")
 	}
+	if req.PasskeyGrantHash != "" && (req.HolderMailboxAddress != email || !validPasskeyGrant(req.PasskeyGrantHash)) {
+		return 0, nil, nil, ErrInvalidOrg
+	}
 	id := uuid.NewString()
 	if _, err := tx.Exec(`INSERT INTO orgs(id,name,kind,status,home_region,plan,max_seats,storage_bytes,storage_per_seat_bytes,billing_ref,create_request_hash,billing_revision,revision,created_at,updated_at)
  VALUES(?,?,'`+customerKind+`','active',?,?,?,?,?,?,?,?,`+nextOrgRevisionSQL+`,?,?)`,
@@ -318,7 +324,7 @@ func (p *PlatformStore) CreateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 		int64(HostedMFAGrace.Seconds()), "org:"+id); err != nil {
 		return 0, nil, nil, err
 	}
-	inv, err := addPendingMemberTx(tx, id, email, strings.TrimSpace(req.HolderName), req.HolderMailboxAddress, now)
+	inv, err := addPendingMember(tx, id, email, strings.TrimSpace(req.HolderName), req.HolderMailboxAddress, req.PasskeyGrantHash, now)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -356,6 +362,10 @@ func validMemberEmail(e string) bool {
 // mailbox address when given, and its activation link. An email or mailbox address in use
 // anywhere is ErrEmailInUse; a full org is ErrSeatLimit.
 func addPendingMemberTx(tx *sql.Tx, org, email, name, mailbox string, now time.Time) (*Invite, error) {
+	return addPendingMember(tx, org, email, name, mailbox, "", now)
+}
+
+func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, now time.Time) (*Invite, error) {
 	u := &User{ID: uuid.NewString(), Username: email, DisplayName: name, Email: email, Role: "user", Status: "disabled", Pending: true}
 	if _, err := tx.Exec(insertUserSQL, org, u.ID, u.Username, u.DisplayName, u.Email, "", u.Role, u.Status, u.Pending, false, now, now, adminSince(u.Role, now)); err != nil {
 		if isUniqueViolation(err) {
@@ -377,6 +387,12 @@ func addPendingMemberTx(tx *sql.Tx, org, email, name, mailbox string, now time.T
 	}
 	if err := reconcileProvisioningTx(tx, now); err != nil {
 		return nil, err
+	}
+	if grantHash != "" {
+		if err := stageHostedPasskey(tx, u.ID, grantHash, now); err != nil {
+			return nil, err
+		}
+		return &Invite{UserID: u.ID}, nil
 	}
 	raw, err := issueActivationTx(tx, u.ID, now)
 	if err != nil {
@@ -575,7 +591,7 @@ func (p *PlatformStore) ScheduleDeletion(tx *sql.Tx, now time.Time, c PlatformCa
 }
 
 func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCaller, o *PlatformOrg, status, reason string, deleteAfter *int64, event string, revision int64) (*PlatformOrg, error) {
-	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
+	if _, err := tx.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=?,hosted_expiry_at=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
 		status, reason, deleteAfter, now, o.ID); err != nil {
 		return nil, erasureError(err)
 	}

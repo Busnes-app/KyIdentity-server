@@ -1,0 +1,78 @@
+import { useEffect, useState } from 'react';
+import { apiJson, errorMessage } from '../api';
+import { hostedPasskeyLogin } from '../hostedPasskey';
+import { parseBeginRegistration, parseSuccess } from '../parsers';
+import { createPasskey, isPasskeySupported } from '../webauthn';
+import { AuthFrame } from './AuthFrame';
+
+export function HostedPasskeySignup() {
+  const [grant, setGrant] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('grant') ?? '');
+  const [address, setAddress] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const supported = isPasskeySupported();
+
+  useEffect(() => {
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
+  }, []);
+
+  async function enroll() {
+    setBusy(true);
+    setError('');
+    try {
+      const options = await apiJson('/api/auth/hosted-passkey/enroll/begin', parseBeginRegistration, {
+        method: 'POST', body: JSON.stringify({ grant }),
+      });
+      const registration = await createPasskey(options);
+      await apiJson('/api/auth/hosted-passkey/enroll/finish', parseSuccess, {
+        method: 'POST', body: JSON.stringify({ grant, ...registration }),
+      });
+      setGrant('');
+      setAddress(options.username);
+    } catch (err) {
+      setError(errorMessage(err, 'Could not create your passkey. Return to Zentri signup if your setup link has expired.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signIn() {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await hostedPasskeyLogin({ address });
+      if (!result.success) throw new Error('Could not sign in with this passkey');
+      window.location.replace('/');
+    } catch (err) {
+      setError(errorMessage(err, 'Could not sign in with this passkey'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AuthFrame>
+      <div className="ky-auth-step">
+        <h2>{address ? 'Your passkey is ready' : 'Create your Zentri passkey'}</h2>
+        {error && <p role="alert">{error}</p>}
+        {address ? (
+          <>
+            <p className="ky-auth-note">{address}</p>
+            <button className="ky-auth-submit" type="button" onClick={signIn} disabled={busy}>
+              {busy ? 'Signing in…' : 'Sign in with your passkey'}
+            </button>
+          </>
+        ) : grant && supported ? (
+          <>
+            <p className="ky-auth-note">Use your device’s screen lock or security key to set up sign-in for your new address.</p>
+            <button className="ky-auth-submit" type="button" onClick={enroll} disabled={busy}>
+              {busy ? 'Creating passkey…' : 'Create passkey'}
+            </button>
+          </>
+        ) : (
+          <p role="status">{grant ? 'Open Zentri signup in a browser that supports passkeys.' : 'Return to Zentri signup to open your passkey setup link.'}</p>
+        )}
+      </div>
+    </AuthFrame>
+  );
+}

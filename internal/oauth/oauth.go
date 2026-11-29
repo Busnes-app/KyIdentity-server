@@ -716,7 +716,7 @@ func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope stri
 		if exportOnly {
 			claims["export_only"] = true
 		}
-		addAuthenticationClaims(claims, evidence)
+		addAuthenticationClaims(claims, evidence, user.PasswordHash == "")
 		if nonce != "" {
 			claims["nonce"] = nonce
 		}
