@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
 )
 
 // No platform write holds the writer lock while it loads the mail sender (a read on
@@ -184,5 +186,46 @@ func TestDeadLinksAreRefusedBeforeTheHash(t *testing.T) {
 		if d := time.Since(start); d > time.Second {
 			t.Errorf("%s waited %s for a hash slot", path, d)
 		}
+	}
+}
+
+// The session's last activity is written once per twentieth of the idle limit, not on
+// every request: a fresh touch is left alone, an older one is renewed.
+func TestSessionTouchIsCoalesced(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := &store.User{ID: uuid.NewString(), Username: "touch", DisplayName: "T", Email: "touch@x.test", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := db.DefaultOrg().CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	cookie := newSession(t, db, u, time.Now().Add(time.Hour))
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	idle := db.SessionLimits().IdleTTL()
+	lastActive := func(set time.Time) time.Time {
+		if _, err := raw.Exec(`UPDATE sessions SET last_active_at=? WHERE user_id=?`, set.UTC(), u.ID); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", "/api/user/me", nil)
+		req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: cookie})
+		if got, _, err := srv.middleware.authenticate(req); err != nil || got == nil {
+			t.Fatalf("authenticate: %v %v", got, err)
+		}
+		var at time.Time
+		if err := raw.QueryRow(`SELECT last_active_at FROM sessions WHERE user_id=?`, u.ID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	fresh := time.Now().Add(-idle / 40).Truncate(time.Second)
+	if at := lastActive(fresh); !at.Equal(fresh) {
+		t.Fatalf("a fresh session was written: %s, was %s", at, fresh)
+	}
+	stale := time.Now().Add(-idle / 10).Truncate(time.Second)
+	if at := lastActive(stale); !at.After(stale.Add(idle / 20)) {
+		t.Fatalf("an older session was not renewed: %s", at)
 	}
 }
