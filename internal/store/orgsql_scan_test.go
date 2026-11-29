@@ -174,6 +174,7 @@ var orgSQLAllowlist = map[string]string{
 	"OrgStore.ListAccessRequests":                   "the actor's own authority, by the actor's ID; the rows are filtered by u.org_id",
 	"PlatformStore.RunDueExpiries":                  "platform: the expiry sweep over every org, each user ended in its own org",
 	"deleteUserTx":                                  "keyed by the user its caller found in the org; its provisioning rows are the worker's",
+	"PlatformStore.EmailAvailable":                  "an email is unique across orgs (D5): availability is a question about every org",
 	"PlatformStore.AddMember":                       "an email is unique across orgs (D5): the lookup finds it anywhere, so another org's is email_in_use",
 	"Store.DeleteExpiredAccountTokens":              "platform: retention over every org; the holder_invite_expired event names each org",
 	"PlatformStore.CountAdmins":                     "platform: the first-start bootstrap counts every org's administrators; only the default or staff org has any (D8)",
