@@ -371,8 +371,13 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 		tenancyExec(t, s, `ALTER TABLE `+table+` ADD COLUMN org_id TEXT DEFAULT '`+DefaultOrgID+`'`)
 	}
 	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN mailbox_address TEXT`, `ALTER TABLE oauth_clients ADD COLUMN id_token_signed_response_alg TEXT NOT NULL DEFAULT ''`, clientRegionOriginsSQL)
+	stamp := "DATETIME"
+	if s.postgres {
+		stamp = "TIMESTAMPTZ"
+	}
+	tenancyExec(t, s, `CREATE TABLE mfa_reset_requests (user_id TEXT PRIMARY KEY, requested_by TEXT NOT NULL, created_at `+stamp+` NOT NULL)`)
 	copyFixture(t, s)
-	tenancyExec(t, s, `ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`)
+	tenancyExec(t, s, `ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`)
 	for _, table := range orgColumnTables {
 		tenancyExec(t, s, `ALTER TABLE `+table+` DROP COLUMN org_id`)
 	}

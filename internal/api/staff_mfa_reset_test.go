@@ -120,6 +120,16 @@ func TestStaffMFAResetNeedsAnIndependentApprover(t *testing.T) {
 	if err != nil || puppet == nil {
 		t.Fatal(err)
 	}
+	// The requester knows the password it set; the account's first-sign-in change and passkey
+	// are the requester's to complete too, so the test skips them.
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE users SET password_change_required=FALSE WHERE id=?`, puppet.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
 	path := "/api/admin/users/" + victim.ID + "/reset-mfa"
 	if rr := staffCall(t, srv, http.MethodPost, path, first, customer.String(), ""); rr.Code != http.StatusAccepted {
 		t.Fatalf("request: %d %s", rr.Code, rr.Body.String())
