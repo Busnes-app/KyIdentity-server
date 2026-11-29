@@ -245,7 +245,10 @@ func (p *PlatformStore) ResendHolderActivation(email, ip, ua string, now time.Ti
 		inv = &Invite{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Raw: raw}
 		return nil
 	})
-	return inv, err
+	if err != nil {
+		return nil, err // never a link that did not commit
+	}
+	return inv, nil
 }
 
 // SetMemberEnabled disables an activated member, ending every grant, or enables a

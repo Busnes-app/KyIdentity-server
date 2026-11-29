@@ -264,17 +264,18 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	writeGroupJSON(w, map[string]any{"success": true})
-	settings, err := mail.Load(h.store, h.encryptionKey)
-	if err != nil || settings == nil {
-		return // nothing issued, so the old link still works
-	}
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
 	go func() {
+		settings, err := mail.Load(h.store, h.encryptionKey)
+		if err != nil || settings == nil {
+			return // nothing issued, so the old link still works
+		}
 		// Per holder, so only real accounts hold a bucket: 3 an hour, whichever IP asks.
 		allow := func(id string) bool { return h.middleware.allowRateLimit("activation_resend:"+id, 3, 1.0/3600) }
 		inv, err := h.store.Platform().ResendHolderActivation(email, ip, ua, time.Now().UTC(), allow)
 		if err != nil {
 			log.Printf("activation resend: %v", err)
+			return
 		}
 		if inv == nil {
 			return
