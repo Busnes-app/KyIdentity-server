@@ -1,0 +1,116 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"testing"
+	"time"
+)
+
+func requestTestTerminationGrant(t *testing.T, s *Store, email string) *Invite {
+	t.Helper()
+	g, err := s.Platform().IssueTerminationGrant(email, "", "", func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func TestTerminationGrantRequiresCurrentSuspendedHolder(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	erasureOrg(t, s, "test-org", map[string]string{"kid": "active"})
+	const email = "test-org-holder@test.invalid"
+	if requestTestTerminationGrant(t, s, email) != nil {
+		t.Fatal("an active org was issued a grant")
+	}
+	tenancyExec(t, s, `UPDATE orgs SET status='suspended' WHERE id='test-org'`)
+	if requestTestTerminationGrant(t, s, "test-org-kid@test.invalid") != nil || requestTestTerminationGrant(t, s, "unknown@test.invalid") != nil {
+		t.Fatal("a nonholder was issued a grant")
+	}
+	old := requestTestTerminationGrant(t, s, email)
+	current := requestTestTerminationGrant(t, s, email)
+	if old == nil || current == nil || old.Raw == current.Raw || current.Email != email {
+		t.Fatal("holder did not get two distinct grants at the sign-in address")
+	}
+	now := rowTime()
+	try := func(grant string, at time.Time) error {
+		return s.inTx(func(tx *sql.Tx) error {
+			_, err := s.Platform().TerminateOrg(tx, at, PlatformCaller{}, "test-org", grant)
+			return err
+		})
+	}
+	deny := func(label string, raw string, at time.Time) {
+		t.Helper()
+		if err := try(raw, at); !errors.Is(err, ErrHolderToken) {
+			t.Fatalf("%s: %v, want invalid holder token", label, err)
+		}
+	}
+	deny("replaced grant", old.Raw, now)
+	deny("expired grant", current.Raw, now.Add(terminationGrantTTL))
+	// Keep the same revision to test the state gate independently of invalidation by revision.
+	tenancyExec(t, s, `UPDATE orgs SET status='active' WHERE id='test-org'`)
+	deny("active org", current.Raw, now)
+	tenancyExec(t, s, `UPDATE orgs SET status='deletion_scheduled' WHERE id='test-org'`)
+	deny("scheduled deletion", current.Raw, now)
+	tenancyExec(t, s, `UPDATE orgs SET status='suspended' WHERE id='test-org'`)
+	tenancyExec(t, s, `UPDATE users SET email='new-address@test.invalid' WHERE id='test-org-holder'`)
+	deny("changed sign-in address", current.Raw, now)
+	tenancyExec(t, s, `UPDATE users SET email='test-org-holder@test.invalid' WHERE id='test-org-holder'`)
+	tenancyExec(t, s, `UPDATE orgs SET account_holder_user_id='test-org-kid' WHERE id='test-org'`)
+	deny("changed holder", current.Raw, now)
+	tenancyExec(t, s, `UPDATE orgs SET account_holder_user_id='test-org-holder',revision=revision+1 WHERE id='test-org'`)
+	deny("changed org revision", current.Raw, now)
+	if n := count(t, s, `SELECT COUNT(*) FROM users WHERE org_id='test-org'`); n != 2 {
+		t.Fatalf("refusal deleted members: %d left", n)
+	}
+}
+
+func TestTerminationGrantSingleUseAndRollback(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	erasureOrg(t, s, "proof-org", nil)
+	tenancyExec(t, s, `UPDATE orgs SET status='suspended' WHERE id='proof-org'`)
+	g := requestTestTerminationGrant(t, s, "proof-org-holder@test.invalid")
+	if g == nil {
+		t.Fatal("no grant")
+	}
+	refused(t, s, msgErasureAskCustomer, `INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES('proof-org','proof-org-holder',TRUE,CURRENT_TIMESTAMP)`)
+	newTestOrg(t, s, "other-proof-org", "suspended")
+	refused(t, s, msgOrgChanged, `UPDATE termination_grants SET org_id='other-proof-org' WHERE org_id='proof-org'`)
+	rollback := errors.New("rollback test transaction")
+	now := rowTime()
+	err := s.inTx(func(tx *sql.Tx) error {
+		if err := consumeTerminationGrantTx(tx, now, "proof-org", g.Raw); err != nil {
+			return err
+		}
+		if err := consumeTerminationGrantTx(tx, now, "proof-org", g.Raw); !errors.Is(err, ErrHolderToken) {
+			t.Errorf("second consumption inside the transaction: %v", err)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("consume: %v", err)
+	}
+	err = s.inTx(func(tx *sql.Tx) error {
+		if _, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "proof-org", g.Raw); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("terminate and roll back: %v", err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM termination_grants WHERE org_id='proof-org' AND NOT consumed`); n != 1 {
+		t.Fatal("rolled-back deletion consumed the grant")
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM platform_events WHERE org_id='proof-org' AND type='org.deleted'`); n != 0 {
+		t.Fatal("rolled-back deletion queued an event")
+	}
+	if _, err := s.ApplyRestoredState(now, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM termination_grants WHERE org_id='proof-org'`); n != 0 {
+		t.Fatal("restore retained a grant")
+	}
+}

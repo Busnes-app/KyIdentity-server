@@ -1,0 +1,264 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+)
+
+const terminationRequestPath = "/api/auth/termination/request"
+
+func TestTerminationGrantRequestLimitAndAudit(t *testing.T) {
+	ps := newPlatformSuite(t)
+	ps.create("request", "holder-request@example.test")
+	var body string
+	for i, email := range []string{"nobody@example.test", "holder-request@example.test", "", "a@example.test", "b@example.test", "c@example.test"} {
+		rec := anonPostFrom(t, ps.srv, "192.0.2.8", terminationRequestPath, map[string]string{"email": email})
+		switch i {
+		case 0:
+			body = rec.Body.String()
+			if rec.Code != 200 || body != "{\"success\":true}\n" || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("generic response: %d %s", rec.Code, body)
+			}
+		case 2:
+			if rec.Code != 400 {
+				t.Fatalf("empty address: %d %s", rec.Code, rec.Body)
+			}
+		case 5:
+			if rec.Code != 429 {
+				t.Fatalf("per-IP limit: %d %s", rec.Code, rec.Body)
+			}
+		default:
+			if rec.Code != 200 || rec.Body.String() != body {
+				t.Fatalf("response for %s: %d %s", email, rec.Code, rec.Body)
+			}
+		}
+	}
+	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var n, denied int
+	if err := raw.QueryRow(`SELECT COUNT(*),COUNT(CASE WHEN outcome='denied' THEN 1 END) FROM audit_events WHERE action='account.termination_grant_requested' AND org_id IS NULL`).Scan(&n, &denied); err != nil || n != 6 || denied != 2 {
+		t.Fatalf("request audits: %d total, %d denied, %v", n, denied, err)
+	}
+	req := httptest.NewRequest("POST", terminationRequestPath, strings.NewReader(`{"email":"a@example.test"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	ps.srv.httpServer.Handler.ServeHTTP(rr, req)
+	if rr.Code != 403 {
+		t.Fatalf("no CSRF token: %d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestTerminationGrantSingleTenantIsUnchanged(t *testing.T) {
+	srv, _, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	if rr := anonPost(t, srv, terminationRequestPath, map[string]string{"email": "a@example.test"}); rr.Code != 404 {
+		t.Fatalf("single tenant: %d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
+	ps := newPlatformSuite(t)
+	const holderEmail = "holder-grant@example.test"
+	org := ps.create("grant", holderEmail)["id"].(string)
+	holder := ps.activate(holderEmail)
+	ps.holderToken(org, holder)
+	base := "/platform/v1/orgs/" + org
+	memberEmail := "member-grant@example.test"
+	if code, _, body := ps.call(ps.portal, "POST", base+"/members", "add", `{"email":"`+memberEmail+`","name":"Member"}`); code != 201 {
+		t.Fatalf("add member: %d %s", code, body)
+	}
+	other := ps.create("other", "other-grant@example.test")["id"].(string)
+	for _, id := range []string{org, other} {
+		if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/suspend", "s-"+id, `{"reason":"payment","revision":2}`); code != 200 {
+			t.Fatalf("suspend: %d %s", code, body)
+		}
+	}
+
+	staff, err := store.CreateOrgForTest(ps.db, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin1, admin2 := newOrgUser(t, ps.db, staff, "admin"), newOrgUser(t, ps.db, staff, "admin")
+	newOrgUser(t, ps.db, staff, "user")
+	h := NewOnboardingHandler(ps.db, ps.srv.audit, ps.srv.middleware, ps.srv.cfg.IssuerURL, ps.srv.cfg.EncryptionKey)
+	h.multiTenant = true
+	mail := make(chan sentMail, 1)
+	proceed := make(chan struct{})
+	defer func() {
+		select {
+		case <-proceed:
+		default:
+			close(proceed)
+		}
+	}()
+	request := h.requestTerminationGrant(func() func(string, string, string) error {
+		<-proceed
+		return func(to, subject, body string) error {
+			mail <- sentMail{to, subject, body}
+			return nil
+		}
+	})
+	res := httptest.NewRecorder()
+	request.ServeHTTP(res, httptest.NewRequest("POST", terminationRequestPath, strings.NewReader(`{"email":"  HOLDER-GRANT@example.test "}`)))
+	if res.Code != 200 || strings.Contains(res.Body.String(), store.TerminationGrantPrefix) {
+		t.Fatalf("request response: %d %s", res.Code, res.Body)
+	}
+	close(proceed)
+	var grant string
+	select {
+	case m := <-mail:
+		fields := strings.Fields(m.body)
+		grant = fields[len(fields)-1]
+		if m.to != holderEmail || !strings.HasPrefix(grant, store.TerminationGrantPrefix) || strings.Contains(m.body, "?token=") {
+			t.Fatal("mail did not deliver a purpose-bound code to the sign-in address")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no grant mailed")
+	}
+
+	// A grant cannot act as platform authorization, or as the holder proof for member writes.
+	for i, op := range []struct{ method, path string }{
+		{"POST", "/platform/v1/orgs"}, {"GET", "/platform/v1/orgs"}, {"GET", base}, {"PATCH", base},
+		{"POST", base + "/suspend"}, {"POST", base + "/resume"}, {"POST", base + "/schedule-deletion"}, {"DELETE", base},
+		{"GET", "/platform/v1/emails/hash/available"}, {"GET", base + "/members"}, {"POST", base + "/terminate"},
+	} {
+		if i == 8 {
+			ps.remote = "203.0.113.42"
+		}
+		if code, _, _ := ps.callHolder(grant, op.method, op.path, "other-op", "", ""); code != 401 {
+			t.Errorf("grant as bearer on %s %s: %d", op.method, op.path, code)
+		}
+	}
+	for _, op := range []struct{ method, path string }{
+		{"POST", ""}, {"POST", "/id/resend-invite"}, {"POST", "/id/disable"}, {"POST", "/id/enable"}, {"DELETE", "/id"},
+	} {
+		if code, out, _ := ps.callHolder(ps.portal, op.method, base+"/members"+op.path, "member-op", "", grant); code != 403 || out["error"] != "holder_token_invalid" {
+			t.Errorf("grant on member operation %s %s: %d %v", op.method, op.path, code, out)
+		}
+	}
+	for _, path := range []string{"/api/auth/me", "/api/user/applications", "/oauth/userinfo"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+grant)
+		req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: grant})
+		rr := httptest.NewRecorder()
+		ps.srv.httpServer.Handler.ServeHTTP(rr, req)
+		if rr.Code != 401 {
+			t.Errorf("grant as sign-in on %s: %d", path, rr.Code)
+		}
+	}
+	for _, path := range []string{"/api/auth/activate", "/api/auth/password/reset"} {
+		if rr := anonPost(t, ps.srv, path, map[string]string{"token": grant, "password": "correct-horse-battery"}); rr.Code != 400 {
+			t.Errorf("grant on account link %s: %d", path, rr.Code)
+		}
+	}
+	if code, out, _ := ps.callHolder(ps.billing, "POST", "/platform/v1/orgs/"+other+"/terminate", "wrong-org", "", grant); code != 403 || out["error"] != "holder_token_invalid" {
+		t.Fatalf("grant for another suspended org: %d %v", code, out)
+	}
+	if code, out, _ := ps.callHolder(ps.portal, "POST", base+"/terminate", "wrong-scope", "", grant); code != 403 || out["error"] != "insufficient_scope" {
+		t.Fatalf("grant with wrong scope: %d %v", code, out)
+	}
+
+	type result struct {
+		key, body string
+		code      int
+	}
+	results := make(chan result, 2)
+	for _, key := range []string{"first", "second"} {
+		go func() {
+			code, _, body := ps.callHolder(ps.billing, "POST", base+"/terminate", key, "", grant)
+			results <- result{key, body, code}
+		}()
+	}
+	win, lose := <-results, <-results
+	if win.code != 200 {
+		win, lose = lose, win
+	}
+	if win.code != 200 || !strings.Contains(win.body, `"status":"deleted"`) || lose.code != 403 {
+		t.Fatalf("two concurrent redemptions: %d %s and %d %s", win.code, win.body, lose.code, lose.body)
+	}
+	if code, _, again := ps.callHolder(ps.billing, "POST", base+"/terminate", win.key, "", grant); code != 200 || again != win.body {
+		t.Fatalf("same-key receipt: %d %s", code, again)
+	}
+	if code, _, _ := ps.callHolder(ps.billing, "POST", base+"/terminate", win.key, "", store.TerminationGrantPrefix+strings.Repeat("0", 64)); code == 200 {
+		t.Fatal("wrong grant replayed a receipt")
+	}
+	for _, email := range []string{holderEmail, memberEmail} {
+		if u, err := ps.db.GetUserByEmail(email); err != nil || u != nil {
+			t.Fatalf("account survived deletion: %s, %v", email, err)
+		}
+	}
+	var deleted int
+	for _, event := range ps.events(org) {
+		if event["type"] == "org.deleted" {
+			deleted++
+		}
+		if event["type"] == "org.resumed" {
+			t.Fatal("termination resumed the org")
+		}
+	}
+	if deleted != 1 {
+		t.Fatalf("org.deleted events: %d", deleted)
+	}
+	if o, err := ps.db.Platform().PlatformOrg(other); err != nil || o.Status != "suspended" {
+		t.Fatalf("other org changed: %+v, %v", o, err)
+	}
+
+	got := map[string]bool{}
+	_, err = ps.db.DeliverAlerts(context.Background(), time.Now().UTC(), func(to, subject, body string) error {
+		if strings.Contains(subject, "termination requested") {
+			got[to] = true
+			if strings.Contains(body, grant) || strings.Contains(body, holderEmail) || !strings.Contains(body, org) {
+				t.Error("staff notice must include the org and omit the grant and address")
+			}
+		}
+		return nil
+	})
+	if err != nil || len(got) != 2 || !got[admin1.Email] || !got[admin2.Email] {
+		t.Fatalf("staff notices: %v, %v", got, err)
+	}
+
+	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, action := range []string{"account.termination_grant_issued", "platform.org_terminated"} {
+		var n int
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action=? AND target_id=? AND org_id IS NULL`, action, org).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s audit: %d, %v", action, n, err)
+		}
+	}
+}
+
+func TestTerminationGrantHolderQuota(t *testing.T) {
+	ps := newPlatformSuite(t)
+	const email = "quota-grant@example.test"
+	org := ps.create("quota", email)["id"].(string)
+	if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+org+"/suspend", "s", `{"reason":"abuse","revision":2}`); code != 200 {
+		t.Fatalf("suspend: %d %s", code, body)
+	}
+	h := NewOnboardingHandler(ps.db, ps.srv.audit, ps.srv.middleware, ps.srv.cfg.IssuerURL, ps.srv.cfg.EncryptionKey)
+	var mailed int
+	send := func(to, _, _ string) error {
+		if to != email {
+			t.Errorf("grant went to %s", to)
+		}
+		mailed++
+		return nil
+	}
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} {
+		h.sendTerminationGrant(email, ip, "", send)
+	}
+	if mailed != 3 {
+		t.Fatalf("grant mail across four IPs: %d, want 3", mailed)
+	}
+}

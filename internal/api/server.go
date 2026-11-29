@@ -161,6 +161,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(onboardH.Redeem("activation")))
 	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(onboardH.Redeem("reset")))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(http.HandlerFunc(onboardH.ResendActivation)))
+	mux.HandleFunc("POST /api/auth/termination/request", onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(http.HandlerFunc(onboardH.Forgot)))
 	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(http.HandlerFunc(authH.VerifyRecoveryCode)))

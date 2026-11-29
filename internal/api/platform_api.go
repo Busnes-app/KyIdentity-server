@@ -83,7 +83,7 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs/{id}/resume", store.ScopeOrgsWrite, h.resumeOrg)
 	route("POST /platform/v1/orgs/{id}/schedule-deletion", store.ScopeOrgsWrite, h.scheduleDeletion)
 	route("DELETE /platform/v1/orgs/{id}", store.ScopeOrgsDelete, h.deleteOrg)
-	route("POST /platform/v1/orgs/{id}/terminate", store.ScopeOrgsDelete, h.holderWrite(h.terminateOrg))
+	route("POST /platform/v1/orgs/{id}/terminate", store.ScopeOrgsDelete, h.terminateOrg)
 	route("GET /platform/v1/emails/{hash}/available", store.ScopeOrgsRead, h.emailAvailable)
 	route("GET /platform/v1/orgs/{id}/members", store.ScopeMembersRead, h.listMembers)
 	route("POST /platform/v1/orgs/{id}/members", store.ScopeMembersWrite, h.holderWrite(h.addMember))
@@ -186,6 +186,10 @@ func (h *PlatformHandler) observe(r *http.Request, tok *store.PlatformToken, org
 // change committed now, so mail goes out only for a fresh write, never a replay. fn holds
 // the writer lock: it must not wait on another connection, the network or mail.
 func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
+	return h.writeBound(w, r, req, "", fn)
+}
+
+func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req any, binding string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
 	tok := platformTokenFrom(r)
 	org := r.PathValue("id")
 	key := r.Header.Get("Idempotency-Key")
@@ -211,6 +215,9 @@ func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any,
 		return false
 	}
 	hash := crypto.HashSHA256(r.Method + " " + r.URL.Path + "\n" + string(body))
+	if binding != "" {
+		hash = crypto.HashSHA256(hash + "\n" + binding)
+	}
 	if ht, ok := r.Context().Value(holderKey{}).(holderToken); ok {
 		inner := fn
 		fn = func(tx *sql.Tx, now time.Time) (int, any, error) {
@@ -429,12 +436,21 @@ func (h *PlatformHandler) deleteOrg(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// terminateOrg deletes the org at once for its holder (tenancy design, "Immediate termination").
 func (h *PlatformHandler) terminateOrg(w http.ResponseWriter, r *http.Request) {
-	h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().TerminateOrg(tx, now, h.caller(r), r.PathValue("id"))
-		return http.StatusOK, o, err
-	})
+	terminate := func(w http.ResponseWriter, r *http.Request, grant string) {
+		h.writeBound(w, r, nil, grant, func(tx *sql.Tx, now time.Time) (int, any, error) {
+			o, err := h.store.Platform().TerminateOrg(tx, now, h.caller(r), r.PathValue("id"), grant)
+			return http.StatusOK, o, err
+		})
+	}
+	grant := r.Header.Get(holderHeader)
+	if strings.HasPrefix(grant, store.TerminationGrantPrefix) && len(grant) == len(store.TerminationGrantPrefix)+64 {
+		if h.allowHolderWrite(w, r) {
+			terminate(w, r, grant)
+		}
+		return
+	}
+	h.holderWrite(func(w http.ResponseWriter, r *http.Request) { terminate(w, r, "") })(w, r)
 }
 
 // emailCheckLabel derives the sealing key from the events secret and is the AAD.
@@ -498,21 +514,25 @@ func openSealedEmail(secret []byte, v string) string {
 	return string(addr)
 }
 
-// holderWrite is every member write and terminate. It rate limits per org (the portal acts
-// for people, so a burst is a bug or abuse), then needs the account holder's access token
-// for the portal's client (tenancy design, "The account holder's token on member writes"):
-// its signature here, and its live state in write's transaction. Every refusal is one answer.
+func (h *PlatformHandler) allowHolderWrite(w http.ResponseWriter, r *http.Request) bool {
+	if !h.middleware.allowRateLimit("platform_org:"+r.PathValue("id"), 30, 0.5) {
+		platformError(w, http.StatusTooManyRequests, "rate_limited", nil)
+		return false
+	}
+	if h.portalClient == "" {
+		platformError(w, http.StatusServiceUnavailable, "portal_client_not_configured", nil)
+		return false
+	}
+	return true
+}
+
+// The signature is checked here; the holder's live state is checked in the write transaction.
 func (h *PlatformHandler) holderWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.allowHolderWrite(w, r) {
+			return
+		}
 		org := r.PathValue("id")
-		if !h.middleware.allowRateLimit("platform_org:"+org, 30, 0.5) {
-			platformError(w, http.StatusTooManyRequests, "rate_limited", nil)
-			return
-		}
-		if h.portalClient == "" {
-			platformError(w, http.StatusServiceUnavailable, "portal_client_not_configured", nil)
-			return
-		}
 		// The signature here; the client, holder and org are bound in CheckHolderToken.
 		raw := r.Header.Get(holderHeader)
 		sub, jti, ok := "", "", false

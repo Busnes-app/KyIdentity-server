@@ -1,0 +1,78 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
+)
+
+func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, subject, body string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.multiTenant {
+			writeAPIError(w, http.StatusNotFound, "not_found", "")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		ip, ua := h.middleware.ClientIP(r), r.UserAgent()
+		auditRequest := func(outcome, reason string) error {
+			return h.audit.Record("account.termination_grant_requested", "", "", "", "", ip, ua, outcome, map[string]any{"reason": reason})
+		}
+		if !h.middleware.allowRateLimit("termination_request:"+h.middleware.rateLimitIP(r), 5, 0.05) {
+			_ = auditRequest("denied", "rate_limited")
+			writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "")
+			return
+		}
+		var req struct {
+			Email string `json:"email"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || strings.TrimSpace(req.Email) == "" {
+			_ = auditRequest("denied", "invalid_request")
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+			return
+		}
+		if auditRequest("success", "accepted") != nil {
+			writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "")
+			return
+		}
+		writeGroupJSON(w, map[string]bool{"success": true})
+		go func() {
+			h.sendTerminationGrant(strings.ToLower(strings.TrimSpace(req.Email)), ip, ua, loadMailer())
+		}()
+	}
+}
+
+func (h *OnboardingHandler) sendTerminationGrant(email, ip, ua string, send func(to, subject, body string) error) {
+	if send == nil {
+		return
+	}
+	allow := func(id string) bool { return h.middleware.allowRateLimit("termination_holder:"+id, 3, 3.0/3600) }
+	grant, err := h.store.Platform().IssueTerminationGrant(email, ip, ua, allow)
+	if err != nil {
+		log.Printf("termination grant: issuance failed: %v", err)
+		return
+	}
+	if grant == nil {
+		return
+	}
+	body := "This code immediately deletes your organisation and its data. It cannot sign you in.\r\n\r\nEnter it only in the billing portal if you asked to terminate your organisation. It expires in 10 minutes.\r\n\r\n" + grant.Raw + "\r\n"
+	if err := send(grant.Email, "Code to delete your organisation", body); err != nil {
+		h.audit.Observe("account.termination_grant_delivery", "", "", grant.UserID, "user", ip, ua, "failure", nil)
+	}
+}
+
+func (h *OnboardingHandler) loadTerminationMailer() func(to, subject, body string) error {
+	settings, err := mail.Load(h.store, h.encryptionKey)
+	if err != nil {
+		log.Print("termination grant: could not load mail settings")
+	}
+	if err != nil || settings == nil {
+		return nil
+	}
+	return settings.Send
+}
