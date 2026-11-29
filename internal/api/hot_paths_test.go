@@ -72,7 +72,7 @@ func TestPlatformWritesDoNotHoldTheWriterLockAcrossMail(t *testing.T) {
 	}
 }
 
-// Onboarding in many orgs at once (create the org, activate the holder, invite a member),
+// Onboarding in many orgs at once (create the org and activate the holder, then invite a member),
 // with more flows than the pool has connections and mail that is slow to answer, finishes
 // with every write answered and no long wait for the writer lock. Before KI-2 a platform
 // write held the lock while it waited for a second connection: waits reached lock_timeout.
@@ -97,56 +97,58 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 
 	const bound = 2 * time.Second
 	flows := runtime.NumCPU() + 12 // more than the write pool's NumCPU()+4 connections
-	var wg sync.WaitGroup
-	var holderMu sync.Mutex
 	errs := make(chan string, flows*3)
 	slowest := make(chan time.Duration, flows*2)
-	start := make(chan struct{})
-	for i := range flows {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			ref, holder := fmt.Sprintf("c%d", i), fmt.Sprintf("c%d@example.test", i)
-			began := time.Now()
-			code, out, raw := ps.callHolder(ps.billing, "POST", "/platform/v1/orgs", "create-"+ref, orgBody(ref, holder, 1, ""), "")
-			slowest <- time.Since(began)
-			if code != http.StatusCreated {
-				errs <- fmt.Sprintf("create %s: %d %s", ref, code, raw)
+	orgs := make([]string, flows)
+	// Phase 1, all flows at once: create the org, activate the holder.
+	parallel(flows, func(i int) {
+		ref, holder := fmt.Sprintf("c%d", i), fmt.Sprintf("c%d@example.test", i)
+		began := time.Now()
+		code, out, raw := ps.callHolder(ps.billing, "POST", "/platform/v1/orgs", "create-"+ref, orgBody(ref, holder, 1, ""), "")
+		slowest <- time.Since(began)
+		if code != http.StatusCreated {
+			errs <- fmt.Sprintf("create %s: %d %s", ref, code, raw)
+			return
+		}
+		// Activation pays an Argon2id hash; a busy slot is retried, it is not what is measured.
+		for try := 0; ; try++ {
+			rr := anonPostFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 10+i%240), "/api/auth/activate", map[string]string{"token": ps.activationLinkAsync(holder), "password": "correct-horse-battery"})
+			if rr.Code == http.StatusOK {
+				orgs[i] = out["id"].(string)
 				return
 			}
-			// Activation pays an Argon2id hash; a busy slot is retried, it is not what is measured.
-			for try := 0; ; try++ {
-				rr := anonPostFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 10+i%240), "/api/auth/activate", map[string]string{"token": ps.activationLinkAsync(holder), "password": "correct-horse-battery"})
-				if rr.Code == http.StatusOK {
-					break
-				}
-				if rr.Code != http.StatusServiceUnavailable || try == 20 {
-					errs <- fmt.Sprintf("activate %s: %d %s", ref, rr.Code, rr.Body.String())
-					return
-				}
-				time.Sleep(100 * time.Millisecond)
-			}
-			org := out["id"].(string)
-			u, err := ps.db.GetUserByEmail(holder)
-			if err != nil || u == nil {
-				errs <- fmt.Sprintf("holder %s: %v", ref, err)
+			if rr.Code != http.StatusServiceUnavailable || try == 20 {
+				errs <- fmt.Sprintf("activate %s: %d %s", ref, rr.Code, rr.Body.String())
 				return
 			}
-			holderMu.Lock() // holderToken writes the suite's map
-			token, _, _ := ps.holderToken(org, u)
-			holderMu.Unlock()
-			began = time.Now()
-			code, _, raw = ps.callHolder(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members", "add-"+ref,
-				fmt.Sprintf(`{"email":"m%d@example.test","name":"M%d"}`, i, i), token)
-			slowest <- time.Since(began)
-			if code != http.StatusCreated {
-				errs <- fmt.Sprintf("add member %s: %d %s", ref, code, raw)
-			}
-		}()
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	// The portal's holder tokens (test setup, not measured).
+	tokens := make([]string, flows)
+	for i, org := range orgs {
+		if org == "" {
+			continue
+		}
+		u, err := ps.db.GetUserByEmail(fmt.Sprintf("c%d@example.test", i))
+		if err != nil || u == nil {
+			t.Fatal(err)
+		}
+		tokens[i], _, _ = ps.holderToken(org, u)
 	}
-	close(start)
-	wg.Wait()
+	// Phase 2, all flows at once: invite a member.
+	parallel(flows, func(i int) {
+		if orgs[i] == "" {
+			return
+		}
+		began := time.Now()
+		code, _, raw := ps.callHolder(ps.portal, "POST", "/platform/v1/orgs/"+orgs[i]+"/members", fmt.Sprintf("add-c%d", i),
+			fmt.Sprintf(`{"email":"m%d@example.test","name":"M%d"}`, i, i), tokens[i])
+		slowest <- time.Since(began)
+		if code != http.StatusCreated {
+			errs <- fmt.Sprintf("add member c%d: %d %s", i, code, raw)
+		}
+	})
 	close(errs)
 	close(slowest)
 	for e := range errs {
@@ -237,4 +239,20 @@ func TestSessionTouchIsCoalesced(t *testing.T) {
 	if at := lastActive(stale); !at.After(stale.Add(idle / 20)) {
 		t.Fatalf("an older session was not renewed: %s", at)
 	}
+}
+
+// parallel runs fn(0..n-1) at once and waits for all of them.
+func parallel(n int, fn func(i int)) {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			fn(i)
+		}()
+	}
+	close(start)
+	wg.Wait()
 }

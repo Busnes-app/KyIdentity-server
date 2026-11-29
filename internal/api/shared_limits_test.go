@@ -113,14 +113,14 @@ func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 	m.sweepLimiters()
 	m.maxLimiters = 1 << 20 // the shared table is full; only the in-memory map has room
 	for i := range 2 * overflowScale {
-		if !m.allowRateLimit(fmt.Sprintf("new:%d", i), 2, 1) {
+		if !m.allowRateLimit(fmt.Sprintf("new:198.51.100.%d", i+1), 2, 1) {
 			t.Fatalf("newcomer %d refused while the overflow bucket had room", i)
 		}
 	}
-	if m.allowRateLimit("new:last", 2, 1) {
+	if m.allowRateLimit("new:198.51.100.200", 2, 1) {
 		t.Fatal("a newcomer was admitted past the overflow bucket")
 	}
-	if ok, err := m.store.AllowRate("new:0", 2, 1, clock, false); !errors.Is(err, store.ErrNoBucket) || ok {
+	if ok, err := m.store.AllowRate("new:198.51.100.1", 2, 1, clock, false); !errors.Is(err, store.ErrNoBucket) || ok {
 		t.Fatalf("a newcomer at the cap added its own row: %v %v", ok, err)
 	}
 	m.maxLimiters = 3
