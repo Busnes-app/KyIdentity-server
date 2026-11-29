@@ -44,7 +44,8 @@ guidance, not by the software. See [Known limitations](../SECURITY.md#known-limi
 
 1. **Browser and apps → TLS proxy → KyIdentity.** KyIdentity serves plain HTTP and trusts
    forwarded headers only from `TRUSTED_PROXY_CIDRS`, and only one named client-address header,
-   read right to left (`internal/api/middleware.go`). Startup refuses a non-loopback `http://`
+   read right to left (`internal/api/middleware.go`). In multi-tenant mode startup requires
+   `TRUSTED_PROXY_CIDRS` and accepts only single proxy addresses (`validateMultiProxyTrust`). Startup refuses a non-loopback `http://`
    issuer, and the `docker` CI job proves it.
 2. **KyIdentity → outbound targets** (SCIM and suite connectors, back-channel logout, UnifiedPush,
    UBports, push relays). Calls use the guarded `internal/netguard` client: HTTPS by

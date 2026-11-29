@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1173,5 +1174,39 @@ func TestNonSuiteClientMayStillBePublic(t *testing.T) {
 	stored, _ := db.GetOAuthClientByID("some-spa")
 	if stored == nil || stored.ClientType != "public" {
 		t.Errorf("expected a public client, got %+v", stored)
+	}
+}
+
+// On a cell every app pod shares the network with the edge. Trusting only the edge's own
+// address means a neighbouring pod's forwarded headers name nobody but the pod itself, so
+// it cannot spend another client's lockout budget or claim HTTPS.
+func TestNeighbourPodCannotSpoofForwardedHeaders(t *testing.T) {
+	mm := NewMiddlewareManager(nil, []string{"10.42.0.5/32"}, config.DefaultForwardedHeader, testCSRFKey)
+	for _, peer := range []string{"10.42.0.6:4000", "10.42.1.5:4000", "[fd00::5]:4000"} {
+		req := httptest.NewRequest("POST", "/api/auth/login", nil)
+		req.RemoteAddr = peer
+		req.Header.Set("X-Forwarded-For", "203.0.113.8")
+		req.Header.Add("X-Forwarded-For", "10.42.0.5")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		host, _, _ := net.SplitHostPort(peer)
+		if got := mm.ClientIP(req); got != host {
+			t.Errorf("peer %s: ClientIP = %q, want the peer", peer, got)
+		}
+		if mm.IsHTTPS(req) {
+			t.Errorf("peer %s: X-Forwarded-Proto was believed", peer)
+		}
+	}
+}
+
+// Repeated header lines are one list. A proxy that appends its own line puts the address it
+// saw last; reading only the first line would attribute whatever the client sent.
+func TestForwardedHeaderLinesAreReadAsOneChain(t *testing.T) {
+	mm := NewMiddlewareManager(nil, []string{"10.42.0.5/32"}, config.DefaultForwardedHeader, testCSRFKey)
+	req := httptest.NewRequest("POST", "/api/auth/login", nil)
+	req.RemoteAddr = "10.42.0.5:4000"
+	req.Header.Add("X-Forwarded-For", "198.51.100.9") // from the client
+	req.Header.Add("X-Forwarded-For", "203.0.113.8")  // appended by the edge
+	if got := mm.ClientIP(req); got != "203.0.113.8" {
+		t.Errorf("ClientIP = %q, want 203.0.113.8 from the edge's own line", got)
 	}
 }

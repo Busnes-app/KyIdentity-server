@@ -273,6 +273,13 @@ The fixed default org ID leaves room to add it later.
     `-ldflags -X` reaches a constant. A tagged binary refuses an issuer whose host is not under
     `.test`. CI keeps the tag out of every build file and workflow and fails an image built
     with it or one that starts in `multi`, both before `:latest` and before a release push.
+  - **Ingress trust (2026-11-29).** Client addresses key every tenant's lockouts and rate
+    limits, so `config.Load` in multi-tenant mode refuses an empty `TRUSTED_PROXY_CIDRS`, any
+    entry wider than one address, and `KYIDENTITY_FORWARDED_HEADER=Forwarded`. The hosted
+    cell names each edge proxy host (Traefik) that connects to KyIdentity; the load balancer's
+    PROXY protocol ends at Traefik. Proxy trust and the events URL join the replica
+    fingerprint in multi-tenant mode. Admitting only Traefik to the public port and only
+    billing to the platform port is the cell's NetworkPolicy, outside this repo.
   - With the flag, a cached forward-auth answer that admits the request is first checked
     against its `forward_sessions` row (`Store.ForwardSessionLive`). A logout or revocation
     on one replica then holds on every replica at the next request.

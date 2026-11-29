@@ -359,6 +359,9 @@ func Load() (*Config, error) {
 		if !multiTenantBuild {
 			return nil, errors.New("KYIDENTITY_TENANCY=multi is not available in this release; unset it or set single")
 		}
+		if err := validateMultiProxyTrust(trustedCIDRs, forwardedHeader); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, fmt.Errorf("KYIDENTITY_TENANCY must be single or multi, not %q", tenancy)
 	}
