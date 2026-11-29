@@ -39,6 +39,10 @@ type StaleRevisionError struct{ Current int64 }
 
 func (e *StaleRevisionError) Error() string { return "stale_revision" }
 
+// HostedMFAGrace is how long a member of an org billing created has to enroll a second
+// factor before sign-in requires one (D14).
+const HostedMFAGrace = 14 * 24 * time.Hour
+
 // PlatformCaller is the token behind a call, for the audit row.
 type PlatformCaller struct{ TokenID, IP, UserAgent, ActorUsername string }
 
@@ -309,6 +313,11 @@ func (p *PlatformStore) CreateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 		id, strings.TrimSpace(req.Name), req.HomeRegion, req.Plan, req.MaxSeats, req.StorageBytes, req.StoragePerSeatBytes, req.BillingRef, hash, req.Revision, now, now); err != nil {
 		return 0, nil, nil, err
 	}
+	// D14: a hosted org requires MFA of every member, with HostedMFAGrace to enroll.
+	if _, err := tx.Exec(`UPDATE enrollment_policies SET required=TRUE, grace_seconds=?, revision=revision+1 WHERE scope=?`,
+		int64(HostedMFAGrace.Seconds()), "org:"+id); err != nil {
+		return 0, nil, nil, err
+	}
 	inv, err := addPendingMemberTx(tx, id, email, strings.TrimSpace(req.HolderName), req.HolderMailboxAddress, now)
 	if err != nil {
 		return 0, nil, nil, err
@@ -348,7 +357,7 @@ func validMemberEmail(e string) bool {
 // anywhere is ErrEmailInUse; a full org is ErrSeatLimit.
 func addPendingMemberTx(tx *sql.Tx, org, email, name, mailbox string, now time.Time) (*Invite, error) {
 	u := &User{ID: uuid.NewString(), Username: email, DisplayName: name, Email: email, Role: "user", Status: "disabled", Pending: true}
-	if _, err := tx.Exec(insertUserSQL, org, u.ID, u.Username, u.DisplayName, u.Email, "", u.Role, u.Status, u.Pending, false, now, now); err != nil {
+	if _, err := tx.Exec(insertUserSQL, org, u.ID, u.Username, u.DisplayName, u.Email, "", u.Role, u.Status, u.Pending, false, now, now, adminSince(u.Role, now)); err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrEmailInUse
 		}
@@ -421,7 +430,15 @@ type OrgPatch struct {
 }
 
 // PatchOrg changes an org's plan, limits, name, account holder or apps.
-func (p *PlatformStore) PatchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, req OrgPatch) (*PlatformOrg, error) {
+// A new account holder comes with a notice for the previous one (H4), nil when there is
+// none to tell.
+func (p *PlatformStore) PatchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, req OrgPatch) (*PlatformOrg, *HolderNotice, error) {
+	var notice *HolderNotice
+	out, err := p.patchOrg(tx, now, c, id, req, &notice)
+	return out, notice, err
+}
+
+func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, req OrgPatch, notice **HolderNotice) (*PlatformOrg, error) {
 	o, err := lifecycleOrgTx(tx, id, req.Revision)
 	if err != nil {
 		return nil, err
@@ -466,6 +483,17 @@ func (p *PlatformStore) PatchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 			return nil, erasureError(err)
 		}
 		details["account_holder_user_id"] = *req.AccountHolderUserID
+		old, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=? AND NOT pending AND status='active'`, id, o.AccountHolderUserID))
+		if err != nil {
+			return nil, err
+		}
+		next, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, id, *req.AccountHolderUserID))
+		if err != nil {
+			return nil, err
+		}
+		if old != nil && next != nil {
+			*notice = &HolderNotice{Email: old.Email, Name: old.DisplayName, Change: "made the account holder in your place", Member: next.Email}
+		}
 	}
 	if apps, err := setOrgAppsTx(tx, id, req.Apps); err != nil {
 		return nil, err
@@ -582,6 +610,33 @@ func (p *PlatformStore) DeleteOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 		return nil, ErrOrgState
 	}
 	audit := c.audit("platform.org_deleted", id, "org", now)
+	setAuditDetails(audit, map[string]any{"org_id": id})
+	if err := deleteOrgTx(tx, id, audit, now); err != nil {
+		return nil, err
+	}
+	return platformOrgTx(tx, id)
+}
+
+// TerminateOrg is the holder's immediate termination through billing (tenancy design,
+// "Immediate termination"): Delete everything's holder-alone transaction, members or not.
+// The caller has checked the holder's token in tx, which needs an active org.
+func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string) (*PlatformOrg, error) {
+	o, err := platformOrgTx(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if o.Status != "active" || o.AccountHolderUserID == "" {
+		return nil, ErrOrgState
+	}
+	// The other members stop being live first, so the holder-alone path applies; they are
+	// offboarded and deleted with the org below.
+	if _, err := tx.Exec(`UPDATE users SET status='disabled',pending=FALSE WHERE org_id=? AND id<>?`, id, o.AccountHolderUserID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,TRUE,?)`, id, o.AccountHolderUserID, now); err != nil {
+		return nil, erasureError(err)
+	}
+	audit := c.audit("platform.org_terminated", id, "org", now)
 	setAuditDetails(audit, map[string]any{"org_id": id})
 	if err := deleteOrgTx(tx, id, audit, now); err != nil {
 		return nil, err

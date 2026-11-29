@@ -54,7 +54,22 @@ const auditRetention = 180 * 24 * time.Hour
 // lease of that length is what makes it once across replicas and restarts.
 const attestationSweepInterval = 24 * time.Hour
 
+// hostedCommands are the subcommands a hosted build runs. Each goes through config.Load, which
+// there refuses every mode but multi; the others would open a single-tenant install.
+var hostedCommands = []string{"platform-events", "platform-token", "bootstrap-admin", "backup-drill",
+	"export-capsule", "deposit", "accept-replica-config"}
+
+func checkHostedCommand(args []string) error {
+	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
+		return fmt.Errorf("this is a hosted build: %q is not available", args[0])
+	}
+	return nil
+}
+
 func main() {
+	if err := checkHostedCommand(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "apply-setup":

@@ -47,6 +47,7 @@ var restoredCleared = []string{
 	"account_tokens",
 	"device_pairing_tokens",
 	"login_failures",
+	"mfa_reset_requests",
 	"sync_delivery_attempts",
 }
 

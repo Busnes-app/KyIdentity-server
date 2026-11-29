@@ -379,7 +379,7 @@ func (h *WebAuthnHandler) FinishLogin(w http.ResponseWriter, r *http.Request, au
 		return
 	}
 
-	if err := h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), time.Now().UTC()); err != nil {
+	if err := h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), true, time.Now().UTC()); err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}

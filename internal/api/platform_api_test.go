@@ -37,7 +37,16 @@ type sentMail struct{ to, subject, body string }
 
 func newPlatformSuite(t *testing.T) *platformSuite {
 	t.Helper()
-	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi"; c.PlatformPortalClientID = "portal" })
+	return newPlatformSuiteWithMail(t, "")
+}
+
+func newPlatformSuiteWithMail(t *testing.T, settings string) *platformSuite {
+	t.Helper()
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
+		c.Tenancy = "multi"
+		c.PlatformPortalClientID = "portal"
+		c.HostedSMTP = settings
+	})
 	t.Cleanup(cleanup)
 	ps := &platformSuite{t: t, srv: srv, db: db, holders: map[string]string{}}
 	createClient(t, db, "portal", "confidential", crypto.HashSHA256("portal-secret"), "", "https://billing.example.test/cb")

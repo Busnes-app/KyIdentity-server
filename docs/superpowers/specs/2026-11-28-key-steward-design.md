@@ -224,9 +224,15 @@ instead, and clients pin (§10).
 - The extension makes the whole bundle in its own page, shows the fingerprint, then
   exports the private key **once** (owner Q2 (b)):
   - a file, age-encrypted to a passphrase the admin picks (age scrypt recipient);
-  - text and QR, each in a plain form and a passphrase-encrypted form.
+  - text and QR, passphrase-encrypted the same way.
   It exports only seeds, so the text and QR stay short (unproven: exact length, and
   whether one QR holds the OpenPGP seeds as well).
+- **Amended 29 Nov 2026 (owner D14, hostile review M13): every export form is
+  passphrase-wrapped by default.** The plain text and plain QR are not offered by default:
+  the seed opens every covered user's data outside any server-logged grant, so a photo of a
+  plain QR or a pasted plain text is a full compromise. A plain form, if kept at all, sits
+  behind an explicit "export unprotected" choice that names that risk, and the extension
+  never shows it first. Import accepts the wrapped forms and asks for the passphrase.
 - It writes the **public** statement, signed by the new key, and hands it to the admin
   pane (§1).
 - **It keeps no copy.** The private key is not written to extension storage. To rotate,
