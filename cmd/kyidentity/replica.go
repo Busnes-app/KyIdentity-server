@@ -15,6 +15,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
@@ -213,6 +214,9 @@ func runAcceptReplicaConfig(args []string, out, errOut io.Writer) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
+	}
+	if _, err := mail.ParseHostedSMTP(cfg.HostedSMTP); err != nil {
+		return fmt.Errorf("%s: %w", config.HostedSMTPFileEnv, err)
 	}
 	s, err := openStore(cfg)
 	if err != nil {

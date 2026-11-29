@@ -17,6 +17,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -37,6 +38,7 @@ type Server struct {
 	// platformServer is the platform provisioning API's listener; nil when unset.
 	platformServer *http.Server
 	staticFS       fs.FS
+	mailSource     mail.Source
 	forward        *ForwardHandler
 	// draining turns /readyz to 503 while a stopping replica leaves rotation; work is the
 	// deposits and drills in flight.
@@ -70,6 +72,7 @@ func NewServer(
 		audit:       auditLogger,
 		middleware:  mm,
 		staticFS:    staticFS,
+		mailSource:  mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP),
 		work:        newBackupWork(),
 	}
 
@@ -120,7 +123,8 @@ func (s *Server) routes() *http.ServeMux {
 	adminH.keyManager = s.keyManager
 	adminH.multiTenant = s.cfg.Tenancy == "multi"
 	onboardH := NewOnboardingHandler(s.store, s.audit, s.middleware, s.cfg.IssuerURL, s.cfg.EncryptionKey)
-	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.cfg.EncryptionKey)
+	onboardH.mailSource, onboardH.mailPinned = s.mailSource, s.cfg.Tenancy == "multi"
+	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.mailSource)
 	alertH := NewAlertHandler(s.store, s.audit, s.middleware)
 	attestationH := NewAttestationHandler(s.store, s.audit, s.middleware)
 	sessionSettingsH := &SessionSettingsHandler{store: s.store, audit: s.audit, middleware: s.middleware}

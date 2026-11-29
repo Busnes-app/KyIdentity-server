@@ -300,6 +300,20 @@ run `accept-replica-config` with the replicas' environment, then start the repli
 moving keys into a Secret, copy them unchanged; if a key differs, fix the copy rather than
 accepting the change. A different encryption key is always refused.
 
+### Hosted SMTP
+
+In multi-tenant mode, mount a read-only Secret at `KYIDENTITY_HOSTED_SMTP_FILE` on every
+replica. The file is a JSON object with `host`, `port`, `from`, `security` (`tls` or `starttls`)
+and optional `username` and `password`. Set the file to `0400` or group-readable `0440`;
+use the same contents on every replica. An unset variable disables mail. KyIdentity does not
+use the old database relay in this mode, and the Mail delivery API is read-only. Single-tenant
+installations still configure the relay in Administration → Mail delivery.
+
+Before switching, provision the relay in the deployment Secret and allow SMTP egress only
+to that relay at the cell network boundary. Stop all old multi-tenant replicas before replacing
+them: an old replica still uses the database relay. Restart to load the Secret. Use the
+[shared configuration procedure](#shared-configuration) when changing the file contents.
+
 ### The shared database
 
 Replicas cannot share a SQLite file, so `KYIDENTITY_REPLICATED=true` is refused at startup

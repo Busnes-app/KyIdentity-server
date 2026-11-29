@@ -29,10 +29,13 @@ type OnboardingHandler struct {
 	middleware    *MiddlewareManager
 	issuerURL     string
 	encryptionKey []byte
+	mailSource    mail.Source
+	mailPinned    bool
 }
 
 func NewOnboardingHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, issuerURL string, encryptionKey []byte) *OnboardingHandler {
-	return &OnboardingHandler{store: s, audit: audit, middleware: mm, issuerURL: issuerURL, encryptionKey: encryptionKey}
+	return &OnboardingHandler{store: s, audit: audit, middleware: mm, issuerURL: issuerURL, encryptionKey: encryptionKey,
+		mailSource: mail.RuntimeSource(s, encryptionKey, false, "")}
 }
 
 func (h *OnboardingHandler) link(kind, raw string) string {
@@ -54,7 +57,7 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	var settings *mail.Settings
 	if send {
 		var err error
-		if settings, err = mail.Load(h.store, h.encryptionKey); err != nil {
+		if settings, err = h.mailSource(); err != nil {
 			return nil, err
 		}
 		if settings == nil {
@@ -240,7 +243,7 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		generic()
 		return
 	}
-	settings, err := mail.Load(h.store, h.encryptionKey)
+	settings, err := h.mailSource()
 	if err != nil || settings == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "mail_not_configured"})
 		generic()
@@ -348,7 +351,7 @@ func writePasswordChangeRequired(w http.ResponseWriter) {
 // Mail settings: GET returns everything but the password; PUT stores (blank password
 // keeps the stored one, blank host clears delivery); POST test sends to the caller.
 func (h *OnboardingHandler) GetMail(w http.ResponseWriter, r *http.Request) {
-	settings, err := mail.Load(h.store, h.encryptionKey)
+	settings, err := h.mailSource()
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
@@ -357,6 +360,10 @@ func (h *OnboardingHandler) GetMail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *OnboardingHandler) PutMail(w http.ResponseWriter, r *http.Request) {
+	if h.mailPinned {
+		writeAPIError(w, http.StatusForbidden, "mail_deployment_managed", "Mail delivery is managed by the deployment")
+		return
+	}
 	admin := GetUserFromContext(r.Context())
 	var req mail.Settings
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -390,7 +397,7 @@ func (h *OnboardingHandler) PutMail(w http.ResponseWriter, r *http.Request) {
 
 func (h *OnboardingHandler) TestMail(w http.ResponseWriter, r *http.Request) {
 	admin := GetUserFromContext(r.Context())
-	settings, err := mail.Load(h.store, h.encryptionKey)
+	settings, err := h.mailSource()
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
