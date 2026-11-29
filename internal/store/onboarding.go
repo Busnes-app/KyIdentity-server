@@ -90,6 +90,15 @@ func expireAccountTokensTx(tx *sql.Tx, now time.Time, where string, args ...any)
 	return err
 }
 
+// AccountTokenLive reports whether raw is an unspent, unexpired link of kind, without
+// spending it: redemption checks it before paying for a password hash.
+func (s *Store) AccountTokenLive(raw, kind string) (bool, error) {
+	var live bool
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_tokens WHERE token_hash=? AND kind=? AND used_at IS NULL AND expires_at>?)`,
+		crypto.HashSHA256(raw), kind, time.Now().UTC()).Scan(&live)
+	return live, err
+}
+
 // RedeemAccountToken spends a live link of the given kind and sets the password in the
 // same transaction. The account must still be in the state the link was issued for
 // (pending for activation, active for reset): a link outlives neither a cancelled

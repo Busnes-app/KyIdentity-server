@@ -31,7 +31,10 @@ type Store struct {
 	// postgres is set on the shared Postgres backend (NewPostgres); migrationKey is its
 	// migration advisory lock.
 	postgres     bool
+	writerKey    int64
 	migrationKey int64
+	// free is the Postgres pool without the writer lock (atomicDB); nil on SQLite.
+	free *sql.DB
 	// path is what New was given; tests open more handles on it as replicas.
 	path string
 }
@@ -106,7 +109,11 @@ func newSQLite(dbPath string) (*Store, error) {
 
 func (s *Store) Close() error {
 	if s.postgres {
-		return errors.Join(s.rdb.Close(), s.db.Close())
+		var free error
+		if s.free != nil {
+			free = s.free.Close()
+		}
+		return errors.Join(free, s.rdb.Close(), s.db.Close())
 	}
 	if s.rdb != s.db {
 		_ = s.rdb.Close()
@@ -1245,7 +1252,7 @@ func (s *Store) GetSessionByTokenHash(tokenHash string, idleTTL time.Duration) (
 
 func (s *Store) TouchSession(sessionID string) error {
 	query := `UPDATE sessions SET last_active_at = ? WHERE id = ?`
-	_, err := s.db.Exec(query, time.Now().UTC(), sessionID)
+	_, err := s.atomicDB().Exec(query, time.Now().UTC(), sessionID)
 	return err
 }
 
@@ -1288,7 +1295,7 @@ const (
 func (s *Store) RecordFailedLogin(userID, source string) (int, error) {
 	now := time.Now().UTC()
 	var failures int
-	err := s.db.QueryRow(`
+	err := s.atomicDB().QueryRow(`
 		INSERT INTO login_failures (user_id, source, failures, last_failure_at)
 		VALUES (?, ?, 1, ?)
 		ON CONFLICT(user_id, source) DO UPDATE SET
@@ -1308,7 +1315,7 @@ func (s *Store) ReserveFailedLogin(userID, source string) (int, error) {
 	now := time.Now().UTC()
 	cutoff := now.Add(-LockoutDuration)
 	var failures int
-	err := s.db.QueryRow(`
+	err := s.atomicDB().QueryRow(`
 		INSERT INTO login_failures (user_id, source, failures, last_failure_at)
 		VALUES (?, ?, 1, ?)
 		ON CONFLICT(user_id, source) DO UPDATE SET
@@ -1325,7 +1332,7 @@ func (s *Store) ReserveFailedLogin(userID, source string) (int, error) {
 // ReleaseFailedLogin hands back one attempt ReserveFailedLogin counted, for a proof that
 // succeeded or could not be checked.
 func (s *Store) ReleaseFailedLogin(userID, source string) error {
-	_, err := s.db.Exec(`UPDATE login_failures SET failures = failures - 1 WHERE user_id = ? AND source = ? AND failures > 0`, userID, source)
+	_, err := s.atomicDB().Exec(`UPDATE login_failures SET failures = failures - 1 WHERE user_id = ? AND source = ? AND failures > 0`, userID, source)
 	return err
 }
 
@@ -1341,7 +1348,7 @@ func (s *Store) IsAccountLocked(userID, source string) (bool, error) {
 // DeleteExpiredLoginFailures drops counters whose window has passed; with one row per
 // account and address, nothing else bounds the table.
 func (s *Store) DeleteExpiredLoginFailures() error {
-	_, err := s.db.Exec(`DELETE FROM login_failures WHERE last_failure_at <= ?`, time.Now().UTC().Add(-LockoutDuration))
+	_, err := s.atomicDB().Exec(`DELETE FROM login_failures WHERE last_failure_at <= ?`, time.Now().UTC().Add(-LockoutDuration))
 	return err
 }
 
@@ -1349,7 +1356,7 @@ func (s *Store) DeleteExpiredLoginFailures() error {
 // after a full proof from source; an empty source (an administrator setting the password)
 // forgets them all.
 func (s *Store) ClearFailedLogins(userID, source string) error {
-	_, err := s.db.Exec(`DELETE FROM login_failures WHERE user_id = ? AND (? = '' OR source IN (?, ''))`, userID, source, source)
+	_, err := s.atomicDB().Exec(`DELETE FROM login_failures WHERE user_id = ? AND (? = '' OR source IN (?, ''))`, userID, source, source)
 	return err
 }
 
@@ -2885,7 +2892,7 @@ func (s *Store) RecordAuditEvent(e *AuditEvent) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
-	_, err := insertAuditEvent(s.db, e)
+	_, err := insertAuditEvent(s.atomicDB(), e)
 	return err
 }
 

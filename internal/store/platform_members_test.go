@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -95,7 +96,7 @@ func TestAddMemberMatchesByEmailOnly(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE users SET email='renamed@example.test' WHERE id=?`, holder.ID); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := s.Platform().PlatformWrite("tok", "add", "h", func(tx *sql.Tx, now time.Time) (int, any, error) {
+	_, _, err := s.Platform().PlatformWrite(context.Background(), "tok", "add", "h", func(tx *sql.Tx, now time.Time) (int, any, error) {
 		status, res, _, _, err := s.Platform().AddMember(tx, now, testCaller, org.ID, holder.Username, "Other", "")
 		return status, res, err
 	})
