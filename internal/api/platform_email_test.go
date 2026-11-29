@@ -46,7 +46,7 @@ func TestPlatformEmailAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	org := ps.create("av", "account-holder-av@example.test")["id"].(string)
-	ps.activate("account-holder-av@example.test")
+	ps.holderToken(org, ps.activate("account-holder-av@example.test"))
 	if code, _, raw := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members", "m", `{"email":"kid-av@example.test","name":"K","mailbox_address":"kid@mail.example.test"}`); code != 201 {
 		t.Fatalf("add: %d %s", code, raw)
 	}

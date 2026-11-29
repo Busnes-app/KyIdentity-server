@@ -29,15 +29,19 @@ type platformSuite struct {
 	mail    []sentMail
 	noMail  bool
 	remote  string // the caller's address, when set
+	// holders is each org's holder token, sent on its member writes (see holderToken).
+	holders map[string]string
 }
 
 type sentMail struct{ to, subject, body string }
 
 func newPlatformSuite(t *testing.T) *platformSuite {
 	t.Helper()
-	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi"; c.PlatformPortalClientID = "portal" })
 	t.Cleanup(cleanup)
-	ps := &platformSuite{t: t, srv: srv, db: db}
+	ps := &platformSuite{t: t, srv: srv, db: db, holders: map[string]string{}}
+	createClient(t, db, "portal", "confidential", crypto.HashSHA256("portal-secret"), "", "https://billing.example.test/cb")
+	allowTestAppAccess(t, db, "portal")
 	api := newPlatformAPI(srv)
 	api.mailer = func() (func(to, subject, body string) error, error) {
 		if ps.noMail {
@@ -67,10 +71,20 @@ func (ps *platformSuite) token(scopes ...string) string {
 	return raw
 }
 
-// call sends one request; key "" sends no Idempotency-Key.
+// call sends one request; key "" sends no Idempotency-Key. A member write carries its
+// org's holder token, when the test made one.
 func (ps *platformSuite) call(token, method, path, key, body string) (int, map[string]any, string) {
 	ps.t.Helper()
+	org, _, _ := strings.Cut(strings.TrimPrefix(path, "/platform/v1/orgs/"), "/")
+	return ps.callHolder(token, method, path, key, body, ps.holders[org])
+}
+
+func (ps *platformSuite) callHolder(token, method, path, key, body, holder string) (int, map[string]any, string) {
+	ps.t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if holder != "" {
+		req.Header.Set("KyIdentity-Holder-Token", holder)
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

@@ -718,6 +718,10 @@ through KyIdentity for its member pages anyway.
   portal token.
 - A consequence: the portal changes no members until the holder has activated, and none
   while the org is suspended. Staff still can, in the admin UI.
+- The holder must be able to sign in to the portal, so billing enables the portal's
+  client in every org's `apps`, like any app the org uses. `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`
+  is per host, like the other platform settings, and must name the same client on every
+  replica.
 
 ## Delete everything (amendment, 2026-11-21)
 
