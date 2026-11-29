@@ -35,7 +35,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/backup"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
-	"github.com/Busnes-app/kyidentity-server/internal/mail"
+	kymail "github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/netguard"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
@@ -123,7 +123,7 @@ func main() {
 		log.Fatalf("Failed to load configuration: %v", err)
 	}
 
-	if _, err := mail.ParseHostedSMTP(cfg.HostedSMTP); err != nil {
+	if _, err := kymail.ParseHostedSMTP(cfg.HostedSMTP); err != nil {
 		log.Fatalf("Refusing to start: %s: %v", config.HostedSMTPFileEnv, err)
 	}
 
@@ -190,7 +190,7 @@ func main() {
 	}
 	syncEngine := sync.NewEngine(dbStore, cfg.EncryptionKey)
 	syncEngine.SetMultiTenant(cfg.Tenancy == "multi")
-	syncEngine.SetMailSource(mail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP))
+	syncEngine.SetMailSource(kymail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP))
 	syncEngine.SetIssuerURL(cfg.IssuerURL)
 	if cfg.PlatformEventsURL != "" {
 		syncEngine.SetPlatformEventsURL(cfg.PlatformEventsURL)
