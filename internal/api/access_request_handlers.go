@@ -16,14 +16,14 @@ import (
 // Access requests: users ask, administrators and app owners answer. The store re-reads
 // authority and policy at decision time; these handlers shape input and answers.
 type AccessRequestHandler struct {
-	store         *store.Store
-	audit         *audit.Logger
-	middleware    *MiddlewareManager
-	encryptionKey []byte
+	store      *store.Store
+	audit      *audit.Logger
+	middleware *MiddlewareManager
+	mailSource mail.Source
 }
 
-func NewAccessRequestHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, encryptionKey []byte) *AccessRequestHandler {
-	return &AccessRequestHandler{store: s, audit: audit, middleware: mm, encryptionKey: encryptionKey}
+func NewAccessRequestHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, mailSource mail.Source) *AccessRequestHandler {
+	return &AccessRequestHandler{store: s, audit: audit, middleware: mm, mailSource: mailSource}
 }
 
 func writeAccessRequestError(w http.ResponseWriter, err error) {
@@ -157,7 +157,7 @@ func (h *AccessRequestHandler) Decide(approve bool) http.HandlerFunc {
 }
 
 func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequest) {
-	settings, err := mail.Load(h.store, h.encryptionKey)
+	settings, err := h.mailSource()
 	if err != nil || settings == nil {
 		return
 	}

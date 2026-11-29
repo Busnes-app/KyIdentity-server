@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
-	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
@@ -63,7 +62,7 @@ func newPlatformAPI(s *Server) *PlatformHandler {
 	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key,
 		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID}
 	h.mailer = func() (func(to, subject, body string) error, error) {
-		settings, err := mail.Load(s.store, key)
+		settings, err := s.mailSource()
 		if err != nil || settings == nil {
 			return nil, err
 		}

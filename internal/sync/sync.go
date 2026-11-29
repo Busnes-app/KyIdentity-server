@@ -27,6 +27,7 @@ type Engine struct {
 	store         *store.Store
 	httpClient    *http.Client
 	encryptionKey []byte
+	mailSource    mail.Source
 	// multiTenant adds org_id to signed suite webhook bodies; see SetMultiTenant.
 	multiTenant bool
 	// issuerURL is where an erase notice tells members to sign in; see SetIssuerURL.
@@ -42,9 +43,13 @@ func (e *Engine) SetIssuerURL(u string) { e.issuerURL = u }
 // SetMultiTenant turns on org_id in signed suite webhook bodies. Call it before the worker.
 func (e *Engine) SetMultiTenant(on bool) { e.multiTenant = on }
 
+// SetMailSource must run before starting the worker.
+func (e *Engine) SetMailSource(source mail.Source) { e.mailSource = source }
+
 func NewEngine(s *store.Store, encryptionKey []byte) *Engine {
 	return &Engine{
 		store:         s,
+		mailSource:    mail.RuntimeSource(s, encryptionKey, false, ""),
 		encryptionKey: encryptionKey,
 		httpClient:    netguard.Client(5 * time.Second),
 	}
@@ -654,7 +659,7 @@ func (e *Engine) runAlerts(ctx context.Context) {
 		log.Printf("alert evaluation failed: %v", err)
 		return
 	}
-	settings, err := mail.Load(e.store, e.encryptionKey)
+	settings, err := e.mailSource()
 	if err != nil && ctx.Err() == nil {
 		log.Printf("alert mail settings unreadable: %v", err)
 		return
@@ -756,7 +761,7 @@ func (e *Engine) eraseNoticeWorker(ctx context.Context) {
 // SendEraseNotices mails the members owed a notice that their org will be deleted. Mail
 // that is not set up yet counts as a failed send, so the notice waits for it.
 func (e *Engine) SendEraseNotices(ctx context.Context, now time.Time) error {
-	settings, err := mail.Load(e.store, e.encryptionKey)
+	settings, err := e.mailSource()
 	if err != nil {
 		return err
 	}

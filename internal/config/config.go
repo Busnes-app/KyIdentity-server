@@ -155,6 +155,7 @@ type Config struct {
 	// OAuth client: a member write needs the account holder's access token issued to it
 	// (multi-tenant only). Empty refuses every member write.
 	PlatformPortalClientID string
+	HostedSMTP             string
 }
 
 var certDigestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -396,6 +397,10 @@ func Load() (*Config, error) {
 			return nil, errors.New("KYIDENTITY_PLATFORM_EVENTS_URL is for multi-tenant mode only")
 		}
 	}
+	hostedSMTP, err := loadHostedSMTP(tenancy)
+	if err != nil {
+		return nil, err
+	}
 	platformPortalClient := strings.TrimSpace(os.Getenv("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID"))
 	if platformPortalClient != "" && tenancy != "multi" {
 		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
@@ -450,6 +455,7 @@ func Load() (*Config, error) {
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
+		HostedSMTP:                 hostedSMTP,
 	}, nil
 }
 

@@ -3,6 +3,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -110,5 +112,22 @@ func TestMultiTenantGateProxyTrust(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestMultiTenantGateReadsHostedSMTPFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "smtp.json")
+	const settings = `{"host":"smtp.example.test","port":587,"from":"id@example.test","security":"starttls"}`
+	if err := os.WriteFile(path, []byte(settings), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	withEnv(t, multiEnv(t))
+	t.Setenv(HostedSMTPFileEnv, path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HostedSMTP != settings {
+		t.Fatal("hosted SMTP settings were not loaded")
 	}
 }

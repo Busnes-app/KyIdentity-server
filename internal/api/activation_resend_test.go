@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -17,12 +17,7 @@ import (
 // pending account holder gets a new link, which ends the old one; every caller gets the
 // same answer at once, and the per-address and per-IP limits hold.
 func TestActivationResendOnlyForAPendingHolder(t *testing.T) {
-	ps := newPlatformSuite(t)
-	// The limiters' clock, moved by the test through an atomic: the resend runs in a goroutine.
-	var skew atomic.Int64
-	base := time.Now()
-	ps.srv.middleware.now = func() time.Time { return base.Add(time.Duration(skew.Load())) }
-	// A relay that accepts and then stalls: the answer must not wait for it.
+	// A deployment relay that accepts and then stalls: the answer must not wait for it.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -38,10 +33,11 @@ func TestActivationResendOnlyForAPendingHolder(t *testing.T) {
 		}
 	}()
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	p, _ := strconv.Atoi(port)
-	if err := mail.Save(ps.db, ps.srv.cfg.EncryptionKey, &mail.Settings{Host: "127.0.0.1", Port: p, From: "id@example.test", Security: "starttls"}); err != nil {
-		t.Fatal(err)
-	}
+	ps := newPlatformSuiteWithMail(t, fmt.Sprintf(`{"host":"127.0.0.1","port":%s,"from":"id@example.test","security":"starttls"}`, port))
+	// The resend runs in a goroutine, so the test advances the limiter clock atomically.
+	var skew atomic.Int64
+	base := time.Now()
+	ps.srv.middleware.now = func() time.Time { return base.Add(time.Duration(skew.Load())) }
 	ps.create("rp", "holder-rp@example.test") // the holder stays pending
 	oldLink := ps.activationLink("holder-rp@example.test")
 	active := ps.create("ra", "holder-ra@example.test")["id"].(string)

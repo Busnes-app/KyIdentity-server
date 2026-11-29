@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -277,8 +279,49 @@ func TestStaffPasskeyIsPinned(t *testing.T) {
 	}
 }
 
-func TestStaffCustomerAccountLinksRequireMail(t *testing.T) {
+func TestStaffCannotRedirectCustomerMail(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
+	admin := newSession(t, db, newOrgUser(t, db, staff, "admin"), time.Now().Add(time.Hour))
+	member := newOrgUser(t, db, customer, "user")
+	old := &mail.Settings{Host: "retired.example.test", Port: 587, From: "id@example.test", Security: "starttls"}
+	if err := mail.Save(db, srv.cfg.EncryptionKey, old); err != nil {
+		t.Fatal(err)
+	}
+	const settingsPath = "/api/admin/mail"
+	rr := staffCall(t, srv, http.MethodPut, settingsPath, admin, "",
+		`{"host":"replacement.example.test","port":587,"from":"id@example.test","security":"starttls"}`)
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), `"mail_deployment_managed"`) {
+		t.Fatalf("staff relay update returned %d: %s", rr.Code, rr.Body)
+	}
+	stored, err := mail.Load(db, srv.cfg.EncryptionKey)
+	if err != nil || stored == nil || stored.Host != old.Host {
+		t.Fatal("staff request changed the stored relay")
+	}
+	rr = staffCall(t, srv, http.MethodGet, settingsPath, admin, "", "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"configured":false`) {
+		t.Fatalf("hosted server used legacy relay: %d %s", rr.Code, rr.Body)
+	}
+	rr = staffCall(t, srv, http.MethodPost, "/api/admin/users/"+member.ID+"/reset-link", admin, customer.String(), `{"send":false}`)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), `"mail_not_configured"`) {
+		t.Fatalf("reset without deployment mail returned %d", rr.Code)
+	}
+	if events := staffAudit(t, db, customer, "admin.account_link_issued"); len(events) != 0 {
+		t.Fatal("customer link was issued without a deployment relay")
+	}
+}
+
+func TestStaffCustomerAccountLinksRequireMail(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	settings, err := json.Marshal(mail.Settings{Host: "127.0.0.1", Port: port, From: "id@example.test", Security: "starttls", Password: "fixture-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, db, customer, staff := staffCredentialOrgsWithMail(t, string(settings))
 	exp := time.Now().Add(time.Hour)
 	admin := newSession(t, db, newOrgUser(t, db, staff, "admin"), exp)
 	helpdesk := newOrgUser(t, db, staff, "user")
@@ -293,23 +336,11 @@ func TestStaffCustomerAccountLinksRequireMail(t *testing.T) {
 	if invited.Code != http.StatusOK || json.Unmarshal(invited.Body.Bytes(), &invite) != nil || !invite.User.Pending {
 		t.Fatalf("customer invitation did not create a pending account: %d", invited.Code)
 	}
-	for _, tc := range []struct{ userID, kind string }{{active.ID, "reset"}, {invite.User.ID, "activation"}} {
-		t.Run(tc.kind, func(t *testing.T) {
-			path := "/api/admin/users/" + tc.userID + "/" + tc.kind + "-link"
-			rr := staffCall(t, srv, http.MethodPost, path, helpdeskSession, customer.String(), `{"send":false}`)
-			var response map[string]json.RawMessage
-			err := json.Unmarshal(rr.Body.Bytes(), &response)
-			if err != nil || rr.Code != http.StatusBadRequest || string(response["error"]) != `"mail_not_configured"` || response["link"] != nil {
-				t.Fatalf("customer %s needs a configured relay and may not return a link: status %d, error %s, link present %t",
-					tc.kind, rr.Code, response["error"], response["link"] != nil)
-			}
-		})
-	}
-	if events := staffAudit(t, db, customer, "admin.account_link_issued"); len(events) != 0 {
-		t.Fatal("customer links were issued without a relay")
+	rr := staffCall(t, srv, http.MethodGet, "/api/admin/mail", admin, "", "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"host":"127.0.0.1"`) || strings.Contains(rr.Body.String(), "fixture-only") {
+		t.Fatalf("deployment mail view returned %d or did not redact credentials", rr.Code)
 	}
 
-	covDeadRelay(t, srv, admin)
 	for kind, id := range map[string]string{"reset": active.ID, "activation": invite.User.ID} {
 		path := "/api/admin/users/" + id + "/" + kind + "-link"
 		rr := staffCall(t, srv, http.MethodPost, path, helpdeskSession, customer.String(), `{"send":false}`)
@@ -330,7 +361,7 @@ func TestStaffCustomerAccountLinksRequireMail(t *testing.T) {
 	}
 
 	staffMember := newOrgUser(t, db, staff, "user")
-	rr := staffCall(t, srv, http.MethodPost, "/api/admin/users/"+staffMember.ID+"/reset-link", helpdeskSession, staff.String(), `{}`)
+	rr = staffCall(t, srv, http.MethodPost, "/api/admin/users/"+staffMember.ID+"/reset-link", helpdeskSession, staff.String(), `{}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("manual link for a staff account returned %d", rr.Code)
 	}
@@ -406,7 +437,15 @@ func TestStaffCannotRedirectCustomerResetThroughSCIM(t *testing.T) {
 
 func staffCredentialOrgs(t *testing.T) (*Server, *store.Store, store.OrgID, store.OrgID) {
 	t.Helper()
-	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
+	return staffCredentialOrgsWithMail(t, "")
+}
+
+func staffCredentialOrgsWithMail(t *testing.T, settings string) (*Server, *store.Store, store.OrgID, store.OrgID) {
+	t.Helper()
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
+		c.Tenancy = "multi"
+		c.HostedSMTP = settings
+	})
 	t.Cleanup(cleanup)
 	customer, err := store.CreateOrgForTest(db, "customer")
 	if err != nil {
