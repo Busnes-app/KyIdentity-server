@@ -57,10 +57,24 @@ The owner's answers to questions 1-15:
 | 14. KyDrive access before the extension | (a) none. No steward use before the extension ships. | §2 |
 | 15. Hidden access records | (a) one steward access log per install: a gap-free, steward-signed chain in KyIdentity. The extension appends the entry before it re-wraps anything, each app refuses a grant KyIdentity doesn't hold, and members' clients check the chain and both heads. KyIdentity and an app server together can still show a stale tail; that stays a stated risk. | §9 |
 
-**Web trust (owner, 28 Nov, new):** the signed extension's page-code checks cover **KyPost,
-KyMessages and KyNotes web as well as KyDrive**, under the same rule as KyDrive decision 13
-(decisions D13). In those web apps encrypted content opens only with the extension. §3, §9,
-§10 and the build plan follow it.
+**Web trust (owner, 28 Nov, amended 29 Nov):** the signed extension's page-code checks cover
+**KyPost, KyMessages and KyNotes web as well as KyDrive**, under the same rule as KyDrive
+decision 13 (decisions D13). The extension is optional by default:
+
+- **Without it**, the web apps still open encrypted content, with a clear, persistent
+  notice: "Code not verified: you're trusting Zentri's server for this page."
+- **With it**, the notice turns to verified.
+- **Enterprise policy** can require it. The org setting makes that org's web apps refuse
+  encrypted content without the extension.
+- **Steward use always requires the extension.**
+
+§3, §9, §10 and the build plan follow this rule.
+
+> **Amended 29 Nov (owner).** This replaces the 28 Nov rule that encrypted content opens
+> only with the extension. The extension is now Zentri Guard, designed in
+> `Busnes-app/zentri-guard` `docs/specs/2026-11-29-guard-design.md`. Why: making it
+> mandatory for everyone causes churn. Steward use is unchanged: it always needs the
+> extension (§2, §9).
 
 ## What changes from the vault spec
 
@@ -239,9 +253,10 @@ The server rows stop mistakes and a single compromised server. They cannot stop 
 hosted service's own operator, who runs every server there and could change any of them.
 Against that operator, only the signed extension's and native clients' built-in list of
 hosted origins holds. The `org_id` check also comes from a token that operator issues.
-Since the web trust decision, encrypted content in KyPost, KyMessages and KyNotes web opens
-only in the extension, as in KyDrive, so a served page that ignores the list never holds a
-key to wrap with. What the extension still can't see is in §10, "Web pages".
+Under the web trust decision as amended on 29 Nov, a member's browser **with** the
+extension holds the keys and the list. Without the extension, a served page can hold a key
+and ignore the list, so that member trusts the server. Enterprise policy can require the
+extension. What the extension still can't see is in §10, "Web pages".
 
 Tests: each row gets a test that fails with its check removed.
 
@@ -581,17 +596,21 @@ receives every key wrapped to it. Here KyIdentity or any app server could try.
   mismatch is a warning and nothing is wrapped. On an Enterprise install every server and
   the steward belong to the same customer, so this protects against a compromised server,
   not against the customer's own admin. That is intended: the admin holds the steward.
-- **Web pages.** Closed by the extension, apart from what it still can't see. Under the web
-  trust decision, KyPost, KyMessages and KyNotes web open encrypted content, and wrap to the
-  steward, only in the extension, under KyDrive decision 13's rule: the extension carries the
-  crypto, the keys and the pin, checks its code against the signed release manifest, and
-  gives a server page only coarse results (extension spec, "Trust boundary" and "Release
-  verification"). A served page that skips the pin holds no key. Without the extension these
-  web apps manage mail, rooms and notebooks and their metadata, but can't decrypt. What the
-  extension still can't see: the live server page's own code (Chrome and Edge Manifest V3
+- **Web pages.** Closed by the extension, apart from what it still can't see. With the
+  extension, the four web apps open encrypted content and wrap to the steward under KyDrive
+  decision 13's rule. The extension carries the crypto, the keys and the pin. It checks its
+  code against the signed release manifest. It gives a server page only coarse results
+  (extension spec, "Trust boundary" and "Release verification"). What the extension still
+  can't see: the live server page's own code (Chrome and Edge Manifest V3
   can't hash the bytes a page ran, extension spec), so anything shown or typed in a server
   page instead of an extension page is outside the boundary; and the metadata each server
   holds (who, when, sizes), plus, for KyPost, each incoming message at arrival over SMTP.
+  - **Without the extension** (amended 29 Nov), the web apps still decrypt, with the "Code
+    not verified" notice. A served page's steward pin is then only as good as the server
+    that served it.
+  - **Enterprise policy** can require the extension, and a managed `steward_fingerprint`
+    covers browsers with it.
+  - **Steward use always runs in the extension.**
 - **Pinned for good.** After first sight a client accepts a new steward only through a
   `rotate` signed by the pinned key. A new `register` that is not chained to it, which is what
   a lost-key replacement looks like, is a loud warning, and nothing is wrapped to it until the
@@ -630,9 +649,11 @@ None open. Questions 1-15 are answered (top).
    **Page checks for KyPost, KyMessages and KyNotes web** (web trust decision), under the
    same rule as KyDrive: each app's signed releases publish the hashes of its web scripts;
    the release manifest records them; encrypted content in each app opens only in an
-   extension-owned page, with the extension spec's gates repeated per app. This moves
-   KyPost's browser private key (`kypost:docs/E2E_PGP.md:12-17`) and the KyMessages and
-   KyNotes web keys into the extension; without it those web apps manage, never decrypt.
+   extension-owned page, with the extension spec's gates repeated per app. With the
+   extension, KyPost's browser private key (`kypost:docs/E2E_PGP.md:12-17`) and the
+   KyMessages and KyNotes web keys live in it. Without it, those web apps still decrypt and
+   show the "Code not verified" notice, unless Enterprise policy requires the extension
+   (amended 29 Nov).
 2. **ky-primitives:** the statement type and its checks, the bundle fingerprint, the access
    log entry and chain checks, and the `suitedir` client for the chain and the log, so every
    server and client shares one implementation.
