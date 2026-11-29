@@ -165,7 +165,7 @@ func (o *OrgStore) SetSuiteGroup(groupID string, enabled bool, apps map[string]b
 	case err != nil:
 		return SuiteGroupSettings{}, err
 	default:
-		if _, err = tx.Exec(`UPDATE suite_groups SET enabled=?,name=?,updated_at=? WHERE org_id=? AND group_id=?`, enabled, name, now, o.org, groupID); err != nil {
+		if _, err = tx.Exec(`UPDATE suite_groups SET enabled=?,name=?,updated_at=?,revision=NULL WHERE org_id=? AND group_id=?`, enabled, name, now, o.org, groupID); err != nil {
 			return SuiteGroupSettings{}, err
 		}
 	}
@@ -238,7 +238,7 @@ func uniqueSuiteSlugTx(tx *sql.Tx, name string) (string, error) {
 // tombstoneSuiteGroupTx archives a group's suite row as the group is deleted.
 func tombstoneSuiteGroupTx(tx *sql.Tx, org, groupID, name string) error {
 	now := time.Now().Unix()
-	_, err := tx.Exec(`UPDATE suite_groups SET enabled=FALSE,name=?,deleted_at=?,updated_at=? WHERE org_id=? AND group_id=?`, name, now, now, org, groupID)
+	_, err := tx.Exec(`UPDATE suite_groups SET enabled=FALSE,name=?,deleted_at=?,updated_at=?,revision=NULL WHERE org_id=? AND group_id=?`, name, now, now, org, groupID)
 	return err
 }
 
@@ -255,8 +255,7 @@ func (o *OrgStore) SuiteGroupsFor(clientID string) ([]SuiteGroup, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT s.group_id,COALESCE(g.name,s.name),s.slug,
- (s.enabled AND s.deleted_at IS NULL AND g.id IS NOT NULL AND COALESCE(a.enabled,?))
+	rows, err := tx.Query(`SELECT s.group_id,COALESCE(g.name,s.name),s.slug,`+suiteGroupActiveSQL+`
  FROM suite_groups s LEFT JOIN directory_groups g ON g.id=s.group_id
  LEFT JOIN suite_group_apps a ON a.group_id=s.group_id AND a.client_id=?
  WHERE s.org_id=? ORDER BY s.group_id`, def, clientID, o.org)
@@ -286,16 +285,29 @@ func (o *OrgStore) SuiteGroupsFor(clientID string) ([]SuiteGroup, error) {
 		if out[i].State != "active" {
 			continue
 		}
-		members, err := scanStrings(tx.Query(`SELECT m.user_id FROM live_group_memberships m JOIN users u ON u.id=m.user_id
- WHERE m.group_id=? AND u.org_id=? AND u.role='user' AND NOT u.pending
- AND EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry r ON r.id=e.app_id JOIN oauth_clients c ON c.id=r.client_id WHERE e.user_id=u.id AND c.id=? AND c.enabled)`, out[i].ID, o.org, clientID))
-		if err != nil {
+		if out[i].Members, err = suiteGroupMembersTx(tx, o.org, out[i].ID, clientID); err != nil {
 			return nil, err
-		}
-		sort.Strings(members)
-		if members != nil {
-			out[i].Members = members
 		}
 	}
 	return out, tx.Commit()
+}
+
+// suiteGroupActiveSQL is whether a suite group s (directory group g, app switch a, the
+// client's default as the one parameter) is active for the client.
+const suiteGroupActiveSQL = `(s.enabled AND s.deleted_at IS NULL AND g.id IS NOT NULL AND COALESCE(a.enabled,?))`
+
+// suiteGroupMembersTx lists an active group's members for the client: active everyday
+// accounts of the org with live membership and access to the client, sorted.
+func suiteGroupMembersTx(tx *sql.Tx, org, groupID, clientID string) ([]string, error) {
+	members, err := scanStrings(tx.Query(`SELECT m.user_id FROM live_group_memberships m JOIN users u ON u.id=m.user_id
+ WHERE m.group_id=? AND u.org_id=? AND u.role='user' AND NOT u.pending
+ AND EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry r ON r.id=e.app_id JOIN oauth_clients c ON c.id=r.client_id WHERE e.user_id=u.id AND c.id=? AND c.enabled)`, groupID, org, clientID))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(members)
+	if members == nil {
+		members = []string{}
+	}
+	return members, nil
 }
