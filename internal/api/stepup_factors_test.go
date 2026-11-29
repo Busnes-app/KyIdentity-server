@@ -82,6 +82,12 @@ func TestPasskeyStepUpProofAndCancellation(t *testing.T) {
 	if r := f.post(t, "/api/user/recovery-codes", nil, grant.StepUpToken); r.Code != 200 {
 		t.Fatalf("grant not spendable: %s", r.Body.String())
 	}
+	// A step-up is not a sign-in: it does not qualify the passkey for MFA reset approval.
+	if creds, err := f.store.ListUserWebAuthnCredentials(f.user.ID); err != nil || len(creds) != 1 {
+		t.Fatal(creds, err)
+	} else if _, signedIn := passkeyState(t, f.srv, creds[0].ID); signedIn {
+		t.Fatal("a step-up was recorded as a sign-in")
+	}
 	if r := f.post(t, "/api/user/recovery-codes", nil, grant.StepUpToken); r.Code != 403 {
 		t.Fatal("grant replayed")
 	}

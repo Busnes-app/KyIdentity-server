@@ -158,6 +158,9 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"Store.CreateWebAuthnCredential":                "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
+	"migrateMFAResetRequests":                       "migration: adds the table and columns, admin_since for every org's administrators",
+	"migrateMFAResetRequestsPostgres":               "migration: adds the table and columns, admin_since for every org's administrators",
 	"Store.stampSuiteGroups":                        "platform: the install-wide suite group revision counter stamps every org's changed groups",
 	"clearRevisionSQL":                              "platform: trigger marks clear a revision by the changed row's own keys, in any org",
 	"markUser":                                      "platform: trigger mark keyed by the changed row's user",

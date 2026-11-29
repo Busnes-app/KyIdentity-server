@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # The kye2e build tag opens multi-tenant startup for the cross-app end-to-end harness
-# (internal/config/gate_kye2e.go). It must never reach a release build, so:
-#   - the tag is named only in the gate files, this check, check-release-image.sh, e2e/ and docs;
+# (internal/config/gate_kye2e.go), and kyhosted for the private hosted build
+# (gate_hosted.go). Neither may reach a public build, so:
+#   - the tags are named only in the gate files, this check, check-release-image.sh, e2e/ and docs;
 #   - no Dockerfile, Makefile, compose file or workflow passes -tags or GOFLAGS to a build;
-#   - the gate opens in a tagged test build and stays shut in an untagged one.
+#   - the gate opens in a tagged build and stays shut in an untagged one;
+#   - the hosted build refuses every mode but multi and every issuer but its own, and does
+#     not compile together with kye2e.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 fail=0
 
-bad=$(git grep -il 'kye2e' -- . \
-	':!internal/config/gate_*.go' ':!scripts/check-test-gate.sh' ':!scripts/check-release-image.sh' \
-	':!e2e/' ':!*.md' || true)
+bad=$(git grep -il -e 'kye2e' -e 'kyhosted' -- . \
+	':!internal/config/gate_*.go' ':!cmd/kyidentity/gate_*_test.go' ':!scripts/check-test-gate.sh' \
+	':!scripts/check-release-image.sh' ':!e2e/' ':!*.md' || true)
 if [ -n "$bad" ]; then
-	echo "kye2e named outside the gate files and its checks:"; echo "$bad"; fail=1
+	echo "kye2e or kyhosted named outside the gate files and its checks:"; echo "$bad"; fail=1
 fi
 
 bad=$(git grep -nE -- '-tags|GOFLAGS' -- 'Dockerfile*' '*/Dockerfile*' 'Makefile' '*/Makefile' \
@@ -24,4 +27,11 @@ fi
 
 go test -count=1 -run '^TestMultiTenantGate' ./internal/config
 go test -count=1 -tags kye2e -run '^TestMultiTenantGate' ./internal/config
-echo "kye2e: source clean, gate shut untagged and open only when tagged"
+go vet -tags kyhosted ./...
+go test -count=1 -run '^TestHostedCommands' ./cmd/kyidentity
+go test -count=1 -tags kyhosted -run '^TestMultiTenantGate|^TestHostedCommands' ./internal/config ./cmd/kyidentity
+if out=$(go build -tags kye2e,kyhosted ./internal/config 2>&1); then
+	echo "kye2e and kyhosted together compiled; they must not"; exit 1
+fi
+grep -q 'undefined: multiTenantBuild' <<<"$out" || { echo "kye2e,kyhosted failed for another reason:"; echo "$out"; exit 1; }
+echo "kye2e, kyhosted: source clean, gate shut untagged and open only when tagged"

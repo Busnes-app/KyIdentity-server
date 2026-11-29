@@ -217,6 +217,40 @@ func (p *PlatformStore) ResendInvite(tx *sql.Tx, now time.Time, c PlatformCaller
 	return &MemberResult{u.ID, "pending"}, &Invite{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Raw: raw}, nil, nil
 }
 
+// ResendHolderActivation is the self-service resend (tenancy design, "Self-service
+// activation resend"): a new activation link, which ends the old one, for the pending
+// account holder of an active customer org whose sign-in email is email, if allow admits
+// them. Nil, nil for anyone else, so the caller answers alike.
+func (p *PlatformStore) ResendHolderActivation(email, ip, ua string, now time.Time, allow func(userID string) bool) (*Invite, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	q := `SELECT ` + userColumns + ` FROM users WHERE email=? AND role='user' AND pending AND ends_at IS NULL
+ AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.account_holder_user_id=users.id AND o.status='active' AND o.kind='` + customerKind + `')`
+	if u, err := scanUser(p.s.db.QueryRow(q, email)); err != nil || u == nil || !allow(u.ID) {
+		return nil, err
+	}
+	var inv *Invite
+	err := p.s.auditedTx(nil, func(tx *sql.Tx) error {
+		u, err := scanUser(tx.QueryRow(q, email)) // again: they may have activated since
+		if err != nil || u == nil {
+			return err
+		}
+		raw, err := issueActivationTx(tx, u.ID, now)
+		if err != nil {
+			return err
+		}
+		e := &AuditEvent{ActorID: u.ID, Action: "account.activation_resent", TargetID: u.ID, TargetType: "user", IPAddress: ip, UserAgent: ua}
+		if err := orgAuditTx(tx, u.Org().id, e, map[string]any{"delivery": "email"}, now); err != nil {
+			return err
+		}
+		inv = &Invite{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Raw: raw}
+		return nil
+	})
+	if err != nil {
+		return nil, err // never a link that did not commit
+	}
+	return inv, nil
+}
+
 // SetMemberEnabled disables an activated member, ending every grant, or enables a
 // disabled one, which takes a seat. The account holder cannot be disabled (ErrAccountHolder).
 func (p *PlatformStore) SetMemberEnabled(tx *sql.Tx, now time.Time, c PlatformCaller, org, userID string, enable bool) (*MemberResult, *HolderNotice, error) {

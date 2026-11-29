@@ -331,7 +331,9 @@ func (e *Engine) ExchangeDeviceAssertion(compact, clientID, ip, userAgent string
 	}
 	// A Keystore-attested key is hardware-bound and user-verified per use: two factors.
 	// App Attest proves the app, not the key or user presence, so it stays single factor.
-	attested := dev.AttestedLevel == "tee" || dev.AttestedLevel == "strongbox"
+	// Multi-tenant (hosted) grades every device none until attestation is verified on real
+	// hardware (D14, docs/attestation-verification-plan.md).
+	attested := (dev.AttestedLevel == "tee" || dev.AttestedLevel == "strongbox") && !e.multiTenant
 	// The per-use authentication happened when the phone signed, not at exchange.
 	authAt := iat.UTC()
 	if authAt.After(now) {

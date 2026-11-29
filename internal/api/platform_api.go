@@ -83,13 +83,14 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs/{id}/resume", store.ScopeOrgsWrite, h.resumeOrg)
 	route("POST /platform/v1/orgs/{id}/schedule-deletion", store.ScopeOrgsWrite, h.scheduleDeletion)
 	route("DELETE /platform/v1/orgs/{id}", store.ScopeOrgsDelete, h.deleteOrg)
+	route("POST /platform/v1/orgs/{id}/terminate", store.ScopeOrgsDelete, h.holderWrite(h.terminateOrg))
 	route("GET /platform/v1/emails/{hash}/available", store.ScopeOrgsRead, h.emailAvailable)
 	route("GET /platform/v1/orgs/{id}/members", store.ScopeMembersRead, h.listMembers)
-	route("POST /platform/v1/orgs/{id}/members", store.ScopeMembersWrite, h.memberWrite(h.addMember))
-	route("POST /platform/v1/orgs/{id}/members/{user_id}/resend-invite", store.ScopeMembersWrite, h.memberWrite(h.resendInvite))
-	route("POST /platform/v1/orgs/{id}/members/{user_id}/disable", store.ScopeMembersWrite, h.memberWrite(h.setMember(false)))
-	route("POST /platform/v1/orgs/{id}/members/{user_id}/enable", store.ScopeMembersWrite, h.memberWrite(h.setMember(true)))
-	route("DELETE /platform/v1/orgs/{id}/members/{user_id}", store.ScopeMembersWrite, h.memberWrite(h.removeMember))
+	route("POST /platform/v1/orgs/{id}/members", store.ScopeMembersWrite, h.holderWrite(h.addMember))
+	route("POST /platform/v1/orgs/{id}/members/{user_id}/resend-invite", store.ScopeMembersWrite, h.holderWrite(h.resendInvite))
+	route("POST /platform/v1/orgs/{id}/members/{user_id}/disable", store.ScopeMembersWrite, h.holderWrite(h.setMember(false)))
+	route("POST /platform/v1/orgs/{id}/members/{user_id}/enable", store.ScopeMembersWrite, h.holderWrite(h.setMember(true)))
+	route("DELETE /platform/v1/orgs/{id}/members/{user_id}", store.ScopeMembersWrite, h.holderWrite(h.removeMember))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { platformError(w, http.StatusNotFound, "not_found", nil) })
 	return withDeadline(limitRequestBody(mux), mux, requestDeadline)
 }
@@ -331,11 +332,14 @@ func canonicalJSON(v any) string {
 }
 
 // mailInvite mails an activation link. A failure is audited; the invite can be sent again.
+// inviteMailBody is the multi-tenant activation mail (PlatformActivationTTL).
+func inviteMailBody(issuer string, inv *store.Invite) string {
+	return "Hello " + inv.Name + ",\r\n\r\nAn account for " + inv.Email + " was created for you. Open this link within 7 days to choose a password:\r\n\r\n" +
+		issuer + "/activate?token=" + inv.Raw + "\r\n\r\nIf you did not expect this, ignore this message.\r\n"
+}
+
 func (h *PlatformHandler) mailInvite(r *http.Request, send func(to, subject, body string) error, inv *store.Invite) {
-	link := h.issuerURL + "/activate?token=" + inv.Raw
-	body := "Hello " + inv.Name + ",\r\n\r\nAn account for " + inv.Email + " was created for you. Open this link within 7 days to choose a password:\r\n\r\n" +
-		link + "\r\n\r\nIf you did not expect this, ignore this message.\r\n"
-	if err := send(inv.Email, "Activate your account", body); err != nil {
+	if err := send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
 		h.observe(r, platformTokenFrom(r), "", "platform.invite_delivery", "failure", map[string]any{"user_id": inv.UserID, "error": err.Error()})
 	}
 }
@@ -370,10 +374,15 @@ func (h *PlatformHandler) listOrgs(w http.ResponseWriter, r *http.Request) {
 
 func (h *PlatformHandler) patchOrg(w http.ResponseWriter, r *http.Request) {
 	var req store.OrgPatch
-	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().PatchOrg(tx, now, h.caller(r), r.PathValue("id"), req)
+	var m memberMail
+	m.send, m.mailErr = h.mailer() // before the transaction: it reads on another connection
+	fresh := h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		o, notice, err := h.store.Platform().PatchOrg(tx, now, h.caller(r), r.PathValue("id"), req)
+		m.notice = notice
 		return http.StatusOK, o, err
 	})
+	// H4: the previous account holder hears that billing moved the role.
+	h.deliver(fresh, r, &m)
 }
 
 type revisionBody struct {
@@ -416,6 +425,14 @@ func (h *PlatformHandler) scheduleDeletion(w http.ResponseWriter, r *http.Reques
 func (h *PlatformHandler) deleteOrg(w http.ResponseWriter, r *http.Request) {
 	h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		o, err := h.store.Platform().DeleteOrg(tx, now, h.caller(r), r.PathValue("id"))
+		return http.StatusOK, o, err
+	})
+}
+
+// terminateOrg deletes the org at once for its holder (tenancy design, "Immediate termination").
+func (h *PlatformHandler) terminateOrg(w http.ResponseWriter, r *http.Request) {
+	h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		o, err := h.store.Platform().TerminateOrg(tx, now, h.caller(r), r.PathValue("id"))
 		return http.StatusOK, o, err
 	})
 }
@@ -481,11 +498,11 @@ func openSealedEmail(secret []byte, v string) string {
 	return string(addr)
 }
 
-// memberWrite rate limits member writes per org (the portal acts for people, so a burst is
-// a bug or abuse), then needs the account holder's access token for the portal's client
-// (tenancy design, "The account holder's token on member writes"): its signature here,
-// and its live state in write's transaction. Every refusal is one answer.
-func (h *PlatformHandler) memberWrite(next http.HandlerFunc) http.HandlerFunc {
+// holderWrite is every member write and terminate. It rate limits per org (the portal acts
+// for people, so a burst is a bug or abuse), then needs the account holder's access token
+// for the portal's client (tenancy design, "The account holder's token on member writes"):
+// its signature here, and its live state in write's transaction. Every refusal is one answer.
+func (h *PlatformHandler) holderWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		org := r.PathValue("id")
 		if !h.middleware.allowRateLimit("platform_org:"+org, 30, 0.5) {
