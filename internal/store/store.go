@@ -905,14 +905,14 @@ func (s *Store) migrateSyncEventsUserReference() error {
 func (o *OrgStore) CreateUser(u *User) error {
 	now := rowTime()
 	u.CreatedAt, u.UpdatedAt = now, now
-	_, err := o.s.db.Exec(insertUserSQL, o.org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.CreatedAt, u.UpdatedAt)
+	_, err := o.s.db.Exec(insertUserSQL, o.org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.CreatedAt, u.UpdatedAt, adminSince(u.Role, now))
 	if err == nil {
 		u.orgID = o.org
 	}
 	return staffOrgError(err)
 }
 
-const insertUserSQL = `INSERT INTO users (org_id, id, username, display_name, email, password_hash, role, status, pending, password_change_required, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const insertUserSQL = `INSERT INTO users (org_id, id, username, display_name, email, password_hash, role, status, pending, password_change_required, created_at, updated_at, admin_since) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 // CreateUserWithSyncEvents is the transactional outbox path for directory creation.
 func (o *OrgStore) CreateUserWithSyncEvents(u *User, audit *AuditEvent) error {
@@ -923,7 +923,7 @@ func (o *OrgStore) CreateUserWithSyncEvents(u *User, audit *AuditEvent) error {
 	defer tx.Rollback()
 	now := rowTime()
 	u.CreatedAt, u.UpdatedAt = now, now
-	if _, err := tx.Exec(insertUserSQL, o.org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.CreatedAt, u.UpdatedAt); err != nil {
+	if _, err := tx.Exec(insertUserSQL, o.org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.CreatedAt, u.UpdatedAt, adminSince(u.Role, now)); err != nil {
 		if isUniqueViolation(err) {
 			return ErrUserConflict
 		}
@@ -1039,6 +1039,12 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 	now := rowTime()
 	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID); err != nil {
 		return nil, staffOrgError(enrollmentMutationError(err))
+	}
+	if oldRole != u.Role {
+		// An administrator's age counts from the promotion (MFA reset approvers, ApproverMinAge).
+		if _, err := tx.Exec(`UPDATE users SET admin_since=? WHERE org_id=? AND id=?`, adminSince(u.Role, now), org, u.ID); err != nil {
+			return nil, err
+		}
 	}
 	if oldRole != "admin" && u.Role == "admin" {
 		// A link a delegate issued while the account was ordinary must not hand them an
@@ -2281,13 +2287,18 @@ func (s *Store) CreateWebAuthnCredential(c *WebAuthnCredential, audit *AuditEven
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(
+	// self_enrolled: not enrolled while the password an administrator set is the one in use.
+	res, err := tx.Exec(
 		`INSERT INTO webauthn_credentials
-		 (id, user_id, credential_id, public_key_spki, sign_count, name, backup_eligible, backup_state, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 (id, user_id, credential_id, public_key_spki, sign_count, name, backup_eligible, backup_state, created_at, self_enrolled)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NOT password_change_required FROM users WHERE id = ?`,
 		c.ID, c.UserID, c.CredentialID, c.PublicKeySPKI, c.SignCount, c.Name,
-		c.BackupEligible, c.BackupState, c.CreatedAt); err != nil {
+		c.BackupEligible, c.BackupState, c.CreatedAt, c.UserID)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
 	}
 	if err := recordAuditTx(tx, audit); err != nil {
 		return err
@@ -2343,10 +2354,13 @@ func (s *Store) GetWebAuthnCredential(userID, credentialID string) (*WebAuthnCre
 	return c, err
 }
 
-func (s *Store) RecordWebAuthnUse(id string, signCount uint32, backupState bool, usedAt time.Time) error {
+// RecordWebAuthnUse records an assertion; signIn marks a sign-in (not a step-up), whose
+// first time qualifies the passkey for MFA reset approval.
+func (s *Store) RecordWebAuthnUse(id string, signCount uint32, backupState, signIn bool, usedAt time.Time) error {
 	_, err := s.db.Exec(
-		`UPDATE webauthn_credentials SET sign_count = ?, backup_state = ?, last_used_at = ? WHERE id = ?`,
-		signCount, backupState, usedAt, id)
+		`UPDATE webauthn_credentials SET sign_count = ?, backup_state = ?, last_used_at = ?,
+		 signed_in_at = CASE WHEN ? THEN COALESCE(signed_in_at, ?) ELSE signed_in_at END WHERE id = ?`,
+		signCount, backupState, usedAt, signIn, usedAt, id)
 	return err
 }
 
@@ -3063,6 +3077,12 @@ func (s *Store) SnapshotTo(destPath string) error {
 // live session.
 // ResetUserMFA strips one of the org's users of every factor; another org's is ErrNotFound.
 func (o *OrgStore) ResetUserMFA(userID string, audit *AuditEvent) error {
+	return o.resetUserMFA(userID, audit, nil)
+}
+
+// resetUserMFA is ResetUserMFA with check run first in its transaction; an error from it
+// changes nothing.
+func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx *sql.Tx, now time.Time) error) error {
 	now := time.Now().UTC()
 	tx, err := o.s.db.Begin()
 	if err != nil {
@@ -3070,6 +3090,14 @@ func (o *OrgStore) ResetUserMFA(userID string, audit *AuditEvent) error {
 	}
 	defer tx.Rollback()
 	if err := requireOrgUserTx(tx, o.org, userID); err != nil {
+		return err
+	}
+	if check != nil {
+		if err := check(tx, now); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM mfa_reset_requests WHERE user_id=?`, userID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`UPDATE enrollment_deadlines SET due_at=0 WHERE user_id=?`, userID); err != nil {

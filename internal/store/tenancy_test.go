@@ -34,6 +34,8 @@ var (
 		"device_codes": "users",
 		// One sealed directory password per connector and user.
 		"ad_passwords": "users",
+		// A staff request to reset a customer's MFA, waiting for a second approver.
+		"mfa_reset_requests": "users",
 	}
 	platformTables = []string{"schema_migrations", "leases", "installer_setup_resources", "paired_systems",
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",
@@ -369,8 +371,15 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 		tenancyExec(t, s, `ALTER TABLE `+table+` ADD COLUMN org_id TEXT DEFAULT '`+DefaultOrgID+`'`)
 	}
 	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN mailbox_address TEXT`, `ALTER TABLE oauth_clients ADD COLUMN id_token_signed_response_alg TEXT NOT NULL DEFAULT ''`, clientRegionOriginsSQL)
+	stamp := "DATETIME"
+	if s.postgres {
+		stamp = "TIMESTAMPTZ"
+	}
+	tenancyExec(t, s, `CREATE TABLE mfa_reset_requests (user_id TEXT PRIMARY KEY, requested_by TEXT NOT NULL, created_at `+stamp+` NOT NULL)`,
+		`ALTER TABLE users ADD COLUMN admin_since `+stamp, `ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at `+stamp)
 	copyFixture(t, s)
-	tenancyExec(t, s, `ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`)
+	tenancyExec(t, s, `ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
+		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`)
 	for _, table := range orgColumnTables {
 		tenancyExec(t, s, `ALTER TABLE `+table+` DROP COLUMN org_id`)
 	}

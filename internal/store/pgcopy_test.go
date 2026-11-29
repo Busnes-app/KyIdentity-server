@@ -149,6 +149,9 @@ func copyFixture(t *testing.T, s *Store) string {
 			t.Fatal(err)
 		}
 	}
+	if _, err := s.db.Exec(`INSERT INTO mfa_reset_requests(user_id,requested_by,created_at) VALUES(?,'staff-1',?)`, user.ID, now); err != nil {
+		t.Fatal(err)
+	}
 	// The rest have no method that writes them outside a longer flow.
 	for _, q := range []struct {
 		sql  string

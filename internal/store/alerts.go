@@ -281,7 +281,15 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 			if e.action == "admin.system_created" || e.action == "admin.system_configured" || e.action == "admin.mail_configured" {
 				org = sql.NullString{}
 			}
-			if err := raiseAlertTx(tx, now, spec, settings.Recipients, org); err != nil {
+			recipients := settings.Recipients
+			if spec.rule == "mfa_reset_approved" {
+				// Platform alert to all staff administrators, whatever the configured list says.
+				org = sql.NullString{}
+				if recipients, err = staffAdminsTx(tx); err != nil {
+					return 0, err
+				}
+			}
+			if err := raiseAlertTx(tx, now, spec, recipients, org); err != nil {
 				return 0, err
 			}
 		}
@@ -294,6 +302,24 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 		return 0, err
 	}
 	return len(events), tx.Commit()
+}
+
+// staffAdminsTx lists every active staff administrator.
+func staffAdminsTx(tx *sql.Tx) ([]string, error) {
+	rows, err := tx.Query(`SELECT id FROM users WHERE role='admin' AND ` + alertReaderSQL + ` AND org_id IN (SELECT id FROM orgs WHERE kind='staff') ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func nameTx(tx *sql.Tx, table, id string) string {
@@ -336,6 +362,13 @@ func classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, now time.Time
 			return alertSpec{"recovery_use", e.target, "warning", "Recovery used for " + user(), "A recovery code was used to sign in as " + user() + ".", 1}, nil
 		}
 	case "admin.user_mfa_reset":
+		if success && e.detail("requested_by") != "" {
+			// A second staff administrator approved a customer reset: its own alert, mailed to
+			// every staff administrator (evaluateBatch), naming both and the org.
+			org := alertText(nameTx(tx, "orgs", e.org.String))
+			return alertSpec{"mfa_reset_approved", e.id, "critical", "Customer MFA reset approved in " + org,
+				alertText(e.actor) + " approved the request of " + alertText(nameTx(tx, "users", e.detail("requested_by"))) + " to reset the second factor of " + user() + " in organisation " + org + ".", 1}, nil
+		}
 		if success {
 			return alertSpec{"recovery_use", e.target, "warning", "Recovery used for " + user(), alertText(e.actor) + " reset the second factor of " + user() + ".", 1}, nil
 		}

@@ -219,7 +219,12 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
     await rowAction(u.id, 'Failed to reset MFA', async () => {
       const grant = await requestGrant(
         `Resetting MFA for '${u.username}' removes every factor protecting that account.`, `POST /api/admin/users/${u.id}/reset-mfa`);
-      await apiRequest(`/api/admin/users/${u.id}/reset-mfa`, { method: 'POST', stepUpToken: grant });
+      const out = await apiRequest(`/api/admin/users/${u.id}/reset-mfa`, { method: 'POST', stepUpToken: grant });
+      // A customer's MFA reset by staff needs a second staff administrator (two-person rule).
+      if ((out as { status?: string }).status === 'approval_required') {
+        alert(`Reset requested for ${u.username}. Another staff administrator must reset MFA for this account within 24 hours to approve it.`);
+        return;
+      }
       alert(`MFA reset successfully for ${u.username}`);
       fetchUsers();
     });
