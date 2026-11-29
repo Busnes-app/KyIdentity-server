@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,10 @@ import (
 // same answer at once, and the per-address and per-IP limits hold.
 func TestActivationResendOnlyForAPendingHolder(t *testing.T) {
 	ps := newPlatformSuite(t)
+	// The limiters' clock, moved by the test through an atomic: the resend runs in a goroutine.
+	var skew atomic.Int64
+	base := time.Now()
+	ps.srv.middleware.now = func() time.Time { return base.Add(time.Duration(skew.Load())) }
 	// A relay that accepts and then stalls: the answer must not wait for it.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -107,6 +112,16 @@ func TestActivationResendOnlyForAPendingHolder(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := links("holder-rp@example.test"); n != 4 {
 		t.Errorf("the holder limit let %d links through, want 3", n-1)
+	}
+	// It refills at 3 an hour: one more after 20 minutes, and not two.
+	skew.Store(int64(21 * time.Minute))
+	for i := range 2 {
+		ask("203.0.113."+strconv.Itoa(10+i), "holder-rp@example.test")
+	}
+	waitFor("no link after the bucket refilled", func() bool { return links("holder-rp@example.test") >= 5 })
+	time.Sleep(200 * time.Millisecond)
+	if n := links("holder-rp@example.test"); n != 5 {
+		t.Errorf("after 21 minutes: %d links, want 5", n)
 	}
 	// Per IP: 5 at once.
 	for i := range 6 {

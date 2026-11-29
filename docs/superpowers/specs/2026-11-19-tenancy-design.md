@@ -775,7 +775,7 @@ ZB-Q1). A holder who never activated has no token, so the portal cannot resend t
   It is written before the lookup, which runs after the response with the mail, so neither
   the answer nor its timing says whether the address has an account.
 - Rate limited per IP (5 at once, then one every 20 seconds, `429`) and per holder
-  (3 an hour from any IP, silently: the answer stays the same). The holder limit is keyed by
+  (3 at once, refilling at 3 an hour, from any IP, silently: the answer stays the same). The holder limit is keyed by
   the user ID after the lookup, so addresses without an account never fill the limiter.
   Without platform mail nothing is issued, so the old link keeps working.
 - A stranger who knows a pending holder's address can at most make KyIdentity mail that
