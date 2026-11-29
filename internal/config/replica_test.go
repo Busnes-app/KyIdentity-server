@@ -143,3 +143,27 @@ func TestReplicaFingerprintFollowsTheClassification(t *testing.T) {
 		t.Errorf("a field the record lacks reported %v", diff)
 	}
 }
+
+// Multi-tenant replicas must agree on proxy trust and the events URL; the listen address
+// stays per host, and the order of the trusted list does not matter.
+func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
+	c, k := replicaConfig(t)
+	c.Tenancy = "multi"
+	c.TrustedProxyCIDRs = []string{"10.0.0.1/32", "10.0.0.2/32"}
+	base := fingerprint(t, c, k)
+	for field, env := range map[string]string{
+		"TrustedProxyCIDRs": "TRUSTED_PROXY_CIDRS",
+		"ForwardedHeader":   "KYIDENTITY_FORWARDED_HEADER",
+		"PlatformEventsURL": "KYIDENTITY_PLATFORM_EVENTS_URL",
+	} {
+		if diff := DiffFingerprint(base, fingerprint(t, changed(t, c, field), k)); !slices.Equal(diff, []string{env}) {
+			t.Errorf("multi-tenant: changing %s reported %v, want [%s]", field, diff, env)
+		}
+	}
+	other := *c
+	other.TrustedProxyCIDRs = []string{"10.0.0.2/32", "10.0.0.1/32"}
+	other.PlatformListen = "10.0.0.9:5868"
+	if diff := DiffFingerprint(base, fingerprint(t, &other, k)); len(diff) != 0 {
+		t.Errorf("reordered trust or another listen address reported %v", diff)
+	}
+}

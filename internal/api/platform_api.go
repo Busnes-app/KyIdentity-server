@@ -3,7 +3,10 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
+	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -28,11 +32,23 @@ type PlatformHandler struct {
 	store      *store.Store
 	middleware *MiddlewareManager
 	issuerURL  string
+	encKey     []byte
+	oauth      *oauth.Engine
+	// portalClient is the OAuth client a member write's holder token must be issued to.
+	portalClient string
 	// mailer returns the platform mail sender, nil when mail is not configured.
 	mailer func() (func(to, subject, body string) error, error)
 }
 
 type platformTokenKey struct{}
+
+// holderKey carries a member write's verified holder token to write's transaction.
+type holderKey struct{}
+
+type holderToken struct{ sub, jti string }
+
+// holderHeader is the account holder's KyIdentity access token on every member write.
+const holderHeader = "KyIdentity-Holder-Token"
 
 // Failed authentications per IP: 10 at once, then one every 6 seconds.
 const (
@@ -43,8 +59,9 @@ const (
 func newPlatformHandler(s *Server) http.Handler { return newPlatformAPI(s).routes() }
 
 func newPlatformAPI(s *Server) *PlatformHandler {
-	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL}
 	key := s.cfg.EncryptionKey
+	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key,
+		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID}
 	h.mailer = func() (func(to, subject, body string) error, error) {
 		settings, err := mail.Load(s.store, key)
 		if err != nil || settings == nil {
@@ -66,6 +83,7 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs/{id}/resume", store.ScopeOrgsWrite, h.resumeOrg)
 	route("POST /platform/v1/orgs/{id}/schedule-deletion", store.ScopeOrgsWrite, h.scheduleDeletion)
 	route("DELETE /platform/v1/orgs/{id}", store.ScopeOrgsDelete, h.deleteOrg)
+	route("GET /platform/v1/emails/{hash}/available", store.ScopeOrgsRead, h.emailAvailable)
 	route("GET /platform/v1/orgs/{id}/members", store.ScopeMembersRead, h.listMembers)
 	route("POST /platform/v1/orgs/{id}/members", store.ScopeMembersWrite, h.memberWrite(h.addMember))
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/resend-invite", store.ScopeMembersWrite, h.memberWrite(h.resendInvite))
@@ -191,6 +209,15 @@ func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any,
 		return false
 	}
 	hash := crypto.HashSHA256(r.Method + " " + r.URL.Path + "\n" + string(body))
+	if ht, ok := r.Context().Value(holderKey{}).(holderToken); ok {
+		inner := fn
+		fn = func(tx *sql.Tx, now time.Time) (int, any, error) {
+			if err := h.store.Platform().CheckHolderToken(tx, now, org, ht.sub, h.portalClient, ht.jti); err != nil {
+				return 0, nil, err
+			}
+			return inner(tx, now)
+		}
+	}
 	ans, replayed, err := h.store.Platform().PlatformWrite(tok.ID, key, hash, fn)
 	if err != nil {
 		status, code, extra := platformErrorFor(err)
@@ -238,6 +265,8 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 		return http.StatusConflict, "org_state", nil
 	case errors.Is(err, store.ErrOrgErased):
 		return http.StatusConflict, "org_erased", nil
+	case errors.Is(err, store.ErrHolderToken):
+		return http.StatusForbidden, "holder_token_invalid", nil
 	case errors.Is(err, store.ErrAccountHolder):
 		return http.StatusConflict, "account_holder", nil
 	case errors.Is(err, store.ErrNotFound):
@@ -398,15 +427,94 @@ func (h *PlatformHandler) deleteOrg(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// emailCheckLabel derives the sealing key from the events secret and is the AAD.
+const emailCheckLabel = "kyidentity-email-availability/1"
+
+// emailAvailable tells billing whether an address could hold a new org (tenancy design,
+// "Email availability before checkout"). The path holds the address sealed under a key
+// only KyIdentity and billing's worker hold, so a logged path or a stolen token alone
+// learns nothing.
+func (h *PlatformHandler) emailAvailable(w http.ResponseWriter, r *http.Request) {
+	tok := platformTokenFrom(r)
+	if !h.middleware.allowRateLimit("platform_email:"+tok.ID, 30, 0.2) {
+		platformError(w, http.StatusTooManyRequests, "rate_limited", nil)
+		return
+	}
+	secret, err := h.store.PlatformEventsSecret(h.encKey)
+	if errors.Is(err, store.ErrNotFound) {
+		platformError(w, http.StatusServiceUnavailable, "email_check_not_configured", nil)
+		return
+	}
+	if err != nil {
+		log.Printf("platform api: events secret: %v", err)
+		platformError(w, http.StatusServiceUnavailable, "unavailable", nil)
+		return
+	}
+	available, err := h.store.Platform().EmailAvailable(openSealedEmail(secret, r.PathValue("hash")))
+	var input store.InputError
+	if errors.As(err, &input) {
+		h.observe(r, tok, "", "platform.refused", "denied", map[string]any{"error": "invalid_request", "path": "/platform/v1/emails/{hash}/available"})
+		platformError(w, http.StatusBadRequest, "invalid_request", nil)
+		return
+	}
+	if err != nil {
+		log.Printf("platform api: email check: %v", err)
+		platformError(w, http.StatusInternalServerError, "internal_error", nil)
+		return
+	}
+	h.observe(r, tok, "", "platform.email_checked", "success", map[string]any{"available": available})
+	writePlatformJSON(w, http.StatusOK, map[string]bool{"available": available})
+}
+
+// openSealedEmail opens base64url(nonce || AES-256-GCM(K, nonce, address, label)), K =
+// HMAC-SHA256(secret, label); "" when it does not open.
+func openSealedEmail(secret []byte, v string) string {
+	b, err := base64.RawURLEncoding.DecodeString(v)
+	if err != nil || len(v) > 512 || len(b) < 12+16 {
+		return ""
+	}
+	block, err := aes.NewCipher(crypto.DeriveKey(secret, emailCheckLabel))
+	if err != nil {
+		return ""
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return ""
+	}
+	addr, err := gcm.Open(nil, b[:12], b[12:], []byte(emailCheckLabel))
+	if err != nil {
+		return ""
+	}
+	return string(addr)
+}
+
 // memberWrite rate limits member writes per org (the portal acts for people, so a burst is
-// a bug or abuse) before the write.
+// a bug or abuse), then needs the account holder's access token for the portal's client
+// (tenancy design, "The account holder's token on member writes"): its signature here,
+// and its live state in write's transaction. Every refusal is one answer.
 func (h *PlatformHandler) memberWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !h.middleware.allowRateLimit("platform_org:"+r.PathValue("id"), 30, 0.5) {
+		org := r.PathValue("id")
+		if !h.middleware.allowRateLimit("platform_org:"+org, 30, 0.5) {
 			platformError(w, http.StatusTooManyRequests, "rate_limited", nil)
 			return
 		}
-		next(w, r)
+		if h.portalClient == "" {
+			platformError(w, http.StatusServiceUnavailable, "portal_client_not_configured", nil)
+			return
+		}
+		// The signature here; the client, holder and org are bound in CheckHolderToken.
+		raw := r.Header.Get(holderHeader)
+		sub, jti, ok := "", "", false
+		if raw != "" && len(raw) <= 16384 {
+			sub, _, jti, _, ok = h.oauth.KeyringAccessToken(raw)
+		}
+		if !ok {
+			h.observe(r, platformTokenFrom(r), org, "platform.refused", "denied", map[string]any{"error": "holder_token_invalid", "method": r.Method, "path": r.URL.Path})
+			platformError(w, http.StatusForbidden, "holder_token_invalid", nil)
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), holderKey{}, holderToken{sub, jti})))
 	}
 }
 

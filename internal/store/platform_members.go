@@ -97,6 +97,41 @@ func memberWriteTx(tx *sql.Tx, now time.Time, c PlatformCaller, org, holder stri
 	return &HolderNotice{Email: h.Email, Name: h.DisplayName, Change: change, Member: u.Email}, nil
 }
 
+// ErrHolderToken refuses a member write without a live access token of the org's holder.
+var ErrHolderToken = errors.New("the account holder's access token is not valid for this org")
+
+// CheckHolderToken admits a member write only with a live access token of the org's
+// account holder issued to the portal's client, read in the write's own transaction: the
+// token row, its session (unexpired, not export-only, not restricted), the holder (active,
+// not pending or end-dated) and the org (an active customer org naming them as holder).
+func (p *PlatformStore) CheckHolderToken(tx *sql.Tx, now time.Time, org, user, client, jti string) error {
+	var ok bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+`
+ AND o.kind='customer' AND o.account_holder_user_id=u.id
+ AND EXISTS(SELECT 1 FROM issued_tokens t WHERE t.user_id=u.id AND t.client_id=? AND t.session_id=s.id AND t.jti=? AND t.revoked_at IS NULL AND t.expires_at>?))`,
+		org, user, now, client, jti, now).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrHolderToken
+	}
+	return nil
+}
+
+// EmailAvailable reports whether CreateOrg could take email as holder_email: no account's
+// sign-in email, username or mailbox address is it, in any org (D5). A pending account
+// holds its address. Not an address is an InputError.
+func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if !validMemberEmail(email) {
+		return false, InputError("not an address")
+	}
+	var taken bool
+	err := p.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
+	return !taken, err
+}
+
 // AddMember creates a pending member with its activation link. An existing member of this
 // org with that email is the same answer (200), its mailbox address set if it has none.
 func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, email, name, mailbox string) (int, *MemberResult, *Invite, *HolderNotice, error) {

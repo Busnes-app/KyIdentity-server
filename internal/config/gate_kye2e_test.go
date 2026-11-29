@@ -81,3 +81,34 @@ func TestMultiTenantGatePlatformEventsURL(t *testing.T) {
 		})
 	}
 }
+
+// In the test build multi-tenant mode refuses to start unless forwarded client addresses
+// come only from named edge proxy hosts, and from a header this server parses.
+func TestMultiTenantGateProxyTrust(t *testing.T) {
+	for _, c := range []struct{ cidrs, header, want string }{
+		{"10.0.0.6", "", ""},
+		{"10.0.0.6/32, fd00::6, ::ffff:10.0.0.7/128", "", ""},
+		{"", "", "requires TRUSTED_PROXY_CIDRS"},
+		{"10.42.0.0/16", "", "10.42.0.0/16 is not one address"},
+		{"10.0.0.6, 10.0.0.6/31", "", "10.0.0.6/31 is not one address"},
+		{"fd00::/64", "", "fd00::/64 is not one address"},
+		{"10.0.0.6", "Forwarded", "does not parse"},
+	} {
+		t.Run(c.cidrs+"|"+c.header, func(t *testing.T) {
+			env := multiEnv(t)
+			env["TRUSTED_PROXY_CIDRS"] = c.cidrs
+			env["KYIDENTITY_FORWARDED_HEADER"] = c.header
+			withEnv(t, env)
+			cfg, err := Load()
+			if c.want == "" {
+				if err != nil || cfg.Tenancy != "multi" {
+					t.Fatalf("cfg %v, err %v", cfg, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+}

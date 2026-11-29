@@ -23,6 +23,7 @@ func multiEnv(t *testing.T) map[string]string {
 		"KYIDENTITY_ENCRYPTION_KEY": strings.Repeat("cd", KeyLength),
 		"KYIDENTITY_RSA_KEY_PATH":   file,
 		"KYIDENTITY_VAPID_KEY_PATH": file,
+		"TRUSTED_PROXY_CIDRS":       "10.0.0.6",
 	}
 }
 

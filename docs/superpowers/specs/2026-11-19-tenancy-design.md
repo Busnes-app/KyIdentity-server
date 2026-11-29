@@ -9,7 +9,9 @@ the shared install; only Enterprise gets a dedicated one), and with Org storage 
 one storage quota per org across all apps, held by KyIdentity; the over-quota rule for a seat change).
 Amended 2026-11-23 again with the owner's answers to Plans and orgs owner questions 1, 7 and 8, shared
 content under Delete everything, no automatic version pruning, and object storage only in multi-tenant
-mode (ky-launch#4).
+mode (ky-launch#4). Amended 29 Nov 2026 (owner) with the two platform API additions the billing service
+needs (billing design questions 7 and 10): email availability before checkout, and the account holder's
+access token on member writes, which closes open question 11.
 
 KyIdentity today is one organisation per install (`AGENTS.md:3`, `design.md:31` defers
 multi-tenancy). This spec adds a second mode to the same binary. **Single-tenant** is
@@ -66,7 +68,8 @@ check in code.
 | Member of org A | Gain access through a global app set to `all_active_users` that A's plan does not enable | Today `app_access_facts` is `app_registry CROSS JOIN users` (`pg_schema.go:512-517`), so that mode means every user on the install. The view gains a required join on `org_apps`/`orgs.all_apps` for the user's org. A test gives one org an app with all-users access and proves the other org's users get no access. |
 | Malicious relying party, or a bug in one | Forge or swap `org_id` | Tokens are RS256, signed by KyIdentity (`oauth.go:502`). `org_id` is read from `users.org_id` at issuance, never from the request. `users.org_id` is immutable: a trigger refuses any update, on both backends. Apps must take the org only from a verified token or a suite API answer (see Downstream contract). |
 | Thief of a platform token | Create, suspend or delete orgs; add or remove members | Platform tokens are 256-bit, stored hashed, scoped, expiring and revocable, like SCIM connector tokens (`pg_schema.go:343`, `scim_inbound.go:243`). They are accepted only on a separate platform listener that is never published through the public proxy. They are never accepted on the public listener, and browser sessions, SCIM tokens and OAuth clients are never accepted on the platform listener. An `orgs:*` token (billing service) reads lifecycle data and counts only, and no user data. A `members:*` token (customer portal) also reads member emails and statuses, and nothing else. A token never holds both kinds. Delete needs its own scope, and only works after a deletion was scheduled and its grace period has passed. Every call is audited. |
-| Compromised billing portal (the customer portal of our billing service) | Add or remove members, resend invites, or join an org by adding an attacker's address | The portal's token holds only `members:read` and `members:write`, not the org lifecycle scopes. Member writes are rate limited per org and per token. Each is audited in the org's log, queues an `org.member_changed` event, and mails a notice to the account holder. The added person gets an activation invite at their own address. A new member gets member rights only: no admin route, no export, no recovery of another member. Removing members is disruptive, and staff undo it. Whether member writes also need the account holder's own sign-in is open question 11. |
+| Compromised billing portal (the customer portal of our billing service) | Add or remove members, resend invites, or join an org by adding an attacker's address | The portal's token holds only `members:read` and `members:write`, not the org lifecycle scopes. Member writes are rate limited per org and per token. Each is audited in the org's log, queues an `org.member_changed` event, and mails a notice to the account holder. The added person gets an activation invite at their own address. A new member gets member rights only: no admin route, no export, no recovery of another member. Removing members is disruptive, and staff undo it. *Amended 29 Nov 2026 (owner):* every member write also needs a live access token of that org's account holder, issued to the portal's client and checked in the write's transaction (open question 11 (b)). The portal token alone adds, disables or removes nobody. |
+| Thief of the `orgs:read` token, or a reader of platform logs, proxy logs or audit | Learn whether an address has an account, through `GET /emails/{hash}/available` (*amended 29 Nov 2026*) | The path holds the address sealed under a key derived from the events secret, which only KyIdentity and the billing worker hold. A logged path reveals nothing, and a token thief without the secret cannot ask about an address of their choice. The answer is one boolean, and the route is rate limited per token and audited without the address. Residual risk: whoever holds both (the billing worker) can test addresses at the rate limit, which is no more than `409 email_in_use` on `POST /orgs` already tells it (D5). |
 | Staff abuse, or a stolen staff account | Read or change any org's directory: blast radius is every org | Staff need a passkey second factor, and step-up stays on sensitive routes (see Roles). Every staff read or write in a customer org is audited in that org's log, naming the org, and staff admins read the audit across orgs by actor. There is no impersonation: no "sign in as user", no password set on a customer account, no email change, and activation and reset links go only by mail to the address on file, never to the screen. Residual risk: staff see every org's directory. |
 | Replayed or reordered billing calls (Stripe retries, out-of-order webhooks) | Undo a suspension, or apply an old plan | Every mutating call has an `Idempotency-Key`, and every org lifecycle write (`POST /orgs`, `PATCH`, suspend, resume, schedule-deletion) a per-org `revision`. `DELETE` has none: it works only from `deletion_scheduled` after `delete_after`, so a late one after a resume does nothing. The same key and body returns the stored answer. The same key with a different body is `422`. A `revision` at or below the stored one is `409 stale_revision`. |
 | User of a suspended or deleted org | Keep working | Suspension revokes every session, refresh family, issued token and forward session in one transaction (`revokeSessionGrantsTx`, `sessions.go:136`), and queues back-channel logouts. Everything that grants or uses access checks one `active_principals` view (user active and org active). Only the credential steps of interactive sign-in skip it, and they grant nothing (see Views). Access tokens live 15 minutes at most (`oauth.go:22`). `/oauth/userinfo` refuses at once. Apps see `status: suspended` within one poll (≤ 60 s). |
@@ -270,6 +273,13 @@ The fixed default org ID leaves room to add it later.
     `-ldflags -X` reaches a constant. A tagged binary refuses an issuer whose host is not under
     `.test`. CI keeps the tag out of every build file and workflow and fails an image built
     with it or one that starts in `multi`, both before `:latest` and before a release push.
+  - **Ingress trust (2026-11-29).** Client addresses key every tenant's lockouts and rate
+    limits, so `config.Load` in multi-tenant mode refuses an empty `TRUSTED_PROXY_CIDRS`, any
+    entry wider than one address, and `KYIDENTITY_FORWARDED_HEADER=Forwarded`. The hosted
+    cell names each edge proxy host (Traefik) that connects to KyIdentity; the load balancer's
+    PROXY protocol ends at Traefik. Proxy trust and the events URL join the replica
+    fingerprint in multi-tenant mode. Admitting only Traefik to the public port and only
+    billing to the platform port is the cell's NetworkPolicy, outside this repo.
   - With the flag, a cached forward-auth answer that admits the request is first checked
     against its `forward_sessions` row (`Store.ForwardSessionLive`). A logout or revocation
     on one replica then holds on every replica at the next request.
@@ -671,6 +681,67 @@ After that:
   user_id?, change?, at}`. `user_id` is the opaque KyIdentity ID. No personal data.
 - Delivery is at least once and unordered. Billing de-duplicates by `event_id` and orders
   by `revision`.
+
+**Email availability before checkout** (*amended 29 Nov 2026, owner*; billing design
+question 7 (b)). Billing's worker asks before it mails a buyer, so a taken address gets
+"sign in instead" and no checkout link. The browser never learns the answer.
+
+- `GET /platform/v1/emails/{hash}/available`, on the platform listener only, scope
+  `orgs:read`. It answers `200 {"available": true|false}` and nothing else.
+- `{hash}` is the address sealed, not hashed:
+  `base64url-nopad(nonce ‖ AES-256-GCM(K, nonce, address, aad))`, with a 12-byte random
+  nonce, `aad` = `kyidentity-email-availability/1`, and
+  `K = HMAC-SHA256(events secret, "kyidentity-email-availability/1")`. The events secret
+  is the one `kyidentity platform-events set-secret` stores and the worker already holds,
+  so the deployment needs no new secret, and rotating it rotates `K`. The address is
+  trimmed and lowercased before sealing, as `POST /orgs` treats `holder_email`.
+- Why sealed and not an HMAC: KyIdentity cannot look up an HMAC. It would need a keyed
+  column on every path that writes a user, rewritten whenever the key changes. A sealed
+  address opens to the address, and the existing unique indexes answer. Against the
+  threat table both give the same: a logged value cannot be tested without `K`, and the
+  `orgs:read` token alone cannot form a question.
+- Taken means exactly what makes `POST /orgs` with that `holder_email` answer
+  `409 email_in_use`: any account's sign-in email or username, or any mailbox address,
+  in any org. A pending account holds its address.
+- A value that does not open, or is not an address, is `400 invalid_request`. With no
+  events secret set it is `503 email_check_not_configured`.
+- Rate limited per token (30 at once, then one every 5 seconds), on top of the token's
+  own bucket. Each answer is a platform audit row `platform.email_checked` with
+  `{available}` only; neither the address nor `{hash}` is stored. Refusals are
+  `platform.refused`.
+- A replayed `{hash}` answers for an address the replayer cannot read.
+
+**The account holder's token on member writes** (*amended 29 Nov 2026, owner*; closes
+open question 11 with (b); billing design question 10). The portal signs the holder in
+through KyIdentity for its member pages anyway.
+
+- Every `members:write` call carries `KyIdentity-Holder-Token: <access token>` beside the
+  portal's `kyp_` bearer.
+- The token is a KyIdentity access token (signature, issuer, `token_use`, expiry, not
+  `export_only`) whose `aud` is `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`, the portal's OAuth
+  client. A token from any other app is refused, so a token leaked from one app does not
+  combine with a stolen portal token.
+- Checked fresh, in the write's own transaction, before the change: the `issued_tokens`
+  row for its `jti`, `sub` and the portal client is unrevoked and unexpired; its session
+  is unexpired, not export-only and not restricted (`mfa_session_access`); the user is
+  active, not pending, not end-dated and not held at a forced password change; and the
+  user is the `account_holder_user_id` of the path's org, which is an active customer org.
+  So a holder moved by `PATCH`, a revoked token, a signed-out session or a suspended org
+  stops the next write, even inside the token's 15 minutes.
+- Any failure is `403 holder_token_invalid`, one answer for every cause, audited as
+  `platform.refused`, changing nothing and mailing nothing. Without the portal client set,
+  member writes are `503 portal_client_not_configured`.
+- A same-key retry of a stored answer still needs a valid holder token, and returns the
+  stored answer without the database check: it changes nothing.
+- Unchanged: the per-org, per-token and per-member rate limits, the audit rows, the
+  `org.member_changed` events and the holder's notice mails. `members:read` needs only the
+  portal token.
+- A consequence: the portal changes no members until the holder has activated, and none
+  while the org is suspended. Staff still can, in the admin UI.
+- The holder must be able to sign in to the portal, so billing enables the portal's
+  client in every org's `apps`, like any app the org uses. `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`
+  is per host, like the other platform settings, and must name the same client on every
+  replica.
 
 ## Delete everything (amendment, 2026-11-21)
 
@@ -1585,6 +1656,9 @@ conditional (10, 11), the condition decides it when the billing service is desig
     - Recommend (b) if the portal signs customers in through KyIdentity anyway (unverified).
       A stolen portal token then cannot add members to any org on its own. Otherwise (a),
       with the defences in the threat model.
+    - *Closed 29 Nov 2026 (owner): (b).* The billing design signs the holder in through
+      KyIdentity for the portal's member pages, so the condition holds. See "The account
+      holder's token on member writes" under Platform provisioning API.
 12. **Account holder with a lost mailbox.** Staff cannot change a customer's email.
     - (a) Keep that in v1. Billing names another member as account holder, or the person
       gets a new account.
