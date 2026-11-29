@@ -10,16 +10,29 @@ import (
 // that is old enough (owner rule, 29 Nov 2026; see ApproveMFAReset).
 var ErrApproverNotEligible = errors.New("store: the approver has no eligible passkey")
 
+var ErrRequesterNotEligible = errors.New("store: the requester has no eligible passkey")
+
 // ApproverMinAge is how long an approver must have been an administrator and held the
 // passkey that qualifies them.
 const ApproverMinAge = 72 * time.Hour
 
-// approverEligibleSQL: the approver (?) is an administrator since before the cutoff (?),
-// with a passkey enrolled before the cutoff (?) in a session not signed in with an
-// administrator-set password, and used since for a sign-in of its own.
-const approverEligibleSQL = `SELECT EXISTS(SELECT 1 FROM users u JOIN webauthn_credentials c ON c.user_id=u.id
- WHERE u.id=? AND u.role='admin' AND u.status='active' AND u.admin_since<=?
+const resetParticipantEligibleSQL = `SELECT EXISTS(SELECT 1 FROM users u JOIN webauthn_credentials c ON c.user_id=u.id
+ JOIN orgs o ON o.id=u.org_id
+ WHERE u.id=? AND o.kind='staff' AND o.status='active' AND u.role='admin' AND u.status='active'
+ AND (u.ends_at IS NULL OR u.ends_at>?) AND u.admin_since<=?
  AND c.self_enrolled AND c.signed_in_at IS NOT NULL AND c.created_at<=?)`
+
+func checkResetParticipant(tx *sql.Tx, id string, now time.Time, refusal error) error {
+	cutoff := now.Add(-ApproverMinAge)
+	var ok bool
+	if err := tx.QueryRow(resetParticipantEligibleSQL, id, now.Unix(), cutoff, cutoff).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return refusal
+	}
+	return nil
+}
 
 // MFAResetApprovalTTL is how long a staff request to reset a customer's MFA waits for a
 // second staff administrator (D14: two-person approval).
@@ -92,6 +105,9 @@ func (o *OrgStore) RequestMFAReset(userID, staffID string, audit *AuditEvent) (s
 			return err
 		}
 		now := time.Now().UTC()
+		if err := checkResetParticipant(tx, staffID, now, ErrRequesterNotEligible); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`INSERT INTO mfa_reset_requests(user_id, requested_by, created_at) VALUES(?,?,?)
  ON CONFLICT(user_id) DO UPDATE SET requested_by=excluded.requested_by, created_at=excluded.created_at
  WHERE mfa_reset_requests.created_at<=?`, userID, staffID, now, now.Add(-MFAResetApprovalTTL)); err != nil {
@@ -116,24 +132,14 @@ func (o *OrgStore) PendingMFAReset(userID string) (string, error) {
 
 // ApproveMFAReset resets userID's MFA as ResetUserMFA does, in the transaction that
 // spends requester's live request; approverID must be someone else. Without that request
-// it is ErrSecondApprover and changes nothing. The approver must have been an administrator
-// for ApproverMinAge and hold a passkey as old that they enrolled themselves and have signed
-// in with (ErrApproverNotEligible), so a fresh account another administrator made is not a
-// second person. Every approval is mailed to all staff administrators (alert rule
-// mfa_reset_approved).
+// it is ErrSecondApprover and changes nothing. Both participants must have been staff
+// administrators for ApproverMinAge and hold a passkey as old that they enrolled themselves
+// and have signed in with. Every approval is mailed to all staff administrators.
 func (o *OrgStore) ApproveMFAReset(userID, requester, approverID string, audit *AuditEvent) error {
 	if requester == "" || requester == approverID {
 		return ErrSecondApprover
 	}
 	return o.resetUserMFA(userID, audit, func(tx *sql.Tx, now time.Time) error {
-		cutoff := now.Add(-ApproverMinAge)
-		var ok bool
-		if err := tx.QueryRow(approverEligibleSQL, approverID, cutoff, cutoff).Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
-			return ErrApproverNotEligible
-		}
 		res, err := tx.Exec(`DELETE FROM mfa_reset_requests WHERE user_id=? AND requested_by=? AND created_at>?`,
 			userID, requester, now.Add(-MFAResetApprovalTTL))
 		if err != nil {
@@ -142,6 +148,9 @@ func (o *OrgStore) ApproveMFAReset(userID, requester, approverID string, audit *
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrSecondApprover
 		}
-		return nil
+		if err := checkResetParticipant(tx, requester, now, ErrRequesterNotEligible); err != nil {
+			return err
+		}
+		return checkResetParticipant(tx, approverID, now, ErrApproverNotEligible)
 	})
 }

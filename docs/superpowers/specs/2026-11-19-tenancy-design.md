@@ -447,11 +447,14 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
   - **Two-person MFA reset.** A staff `reset-mfa` on a customer account records a request
     (202 `approval_required`, audit `admin.user_mfa_reset_requested`) and changes nothing. A
     different staff administrator's `reset-mfa` within 24 h performs it, spending the
-    request in the reset's transaction; the audit row names `requested_by`. The approver
+    request in the reset's transaction; the audit row names `requested_by`. Both participants
     must hold a passkey they enrolled themselves, in a session not signed in with the
     password an administrator set for them, and have signed in with it once since; both that
-    passkey and their administrator role must be at least 72 hours old (403
-    `approver_not_eligible`). Who created the approver is not checked: at launch one
+    passkey and their administrator role must be at least 72 hours old. An ineligible requester
+    gets `403 requester_not_eligible`, audited, without creating a request. Approval rechecks
+    both participants in the reset transaction (`requester_not_eligible` or
+    `approver_not_eligible`); a refusal leaves the pending request unchanged. Who created
+    either participant is not checked: at launch one
     administrator creates every other (owner, 29 Nov 2026, replacing a creator-lineage
     rule). Every approval is mailed to all staff administrators and audited, naming the
     requester, the approver and the customer org. Residual: an administrator who sets a new

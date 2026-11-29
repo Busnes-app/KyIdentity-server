@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -20,7 +21,7 @@ import (
 func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
-	first := newSession(t, db, newOrgUser(t, db, staff, "admin"), exp)
+	first := newSession(t, db, eligibleApprover(t, srv, db, staff), exp)
 	second := newSession(t, db, eligibleApprover(t, srv, db, staff), exp)
 	victim := newOrgUser(t, db, customer, "user")
 	factor := func(u *store.User) {
@@ -73,10 +74,57 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	}
 }
 
+func TestStaffMFAResetRequesterEligibility(t *testing.T) {
+	srv, db, customer, staff := staffCredentialOrgs(t)
+	exp := time.Now().Add(time.Hour)
+	requester := eligibleApprover(t, srv, db, staff)
+	first := newSession(t, db, requester, exp)
+	second := newSession(t, db, eligibleApprover(t, srv, db, staff), exp)
+	member := newOrgUser(t, db, customer, "user")
+	memberSession := newSession(t, db, member, exp)
+	if err := db.SetMFAMethod(&store.MFAMethod{ID: uuid.NewString(), UserID: member.ID, MethodType: "totp", EncryptedSecret: "x", IsPrimary: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/admin/users/" + member.ID + "/reset-mfa"
+	org := db.Org(customer)
+	assertDenied := func(cookie, action string) {
+		t.Helper()
+		if rr := staffCall(t, srv, http.MethodPost, path, cookie, customer.String(), ""); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), `"requester_not_eligible"`) {
+			t.Fatalf("ineligible requester: %d %s", rr.Code, rr.Body.String())
+		}
+		events := staffAudit(t, db, customer, action)
+		if len(events) == 0 || events[0].Outcome != "denied" || !strings.Contains(events[0].DetailsJSON, `"reason":"requester_not_eligible"`) {
+			t.Fatalf("requester refusal was not audited: %+v", events)
+		}
+		if methods, err := db.ListUserMFAMethods(member.ID); err != nil || len(methods) != 1 {
+			t.Fatalf("refused reset changed factors: %d, %v", len(methods), err)
+		}
+		if sess, err := db.GetSessionByTokenHash(crypto.HashSHA256(memberSession), time.Hour); err != nil || sess == nil {
+			t.Fatalf("refused reset revoked the session: %v", err)
+		}
+	}
+
+	ageApprover(t, srv, requester, time.Hour, pastApproverAge)
+	assertDenied(first, "admin.user_mfa_reset_requested")
+	if holder, err := org.PendingMFAReset(member.ID); err != nil || holder != "" {
+		t.Fatalf("ineligible requester left a pending reset: %q, %v", holder, err)
+	}
+
+	ageApprover(t, srv, requester, pastApproverAge, pastApproverAge)
+	if rr := staffCall(t, srv, http.MethodPost, path, first, customer.String(), ""); rr.Code != http.StatusAccepted {
+		t.Fatalf("eligible request: %d %s", rr.Code, rr.Body.String())
+	}
+	ageApprover(t, srv, requester, time.Hour, pastApproverAge)
+	assertDenied(second, "admin.user_mfa_reset")
+	if holder, err := org.PendingMFAReset(member.ID); err != nil || holder != requester.ID {
+		t.Fatalf("refused approval consumed the request: %q, %v", holder, err)
+	}
+}
+
 // A request cannot be approved by its requester, nor once it has expired.
 func TestStaffMFAResetRequestExpires(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
-	a, b := newOrgUser(t, db, staff, "admin"), eligibleApprover(t, srv, db, staff)
+	a, b := eligibleApprover(t, srv, db, staff), eligibleApprover(t, srv, db, staff)
 	victim := newOrgUser(t, db, customer, "user")
 	org := db.Org(customer)
 	if _, err := org.RequestMFAReset(victim.ID, a.ID, nil); err != nil {
@@ -155,7 +203,7 @@ func eligibleApprover(t *testing.T, srv *Server, db *store.Store, staff store.Or
 func TestStaffMFAResetApproverEligibility(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
-	requester := newOrgUser(t, db, staff, "admin")
+	requester := eligibleApprover(t, srv, db, staff)
 	first := newSession(t, db, requester, exp)
 	victim := newOrgUser(t, db, customer, "user")
 	if err := db.SetMFAMethod(&store.MFAMethod{ID: uuid.NewString(), UserID: victim.ID, MethodType: "totp", EncryptedSecret: "x", IsPrimary: true}, nil); err != nil {
@@ -258,7 +306,7 @@ func TestStaffMFAResetApproverEligibility(t *testing.T) {
 func TestStaffMFAResetApprovalNotifiesAllAdmins(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
-	requester := newOrgUser(t, db, staff, "admin")
+	requester := eligibleApprover(t, srv, db, staff)
 	approver := eligibleApprover(t, srv, db, staff)
 	bystander := newOrgUser(t, db, staff, "admin")
 	newOrgUser(t, db, staff, "user")

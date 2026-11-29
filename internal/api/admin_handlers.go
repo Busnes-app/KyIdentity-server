@@ -380,6 +380,11 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "second_approver_required", "The request expired or was approved meanwhile; ask again.")
 		return
 	}
+	if errors.Is(err, store.ErrRequesterNotEligible) {
+		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"requested_by": requester, "reason": "requester_not_eligible"})
+		writeAPIError(w, http.StatusForbidden, "requester_not_eligible", "The requester no longer meets the staff MFA reset requirements.")
+		return
+	}
 	if errors.Is(err, store.ErrApproverNotEligible) {
 		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"username": user.Username, "requested_by": requester, "reason": "approver_not_eligible"})
 		writeAPIError(w, http.StatusForbidden, "approver_not_eligible", "To approve, you need a passkey you enrolled yourself and have signed in with, and both it and your administrator role must be at least 72 hours old.")
@@ -406,6 +411,11 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) requestMFAReset(w http.ResponseWriter, r *http.Request, admin, user *store.User) {
 	requested := h.audit.Prepare("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"username": user.Username})
 	if _, err := orgStore(r).RequestMFAReset(user.ID, admin.ID, requested.Row); err != nil {
+		if errors.Is(err, store.ErrRequesterNotEligible) {
+			h.audit.Observe("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "requester_not_eligible"})
+			writeAPIError(w, http.StatusForbidden, "requester_not_eligible", "To request a reset, you need a passkey you enrolled yourself and have signed in with, and both it and your administrator role must be at least 72 hours old.")
+			return
+		}
 		log.Printf("MFA reset request for user %s failed: %v", user.ID, err)
 		http.Error(w, `{"error":"internal_error","error_description":"MFA reset failed; nothing was changed"}`, http.StatusInternalServerError)
 		return
