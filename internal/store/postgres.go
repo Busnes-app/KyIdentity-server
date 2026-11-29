@@ -408,3 +408,10 @@ func (s *Store) WriterLockHeldForTest() (bool, error) {
 	}
 	return false, tx.Rollback()
 }
+
+// SetWritePoolSizeForTest caps the write pool's connections. Test binaries only.
+func (s *Store) SetWritePoolSizeForTest(n int) {
+	if testing.Testing() {
+		s.db.SetMaxOpenConns(n)
+	}
+}

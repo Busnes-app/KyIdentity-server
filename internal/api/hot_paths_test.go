@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -96,7 +95,9 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 	ps.db.ResetWriterLockWait()
 
 	const bound = 2 * time.Second
-	flows := runtime.NumCPU() + 12 // more than the write pool's NumCPU()+4 connections
+	// Three flows per write-pool connection, and well inside the platform tokens' limits.
+	const flows = 24
+	ps.db.SetWritePoolSizeForTest(flows / 3)
 	errs := make(chan string, flows*3)
 	slowest := make(chan time.Duration, flows*2)
 	orgs := make([]string, flows)
