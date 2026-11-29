@@ -70,7 +70,7 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	}
 }
 
-// An expired request cannot be approved.
+// A request cannot be approved by its requester, nor once it has expired.
 func TestStaffMFAResetRequestExpires(t *testing.T) {
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	a, b := newOrgUser(t, db, staff, "admin"), newOrgUser(t, db, staff, "admin")
@@ -78,6 +78,12 @@ func TestStaffMFAResetRequestExpires(t *testing.T) {
 	org := db.Org(customer)
 	if _, err := org.RequestMFAReset(victim.ID, a.ID, nil); err != nil {
 		t.Fatal(err)
+	}
+	if err := org.ApproveMFAReset(victim.ID, a.ID, a.ID, nil); err != store.ErrSecondApprover {
+		t.Fatalf("self-approval of a live request: %v", err)
+	}
+	if holder, _ := org.PendingMFAReset(victim.ID); holder != a.ID {
+		t.Fatalf("self-approval spent the request: %q", holder)
 	}
 	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
 	if err != nil {
@@ -92,8 +98,5 @@ func TestStaffMFAResetRequestExpires(t *testing.T) {
 	}
 	if err := org.ApproveMFAReset(victim.ID, a.ID, b.ID, nil); err != store.ErrSecondApprover {
 		t.Fatalf("approved an expired request: %v", err)
-	}
-	if err := org.ApproveMFAReset(victim.ID, a.ID, a.ID, nil); err != store.ErrSecondApprover {
-		t.Fatalf("self-approval: %v", err)
 	}
 }
