@@ -120,6 +120,7 @@ func (s *Server) routes() *http.ServeMux {
 	adminH.keyManager = s.keyManager
 	adminH.multiTenant = s.cfg.Tenancy == "multi"
 	onboardH := NewOnboardingHandler(s.store, s.audit, s.middleware, s.cfg.IssuerURL, s.cfg.EncryptionKey)
+	onboardH.multiTenant = s.cfg.Tenancy == "multi"
 	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.cfg.EncryptionKey)
 	alertH := NewAlertHandler(s.store, s.audit, s.middleware)
 	attestationH := NewAttestationHandler(s.store, s.audit, s.middleware)
@@ -159,6 +160,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/login", s.middleware.RateLimitExemptible("login", 10, 0.2)(http.HandlerFunc(authH.Login)))
 	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(onboardH.Redeem("activation")))
 	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(onboardH.Redeem("reset")))
+	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(http.HandlerFunc(onboardH.ResendActivation)))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(http.HandlerFunc(onboardH.Forgot)))
 	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(http.HandlerFunc(authH.VerifyRecoveryCode)))
