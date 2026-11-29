@@ -212,7 +212,7 @@ const migrationLease = 2 * time.Minute
 // perSecond, and reports whether it was there to spend. The bucket is one number, the
 // time at which it will be full again (GCRA), so the check and the spend are a single
 // statement and N replicas share one allowance. create=false never adds a bucket, for a
-// table at its cap.
+// table at its cap: a bucket with no row is then ErrNoBucket.
 func (s *Store) AllowRate(bucket string, burst, perSecond float64, now time.Time, create bool) (bool, error) {
 	// Microseconds one request takes to refill, capped at about 30 years so a rate of zero
 	// never refills and burst*interval cannot overflow.
@@ -225,22 +225,35 @@ func (s *Store) AllowRate(bucket string, burst, perSecond float64, now time.Time
 	var res sql.Result
 	var err error
 	if create {
-		res, err = s.db.Exec(`INSERT INTO rate_limits(bucket, tat) VALUES(?, ?) ON CONFLICT(bucket) DO UPDATE SET `+spend,
+		res, err = s.atomicDB().Exec(`INSERT INTO rate_limits(bucket, tat) VALUES(?, ?) ON CONFLICT(bucket) DO UPDATE SET `+spend,
 			bucket, n+interval, n, n, interval, n, tolerance)
 	} else {
-		res, err = s.db.Exec(`UPDATE rate_limits SET `+spend+` AND bucket=?`, n, n, interval, n, tolerance, bucket)
+		res, err = s.atomicDB().Exec(`UPDATE rate_limits SET `+spend+` AND bucket=?`, n, n, interval, n, tolerance, bucket)
 	}
 	if err != nil {
 		return false, err
 	}
 	rows, err := res.RowsAffected()
-	return rows == 1, err
+	if err != nil || rows == 1 || create {
+		return rows == 1, err
+	}
+	var exists bool
+	if err := s.atomicDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM rate_limits WHERE bucket=?)`, bucket).Scan(&exists); err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, ErrNoBucket
+	}
+	return false, nil
 }
+
+// ErrNoBucket is AllowRate refusing to add a bucket to a full table.
+var ErrNoBucket = errors.New("store: rate limit table is full")
 
 // SweepRateLimits drops buckets that have refilled, which are indistinguishable from ones
 // that never existed, and reports how many remain.
 func (s *Store) SweepRateLimits(now time.Time) (int, error) {
-	if _, err := s.db.Exec(`DELETE FROM rate_limits WHERE tat<=?`, now.UnixMicro()); err != nil {
+	if _, err := s.atomicDB().Exec(`DELETE FROM rate_limits WHERE tat<=?`, now.UnixMicro()); err != nil {
 		return 0, err
 	}
 	var n int

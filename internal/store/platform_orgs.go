@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -63,8 +64,9 @@ type PlatformAnswer struct {
 // PlatformWrite runs fn once per (token, key). The same key and request hash gets the
 // stored answer, whatever happened since; another hash is ErrIdempotencyConflict. fn's
 // answer is stored in its transaction; a refusal (an error) changes and stores nothing.
-func (p *PlatformStore) PlatformWrite(tokenID, key, hash string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) (*PlatformAnswer, bool, error) {
-	tx, err := p.s.db.Begin()
+// ctx bounds the transaction, its wait for the writer lock included.
+func (p *PlatformStore) PlatformWrite(ctx context.Context, tokenID, key, hash string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) (*PlatformAnswer, bool, error) {
+	tx, err := p.s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, err
 	}
@@ -108,7 +110,7 @@ func (p *PlatformStore) PlatformWrite(tokenID, key, hash string, fn func(tx *sql
 // RecordPlatformAudit writes a platform API audit row in the org's log when org names a
 // live customer org, else as a platform row.
 func (p *PlatformStore) RecordPlatformAudit(org string, e *AuditEvent) error {
-	_, err := p.s.db.Exec(`INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at)
+	_, err := p.s.atomicDB().Exec(`INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at)
  VALUES((SELECT id FROM orgs WHERE id=? AND kind='`+customerKind+`' AND status<>'deleted'),?,?,?,?,?,?,?,?,?,?,?)`,
 		org, e.ID, e.ActorID, e.ActorUsername, e.Action, e.TargetID, e.TargetType, e.IPAddress, e.UserAgent, e.Outcome, e.DetailsJSON, e.CreatedAt)
 	return err

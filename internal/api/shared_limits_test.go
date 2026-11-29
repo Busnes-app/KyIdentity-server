@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -95,7 +97,8 @@ func TestSharedLimiterFailsClosed(t *testing.T) {
 	}
 }
 
-// At the cap a new key is refused and a live bucket keeps counting, as in memory; the
+// At the cap a new key adds no row: it spends from its limit's shared overflow bucket
+// (H8), which runs out like any bucket, and a live bucket keeps counting, as in memory; the
 // sweep reopens the table once buckets have refilled.
 func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 	m := replicaLimiters(t, 1)[0]
@@ -108,9 +111,19 @@ func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 		}
 	}
 	m.sweepLimiters()
-	if m.allowRateLimit("d", 2, 1) {
-		t.Fatal("a new bucket was admitted at the cap")
+	m.maxLimiters = 1 << 20 // the shared table is full; only the in-memory map has room
+	for i := range 2 * overflowScale {
+		if !m.allowRateLimit(fmt.Sprintf("new:198.51.100.%d", i+1), 2, 1) {
+			t.Fatalf("newcomer %d refused while the overflow bucket had room", i)
+		}
 	}
+	if m.allowRateLimit("new:198.51.100.200", 2, 1) {
+		t.Fatal("a newcomer was admitted past the overflow bucket")
+	}
+	if ok, err := m.store.AllowRate("new:198.51.100.1", 2, 1, clock, false); !errors.Is(err, store.ErrNoBucket) || ok {
+		t.Fatalf("a newcomer at the cap added its own row: %v %v", ok, err)
+	}
+	m.maxLimiters = 3
 	if !m.allowRateLimit("a", 2, 1) || m.allowRateLimit("a", 2, 1) {
 		t.Fatal("an existing bucket did not keep its count at the cap")
 	}
@@ -118,5 +131,59 @@ func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 	m.sweepLimiters()
 	if !m.allowRateLimit("d", 2, 1) {
 		t.Fatal("a new bucket was refused after the old ones refilled and were swept")
+	}
+}
+
+// Only per-address limits share the overflow bucket at the cap; a limit keyed on an
+// account (here the password-reset mail limit) keeps its own ceiling and is refused, in
+// memory and in the shared table alike.
+func TestOverflowNeverWidensAccountLimits(t *testing.T) {
+	m := replicaLimiters(t, 1)[0]
+	clock := time.Now()
+	m.now = func() time.Time { return clock }
+	m.maxLimiters = 3
+	for _, k := range []string{"a:1", "a:2", "a:3"} {
+		m.allowRateLimit(k, 1, 0)
+	}
+	m.sweepLimiters() // the shared table is now full
+	m.maxLimiters = 1 << 20
+	if m.allowRateLimit("reset:fresh-account", 3, 1.0/3600) {
+		t.Fatal("a reset for an untracked account was admitted at the shared cap")
+	}
+	if !m.allowRateLimit("login:198.51.100.7", 3, 1) {
+		t.Fatal("a per-address limit did not use the overflow bucket")
+	}
+
+	local := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
+	local.now = m.now
+	local.maxLimiters = 3
+	for _, k := range []string{"a:1", "a:2", "a:3"} {
+		local.allowRateLimit(k, 1, 0) // spent and never refilled: live
+	}
+	if local.allowRateLimit("reset:fresh-account", 3, 1.0/3600) {
+		t.Fatal("a reset for an untracked account was admitted at the in-memory cap")
+	}
+	if !local.allowRateLimit("login:198.51.100.7", 3, 1) {
+		t.Fatal("a per-address limit did not use the in-memory overflow bucket")
+	}
+	if !local.allowRateLimit("authorize:ip:198.51.100.8", 3, 1) {
+		t.Fatal("a compound per-address limit did not use the in-memory overflow bucket")
+	}
+}
+
+func TestOverflowKey(t *testing.T) {
+	for key, want := range map[string]string{
+		"login:192.0.2.1":            "login:overflow",
+		"authorize:ip:192.0.2.1":     "authorize:ip:overflow",
+		"login:2001:db8:1:2::/64":    "login:overflow",
+		"authorize:ip:2001:db8::/64": "authorize:ip:overflow",
+		"reset:6f1c7c2e-account":     "",
+		"login_push:user-1":          "",
+		"suite_client:kycalendar":    "",
+	} {
+		got, ok := overflowKey(key)
+		if got != want || ok != (want != "") {
+			t.Errorf("overflowKey(%q) = %q %v, want %q", key, got, ok, want)
+		}
 	}
 }

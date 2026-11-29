@@ -7,7 +7,10 @@ import (
 	"errors"
 	"hash/fnv"
 	"io"
+	"log"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,6 +92,17 @@ func Describe(rawURL string) string {
 // transactions READ ONLY at REPEATABLE READ, a snapshot as a SQLite read transaction is,
 // and never takes the writer lock.
 func NewConnector(rawURL string, readOnly bool) (driver.Connector, error) {
+	return newConnector(rawURL, readOnly, false)
+}
+
+// NewUnlockedConnector opens a read-write pool that never takes the writer lock. It is
+// only for statements that are atomic on their own, one row's upsert or update whose
+// result depends on nothing another transaction could change between its reads.
+func NewUnlockedConnector(rawURL string) (driver.Connector, error) {
+	return newConnector(rawURL, false, true)
+}
+
+func newConnector(rawURL string, readOnly, unlocked bool) (driver.Connector, error) {
 	cfg, err := Config(rawURL)
 	if err != nil {
 		return nil, err
@@ -106,7 +120,34 @@ func NewConnector(rawURL string, readOnly bool) (driver.Connector, error) {
 		c.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
 		return nil
 	}))
-	return &connector{base: base, readOnly: readOnly, lockKey: writer}, nil
+	return &connector{base: base, readOnly: readOnly, unlocked: unlocked, lockKey: writer}, nil
+}
+
+// SlowLockWait is how long a writer lock wait runs before it is logged.
+const SlowLockWait = time.Second
+
+var lockWaits sync.Map // lock key -> *atomic.Int64, the longest wait in nanoseconds
+
+// MaxLockWait is the longest any transaction in this process waited for the writer lock
+// with key, since the last ResetLockWait.
+func MaxLockWait(key int64) time.Duration {
+	if v, ok := lockWaits.Load(key); ok {
+		return time.Duration(v.(*atomic.Int64).Load())
+	}
+	return 0
+}
+
+// ResetLockWait forgets the longest wait for key.
+func ResetLockWait(key int64) { lockWaits.Delete(key) }
+
+func recordLockWait(key int64, d time.Duration) {
+	v, _ := lockWaits.LoadOrStore(key, new(atomic.Int64))
+	m := v.(*atomic.Int64)
+	for old := m.Load(); int64(d) > old && !m.CompareAndSwap(old, int64(d)); old = m.Load() {
+	}
+	if d >= SlowLockWait {
+		log.Printf("database: a transaction waited %s for the writer lock", d.Round(time.Millisecond))
+	}
 }
 
 // LockKeys returns the writer lock key and the migration lock key for a schema: the
@@ -124,6 +165,7 @@ func LockKeys(schema string) (writer, migration int64) {
 type connector struct {
 	base     driver.Connector
 	readOnly bool
+	unlocked bool
 	lockKey  int64
 }
 
@@ -132,7 +174,7 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &conn{inner: inner.(*stdlib.Conn), readOnly: c.readOnly, lockKey: c.lockKey}, nil
+	return &conn{inner: inner.(*stdlib.Conn), readOnly: c.readOnly, unlocked: c.unlocked, lockKey: c.lockKey}, nil
 }
 
 func (c *connector) Driver() driver.Driver { return Driver{} }
@@ -140,12 +182,15 @@ func (c *connector) Driver() driver.Driver { return Driver{} }
 type conn struct {
 	inner    *stdlib.Conn
 	readOnly bool
+	unlocked bool
 	lockKey  int64
 	inTx     bool
 }
 
 func (c *conn) lock(ctx context.Context) error {
+	start := time.Now()
 	_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}})
+	recordLockWait(c.lockKey, time.Since(start))
 	return err
 }
 
@@ -176,7 +221,7 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	if !opts.ReadOnly {
+	if !opts.ReadOnly && !c.unlocked {
 		if err := c.lock(ctx); err != nil {
 			_ = tx.Rollback()
 			return nil, err
@@ -202,9 +247,9 @@ func (t *txn) Rollback() error {
 }
 
 // autoWrap reports whether a statement must run in its own locked transaction: a write
-// outside a transaction on a read-write pool.
+// outside a transaction on a locked read-write pool.
 func (c *conn) autoWrap(query string) bool {
-	return !c.inTx && !c.readOnly && !IsRead(query)
+	return !c.inTx && !c.readOnly && !c.unlocked && !IsRead(query)
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {

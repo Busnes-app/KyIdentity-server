@@ -127,13 +127,21 @@ type PolicyError string
 
 func (e PolicyError) Error() string { return string(e) }
 
-// HashPassword generates an Argon2id hash with standard encoded representation.
-func HashPassword(password string) (string, error) {
+// CheckPolicy is the password policy HashPassword applies, without the hash.
+func CheckPolicy(password string) error {
 	if len(password) < 12 {
-		return "", PolicyError("password must be at least 12 characters")
+		return PolicyError("password must be at least 12 characters")
 	}
 	if len(password) > MaxPasswordLength {
-		return "", PolicyError(fmt.Sprintf("password must be at most %d characters", MaxPasswordLength))
+		return PolicyError(fmt.Sprintf("password must be at most %d characters", MaxPasswordLength))
+	}
+	return nil
+}
+
+// HashPassword generates an Argon2id hash with standard encoded representation.
+func HashPassword(password string) (string, error) {
+	if err := CheckPolicy(password); err != nil {
+		return "", err
 	}
 
 	salt := make([]byte, DefaultParams.SaltLength)

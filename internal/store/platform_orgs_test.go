@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -17,7 +18,7 @@ var testCaller = PlatformCaller{TokenID: "tok", IP: "10.0.0.9", UserAgent: "bill
 func platformOrg(t *testing.T, s *Store, ref string) (*PlatformOrg, *User) {
 	t.Helper()
 	var org *PlatformOrg
-	_, _, err := s.Platform().PlatformWrite("tok", "create-"+ref, "h-"+ref, func(tx *sql.Tx, now time.Time) (int, any, error) {
+	_, _, err := s.Platform().PlatformWrite(context.Background(), "tok", "create-"+ref, "h-"+ref, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		status, o, _, err := s.Platform().CreateOrg(tx, now, testCaller, NewOrg{Name: "Org " + ref, HomeRegion: "us-east-2", Plan: "family", MaxSeats: 5,
 			StorageBytes: 10 << 30, HolderEmail: ref + "-holder@example.test", HolderName: "H", BillingRef: ref, Revision: 1}, "hash-"+ref)
 		org = o
@@ -36,7 +37,7 @@ func platformOrg(t *testing.T, s *Store, ref string) (*PlatformOrg, *User) {
 // lifecycle runs one platform write in its own transaction.
 func lifecycle(s *Store, key string, fn func(tx *sql.Tx, now time.Time) (*PlatformOrg, error)) (*PlatformOrg, error) {
 	var out *PlatformOrg
-	_, _, err := s.Platform().PlatformWrite("tok", key, key, func(tx *sql.Tx, now time.Time) (int, any, error) {
+	_, _, err := s.Platform().PlatformWrite(context.Background(), "tok", key, key, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		o, err := fn(tx, now)
 		out = o
 		return 200, o, err
@@ -264,19 +265,19 @@ func TestPlatformWriteIdempotency(t *testing.T) {
 	platformTestTokenRow(t, s)
 	runs := 0
 	fn := func(tx *sql.Tx, now time.Time) (int, any, error) { runs++; return 201, map[string]int{"n": runs}, nil }
-	a, replayed, err := s.Platform().PlatformWrite("tok", "k", "h1", fn)
+	a, replayed, err := s.Platform().PlatformWrite(context.Background(), "tok", "k", "h1", fn)
 	if err != nil || replayed || string(a.Body) != `{"n":1}` {
 		t.Fatal(a, replayed, err)
 	}
-	b, replayed, err := s.Platform().PlatformWrite("tok", "k", "h1", fn)
+	b, replayed, err := s.Platform().PlatformWrite(context.Background(), "tok", "k", "h1", fn)
 	if err != nil || !replayed || string(b.Body) != `{"n":1}` || b.Status != 201 || runs != 1 {
 		t.Fatal(b, replayed, err, runs)
 	}
-	if _, _, err := s.Platform().PlatformWrite("tok", "k", "h2", fn); !errors.Is(err, ErrIdempotencyConflict) {
+	if _, _, err := s.Platform().PlatformWrite(context.Background(), "tok", "k", "h2", fn); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatal(err)
 	}
 	refuse := func(tx *sql.Tx, now time.Time) (int, any, error) { return 0, nil, ErrOrgState }
-	if _, _, err := s.Platform().PlatformWrite("tok", "r", "h", refuse); !errors.Is(err, ErrOrgState) {
+	if _, _, err := s.Platform().PlatformWrite(context.Background(), "tok", "r", "h", refuse); !errors.Is(err, ErrOrgState) {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM platform_requests WHERE idempotency_key='r'`); n != 0 {
@@ -286,7 +287,7 @@ func TestPlatformWriteIdempotency(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE platform_requests SET created_at=? WHERE idempotency_key='k'`, time.Now().UTC().Add(-PlatformRequestTTL-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if c, replayed, err := s.Platform().PlatformWrite("tok", "k", "h2", fn); err != nil || replayed || string(c.Body) != `{"n":2}` {
+	if c, replayed, err := s.Platform().PlatformWrite(context.Background(), "tok", "k", "h2", fn); err != nil || replayed || string(c.Body) != `{"n":2}` {
 		t.Fatal(c, replayed, err)
 	}
 	if _, err := s.db.Exec(`UPDATE platform_requests SET created_at=? WHERE idempotency_key='k'`, time.Now().UTC().Add(-PlatformRequestTTL-time.Minute)); err != nil {

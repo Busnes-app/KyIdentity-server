@@ -182,7 +182,8 @@ func (h *PlatformHandler) observe(r *http.Request, tok *store.PlatformToken, org
 
 // write is every POST, PATCH and DELETE: the Idempotency-Key, a strict JSON body into
 // req (nil for none), and fn in the store's idempotent transaction. It reports whether fn's
-// change committed now, so mail goes out only for a fresh write, never a replay.
+// change committed now, so mail goes out only for a fresh write, never a replay. fn holds
+// the writer lock: it must not wait on another connection, the network or mail.
 func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
 	tok := platformTokenFrom(r)
 	org := r.PathValue("id")
@@ -218,7 +219,7 @@ func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any,
 			return inner(tx, now)
 		}
 	}
-	ans, replayed, err := h.store.Platform().PlatformWrite(tok.ID, key, hash, fn)
+	ans, replayed, err := h.store.Platform().PlatformWrite(r.Context(), tok.ID, key, hash, fn)
 	if err != nil {
 		status, code, extra := platformErrorFor(err)
 		if status == http.StatusInternalServerError {
@@ -306,14 +307,11 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 func (h *PlatformHandler) createOrg(w http.ResponseWriter, r *http.Request) {
 	var req store.NewOrg
 	var invite *store.Invite
-	var send func(to, subject, body string) error
+	var m memberMail
+	mailErr := h.needMail(&m)
 	fresh := h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		var err error
-		if send, err = h.mailer(); err != nil {
-			return 0, nil, err
-		}
-		if send == nil {
-			return 0, nil, errMailNotReady
+		if mailErr != nil {
+			return 0, nil, mailErr
 		}
 		hash := crypto.HashSHA256(canonicalJSON(req))
 		status, org, inv, err := h.store.Platform().CreateOrg(tx, now, h.caller(r), req, hash)
@@ -321,7 +319,7 @@ func (h *PlatformHandler) createOrg(w http.ResponseWriter, r *http.Request) {
 		return status, org, err
 	})
 	if fresh && invite != nil {
-		h.mailInvite(r, send, invite)
+		h.mailInvite(r, m.send, invite)
 	}
 }
 
@@ -540,7 +538,8 @@ type memberMail struct {
 	notice  *store.HolderNotice
 }
 
-// needMail loads the sender; a write that mails refuses without one.
+// needMail loads the sender, before the write's transaction: loading it reads the
+// database on another connection. A write that mails refuses without one.
 func (h *PlatformHandler) needMail(m *memberMail) error {
 	send, err := h.mailer()
 	if err != nil {
@@ -587,9 +586,10 @@ func (h *PlatformHandler) addMember(w http.ResponseWriter, r *http.Request) {
 		MailboxAddress string `json:"mailbox_address,omitempty"`
 	}
 	var m memberMail
+	mailErr := h.needMail(&m)
 	fresh := h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		if err := h.needMail(&m); err != nil {
-			return 0, nil, err
+		if mailErr != nil {
+			return 0, nil, mailErr
 		}
 		status, res, inv, notice, err := h.store.Platform().AddMember(tx, now, h.caller(r), r.PathValue("id"), req.Email, req.Name, req.MailboxAddress)
 		m.invite, m.notice = inv, notice
@@ -604,9 +604,10 @@ func (h *PlatformHandler) resendInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var m memberMail
+	mailErr := h.needMail(&m)
 	fresh := h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		if err := h.needMail(&m); err != nil {
-			return 0, nil, err
+		if mailErr != nil {
+			return 0, nil, mailErr
 		}
 		res, inv, _, err := h.store.Platform().ResendInvite(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"))
 		m.invite = inv
@@ -618,11 +619,9 @@ func (h *PlatformHandler) resendInvite(w http.ResponseWriter, r *http.Request) {
 func (h *PlatformHandler) setMember(enable bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var m memberMail
+		m.send, m.mailErr = h.mailer()
 		fresh := h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
 			res, notice, err := h.store.Platform().SetMemberEnabled(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"), enable)
-			if err == nil && notice != nil {
-				m.send, m.mailErr = h.mailer()
-			}
 			m.notice = notice
 			return http.StatusOK, res, err
 		})
@@ -632,11 +631,9 @@ func (h *PlatformHandler) setMember(enable bool) http.HandlerFunc {
 
 func (h *PlatformHandler) removeMember(w http.ResponseWriter, r *http.Request) {
 	var m memberMail
+	m.send, m.mailErr = h.mailer()
 	fresh := h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		res, notice, err := h.store.Platform().RemoveMember(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"))
-		if err == nil && notice != nil {
-			m.send, m.mailErr = h.mailer()
-		}
 		m.notice = notice
 		return http.StatusOK, res, err
 	})

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -26,8 +27,37 @@ const (
 
 // defaultMaxLimiters caps the bucket map so a stream of distinct clients cannot exhaust
 // memory. At the cap a new bucket replaces a fully refilled one; when a bounded probe finds
-// none, it is refused rather than a live bucket evicted.
+// none, a live bucket is never evicted: the newcomer spends from its limit's overflow
+// bucket instead when the limit is per address (overflowKey).
 const defaultMaxLimiters = 100_000
+
+// overflowScale sizes the bucket every newcomer to a limit shares while the table is full.
+// Refusing them all would let one IPv6 /48 lock every first-time visitor out.
+const overflowScale = 64
+
+// overflowKey is the shared bucket of a per-address limit ("login:192.0.2.1" ->
+// "login:overflow"); there is one per limit name, so these few keys may pass the cap. A
+// limit keyed on an account or a client has none ("", false): its budget is a ceiling
+// for that account, so at the cap it is refused, never widened.
+// The name may hold colons itself ("authorize:ip:192.0.2.1"), and so may an IPv6 prefix,
+// so each split is tried, shortest name first.
+func overflowKey(key string) (string, bool) {
+	for i := strings.IndexByte(key, ':'); i >= 0; {
+		id := key[i+1:]
+		if _, err := netip.ParseAddr(id); err == nil {
+			return key[:i] + ":overflow", true
+		}
+		if _, err := netip.ParsePrefix(id); err == nil {
+			return key[:i] + ":overflow", true
+		}
+		next := strings.IndexByte(id, ':')
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return "", false
+}
 
 // limiterEvictionProbe bounds the buckets inspected per refused-at-capacity request, so a
 // map full of live buckets costs O(1) per request instead of a full walk under the lock.
@@ -296,9 +326,16 @@ func (m *MiddlewareManager) allowRateLimit(key string, maxTokens, refillRate flo
 	if !m.shared {
 		return true
 	}
-	// At the cap no bucket is added, as in memory: live buckets are never evicted. A
-	// database that cannot answer refuses the request rather than waving it through.
+	// At the cap no bucket is added, as in memory: live buckets are never evicted, and a
+	// newcomer spends from the overflow bucket. A database that cannot answer refuses the
+	// request rather than waving it through.
 	ok, err := m.store.AllowRate(key, maxTokens, refillRate, now, !m.sharedFull.Load())
+	if errors.Is(err, store.ErrNoBucket) {
+		ok, err = false, nil
+		if ov, shared := overflowKey(key); shared {
+			ok, err = m.store.AllowRate(ov, maxTokens*overflowScale, refillRate*overflowScale, now, true)
+		}
+	}
 	if err != nil {
 		log.Printf("rate limit: refusing, the shared limiter is unavailable: %v", err)
 	}
@@ -324,9 +361,9 @@ func (m *MiddlewareManager) allowLocal(key string, maxTokens, refillRate float64
 	limiter, exists := m.rateLimiters[key]
 	if !exists {
 		// Keep live buckets at capacity: evicting them would reset an attacker's allowance.
-		if len(m.rateLimiters) >= m.maxLimiters && !m.evictRefilledLocked(now) {
+		if ov, shared := overflowKey(key); !strings.HasSuffix(key, ":overflow") && len(m.rateLimiters) >= m.maxLimiters && !m.evictRefilledLocked(now) {
 			m.rateLimitersMutex.Unlock()
-			return false
+			return shared && m.allowLocal(ov, maxTokens*overflowScale, refillRate*overflowScale, now)
 		}
 		limiter = &RateLimiter{tokens: maxTokens, maxTokens: maxTokens, refillRate: refillRate, lastRefill: now}
 		m.rateLimiters[key] = limiter
@@ -358,7 +395,8 @@ func (m *MiddlewareManager) authenticate(r *http.Request) (*store.User, *store.S
 	}
 
 	// GetSessionByTokenHash filters on expires_at, so an expired session is never returned.
-	sess, err := m.store.GetSessionByTokenHash(crypto.HashSHA256(cookie.Value), m.store.SessionLimits().IdleTTL())
+	idle := m.store.SessionLimits().IdleTTL()
+	sess, err := m.store.GetSessionByTokenHash(crypto.HashSHA256(cookie.Value), idle)
 	if err != nil || sess == nil {
 		return nil, nil, err
 	}
@@ -368,7 +406,13 @@ func (m *MiddlewareManager) authenticate(r *http.Request) (*store.User, *store.S
 		return nil, nil, err
 	}
 
-	_ = m.store.TouchSession(sess.ID)
+	// One write per twentieth of the idle limit, not per request: a session ends at most
+	// 5% of its idle limit early.
+	if time.Since(sess.LastActiveAt) >= idle/20 {
+		if err := m.store.TouchSession(sess.ID); err != nil {
+			log.Printf("session touch failed: %v", err)
+		}
+	}
 	return user, sess, nil
 }
 
