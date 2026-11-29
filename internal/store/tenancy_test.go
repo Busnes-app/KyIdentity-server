@@ -34,6 +34,8 @@ var (
 		"device_codes": "users",
 		// One sealed directory password per connector and user.
 		"ad_passwords": "users",
+		// A staff request to reset a customer's MFA, waiting for a second approver.
+		"mfa_reset_requests": "users",
 	}
 	platformTables = []string{"schema_migrations", "leases", "installer_setup_resources", "paired_systems",
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",

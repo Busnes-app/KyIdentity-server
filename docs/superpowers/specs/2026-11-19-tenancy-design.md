@@ -433,6 +433,19 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
   the person, and the reset link is mailed. There is no platform API for recovery: the
   password path needs none, and an MFA reset needs a human check. If the portal could reset
   MFA, a portal compromise could strip second factors. A lost mailbox is open question 12.
+- **Amended 29 Nov 2026 (owner D14, hostile review H5, M11, M12).**
+  - **Two-person MFA reset.** A staff `reset-mfa` on a customer account records a request
+    (202 `approval_required`, audit `admin.user_mfa_reset_requested`) and changes nothing. A
+    different staff administrator's `reset-mfa` within 24 h performs it, spending the
+    request in the reset's transaction; the audit row names `requested_by`. The customer
+    proves nothing, so this works when they have lost every factor. One staff session can
+    still mail a reset link, but can no longer also clear the factors. Staff accounts and a
+    customer admin's own org stay one-person. A restore drops pending requests.
+  - **Hosted MFA required.** An org billing creates starts with its org enrollment policy
+    required, 14 days' grace (`store.HostedMFAGrace`), counted from the account's creation.
+  - **Attestation capped at `none`.** In multi-tenant mode a `tee` or `strongbox` device
+    signs on single factor, as an unattested one does, until the attestation plan has run on
+    real hardware.
 
 **Platform settings in multi-tenant mode** (mail, session limits, alert settings,
 attestation, rate-limit exemptions, push relays, backup pairing) stay in the admin UI as

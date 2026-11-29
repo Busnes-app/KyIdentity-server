@@ -3056,6 +3056,12 @@ func (s *Store) SnapshotTo(destPath string) error {
 // live session.
 // ResetUserMFA strips one of the org's users of every factor; another org's is ErrNotFound.
 func (o *OrgStore) ResetUserMFA(userID string, audit *AuditEvent) error {
+	return o.resetUserMFA(userID, audit, nil)
+}
+
+// resetUserMFA is ResetUserMFA with check run first in its transaction; an error from it
+// changes nothing.
+func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx *sql.Tx, now time.Time) error) error {
 	now := time.Now().UTC()
 	tx, err := o.s.db.Begin()
 	if err != nil {
@@ -3063,6 +3069,14 @@ func (o *OrgStore) ResetUserMFA(userID string, audit *AuditEvent) error {
 	}
 	defer tx.Rollback()
 	if err := requireOrgUserTx(tx, o.org, userID); err != nil {
+		return err
+	}
+	if check != nil {
+		if err := check(tx, now); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM mfa_reset_requests WHERE user_id=?`, userID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`UPDATE enrollment_deadlines SET due_at=0 WHERE user_id=?`, userID); err != nil {

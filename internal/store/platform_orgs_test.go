@@ -210,7 +210,8 @@ func TestOrgLifecycleStates(t *testing.T) {
 			return p.ResumeOrg(tx, now, testCaller, org.ID, next())
 		},
 		"late patch": func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-			return p.PatchOrg(tx, now, testCaller, org.ID, OrgPatch{Revision: next()})
+			o, _, err := p.PatchOrg(tx, now, testCaller, org.ID, OrgPatch{Revision: next()})
+			return o, err
 		},
 	} {
 		if _, err := step(name, fn); !errors.Is(err, ErrOrgState) {

@@ -41,6 +41,7 @@ var migrations = []migration{
 	{version: 19, name: "keyring_xwing", up: migrateKeyringXwing, pgUp: migrateKeyringXwingPostgres},
 	{version: 20, name: "org_enrollment_restore", up: migrateOrgEnrollment, pgUp: migrateOrgEnrollmentPostgres},
 	{version: 21, name: "oauth_client_signing_alg", up: migrateOAuthClientSigningAlg, pgUp: migrateOAuthClientSigningAlgPostgres},
+	{version: 22, name: "mfa_reset_requests", up: migrateMFAResetRequests, pgUp: migrateMFAResetRequestsPostgres},
 }
 
 // migrateOAuthClientSigningAlg records the per-client JWS signing algorithm preference
