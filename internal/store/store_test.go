@@ -434,7 +434,7 @@ func TestWebAuthnCredentialLifecycle(t *testing.T) {
 		t.Fatalf("round trip lost data: %+v", got)
 	}
 
-	if err := s.RecordWebAuthnUse(cred.ID, 4, true, time.Now().UTC()); err != nil {
+	if err := s.RecordWebAuthnUse(cred.ID, 4, true, true, time.Now().UTC()); err != nil {
 		t.Fatalf("RecordWebAuthnUse: %v", err)
 	}
 	got, _ = s.GetWebAuthnCredential(user.ID, cred.CredentialID)

@@ -316,7 +316,7 @@ func (h *WebAuthnHandler) verifyStepUpAssertion(userID, challenge string, req fi
 	if err != nil {
 		return err
 	}
-	return h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), time.Now().UTC())
+	return h.store.RecordWebAuthnUse(cred.ID, ad.SignCount, ad.BackupState(), false, time.Now().UTC())
 }
 
 func (h *AuthHandler) CancelStepUp(w http.ResponseWriter, r *http.Request) {

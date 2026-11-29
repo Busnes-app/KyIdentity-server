@@ -370,10 +370,15 @@ func (h *PlatformHandler) listOrgs(w http.ResponseWriter, r *http.Request) {
 
 func (h *PlatformHandler) patchOrg(w http.ResponseWriter, r *http.Request) {
 	var req store.OrgPatch
-	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().PatchOrg(tx, now, h.caller(r), r.PathValue("id"), req)
+	var m memberMail
+	m.send, m.mailErr = h.mailer() // before the transaction: it reads on another connection
+	fresh := h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		o, notice, err := h.store.Platform().PatchOrg(tx, now, h.caller(r), r.PathValue("id"), req)
+		m.notice = notice
 		return http.StatusOK, o, err
 	})
+	// H4: the previous account holder hears that billing moved the role.
+	h.deliver(fresh, r, &m)
 }
 
 type revisionBody struct {

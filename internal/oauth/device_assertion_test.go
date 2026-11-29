@@ -1175,3 +1175,20 @@ func TestExchangeDeviceAssertionCnfPassThrough(t *testing.T) {
 		t.Fatalf("malformed cnf: %v", err)
 	}
 }
+
+// D14 / M12: hosted (multi-tenant) caps unverified attestation at none, so a Keystore
+// grade earns no MFA there until the attestation plan has run on real hardware.
+func TestMultiTenantCapsAttestationAtNone(t *testing.T) {
+	f := newSignOnFixture(t)
+	f.attest(t, "strongbox")
+	f.engine.SetMultiTenant(true)
+	resp, _, err := f.engine.ExchangeDeviceAssertion(signDeviceAssertionForTest(t, f.priv, testHeader("dev-1"), f.claims(nil)), f.client.ID, "127.0.0.1", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, _ := f.engine.keyManager.VerifyJWT(resp.IDToken, f.engine.issuerURL, "id_token")
+	amr, _ := claims["amr"].([]any)
+	if len(amr) != 1 || amr[0] != "pop" || claims["acr"] != DeviceACR || claims["attested"] != nil {
+		t.Fatalf("claims %v", claims)
+	}
+}

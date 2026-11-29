@@ -353,10 +353,44 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 	// event all commit together or not at all. Discarding these errors and reporting success
 	// anyway told the admin — and the audit trail — that an account was locked down while the
 	// attacker was still holding a live session.
-	reset := h.audit.Prepare("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{
-		"username": user.Username,
-	})
-	if err := h.syncEngine.ResetUserMFAAndRevoke(orgStore(r), user.ID, reset.Row); err != nil {
+	details := map[string]any{"username": user.Username}
+	requester := ""
+	if staffCustomerOrg(r) {
+		// D14: staff reset a customer's MFA only with a second staff administrator, so one
+		// staff session cannot clear a customer's factors and then mail itself a reset link
+		// (H5). The customer needs no factor, so this works when they have lost them all.
+		if requester, err = orgStore(r).PendingMFAReset(user.ID); err == nil && (requester == "" || requester == admin.ID) {
+			h.requestMFAReset(w, r, admin, user)
+			return
+		}
+		if err != nil {
+			log.Printf("MFA reset request for user %s: %v", user.ID, err)
+			http.Error(w, `{"error":"internal_error","error_description":"MFA reset failed; nothing was changed"}`, http.StatusInternalServerError)
+			return
+		}
+		details["requested_by"] = requester
+	}
+	reset := h.audit.Prepare("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", details)
+	if requester != "" {
+		err = orgStore(r).ApproveMFAReset(user.ID, requester, admin.ID, reset.Row)
+	} else {
+		err = h.syncEngine.ResetUserMFAAndRevoke(orgStore(r), user.ID, reset.Row)
+	}
+	if errors.Is(err, store.ErrSecondApprover) {
+		writeAPIError(w, http.StatusConflict, "second_approver_required", "The request expired or was approved meanwhile; ask again.")
+		return
+	}
+	if errors.Is(err, store.ErrRequesterNotEligible) {
+		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"requested_by": requester, "reason": "requester_not_eligible"})
+		writeAPIError(w, http.StatusForbidden, "requester_not_eligible", "The requester no longer meets the staff MFA reset requirements.")
+		return
+	}
+	if errors.Is(err, store.ErrApproverNotEligible) {
+		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"username": user.Username, "requested_by": requester, "reason": "approver_not_eligible"})
+		writeAPIError(w, http.StatusForbidden, "approver_not_eligible", "To approve, you need a passkey you enrolled yourself and have signed in with, and both it and your administrator role must be at least 72 hours old.")
+		return
+	}
+	if err != nil {
 		log.Printf("MFA reset for user %s failed: %v", user.ID, err)
 		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{
 			"username": user.Username,
@@ -370,6 +404,26 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
+}
+
+// requestMFAReset records admin's request to reset a customer's MFA, for a second staff
+// administrator to approve, and answers 202.
+func (h *AdminHandler) requestMFAReset(w http.ResponseWriter, r *http.Request, admin, user *store.User) {
+	requested := h.audit.Prepare("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"username": user.Username})
+	if _, err := orgStore(r).RequestMFAReset(user.ID, admin.ID, requested.Row); err != nil {
+		if errors.Is(err, store.ErrRequesterNotEligible) {
+			h.audit.Observe("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "requester_not_eligible"})
+			writeAPIError(w, http.StatusForbidden, "requester_not_eligible", "To request a reset, you need a passkey you enrolled yourself and have signed in with, and both it and your administrator role must be at least 72 hours old.")
+			return
+		}
+		log.Printf("MFA reset request for user %s failed: %v", user.ID, err)
+		http.Error(w, `{"error":"internal_error","error_description":"MFA reset failed; nothing was changed"}`, http.StatusInternalServerError)
+		return
+	}
+	requested.Committed()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "approval_required", "expires_in": int(store.MFAResetApprovalTTL.Seconds())})
 }
 
 // RevokeUserSessions revokes all sessions for a user.

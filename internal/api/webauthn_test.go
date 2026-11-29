@@ -198,11 +198,33 @@ func TestPasskeyRegistrationRoundTrip(t *testing.T) {
 		t.Fatal("the stored key must be the attested key in SPKI form")
 	}
 
+	// Enrolled in the account's own session; not yet signed in with (MFA reset approvers).
+	if own, signedIn := passkeyState(t, f.srv, creds[0].ID); !own || signedIn {
+		t.Fatalf("after enrolment: self_enrolled=%v signed_in=%v", own, signedIn)
+	}
+
 	// The enrolled credential then answers a login, closing the loop through storage.
 	mfaToken := passwordLogin(t, f.srv, f.user.Username, f.pass)
 	if rec := anonPost(t, f.srv, "/api/auth/mfa/webauthn/verify", assertionFields(t, f.srv, mfaToken, a, true)); rec.Code != http.StatusOK {
 		t.Fatalf("login with the enrolled passkey returned %d: %s", rec.Code, rec.Body.String())
 	}
+	if _, signedIn := passkeyState(t, f.srv, creds[0].ID); !signedIn {
+		t.Fatal("a sign-in with the passkey was not recorded")
+	}
+}
+
+// passkeyState reports a stored passkey's self_enrolled flag and whether it has signed in.
+func passkeyState(t *testing.T, srv *Server, id string) (own, signedIn bool) {
+	t.Helper()
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := raw.QueryRow(`SELECT self_enrolled, signed_in_at IS NOT NULL FROM webauthn_credentials WHERE id=?`, id).Scan(&own, &signedIn); err != nil {
+		t.Fatal(err)
+	}
+	return own, signedIn
 }
 
 func TestPasskeyRegistrationRejectsForeignOrigin(t *testing.T) {
