@@ -76,7 +76,7 @@ CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_jt
 // CreateRefreshFamily registers a family for a just-spent authorization code through the
 // same guard as its access token, plus its first token, in one transaction.
 func (s *Store) CreateRefreshFamily(f *RefreshFamily, authorizationCodeID, tokenHash string) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(f.UserID)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func (s *Store) RotateWorkstationRefreshToken(oldHash, clientID, newHash string,
 }
 
 func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *IssuedToken, slideTo time.Time) (*RefreshFamily, error) {
-	tx, err := s.db.Begin()
+	tx, err := s.beginRefreshWrite(oldHash)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *Is
 // RevokeRefreshFamily ends the family of a token presented by its own client (RFC 7009).
 // Unknown tokens and other clients' tokens are ignored, so the call is not an oracle.
 func (s *Store) RevokeRefreshFamily(tokenHash, clientID string) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginRefreshWrite(tokenHash)
 	if err != nil {
 		return err
 	}

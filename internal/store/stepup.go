@@ -64,7 +64,7 @@ func createStepUpTokenTx(tx *sql.Tx, t *StepUpToken, audit *AuditEvent) error {
 }
 
 func (s *Store) CreateStepUpToken(t *StepUpToken, audit *AuditEvent) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(t.UserID)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (s *Store) CreateStepUpToken(t *StepUpToken, audit *AuditEvent) error {
 }
 
 func (s *Store) CreateStepUpChallenge(c *StepUpChallenge, audit *AuditEvent) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(c.UserID)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (s *Store) FailStepUpChallenge(hash string) error {
 // competing completion cannot mint a second grant. The opaque token changes purpose
 // only after this commit, and is accepted by neither ordinary login nor OAuth.
 func (s *Store) CompleteStepUpChallenge(c *StepUpChallenge, t *StepUpToken, audit *AuditEvent) (bool, error) {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(t.UserID)
 	if err != nil {
 		return false, err
 	}
@@ -134,7 +134,7 @@ func (s *Store) CompleteStepUpChallenge(c *StepUpChallenge, t *StepUpToken, audi
 
 // Cancel also burns a grant whose completion response raced the browser's cancel.
 func (s *Store) CancelStepUp(hash, userID, sessionID string) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return err
 	}

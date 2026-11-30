@@ -83,10 +83,9 @@ check in code.
 
 Residual risks (accepted):
 
-- **One writer for every org.** Every Postgres write transaction takes one advisory lock
-  (`AGENTS.md:198`, `docs/RUNNING.md:343`). A burst of writes in one org delays sign-ins
-  (which write `sessions`) in every other org. Per-org rate limits soften this but do not
-  remove it. Capacity is unmeasured (open question 8).
+- **Install-wide writes still block org writers.** The [X4 lock protocol](2026-11-30-kyidentity-per-org-locks.md)
+  lets independent orgs write concurrently on PostgreSQL. Global transactions still pause org
+  writes, and every org shares the cell’s database connection budget.
 - **A restore rolls back every org.** Restoring a capsule to fix one customer's problem
   loses every other customer's writes since that capsule was taken. The current owner
   requirement (Track 3 completion, 2026-11-26) supersedes the earlier no-hold decision:
@@ -1025,8 +1024,9 @@ usually on someone else's domain, so it cannot be the mailbox.
   land in someone else's mailbox. Triggers `users_mailbox_insert` and `users_mailbox_update`
   enforce this on every write path, and their refusal is a unique violation. So
   `POST /orgs` and member adds answer it as `409 email_in_use`, and the admin route as
-  `409 mailbox_address_taken`. Writes are serialised (one SQLite writer, one Postgres writer
-  lock), so two racing writes cannot both pass. A sign-in email written with the Unicode
+  `409 mailbox_address_taken`. Mailbox changes still exclude every writer (one SQLite writer,
+  or the exclusive [PostgreSQL writer key](2026-11-30-kyidentity-per-org-locks.md)), so the shared
+  namespace stays unique. A sign-in email written with the Unicode
   form of an IDN suite domain is not matched against the punycode mailbox address. Residual,
   unverified risk.
 - **Reuse.** Deleting an account frees its mailbox address in KyIdentity. KyPost's ledger never
@@ -1342,8 +1342,8 @@ and `no-store`, as `/api/suite/orgs`. The app is the caller's `app_registry` row
   stored grant unchanged (idempotent). A lower `seq`, or the same one with other bytes, is
   `stale` with the stored `seq` and changes nothing; the app keeps its current grant until it
   expires. A renewal therefore needs a new `seq`.
-- **Grant.** In the same write transaction (serialised on every replica: one Postgres
-  advisory lock, `AGENTS.md:198`), for an accepted report:
+- **Grant.** In the same write transaction (serialized for every reported org across all
+  PostgreSQL replicas), for an accepted report:
   - `used` is the sum of every app's `used_bytes` for the org, this report included;
     `held` is the sum of every *other* app's grant, `ceiling_bytes − used_bytes`. A grant
     stays held after it expires, until that app's next report replaces it: an app may have

@@ -10,6 +10,7 @@ Own the product's user manual and documentation workflow.
 - `ACTIVE-DIRECTORY.md` owns AD connector setup, password-queue formats and the X25519-to-X-Wing/HybridSig agent re-key procedure.
 - `RESTORE.md` owns whole-install restore and multi-tenant billing/erasure reconciliation before customer access resumes. `SUITE-DIRECTORY.md` owns the org-cache generation reset contract.
 - `KEYRING.md` owns the encrypted keyring wire format, API and lifecycle contract.
+- [X4 writer lock spec](superpowers/specs/2026-11-30-kyidentity-per-org-locks.md) owns write scopes, ordering, and concurrency proofs. `RUNNING.md` owns the operator contract.
 - Root README owns the product entry point; CONTRIBUTING.md and SECURITY.md own their policies.
 
 ## Local Contracts

@@ -259,7 +259,7 @@ func preserveCompliantEnrollmentTx(tx *sql.Tx, userID string, wasCompliant bool)
 // changeEnrollmentDevice runs one device write with its audit row, returning
 // sql.ErrNoRows when it matched no device.
 func (s *Store) changeEnrollmentDevice(userID string, audit *AuditEvent, query string, args ...any) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return err
 	}

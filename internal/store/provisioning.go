@@ -327,23 +327,27 @@ func scanPairs(rows *sql.Rows, err error) ([]resourcePair, error) {
 var reconcileRuns atomic.Int64
 
 func reconcileProvisioningTx(tx *sql.Tx, now time.Time) error {
+	return reconcileOrgProvisioningTx(tx, now, "")
+}
+
+func reconcileOrgProvisioningTx(tx *sql.Tx, now time.Time, org string) error {
 	reconcileRuns.Add(1)
 	gains, err := scanPairs(tx.Query(`SELECT s.id,u.id FROM paired_systems s JOIN app_registry a ON a.system_id=s.id
  JOIN effective_app_access e ON e.app_id=a.id JOIN users u ON u.id=e.user_id
  LEFT JOIN sync_resource_state st ON st.system_id=s.id AND st.resource_id=u.id
- WHERE s.status<>'disabled' AND (st.resource_id IS NULL OR NOT st.active) ORDER BY s.id,u.id`))
+ WHERE (?='' OR u.org_id=?) AND s.status<>'disabled' AND (st.resource_id IS NULL OR NOT st.active) ORDER BY s.id,u.id`, org, org))
 	if err != nil {
 		return err
 	}
 	losses, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id
- WHERE st.kind='user' AND st.active AND s.status<>'disabled'
+ WHERE (?='' OR st.org_id=?) AND st.kind='user' AND st.active AND s.status<>'disabled'
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)
- ORDER BY st.system_id,st.resource_id`))
+ ORDER BY st.system_id,st.resource_id`, org, org))
 	if err != nil {
 		return err
 	}
 	for _, p := range gains {
-		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, p.resourceID))
+		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND (?='' OR org_id=?)`, p.resourceID, org, org))
 		if err != nil || u == nil {
 			return err
 		}
@@ -356,7 +360,7 @@ func reconcileProvisioningTx(tx *sql.Tx, now time.Time) error {
 		}
 	}
 	for _, p := range losses {
-		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, p.resourceID))
+		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND (?='' OR org_id=?)`, p.resourceID, org, org))
 		if err != nil {
 			return err
 		}
@@ -370,7 +374,7 @@ func reconcileProvisioningTx(tx *sql.Tx, now time.Time) error {
 			return err
 		}
 	}
-	if err := reconcileGroupsTx(tx, now, false); err != nil {
+	if err := reconcileGroupsTx(tx, now, org); err != nil {
 		return err
 	}
 	// Exhausted work that still describes current desired state re-enters backoff: desired
@@ -378,23 +382,23 @@ func reconcileProvisioningTx(tx *sql.Tx, now time.Time) error {
 	// overtaken (it survived supersession only because it was fenced) is discarded, exactly
 	// as supersession would have done; reviving it would replay an old create after a
 	// later disable. Deletion and MFA reset carry no desired state and always retry.
-	current := `(SELECT st.revision FROM sync_resource_state st WHERE st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id)`
-	unfenced := `status='failed' AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`
+	current := `(SELECT st.revision FROM sync_resource_state st WHERE st.org_id=account_sync_events.org_id AND st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id)`
+	unfenced := `status='failed' AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.org_id=account_sync_events.org_id AND a.event_id=account_sync_events.id)`
 	stateless := `event_type IN ('user.deleted','user.erased','user.mfa_reset')`
-	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE ` + unfenced + ` AND NOT ` + stateless + ` AND revision<>COALESCE(` + current + `,-1)`); err != nil {
+	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND `+unfenced+` AND NOT `+stateless+` AND revision<>COALESCE(`+current+`,-1)`, org, org); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE `+unfenced+` AND (`+stateless+` OR revision=`+current+`)
- AND EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`, now.Add(30*time.Minute), now)
+	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND `+unfenced+` AND (`+stateless+` OR revision=`+current+`)
+ AND EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`, now.Add(30*time.Minute), now, org, org)
 	return err
 }
 
 type desiredGroup struct{ systemID, groupID, name string }
 
-func desiredGroupsTx(tx *sql.Tx, systemID string) ([]desiredGroup, error) {
+func desiredGroupsTx(tx *sql.Tx, systemID, org string) ([]desiredGroup, error) {
 	rows, err := tx.Query(`SELECT s.id,g.id,g.name FROM paired_systems s JOIN app_registry a ON a.system_id=s.id
  JOIN app_group_assignments ga ON ga.app_id=a.id JOIN directory_groups g ON g.id=ga.group_id
- WHERE s.groups_enabled AND s.system_type IN ('scim','active_directory') AND s.status<>'disabled' AND (?='' OR s.id=?) ORDER BY s.id,g.id`, systemID, systemID)
+ WHERE s.groups_enabled AND s.system_type IN ('scim','active_directory') AND s.status<>'disabled' AND (?='' OR s.id=?) AND (?='' OR g.org_id=?) ORDER BY s.id,g.id`, systemID, systemID, org, org)
 	if err != nil {
 		return nil, err
 	}
@@ -424,8 +428,8 @@ func groupMembersHashTx(tx *sql.Tx, g desiredGroup) (string, error) {
 
 // Group delivery is limited to generic SCIM connectors that opted in. Turning the flag
 // off leaves remote groups alone; only unassignment or deletion removes one.
-func reconcileGroupsTx(tx *sql.Tx, now time.Time, force bool) error {
-	desired, err := desiredGroupsTx(tx, "")
+func reconcileGroupsTx(tx *sql.Tx, now time.Time, org string) error {
+	desired, err := desiredGroupsTx(tx, "", org)
 	if err != nil {
 		return err
 	}
@@ -440,15 +444,15 @@ func reconcileGroupsTx(tx *sql.Tx, now time.Time, force bool) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if force || err != nil || !active || members != hash {
-			if err := queueDesiredStateTx(tx, desiredState{systemID: g.systemID, resourceID: g.groupID, kind: "group", active: true, payload: scimGroupPayload(g.groupID), members: hash, force: force}, now); err != nil {
+		if err != nil || !active || members != hash {
+			if err := queueDesiredStateTx(tx, desiredState{systemID: g.systemID, resourceID: g.groupID, kind: "group", active: true, payload: scimGroupPayload(g.groupID), members: hash}, now); err != nil {
 				return err
 			}
 		}
 	}
 	lost, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id
- WHERE st.kind='group' AND st.active AND s.groups_enabled AND s.status<>'disabled'
- AND NOT EXISTS(SELECT 1 FROM app_registry a JOIN app_group_assignments ga ON ga.app_id=a.id WHERE a.system_id=st.system_id AND ga.group_id=st.resource_id)`))
+ WHERE (?='' OR st.org_id=?) AND st.kind='group' AND st.active AND s.groups_enabled AND s.status<>'disabled'
+ AND NOT EXISTS(SELECT 1 FROM app_registry a JOIN app_group_assignments ga ON ga.app_id=a.id WHERE a.system_id=st.system_id AND ga.group_id=st.resource_id)`, org, org))
 	if err != nil {
 		return err
 	}
@@ -551,7 +555,7 @@ func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 			return err
 		}
 	}
-	groups, err := desiredGroupsTx(tx, systemID)
+	groups, err := desiredGroupsTx(tx, systemID, "")
 	if err != nil {
 		return err
 	}
@@ -629,7 +633,7 @@ func provisionedTx(tx *sql.Tx, ev AccountSyncEvent, now time.Time) error {
 	if n, _ := r.RowsAffected(); n != 1 || ev.EventType == "group.updated" {
 		return nil
 	}
-	groups, err := desiredGroupsTx(tx, ev.SystemID)
+	groups, err := desiredGroupsTx(tx, ev.SystemID, "")
 	if err != nil {
 		return err
 	}

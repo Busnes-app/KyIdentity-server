@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -340,7 +341,7 @@ func TestPlatformIdempotencyAndRevision(t *testing.T) {
 	if code, out, _ := ps.call(ps.billing, "PATCH", "/platform/v1/orgs/"+id, "p-seats", `{"revision":9,"max_seats":0}`); code != 400 || out["error"] != "invalid_max_seats" {
 		t.Fatalf("seats 0: %d %v", code, out)
 	}
-	if _, err := ps.db.Platform().ReportStorage(suiteClient(t, ps, "r1@example.test"), []store.StorageReport{{OrgID: id, UsedBytes: 5 << 30, Seq: 1}}, time.Now()); err != nil {
+	if _, err := ps.db.Platform().ReportStorage(context.Background(), suiteClient(t, ps, "r1@example.test"), []store.StorageReport{{OrgID: id, UsedBytes: 5 << 30, Seq: 1}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if code, out, _ := ps.call(ps.billing, "PATCH", "/platform/v1/orgs/"+id, "p-pool", `{"revision":9,"storage_bytes":1073741824}`); code != 409 || out["error"] != "storage_over_pool" {

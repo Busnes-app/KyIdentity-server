@@ -190,10 +190,10 @@ func (h *PlatformHandler) observe(r *http.Request, tok *store.PlatformToken, org
 // change committed now, so mail goes out only for a fresh write, never a replay. fn holds
 // the writer lock: it must not wait on another connection, the network or mail.
 func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
-	return h.writeBound(w, r, req, "", fn)
+	return h.writeBound(w, r, req, "", nil, fn)
 }
 
-func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req any, binding string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
+func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req any, binding string, orgScoped func() bool, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
 	tok := platformTokenFrom(r)
 	org := r.PathValue("id")
 	key := r.Header.Get("Idempotency-Key")
@@ -231,7 +231,14 @@ func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req
 			return inner(tx, now)
 		}
 	}
-	ans, replayed, err := h.store.Platform().PlatformWrite(r.Context(), tok.ID, key, hash, fn)
+	platform := h.store.Platform()
+	var ans *store.PlatformAnswer
+	var replayed bool
+	if orgScoped != nil && orgScoped() {
+		ans, replayed, err = platform.PlatformMemberWrite(r.Context(), org, tok.ID, key, hash, fn)
+	} else {
+		ans, replayed, err = platform.PlatformWrite(r.Context(), tok.ID, key, hash, fn)
+	}
 	if err != nil {
 		status, code, extra := platformErrorFor(err)
 		if status == http.StatusInternalServerError {
@@ -477,7 +484,7 @@ func (h *PlatformHandler) deleteOrg(w http.ResponseWriter, r *http.Request) {
 
 func (h *PlatformHandler) terminateOrg(w http.ResponseWriter, r *http.Request) {
 	terminate := func(w http.ResponseWriter, r *http.Request, grant string) {
-		h.writeBound(w, r, nil, grant, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		h.writeBound(w, r, nil, grant, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
 			o, err := h.store.Platform().TerminateOrg(tx, now, h.caller(r), r.PathValue("id"), grant)
 			return http.StatusOK, o, err
 		})
@@ -658,7 +665,7 @@ func (h *PlatformHandler) addMember(w http.ResponseWriter, r *http.Request) {
 	}
 	var m memberMail
 	mailErr := h.needMail(&m)
-	fresh := h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
+	fresh := h.writeBound(w, r, &req, "", func() bool { return req.MailboxAddress == "" }, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		if mailErr != nil {
 			return 0, nil, mailErr
 		}
@@ -676,7 +683,7 @@ func (h *PlatformHandler) resendInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	var m memberMail
 	mailErr := h.needMail(&m)
-	fresh := h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
+	fresh := h.writeBound(w, r, nil, "", func() bool { return true }, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		if mailErr != nil {
 			return 0, nil, mailErr
 		}
@@ -691,7 +698,7 @@ func (h *PlatformHandler) setMember(enable bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var m memberMail
 		m.send, m.mailErr = h.mailer()
-		fresh := h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		fresh := h.writeBound(w, r, nil, "", func() bool { return true }, func(tx *sql.Tx, now time.Time) (int, any, error) {
 			res, notice, err := h.store.Platform().SetMemberEnabled(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"), enable)
 			m.notice = notice
 			return http.StatusOK, res, err
@@ -703,7 +710,7 @@ func (h *PlatformHandler) setMember(enable bool) http.HandlerFunc {
 func (h *PlatformHandler) removeMember(w http.ResponseWriter, r *http.Request) {
 	var m memberMail
 	m.send, m.mailErr = h.mailer()
-	fresh := h.write(w, r, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
+	fresh := h.writeBound(w, r, nil, "", func() bool { return true }, func(tx *sql.Tx, now time.Time) (int, any, error) {
 		res, notice, err := h.store.Platform().RemoveMember(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"))
 		m.notice = notice
 		return http.StatusOK, res, err

@@ -358,9 +358,12 @@ or use one address that always reaches the primary. Two rules keep a failover sa
   host in the URL, so an old primary that restarts on its own would be used again, with
   stale data. Whatever promotes the standby must also fence or rebuild the old primary.
 
-All writes are serialised: every write transaction takes one advisory lock, as SQLite lets
-one writer in at a time. Write throughput is therefore that of one connection, however many
-replicas run; reads are not affected.
+PostgreSQL can run independent organisations’ write transactions concurrently. Writers for
+one organisation still wait for each other across replicas. Install-wide changes and sweeps
+still exclude organisation writes; this includes billing lifecycle transitions and changes to
+shared app policy. An older replica also takes the install-wide lock, so a rolling upgrade
+preserves ordering but cannot remove all global contention until every replica is upgraded.
+Reads are unaffected. SQLite still allows one writer at a time.
 
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.

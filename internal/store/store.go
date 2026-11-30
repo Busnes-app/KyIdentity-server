@@ -930,7 +930,7 @@ func (o *OrgStore) CreateBootstrapAdmin(u *User, audit *AuditEvent) error {
 }
 
 func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstrap bool) error {
-	tx, err := o.s.db.Begin()
+	tx, err := o.beginCustomerWrite()
 	if err != nil {
 		return err
 	}
@@ -952,7 +952,7 @@ func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstra
 		}
 		return staffOrgError(err)
 	}
-	if err := reconcileProvisioningTx(tx, now); err != nil {
+	if err := reconcileOrgProvisioningTx(tx, now, o.org); err != nil {
 		return err
 	}
 	if err := recordAuditInOrgTx(tx, o.org, audit); err != nil {
@@ -1009,14 +1009,14 @@ func (o *OrgStore) ListUsers() ([]User, error) {
 // field the request does not touch keeps whatever a concurrent write left there. edit
 // may refuse; it reports whether the change must revoke the account's access.
 func (o *OrgStore) EditUser(id string, audit *AuditEvent, edit func(u *User) (revokeAccess bool, err error)) (*User, error) {
-	return o.updateUser(id, audit, func(_ *sql.Tx, u *User) (bool, error) { return edit(u) })
+	return o.updateUser(o.beginCustomerWrite, id, audit, func(_ *sql.Tx, u *User) (bool, error) { return edit(u) })
 }
 
 // updateUser is the one account-update transaction. edit changes a copy of the row read
 // under the write lock, before anything is written, so no caller writes a stale field.
 // A source-owned row's status is then re-derived from its source state.
-func (o *OrgStore) updateUser(id string, audit *AuditEvent, edit func(tx *sql.Tx, u *User) (revokeAccess bool, err error)) (*User, error) {
-	tx, err := o.s.db.Begin()
+func (o *OrgStore) updateUser(begin func() (*sql.Tx, error), id string, audit *AuditEvent, edit func(tx *sql.Tx, u *User) (revokeAccess bool, err error)) (*User, error) {
+	tx, err := begin()
 	if err != nil {
 		return nil, err
 	}
@@ -1108,7 +1108,7 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 	if err := queueUserUpdateTx(tx, stored, now); err != nil {
 		return nil, err
 	}
-	if err := reconcileProvisioningTx(tx, now); err != nil {
+	if err := reconcileOrgProvisioningTx(tx, now, org); err != nil {
 		return nil, err
 	}
 	if err := recordAuditInOrgTx(tx, org, audit); err != nil {
@@ -1130,7 +1130,7 @@ func (p *PlatformStore) CountAdmins() (int, error) {
 // completion stays visible afterwards; connectors with no recorded account get a bare
 // deletion in case they hold one from whole-directory delivery that predates tracking.
 func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) error {
-	tx, err := o.s.db.Begin()
+	tx, err := o.beginCustomerWrite()
 	if err != nil {
 		return err
 	}
@@ -1180,7 +1180,7 @@ func deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID); err != nil {
 		return err
 	}
-	return reconcileProvisioningTx(tx, now)
+	return reconcileOrgProvisioningTx(tx, now, org)
 }
 
 // Session Management
@@ -1189,7 +1189,7 @@ func (s *Store) CreateSession(sess *Session) error {
 }
 
 func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, browserHash string) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(sess.UserID)
 	if err != nil {
 		return err
 	}
@@ -1669,7 +1669,7 @@ const PairingPINBudget = 5
 // the user's live tokens, and the miss that spends PairingPINBudget expires them. Lookup and
 // count share one immediate transaction, so concurrent guesses cannot overspend.
 func (s *Store) MatchDevicePairingPIN(userID, pinHash string) (*DevicePairingToken, error) {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -2006,7 +2006,7 @@ var ErrDeviceNotApprover = errors.New("device is not an MFA approver")
 // changeEnrollmentDevice's compliance checks. Enabling needs an approver device;
 // disabling is always allowed.
 func (s *Store) SetNativeDeviceCanSignOn(deviceID, userID string, enabled bool, audit *AuditEvent) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return err
 	}
@@ -2055,7 +2055,7 @@ func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
 		is_primary = excluded.is_primary
 	`
 	m.CreatedAt = time.Now().UTC()
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(m.UserID)
 	if err != nil {
 		return err
 	}
@@ -2317,7 +2317,7 @@ func (s *Store) DeleteExpiredWebAuthnChallenges() error {
 // account never gains a factor without a durable trail of where it came from.
 func (s *Store) CreateWebAuthnCredential(c *WebAuthnCredential, audit *AuditEvent) error {
 	c.CreatedAt = time.Now().UTC()
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(c.UserID)
 	if err != nil {
 		return err
 	}
@@ -2402,7 +2402,7 @@ func (s *Store) RecordWebAuthnUse(id string, signCount uint32, backupState, sign
 // DeleteWebAuthnCredential removes one passkey. Ownership is in the predicate, so the
 // handler cannot be tricked into deleting a credential the caller does not hold.
 func (s *Store) DeleteWebAuthnCredential(id, userID string, audit *AuditEvent) (bool, error) {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return false, err
 	}
@@ -2448,7 +2448,7 @@ func (s *Store) DeleteWebAuthnCredential(id, userID string, audit *AuditEvent) (
 // the old set instead would leave leaked codes valid forever, which is the opposite of
 // what a user pressing "regenerate" is asking for.
 func (s *Store) ReplaceRecoveryCodes(userID string, codes []RecoveryCode, audit *AuditEvent) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return err
 	}
@@ -2466,7 +2466,7 @@ func (s *Store) ReplaceRecoveryCodes(userID string, codes []RecoveryCode, audit 
 
 	now := time.Now().UTC()
 	for _, code := range codes {
-		if _, err := stmt.Exec(code.ID, code.UserID, code.CodeHash, now); err != nil {
+		if _, err := stmt.Exec(code.ID, userID, code.CodeHash, now); err != nil {
 			return err
 		}
 	}
@@ -2675,14 +2675,11 @@ func revokeClientTokensTx(tx *sql.Tx, clientID string, now time.Time) error {
 
 // Authorization Codes
 func (s *Store) CreateAuthorizationCode(code *AuthorizationCode) error {
-	tx, err := s.db.Begin()
+	tx, err := s.beginUserWrite(code.UserID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`UPDATE app_registry SET revision=revision WHERE client_id=?`, code.ClientID); err != nil {
-		return err
-	}
 	if err = checkCodeAppAuthenticationTx(tx, code); err != nil {
 		return err
 	}
@@ -2731,7 +2728,7 @@ func (s *Store) GetValidAuthorizationCode(codeHash string) (*AuthorizationCode, 
 // ConsumeAuthorizationCode atomically spends a code. It reports false if another request
 // spent it first, which is what makes the code single-use under concurrency.
 func (s *Store) ConsumeAuthorizationCode(codeID string) (bool, error) {
-	res, err := s.db.Exec(
+	res, err := s.atomicDB().Exec(
 		`UPDATE authorization_codes SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
 		time.Now().UTC(), codeID, time.Now().UTC())
 	if err != nil {
@@ -2751,7 +2748,15 @@ func (s *Store) DeleteExpiredAuthorizationCodes() error {
 
 // Issued Tokens (revocation registry)
 func (s *Store) RecordIssuedToken(t *IssuedToken) error {
-	return recordIssuedTokenTx(s.db, t)
+	tx, err := s.beginUserWrite(t.UserID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := recordIssuedTokenTx(tx, t); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func recordIssuedTokenTx(ex execer, t *IssuedToken) error {

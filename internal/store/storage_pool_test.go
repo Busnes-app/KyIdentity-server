@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,7 +14,7 @@ import (
 const gib = int64(1) << 30
 
 // poolFixture is a customer org with a pool and two suite apps enabled for it.
-func poolFixture(t *testing.T, s *Store, l OrgLimits) (org OrgID, apps map[string]string) {
+func poolFixture(t testing.TB, s *Store, l OrgLimits) (org OrgID, apps map[string]string) {
 	t.Helper()
 	org, err := CreateOrgForTest(s, customerKind)
 	if err != nil {
@@ -43,7 +44,7 @@ func poolFixture(t *testing.T, s *Store, l OrgLimits) (org OrgID, apps map[strin
 
 func report(t *testing.T, s *Store, client string, r ...StorageReport) []StorageResult {
 	t.Helper()
-	out, err := s.Platform().ReportStorage(client, r, time.Now())
+	out, err := s.Platform().ReportStorage(context.Background(), client, r, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +365,7 @@ func TestStorageReportRaceAcrossReplicas(t *testing.T) {
 	stores := replicasOf(t, s, proofHandles)
 	results := race(stores, proofPerHandle, func(i int, h *Store) error {
 		client := []string{"kydrive", "kypost"}[i%2]
-		r, err := h.Platform().ReportStorage(client, []StorageReport{{OrgID: org.id, UsedBytes: 6 * gib, Seq: int64(i + 1), WantBytes: gib}}, time.Now())
+		r, err := h.Platform().ReportStorage(context.Background(), client, []StorageReport{{OrgID: org.id, UsedBytes: 6 * gib, Seq: int64(i + 1), WantBytes: gib}}, time.Now())
 		if err == nil && r[0].Result == "unknown_org" {
 			err = errors.New("unknown_org")
 		}
@@ -392,7 +393,7 @@ func TestStorageReportRaceAcrossReplicas(t *testing.T) {
 	org2, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 16 * gib})
 	for i, err := range race(stores, proofPerHandle, func(i int, h *Store) error {
 		client := []string{"kydrive", "kypost"}[i%2]
-		_, err := h.Platform().ReportStorage(client, []StorageReport{{OrgID: org2.id, UsedBytes: 7 * gib, Seq: int64(i + 1), WantBytes: 2 * gib}}, time.Now())
+		_, err := h.Platform().ReportStorage(context.Background(), client, []StorageReport{{OrgID: org2.id, UsedBytes: 7 * gib, Seq: int64(i + 1), WantBytes: 2 * gib}}, time.Now())
 		return err
 	}) {
 		if err != nil {

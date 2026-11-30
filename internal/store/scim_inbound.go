@@ -378,7 +378,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	if err != nil {
 		return nil, err
 	}
-	stored, err := s.Org(OrgID{org}).updateUser(id, audit, func(tx *sql.Tx, u *User) (bool, error) {
+	stored, err := s.Org(OrgID{org}).updateUser(s.db.Begin, id, audit, func(tx *sql.Tx, u *User) (bool, error) {
 		if err := requireSCIMSourceTx(tx, connectorID); err != nil {
 			return false, err
 		}

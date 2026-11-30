@@ -19,14 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// The single writer. SQLite lets one writer in at a time and the store's correctness rests
-// on that, so on Postgres every read-write transaction takes one transaction-scoped
-// advisory lock right after BEGIN, and every write statement outside a transaction is run
-// in its own transaction under the same lock. Writes are therefore serialised across every
-// replica sharing the database; reads take no lock.
-//
-// writerLockKey is the key in production. A test schema derives its own key from its
-// name (LockKeys), so unrelated tests sharing one database do not queue on each other.
+// Org writers take this key in shared mode, so global writers (including old replicas)
+// still exclude them. LockKeys isolates test schemas.
 const writerLockKey int64 = 0x4b79_4964_0001 // "KyId", 1
 
 func init() { sql.Register("kypg", Driver{}) }
@@ -189,9 +183,23 @@ type conn struct {
 
 func (c *conn) lock(ctx context.Context) error {
 	start := time.Now()
-	_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}})
-	recordLockWait(c.lockKey, time.Since(start))
-	return err
+	defer func() { recordLockWait(c.lockKey, time.Since(start)) }()
+	orgs, _ := ctx.Value(writeOrgsKey{}).([]string)
+	global := "SELECT pg_advisory_xact_lock($1)"
+	if len(orgs) > 0 {
+		global = "SELECT pg_advisory_xact_lock_shared($1)"
+	}
+	if _, err := c.inner.ExecContext(ctx, global, []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}}); err != nil {
+		return err
+	}
+	for _, key := range orgLockKeys(c.lockKey, orgs) {
+		if _, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1, $2)", []driver.NamedValue{
+			{Ordinal: 1, Value: int32(key >> 32)}, {Ordinal: 2, Value: int32(key)},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
