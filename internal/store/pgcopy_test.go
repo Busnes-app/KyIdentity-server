@@ -157,9 +157,6 @@ func copyFixture(t *testing.T, s *Store) string {
 		sql  string
 		args []any
 	}{
-		{`UPDATE reserved_name_policy SET revision=7`, nil},
-		{`INSERT INTO reserved_name_rules (org_id,shared,id,value) VALUES(?,FALSE,'copy-rule','Fixture Name')`, []any{DefaultOrgID}},
-		{`INSERT INTO reserved_name_exceptions (id,org_id,provisional,target,field,value_hash,rules,expires_at) VALUES('copy-grant',?,FALSE,?,'display_name','value-hash','addition:copy-rule',?)`, []any{DefaultOrgID, user.ID, now.Add(time.Hour).Unix()}},
 		{`INSERT INTO recovery_codes(id,user_id,code_hash,used_at,created_at) VALUES('rc-1',?,'h1',NULL,?),('rc-2',?,'h2',?,?)`, []any{user.ID, now, user.ID, now, now}},
 		{`INSERT INTO device_signon_jtis(jti,expires_at) VALUES('jti-x',?)`, []any{now.Add(time.Minute)}},
 		{`INSERT INTO sync_delivery_attempts(org_id, system_id,user_id,token,event_id,event_type,started_at,recover_after) VALUES('00000000-0000-0000-0000-000000000001', 'hr',?,'tok','ev-0','user.updated',?,?)`, []any{user.ID, now, now}},
@@ -179,8 +176,20 @@ func copyFixture(t *testing.T, s *Store) string {
 	return user.ID
 }
 
-func copyKeyringFixture(t *testing.T, s *Store, userID string) {
+func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 	t.Helper()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE reserved_name_policy SET revision=7`, nil},
+		{`INSERT INTO reserved_name_rules (org_id,shared,id,value) VALUES(?,FALSE,'copy-rule','Fixture Name')`, []any{DefaultOrgID}},
+		{`INSERT INTO reserved_name_exceptions (id,org_id,provisional,target,field,value_hash,rules,expires_at) VALUES('copy-grant',?,FALSE,?,'display_name','value-hash','addition:copy-rule',?)`, []any{DefaultOrgID, userID, time.Now().Add(time.Hour).Unix()}},
+	} {
+		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	o := s.DefaultOrg()
 	sender := keyringTestSession(t, s, userID)
 	recipient := keyringTestSession(t, s, userID)
@@ -343,7 +352,7 @@ func TestCopyRoundTripIsLossless(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyKeyringFixture(t, lite, copyFixture(t, lite))
+	copyCurrentFixture(t, lite, copyFixture(t, lite))
 	lite.Close()
 	pgPath := filepath.Join(dir, "pg")
 	if _, err := ImportSQLite(testURL(t, pgPath), first, ImportOptions{}); err != nil {
@@ -368,7 +377,7 @@ func TestCopyRoundTripIsLossless(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer origin.Close()
-	copyKeyringFixture(t, origin, copyFixture(t, origin))
+	copyCurrentFixture(t, origin, copyFixture(t, origin))
 	mid := filepath.Join(dir, "mid.db")
 	if err := origin.SnapshotTo(mid); err != nil {
 		t.Fatal(err)
