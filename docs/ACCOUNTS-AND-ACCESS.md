@@ -6,6 +6,34 @@ Commands and unlinked file paths below are relative to the repository root.
 
 ## Onboarding and passwords
 
+**Guided hosted setup (not open for signup).** The private platform route
+`POST /platform/v1/orgs/onboarding` reserves a hosted consumer org and pending holder
+without mailing an invite. The browser opens `/onboarding#grant=…` on KyIdentity and
+sets the password there. That grants only a short-lived setup credential, not a normal
+sign-in. A verified recovery contact, a working passkey or KyAuth factor, and Emergency
+Kit setup are still required before activation. This slice does not expose those remaining
+setup steps. Leave billing admission closed. Passkey-first reservations use their existing
+routes and activation clock.
+
+The platform org read identifies this lane with `hosted_signup_mode: "guided"`.
+When a setup commits all requirements, the same write activates the holder, records
+`onboarding_completed_at` once, and queues `org.onboarding_completed` through the signed
+platform outbox. Guided expiry compares that exact timestamp; absent completion it requires
+the original setup deadline to have passed. Hosted conversion uses `resume-hosted` with
+the recorded deletion deadline and cannot revive a never-completed reservation.
+
+For a local billing integration test, set `KY_TEST_GUIDED_BILLING_EVENTS_URL` to the
+billing fixture's loopback `http://IP:PORT/kyidentity/events` URL and run
+`go test -count=1 -v ./internal/api -run '^TestGuidedBillingFixture$'`. The fixture
+prints ephemeral listener URLs and test credentials. Provision on its private platform
+listener, redeem the grant on its TLS listener, and pass the resulting setup cookie's
+value as `Ky-Test-Setup` to `POST /__fixture/onboarding/email` or
+`POST /__fixture/onboarding/sms` on the platform listener. Use the fixture control
+bearer for those calls and for `POST /__fixture/flush` (deliver signed events) and
+`POST /__fixture/stop`. The fixture uses a disposable database and synthetic contact,
+factor and kit proofs. It never sends email or SMS, and it does not prove factor sign-in
+or recovery. The fixture routes are not compiled into the server.
+
 **Inviting.** Creating a user without a password invites them: the account is pending
 and disabled, holds no credential at all, and cannot sign in, be provisioned or hold app
 access until an activation link sets a password. Users → the link button issues the

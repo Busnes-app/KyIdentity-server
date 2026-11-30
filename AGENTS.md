@@ -254,6 +254,15 @@ cannot be removed while it is the account's only sign-in method. The platform
 activation and recorded deletion deadline. The full wire contract is in the
 [tenancy design](docs/superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
 
+Guided hosted signup is a separate lane (`internal/store/guided_onboarding.go`, migration 27).
+Read [the approved spec](https://github.com/Busnes-app/KyIdentity-server/pull/347) for
+setup credentials, completion and recovery changes. Keep the holder pending until the
+password, contact, factor and kit facts commit with the outbox event. Build A's
+`TestGuidedHostedPasswordSetup` drives the public and private HTTP handlers, and
+`TestGuidedCompletionRequiresEveryStep` drives the later proofs with test-only fixtures.
+Keep admission closed; the legacy activation and expiry clock belongs only to the
+passkey-first lane.
+
 # Ponytail, lazy senior dev mode
 
 Use the smallest correct change.
