@@ -142,7 +142,7 @@ func (o *OrgStore) keyringTx(p KeyringSession, grant *KeyringGrant, audit *Audit
 	return o.s.auditedTx(audit, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		var allowed bool
-		limits := o.s.SessionLimits()
+		limits := o.s.sessionLimits(tx)
 		err := tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+`
  AND s.id=? AND s.workstation_client_id IS NULL AND s.last_active_at>? AND s.created_at>?)`,
 			o.org, p.UserID, now, p.SessionID, now.Add(-limits.IdleTTL()), now.Add(-limits.AbsoluteTTL())).Scan(&allowed)

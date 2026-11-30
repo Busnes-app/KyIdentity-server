@@ -31,7 +31,11 @@ var sessionLimitsRefresh = 5 * time.Second
 
 // LoadSessionLimits caches the administrator's limits, or seed when none are stored.
 func (s *Store) LoadSessionLimits(seed SessionLimits) error {
-	l, err := storedSessionLimits(s.db, seed)
+	return s.loadSessionLimits(s.db, seed)
+}
+
+func (s *Store) loadSessionLimits(q settingsQuerier, seed SessionLimits) error {
+	l, err := storedSessionLimits(q, seed)
 	if err != nil {
 		return err
 	}
@@ -59,8 +63,13 @@ func storedSessionLimits(q settingsQuerier, seed SessionLimits) (SessionLimits, 
 // they are re-read every sessionLimitsRefresh by one caller at a time; a failed re-read
 // keeps the last good limits.
 func (s *Store) SessionLimits() SessionLimits {
+	return s.sessionLimits(s.db)
+}
+
+// A caller holding the writer lock must refresh on its transaction, not the pool.
+func (s *Store) sessionLimits(q settingsQuerier) SessionLimits {
 	if at, now := s.limitsAt.Load(), time.Now().UnixNano(); at != 0 && now-at > int64(sessionLimitsRefresh) && s.limitsAt.CompareAndSwap(at, now) {
-		if err := s.LoadSessionLimits(*s.limitsSeed.Load()); err != nil {
+		if err := s.loadSessionLimits(q, *s.limitsSeed.Load()); err != nil {
 			log.Printf("session limits: re-read failed, keeping the current ones: %v", err)
 		}
 	}

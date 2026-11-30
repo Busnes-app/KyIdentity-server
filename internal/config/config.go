@@ -71,6 +71,7 @@ type Config struct {
 	// DatabaseURL is the postgres:// URL of a shared database. Empty means the SQLite file
 	// at DBPath. It holds a password: never log it or put it in an error.
 	DatabaseURL   string
+	PostgresPools PostgresPoolConfig
 	DataDir       string
 	SecretKey     []byte
 	EncryptionKey []byte
@@ -355,6 +356,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	postgresPools, err := loadPostgresPools(databaseURL)
+	if err != nil {
+		return nil, err
+	}
 	tenancy := getEnv("KYIDENTITY_TENANCY", "single")
 	switch tenancy {
 	case "single":
@@ -417,6 +422,7 @@ func Load() (*Config, error) {
 		Origin:                     rpOrigin,
 		DBPath:                     dbPath,
 		DatabaseURL:                databaseURL,
+		PostgresPools:              postgresPools,
 		DataDir:                    dataDir,
 		SecretKey:                  secretKey,
 		EncryptionKey:              encKey,
