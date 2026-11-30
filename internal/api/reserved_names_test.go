@@ -128,11 +128,49 @@ func TestReservedStaffClaims(t *testing.T) {
 	}
 }
 
+func regionAudit() *store.AuditEvent {
+	return &store.AuditEvent{ID: uuid.NewString(), Action: "test.client_region", Outcome: "success", CreatedAt: time.Now().UTC()}
+}
+
+func TestReservedSCIMClaims(t *testing.T) {
+	srv, db, staff, _, _, cleanup := multiMailboxServer(t)
+	defer cleanup()
+	conn, err := db.Org(staff).CreateSCIMConnector("Test directory", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := db.Org(staff).IssueSCIMToken(conn.ID, "write", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/scim/v2/Users"
+	const seed = `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"externalId":"ext-1","userName":"alicia","displayName":"Alice Nguyen","emails":[{"value":"alicia@example.org","type":"work","primary":true}]}`
+	blocked := scimCall(t, srv, token, "POST", path, strings.Replace(seed, "Alice Nguyen", "Apple Support", 1))
+	if blocked.Code != 409 || strings.Contains(blocked.Body.String(), "Apple Support") {
+		t.Fatalf("SCIM create: %d %s", blocked.Code, blocked.Body)
+	}
+	created := scimCall(t, srv, token, "POST", path, seed)
+	if created.Code != 201 {
+		t.Fatalf("SCIM allowed create: %d %s", created.Code, created.Body)
+	}
+	id, _ := scimUser(t, created.Body.Bytes())["id"].(string)
+	patch := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"userName","value":"m1crosoft"}]}`
+	if rr := scimCall(t, srv, token, "PATCH", path+"/"+id, patch); rr.Code != 409 || strings.Contains(rr.Body.String(), "m1crosoft") {
+		t.Fatalf("SCIM rename: %d %s", rr.Code, rr.Body)
+	}
+	if u := mustOrgUser(t, db, staff, id); u.Username != "alicia" {
+		t.Fatalf("denied rename persisted: %q", u.Username)
+	}
+}
+
 func reservedSuiteFixture(t *testing.T) (*platformSuite, string) {
 	t.Helper()
 	ps := newPlatformSuite(t)
 	for _, app := range []string{"kypost", "kymessage", "kycalendar"} {
 		createClient(t, ps.db, app, "confidential", crypto.HashSHA256(app+"-secret"), "", "https://suite.example.test/cb")
+		if err := ps.db.SetClientRegionOrigins(app, map[string]string{"us-east-2": "https://suite.example.test"}, regionAudit()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	org := ps.create("service", "holder@example.test")["id"].(string)
 	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
@@ -182,6 +220,13 @@ func TestReservedSuiteAdmission(t *testing.T) {
 	check("kymessage", claim, 404)
 	check("kypost", reservationBody(org, "us-west-1", alias), 404)
 	check("kypost", reservationBody(noEntitlement, cell, alias), 404)
+	if err := ps.db.SetClientRegionOrigins("kypost", map[string]string{"us-west-1": "https://suite.example.test"}, regionAudit()); err != nil {
+		t.Fatal(err)
+	}
+	check("kypost", claim, 404)
+	if err := ps.db.SetClientRegionOrigins("kypost", map[string]string{cell: "https://suite.example.test"}, regionAudit()); err != nil {
+		t.Fatal(err)
+	}
 	check("kypost", strings.TrimSuffix(claim, "}")+`,"verified_custom_domain":true}`, 400)
 	check("kypost", reservationBody(org, cell, name, alias), 400)
 	if body := check("kypost", claim, 200); !strings.Contains(body, "policy_revision") || !strings.Contains(body, "decision_id") {
@@ -203,6 +248,13 @@ func TestReservedSuiteAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE app_registry SET enabled=FALSE WHERE client_id='kypost'`); err != nil {
+		t.Fatal(err)
+	}
+	check("kypost", claim, 404)
+	if _, err := raw.Exec(`UPDATE app_registry SET enabled=TRUE WHERE client_id='kypost'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := raw.Exec(`DELETE FROM reserved_name_policy`); err != nil {
 		t.Fatal(err)
 	}

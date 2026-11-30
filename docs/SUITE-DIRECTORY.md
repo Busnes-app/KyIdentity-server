@@ -187,7 +187,7 @@ KyIdentity checks new hosted sign-in addresses on suite domains, mailbox address
 
 ### Suite writers
 
-`POST /api/suite/v1/reserved-names/check` uses the same confidential-client Basic authentication. Only `kypost` can check address and sender claims; only `kymessage` can check a guest label. Send the org and its home cell from trusted tenant state and a fresh UUID from the receiving application's pending claim. The org must be active, in the named cell, and entitled to the calling app. The app still checks that the caller owns the address or may create the claim.
+`POST /api/suite/v1/reserved-names/check` uses the same confidential-client Basic authentication. Only `kypost` can check address and sender claims; only `kymessage` can check a guest label. Send the org and its home cell from trusted tenant state and a fresh UUID from the receiving application's pending claim. The org must be active, entitled to the enabled app, and in a cell registered for the calling client. The supplied cell must equal the org’s recorded home region. The app still checks that the caller owns the address or may create the claim.
 
 ```json
 {

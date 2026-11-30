@@ -268,7 +268,7 @@ func (s *Store) FinishHR(w *HRWorker, email, safeError string) error {
 				return err
 			}
 			user := &User{Username: email, Email: email, DisplayName: w.DisplayName}
-			if err := checkNamesTx(tx, org, w.ID, nil, accountNameClaims(nil, user)...); err != nil {
+			if err := checkNamesTx(tx, org, w.ID, &AuditEvent{ActorID: w.ConnectorID, ActorUsername: "hr"}, accountNameClaims(nil, user)...); err != nil {
 				return err
 			}
 			_, err = tx.Exec(`INSERT INTO users(org_id,id,username,display_name,email,password_hash,role,status,pending,source_connector_id,external_id,source_active,locally_disabled,created_at,updated_at) VALUES(?,?,?,?,?,'','user','disabled',TRUE,?,?,?,FALSE,?,?)`, org, w.ID, email, w.DisplayName, email, w.ConnectorID, w.SourceUID, w.Active, now, now)

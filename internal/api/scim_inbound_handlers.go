@@ -381,8 +381,11 @@ func (h *SCIMHandler) Create(w http.ResponseWriter, r *http.Request) {
 	u := &store.User{Username: in.UserName, DisplayName: displayName(in), Email: email, SourceConnectorID: c.ID, ExternalID: in.ExternalID, SourceActive: in.Active || !hasActive}
 	pending := h.audit.Prepare("scim.user_created", c.ID, "connector:"+c.Name, "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"username": u.Username, "externalId": u.ExternalID})
 	err := h.store.CreateUpstreamUser(u, pending.Row)
-	if errors.Is(err, store.ErrUserConflict) {
+	if errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse) {
 		scimError(w, http.StatusConflict, "uniqueness", "userName, email or externalId is already in use")
+		return
+	}
+	if writeSCIMNameRefusal(w, err) {
 		return
 	}
 	if err != nil {
@@ -392,6 +395,21 @@ func (h *SCIMHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	pending.Committed()
 	h.writeResource(w, http.StatusCreated, u)
+}
+
+func writeSCIMNameRefusal(w http.ResponseWriter, err error) bool {
+	var input store.InputError
+	switch {
+	case errors.Is(err, store.ErrReservedName):
+		scimError(w, http.StatusConflict, "uniqueness", unavailableName)
+	case errors.Is(err, store.ErrNamePolicy):
+		scimError(w, http.StatusServiceUnavailable, "", "Service unavailable")
+	case errors.As(err, &input):
+		scimError(w, http.StatusBadRequest, "invalidValue", "Invalid identity name")
+	default:
+		return false
+	}
+	return true
 }
 
 // Replace is a full replace of the upstream's attributes, applied to the row as it is
@@ -454,8 +472,9 @@ func (h *SCIMHandler) save(w http.ResponseWriter, r *http.Request, action string
 	switch {
 	case errors.As(err, &problem):
 		scimError(w, problem.status, problem.scimType, problem.detail)
-	case errors.Is(err, store.ErrUserConflict):
+	case errors.Is(err, store.ErrUserConflict), errors.Is(err, store.ErrEmailInUse):
 		scimError(w, http.StatusConflict, "uniqueness", "userName or email is already in use")
+	case writeSCIMNameRefusal(w, err):
 	case errors.Is(err, store.ErrPrivilegedIdentity):
 		h.audit.Observe(action, c.ID, "connector:"+c.Name, id, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "privileged_identity"})
 		scimError(w, http.StatusConflict, "mutability", "userName and email of an administrator or delegated account are managed locally")

@@ -230,3 +230,39 @@ func TestReservedReportOnly(t *testing.T) {
 		t.Fatal("inventory wrote state")
 	}
 }
+
+func TestReservedHRDirectoryClaim(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	staff, _ := nameTestOrg(t, s, "staff", "staffing")
+	c, err := s.Org(staff).CreateSCIMConnector("HR", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreatePairedSystem(&PairedSystem{ID: "post", Name: "KyPost", SystemType: "kypost", Status: "active", CallbackURL: "https://post.example/sync"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Org(staff).ConfigureHR(HRConnection{ConnectorID: c.ID, SystemID: "post", Domain: "shared.example", WritebackURL: "https://hr.example/writeback", WritebackSecret: "encrypted"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SetSuiteEmailDomains([]string{"shared.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.ImportHR(c.ID, HRInput{SourceUID: "NEW", PreferredName: "alicia", DisplayName: "Alice", Active: true, SourceVersion: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.ClaimHR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishHR(job, "support@shared.example", ""); !errors.Is(err, ErrEmailInUse) {
+		t.Fatalf("reserved email reached the directory: %v", err)
+	}
+	if user, err := s.Org(staff).GetUserByID(w.ID); user != nil || err != nil {
+		t.Fatalf("new identity after HR refusal: %+v %v", user, err)
+	}
+	if err := s.FinishHR(job, "alicia@shared.example", ""); err != nil {
+		t.Fatal(err)
+	}
+}

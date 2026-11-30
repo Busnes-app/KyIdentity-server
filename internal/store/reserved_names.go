@@ -278,7 +278,7 @@ func (p *PlatformStore) reservedEmailAvailable(email string) (bool, error) {
 // CheckSuiteNames is an admission, never an address allocation or an authorization to send.
 func (s *Store) CheckSuiteNames(ctx context.Context, client, org, region, target string, claims []NameClaim) (string, string, error) {
 	parsed, err := uuid.Parse(target)
-	if err != nil || target != parsed.String() || len(claims) == 0 || len(claims) > 2 || !ValidHomeRegion(region) {
+	if err != nil || target != parsed.String() || parsed == uuid.Nil || len(claims) == 0 || len(claims) > 2 || !ValidHomeRegion(region) {
 		return "", "", errInvalidName
 	}
 	seen := map[string]string{}
@@ -304,7 +304,8 @@ func (s *Store) CheckSuiteNames(ctx context.Context, client, org, region, target
 	defer tx.Rollback()
 	var allowed bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs o JOIN app_registry a ON a.client_id=?
- WHERE o.id=? AND o.home_region=? AND o.status='active' AND o.kind<>'default'
+ WHERE o.id=? AND o.home_region=? AND o.status='active' AND o.kind<>'default' AND a.enabled
+ AND EXISTS(SELECT 1 FROM client_region_origins r WHERE r.client_id=a.client_id AND r.region=o.home_region)
  AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id AND x.enabled)))`, client, org, region).Scan(&allowed)
 	if err != nil {
 		return "", "", errors.Join(ErrNamePolicy, err)
