@@ -47,6 +47,7 @@ type beginRegistrationResponse struct {
 	UserHandle string   `json:"userHandle"`
 	Username   string   `json:"username"`
 	Exclude    []string `json:"excludeCredentials"`
+	SignIn     bool     `json:"signIn,omitempty"`
 }
 
 // issueChallenge mints and stores a single-use nonce for one user and one ceremony.
@@ -110,6 +111,7 @@ func (h *WebAuthnHandler) BeginRegistration(w http.ResponseWriter, r *http.Reque
 		UserHandle: base64.RawURLEncoding.EncodeToString([]byte(user.ID)),
 		Username:   user.Username,
 		Exclude:    exclude,
+		SignIn:     user.PasswordHash == "",
 	})
 }
 
@@ -185,7 +187,7 @@ func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Requ
 		Origin:            h.origin,
 		RPID:              h.rpID,
 	})
-	if err != nil {
+	if err != nil || (user.PasswordHash == "" && !reg.UserVerified()) {
 		h.audit.Observe("mfa.passkey_enrol", user.ID, user.Username, user.ID, "user",
 			h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "verification_failed"})
 		http.Error(w, `{"error":"invalid_credential","error_description":"Passkey registration could not be verified"}`, http.StatusBadRequest)

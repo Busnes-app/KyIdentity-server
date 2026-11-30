@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal } from './Modal';
 import { Lock } from 'lucide-react';
-import { apiJson, errorMessage } from '../api';
+import { apiJson, errorMessage, isRecord } from '../api';
 import { cancelStepUp, methodLabels, parseStepUpMethods, verifyStepUp, type StepUpMethod } from '../stepUp';
 
 interface Pending {
@@ -17,6 +17,7 @@ interface Pending {
 export function useStepUp() {
   const [prompt, setPrompt] = useState<Pending | null>(null);
   const [password, setPassword] = useState('');
+  const [passwordless, setPasswordless] = useState(false);
   const [code, setCode] = useState('');
   const [methods, setMethods] = useState<StepUpMethod[] | null>(null);
   const [method, setMethod] = useState<StepUpMethod | ''>('');
@@ -54,11 +55,13 @@ export function useStepUp() {
       const next = { reason, operation, returnFocus, resolve, reject };
       pending.current = next;
       setPrompt(next);
-      void apiJson('/api/auth/step-up/methods?operation=' + encodeURIComponent(operation), parseStepUpMethods)
-        .then(available => {
+      void apiJson('/api/auth/step-up/methods?operation=' + encodeURIComponent(operation), value => ({
+        methods: parseStepUpMethods(value), passwordless: isRecord(value) && value.passwordless === true,
+      })).then(available => {
           if (pending.current !== next) return;
-          setMethods(available);
-          setMethod(available[0] ?? '');
+          setMethods(available.methods);
+          setPasswordless(available.passwordless);
+          setMethod(available.methods[0] ?? '');
         })
         .catch(err => {
           if (pending.current === next) setError(errorMessage(err, 'Could not load verification methods'));
@@ -69,7 +72,7 @@ export function useStepUp() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const current = pending.current;
-    if (!current || !password || methods === null || attempt.current) return;
+    if (!current || (!passwordless && !password) || methods === null || attempt.current) return;
     const controller = new AbortController();
     attempt.current = controller;
     setBusy(true);
@@ -105,14 +108,14 @@ export function useStepUp() {
       <form onSubmit={submit}>
         <div className="modal-body">
           <p className="modal-desc">{prompt.reason}</p>
-          <div className="form-group">
+          {!passwordless && <div className="form-group">
             <label className="form-label" htmlFor="admin-stepup-password">Password</label>
             <input id="admin-stepup-password" type="password" className="form-input"
               autoComplete="current-password" autoFocus value={password} required disabled={busy}
               onChange={e => setPassword(e.target.value)} />
-          </div>
+          </div>}
           {methods === null && !error && <p role="status">Loading verification methods...</p>}
-          {methods && methods.length > 0 && (
+          {!passwordless && methods && methods.length > 0 && (
             <div className="form-group">
               <label className="form-label" htmlFor="step-up-method">Verify with</label>
               <select id="step-up-method" className="form-input" value={method} disabled={busy}
@@ -137,8 +140,8 @@ export function useStepUp() {
         </div>
         <div className="modal-footer">
           <button type="button" className="secondary-btn" onClick={cancel}>Cancel</button>
-          <button type="submit" className="primary-btn" disabled={busy || !password || methods === null}>
-            <Lock size={16} /><span>{busy ? 'Verifying...' : 'Continue'}</span>
+          <button type="submit" className="primary-btn" disabled={busy || (!passwordless && !password) || methods === null}>
+            <Lock size={16} /><span>{busy ? 'Verifying…' : passwordless ? 'Continue with passkey' : 'Continue'}</span>
           </button>
         </div>
       </form>
