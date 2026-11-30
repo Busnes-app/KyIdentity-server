@@ -115,6 +115,9 @@ jobs:
             relay
             docker
             postgres
+            postgres-store
+            postgres-api
+            postgres-integration
             samba-ad
         run: |
           set -euo pipefail
