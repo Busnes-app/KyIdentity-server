@@ -74,11 +74,11 @@ func newPlatformAPI(s *Server) *PlatformHandler {
 func (h *PlatformHandler) routes() http.Handler {
 	mux := http.NewServeMux()
 	route := func(pattern, scope string, fn http.HandlerFunc) { mux.Handle(pattern, h.authenticate(scope, fn)) }
-	route("POST /platform/v1/orgs", store.ScopeOrgsWrite, h.createOrg(false))
-	route("POST /platform/v1/orgs/passkey", store.ScopeOrgsWrite, h.createOrg(true))
+	route("POST /platform/v1/orgs", store.ScopeOrgsWrite, h.nameWrite(h.createOrg(false)))
+	route("POST /platform/v1/orgs/passkey", store.ScopeOrgsWrite, h.nameWrite(h.createOrg(true)))
 	route("GET /platform/v1/orgs", store.ScopeOrgsRead, h.listOrgs)
 	route("GET /platform/v1/orgs/{id}", store.ScopeOrgsRead, h.getOrg)
-	route("PATCH /platform/v1/orgs/{id}", store.ScopeOrgsWrite, h.patchOrg)
+	route("PATCH /platform/v1/orgs/{id}", store.ScopeOrgsWrite, h.nameWrite(h.patchOrg))
 	route("POST /platform/v1/orgs/{id}/suspend", store.ScopeOrgsWrite, h.suspendOrg)
 	route("POST /platform/v1/orgs/{id}/resume", store.ScopeOrgsWrite, h.resumeOrg)
 	route("POST /platform/v1/orgs/{id}/schedule-deletion", store.ScopeOrgsWrite, h.scheduleDeletion)
@@ -88,7 +88,7 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs/{id}/terminate", store.ScopeOrgsDelete, h.terminateOrg)
 	route("GET /platform/v1/emails/{hash}/available", store.ScopeOrgsRead, h.emailAvailable)
 	route("GET /platform/v1/orgs/{id}/members", store.ScopeMembersRead, h.listMembers)
-	route("POST /platform/v1/orgs/{id}/members", store.ScopeMembersWrite, h.holderWrite(h.addMember))
+	route("POST /platform/v1/orgs/{id}/members", store.ScopeMembersWrite, h.holderWrite(h.nameWrite(h.addMember)))
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/resend-invite", store.ScopeMembersWrite, h.holderWrite(h.resendInvite))
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/disable", store.ScopeMembersWrite, h.holderWrite(h.setMember(false)))
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/enable", store.ScopeMembersWrite, h.holderWrite(h.setMember(true)))
@@ -284,6 +284,10 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 		return http.StatusNotFound, "not_found", nil
 	case errors.Is(err, store.ErrEmailInUse):
 		return http.StatusConflict, "email_in_use", nil
+	case errors.Is(err, store.ErrReservedName):
+		return http.StatusConflict, "name_unavailable", map[string]any{"error_description": unavailableName}
+	case errors.Is(err, store.ErrNamePolicy):
+		return http.StatusServiceUnavailable, "unavailable", nil
 	case errors.Is(err, store.ErrSeatLimit):
 		return http.StatusConflict, "seat_limit", nil
 	case errors.Is(err, store.ErrMailboxDomain):
@@ -518,7 +522,7 @@ func (h *PlatformHandler) emailAvailable(w http.ResponseWriter, r *http.Request)
 	}
 	if err != nil {
 		log.Printf("platform api: email check: %v", err)
-		platformError(w, http.StatusInternalServerError, "internal_error", nil)
+		platformError(w, http.StatusServiceUnavailable, "unavailable", nil)
 		return
 	}
 	h.observe(r, tok, "", "platform.email_checked", "success", map[string]any{"available": available})

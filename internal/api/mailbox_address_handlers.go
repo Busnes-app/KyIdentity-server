@@ -16,6 +16,9 @@ func (h *AdminHandler) PutMailboxAddress(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 		return
 	}
+	if !h.allowNameWrite(w, r) {
+		return
+	}
 	var req struct {
 		MailboxAddress string `json:"mailboxAddress"`
 	}
@@ -34,12 +37,14 @@ func (h *AdminHandler) PutMailboxAddress(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, http.StatusNotFound, "user_not_found", "")
 	case errors.Is(err, store.ErrMailboxDomain):
 		writeAPIError(w, http.StatusBadRequest, "mailbox_domain", "The mailbox address must be on one of the suite mail domains")
-	case errors.Is(err, store.ErrMailboxAddressTaken):
-		writeAPIError(w, http.StatusConflict, "mailbox_address_taken", "Another account already uses this address")
+	case errors.Is(err, store.ErrMailboxAddressTaken), errors.Is(err, store.ErrReservedName):
+		writeAPIError(w, http.StatusConflict, "mailbox_address_taken", unavailableName)
 	case errors.Is(err, store.ErrMailboxCustomerOnly):
 		writeAPIError(w, http.StatusBadRequest, "mailbox_customer_only", "Only customer accounts have a mailbox address")
 	case err != nil:
-		writeInputError(w, "invalid_request", err)
+		if !writeNameError(w, err) {
+			writeInputError(w, "invalid_request", err)
+		}
 	default:
 		if changed {
 			event.Committed()

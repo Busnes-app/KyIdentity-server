@@ -1,0 +1,352 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/net/idna"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+)
+
+var (
+	ErrReservedName = errors.New("name_unavailable")
+	ErrNamePolicy   = errors.New("name_policy_unavailable")
+	errInvalidName  = InputError("invalid name")
+)
+
+func migrateReservedNames(tx *sql.Tx) error {
+	return migrateReservedNamesWith(tx, sqliteTriggerSQL)
+}
+
+func migrateReservedNamesPostgres(tx *sql.Tx) error {
+	return migrateReservedNamesWith(tx, pgTriggerSQL)
+}
+
+func migrateReservedNamesWith(tx *sql.Tx, triggerSQL func(tenancyTrigger, string) string) error {
+	var ddl strings.Builder
+	ddl.WriteString(`
+CREATE TABLE reserved_name_policy (id INTEGER PRIMARY KEY CHECK (id=1), revision BIGINT NOT NULL);
+INSERT INTO reserved_name_policy(id,revision) VALUES(1,1);
+CREATE TABLE reserved_name_rules (
+ org_id TEXT NOT NULL REFERENCES orgs(id), shared BOOLEAN NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL,
+ PRIMARY KEY(org_id,id)
+);
+CREATE TABLE reserved_name_exceptions (
+ id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id), provisional BOOLEAN NOT NULL, target TEXT NOT NULL,
+ field TEXT NOT NULL, value_hash TEXT NOT NULL,
+ rules TEXT NOT NULL, expires_at BIGINT NOT NULL,
+ UNIQUE(org_id,provisional,target,field,value_hash)
+);
+CREATE INDEX reserved_name_exceptions_expiry ON reserved_name_exceptions(expires_at);
+CREATE INDEX reserved_name_provisional_target ON reserved_name_exceptions(target) WHERE provisional;
+`)
+	r := tenancyRefusals("")
+	for _, table := range []string{"reserved_name_rules", "reserved_name_exceptions"} {
+		ddl.WriteString(triggerSQL(tenancyTrigger{table + "_org_exists", "BEFORE INSERT", table, r["org_missing"], msgOrgMissing}, r["org_missing"]))
+		ddl.WriteString(triggerSQL(tenancyTrigger{table + "_org_immutable", "BEFORE UPDATE OF org_id", table, r["org_changed"], msgOrgChanged}, r["org_changed"]))
+	}
+	_, err := tx.Exec(ddl.String())
+	return err
+}
+
+const (
+	nameOrg      = "org_name"
+	nameDisplay  = "display_name"
+	nameLogin    = "signin_address"
+	nameUsername = "username"
+	nameMailbox  = "mailbox_address"
+	nameNative   = "native_address"
+	nameSendAs   = "send_as_address"
+	nameSender   = "sender_label"
+	nameGuest    = "guest_label"
+)
+
+type NameClaim struct {
+	Field   string `json:"field"`
+	Value   string `json:"value"`
+	Address string `json:"address,omitempty"`
+}
+
+type namePolicy struct {
+	revision  string
+	domains   []string
+	additions []reservedRule
+}
+
+func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
+	defer func() {
+		if err != nil {
+			err = errors.Join(ErrNamePolicy, err)
+		}
+	}()
+	var revision int64
+	if err := tx.QueryRow(`SELECT revision FROM reserved_name_policy WHERE id=1`).Scan(&revision); err != nil {
+		return p, err
+	}
+	p.revision = fmt.Sprintf("1.%d", revision)
+	p.domains, err = suiteEmailDomains(settingsTx{tx})
+	if err != nil {
+		return p, err
+	}
+	rows, err := tx.Query(`SELECT id,value FROM reserved_name_rules WHERE shared OR org_id=? LIMIT 257`, org)
+	if err != nil {
+		return p, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, value string
+		if err := rows.Scan(&id, &value); err != nil {
+			return p, err
+		}
+		keys, err := reservedKeys(value)
+		if err != nil || len(p.additions) >= 256 {
+			return p, ErrNamePolicy
+		}
+		p.additions = append(p.additions, reservedRule{id: "addition:" + id, keys: keys})
+	}
+	return p, rows.Err()
+}
+
+func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err error) {
+	value := c.Value
+	isAddress := c.Field == nameLogin || c.Field == nameMailbox || c.Field == nameNative || c.Field == nameSendAs
+	if isAddress {
+		at := strings.LastIndexByte(value, '@')
+		if at < 1 || !validMemberEmail(value) {
+			return nil, false, errInvalidName
+		}
+		domain, err := idna.Lookup.ToASCII(strings.ToLower(value[at+1:]))
+		if err != nil {
+			return nil, false, errInvalidName
+		}
+		if !slices.Contains(p.domains, domain) {
+			if c.Field == nameNative || c.Field == nameMailbox {
+				return nil, false, ErrMailboxDomain
+			}
+			return nil, false, nil
+		}
+		value, _, _ = strings.Cut(value[:at], "+")
+	}
+	keys, err := reservedKeys(value)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, rules := range [][]reservedRule{reservedDefaults, p.additions} {
+		for _, rule := range rules {
+			if matchReserved(keys, rule) {
+				ids = append(ids, rule.id)
+				operatorOnly = operatorOnly || (isAddress && rule.operator)
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ids, operatorOnly, nil
+}
+
+func (c NameClaim) hash() string { return crypto.HashSHA256(c.Address + "\x00" + c.Value) }
+
+func (s *Store) nameReadTx(ctx context.Context) (*sql.Tx, error) {
+	opt := sql.TxOptions{ReadOnly: true}
+	if s.postgres {
+		opt.Isolation = sql.LevelRepeatableRead
+	}
+	return s.rdb.BeginTx(ctx, &opt)
+}
+
+func bumpNamePolicyTx(tx *sql.Tx) error {
+	_, err := tx.Exec(`UPDATE reserved_name_policy SET revision=revision+1 WHERE id=1`)
+	return err
+}
+
+// A provisional key is only for one new claim transaction, not the eventual user or org ID.
+func provisionalName(kind string, parts ...string) string {
+	return kind + ":" + crypto.HashSHA256(strings.Join(parts, "\x00"))
+}
+
+func checkNamesTx(tx *sql.Tx, org, target string, actor *AuditEvent, claims ...NameClaim) error {
+	if org == DefaultOrgID || len(claims) == 0 {
+		return nil
+	}
+	scope := org
+	if strings.HasPrefix(target, "org-create:") || strings.HasPrefix(target, "holder-create:") {
+		scope = ""
+	}
+	p, err := loadNamePolicy(tx, scope)
+	if err != nil {
+		return err
+	}
+	for _, claim := range claims {
+		if err := p.admit(tx, scope, org, target, "", actor, claim); err != nil {
+			if errors.Is(err, ErrReservedName) && claim.Field == nameLogin {
+				return ErrEmailInUse
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (p namePolicy) admit(tx *sql.Tx, scope, org, target, decision string, actor *AuditEvent, c NameClaim) error {
+	ids, operatorOnly, err := p.matches(c)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	if operatorOnly {
+		return ErrReservedName
+	}
+	now := time.Now().UTC()
+	var id string
+	match := strings.Join(ids, ",")
+	err = tx.QueryRow(`SELECT id FROM reserved_name_exceptions WHERE ((org_id=? AND NOT provisional) OR (? AND provisional)) AND target=? AND field=? AND value_hash=? AND rules=? AND expires_at>?`,
+		scope, scope == "", target, c.Field, c.hash(), match, now.Unix()).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrReservedName
+	}
+	if err != nil {
+		return errors.Join(ErrNamePolicy, err)
+	}
+	// Local claims commit with the grant consumption. Remote retries use the same
+	// immutable app claim ID and must ask again; no grant may be rebound to another ID.
+	if decision == "" {
+		if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE id=?`, id); err != nil {
+			return errors.Join(ErrNamePolicy, err)
+		}
+	}
+	if err := nameAudit(tx, org, target, "reserved_name.exception_used", actor, map[string]any{
+		"exception_id": id, "field": c.Field, "rules": ids, "revision": p.revision, "decision_id": decision,
+	}, now); err != nil {
+		return errors.Join(ErrNamePolicy, err)
+	}
+	return nil
+}
+
+func nameAudit(tx *sql.Tx, org, target, action string, actor *AuditEvent, details map[string]any, now time.Time) error {
+	var e AuditEvent
+	if actor != nil {
+		e = *actor
+	}
+	e.ID, e.Outcome, e.DetailsJSON = "", "success", ""
+	e.Action, e.TargetType, e.TargetID = action, "reserved_name", target
+	return orgAuditTx(tx, org, &e, details, now)
+}
+
+func accountNameClaims(current, next *User) []NameClaim {
+	var claims []NameClaim
+	if next.DisplayName != "" && (current == nil || next.DisplayName != current.DisplayName) {
+		claims = append(claims, NameClaim{Field: nameDisplay, Value: next.DisplayName})
+	}
+	if next.Email != "" && (current == nil || next.Email != current.Email) {
+		claims = append(claims, NameClaim{Field: nameLogin, Value: next.Email})
+	}
+	if next.Username != "" && next.Username != next.Email && (current == nil || next.Username != current.Username) {
+		// A username that is itself an address follows the same namespace rule.
+		field := nameUsername
+		if validMemberEmail(next.Username) {
+			field = nameLogin
+		}
+		claims = append(claims, NameClaim{Field: field, Value: next.Username})
+	}
+	return claims
+}
+
+func (p *PlatformStore) reservedEmailAvailable(email string) (bool, error) {
+	tx, err := p.s.nameReadTx(context.Background())
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	policy, err := loadNamePolicy(tx, "")
+	if err != nil {
+		return false, err
+	}
+	matches, _, err := policy.matches(NameClaim{Field: nameLogin, Value: email})
+	if err != nil {
+		return false, err
+	}
+	var taken bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
+	return !taken && len(matches) == 0, err
+}
+
+// CheckSuiteNames is an admission, never an address allocation or an authorization to send.
+func (s *Store) CheckSuiteNames(ctx context.Context, client, org, region, target string, claims []NameClaim) (string, string, error) {
+	parsed, err := uuid.Parse(target)
+	if err != nil || target != parsed.String() || len(claims) == 0 || len(claims) > 2 || !ValidHomeRegion(region) {
+		return "", "", errInvalidName
+	}
+	seen := map[string]string{}
+	for _, c := range claims {
+		if !(client == "kypost" && (c.Field == nameNative || c.Field == nameSendAs || c.Field == nameSender) || client == "kymessage" && c.Field == nameGuest) {
+			return "", "", ErrNotFound
+		}
+		if seen[c.Field] != "" || !validNameClaim(c) {
+			return "", "", errInvalidName
+		}
+		seen[c.Field] = c.Value
+		if c.Field == nameSender {
+			seen[c.Field] = c.Address
+		}
+	}
+	if len(claims) == 2 && (seen[nameSender] == "" || seen[nameSender] != seen[nameNative] && seen[nameSender] != seen[nameSendAs]) {
+		return "", "", errInvalidName
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", errors.Join(ErrNamePolicy, err)
+	}
+	defer tx.Rollback()
+	var allowed bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs o JOIN app_registry a ON a.client_id=?
+ WHERE o.id=? AND o.home_region=? AND o.status='active' AND o.kind<>'default'
+ AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id AND x.enabled)))`, client, org, region).Scan(&allowed)
+	if err != nil {
+		return "", "", errors.Join(ErrNamePolicy, err)
+	}
+	if !allowed {
+		return "", "", ErrNotFound
+	}
+	p, err := loadNamePolicy(tx, org)
+	if err != nil {
+		return "", "", err
+	}
+	decision := uuid.NewString()
+	actor := &AuditEvent{ActorID: client}
+	for _, c := range claims {
+		if err := p.admit(tx, org, org, target, decision, actor, c); err != nil {
+			return "", "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", errors.Join(ErrNamePolicy, err)
+	}
+	return p.revision, decision, nil
+}
+
+func validNameClaim(c NameClaim) bool {
+	if len(c.Value) == 0 || len(c.Value) > 512 {
+		return false
+	}
+	if c.Field == nameSender {
+		return validMemberEmail(c.Address)
+	}
+	if c.Address != "" {
+		return false
+	}
+	switch c.Field {
+	case nameNative, nameMailbox:
+		addr, err := NormalizeMailboxAddress(c.Value)
+		return err == nil && addr == c.Value
+	case nameLogin, nameSendAs:
+		return validMemberEmail(c.Value)
+	case nameDisplay, nameUsername, nameOrg, nameGuest:
+		return true
+	}
+	return false
+}

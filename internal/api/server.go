@@ -437,6 +437,16 @@ func (s *Server) routes() *http.ServeMux {
 		{"POST", "/api/admin/access-requests/{id}/approve", permRequests, orgRoute, true, requestH.Decide(true)},
 		{"POST", "/api/admin/access-requests/{id}/deny", permRequests, orgRoute, true, requestH.Decide(false)},
 	}
+	if s.cfg.Tenancy == "multi" {
+		mux.Handle("POST "+nameCheckPath, s.middleware.RateLimit("name_check_ip", 120, 2)(suiteH.Authenticate(suiteH.CheckNames)))
+		s.adminRoutes = append(s.adminRoutes,
+			adminRoute{"GET", "/api/admin/reserved-names/report", permAdmin, orgRoute, false, http.HandlerFunc(adminH.nameReport)},
+			adminRoute{"POST", "/api/admin/reserved-names/exceptions", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameException)},
+			adminRoute{"DELETE", "/api/admin/reserved-names/exceptions/{id}", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameException)},
+			adminRoute{"POST", "/api/admin/reserved-names/rules", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameRule)},
+			adminRoute{"DELETE", "/api/admin/reserved-names/rules/{id}", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameRule)},
+		)
+	}
 	for _, rt := range s.adminRoutes {
 		if rt.scope != orgRoute && rt.scope != staffOrgRoute && rt.scope != platformRoute && rt.scope != crossOrgRoute {
 			panic("admin route " + rt.method + " " + rt.path + " has invalid scope")

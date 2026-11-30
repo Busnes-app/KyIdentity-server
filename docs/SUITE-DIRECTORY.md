@@ -181,6 +181,41 @@ Lowercase punycode DNS names, at most 50, in the administrator's order; `[]` whe
 In a single-tenant install the list is informational. In a multi-tenant install it also
 bounds mailbox addresses (below), and a domain a mailbox address uses cannot be removed.
 
+## Reserved-name admission (hosted only)
+
+KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy.
+
+### Suite writers
+
+`POST /api/suite/v1/reserved-names/check` uses the same confidential-client Basic authentication. Only `kypost` can check address and sender claims; only `kymessage` can check a guest label. Send the org and its home cell from trusted tenant state and a fresh UUID from the receiving application's pending claim. The org must be active, in the named cell, and entitled to the calling app. The app still checks that the caller owns the address or may create the claim.
+
+```json
+{
+  "org_id": "3be1f745-73a5-40ab-84c4-324bacca79f4",
+  "home_region": "us-east-2",
+  "target": "30202afb-9c4c-4866-96de-e4c569624fb4",
+  "claims": [
+    {"field": "send_as_address", "value": "alice@outside.example"},
+    {"field": "sender_label", "value": "Alice Nguyen", "address": "alice@outside.example"}
+  ]
+}
+```
+
+- Use `native_address` for a canonical hosted routing address before a mailbox or alias becomes routable. KyIdentity derives the namespace from the exact registered suite domain; custom-domain admission is not implemented.
+- Use `send_as_address` and `sender_label` for a pending sender, before sending proof and again before enabling the sender. For `sender_label`, pass the effective label and the actual authorized address; when included in a pair, it must equal the paired address. Check new inline labels before accepting them or use the already checked stored profile instead. Never send arbitrary provided `From` headers through.
+- Use `guest_label` for a raw guest name before appending a guest marker. Regular hosted profiles come from the checked directory.
+
+On `200`, `policy_revision` and `decision_id` identify the check. A decision applies only to that immediate pending operation, not to future retries, new claims or lookup requests. Retain the original claim UUID for a retry; never reuse it for a new or reassigned identity. If reporting an exception use, correlate the decision ID in the consuming transaction's audit. Rate limits apply before matching (trusted network, client and client/org budgets). A denial is the neutral `409 name_unavailable`; match details are not returned. Refuse the new operation on any non-200 response, timeout, unsupported endpoint, or missing decision fields. Never cache an offline allow. Existing read, routing and authorized stored-label paths do not depend on the check.
+
+Do not roll out enforcement cell-wide until every native mail claim, send-as proof/activation and effective `From` writer uses this contract. Run inventories first; this KyIdentity change does not enable custom domains or qualify downstream writers.
+
+### Staff review
+
+- `GET /api/admin/reserved-names/report` with `X-Ky-Org` inventories the directory in pages of at most 100 accounts. Pass `next_cursor` back as `cursor` and restart if `policy_revision` changes. It returns target IDs, fields, statuses and matched rule IDs, not raw names, and does not change claims. Each downstream app must inventory its own addresses and sender records separately.
+- `POST /api/admin/reserved-names/exceptions` requires platform-admin step-up. After verification, submit `org_id`, `target`, `claim` (the exact stored field/value and sender `address` if applicable), `reason`, and `case_reference`. Revoke with stepped-up `DELETE /api/admin/reserved-names/exceptions/{id}`. Grants expire after seven days, never permit operator-only addresses, and stop matching if another rule hits. Local writes consume them atomically; suite use is bound to the pending claim UUID. Record sensitive evidence in the referenced staff case, not in the reason.
+- For an existing account/org use its ID. For a provisional local claim, use `prefix:hex(SHA-256(parts joined with the NUL byte))`. `member-create` takes the normalized sign-in email, `admin-create` the requested stored username, and `scim-create` the connector ID and external ID. Uncreated orgs and holders use empty `org_id` with `org-create` or `holder-create`, with billing reference and normalized holder email as the parts. Preflight remains unavailable for a reserved address even if staff preapproved a specific write; use the original authorized provisioning flow for that case.
+- Stepped-up platform staff can add an exact rule with `POST /api/admin/reserved-names/rules` (`org_id`, `value`), and remove it with `DELETE /api/admin/reserved-names/rules/{id}` (the same `org_id`). Empty `org_id` means a deployment-wide rule. These additions cannot remove the built-in list. The hosted platform has no tenant-admin rule editor.
+
 ## Multi-tenant installs
 
 A multi-tenant install (design `docs/superpowers/specs/2026-11-19-tenancy-design.md`) holds
