@@ -348,3 +348,29 @@ func TestReservedProvisionalSignup(t *testing.T) {
 		t.Fatalf("replay returned %t, %v", replay, err)
 	}
 }
+
+func TestReservedPolicyMigrationReplay(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	staff, admin := nameTestOrg(t, s, "staff", "staffer")
+	id, err := s.Platform().EditNameRule(context.Background(), staff, "", "", "Fixture Name", &AuditEvent{ActorID: admin.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	migrate := migrateReservedNames
+	if s.postgres {
+		migrate = migrateReservedNamesPostgres
+	}
+	if err := migrate(tx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadNamePolicy(tx, "")
+	if err != nil || p.revision != "1.2" || len(p.additions) != 1 || p.additions[0].id != "addition:"+id {
+		t.Fatalf("replayed migration changed the policy: %+v %v", p, err)
+	}
+}

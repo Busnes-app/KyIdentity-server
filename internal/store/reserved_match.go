@@ -22,7 +22,7 @@ var ignorableData string
 
 func dataRune(hex string) rune {
 	n, err := strconv.ParseUint(hex, 16, 32)
-	if err != nil || !utf8.ValidRune(rune(n)) {
+	if err != nil || n > utf8.MaxRune || (n >= 0xd800 && n <= 0xdfff) {
 		panic("invalid embedded Unicode data")
 	}
 	return rune(n)

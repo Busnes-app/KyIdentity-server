@@ -26,26 +26,28 @@ func migrateReservedNames(tx *sql.Tx) error {
 }
 
 func migrateReservedNamesPostgres(tx *sql.Tx) error {
-	return migrateReservedNamesWith(tx, pgTriggerSQL)
+	return migrateReservedNamesWith(tx, func(t tenancyTrigger, cond string) string {
+		return fmt.Sprintf("DROP TRIGGER IF EXISTS %s ON %s;\nDROP FUNCTION IF EXISTS %s();\n", t.name, t.table, t.name) + pgTriggerSQL(t, cond)
+	})
 }
 
 func migrateReservedNamesWith(tx *sql.Tx, triggerSQL func(tenancyTrigger, string) string) error {
 	var ddl strings.Builder
 	ddl.WriteString(`
-CREATE TABLE reserved_name_policy (id INTEGER PRIMARY KEY CHECK (id=1), revision BIGINT NOT NULL);
-INSERT INTO reserved_name_policy(id,revision) VALUES(1,1);
-CREATE TABLE reserved_name_rules (
+CREATE TABLE IF NOT EXISTS reserved_name_policy (id BIGINT NOT NULL PRIMARY KEY CHECK (id=1), revision BIGINT NOT NULL);
+INSERT INTO reserved_name_policy(id,revision) VALUES(1,1) ON CONFLICT (id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS reserved_name_rules (
  org_id TEXT NOT NULL REFERENCES orgs(id), shared BOOLEAN NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL,
  PRIMARY KEY(org_id,id)
 );
-CREATE TABLE reserved_name_exceptions (
+CREATE TABLE IF NOT EXISTS reserved_name_exceptions (
  id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id), provisional BOOLEAN NOT NULL, target TEXT NOT NULL,
  field TEXT NOT NULL, value_hash TEXT NOT NULL,
  rules TEXT NOT NULL, expires_at BIGINT NOT NULL,
  UNIQUE(org_id,provisional,target,field,value_hash)
 );
-CREATE INDEX reserved_name_exceptions_expiry ON reserved_name_exceptions(expires_at);
-CREATE INDEX reserved_name_provisional_target ON reserved_name_exceptions(target) WHERE provisional;
+CREATE INDEX IF NOT EXISTS reserved_name_exceptions_expiry ON reserved_name_exceptions(expires_at);
+CREATE INDEX IF NOT EXISTS reserved_name_provisional_target ON reserved_name_exceptions(target) WHERE provisional;
 `)
 	r := tenancyRefusals("")
 	for _, table := range []string{"reserved_name_rules", "reserved_name_exceptions"} {
