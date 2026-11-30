@@ -93,6 +93,9 @@ type CreateUserRequest struct {
 
 // CreateUser creates a new user account and dispatches replication event.
 func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
+	if !h.allowNameWrite(w, r) {
+		return
+	}
 	admin := GetUserFromContext(r.Context())
 	var req CreateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -155,8 +158,15 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		"passwordChangeRequired": !user.Pending,
 	})
 	if err := h.syncEngine.CreateUserAndQueueSyncEvents(orgStore(r), user, created.Row); err != nil {
-		if errors.Is(err, store.ErrUserConflict) {
-			writeAPIError(w, http.StatusConflict, "user_exists", "Username or email already exists")
+		if errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse) {
+			message := "Username or email already exists"
+			if h.multiTenant {
+				message = unavailableName
+			}
+			writeAPIError(w, http.StatusConflict, "user_exists", message)
+			return
+		}
+		if writeNameError(w, err) {
 			return
 		}
 		log.Printf("user creation failed: %v", err)
@@ -177,6 +187,9 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 
 // UpdateUser updates user profile and dispatches replication event.
 func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
+	if !h.allowNameWrite(w, r) {
+		return
+	}
 	admin := GetUserFromContext(r.Context())
 	userID := r.PathValue("id")
 
@@ -304,8 +317,12 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"cannot_remove_last_admin"}`, http.StatusBadRequest)
 		case errors.Is(err, store.ErrExpiryInPast):
 			http.Error(w, `{"error":"expiry_in_past","error_description":"The end date must be a future RFC 3339 instant"}`, http.StatusBadRequest)
+		case h.multiTenant && (errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse)):
+			writeAPIError(w, http.StatusConflict, "user_exists", unavailableName)
 		default:
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			if !h.multiTenant || !writeNameError(w, err) {
+				http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			}
 		}
 		return
 	}

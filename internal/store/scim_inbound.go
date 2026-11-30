@@ -292,6 +292,10 @@ func (s *Store) CreateUpstreamUser(u *User, audit *AuditEvent) error {
 		if err != nil {
 			return err
 		}
+		target := provisionalName("scim-create", u.SourceConnectorID, u.ExternalID)
+		if err := checkNamesTx(tx, org, target, audit, accountNameClaims(nil, u)...); err != nil {
+			return err
+		}
 		_, err = tx.Exec(`INSERT INTO users (org_id, id, username, display_name, email, password_hash, role, status, pending, source_connector_id, external_id, source_active, locally_disabled, created_at, updated_at)
  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.SourceConnectorID, u.ExternalID, u.SourceActive, u.LocallyDisabled, now, now)
 		if isUniqueViolation(err) {

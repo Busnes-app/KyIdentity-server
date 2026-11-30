@@ -688,7 +688,7 @@ func bootstrapAdmin(dbStore *store.Store, username, email, password, via string)
 	}
 	event := audit.NewLogger(dbStore).Prepare("admin.user_created", "", "bootstrap", admin.ID, "user", "", via, "success",
 		map[string]any{"username": admin.Username, "role": admin.Role, "pending": false, "passwordChangeRequired": true})
-	if err := targetOrg.CreateUserWithSyncEvents(admin, event.Row); err != nil {
+	if err := targetOrg.CreateBootstrapAdmin(admin, event.Row); err != nil {
 		// Two first starts on one database both see no administrator; the name is unique,
 		// so one insert fails, and its account is the one the other just created.
 		if won, rerr := dbStore.GetUserByUsername(username); rerr == nil && won != nil && won.Role == "admin" && won.Status == "active" && won.Org() == targetOrg.ID() {

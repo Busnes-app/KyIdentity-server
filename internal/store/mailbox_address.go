@@ -111,7 +111,7 @@ func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	u, changed, err := setMailboxAddressTx(tx, o.org, userID, addr, overwrite, audit)
+	u, changed, err := setMailboxAddressTx(tx, o.org, userID, addr, overwrite, audit, nameAdmission{userID, audit})
 	if err != nil || !changed {
 		return u, false, err
 	}
@@ -119,7 +119,7 @@ func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *
 }
 
 // setMailboxAddressTx is SetMailboxAddress inside the caller's transaction, addr normalised.
-func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, audit *AuditEvent) (*User, bool, error) {
+func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, audit *AuditEvent, claim nameAdmission) (*User, bool, error) {
 	// Read under the writer lock, so a domain removal cannot race this write.
 	domains, err := suiteEmailDomains(settingsTx{tx})
 	if err != nil {
@@ -141,6 +141,9 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 	}
 	if old != "" && !overwrite {
 		return nil, false, ErrMailboxAddressSet
+	}
+	if err := checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
+		return nil, false, err
 	}
 	now := rowTime()
 	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, updated_at=? WHERE org_id=? AND id=?`, addr, now, org, userID); err != nil {

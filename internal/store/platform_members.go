@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -127,9 +128,22 @@ func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 	if !validMemberEmail(email) {
 		return false, InputError("not an address")
 	}
+	tx, err := p.s.nameReadTx(context.Background())
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	policy, err := loadNamePolicy(tx, "")
+	if err != nil {
+		return false, err
+	}
+	matches, _, err := policy.matches(NameClaim{Field: nameLogin, Value: email})
+	if err != nil {
+		return false, err
+	}
 	var taken bool
-	err := p.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
-	return !taken, err
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
+	return !taken && len(matches) == 0, err
 }
 
 // AddMember creates a pending member with its activation link. An existing member of this
@@ -161,8 +175,9 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 			if err != nil {
 				return 0, nil, nil, nil, ErrMailboxDomain
 			}
-			if _, _, err := setMailboxAddressTx(tx, org, existing.ID, addr, false, nil); err != nil {
-				if errors.Is(err, ErrMailboxAddressTaken) {
+			claim := nameAdmission{existing.ID, c.audit("", existing.ID, "user", now)}
+			if _, _, err := setMailboxAddressTx(tx, org, existing.ID, addr, false, nil, claim); err != nil {
+				if errors.Is(err, ErrMailboxAddressTaken) || errors.Is(err, ErrReservedName) {
 					return 0, nil, nil, nil, ErrEmailInUse
 				}
 				return 0, nil, nil, nil, err
@@ -170,7 +185,8 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 		}
 		return 200, &MemberResult{existing.ID, memberStatus(existing)}, nil, nil, nil
 	}
-	inv, err := addPendingMemberTx(tx, org, email, name, mailbox, now)
+	claim := nameAdmission{provisionalName("member-create", email), c.audit("", org, "org", now)}
+	inv, err := addPendingMember(tx, org, email, name, mailbox, "", now, claim)
 	if err != nil {
 		return 0, nil, nil, nil, err
 	}

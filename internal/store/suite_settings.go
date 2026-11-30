@@ -137,6 +137,9 @@ func (s *Store) SetSuiteEmailDomains(domains []string, audit *AuditEvent) ([]str
 		if err := refuseRemovingUsedDomainsTx(tx, old, clean); err != nil {
 			return err
 		}
+		if err := bumpNamePolicyTx(tx); err != nil {
+			return err
+		}
 		setSettingAuditDetails(audit, old, clean)
 		if len(clean) == 0 {
 			return st.DeleteSetting(SuiteEmailDomainsSetting)

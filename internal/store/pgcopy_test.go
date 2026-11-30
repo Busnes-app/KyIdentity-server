@@ -176,8 +176,20 @@ func copyFixture(t *testing.T, s *Store) string {
 	return user.ID
 }
 
-func copyKeyringFixture(t *testing.T, s *Store, userID string) {
+func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 	t.Helper()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE reserved_name_policy SET revision=7`, nil},
+		{`INSERT INTO reserved_name_rules (org_id,shared,id,value) VALUES(?,FALSE,'copy-rule','Fixture Name')`, []any{DefaultOrgID}},
+		{`INSERT INTO reserved_name_exceptions (id,org_id,provisional,target,field,value_hash,rules,expires_at) VALUES('copy-grant',?,FALSE,?,'display_name','value-hash','addition:copy-rule',?)`, []any{DefaultOrgID, userID, time.Now().Add(time.Hour).Unix()}},
+	} {
+		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	o := s.DefaultOrg()
 	sender := keyringTestSession(t, s, userID)
 	recipient := keyringTestSession(t, s, userID)
@@ -340,7 +352,7 @@ func TestCopyRoundTripIsLossless(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyKeyringFixture(t, lite, copyFixture(t, lite))
+	copyCurrentFixture(t, lite, copyFixture(t, lite))
 	lite.Close()
 	pgPath := filepath.Join(dir, "pg")
 	if _, err := ImportSQLite(testURL(t, pgPath), first, ImportOptions{}); err != nil {
@@ -365,7 +377,7 @@ func TestCopyRoundTripIsLossless(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer origin.Close()
-	copyKeyringFixture(t, origin, copyFixture(t, origin))
+	copyCurrentFixture(t, origin, copyFixture(t, origin))
 	mid := filepath.Join(dir, "mid.db")
 	if err := origin.SnapshotTo(mid); err != nil {
 		t.Fatal(err)

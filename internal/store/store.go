@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -916,6 +917,19 @@ const insertUserSQL = `INSERT INTO users (org_id, id, username, display_name, em
 
 // CreateUserWithSyncEvents is the transactional outbox path for directory creation.
 func (o *OrgStore) CreateUserWithSyncEvents(u *User, audit *AuditEvent) error {
+	return o.createUserWithSyncEvents(u, audit, false)
+}
+
+// CreateBootstrapAdmin is for the local startup/CLI only. Its fixed operator labels
+// do not grant an exception to a network caller or to a sign-in address.
+func (o *OrgStore) CreateBootstrapAdmin(u *User, audit *AuditEvent) error {
+	if u.Role != "admin" || u.Status != "active" || u.Pending || u.PasswordHash == "" {
+		return ErrStaffOnly
+	}
+	return o.createUserWithSyncEvents(u, audit, true)
+}
+
+func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstrap bool) error {
 	tx, err := o.s.db.Begin()
 	if err != nil {
 		return err
@@ -923,6 +937,15 @@ func (o *OrgStore) CreateUserWithSyncEvents(u *User, audit *AuditEvent) error {
 	defer tx.Rollback()
 	now := rowTime()
 	u.CreatedAt, u.UpdatedAt = now, now
+	claims := accountNameClaims(nil, u)
+	if bootstrap {
+		claims = slices.DeleteFunc(claims, func(c NameClaim) bool {
+			return c.Field == nameDisplay && c.Value == "Administrator" || c.Field == nameUsername && (c.Value == "admin" || c.Value == "root" || c.Value == "administrator")
+		})
+	}
+	if err := checkNamesTx(tx, o.org, provisionalName("admin-create", u.Username), audit, claims...); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(insertUserSQL, o.org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.CreatedAt, u.UpdatedAt, adminSince(u.Role, now)); err != nil {
 		if isUniqueViolation(err) {
 			return ErrUserConflict
@@ -1020,6 +1043,9 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 		return nil, err
 	}
 	u.ID = current.ID
+	if err := checkNamesTx(tx, org, id, audit, accountNameClaims(current, u)...); err != nil {
+		return nil, err
+	}
 	u.ApplySourceState()
 	oldRole, oldStatus, oldEmail := current.Role, current.Status, current.Email
 	// A newly set end date is a schedule: it must lie ahead, and scheduling the last
@@ -1038,6 +1064,9 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 	}
 	now := rowTime()
 	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID); err != nil {
+		if org != DefaultOrgID && isUniqueViolation(err) {
+			return nil, ErrUserConflict
+		}
 		return nil, staffOrgError(enrollmentMutationError(err))
 	}
 	if oldRole != u.Role {

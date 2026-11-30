@@ -288,6 +288,9 @@ func eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, now time.Ti
 	if err := recordAuditTx(tx, audit); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND target=?`, org, u.ID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM users WHERE org_id=? AND id=?`, org, u.ID); err != nil {
 		return erasureError(err)
 	}
@@ -413,7 +416,7 @@ func tombstoneTx(tx *sql.Tx, org, subject string, now time.Time) error {
 // the classification.
 var (
 	orgRowTables = []string{"erase_notices", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
-		"alerts", "audit_events", "org_apps", "org_storage", "keyring_transfers", "keyring_app_keys", "keyring_wrappers", "keyrings", "users"}
+		"alerts", "audit_events", "org_apps", "org_storage", "keyring_transfers", "keyring_app_keys", "keyring_wrappers", "keyrings", "reserved_name_rules", "reserved_name_exceptions", "users"}
 	orgKeptTables = []string{"sync_delivery_attempts", "account_sync_events", "sync_resource_state", "scim_user_links", "logout_deliveries"}
 )
 
