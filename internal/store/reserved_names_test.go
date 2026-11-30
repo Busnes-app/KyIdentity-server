@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
 
 type nameCorpus struct {
@@ -50,6 +53,9 @@ func TestReservedNameCorpus(t *testing.T) {
 				}
 			})
 		}
+	}
+	if keys, err := reservedKeys("Ｍｅｔａ"); err != nil || keys[0] != "meta" {
+		t.Fatalf("literal compatibility key: %v %v", keys, err)
 	}
 	falsePositives := 0
 	for _, c := range corpus.Legitimate {
@@ -264,5 +270,81 @@ func TestReservedHRDirectoryClaim(t *testing.T) {
 	}
 	if err := s.FinishHR(job, "alicia@shared.example", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReservedSuiteExceptionBinding(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	staff, admin := nameTestOrg(t, s, "staff", "staffer")
+	audit := &AuditEvent{ActorID: admin.ID, ID: uuid.NewString(), Action: "test.client_regions", Outcome: "success", CreatedAt: time.Now().UTC()}
+	org, _ := nameTestOrg(t, s, customerKind, "claimed")
+	other, _ := nameTestOrg(t, s, customerKind, "another")
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "kypost", ClientName: "KyPost", Enabled: true, ClientType: "confidential", ClientSecretHash: crypto.HashSHA256("test-secret"), RedirectURIsJSON: `["https://mail.example.test/cb"]`}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetClientRegionOrigins("kypost", map[string]string{HomeRegionLocal: "https://mail.example.test"}, audit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO org_apps(org_id,app_id,enabled) SELECT o.id,a.id,TRUE FROM orgs o CROSS JOIN app_registry a WHERE o.id IN (?,?) AND a.client_id='kypost'`, org.id, other.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SetSuiteEmailDomains([]string{"shared.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewString()
+	claim := NameClaim{Field: nameSender, Value: "Appleby", Address: "appleby@outside.example"}
+	if _, err := s.Platform().GrantNameException(ctx, staff, NameException{Org: org.id, Target: id, Claim: claim, Reason: "Verified surname", Case: "case-2"}, audit); err != nil {
+		t.Fatal(err)
+	}
+	check := func(org, target string, claim NameClaim, want error) {
+		t.Helper()
+		revision, decision, err := s.CheckSuiteNames(ctx, "kypost", org, HomeRegionLocal, target, []NameClaim{claim})
+		if !errors.Is(err, want) || want == nil && (revision == "" || decision == "") {
+			t.Fatalf("claim in scope %s: revision=%q decision=%q error=%v; want %v", org, revision, decision, err, want)
+		}
+	}
+	check(other.id, id, claim, ErrReservedName)
+	check(org.id, uuid.NewString(), claim, ErrReservedName)
+	check(org.id, id, NameClaim{Field: nameSender, Value: claim.Value, Address: "another@outside.example"}, ErrReservedName)
+	check(org.id, id, claim, nil)
+	check(org.id, id, claim, nil)
+	if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='reserved_name.exception_used'`, org.id); n != 2 {
+		t.Fatalf("remote audit correlation: %d uses, want 2", n)
+	}
+}
+
+func TestReservedProvisionalSignup(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	platformTestTokenRow(t, s)
+	staff, admin := nameTestOrg(t, s, "staff", "manager")
+	actor := &AuditEvent{ActorID: admin.ID}
+	p := s.Platform()
+	const ref, mail, name = "new-appleby", "alice@outside.example", "Appleby"
+	if _, err := p.GrantNameException(ctx, staff, NameException{Target: provisionalName("holder-create", ref, mail),
+		Claim: NameClaim{Field: nameDisplay, Value: name}, Reason: "Verified surname", Case: "case-3"}, actor); err != nil {
+		t.Fatal(err)
+	}
+	req := NewOrg{Name: "New Studio", HomeRegion: "us-east-2", Plan: "family", MaxSeats: 5, StorageBytes: 10 << 30, HolderEmail: mail, HolderName: name, BillingRef: ref, Revision: 1}
+	create := func(key string, r NewOrg) (bool, error) {
+		_, replay, err := p.PlatformWrite(ctx, "tok", key, key, func(tx *sql.Tx, now time.Time) (int, any, error) {
+			status, o, _, err := p.CreateOrg(tx, now, testCaller, r, key)
+			return status, o, err
+		})
+		return replay, err
+	}
+	foreign := req
+	foreign.HolderEmail = "different@outside.example"
+	if _, err := create("wrong-subject", foreign); !errors.Is(err, ErrReservedName) {
+		t.Fatalf("provisional approval used by another signup: %v", err)
+	}
+	if _, err := create("right-subject", req); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := create("right-subject", req); err != nil || !replay {
+		t.Fatalf("replay returned %t, %v", replay, err)
 	}
 }
