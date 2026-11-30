@@ -784,6 +784,12 @@ through KyIdentity for its member pages anyway.
   is per host, like the other platform settings, and must name the same client on every
   replica.
 
+**KyPost org sender blocks.** The current verified holder uses the customer portal, not
+staff org selection or a new admin role. The portal exchanges the holder's live access
+token and a standalone `kypost:org_blocks` platform token for a one-minute grant. This
+route always checks live state and audits a fresh issuance; it does not cache or replay
+responses. See the [wire and replay contract](../../SUITE-DIRECTORY.md#kypost-org-sender-block-grant).
+
 **Immediate termination** (*amended 29 Nov 2026, owner*; billing design question ZB-Q2,
 approved before launch). The owner's refund policy says "Immediate termination: disables
 access and deletes active account data immediately". Delete everything does that only for a

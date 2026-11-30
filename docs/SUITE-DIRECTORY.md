@@ -233,6 +233,70 @@ always comes from KyIdentity's data, never from the calling app:
   refresh token). Admit only your export routes for such a sign-in, and refuse everything
   else. A token without the claim from an organisation that is not `active` is never issued.
 
+### KyPost org sender-block grant
+
+The customer portal backend can exchange the verified sign-in of an active customer
+organisation's current account holder for a grant to administer **that org's sender
+blocks only**. It is not a general org-admin role, a staff permission or an OAuth
+access token. The grant does not enable any routes in KyPost by itself.
+
+**Issue.** Call `POST /platform/v1/orgs/{id}/kypost/org-blocks-grant` on the private
+multi-tenant platform listener over protected transport. Send an empty body and both:
+
+- `Authorization: Bearer <kyp_ token>` with the standalone `kypost:org_blocks` platform
+  scope. Provision it separately with `kyidentity platform-token create --name NAME
+  --scopes kypost:org_blocks`; billing and member-management tokens cannot mint it.
+- `KyIdentity-Holder-Token: <KyIdentity portal access token>` for
+  `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`. The signed `org_id` must match `{id}`. Issuance
+  checks live portal access, token and unrestricted session, current holder and active
+  customer org. The holder must have verified their sign-in email or completed hosted
+  passkey activation; the latter is not an `email_verified` claim.
+
+A success is `201 {"grant":"<compact JWS>"}` with `Cache-Control: no-store`. Every success
+is a fresh issuance, even with the same `Idempotency-Key`; an old response is never
+returned. The org audit action `platform.org_blocks_grant_issued` records the holder
+subject, org, grant ID and service token ID, never either credential or the signed grant.
+An audit failure returns no grant. Missing service credentials return `401`, the wrong
+scope or holder proof `403`, a nonempty body `400`, and missing portal configuration or
+an unavailable issuer/store `503`. Keep both tokens and the grant server-side and out of
+URLs, logs and browser storage.
+
+**Verify offline.** Pin the deployment's KyIdentity issuer and use the RSA signing key
+with matching `kid` from its HTTPS `/.well-known/jwks.json` (OIDC `jwks_uri`). Use cached
+trusted keys with rotation support, not URLs or keys supplied by the grant. Refuse
+unknown or ambiguous key IDs and pin `alg=RS256`, `typ=ky-org-blocks+jwt`. After verifying
+that signature, require all of:
+
+| Claim | Value |
+| --- | --- |
+| `iss` | Exact configured KyIdentity issuer |
+| `aud` | Exactly one audience, `kypost:org_blocks` (issued as a string) |
+| `token_use` | `org_blocks_grant` |
+| `sub` | Opaque holder ID; resolve the actor by `(iss, sub)` |
+| `org_id` | Opaque org ID; match the actor's authoritative org and the target org |
+| `home_region` | Match the org's authoritative cell and require that KyPost serves it |
+| `iat`, `exp` | Integer Unix seconds; `iat <= now < exp` and `exp - iat == 60`, with no leeway |
+| `jti` | Fresh random UUIDv4 |
+
+Deny missing claims, stale/unknown or inactive local actor/org state, and scope derived
+from untrusted headers or body fields. If a caller session is present, it must identify
+the same subject. Admit the grant only to the portal org sender-block path. The grant is
+not exact-action step-up; preserve that separate requirement for writes. Offline signature
+verification cannot see Identity changes since issuance; the unspent proof is bounded
+by its one-minute expiry, plus KyPost's own live admission checks.
+
+**Spend once.** After verification and local admission, before returning any list or
+committing a change, consume `(iss, jti)` using an insert into a shared durable unique
+key on the org's authoritative cell. `INSERT ... ON CONFLICT DO NOTHING` must affect one
+row; zero rows or a store failure denies the request. Recheck expiry at consumption.
+Commit the spend with the mutation and its audit (for reads, commit before disclosing
+the response). No in-memory per-replica cache or idempotent replay of a stored response.
+Keep spent rows until the grants cannot verify on any replica; after a restore that
+rewinds the fence, refuse pre-restore grants, or keep these routes closed until all such
+grants expire. Each portal operation, including a retry after a lost response, needs a
+new grant. KyPost must prove its own replay, step-up and cell checks before enabling its
+routes.
+
 ### Mailbox address
 
 A member of a hosted org may have a **mailbox address**, separate from their sign-in email:
