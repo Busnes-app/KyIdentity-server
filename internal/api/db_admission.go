@@ -22,15 +22,30 @@ func newDBAdmission(maxOpen int) *dbAdmission {
 	return &dbAdmission{active: make(chan struct{}, maxOpen), waiting: make(chan struct{}, maxOpen)}
 }
 
+func (a *dbAdmission) wrapPublic(mux *http.ServeMux, next http.Handler) http.Handler {
+	if a == nil {
+		return next
+	}
+	limited := a.wrap(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Match the registered route, not a path prefix: a more specific handler can use the DB.
+		_, pattern := mux.Handler(r)
+		switch pattern {
+		case "GET /livez", "GET /readyz", "GET /healthz",
+			"GET /.well-known/openid-configuration", "GET /.well-known/jwks.json", "GET /api/auth/csrf",
+			"GET /", "GET /css/", "GET /fonts/", "GET /favicon.svg", "GET /favicon.ico":
+			next.ServeHTTP(w, r)
+		default:
+			limited.ServeHTTP(w, r)
+		}
+	})
+}
+
 func (a *dbAdmission) wrap(next http.Handler) http.Handler {
 	if a == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.URL.Path == "/livez" || r.URL.Path == "/readyz" || r.URL.Path == "/healthz") {
-			next.ServeHTTP(w, r)
-			return
-		}
 		if !a.acquire(r) {
 			if r.Context().Err() == nil {
 				w.Header().Set("Cache-Control", "no-store")
