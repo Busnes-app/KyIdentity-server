@@ -183,7 +183,7 @@ bounds mailbox addresses (below), and a domain a mailbox address uses cannot be 
 
 ## Reserved-name admission (hosted only)
 
-KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy.
+KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy. The local bootstrap command retains the built-in operator labels for the staff administrator; that exception is not available to API writes.
 
 ### Suite writers
 

@@ -68,7 +68,7 @@ func TestReservedPlatformClaims(t *testing.T) {
 }
 
 func TestReservedStaffClaims(t *testing.T) {
-	srv, db, _, staff, session, cleanup := multiMailboxServer(t)
+	srv, db, staffOrg, staff, session, cleanup := multiMailboxServer(t)
 	defer cleanup()
 	org, err := store.CreateOrgForTest(db, "customer")
 	if err != nil {
@@ -77,6 +77,9 @@ func TestReservedStaffClaims(t *testing.T) {
 	u := newOrgUser(t, db, org, "user")
 	other := newOrgUser(t, db, org, "user")
 	userPath := "/api/admin/users/" + u.ID
+	if rr := staffCall(t, srv, "POST", "/api/admin/users", session, staffOrg.String(), `{"username":"ordinary-name","email":"ordinary@example.org","displayName":"Administrator"}`); rr.Code != 409 {
+		t.Fatalf("normal staff write borrowed the bootstrap exemption: %d %s", rr.Code, rr.Body)
+	}
 	if rr := staffCall(t, srv, "POST", "/api/admin/users", session, org.String(), `{"username":"bad-name","email":"bad@example.org","displayName":"Meta Support"}`); rr.Code != 409 || !strings.Contains(rr.Body.String(), unavailableName) {
 		t.Fatalf("staff create: %d %s", rr.Code, rr.Body)
 	}
