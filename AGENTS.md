@@ -268,6 +268,8 @@ Non-trivial logic must include one runnable check (unit test or minimal self-che
 
 ## Verification
 
+- Merge gate `go` requires every application CI job in `.github/workflows/ci.yml` to succeed on pull requests and merge-queue candidates.
+
 - Hosted reserved-name claims are checked in their write transactions; single-tenant and unchanged claims bypass the policy. For suite admission, staff exceptions, or the read-only inventory, see [Reserved names](docs/SUITE-DIRECTORY.md#reserved-name-admission-hosted-only). `TestReserved*` covers the versioned corpus, HTTP write paths, neutral refusals, rate limits, and exception scope and rollback on both database backends.
 - `internal/api/suite_handlers_test.go` pins launcher launch URLs (`TestLauncherLaunchURLResolution`) and covers suite-directory auth failures, per-user filtering, peer allowlist/refusals, the shared derived secret and per-client rate limiting; `TestLauncherNameAndAudience` proves a hidden card still authorizes. `internal/store/launcher_test.go` and `TestSetupLauncherNameAndAudience` cover the columns' migration and the apply-setup flags.
 - Launcher search filters the arranged view only; never persist filtered results. Saved layouts, group order, hidden apps, custom icons and access-request controls remain available. `web/src/launcherLayout.test.ts` checks search leaves preferences and ordering unchanged.

@@ -124,7 +124,7 @@ jobs:
 
   # The required check covers both SQLite profiles and all PostgreSQL legs.
   go:
-    needs: [go-default, go-strong-key, postgres]
+    needs: [go-default, go-strong-key, postgres, web, relay, samba-ad, docker]
     if: (always()) && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
