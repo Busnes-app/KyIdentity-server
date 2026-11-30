@@ -42,9 +42,10 @@ type Server struct {
 	forward        *ForwardHandler
 	// draining turns /readyz to 503 while a stopping replica leaves rotation; work is the
 	// deposits and drills in flight.
-	draining atomic.Bool
-	work     *backupWork
-	mux      *http.ServeMux
+	draining  atomic.Bool
+	work      *backupWork
+	admission *dbAdmission
+	mux       *http.ServeMux
 }
 
 func NewServer(
@@ -74,14 +75,14 @@ func NewServer(
 		staticFS:    staticFS,
 		mailSource:  mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP),
 		work:        newBackupWork(),
+		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 	}
 
 	mux := srv.routes()
 	srv.mux = mux
 
-	// Order matters: the deadline covers everything, then cap the body before any handler
-	// reads it, then headers, then CSRF.
-	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(mm.CSRFValidate(mux))), mux, requestDeadline)
+	// Keep admission inside the deadline and ahead of middleware that can read the body.
+	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrap(mm.CSRFValidate(mux)))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),

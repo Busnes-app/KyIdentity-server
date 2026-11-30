@@ -172,7 +172,7 @@ func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *Is
 	// The session's current limits apply; a refresh then counts as activity.
 	var res sql.Result
 	if slideTo.IsZero() {
-		limits := s.SessionLimits()
+		limits := s.sessionLimits(tx)
 		res, err = tx.Exec(`UPDATE sessions SET last_active_at=? WHERE id=? AND last_active_at>? AND created_at>? AND workstation_client_id IS NULL`, now, f.SessionID, now.Add(-limits.IdleTTL()), now.Add(-limits.AbsoluteTTL()))
 	} else {
 		res, err = tx.Exec(`UPDATE sessions SET last_active_at=?, expires_at=? WHERE id=? AND expires_at>? AND workstation_client_id=?`, now, slideTo, f.SessionID, now, clientID)

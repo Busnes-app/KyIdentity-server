@@ -261,11 +261,11 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	// for an account that exists and one that does not.
 	generic()
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	go func() {
+	goDB(r.Context(), func() {
 		if err := settings.Send(u.Email, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
 			h.audit.Observe("auth.password_reset_delivery", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
 		}
-	}()
+	})
 }
 
 // ResendActivation is the self-service activation resend (tenancy design, "Self-service
@@ -288,7 +288,7 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	writeGroupJSON(w, map[string]any{"success": true})
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	go func() {
+	goDB(r.Context(), func() {
 		settings, err := h.mailSource()
 		if err != nil || settings == nil {
 			return // nothing issued, so the old link still works
@@ -306,7 +306,7 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 		if err := settings.Send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
 			h.audit.Observe("account.activation_delivery", inv.UserID, "", inv.UserID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
 		}
-	}()
+	})
 }
 
 // ChangePassword is the signed-in path: a step-up grant, then every other session and grant

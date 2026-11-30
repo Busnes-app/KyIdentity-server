@@ -13,12 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
@@ -51,20 +51,21 @@ func (s *Store) ResetWriterLockWait() { pgdialect.ResetLockWait(s.writerKey) }
 // NewPostgres opens the shared Postgres database at rawURL and brings its schema to the
 // version this code knows. Logs and errors name only the host and the database.
 func NewPostgres(rawURL string) (*Store, error) {
-	return NewPostgresWithTenancy(rawURL, "single")
+	return NewPostgresWithTenancy(rawURL, "single", config.PostgresPoolConfig{})
 }
 
 // NewPostgresWithTenancy records tenancy when creating a fresh database.
-func NewPostgresWithTenancy(rawURL, tenancy string) (*Store, error) {
-	return openPostgres(rawURL, "", true, false, tenancy == "multi")
+func NewPostgresWithTenancy(rawURL, tenancy string, pools config.PostgresPoolConfig) (*Store, error) {
+	return openPostgres(rawURL, "", true, false, tenancy == "multi", pools)
 }
 
 // openPostgres opens the pools; migrate brings the schema up to date, otherwise the schema
 // must exist already. readOnly makes both pools read-only sessions (OpenInstallerStore's
 // inspection mode): every write is refused by the server, as SQLite's mode=ro does.
-func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti bool) (*Store, error) {
+func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti bool, pools config.PostgresPoolConfig) (*Store, error) {
 	where := pgdialect.Describe(rawURL)
-	s, read, err := connectPostgres(rawURL, searchPath, readOnly)
+	writeLimits, readLimits, atomicLimits := pools.Pools()
+	s, read, err := connectPostgresPool(rawURL, searchPath, readOnly, writeLimits)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +94,7 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 			return nil, fmt.Errorf("the Postgres database at %s is not initialized (err %v)", where, err)
 		}
 	}
-	s.rdb = openPool(read)
+	s.rdb = openPool(read, readLimits)
 	if !readOnly {
 		u := rawURL
 		if searchPath != "" {
@@ -106,8 +107,7 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 		}
 		// Atomic statements are short; a few connections keep them off the locked pool,
 		// whose connections can all be waiting for the writer lock.
-		s.free = openPool(free)
-		s.free.SetMaxOpenConns(8)
+		s.free = openPool(free, atomicLimits)
 	}
 	log.Printf("database: Postgres at %s", where)
 	return s, nil
@@ -116,6 +116,11 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 // connectPostgres opens the write pool, checks it connects, and returns a Store on it with
 // the read pool's connector; nothing in the database is read or written.
 func connectPostgres(rawURL, searchPath string, readOnly bool) (*Store, driver.Connector, error) {
+	write, _, _ := (config.PostgresPoolConfig{}).Pools()
+	return connectPostgresPool(rawURL, searchPath, readOnly, write)
+}
+
+func connectPostgresPool(rawURL, searchPath string, readOnly bool, limits config.PostgresPool) (*Store, driver.Connector, error) {
 	where := pgdialect.Describe(rawURL)
 	if searchPath != "" {
 		rawURL = withSearchPath(rawURL, searchPath)
@@ -128,7 +133,7 @@ func connectPostgres(rawURL, searchPath string, readOnly bool) (*Store, driver.C
 	if err != nil {
 		return nil, nil, err
 	}
-	db := openPool(write)
+	db := openPool(write, limits)
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, nil, fmt.Errorf("connecting to Postgres at %s: %w", where, err)
@@ -137,13 +142,12 @@ func connectPostgres(rawURL, searchPath string, readOnly bool) (*Store, driver.C
 	return &Store{db: db, rdb: db, postgres: true, writerKey: writerKey, migrationKey: migrationKey}, read, nil
 }
 
-// openPool bounds a pool and retires each connection after five minutes, so the pool
-// follows a failover instead of keeping connections to the old primary.
-func openPool(c driver.Connector) *sql.DB {
+func openPool(c driver.Connector, limits config.PostgresPool) *sql.DB {
 	db := sql.OpenDB(c)
-	db.SetMaxOpenConns(runtime.NumCPU() + 4)
-	db.SetMaxIdleConns(4)
-	db.SetConnMaxLifetime(5 * time.Minute)
+	db.SetMaxOpenConns(limits.Open)
+	db.SetMaxIdleConns(limits.Idle)
+	db.SetConnMaxLifetime(limits.Lifetime)
+	db.SetConnMaxIdleTime(limits.IdleTime)
 	return db
 }
 
@@ -314,7 +318,7 @@ func newTestPostgres(rawURL, path string, migrate bool) (*Store, error) {
 			return nil, err
 		}
 	}
-	return openPostgres(rawURL, schema+",public", migrate, false, false)
+	return openPostgres(rawURL, schema+",public", migrate, false, false, config.PostgresPoolConfig{})
 }
 
 func createTestSchema(rawURL, schema, note string) error {

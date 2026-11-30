@@ -30,6 +30,7 @@ import (
 type PlatformHandler struct {
 	store      *store.Store
 	middleware *MiddlewareManager
+	admission  *dbAdmission
 	issuerURL  string
 	encKey     []byte
 	oauth      *oauth.Engine
@@ -60,7 +61,7 @@ func newPlatformHandler(s *Server) http.Handler { return newPlatformAPI(s).route
 func newPlatformAPI(s *Server) *PlatformHandler {
 	key := s.cfg.EncryptionKey
 	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key,
-		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID}
+		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID, admission: s.admission}
 	h.mailer = func() (func(to, subject, body string) error, error) {
 		settings, err := s.mailSource()
 		if err != nil || settings == nil {
@@ -95,7 +96,7 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("DELETE /platform/v1/orgs/{id}/members/{user_id}", store.ScopeMembersWrite, h.holderWrite(h.removeMember))
 	route("POST /platform/v1/orgs/{id}/kypost/org-blocks-grant", store.ScopeKyPostOrgBlocks, h.holderWrite(h.issueOrgBlocksGrant))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { platformError(w, http.StatusNotFound, "not_found", nil) })
-	return withDeadline(limitRequestBody(mux), mux, requestDeadline)
+	return withDeadline(h.admission.wrap(limitRequestBody(mux)), mux, requestDeadline)
 }
 
 func platformError(w http.ResponseWriter, status int, code string, extra map[string]any) {

@@ -1,0 +1,107 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"time"
+)
+
+const dbAdmissionWait = time.Second
+
+// dbAdmission bounds the requests that can reach the pools, as well as the queue
+// in front of them. Both listeners share it because they share the pools.
+type dbAdmission struct {
+	active, waiting chan struct{}
+}
+
+func newDBAdmission(maxOpen int) *dbAdmission {
+	if maxOpen == 0 {
+		return nil
+	}
+	return &dbAdmission{active: make(chan struct{}, maxOpen), waiting: make(chan struct{}, maxOpen)}
+}
+
+func (a *dbAdmission) wrap(next http.Handler) http.Handler {
+	if a == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.URL.Path == "/livez" || r.URL.Path == "/readyz" || r.URL.Path == "/healthz") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !a.acquire(r) {
+			if r.Context().Err() == nil {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Retry-After", "1")
+				writeAPIError(w, http.StatusServiceUnavailable, "database_busy", "The server is busy. Try again shortly.")
+			}
+			return
+		}
+		// This runs inside the request deadline: keep the slot until the handler exits,
+		// even if the client has already received a timeout.
+		permit := &dbPermit{active: a.active}
+		permit.refs.Store(1)
+		defer permit.release()
+		if r.Context().Err() == nil {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), dbPermitKey{}, permit)))
+		}
+	})
+}
+
+func (a *dbAdmission) acquire(r *http.Request) bool {
+	select {
+	case a.active <- struct{}{}:
+		return true
+	default:
+	}
+	select {
+	case a.waiting <- struct{}{}:
+		defer func() { <-a.waiting }()
+	default:
+		return false
+	}
+	deadline := time.Now().Add(dbAdmissionWait)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case a.active <- struct{}{}:
+		if time.Now().Before(deadline) {
+			return true
+		}
+		<-a.active
+		return false
+	case <-timer.C:
+		return false
+	case <-r.Context().Done():
+		return false
+	}
+}
+
+// A permit stays checked out until the request and any detached database work finish.
+type dbPermit struct {
+	active chan struct{}
+	refs   atomic.Int64
+}
+
+type dbPermitKey struct{}
+
+func (p *dbPermit) release() {
+	if p.refs.Add(-1) == 0 {
+		<-p.active
+	}
+}
+
+func goDB(ctx context.Context, work func()) {
+	permit, _ := ctx.Value(dbPermitKey{}).(*dbPermit)
+	if permit != nil {
+		permit.refs.Add(1)
+	}
+	go func() {
+		if permit != nil {
+			defer permit.release()
+		}
+		work()
+	}()
+}
