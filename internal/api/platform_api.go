@@ -41,10 +41,10 @@ type PlatformHandler struct {
 
 type platformTokenKey struct{}
 
-// holderKey carries a member write's verified holder token to write's transaction.
+// holderKey carries the signed holder claims to the live authorization check.
 type holderKey struct{}
 
-type holderToken struct{ sub, jti string }
+type holderToken struct{ sub, jti, client, org string }
 
 // holderHeader is the account holder's KyIdentity access token on every member write.
 const holderHeader = "KyIdentity-Holder-Token"
@@ -93,6 +93,7 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/disable", store.ScopeMembersWrite, h.holderWrite(h.setMember(false)))
 	route("POST /platform/v1/orgs/{id}/members/{user_id}/enable", store.ScopeMembersWrite, h.holderWrite(h.setMember(true)))
 	route("DELETE /platform/v1/orgs/{id}/members/{user_id}", store.ScopeMembersWrite, h.holderWrite(h.removeMember))
+	route("POST /platform/v1/orgs/{id}/kypost/org-blocks-grant", store.ScopeKyPostOrgBlocks, h.holderWrite(h.issueOrgBlocksGrant))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { platformError(w, http.StatusNotFound, "not_found", nil) })
 	return withDeadline(limitRequestBody(mux), mux, requestDeadline)
 }
@@ -572,16 +573,16 @@ func (h *PlatformHandler) holderWrite(next http.HandlerFunc) http.HandlerFunc {
 		org := r.PathValue("id")
 		// The signature here; the client, holder and org are bound in CheckHolderToken.
 		raw := r.Header.Get(holderHeader)
-		sub, jti, ok := "", "", false
+		var ht holderToken
+		var ok bool
 		if raw != "" && len(raw) <= 16384 {
-			sub, _, jti, _, ok = h.oauth.KeyringAccessToken(raw)
+			ht.sub, ht.client, ht.jti, ht.org, ok = h.oauth.KeyringAccessToken(raw)
 		}
 		if !ok {
-			h.observe(r, platformTokenFrom(r), org, "platform.refused", "denied", map[string]any{"error": "holder_token_invalid", "method": r.Method, "path": r.URL.Path})
-			platformError(w, http.StatusForbidden, "holder_token_invalid", nil)
+			h.refuseHolderToken(w, r, org)
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), holderKey{}, holderToken{sub, jti})))
+		next(w, r.WithContext(context.WithValue(r.Context(), holderKey{}, ht)))
 	}
 }
 

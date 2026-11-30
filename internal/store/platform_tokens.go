@@ -12,19 +12,20 @@ import (
 
 // Platform provisioning API tokens (tenancy design, "Platform provisioning API",
 // build plan PR 4). A token is kyp_<id>_<secret> with a 256-bit secret; only its SHA-256 is
-// stored. Billing holds orgs:* scopes, the customer portal members:*, never both.
+// stored. Billing and portal capabilities belong to separate scope families.
 
 const (
-	ScopeOrgsRead     = "orgs:read"
-	ScopeOrgsWrite    = "orgs:write"
-	ScopeOrgsDelete   = "orgs:delete"
-	ScopeMembersRead  = "members:read"
-	ScopeMembersWrite = "members:write"
+	ScopeOrgsRead        = "orgs:read"
+	ScopeOrgsWrite       = "orgs:write"
+	ScopeOrgsDelete      = "orgs:delete"
+	ScopeMembersRead     = "members:read"
+	ScopeMembersWrite    = "members:write"
+	ScopeKyPostOrgBlocks = "kypost:org_blocks"
 	// MaxPlatformTokenTTL bounds a token's life; the CLI default is a year.
 	MaxPlatformTokenTTL = 2 * 365 * 24 * time.Hour
 )
 
-var ErrInvalidScopes = errors.New("scopes must be orgs:read|write|delete or members:read|write, not both kinds")
+var ErrInvalidScopes = errors.New("scopes must be from one family: orgs:read|write|delete, members:read|write, or kypost:org_blocks")
 
 // PlatformToken is a token's row, never its secret.
 type PlatformToken struct {
@@ -46,7 +47,7 @@ func validScopes(scopes []string) bool {
 	for i, sc := range scopes {
 		k, _, _ := strings.Cut(sc, ":")
 		switch sc {
-		case ScopeOrgsRead, ScopeOrgsWrite, ScopeOrgsDelete, ScopeMembersRead, ScopeMembersWrite:
+		case ScopeOrgsRead, ScopeOrgsWrite, ScopeOrgsDelete, ScopeMembersRead, ScopeMembersWrite, ScopeKyPostOrgBlocks:
 		default:
 			return false
 		}

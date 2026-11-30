@@ -18,7 +18,7 @@ const platformTokenUsage = `usage:
   kyidentity platform-token create --name NAME --scopes SCOPE[,SCOPE] [--days N]
   kyidentity platform-token revoke --id ID
   kyidentity platform-token list
-Scopes: orgs:read, orgs:write, orgs:delete (billing) or members:read, members:write (portal), never both kinds.
+Scope families (do not mix): orgs:read, orgs:write, orgs:delete (billing); members:read, members:write (portal membership); kypost:org_blocks (portal grant issuance).
 The token is printed once.
 `
 

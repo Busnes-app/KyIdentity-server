@@ -10,7 +10,47 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
+
+func assertHostedOrgBlocksGrant(t *testing.T, ps *platformSuite, org, address string, cookies []*http.Cookie) {
+	t.Helper()
+	holder, err := ps.db.GetUserByEmail(address)
+	if err != nil || holder == nil || holder.EmailVerifiedAt != nil {
+		t.Fatal("expected a passkey holder without email verification", err)
+	}
+	db, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO org_apps(org_id,app_id,enabled) SELECT ?,id,TRUE FROM app_registry WHERE client_id='portal'`, org); err != nil {
+		t.Fatal(err)
+	}
+	var sessionID string
+	for _, c := range cookies {
+		if c.Name == "kyidentity_session" {
+			sess, err := ps.db.GetSessionByTokenHash(crypto.HashSHA256(c.Value), time.Hour)
+			if err != nil || sess == nil {
+				t.Fatal("missing live passkey session", err)
+			}
+			sessionID = sess.ID
+		}
+	}
+	const redirect = "https://billing.example.test/cb"
+	code, err := ps.srv.oauthEngine.CreateAuthorizationCode("portal", sessionID, redirect, "openid", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "S256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := ps.srv.oauthEngine.ExchangeAuthorizationCode(code, "portal", "portal-secret", redirect, "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, out, _ := ps.callHolder(ps.token(store.ScopeKyPostOrgBlocks), "POST", "/platform/v1/orgs/"+org+"/kypost/org-blocks-grant", "", "", tokens.AccessToken)
+	if grant, _ := out["grant"].(string); status != 201 || grant == "" {
+		t.Fatalf("verified passkey holder could not obtain grant: %d", status)
+	}
+}
 
 func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 	ps := newPlatformSuite(t)
@@ -77,6 +117,7 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 		t.Fatalf("login finish: %d %s", rec.Code, rec.Body)
 	}
 	assertFactorEvidence(t, ps.db, rec, "webauthn")
+	assertHostedOrgBlocksGrant(t, ps, orgID, address, rec.Result().Cookies())
 	step := httptest.NewRequest(http.MethodPost, "/api/auth/step-up", strings.NewReader(`{"method":"webauthn","operation":"POST /api/user/passkeys/register/finish"}`))
 	for _, cookie := range rec.Result().Cookies() {
 		step.AddCookie(cookie)

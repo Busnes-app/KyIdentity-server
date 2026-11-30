@@ -101,15 +101,17 @@ func memberWriteTx(tx *sql.Tx, now time.Time, c PlatformCaller, org, holder stri
 // ErrHolderToken refuses a member write without a live access token of the org's holder.
 var ErrHolderToken = errors.New("the account holder's access token is not valid for this org")
 
+const holderTokenSQL = `
+ AND o.kind='customer' AND o.account_holder_user_id=u.id
+ AND EXISTS(SELECT 1 FROM issued_tokens t WHERE t.user_id=u.id AND t.client_id=? AND t.session_id=s.id AND t.jti=? AND t.revoked_at IS NULL AND t.expires_at>?)`
+
 // CheckHolderToken admits a member write only with a live access token of the org's
 // account holder issued to the portal's client, read in the write's own transaction: the
 // token row, its session (unexpired, not export-only, not restricted), the holder (active,
 // not pending or end-dated) and the org (an active customer org naming them as holder).
 func (p *PlatformStore) CheckHolderToken(tx *sql.Tx, now time.Time, org, user, client, jti string) error {
 	var ok bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+`
- AND o.kind='customer' AND o.account_holder_user_id=u.id
- AND EXISTS(SELECT 1 FROM issued_tokens t WHERE t.user_id=u.id AND t.client_id=? AND t.session_id=s.id AND t.jti=? AND t.revoked_at IS NULL AND t.expires_at>?))`,
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+holderTokenSQL+`)`,
 		org, user, now, client, jti, now).Scan(&ok)
 	if err != nil {
 		return err
