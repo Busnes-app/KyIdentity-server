@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -127,7 +128,22 @@ func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 	if !validMemberEmail(email) {
 		return false, InputError("not an address")
 	}
-	return p.reservedEmailAvailable(email)
+	tx, err := p.s.nameReadTx(context.Background())
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	policy, err := loadNamePolicy(tx, "")
+	if err != nil {
+		return false, err
+	}
+	matches, _, err := policy.matches(NameClaim{Field: nameLogin, Value: email})
+	if err != nil {
+		return false, err
+	}
+	var taken bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
+	return !taken && len(matches) == 0, err
 }
 
 // AddMember creates a pending member with its activation link. An existing member of this

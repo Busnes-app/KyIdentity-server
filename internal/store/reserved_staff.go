@@ -52,7 +52,7 @@ func (p *PlatformStore) GrantNameException(ctx context.Context, staff OrgID, in 
 		return "", InputError("claim is not eligible for an exception")
 	}
 	now := time.Now().UTC()
-	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE expires_at<=?`, now.Unix()); err != nil {
+	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND expires_at<=?`, ownerOrg, now.Unix()); err != nil {
 		return "", err
 	}
 	id := uuid.NewString()
@@ -88,7 +88,7 @@ func (p *PlatformStore) RevokeNameException(ctx context.Context, staff OrgID, id
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE id=?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND id=?`, org, id); err != nil {
 		return err
 	}
 	if err := nameAudit(tx, staff.id, target, "reserved_name.exception_revoked", actor, map[string]any{

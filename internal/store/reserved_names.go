@@ -202,10 +202,10 @@ func (p namePolicy) admit(tx *sql.Tx, scope, org, target, decision string, actor
 		return ErrReservedName
 	}
 	now := time.Now().UTC()
-	var id string
+	var id, exceptionOrg string
 	match := strings.Join(ids, ",")
-	err = tx.QueryRow(`SELECT id FROM reserved_name_exceptions WHERE ((org_id=? AND NOT provisional) OR (? AND provisional)) AND target=? AND field=? AND value_hash=? AND rules=? AND expires_at>?`,
-		scope, scope == "", target, c.Field, c.hash(), match, now.Unix()).Scan(&id)
+	err = tx.QueryRow(`SELECT id,org_id FROM reserved_name_exceptions WHERE ((org_id=? AND NOT provisional) OR (? AND provisional)) AND target=? AND field=? AND value_hash=? AND rules=? AND expires_at>?`,
+		scope, scope == "", target, c.Field, c.hash(), match, now.Unix()).Scan(&id, &exceptionOrg)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrReservedName
 	}
@@ -215,7 +215,7 @@ func (p namePolicy) admit(tx *sql.Tx, scope, org, target, decision string, actor
 	// Local claims commit with the grant consumption. Remote retries use the same
 	// immutable app claim ID and must ask again; no grant may be rebound to another ID.
 	if decision == "" {
-		if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND id=?`, exceptionOrg, id); err != nil {
 			return errors.Join(ErrNamePolicy, err)
 		}
 	}
@@ -254,25 +254,6 @@ func accountNameClaims(current, next *User) []NameClaim {
 		claims = append(claims, NameClaim{Field: field, Value: next.Username})
 	}
 	return claims
-}
-
-func (p *PlatformStore) reservedEmailAvailable(email string) (bool, error) {
-	tx, err := p.s.nameReadTx(context.Background())
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	policy, err := loadNamePolicy(tx, "")
-	if err != nil {
-		return false, err
-	}
-	matches, _, err := policy.matches(NameClaim{Field: nameLogin, Value: email})
-	if err != nil {
-		return false, err
-	}
-	var taken bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
-	return !taken && len(matches) == 0, err
 }
 
 // CheckSuiteNames is an admission, never an address allocation or an authorization to send.
