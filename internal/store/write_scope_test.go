@@ -339,6 +339,11 @@ func BenchmarkPostgresConcurrentStorageWrites(b *testing.B) {
 	if !OnPostgresTest() {
 		b.Skip("PostgreSQL writer locks")
 	}
+	b.Run("loopback", func(b *testing.B) { benchmarkStorageWrites(b, false) })
+	b.Run("delayed-write", func(b *testing.B) { benchmarkStorageWrites(b, true) })
+}
+
+func benchmarkStorageWrites(b *testing.B, delay bool) {
 	s, err := NewTest(filepath.Join(b.TempDir(), "storage.db"))
 	if err != nil {
 		b.Fatal(err)
@@ -348,6 +353,15 @@ func BenchmarkPostgresConcurrentStorageWrites(b *testing.B) {
 	orgs := make([]OrgID, 8)
 	for i := range orgs {
 		orgs[i], _ = poolFixture(b, s, OrgLimits{MaxSeats: 1, StorageBytes: 8 * gib})
+	}
+	if delay {
+		_, err := s.db.Exec(`CREATE FUNCTION bench_storage_delay() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_sleep(0.003); RETURN NEW; END $$;
+ CREATE TRIGGER bench_storage_delay BEFORE INSERT OR UPDATE ON org_storage
+ FOR EACH ROW EXECUTE FUNCTION bench_storage_delay()`)
+		if err != nil {
+			b.Fatal(err)
+		}
 	}
 	var worker, seq atomic.Int64
 	b.ResetTimer()

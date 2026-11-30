@@ -185,21 +185,23 @@ func (c *conn) lock(ctx context.Context) error {
 	start := time.Now()
 	defer func() { recordLockWait(c.lockKey, time.Since(start)) }()
 	orgs, _ := ctx.Value(writeOrgsKey{}).([]string)
-	global := "SELECT pg_advisory_xact_lock($1)"
-	if len(orgs) > 0 {
-		global = "SELECT pg_advisory_xact_lock_shared($1)"
-	}
-	if _, err := c.inner.ExecContext(ctx, global, []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}}); err != nil {
+	args := []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}}
+	if len(orgs) == 0 {
+		_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", args)
 		return err
 	}
-	for _, key := range orgLockKeys(c.lockKey, orgs) {
-		if _, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1, $2)", []driver.NamedValue{
-			{Ordinal: 1, Value: int32(key >> 32)}, {Ordinal: 2, Value: int32(key)},
-		}); err != nil {
-			return err
-		}
+	keys := orgLockKeys(c.lockKey, orgs)
+	hi, lo := make([]int32, len(keys)), make([]int32, len(keys))
+	for i, key := range keys {
+		hi[i], lo[i] = int32(key>>32), int32(key)
 	}
-	return nil
+	// The materialized barrier is read before evaluating the target expression.
+	// PostgreSQL evaluates the volatile lock calls after sorting by ordinality.
+	_, err := c.inner.ExecContext(ctx, `WITH barrier AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($1))
+ SELECT pg_advisory_xact_lock(hi, lo) FROM barrier
+ CROSS JOIN unnest($2::int[], $3::int[]) WITH ORDINALITY AS keys(hi, lo, ord) ORDER BY ord`,
+		append(args, driver.NamedValue{Ordinal: 2, Value: hi}, driver.NamedValue{Ordinal: 3, Value: lo}))
+	return err
 }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
