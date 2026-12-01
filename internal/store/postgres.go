@@ -372,7 +372,11 @@ func PostgresURLForTest(path string) (string, error) {
 func OpenRawForTest(path string) (*sql.DB, error) {
 	rawURL := testDatabaseURL()
 	if rawURL == "" {
-		return sql.Open("sqlite", path)
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		return sql.Open("sqlite", path+sep+"_timezone=UTC") // as New writes times
 	}
 	path, _, _ = strings.Cut(path, "?")
 	schema, _, err := testSchema(path)
