@@ -26,6 +26,7 @@ export function HostedPasskeySignup() {
       const registration = await createPasskey(options);
       await apiJson('/api/auth/hosted-passkey/enroll/finish', parseSuccess, {
         method: 'POST', body: JSON.stringify({ grant, ...registration }),
+        pow: { purpose: 'hosted_signup' },
       });
       setGrant('');
       setAddress(options.username);

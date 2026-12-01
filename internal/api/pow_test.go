@@ -1,0 +1,339 @@
+package api
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/auth"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
+)
+
+// Small puzzles keep the brute force in these tests quick.
+func withPoW(c *config.Config) { c.PoWEnabled, c.PoWBase, c.PoWCeiling = true, 200, 3200 }
+
+type powFixture struct {
+	srv   *Server
+	store *store.Store
+	user  *store.User
+	pass  string
+}
+
+func newPoWFixture(t *testing.T, opts ...func(*config.Config)) *powFixture {
+	t.Helper()
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, append([]func(*config.Config){withPoW}, opts...)...)
+	t.Cleanup(cleanup)
+	pass := "CorrectHorseBattery1!"
+	hash, _ := auth.HashPassword(pass)
+	u := &store.User{ID: uuid.NewString(), Username: "pow-" + uuid.NewString()[:8], DisplayName: "PoW", Email: uuid.NewString()[:8] + "@pow.test",
+		PasswordHash: hash, Role: "user", Status: "active"}
+	if err := db.DefaultOrg().CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	return &powFixture{srv: srv, store: db, user: u, pass: pass}
+}
+
+// challengeFrom fetches a challenge as a client at ip would.
+func challengeFrom(t *testing.T, srv *Server, ip, purpose, account string) auth.PoWChallenge {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/pow?"+url.Values{"purpose": {purpose}, "account": {account}}.Encode(), nil)
+	req.RemoteAddr = ip + ":1234"
+	w := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(w, req)
+	var c auth.PoWChallenge
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &c) != nil {
+		t.Fatalf("challenge: %d %s", w.Code, w.Body.String())
+	}
+	return c
+}
+
+// solvePoW is what the browser's worker does.
+func solvePoW(t *testing.T, c auth.PoWChallenge) string {
+	t.Helper()
+	for n := 0; n <= c.MaxNumber; n++ {
+		sum := sha256.Sum256([]byte(c.Salt + strconv.Itoa(n)))
+		if hex.EncodeToString(sum[:]) == c.Challenge {
+			raw, _ := json.Marshal(auth.PoWSolution{PoWChallenge: c, Number: n})
+			return base64.RawURLEncoding.EncodeToString(raw)
+		}
+	}
+	t.Fatal("no solution")
+	return ""
+}
+
+func powProof(t *testing.T, srv *Server, ip, purpose, account string) string {
+	t.Helper()
+	return solvePoW(t, challengeFrom(t, srv, ip, purpose, account))
+}
+
+// powPostFrom is anonPostFrom with an optional KyIdentity-PoW header.
+func powPostFrom(t *testing.T, srv *Server, ip, path string, body any, proof string) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	req.RemoteAddr = ip + ":1234"
+	req.Header.Set("Content-Type", "application/json")
+	csrf := "test-csrf-" + uuid.NewString()
+	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+	req.Header.Set("X-CSRF-Token", csrf)
+	if proof != "" {
+		req.Header.Set(PoWHeader, proof)
+	}
+	w := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(w, req)
+	return w
+}
+
+func isPoWRequired(w *httptest.ResponseRecorder) bool {
+	return w.Code == http.StatusPreconditionRequired && strings.Contains(w.Body.String(), `"pow_required"`)
+}
+
+// Every protected route refuses a request without a valid proof before its own work: with
+// every Argon2 slot taken, a password route would wait 3 s and answer 503; refused at the
+// proof it answers 428 at once, and nothing behind it ran.
+func TestPoWGuardsExpensiveRoutesBeforeTheirWork(t *testing.T) {
+	for _, tenancy := range []string{"single", "multi"} {
+		t.Run(tenancy, func(t *testing.T) {
+			f := newPoWFixture(t, func(c *config.Config) { c.Tenancy = tenancy })
+			routes := []struct {
+				path string
+				body map[string]string
+			}{
+				{"/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass}},
+				{"/api/auth/activate", map[string]string{"token": "x", "password": "a-long-enough-password"}},
+				{"/api/auth/password/reset", map[string]string{"token": "x", "password": "a-long-enough-password"}},
+				{"/api/auth/password/forgot", map[string]string{"identifier": f.user.Username}},
+				{"/api/auth/activation/resend", map[string]string{"email": f.user.Email}},
+				{"/api/auth/termination/request", map[string]string{"email": f.user.Email}},
+				{"/api/auth/mfa/recovery/verify", map[string]string{"mfaToken": "x", "code": "x"}},
+			}
+			if tenancy == "multi" {
+				routes = append(routes, struct {
+					path string
+					body map[string]string
+				}{"/api/auth/hosted-passkey/enroll/finish", map[string]string{"grant": "x"}})
+			}
+			release := auth.Saturate()
+			defer release()
+			for i, r := range routes {
+				start := time.Now()
+				w := powPostFrom(t, f.srv, fmt.Sprintf("198.51.100.%d", i+1), r.path, r.body, "")
+				if !isPoWRequired(w) || time.Since(start) > time.Second {
+					t.Errorf("%s without a proof: %d %s after %v", r.path, w.Code, w.Body.String(), time.Since(start))
+				}
+			}
+			// The contrast: with a valid proof the sign-in reaches Argon2 and waits for a slot.
+			proof := powProof(t, f.srv, "203.0.113.1", "login", f.user.Username)
+			w := powPostFrom(t, f.srv, "203.0.113.1", "/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass}, proof)
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("a sign-in with a valid proof did not reach the hash: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+// A solution is spent in the shared database: a second replica on the same database
+// refuses it, and so does the first.
+func TestPoWReplayIsRefusedAcrossReplicas(t *testing.T) {
+	f := newPoWFixture(t)
+	other, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
+	body := map[string]string{"username": f.user.Username, "password": "wrong-password-here"}
+	proof := powProof(t, f.srv, "192.0.2.10", "login", f.user.Username)
+	if w := powPostFrom(t, f.srv, "192.0.2.10", "/api/auth/login", body, proof); w.Code != http.StatusUnauthorized {
+		t.Fatalf("first use on replica A: %d %s", w.Code, w.Body.String())
+	}
+	if w := powPostFrom(t, other, "192.0.2.10", "/api/auth/login", body, proof); !isPoWRequired(w) {
+		t.Fatalf("replay on replica B: %d %s", w.Code, w.Body.String())
+	}
+	if w := powPostFrom(t, f.srv, "192.0.2.10", "/api/auth/login", body, proof); !isPoWRequired(w) {
+		t.Fatalf("replay on replica A: %d %s", w.Code, w.Body.String())
+	}
+	// A proof issued by replica B is good on replica A: they share the key.
+	proof = powProof(t, other, "192.0.2.11", "login", f.user.Username)
+	if w := powPostFrom(t, f.srv, "192.0.2.11", "/api/auth/login", body, proof); w.Code != http.StatusUnauthorized {
+		t.Fatalf("B's proof on A: %d %s", w.Code, w.Body.String())
+	}
+	var m strings.Builder
+	other.pow.WriteMetrics(&m)
+	if !strings.Contains(m.String(), `kyidentity_pow_failed_total{purpose="login",reason="replayed"} 1`) {
+		t.Fatalf("replica B did not count the replay:\n%s", m.String())
+	}
+}
+
+// Expired, wrong-route, wrong-account and forged proofs are all refused at the proof.
+func TestPoWRefusesExpiredMisdirectedAndForgedProofs(t *testing.T) {
+	f := newPoWFixture(t)
+	body := map[string]string{"username": f.user.Username, "password": f.pass}
+	post := func(ip, proof string) *httptest.ResponseRecorder {
+		return powPostFrom(t, f.srv, ip, "/api/auth/login", body, proof)
+	}
+
+	// Wrong purpose: a reset-request proof for the same account.
+	if w := post("192.0.2.20", powProof(t, f.srv, "192.0.2.20", "forgot", f.user.Username)); !isPoWRequired(w) {
+		t.Errorf("forgot proof on login: %d", w.Code)
+	}
+	// Wrong account: a challenge fetched for someone else.
+	if w := post("192.0.2.21", powProof(t, f.srv, "192.0.2.21", "login", "decoy")); !isPoWRequired(w) {
+		t.Errorf("decoy account's proof: %d", w.Code)
+	}
+	// Forged: the size lowered after signing, and a proof from another install's key.
+	c := challengeFrom(t, f.srv, "192.0.2.22", "login", f.user.Username)
+	c.MaxNumber = 1
+	if w := post("192.0.2.22", solveForged(c)); !isPoWRequired(w) {
+		t.Errorf("lowered difficulty: %d", w.Code)
+	}
+	stranger, _, _, _, _, cleanup := setupTestServerWith(t, withPoW)
+	defer cleanup()
+	if w := post("192.0.2.23", powProof(t, stranger, "192.0.2.23", "login", f.user.Username)); !isPoWRequired(w) {
+		t.Errorf("another install's proof: %d", w.Code)
+	}
+	// Expired: solved, then held past its two minutes.
+	proof := powProof(t, f.srv, "192.0.2.24", "login", f.user.Username)
+	f.srv.pow.SetClock(func() time.Time { return time.Now().Add(auth.PoWTTL + time.Second) })
+	if w := post("192.0.2.24", proof); !isPoWRequired(w) {
+		t.Errorf("expired proof: %d", w.Code)
+	}
+	f.srv.pow.SetClock(time.Now)
+	// And the genuine article still works.
+	if w := post("192.0.2.25", powProof(t, f.srv, "192.0.2.25", "login", f.user.Username)); w.Code != http.StatusOK {
+		t.Fatalf("valid proof and password: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// solveForged answers a tampered challenge honestly; only the signature can catch it.
+func solveForged(c auth.PoWChallenge) string {
+	for n := 0; ; n++ {
+		sum := sha256.Sum256([]byte(c.Salt + strconv.Itoa(n)))
+		if hex.EncodeToString(sum[:]) == c.Challenge {
+			c.MaxNumber = max(c.MaxNumber, n)
+			raw, _ := json.Marshal(auth.PoWSolution{PoWChallenge: c, Number: n})
+			return base64.RawURLEncoding.EncodeToString(raw)
+		}
+	}
+}
+
+// Bad or missing proofs never reach the lockout: three times the lockout's worth of them
+// from one address (an office network, so the per-address rate limit lets them all through)
+// leave the account unlocked there, and the owner signs straight in.
+func TestPoWBadProofsDoNotCountTowardLockout(t *testing.T) {
+	f := newPoWFixture(t, withOffice)
+	ip := "203.0.113.77" // in officeRange
+	body := map[string]string{"username": f.user.Username, "password": "wrong-password-here"}
+	for i := range store.MaxFailedLogins * 3 {
+		proof := []string{"", "garbage", powProof(t, f.srv, ip, "forgot", f.user.Username)}[i%3]
+		if w := powPostFrom(t, f.srv, ip, "/api/auth/login", body, proof); !isPoWRequired(w) {
+			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	for _, source := range []string{"", ip} {
+		if locked, err := f.store.IsAccountLocked(f.user.ID, source); err != nil || locked {
+			t.Fatalf("locked by bad proofs (source %q): %v %v", source, locked, err)
+		}
+	}
+	proof := powProof(t, f.srv, ip, "login", f.user.Username)
+	if w := powPostFrom(t, f.srv, ip, "/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass}, proof); w.Code != http.StatusOK {
+		t.Fatalf("owner after the flood of bad proofs: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Wrong passwords carried by valid proofs raise the next challenge for that account, from
+// any address, up to the ceiling and no further.
+func TestPoWDifficultyRisesWithFailuresAndStaysCapped(t *testing.T) {
+	f := newPoWFixture(t)
+	base := challengeFrom(t, f.srv, "192.0.2.40", "login", f.user.Username).MaxNumber
+	if base != 200 {
+		t.Fatalf("idle difficulty %d, want the base 200", base)
+	}
+	body := map[string]string{"username": f.user.Username, "password": "wrong-password-here"}
+	for i := range 6 {
+		ip := fmt.Sprintf("192.0.2.%d", 50+i)
+		if w := powPostFrom(t, f.srv, ip, "/api/auth/login", body, powProof(t, f.srv, ip, "login", f.user.Username)); w.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong password %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	if got := challengeFrom(t, f.srv, "192.0.2.99", "login", f.user.Username).MaxNumber; got <= base {
+		t.Fatalf("after six failures the account's challenge is %d, not above the base %d", got, base)
+	}
+	if got := challengeFrom(t, f.srv, "192.0.2.99", "login", "someone-else").MaxNumber; got != base {
+		t.Fatalf("another account from a clean address pays %d, want the base", got)
+	}
+	for range 2000 {
+		f.srv.pow.RecordFailure(f.user.Username, "192.0.2.99")
+	}
+	release := auth.Saturate()
+	got := challengeFrom(t, f.srv, "192.0.2.99", "login", f.user.Username).MaxNumber
+	release()
+	if got != f.srv.cfg.PoWCeiling {
+		t.Fatalf("under every pressure: %d, want the ceiling %d", got, f.srv.cfg.PoWCeiling)
+	}
+}
+
+// Passkey sign-in, token endpoints, userinfo, discovery, JWKS and CSRF need no proof.
+func TestPoWExemptRoutesNeedNoProof(t *testing.T) {
+	f := newPoWFixture(t, func(c *config.Config) { c.Tenancy = "multi" })
+	for _, path := range []string{"/.well-known/openid-configuration", "/.well-known/jwks.json", "/api/auth/csrf", "/oauth/userinfo", "/api/auth/hosted-passkey/enabled"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "192.0.2.60:1234"
+		w := httptest.NewRecorder()
+		f.srv.httpServer.Handler.ServeHTTP(w, req)
+		if isPoWRequired(w) || w.Code >= 500 {
+			t.Errorf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	for _, path := range []string{"/oauth/token", "/oauth/revoke", "/api/auth/mfa/webauthn/begin", "/api/auth/mfa/webauthn/verify",
+		"/api/auth/mfa/totp/verify", "/api/auth/hosted-passkey/login/begin", "/api/auth/hosted-passkey/login/finish", "/api/auth/hosted-passkey/enroll/begin"} {
+		if w := powPostFrom(t, f.srv, "192.0.2.61", path, map[string]string{}, ""); isPoWRequired(w) {
+			t.Errorf("POST %s asked for a proof", path)
+		}
+	}
+}
+
+// With the check off (KYIDENTITY_POW=off) there is no challenge and sign-in needs no proof.
+func TestPoWOffLeavesRoutesUnchanged(t *testing.T) {
+	f := newPoWFixture(t, func(c *config.Config) { c.PoWEnabled = false })
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/pow?purpose=login", nil)
+	w := httptest.NewRecorder()
+	f.srv.httpServer.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("challenge with the check off: %d", w.Code)
+	}
+	if w := powPostFrom(t, f.srv, "192.0.2.70", "/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass}, ""); w.Code != http.StatusOK {
+		t.Fatalf("sign-in with the check off: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The challenge endpoint refuses unknown purposes, and the metrics show issued work.
+func TestPoWChallengeEndpoint(t *testing.T) {
+	f := newPoWFixture(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/pow?purpose=userinfo", nil)
+	w := httptest.NewRecorder()
+	f.srv.httpServer.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown purpose: %d", w.Code)
+	}
+	c := challengeFrom(t, f.srv, "192.0.2.80", "forgot", "someone")
+	if c.ExpiresAt-time.Now().Unix() > int64(auth.PoWTTL/time.Second) || c.Purpose != "forgot" {
+		t.Fatalf("challenge %+v", c)
+	}
+	mreq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mreq.Host = "127.0.0.1"
+	mw := httptest.NewRecorder()
+	f.srv.DBMetrics().ServeHTTP(mw, mreq)
+	for _, want := range []string{`kyidentity_pow_issued_total{purpose="forgot"} 1`, `kyidentity_pow_issued_difficulty_total{purpose="forgot"} 200`, "kyidentity_pow_ceiling 3200"} {
+		if !strings.Contains(mw.Body.String(), want) {
+			t.Errorf("metrics lack %q", want)
+		}
+	}
+}
