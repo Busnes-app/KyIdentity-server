@@ -920,6 +920,14 @@ func adminRequestNoStepUp(t *testing.T, srv *Server, method, path, cookie, body 
 
 func adminRequestWithStepUp(t *testing.T, srv *Server, method, path, cookie, body, stepUp string) *httptest.ResponseRecorder {
 	t.Helper()
+	if body != "" && method == http.MethodPost {
+		if w, ok := legacyPassword(t, srv, path, json.RawMessage(body), func(p string, b any) *httptest.ResponseRecorder {
+			raw, _ := json.Marshal(b)
+			return adminRequestWithStepUp(t, srv, method, p, cookie, string(raw), stepUp)
+		}); ok {
+			return w
+		}
+	}
 	csrf := srv.middleware.IssueCSRFToken(cookie)
 	var reader *strings.Reader
 	if body == "" {

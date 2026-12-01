@@ -21,8 +21,12 @@ import (
 func interactionBrowser(t *testing.T, srv *Server) func(string, string, any) *httptest.ResponseRecorder {
 	t.Helper()
 	cookies := map[string]string{}
-	return func(method, path string, body any) *httptest.ResponseRecorder {
+	var browser func(method, path string, body any) *httptest.ResponseRecorder
+	browser = func(method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
+		if w, ok := legacyPassword(t, srv, path, body, func(p string, b any) *httptest.ResponseRecorder { return browser(method, p, b) }); ok {
+			return w
+		}
 		data, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal(err)
@@ -42,6 +46,7 @@ func interactionBrowser(t *testing.T, srv *Server) func(string, string, any) *ht
 		}
 		return r
 	}
+	return browser
 }
 
 func TestAuthorizationBrowserCookieTransport(t *testing.T) {

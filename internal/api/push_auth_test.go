@@ -95,6 +95,9 @@ func newPushFixture(t *testing.T) (*pushFixture, func()) {
 
 func (f *pushFixture) post(t *testing.T, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	if w, ok := legacyPassword(t, f.server, path, body, func(p string, b any) *httptest.ResponseRecorder { return f.post(t, p, b) }); ok {
+		return w
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)

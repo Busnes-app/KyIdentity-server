@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 )
 
@@ -48,4 +49,130 @@ func redeemLinkFrom(t *testing.T, srv *Server, ip, kind, token, password string)
 		t.Fatalf("OPAQUE registration: %v", err)
 	}
 	return anonPostFrom(t, srv, ip, "/api/auth/opaque/register/finish", map[string]any{"authority": authority, "registrationRecord": opaqueB64.EncodeToString(record)})
+}
+
+// login signs in as the browser does: OPAQUE start and finish. A wrong password still sends
+// a KE3 (it cannot verify), as a client that finishes anyway would, so the answer is 401.
+func login(t *testing.T, srv *Server, username, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	return loginWith(t, srv, "192.0.2.1", username, password, "")
+}
+
+func loginWith(t *testing.T, srv *Server, ip, username, password, interaction string) *httptest.ResponseRecorder {
+	t.Helper()
+	return opaqueSignIn(t, srv, username, password, interaction, func(path string, body any) *httptest.ResponseRecorder {
+		return anonPostFrom(t, srv, ip, path, body)
+	})
+}
+
+// upgradeFixturePassword gives a fixture account created with a legacy Argon2id hash its
+// OPAQUE record the first time the test uses its right password, as the legacy upgrade
+// would. A wrong password changes nothing.
+func upgradeFixturePassword(t *testing.T, srv *Server, username, password string) {
+	t.Helper()
+	u, err := srv.store.GetUserByUsername(username)
+	if err != nil || u == nil || u.PasswordHash == "" {
+		return
+	}
+	if ok, _ := auth.VerifyPassword(password, u.PasswordHash); !ok {
+		return
+	}
+	registerFixturePassword(t, srv, u.ID, password)
+}
+
+// registerFixturePassword stores an OPAQUE record for password directly, without a link.
+func registerFixturePassword(t *testing.T, srv *Server, userID, password string) {
+	t.Helper()
+	record, err := testOpaque.Register([]byte(password), func(req []byte) ([]byte, error) {
+		return srv.opaque.RegistrationResponse([]byte(userID), req)
+	})
+	if err == nil {
+		err = srv.store.SetOpaqueRecord(userID, opaque.Version, record)
+	}
+	if err != nil {
+		t.Fatalf("fixture OPAQUE record: %v", err)
+	}
+}
+
+// opaqueSignIn is login through the caller's own transport (a browser with its cookie jar,
+// a fixture's post), for tests that sent {username, password} to the removed /api/auth/login.
+func opaqueSignIn(t *testing.T, srv *Server, username, password, interaction string, post func(path string, body any) *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	upgradeFixturePassword(t, srv, username, password)
+	var refused *httptest.ResponseRecorder
+	var handle string
+	ke3, err := testOpaque.Login([]byte(password), func(ke1 []byte) ([]byte, error) {
+		w := post("/api/auth/opaque/login/start", map[string]string{"username": username, "ke1": opaqueB64.EncodeToString(ke1)})
+		if w.Code != http.StatusOK {
+			refused = w
+			return nil, errStopExchange
+		}
+		var out struct{ Handle, KE2 string }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("login/start answer: %v", err)
+		}
+		handle = out.Handle
+		return opaqueB64.DecodeString(out.KE2)
+	})
+	if refused != nil {
+		return refused
+	}
+	if errors.Is(err, opaque.ErrAuth) {
+		ke3 = make([]byte, 64)
+	} else if err != nil {
+		t.Fatalf("OPAQUE sign-in: %v", err)
+	}
+	return post("/api/auth/opaque/login/finish", map[string]string{"handle": handle, "ke3": opaqueB64.EncodeToString(ke3), "interaction": interaction})
+}
+
+// legacyPassword lets a test transport keep sending {username, password} to the removed
+// /api/auth/login, or {password, ...} to /api/auth/step-up: it runs the OPAQUE exchange
+// through that same transport instead. The server never sees the password either way.
+func legacyPassword(t *testing.T, srv *Server, path string, body any, post func(string, any) *httptest.ResponseRecorder) (*httptest.ResponseRecorder, bool) {
+	t.Helper()
+	if path != "/api/auth/login" && path != "/api/auth/step-up" {
+		return nil, false
+	}
+	fields := map[string]any{}
+	raw, _ := json.Marshal(body)
+	password, ok := "", json.Unmarshal(raw, &fields) == nil
+	if ok {
+		password, ok = fields["password"].(string)
+	}
+	if path == "/api/auth/login" {
+		if !ok {
+			return post("/api/auth/opaque/login/start", body), true
+		}
+		username, _ := fields["username"].(string)
+		interaction, _ := fields["interaction"].(string)
+		return opaqueSignIn(t, srv, username, password, interaction, post), true
+	}
+	if !ok {
+		return nil, false
+	}
+	delete(fields, "password")
+	var refused *httptest.ResponseRecorder
+	ke3, err := testOpaque.Login([]byte(password), func(ke1 []byte) ([]byte, error) {
+		w := post("/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(ke1)})
+		if w.Code != http.StatusOK {
+			refused = w
+			return nil, errStopExchange
+		}
+		var out struct{ Handle, KE2 string }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("step-up/start answer: %v", err)
+		}
+		fields["handle"] = out.Handle
+		return opaqueB64.DecodeString(out.KE2)
+	})
+	if refused != nil {
+		return refused, true
+	}
+	if errors.Is(err, opaque.ErrAuth) {
+		ke3 = make([]byte, 64)
+	} else if err != nil {
+		t.Fatalf("OPAQUE step-up: %v", err)
+	}
+	fields["ke3"] = opaqueB64.EncodeToString(ke3)
+	return post(path, fields), true
 }

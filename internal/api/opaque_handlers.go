@@ -156,22 +156,28 @@ type opaqueProver struct {
 	store *store.Store
 	op    *opaque.Server
 	key   []byte
-	// failed is told of a sign-in whose proof failed, for the proof of work's per-account
-	// difficulty and the spray signal (requirePoW sees only login/start, which never fails).
-	failed func(r *http.Request, account string)
+	// attempted counts a sign-in as failed from its start, for the proof of work's
+	// difficulty and the spray signal: from KE2 alone the client learns whether its guess
+	// was right, so an attacker never needs to finish. proved takes it back.
+	attempted, proved func(r *http.Request, account string)
 }
 
 func (s *Server) prover() *opaqueProver {
-	p := &opaqueProver{store: s.store, op: s.opaque, key: s.cfg.EncryptionKey, failed: func(*http.Request, string) {}}
+	none := func(*http.Request, string) {}
+	p := &opaqueProver{store: s.store, op: s.opaque, key: s.cfg.EncryptionKey, attempted: none, proved: none}
 	if s.pow != nil {
-		p.failed = func(r *http.Request, account string) {
+		p.attempted = func(r *http.Request, account string) {
 			s.pow.RecordFailure(account, s.middleware.rateLimitIP(r))
-			if account == "" {
-				return
-			}
 			hash, domain := s.pow.SprayName(account)
 			if err := s.store.RecordLoginSpray(hash, domain, time.Now(), sprayRowLimit); err != nil {
-				log.Printf("proof of work: recording a failed sign-in for the spray signal: %v", err)
+				log.Printf("proof of work: recording a sign-in for the spray signal: %v", err)
+			}
+		}
+		p.proved = func(r *http.Request, account string) {
+			s.pow.Forgive(account, s.middleware.rateLimitIP(r))
+			hash, _ := s.pow.SprayName(account)
+			if err := s.store.ForgetLoginSpray(hash); err != nil {
+				log.Printf("proof of work: clearing a proven sign-in from the spray signal: %v", err)
 			}
 		}
 	}

@@ -14,11 +14,6 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
-func login(t *testing.T, srv *Server, username, password string) *httptest.ResponseRecorder {
-	t.Helper()
-	return anonPost(t, srv, "/api/auth/login", map[string]string{"username": username, "password": password})
-}
-
 func tokenFromLink(t *testing.T, body []byte) string {
 	t.Helper()
 	var out struct {

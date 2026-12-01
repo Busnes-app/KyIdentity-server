@@ -332,7 +332,17 @@ func (p *PoW) add(key string, n float64) {
 			p.meters[key] = m
 		}
 	}
-	m.v, m.t = m.at(now)+n, now
+	m.v, m.t = max(m.at(now)+n, 0), now
+}
+
+// Forgive takes back one RecordFailure for a sign-in that then proved its password: an
+// OPAQUE sign-in counts as failed from its start, because its answer alone tells the client
+// whether the guess was right.
+func (p *PoW) Forgive(account, addr string) {
+	p.add("addr:"+addr, -1)
+	if b := PoWAccountBinding(account); b != "" {
+		p.add("acct:"+b, -1)
+	}
 }
 
 func (p *PoW) value(key string) float64 {

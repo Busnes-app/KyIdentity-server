@@ -127,6 +127,7 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		}
 		proving = nil
 	}
+	p.attempted(r, req.Username)
 	handle, ke2, err := p.start(proving, req.Username, "login", ke1)
 	if errors.Is(err, opaque.ErrInput) {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
@@ -172,7 +173,6 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		}
 	}
 	if user == nil {
-		p.failed(r, account)
 		h.audit.Observe("auth.login", userID, account, userID, "user", ip, ua, "failure", map[string]any{"reason": "invalid_password"})
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
@@ -180,6 +180,7 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 	if rerr := h.store.ReleaseFailedLogin(user.ID, h.middleware.rateLimitIP(r)); rerr != nil {
 		log.Printf("releasing a sign-in attempt for %s: %v", user.ID, rerr)
 	}
+	p.proved(r, account)
 	h.afterPrimary(w, r, user, req.Interaction)
 }
 
