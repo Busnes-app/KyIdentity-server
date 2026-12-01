@@ -41,8 +41,11 @@ that needs a session.
 
    ```json
    {"algorithm":"SHA-256","purpose":"login","salt":"<32 hex>","challenge":"<64 hex>",
-    "maxnumber":25000,"expires_at":1796140000,"signature":"<64 hex>"}
+    "maxnumber":25000,"expires_at":1796140000,"signature":"<64 hex>","expires_in":120}
    ```
+
+   `busy` (true when `maxnumber` is at least `KYIDENTITY_POW_BUSY`) and `expires_in`
+   (seconds) are display hints outside the signature. A client may send them back or not.
 
    `404` means the check is off on this server: send the request without a proof.
    The challenge endpoint is rate limited per address (60, then 1 a second).
@@ -57,7 +60,31 @@ that needs a session.
    as a failed sign-in. If the spent-challenge store is down, the answer is `503` with
    `Retry-After`.
 
-The browser does all of this in `apiRequest(path, {pow: {purpose, account}})`.
+## In the browser
+
+Each protected form opens a `PoWSession` (`usePoW` in `web/src/pow.ts`) as soon as it can
+name the account: on page load for link, recovery and sign-up pages, and after a 400 ms
+pause in typing the username for sign-in and forgot-password. The Web Worker usually
+finishes before the user does. Submitting takes the proof, waiting for it if needed, and a
+fresh solve starts at once for the next attempt. Fifteen seconds before a challenge expires,
+solved or still solving, the page fetches a new one and starts again.
+
+- **Not busy:** nothing is shown. A submit that waits more than a second shows "Checking
+  this browser…" in the form's status line.
+- **Busy:** `PoWCheck` shows "Checking your connection, this takes a few seconds while we're
+  busy" with a labelled progress bar. The submit button gets `aria-disabled="true"` and
+  `aria-describedby` pointing at the check, and the form gets `aria-busy="true"`. The button
+  stays focusable, so keyboard users are never trapped, and pressing it sends nothing. The
+  form's `role="status"` live region announces the start, each quarter searched and "Check
+  complete". Focus is not moved when it ends. With reduced motion nothing animates.
+- **Failure:** the error is shown with a "Try the check again" button.
+- **JavaScript off:** the page says JavaScript is required.
+
+The held button is only a hint. The server refuses a request without a valid proof
+whatever the page shows.
+
+Screenshots (headless Chrome, `web/e2e/pow-browser.mjs`): [not busy](ui-pow-2026-12-01/pow-invisible.png),
+[busy](ui-pow-2026-12-01/pow-busy.png), [busy, done](ui-pow-2026-12-01/pow-busy-done.png).
 
 ## Difficulty
 
@@ -89,8 +116,9 @@ with the worst case twice that.
 | `KYIDENTITY_POW` | `on` | `off` turns the check off: no challenge endpoint, no header needed. |
 | `KYIDENTITY_POW_BASE` | `25000` | Puzzle size with no pressure. |
 | `KYIDENTITY_POW_CEILING` | `300000` | Largest puzzle; at most 2,000,000 and not below the base. |
+| `KYIDENTITY_POW_BUSY` | `100000` | From this size a challenge is marked busy and the page shows the visible check. Default: two doublings above the base. Set it above the ceiling to never show it, or equal to the base to always show it. |
 
-Replicas must agree on all three; they are part of the shared configuration check.
+Replicas must agree on all four; they are part of the shared configuration check.
 
 ## Keys and state
 
@@ -109,7 +137,7 @@ On the loopback metrics listener (`KYIDENTITY_DB_METRICS_PORT`, see
 - `kyidentity_pow_solved_total{purpose}`.
 - `kyidentity_pow_failed_total{purpose,reason}`. The reasons are `missing`, `malformed`,
   `purpose`, `signature`, `expired` (the expiry count), `work` and `replayed`.
-- `kyidentity_pow_base` and `kyidentity_pow_ceiling`.
+- `kyidentity_pow_base`, `kyidentity_pow_ceiling` and `kyidentity_pow_busy`.
 
 ## Clients outside the browser
 

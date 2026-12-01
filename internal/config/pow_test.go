@@ -12,7 +12,7 @@ func TestLoadPoW(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.PoWEnabled || cfg.PoWBase != DefaultPoWBase || cfg.PoWCeiling != DefaultPoWCeiling {
+	if !cfg.PoWEnabled || cfg.PoWBase != DefaultPoWBase || cfg.PoWCeiling != DefaultPoWCeiling || cfg.PoWBusy != DefaultPoWBusy {
 		t.Fatalf("defaults: %v %d %d", cfg.PoWEnabled, cfg.PoWBase, cfg.PoWCeiling)
 	}
 	t.Setenv("KYIDENTITY_POW", "off")
@@ -21,10 +21,11 @@ func TestLoadPoW(t *testing.T) {
 	if cfg, err = Load(); err != nil || cfg.PoWEnabled || cfg.PoWBase != 5000 || cfg.PoWCeiling != 80000 {
 		t.Fatalf("tuned: %+v %v", cfg, err)
 	}
-	for _, bad := range [][3]string{{"no", "", ""}, {"on", "0", ""}, {"on", "x", ""}, {"on", "90000", "80000"}, {"on", "", "999999999"}} {
+	for _, bad := range [][4]string{{"no", "", ""}, {"on", "0", ""}, {"on", "x", ""}, {"on", "90000", "80000"}, {"on", "", "999999999"}, {"on", "25000", "", "100"}} {
 		t.Setenv("KYIDENTITY_POW", bad[0])
 		t.Setenv("KYIDENTITY_POW_BASE", bad[1])
 		t.Setenv("KYIDENTITY_POW_CEILING", bad[2])
+		t.Setenv("KYIDENTITY_POW_BUSY", bad[3])
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "KYIDENTITY_POW") {
 			t.Errorf("%v: err = %v, want a startup failure naming the variable", bad, err)
 		}

@@ -32,7 +32,7 @@ A script or test harness that posts to `/api/auth/login`, `/api/auth/activate`,
 `/api/auth/password/*`, `/api/auth/mfa/recovery/verify` or the activation-resend and
 termination routes now gets `428 pow_required` until it sends a solved challenge in
 `KyIdentity-PoW`. Add a solver to it, or start the server it tests with `KYIDENTITY_POW=off`.
-On PostgreSQL the three new settings join the shared configuration, so set them the same
+On PostgreSQL the four new settings join the shared configuration, so set them the same
 on every replica. A first start after the upgrade records them.
 
 ## Queued MFA resets

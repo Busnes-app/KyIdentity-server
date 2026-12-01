@@ -28,7 +28,7 @@ func memSpent() PoWSpender {
 }
 
 func newTestPoW() *PoW {
-	p := NewPoW([]byte("unit-test-pow-key-unit-test-pow!"), 500, 4000, memSpent())
+	p := NewPoW([]byte("unit-test-pow-key-unit-test-pow!"), 500, 4000, 2000, memSpent())
 	p.load = func() (int, int, int) { return 0, 0, 8 }
 	start := time.Now()
 	p.now = func() time.Time { return start }
@@ -129,7 +129,7 @@ func TestPoWRefusals(t *testing.T) {
 		t.Errorf("shrunk difficulty: %q", got)
 	}
 	// Signed with another key.
-	other := NewPoW([]byte("another-install-another-pow-key!"), 500, 4000, memSpent())
+	other := NewPoW([]byte("another-install-another-pow-key!"), 500, 4000, 2000, memSpent())
 	other.load = p.load
 	oc, _ := other.Issue("login", "alice", "192.0.2.1")
 	if got := reason(p.Verify(ctx, SolvePoWForTest(t, oc), "login", "alice")); got != "signature" {
@@ -177,7 +177,7 @@ func TestPoWSpentStoreFailureIsNotARefusal(t *testing.T) {
 // The size rises with Argon2 slot pressure, failures from the address and against the
 // account, and the rate of mail sends, and never passes the ceiling.
 func TestPoWDifficultyRisesUnderPressureAndStaysCapped(t *testing.T) {
-	p := NewPoW([]byte("unit-test-pow-key-unit-test-pow!"), 1000, 64_000, memSpent())
+	p := NewPoW([]byte("unit-test-pow-key-unit-test-pow!"), 1000, 64_000, 8000, memSpent())
 	inUse, waiting := 0, 0
 	p.load = func() (int, int, int) { return inUse, waiting, 8 }
 	start := time.Now()

@@ -83,7 +83,7 @@ func NewServer(
 
 	if cfg.PoWEnabled {
 		// Its own key, derived like the other purpose keys, so every replica holds it.
-		srv.pow = auth.NewPoW(crypto.DeriveKey(cfg.EncryptionKey, "kyidentity:pow/1"), cfg.PoWBase, cfg.PoWCeiling, s.SpendPoW)
+		srv.pow = auth.NewPoW(crypto.DeriveKey(cfg.EncryptionKey, "kyidentity:pow/1"), cfg.PoWBase, cfg.PoWCeiling, cfg.PoWBusy, s.SpendPoW)
 	}
 	mux := srv.routes()
 	srv.mux = mux

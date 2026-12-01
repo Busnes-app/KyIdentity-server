@@ -7,6 +7,8 @@ import type { User } from '../types';
 import { ScanFace, RefreshCw, AlertCircle, LogIn } from 'lucide-react';
 import { AuthFrame } from './AuthFrame';
 import { hostedPasskeyLogin } from '../hostedPasskey';
+import { usePoW } from '../pow';
+import { PoWCheck, heldButton } from './PoWCheck';
 
 interface LoginViewProps {
   onLoginSuccess: (user: User) => void;
@@ -60,24 +62,27 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [matchDigits, setMatchDigits] = useState('');
   const [forgot, setForgot] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
-  // The proof-of-work check is solving (pow.ts); shown in the status line under the form.
-  const [checking, setChecking] = useState(false);
 
   // return_to is only ever a same-origin path (the server sends the /oauth/authorize URL
   // it was asked for). Following anything else would bounce the user off the trusted
   // sign-in origin the moment they authenticate, which is a phisher's ideal ending.
   const returnTo = sameOriginPath(new URLSearchParams(window.location.search).get('return_to'));
 
+  // Proof of work for each form, solved while the user types (pow.ts).
+  const loginPoW = usePoW('login', !mfaRequired && !forgot && !authorizationRestarted, username);
+  const forgotPoW = usePoW('forgot', forgot && !forgotSent, username);
+  const recoveryPoW = usePoW('recovery', mfaRequired && mfaMode === 'recovery');
+
   // The answer is the same whether or not the account exists or mail is configured.
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username) return;
+    if (!username || forgotPoW.blocked) return;
     setLoading(true);
     setError(null);
     try {
       await apiJson('/api/auth/password/forgot', parseSuccess, {
         method: 'POST', body: JSON.stringify({ identifier: username }),
-        pow: { purpose: 'forgot', account: username, onSolving: setChecking },
+        proof: forgotPoW.take,
       });
       setForgotSent(true);
     } catch (err) {
@@ -89,7 +94,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username || !password) return;
+    if (!username || !password || loginPoW.blocked) return;
 
     setLoading(true);
     setError(null);
@@ -98,7 +103,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       const resp = await apiJson('/api/auth/login', parseAuthStep, {
         method: 'POST',
         body: JSON.stringify({ username, password, interaction: interaction ?? '' }),
-        pow: { purpose: 'login', account: username, onSolving: setChecking },
+        proof: loginPoW.take,
       });
 
       if (resp.mfaRequired) {
@@ -275,7 +280,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
   const handleRecoverySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recoveryCode) return;
+    if (!recoveryCode || recoveryPoW.blocked) return;
 
     setLoading(true);
     setError(null);
@@ -284,7 +289,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       const resp = await apiJson('/api/auth/mfa/recovery/verify', parseAuthStep, {
         method: 'POST',
         body: JSON.stringify({ mfaToken, code: recoveryCode }),
-        pow: { purpose: 'recovery', onSolving: setChecking },
+        proof: recoveryPoW.take,
       });
       if (resp.success) {
         finishLogin(resp.user, resp.restartAuthorization);
@@ -328,7 +333,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       )}
 
       {!mfaRequired && forgot && (
-        <form onSubmit={handleForgotSubmit} aria-busy={loading}>
+        <form onSubmit={handleForgotSubmit} aria-busy={loading || forgotPoW.blocked}>
           <h2>Reset your password</h2>
           {forgotSent ? (
             <p className="ky-auth-note">If that account exists and mail delivery is set up, a reset link is on its way and stays valid for 30 minutes. Otherwise ask an administrator for a link.</p>
@@ -339,8 +344,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                 <label htmlFor="forgot-identifier">Username or email</label>
                 <input id="forgot-identifier" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus required />
               </div>
-              <p className="ky-auth-check" role="status" aria-live="polite">{checking ? 'Checking this browser…' : ''}</p>
-              <button type="submit" className="ky-auth-submit" disabled={loading}>{loading ? spinner : 'Send reset link'}</button>
+              <PoWCheck state={forgotPoW.state} onRetry={forgotPoW.retry} action="send the link" />
+              <button type="submit" className="ky-auth-submit" disabled={loading} {...heldButton(forgotPoW.blocked)}>{loading ? spinner : 'Send reset link'}</button>
             </>
           )}
           <button type="button" className="ky-auth-link" onClick={() => { setForgot(false); setForgotSent(false); setError(null); }}>Back to sign in</button>
@@ -348,7 +353,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       )}
 
       {!mfaRequired && !forgot && (
-        <form onSubmit={handlePasswordSubmit} aria-busy={loading}>
+        <form onSubmit={handlePasswordSubmit} aria-busy={loading || loginPoW.blocked}>
           {interaction && <h2>Verify your sign-in</h2>}
           {interactionDetails && <p className="ky-auth-note">Continue to {interactionDetails.appName}. {interactionDetails.requiresPasskey ? 'Use your password and an enrolled passkey. Other factors do not meet this request.' : interactionDetails.requiresMFA ? 'Use your password and an enrolled authenticator or passkey. Recovery codes do not meet this request.' : 'Enter your password and complete any enrolled second factor.'}</p>}
           <div className="ky-auth-field">
@@ -377,8 +382,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
               required
             />
           </div>
-          <p className="ky-auth-check" role="status" aria-live="polite">{checking ? 'Checking this browser…' : ''}</p>
-          <button type="submit" className="ky-auth-submit" disabled={loading || Boolean(interaction && !interactionDetails)}>
+          <PoWCheck state={loginPoW.state} onRetry={loginPoW.retry} action="sign in" />
+          <button type="submit" className="ky-auth-submit" disabled={loading || Boolean(interaction && !interactionDetails)} {...heldButton(loginPoW.blocked)}>
             {loading ? spinner : <LogIn aria-hidden="true" />}
             <span>Sign in</span>
           </button>
@@ -463,7 +468,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       )}
 
       {mfaRequired && mfaMode === 'recovery' && (
-        <form onSubmit={handleRecoverySubmit} aria-busy={loading}>
+        <form onSubmit={handleRecoverySubmit} aria-busy={loading || recoveryPoW.blocked}>
           <h2>Use a recovery code</h2>
           <p className="ky-auth-note">Each code works once.</p>
           <div className="ky-auth-field">
@@ -482,8 +487,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
               required
             />
           </div>
-          <p className="ky-auth-check" role="status" aria-live="polite">{checking ? 'Checking this browser…' : ''}</p>
-          <button type="submit" className="ky-auth-submit" disabled={loading || !recoveryCode}>
+          <PoWCheck state={recoveryPoW.state} onRetry={recoveryPoW.retry} />
+          <button type="submit" className="ky-auth-submit" disabled={loading || !recoveryCode} {...heldButton(recoveryPoW.blocked)}>
             {loading ? spinner : 'Continue'}
           </button>
           <div className="mfa-alt-links">

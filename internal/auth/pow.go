@@ -55,6 +55,10 @@ type PoWChallenge struct {
 	MaxNumber int    `json:"maxnumber"`
 	ExpiresAt int64  `json:"expires_at"`
 	Signature string `json:"signature"`
+	// Busy and ExpiresIn (seconds) are display hints, outside the signature: the page shows a
+	// visible check while busy, and fetches a fresh challenge before this one expires.
+	Busy      bool `json:"busy,omitempty"`
+	ExpiresIn int  `json:"expires_in,omitempty"`
 }
 
 // PoWSolution is a challenge plus its answer, sent base64url JSON in the KyIdentity-PoW header.
@@ -76,11 +80,11 @@ type PoWSpender func(ctx context.Context, salt string, until time.Time) (bool, e
 
 // PoW issues and checks challenges and keeps the pressure signals and metrics of this replica.
 type PoW struct {
-	key           []byte
-	base, ceiling int
-	spend         PoWSpender
-	now           func() time.Time
-	load          func() (inUse, waiting, slots int)
+	key                 []byte
+	base, ceiling, busy int
+	spend               PoWSpender
+	now                 func() time.Time
+	load                func() (inUse, waiting, slots int)
 
 	mu     sync.Mutex
 	meters map[string]*powMeter
@@ -89,9 +93,10 @@ type PoW struct {
 	failed                     map[string]*atomic.Int64 // purpose|reason
 }
 
-// NewPoW takes a key used for nothing else, the puzzle bounds and the shared spent store.
-func NewPoW(key []byte, base, ceiling int, spend PoWSpender) *PoW {
-	p := &PoW{key: key, base: base, ceiling: ceiling, spend: spend, now: time.Now, load: ArgonLoad,
+// NewPoW takes a key used for nothing else, the puzzle bounds, the size from which a challenge
+// is marked busy, and the shared spent store.
+func NewPoW(key []byte, base, ceiling, busy int, spend PoWSpender) *PoW {
+	p := &PoW{key: key, base: base, ceiling: ceiling, busy: busy, spend: spend, now: time.Now, load: ArgonLoad,
 		meters: map[string]*powMeter{}, issued: map[string]*atomic.Int64{}, issuedWork: map[string]*atomic.Int64{},
 		solved: map[string]*atomic.Int64{}, failed: map[string]*atomic.Int64{}}
 	for _, purpose := range PoWPurposes {
@@ -129,7 +134,7 @@ func (p *PoW) Issue(purpose, account, addr string) (*PoWChallenge, error) {
 		return nil, err
 	}
 	c := &PoWChallenge{Algorithm: "SHA-256", Purpose: purpose, Salt: hex.EncodeToString(salt), MaxNumber: max,
-		ExpiresAt: p.now().Add(PoWTTL).Unix()}
+		ExpiresAt: p.now().Add(PoWTTL).Unix(), Busy: max >= p.busy, ExpiresIn: int(PoWTTL / time.Second)}
 	c.Challenge = powHash(c.Salt, int(n.Int64()))
 	c.Signature = p.sign(c, account)
 	p.issued[purpose].Add(1)
@@ -354,7 +359,7 @@ func (p *PoW) WriteMetrics(w io.Writer) {
 			fmt.Fprintf(w, "kyidentity_pow_failed_total{purpose=%q,reason=%q} %d\n", purpose, r, p.failed[purpose+"|"+r].Load())
 		}
 	}
-	fmt.Fprintf(w, "kyidentity_pow_base %d\nkyidentity_pow_ceiling %d\n", p.base, p.ceiling)
+	fmt.Fprintf(w, "kyidentity_pow_base %d\nkyidentity_pow_ceiling %d\nkyidentity_pow_busy %d\n", p.base, p.ceiling, p.busy)
 }
 
 // SetClock replaces the clock, for tests that need a challenge to expire.

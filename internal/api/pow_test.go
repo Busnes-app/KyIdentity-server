@@ -22,7 +22,9 @@ import (
 )
 
 // Small puzzles keep the brute force in these tests quick.
-func withPoW(c *config.Config) { c.PoWEnabled, c.PoWBase, c.PoWCeiling = true, 200, 3200 }
+func withPoW(c *config.Config) {
+	c.PoWEnabled, c.PoWBase, c.PoWCeiling, c.PoWBusy = true, 200, 3200, 800
+}
 
 type powFixture struct {
 	srv   *Server
@@ -252,9 +254,10 @@ func TestPoWBadProofsDoNotCountTowardLockout(t *testing.T) {
 // any address, up to the ceiling and no further.
 func TestPoWDifficultyRisesWithFailuresAndStaysCapped(t *testing.T) {
 	f := newPoWFixture(t)
-	base := challengeFrom(t, f.srv, "192.0.2.40", "login", f.user.Username).MaxNumber
-	if base != 200 {
-		t.Fatalf("idle difficulty %d, want the base 200", base)
+	idle := challengeFrom(t, f.srv, "192.0.2.40", "login", f.user.Username)
+	base := idle.MaxNumber
+	if base != 200 || idle.Busy || idle.ExpiresIn != 120 {
+		t.Fatalf("idle challenge %+v, want the base 200, not busy, 120 s", idle)
 	}
 	body := map[string]string{"username": f.user.Username, "password": "wrong-password-here"}
 	for i := range 6 {
@@ -273,10 +276,14 @@ func TestPoWDifficultyRisesWithFailuresAndStaysCapped(t *testing.T) {
 		f.srv.pow.RecordFailure(f.user.Username, "192.0.2.99")
 	}
 	release := auth.Saturate()
-	got := challengeFrom(t, f.srv, "192.0.2.99", "login", f.user.Username).MaxNumber
+	c := challengeFrom(t, f.srv, "192.0.2.99", "login", f.user.Username)
 	release()
-	if got != f.srv.cfg.PoWCeiling {
-		t.Fatalf("under every pressure: %d, want the ceiling %d", got, f.srv.cfg.PoWCeiling)
+	if c.MaxNumber != f.srv.cfg.PoWCeiling || !c.Busy {
+		t.Fatalf("under every pressure: %d busy=%v, want the ceiling %d, busy", c.MaxNumber, c.Busy, f.srv.cfg.PoWCeiling)
+	}
+	// Busy is only a display hint: a solved busy challenge works like any other.
+	if w := powPostFrom(t, f.srv, "192.0.2.99", "/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass}, solvePoW(t, c)); w.Code != http.StatusOK {
+		t.Fatalf("busy challenge solved: %d %s", w.Code, w.Body.String())
 	}
 }
 

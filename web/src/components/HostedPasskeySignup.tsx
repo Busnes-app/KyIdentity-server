@@ -4,6 +4,8 @@ import { hostedPasskeyLogin } from '../hostedPasskey';
 import { parseBeginRegistration, parseSuccess } from '../parsers';
 import { createPasskey, isPasskeySupported } from '../webauthn';
 import { AuthFrame } from './AuthFrame';
+import { usePoW } from '../pow';
+import { PoWCheck, heldButton } from './PoWCheck';
 
 export function HostedPasskeySignup() {
   const [grant, setGrant] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('grant') ?? '');
@@ -11,12 +13,15 @@ export function HostedPasskeySignup() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const supported = isPasskeySupported();
+  // The finish activates the account, so it carries a proof, solved while the page is open.
+  const pow = usePoW('hosted_signup', Boolean(grant) && supported && !address);
 
   useEffect(() => {
     if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
   }, []);
 
   async function enroll() {
+    if (pow.blocked) return;
     setBusy(true);
     setError('');
     try {
@@ -26,7 +31,7 @@ export function HostedPasskeySignup() {
       const registration = await createPasskey(options);
       await apiJson('/api/auth/hosted-passkey/enroll/finish', parseSuccess, {
         method: 'POST', body: JSON.stringify({ grant, ...registration }),
-        pow: { purpose: 'hosted_signup' },
+        proof: pow.take,
       });
       setGrant('');
       setAddress(options.username);
@@ -66,7 +71,8 @@ export function HostedPasskeySignup() {
         ) : grant && supported ? (
           <>
             <p className="ky-auth-note">Use your device’s screen lock or security key to set up sign-in for your new address.</p>
-            <button className="ky-auth-submit" type="button" onClick={enroll} disabled={busy}>
+            <PoWCheck state={pow.state} onRetry={pow.retry} action="create your passkey" />
+            <button className="ky-auth-submit" type="button" onClick={enroll} disabled={busy} {...heldButton(pow.blocked)}>
               {busy ? 'Creating passkey…' : 'Create passkey'}
             </button>
           </>
