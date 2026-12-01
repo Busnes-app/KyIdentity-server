@@ -87,6 +87,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid_request","error_description":"Malformed JSON body"}`, http.StatusBadRequest)
 		return
 	}
+	if !h.middleware.allowLogin(r, req.Username) {
+		rateLimited(w)
+		return
+	}
 
 	ip := h.middleware.ClientIP(r)
 	ua := r.UserAgent()

@@ -335,11 +335,12 @@ func TestSuitePeerRefusals(t *testing.T) {
 func TestSuiteRateLimitedPerClient(t *testing.T) {
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
+	freeze(srv)
 	// A fresh source address per request, so only the per-client bucket can trip.
 	limited := false
-	for i := 0; i < 200 && !limited; i++ {
+	for i := 0; i <= appClientBurst && !limited; i++ {
 		req := httptest.NewRequest("GET", "/api/suite/apps", nil)
-		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:1234", i)
+		req.RemoteAddr = fmt.Sprintf("198.51.%d.%d:1234", i/250, i%250)
 		req.SetBasicAuth("kycalendar", "cal-secret")
 		rr := httptest.NewRecorder()
 		srv.httpServer.Handler.ServeHTTP(rr, req)
@@ -620,10 +621,11 @@ func TestSuitePeople(t *testing.T) {
 func TestSuitePeopleRateLimitedPerClient(t *testing.T) {
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
+	freeze(srv)
 	limited := false
-	for i := 0; i < 200 && !limited; i++ {
+	for i := 0; i <= appClientBurst && !limited; i++ {
 		req := httptest.NewRequest("GET", "/api/suite/people?sub=x&q=ab", nil)
-		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:1234", i)
+		req.RemoteAddr = fmt.Sprintf("198.51.%d.%d:1234", i/250, i%250)
 		req.SetBasicAuth("kycalendar", "cal-secret")
 		rr := httptest.NewRecorder()
 		srv.httpServer.Handler.ServeHTTP(rr, req)

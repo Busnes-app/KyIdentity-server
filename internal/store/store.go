@@ -36,6 +36,9 @@ type Store struct {
 	migrationKey int64
 	// free is the Postgres pool without the writer lock (atomicDB); nil on SQLite.
 	free *sql.DB
+	// probe is readiness's own connection, so a full pool or a lock queue reads as busy,
+	// never as unready; nil on SQLite and in read-only inspection.
+	probe *sql.DB
 	// path is what New was given; tests open more handles on it as replicas.
 	path string
 }
@@ -110,11 +113,14 @@ func newSQLite(dbPath string) (*Store, error) {
 
 func (s *Store) Close() error {
 	if s.postgres {
-		var free error
+		var free, probe error
 		if s.free != nil {
 			free = s.free.Close()
 		}
-		return errors.Join(free, s.rdb.Close(), s.db.Close())
+		if s.probe != nil {
+			probe = s.probe.Close()
+		}
+		return errors.Join(free, probe, s.rdb.Close(), s.db.Close())
 	}
 	if s.rdb != s.db {
 		_ = s.rdb.Close()
@@ -1189,7 +1195,7 @@ func (s *Store) CreateSession(sess *Session) error {
 }
 
 func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, browserHash string) error {
-	tx, err := s.beginUserWrite(sess.UserID)
+	tx, err := s.beginSignInWrite(sess.UserID)
 	if err != nil {
 		return err
 	}
@@ -2675,7 +2681,7 @@ func revokeClientTokensTx(tx *sql.Tx, clientID string, now time.Time) error {
 
 // Authorization Codes
 func (s *Store) CreateAuthorizationCode(code *AuthorizationCode) error {
-	tx, err := s.beginUserWrite(code.UserID)
+	tx, err := s.beginSignInWrite(code.UserID)
 	if err != nil {
 		return err
 	}
@@ -2748,7 +2754,7 @@ func (s *Store) DeleteExpiredAuthorizationCodes() error {
 
 // Issued Tokens (revocation registry)
 func (s *Store) RecordIssuedToken(t *IssuedToken) error {
-	tx, err := s.beginUserWrite(t.UserID)
+	tx, err := s.beginSignInWrite(t.UserID)
 	if err != nil {
 		return err
 	}
@@ -3228,15 +3234,20 @@ func spendMFATokensTx(tx *sql.Tx, now time.Time, userID string) error {
 // PingContext proves the database is reachable and readable within the caller's deadline.
 // It reads the table every login touches, so a volume that has gone read-only or vanished
 // fails here rather than at the next sign-in. On Postgres it also fails while the server
-// cannot take writes (a standby, or a primary set read-only), so readiness follows failover.
+// cannot take writes (a standby, or a primary set read-only), so readiness follows failover,
+// on a connection of its own that no request or writer lock queue holds.
 func (s *Store) PingContext(ctx context.Context) error {
+	db := s.db
+	if s.probe != nil {
+		db = s.probe
+	}
 	if s.postgres {
-		if err := s.db.PingContext(ctx); err != nil {
+		if err := db.PingContext(ctx); err != nil {
 			return err
 		}
 	}
 	var n int
-	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE status = 'active' LIMIT 1`).Scan(&n)
+	return db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE status = 'active' LIMIT 1`).Scan(&n)
 }
 
 // ConsumeDeviceSignOnJTI records a device assertion id once. A second call for the

@@ -184,7 +184,8 @@ Everything KyIdentity needs to keep secret lives in its data volume (`/data` in 
 
 - Username and password, sent to the server over the TLS proxy and checked against an Argon2id hash (64 MiB, 3 iterations, parallelism 4, 16-byte salt). Passwords are 12 to 1024 characters.
 - 10 failures, with no 15-minute gap between them, lock the account for 15 minutes. Wrong passwords count per client address (an IPv6 /64), so a stranger's guesses never lock the owner out from elsewhere; wrong second factors count for the account from every address, since only a password holder can make them. A locked account gets the same answer as a wrong password.
-- Per-address rate limits cover sign-in, every MFA step, recovery codes, password reset and account-link redemption.
+- Per-address rate limits cover sign-in, every MFA step, recovery codes, password reset and account-link redemption. Sign-in is limited per account and address (10, then one every 5 seconds) and per address (100, then 15 a minute), so an office behind one address can sign in together while a spray from one address stays bounded.
+- An app's server calls (token, revocation, userinfo, suite directory) are limited per app once it authenticates as a confidential client; public clients and failed authentications keep the per-address limit.
 - At most 8 password hashes run at once; a sign-in that waits more than 3 seconds for a slot gets `503`, which does not count as a failure.
 - There is no CAPTCHA.
 
