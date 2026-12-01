@@ -14,6 +14,9 @@ import {
 import { createPasskey, isPasskeySupported } from '../webauthn';
 import QRCode from 'qrcode';
 import { useStepUp, isCancelled } from './StepUpPrompt';
+import { parseRegistration } from './AccountLinkView';
+import { opaqueRegister } from '../opaque';
+import { passwordProblem } from '../passwordPolicy';
 import { Modal } from './Modal';
 import { SessionList } from './SessionList';
 import {
@@ -81,7 +84,6 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
 
   const { requestGrant, stepUpPrompt } = useStepUp();
 
-  const [pwCurrent, setPwCurrent] = useState('');
   const [pwNew, setPwNew] = useState('');
   const [pwConfirm, setPwConfirm] = useState('');
   const [pwBusy, setPwBusy] = useState(false);
@@ -91,11 +93,16 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
     e.preventDefault();
     setPwError(null); setPwDone(false);
     if (pwNew !== pwConfirm) { setPwError('The two new passwords do not match.'); return; }
+    const problem = passwordProblem(pwNew);
+    if (problem) { setPwError(problem); return; }
     setPwBusy(true);
     try {
+      // The step-up proves the current password; the new one is registered over OPAQUE.
       const stepUpToken = await requestGrant('Changing your password signs out every other session and app.', 'POST /api/user/password');
-      await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify({ currentPassword: pwCurrent, newPassword: pwNew }) });
-      setPwCurrent(''); setPwNew(''); setPwConfirm(''); setPwDone(true);
+      const registrationRecord = await opaqueRegister(pwNew, (registrationRequest) =>
+        apiJson('/api/user/password/start', parseRegistration, { method: 'POST', body: JSON.stringify({ registrationRequest }) }));
+      await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify({ registrationRecord }) });
+      setPwNew(''); setPwConfirm(''); setPwDone(true);
       loadSessions();
     } catch (err) {
       if (!isCancelled(err)) setPwError(errorMessage(err, 'Password not changed'));
@@ -623,7 +630,6 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
           {pwError && <div className="alert-box error" role="alert">{pwError}</div>}
           {pwDone && <div className="alert-box" role="status">Password changed. Every other session and app was signed out.</div>}
           <div className="form-row">
-            <div className="form-group flex-1"><label className="form-label" htmlFor="pw-current">Current password</label><input id="pw-current" type="password" className="form-input" autoComplete="current-password" value={pwCurrent} onChange={(e) => setPwCurrent(e.target.value)} disabled={pwBusy} required /></div>
             <div className="form-group flex-1"><label className="form-label" htmlFor="pw-new">New password</label><input id="pw-new" type="password" className="form-input" autoComplete="new-password" minLength={12} value={pwNew} onChange={(e) => setPwNew(e.target.value)} disabled={pwBusy} required /></div>
             <div className="form-group flex-1"><label className="form-label" htmlFor="pw-confirm">Repeat new password</label><input id="pw-confirm" type="password" className="form-input" autoComplete="new-password" minLength={12} value={pwConfirm} onChange={(e) => setPwConfirm(e.target.value)} disabled={pwBusy} required /></div>
           </div>

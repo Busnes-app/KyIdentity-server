@@ -1,6 +1,7 @@
 import { apiJson, apiRequest, isRecord } from './api';
 import { parseBeginLogin, parseStepUpGrant } from './parsers';
 import { getPasskeyAssertion, type BeginLogin } from './webauthn';
+import { opaqueLogin, parseKSF } from './opaque';
 
 export type StepUpMethod = 'totp' | 'push' | 'webauthn' | 'recovery';
 export const methodLabels: Record<StepUpMethod, string> = {
@@ -40,6 +41,23 @@ export async function cancelStepUp(token: string): Promise<void> {
   });
 }
 
+function parseLoginStart(value: unknown) {
+  if (!isRecord(value) || typeof value.handle !== 'string' || typeof value.ke2 !== 'string') throw new Error('Invalid verification response');
+  return { handle: value.handle, ke2: value.ke2, ksf: parseKSF(value.ksf) };
+}
+
+/** Proves the password over OPAQUE for a step-up: the password never leaves the browser. */
+async function passwordProof(password: string): Promise<{ handle: string; ke3: string }> {
+  let handle = '';
+  const ke3 = await opaqueLogin(password, async (ke1) => {
+    const start = await apiJson('/api/auth/step-up/start', parseLoginStart, { method: 'POST', body: JSON.stringify({ ke1 }) });
+    handle = start.handle;
+    return start;
+  });
+  if (!ke3) throw new Error('Re-authentication failed');
+  return { handle, ke3 };
+}
+
 /** Keep receiving responses after dismissal so even a late-created grant can be revoked. */
 export async function verifyStepUp(
   credentials: { password: string; code: string; method: StepUpMethod | ''; operation: string },
@@ -50,8 +68,11 @@ export async function verifyStepUp(
   let delivered = false;
   const check = () => { if (signal.aborted) throw new Error('cancelled'); };
   try {
+    const { password, ...rest } = credentials;
+    const proof = password ? await passwordProof(password) : {};
+    check();
     let reply = await apiJson('/api/auth/step-up', parseStepUpReply, {
-      method: 'POST', body: JSON.stringify(credentials),
+      method: 'POST', body: JSON.stringify({ ...rest, ...proof }),
     });
     if (reply.kind === 'pending') throw new Error('Unexpected pending response');
     token = reply.kind === 'grant' ? reply.stepUpToken : reply.challengeToken;

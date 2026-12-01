@@ -1,10 +1,18 @@
 import React, { useState } from 'react';
 import { apiJson, errorMessage } from '../api';
 import { parseSuccess } from '../parsers';
+import { opaqueRegister, parseKSF } from '../opaque';
+import { passwordProblem } from '../passwordPolicy';
 import { AuthFrame } from './AuthFrame';
 import { AlertCircle } from 'lucide-react';
 import { usePoW } from '../pow';
 import { PoWCheck, heldButton } from './PoWCheck';
+
+export function parseRegistration(value: unknown) {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v.registrationResponse !== 'string') throw new Error('The server sent an unreadable answer.');
+  return { registrationResponse: v.registrationResponse, ksf: parseKSF(v.ksf) };
+}
 
 /**
  * The page an activation or reset link opens. Opening it spends nothing; only submitting
@@ -25,11 +33,18 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
     e.preventDefault();
     if (pow.blocked) return;
     if (password !== confirm) { setError('The two passwords do not match.'); return; }
+    const problem = passwordProblem(password);
+    if (problem) { setError(problem); return; }
     setBusy(true);
     setError(null);
     try {
-      await apiJson(kind === 'activation' ? '/api/auth/activate' : '/api/auth/password/reset', parseSuccess, {
-        method: 'POST', body: JSON.stringify({ token, password }),
+      // OPAQUE: the password stays in this browser; the server stores only a record it
+      // cannot test guesses against.
+      const authority = { kind, token };
+      const registrationRecord = await opaqueRegister(password, (registrationRequest) =>
+        apiJson('/api/auth/opaque/register/start', parseRegistration, { method: 'POST', body: JSON.stringify({ authority, registrationRequest }) }));
+      await apiJson('/api/auth/opaque/register/finish', parseSuccess, {
+        method: 'POST', body: JSON.stringify({ authority, registrationRecord }),
         proof: pow.take,
       });
       setDone(true);
@@ -54,7 +69,7 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
       ) : (
         <form onSubmit={submit} aria-busy={busy || pow.blocked}>
           <h2>{title}</h2>
-          <p className="ky-auth-note">At least 12 characters. {kind === 'reset' ? 'Your second factor stays as it is.' : ''}</p>
+          <p className="ky-auth-note">At least 12 characters. Your password never leaves this device. {kind === 'reset' ? 'Your second factor stays as it is.' : ''}</p>
           <div className="ky-auth-field">
             <label htmlFor="new-password">New password</label>
             <input id="new-password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={12} autoFocus required />
