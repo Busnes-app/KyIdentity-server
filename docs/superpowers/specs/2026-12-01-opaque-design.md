@@ -299,17 +299,24 @@ The proposal works like this:
 3. The server compares `H` with the stored hash in constant time.
 4. The client registers OPAQUE, and the server deletes the hash.
 
-The server learns nothing it didn't already store, so this doesn't weaken anything the
-server already has. Three problems need fixing, though:
+The server learns nothing it didn't already store. Four problems need fixing, though:
 
-1. **Pass-the-hash.** While the window is open, the stored hash *is* a password: anyone
-   with a database copy can send `H` and sign in.
+1. **Pass-the-hash, and it is a regression.** While the window is open, the stored hash *is*
+   a password. Anyone holding `H` can send it and sign in: a database copy, a backup, a
+   replica or a log of the column, **including every copy taken before the upgrade**.
+   Today a stolen hash still has to be cracked offline. Under the bare proposal it would
+   be enough to take over the account, because the thief would also register their own
+   OPAQUE record. Keying the column at upgrade time (§4.3 step 1) protects only copies
+   made after the upgrade.
 2. **Enumeration by response type.** If the server answers "OPAQUE" for upgraded accounts
    and "legacy" for the rest, the answer shows which accounts exist and which have
    upgraded.
 3. **Literal reading of the invariant.** `H` is derived from the password, so the server
    *receives* something it could guess against offline, although it already holds the same
    value.
+4. **Upgrade observable by polling.** If an account's legacy salt switches from real to fake
+   when it upgrades, anyone polling `login/start` learns that the account exists and signed
+   in.
 
 Point 3 is a bounded exception to the invariant. It applies only to self-hosted accounts
 whose hash the server already holds, and it closes for each account at that account's
@@ -324,47 +331,78 @@ first sign-in. **It is owner decision O3. I don't decide it myself.**
    - From the upgrade onward, a database copy alone allows neither offline guessing nor
      pass-the-hash.
    - Even the server compares only `HMAC(K, H_received)` with the stored value.
-2. **Uniform answers.** While the window is open, `login/start` always returns both:
+2. **`H` alone never upgrades an account.** This closes problem 1 for copies made before
+   the upgrade. `legacy/finish` with a correct `H` proves only "this caller has the old
+   hash". Before any OPAQUE record is stored, the caller must also pass a second, live
+   proof:
+   - **if the account has an enrolled second factor:** that factor, through the normal MFA
+     step (passkey, TOTP or KyAuth). It is required even where policy would skip MFA for
+     this sign-in.
+   - **if it has none:** a one-time code mailed to the account's verified address, valid
+     for 10 minutes and single-use. This is the same proof a reset needs, so the legacy
+     path is never weaker than "forgot password".
+   - **an account with neither** can't upgrade through this path. It needs an admin-issued
+     reset by mail (§7).
+
+   A successful upgrade mails the user ("your sign-in was upgraded"). Without the second
+   proof, a pre-upgrade hash is worth no more than it is today: it needs offline cracking,
+   and the password alone can't sign in either.
+3. **Uniform answers.** While the window is open, `login/start` always returns both:
    - a KE2, which is fake when there is no OPAQUE record;
    - a legacy salt and parameters, which are deterministic fakes, `HMAC(fake-key, lower(username))`,
-     when there is no legacy verifier.
+     when the account never had a legacy hash. An account that upgraded **keeps answering
+     with its old real salt**, which stays in the salt column after the verifier is
+     deleted. Its answer therefore never changes, which closes problem 4.
 
    The client tries the envelope first. Only if it can't open the envelope does it compute
    the legacy `H` and send `legacy/finish`. Upgraded, legacy and unknown accounts get the
    same shapes, so nothing tells them apart. The cost is a second Argon2id in the browser
    after a wrong password, and only while the window is open.
-3. **One flow.** `legacy/finish` carries `H` and a `registrationRequest` together and is
-   answered with a `registrationResponse`. `register/finish` then:
+4. **One flow.** `legacy/finish` carries `H` and a `registrationRequest`. After the second
+   proof it is answered with a `registrationResponse`. `register/finish` then:
    - stores the record;
    - deletes the verifier;
    - bumps the credential version;
-   - continues to MFA exactly as a normal sign-in would;
+   - creates the session; MFA was already passed as the second proof;
 
    all in one transaction. A failure leaves the account on the legacy verifier, never with
    neither credential.
-4. **Bound the window.**
-   - The window is `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. It defaults to the upgrade date plus
-     90 days and is clamped to 30–180 days.
+5. **Bound the window.** One setting picks the mode, `KYIDENTITY_LEGACY_PASSWORDS`:
+   - `upgrade` (the default) opens the window. `KYIDENTITY_LEGACY_PASSWORD_UNTIL` defaults
+     to the upgrade date plus 90 days and must lie 30–180 days after the upgrade. A value
+     outside that range refuses startup rather than being silently clamped.
+   - `reset` is O3's option B. It runs no window: at upgrade, every verifier is deleted and
+     every account is marked reset-required. `KYIDENTITY_LEGACY_PASSWORD_UNTIL` must be
+     unset with `reset`.
+
+   Then:
    - The admin dashboard shows how many accounts haven't upgraded.
    - After the deadline, a startup task deletes every remaining verifier and marks those
      accounts reset-required. Their next step is a reset link, sent by email or issued by
      an admin.
    - The legacy path is removed from the code in the release after the longest window.
-5. **The legacy path keeps every sign-in defence:** PoW, limits, lockout and audit.
-   `legacy/finish` failures count as failed sign-ins.
+6. **The legacy path keeps every sign-in defence:** PoW, limits, lockout and audit.
+   `legacy/finish` failures count as failed sign-ins, and so do failed second proofs.
+7. **Operators are told** in the upgrade notes that any database or backup copy made before
+   the upgrade holds unkeyed hashes. Step 2 means such a copy can't sign anyone in, but it
+   still allows offline cracking, as it does today. Those copies should expire on the
+   normal schedule.
 
 ### 4.4 Rollback that never needs plaintext
 
 - **Additive releases.** Release N adds `opaque_records`, `opaque_logins` and the legacy
   columns, and removes the plaintext routes. Dropping `password_hash` waits for the release
   after the deadline.
-- **Rollback goes to N-1, the previous OPAQUE-capable release, never to a plaintext
-  release.** N-1 understands every row N writes, because each schema change is a new
-  migration and reads tolerate newer columns.
-- **Going back to a pre-OPAQUE release means restoring the pre-upgrade backup.** That
-  reopens the plaintext path and loses every upgrade since. The upgrade notes say this is
-  the operator's explicit choice, outside the guarantee, and accounts that upgraded must
-  then use their old password.
+- **A binary-only rollback works only between releases with the same schema version.**
+  Startup refuses a database newer than the binary (`internal/store/migrations.go:142`), and
+  that rule stays.
+- **Rolling back across a migration means restoring the database backup taken just before
+  the upgrade** (`RESTORE.md`), together with the matching release. Any OPAQUE
+  registrations made since are lost, and those users sign in as they did before.
+- **Every release from N onward is OPAQUE-only**, so restoring to any of them never needs
+  plaintext. Fixes after N ship as new releases (roll forward).
+- **Restoring the pre-N backup with a pre-OPAQUE release reopens the plaintext path.** The
+  upgrade notes say this is the operator's explicit choice and outside the guarantee.
 
 ### 4.5 Why not reset-only?
 
@@ -374,8 +412,8 @@ legacy path. It meets the invariant literally from day one. Its cost is real, th
 - every user of every self-hosted install needs a working mailbox and a reset;
 - accounts without email need an admin-issued link.
 
-The recommended default is A, the improved proposal. B is a single flag away: it is the
-same release with the window set to 0.
+The recommended default is A, the improved proposal. B is the same release with
+`KYIDENTITY_LEGACY_PASSWORDS=reset`.
 
 ### 4.6 Credential version
 
@@ -447,12 +485,16 @@ O8 asks the owner to confirm this order.
 ## 7. Admin-set passwords, bootstrap and recovery
 
 - **Admin set and admin create with password (P6, P7) are removed.**
-  - An admin creates the user pending, then either the user gets an activation link by mail
-    (`AdminIssueLink`, `onboarding_handlers.go:117`), or, for an account with no email, the
-    admin is shown a link once, with an audit row.
-  - An admin who uses that link themselves could set the password, so the user is asked to
-    change it at first sign-in. That is the `password_change_required` flag, kept.
-  - Staff in a customer org get links by mail only, as the tenancy design already says.
+  - An admin creates the user pending, and the user gets an activation link **by mail to
+    the user's own address only** (`AdminIssueLink`, `onboarding_handlers.go:117`).
+  - Activation and reset links are **never shown to an admin**. Whoever holds a link sets
+    the password, so a link on an admin's screen would let the admin set the user's
+    password, and a forced change at first sign-in wouldn't help: the admin would know the
+    current password.
+  - An account with no mail address can't be activated by an admin. It needs an address
+    first (O4).
+  - `password_change_required` has no use left on these paths and goes with them.
+  - Staff in a customer org already get links by mail only, as the tenancy design says.
 - **Bootstrap (P8–P10).**
   - `bootstrap-admin` and first-run print or write a **one-time activation link**, and the
     admin sets the password in a browser.
@@ -538,7 +580,9 @@ These go into `SECURITY.md` in the PR that ships OPAQUE.
 - **The server can guess offline with the seed** (§3.2). It costs a full KSF per guess per
   user, and a database leak alone allows none.
 - **The self-hosted upgrade window** (§4) receives a value the server already holds, until
-  each account upgrades or the deadline passes.
+  each account upgrades or the deadline passes. Copies of the database made before the
+  upgrade still allow offline cracking until they expire. They can't sign anyone in,
+  because §4.3 step 2 requires a live second proof.
 
 ## 11. Owner decisions
 
@@ -548,8 +592,8 @@ The build proceeds on the recommended default until an answer arrives.
 |---|---|---|---|
 | O1 | Libraries | (a) `bytemare/opaque` server + `@serenity-kit/opaque` browser; (b) opaque-ke on the server through cgo | (a). Commission an external audit of the server integration before the hosted launch. |
 | O2 | KSF parameters | 64 MiB / t=3 / p=4; 46 MiB / t=1 / p=4 | 64 MiB/t3/p4; v2 at 46 MiB/t1 if a mid-range phone takes more than 1.5 s |
-| O3 | Self-hosted upgrade | (A) §4.3, with a bounded exception; (B) reset-only | **(A)**, 90 days. **This is a bounded exception to the invariant, so the owner must confirm it.** |
-| O4 | Admin create and set | Remove them for links; keep them | Remove them |
+| O3 | Self-hosted upgrade | (A) §4.3: `H` plus a second live proof (MFA, or a mailed code), within a window; (B) reset-only | **(A)**, 90 days. **This is a bounded exception to the invariant, so the owner must confirm it.** |
+| O4 | Admin create and set; accounts without mail | Remove both for links mailed only to the user; or keep them. An account without mail can't be activated, or an admin sees a link. | Remove both, mail only. An account without mail needs an address before activation. |
 | O5 | Bootstrap | Activation link; keep the password | Activation link |
 | O6 | App passwords | Keep as random per-device credentials; drop them | Keep |
 | O7 | `export_key` SRK wrapper | Later; now; never | Later, with its own spec |
@@ -586,13 +630,17 @@ fails if a plaintext password field comes back.
 
 - Back up the encryption key and database before upgrading. OPAQUE records are useless
   without the key.
-- After the upgrade, each user's next sign-in upgrades them silently, using a little more
-  browser time once. Accounts not signed in by `KYIDENTITY_LEGACY_PASSWORD_UNTIL` (90 days
-  by default) need a reset link.
+- After the upgrade, each user's next sign-in upgrades them. They confirm with their second
+  factor or a mailed code, and their browser spends a little more time once. Accounts not
+  signed in by `KYIDENTITY_LEGACY_PASSWORD_UNTIL` (90 days by default) need a reset link.
+  `KYIDENTITY_LEGACY_PASSWORDS=reset` skips the window and resets everyone.
+- Database copies and backups made before the upgrade still hold unkeyed hashes. They can't
+  sign anyone in, but they still allow offline cracking, so let them expire.
 - `BOOTSTRAP_ADMIN_PASS` and admin password fields are gone. Use activation and reset
   links.
 - Scripts that posted to `/api/auth/login` need the OPAQUE client (PR 5).
 - An AD connector keeps working: passwords are sealed in the browser. Check each agent's
   fingerprint in the admin UI.
-- Rolling back is to the previous OPAQUE release only. Going back to a pre-OPAQUE release
-  means restoring the pre-upgrade backup, and that reopens the plaintext path.
+- To roll back across a schema change, restore the database backup taken before the
+  upgrade together with the matching release. Going back to a pre-OPAQUE release reopens the
+  plaintext path.
