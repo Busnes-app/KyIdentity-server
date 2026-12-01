@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
@@ -46,6 +47,8 @@ type Server struct {
 	work      *backupWork
 	admission *dbAdmission
 	mux       *http.ServeMux
+	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
+	pow *auth.PoW
 }
 
 func NewServer(
@@ -78,6 +81,15 @@ func NewServer(
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 	}
 
+	if cfg.PoWEnabled {
+		// Its own key, derived like the other purpose keys, so every replica holds it.
+		srv.pow = auth.NewPoW(crypto.DeriveKey(cfg.EncryptionKey, "kyidentity:pow/1"), cfg.PoWBase, cfg.PoWCeiling, cfg.PoWBusy, s.SpendPoW)
+		spray := cfg.PoWSpray
+		if spray == 0 {
+			spray = config.DefaultPoWSpray
+		}
+		srv.pow.SetSprayThreshold(spray)
+	}
 	mux := srv.routes()
 	srv.mux = mux
 
@@ -165,14 +177,18 @@ func (s *Server) routes() *http.ServeMux {
 	if s.cfg.Tenancy == "multi" {
 		preAuth = s.middleware.preAuthIPv6Budget
 	}
-	mux.Handle("POST /api/auth/login", s.middleware.loginGate(preAuth(http.HandlerFunc(authH.Login))))
-	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(onboardH.Redeem("activation"))))
-	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(onboardH.Redeem("reset"))))
-	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(http.HandlerFunc(onboardH.ResendActivation)))
-	mux.HandleFunc("POST /api/auth/termination/request", onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))
-	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(http.HandlerFunc(onboardH.Forgot)))
+	// Proof of work (requirePoW) sits inside each route's rate limits and before its
+	// handler: rate limit, then proof, then Argon2, link lookup or mail.
+	mux.Handle("GET /api/auth/pow", s.middleware.RateLimit("pow", 60, 1)(http.HandlerFunc(s.powChallenge)))
+	pow := s.requirePoW
+	mux.Handle("POST /api/auth/login", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(authH.Login)))))
+	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("activate", "")(onboardH.Redeem("activation")))))
+	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("reset", "")(onboardH.Redeem("reset")))))
+	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
+	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
+	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(http.HandlerFunc(onboardH.Forgot))))
 	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
-	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(http.HandlerFunc(authH.VerifyRecoveryCode)))
+	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))
 	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitExemptible("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
 	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
 	mux.Handle("POST /api/mfa/push/respond", s.middleware.RateLimitExemptible("push_respond", 15, 0.5)(http.HandlerFunc(authH.RespondPush)))
@@ -191,7 +207,8 @@ func (s *Server) routes() *http.ServeMux {
 			mux.Handle("POST /api/auth/hosted-passkey/"+path, s.middleware.RateLimit("hosted_passkey", 15, 0.3)(preAuth(fn)))
 		}
 		passkeyRoute("enroll/begin", webauthnH.beginHostedPasskey)
-		passkeyRoute("enroll/finish", webauthnH.activateHostedPasskey)
+		// Hosted sign-up: the finish activates the account, so it costs a proof; passkey sign-in does not.
+		passkeyRoute("enroll/finish", pow("hosted_signup", "")(http.HandlerFunc(webauthnH.activateHostedPasskey)).ServeHTTP)
 		passkeyRoute("login/begin", webauthnH.beginHostedPasskeyLogin)
 		passkeyRoute("login/finish", func(w http.ResponseWriter, r *http.Request) {
 			webauthnH.finishHostedPasskeyLogin(w, r, authH)

@@ -213,7 +213,8 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Identifier string `json:"identifier"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Identifier) == "" {
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if req.Identifier = powAccount(r, req.Identifier); err != nil || strings.TrimSpace(req.Identifier) == "" {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}
@@ -281,7 +282,8 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 	var req struct {
 		Email string `json:"email"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Email) == "" {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+	if req.Email = powAccount(r, req.Email); err != nil || strings.TrimSpace(req.Email) == "" {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}

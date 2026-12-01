@@ -332,7 +332,7 @@ export interface Alert {
   acknowledgedAt?: string; acknowledgedBy?: string; resolvedAt?: string; delivery: AlertDelivery;
 }
 export interface AlertRecipient { id: string; username: string }
-export interface AlertSettings { loginFailureThreshold: number; loginFailureWindowSeconds: number; recipients: AlertRecipient[] }
+export interface AlertSettings { loginFailureThreshold: number; loginFailureWindowSeconds: number; loginSprayAccounts: number; loginSprayWindowSeconds: number; recipients: AlertRecipient[] }
 
 export interface AccessGrant { kind: 'direct' | 'group'; groupId?: string; groupName?: string; sourceConnectorId?: string; expiresAt?: string; live: boolean }
 export interface RoleGrant { role: string; via: 'direct' | 'group'; groupName?: string }
