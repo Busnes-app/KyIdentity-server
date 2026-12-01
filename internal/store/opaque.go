@@ -76,3 +76,21 @@ func putOpaqueRecordTx(tx *sql.Tx, org, userID string, version int, record []byt
 	res, err := tx.Exec(`UPDATE users SET password_hash='', credential_version=credential_version+1, updated_at=? WHERE org_id=? AND id=?`, now, org, userID)
 	return keyringAffected(res, err, ErrNotFound)
 }
+
+// SetOpaqueRecord stores userID's OPAQUE record outside a link or session flow: the legacy
+// upgrade (spec §4.3) and test fixtures. It does not end sessions.
+func (s *Store) SetOpaqueRecord(userID string, version int, record []byte) error {
+	tx, err := s.beginUserWrite(userID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var org string
+	if err := tx.QueryRow(`SELECT org_id FROM users WHERE id=?`, userID).Scan(&org); err != nil {
+		return err
+	}
+	if err := putOpaqueRecordTx(tx, org, userID, version, record, time.Now().UTC()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

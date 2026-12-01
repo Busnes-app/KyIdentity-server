@@ -242,7 +242,7 @@ func TestPasswordChangeTakesItsOwnGrantAsProof(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/user/password", strings.NewReader(fresh))
 	req = req.WithContext(context.WithValue(context.WithValue(req.Context(), userContextKey, u), sessionContextKey, sess))
 	rr := httptest.NewRecorder()
-	NewOnboardingHandler(srv.store, srv.audit, srv.middleware, srv.cfg.IssuerURL, srv.cfg.EncryptionKey).ChangePassword(rr, req)
+	NewOnboardingHandler(srv.store, srv.audit, srv.middleware, srv.cfg.IssuerURL, srv.cfg.EncryptionKey).ChangePassword(srv.opaque)(rr, req)
 	if rr.Code != http.StatusBadRequest || !flagged() {
 		t.Fatalf("ungranted bare handler: %d %s", rr.Code, rr.Body.String())
 	}

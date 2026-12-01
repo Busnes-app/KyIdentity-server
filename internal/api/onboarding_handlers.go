@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"log"
@@ -16,39 +15,8 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/sync"
 )
 
-// queueDirectoryPassword seals a just-set password for every Active Directory connector
-// holding the user. Only ciphertext is stored; a failure leaves the user's directory
-// password stale, which the admin view shows. Never logs the password.
-func queueDirectoryPassword(keys store.ADKeys, s *store.Store, l *audit.Logger, m *MiddlewareManager, r *http.Request, actorID, actorName, userID, hash, plaintext string, temporary bool) {
-	if temporary {
-		plaintext = lockPassword()
-	}
-	var queued []*audit.Pending
-	_, err := s.QueueDirectoryPassword(keys, userID, hash, []byte(plaintext), func(systemID string, seq int64, superseded bool) *store.AuditEvent {
-		p := l.Prepare("directory.password_queued", actorID, actorName, userID, "user", m.ClientIP(r), r.UserAgent(), "success",
-			map[string]any{"systemId": systemID, "seq": seq, "superseded": superseded})
-		queued = append(queued, p)
-		return p.Row
-	})
-	if err != nil {
-		log.Printf("directory password queue for user %s failed: %v", userID, err)
-		l.Observe("directory.password_queued", actorID, actorName, userID, "user", m.ClientIP(r), r.UserAgent(), "failure", nil)
-		// A tampered connector key fails only that connector; the rest were committed.
-		if !errors.Is(err, store.ErrAgentKeyTampered) {
-			return
-		}
-	}
-	for _, p := range queued {
-		p.Committed()
-	}
-}
-
-// lockPassword is what the directory gets instead of a temporary password its owner must
-// replace: random and never stored or shown, so the previous directory password stops
-// working and the temporary one never works there. The suffix meets AD's complexity rule.
-func lockPassword() string {
-	return rand.Text() + "a1!"
-}
+// Directory passwords are sealed by the client to each agent's key (spec §5, PR 4). The
+// server never holds a plaintext password to seal.
 
 func (h *AdminHandler) adSystem(w http.ResponseWriter, r *http.Request) *store.PairedSystem {
 	sys, err := h.store.GetPairedSystemByID(r.PathValue("id"))
