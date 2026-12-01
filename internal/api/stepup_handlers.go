@@ -117,6 +117,22 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
+	// Count the attempt now: the answer alone tells the client whether its guess was right.
+	// A proof that finishes hands it back.
+	source := h.middleware.rateLimitIP(r)
+	locked, err := h.store.IsAccountLocked(user.ID, source)
+	attempts := 0
+	if err == nil && !locked {
+		attempts, err = h.store.ReserveFailedLogin(user.ID, source)
+	}
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if locked || attempts == 0 {
+		h.stepUpLocked(w, r, "")
+		return
+	}
 	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID), ke1)
 	if errors.Is(err, opaque.ErrInput) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
@@ -162,15 +178,18 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		http.Error(w, `{"error":"enrollment_required"}`, 403)
 		return
 	}
-	locked, err := h.store.IsAccountLocked(user.ID, h.middleware.rateLimitIP(r))
-	if err != nil {
-		stepUpInternalError(w)
-		return
-	}
-	if locked {
-		h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "account_locked", "operation": stepUpOperation(req.Operation)})
-		http.Error(w, `{"error":"account_locked"}`, 429)
-		return
+	// A password proof was counted against the lockout at StepUpStart, where its lock
+	// check ran: OPAQUE lets the client learn a guess's result from that answer alone.
+	if hosted {
+		locked, err := h.store.IsAccountLocked(user.ID, h.middleware.rateLimitIP(r))
+		if err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		if locked {
+			h.stepUpLocked(w, r, stepUpOperation(req.Operation))
+			return
+		}
 	}
 	var valid bool
 	if !hosted {
@@ -180,7 +199,12 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 			return
 		}
 		if err != nil || proved != user.ID {
-			h.stepUpFailure(w, r, "bad_password")
+			h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "bad_password"})
+			http.Error(w, `{"error":"invalid_credentials","error_description":"Re-authentication failed"}`, 401)
+			return
+		}
+		if err := h.store.ReleaseFailedLogin(user.ID, h.middleware.rateLimitIP(r)); err != nil {
+			stepUpInternalError(w)
 			return
 		}
 	}
@@ -398,6 +422,12 @@ func (h *AuthHandler) CancelStepUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeStepUpJSON(w, map[string]bool{"success": true})
+}
+
+func (h *AuthHandler) stepUpLocked(w http.ResponseWriter, r *http.Request, operation string) {
+	user := GetUserFromContext(r.Context())
+	h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "account_locked", "operation": operation})
+	http.Error(w, `{"error":"account_locked"}`, 429)
 }
 
 func (h *AuthHandler) stepUpFailure(w http.ResponseWriter, r *http.Request, reason string) {

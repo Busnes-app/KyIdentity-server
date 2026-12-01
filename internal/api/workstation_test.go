@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
@@ -450,7 +449,6 @@ func TestWorkstationSessionsEndWithAccess(t *testing.T) {
 			if err != nil || sess == nil {
 				f.t.Fatal(err)
 			}
-			hash, _ := auth.HashPassword("another-long-passphrase")
 			if err := f.db.DefaultOrg().ChangePassword(u.ID, sess.ID, 1, []byte("fixture-record"), nil); err != nil {
 				f.t.Fatal(err)
 			}
@@ -619,7 +617,6 @@ func TestPasswordChangeWithdrawsUnredeemedApproval(t *testing.T) {
 	if err != nil || sess == nil {
 		t.Fatal(err)
 	}
-	hash, _ := auth.HashPassword("another-long-passphrase")
 	if err := f.db.DefaultOrg().ChangePassword(u.ID, sess.ID, 1, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
