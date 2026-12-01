@@ -206,7 +206,7 @@ func TestDisableUser(t *testing.T) {
 	if err != nil || result["status"] != "disabled" {
 		t.Fatalf("pending account with a live link: %v %v", result, err)
 	}
-	if _, err := s.RedeemAccountToken(link, "activation", "new-hash", nil); err == nil {
+	if _, err := s.RedeemAccountToken(link, "activation", 1, []byte("fixture-record"), nil); err == nil {
 		t.Fatal("activation link redeemed after retirement")
 	}
 	if status(invited) != "disabled" {

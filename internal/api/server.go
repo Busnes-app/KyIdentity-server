@@ -21,6 +21,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/Busnes-app/kyidentity-server/internal/sync"
 )
@@ -49,6 +50,8 @@ type Server struct {
 	mux       *http.ServeMux
 	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
 	pow *auth.PoW
+	// opaque answers OPAQUE registration and sign-in; keys come from the encryption key.
+	opaque *opaque.Server
 }
 
 func NewServer(
@@ -81,6 +84,11 @@ func NewServer(
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 	}
 
+	op, err := opaque.NewServer(cfg.EncryptionKey)
+	if err != nil {
+		panic(err) // config refuses a short encryption key before this runs
+	}
+	srv.opaque = op
 	if cfg.PoWEnabled {
 		// Its own key, derived like the other purpose keys, so every replica holds it.
 		srv.pow = auth.NewPoW(crypto.DeriveKey(cfg.EncryptionKey, "kyidentity:pow/1"), cfg.PoWBase, cfg.PoWCeiling, cfg.PoWBusy, s.SpendPoW)
@@ -182,8 +190,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("GET /api/auth/pow", s.middleware.RateLimit("pow", 60, 1)(http.HandlerFunc(s.powChallenge)))
 	pow := s.requirePoW
 	mux.Handle("POST /api/auth/login", s.middleware.RateLimitExemptible("login", 10, 0.2)(preAuth(pow("login", "username")(http.HandlerFunc(authH.Login)))))
-	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("activate", "")(onboardH.Redeem("activation")))))
-	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("reset", "")(onboardH.Redeem("reset")))))
+	s.addOpaqueRegisterRoutes(mux, preAuth, s.opaqueAuthorities(onboardH))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(http.HandlerFunc(onboardH.Forgot))))

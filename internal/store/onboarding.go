@@ -93,20 +93,33 @@ func expireAccountTokensTx(tx *sql.Tx, now time.Time, where string, args ...any)
 // AccountTokenLive reports whether raw is an unspent, unexpired link of kind, without
 // spending it: redemption checks it before paying for a password hash.
 func (s *Store) AccountTokenLive(raw, kind string) (bool, error) {
-	var live bool
-	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_tokens WHERE token_hash=? AND kind=? AND used_at IS NULL AND expires_at>?)`,
-		crypto.HashSHA256(raw), kind, time.Now().UTC()).Scan(&live)
-	return live, err
+	user, err := s.AccountTokenUser(raw, kind)
+	return user != "", err
+}
+
+// AccountTokenUser names the account a live link of kind is for, or "". It is the OPAQUE
+// credential identifier register/start answers for.
+func (s *Store) AccountTokenUser(raw, kind string) (string, error) {
+	var user string
+	err := s.rdb.QueryRow(`SELECT user_id FROM account_tokens WHERE token_hash=? AND kind=? AND used_at IS NULL AND expires_at>?`,
+		crypto.HashSHA256(raw), kind, time.Now().UTC()).Scan(&user)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return user, err
 }
 
 // RedeemAccountToken spends a live link of the given kind and sets the password in the
-// same transaction. The account must still be in the state the link was issued for
+// same transaction (an OPAQUE record; the server never sees the password). The account must still be in the state the link was issued for
 // (pending for activation, active for reset): a link outlives neither a cancelled
 // invitation nor a password an administrator set meanwhile. Activation makes the
 // account active; a link that was mailed proves the address. Every session, grant and
 // remaining link ends, so a reset also evicts whoever held the old password. Anything
 // but a live link for an eligible account is ErrNotFound.
-func (s *Store) RedeemAccountToken(raw, kind, passwordHash string, audit *AuditEvent) (*User, error) {
+func (s *Store) RedeemAccountToken(raw, kind string, version int, record []byte, audit *AuditEvent) (*User, error) {
+	if len(record) == 0 {
+		return nil, ErrNotFound
+	}
 	hash := crypto.HashSHA256(raw)
 	tx, err := s.beginPrincipalWrite(`SELECT u.org_id FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=?`, hash)
 	if err != nil {
@@ -134,10 +147,10 @@ func (s *Store) RedeemAccountToken(raw, kind, passwordHash string, audit *AuditE
 		}
 		// Activation derives status from the source state, never a bare 'active': an owned
 		// account stays disabled while the upstream says inactive or a local override holds.
-		res, err = tx.Exec(`UPDATE users SET password_hash=?, pending=FALSE, password_change_required=FALSE,
+		res, err = tx.Exec(`UPDATE users SET pending=FALSE, password_change_required=FALSE,
  status=CASE WHEN ?='activation' THEN CASE WHEN source_connector_id IS NULL OR (source_active AND NOT locally_disabled) THEN 'active' ELSE 'disabled' END ELSE status END,
  email_verified_at=CASE WHEN email_verified_at IS NOT NULL THEN email_verified_at WHEN ?='email' THEN ? END, updated_at=?
- WHERE id=? AND NOT hosted_passkey AND ((?='activation' AND pending) OR (?='reset' AND status='active' AND NOT pending)) AND `+orgActiveSQL("users")+``, passwordHash, kind, delivery, now, now, userID, kind, kind)
+ WHERE id=? AND NOT hosted_passkey AND ((?='activation' AND pending) OR (?='reset' AND status='active' AND NOT pending)) AND `+orgActiveSQL("users")+``, kind, delivery, now, now, userID, kind, kind)
 		if errors.Is(staffOrgError(err), ErrSeatLimit) {
 			return ErrNotFound // the seat-cap backstop at activation reads as an expired link
 		}
@@ -146,6 +159,13 @@ func (s *Store) RedeemAccountToken(raw, kind, passwordHash string, audit *AuditE
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrNotFound
+		}
+		var org string
+		if err := tx.QueryRow(`SELECT org_id FROM users WHERE id=?`, userID).Scan(&org); err != nil {
+			return err
+		}
+		if err := putOpaqueRecordTx(tx, org, userID, version, record, now); err != nil {
+			return err
 		}
 		if err := revokeUserAccessTx(tx, userID, now); err != nil {
 			return err

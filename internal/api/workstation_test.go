@@ -499,7 +499,7 @@ func TestWorkstationSessionEndsOnSCIMDeprovision(t *testing.T) {
 	}
 	id := scimUser(t, created.Body.Bytes())["id"].(string)
 	raw, _ := f.db.DefaultOrg().IssueAccountToken(id, "activation", "manual", time.Hour, nil)
-	if _, err := f.db.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := f.db.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.DefaultOrg().SetAppAssignment(f.appID, "users", id, true, nil); err != nil {

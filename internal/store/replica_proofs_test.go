@@ -271,7 +271,7 @@ func TestProofAccountTokenIsRedeemedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	exactlyOne(t, "account token", race(replicasOf(t, s, proofHandles), proofPerHandle, func(i int, s *Store) once {
-		_, err := s.RedeemAccountToken(link, "activation", fmt.Sprintf("hash-%d", i), nil)
+		_, err := s.RedeemAccountToken(link, "activation", 1, []byte(fmt.Sprintf("record-%d", i)), nil)
 		if errors.Is(err, ErrNotFound) {
 			return once{}
 		}

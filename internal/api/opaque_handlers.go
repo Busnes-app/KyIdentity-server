@@ -1,0 +1,145 @@
+package api
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+)
+
+// OPAQUE registration (spec §2.4). The browser registers; the server sees a blinded
+// request and stores the resulting record. No route here, or anywhere, takes a password.
+
+// opaqueAuthority is what lets a caller register a credential for an account. Each kind
+// names the account at start and spends its proof with the record at finish.
+type opaqueAuthority struct {
+	// powPurpose is the proof of work register/finish requires ("" for none).
+	powPurpose string
+	// user is the account the token authorises, or "" for a dead or unknown token.
+	user func(r *http.Request, token string) (string, error)
+	// finish spends the token and stores record in one transaction, then answers.
+	finish func(w http.ResponseWriter, r *http.Request, token string, record []byte)
+}
+
+type opaqueRegisterRequest struct {
+	Authority struct {
+		Kind  string `json:"kind"`
+		Token string `json:"token"`
+	} `json:"authority"`
+	Request string `json:"registrationRequest"`
+	Record  string `json:"registrationRecord"`
+}
+
+var opaqueB64 = base64.RawURLEncoding
+
+func (s *Server) opaqueAuthorities(onboardH *OnboardingHandler) map[string]opaqueAuthority {
+	link := func(kind, purpose string) opaqueAuthority {
+		return opaqueAuthority{powPurpose: purpose,
+			user: func(_ *http.Request, token string) (string, error) { return s.store.AccountTokenUser(token, kind) },
+			finish: func(w http.ResponseWriter, r *http.Request, token string, record []byte) {
+				onboardH.redeem(w, r, kind, token, record)
+			}}
+	}
+	return map[string]opaqueAuthority{"activation": link("activation", "activate"), "reset": link("reset", "reset")}
+}
+
+// addOpaqueRegisterRoutes mounts register/start and register/finish. The authority kind is
+// read before the proof of work, so each kind keeps the proof its old route required.
+func (s *Server) addOpaqueRegisterRoutes(mux *http.ServeMux, preAuth func(http.Handler) http.Handler, authorities map[string]opaqueAuthority) {
+	route := func(step string, handle func(opaqueAuthority, opaqueRegisterRequest) http.HandlerFunc) {
+		mux.Handle("POST /api/auth/opaque/register/"+step, s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			var req opaqueRegisterRequest
+			if err == nil {
+				dec := json.NewDecoder(bytes.NewReader(body))
+				dec.DisallowUnknownFields() // a password field is refused, never read
+				err = dec.Decode(&req)
+			}
+			a, ok := authorities[req.Authority.Kind]
+			if err != nil || !ok || req.Authority.Token == "" {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var next http.Handler = handle(a, req)
+			if step == "finish" && a.powPurpose != "" {
+				next = s.requirePoW(a.powPurpose, "")(next)
+			}
+			next.ServeHTTP(w, r)
+		}))))
+	}
+	route("start", func(a opaqueAuthority, req opaqueRegisterRequest) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			blinded, err := opaqueB64.DecodeString(req.Request)
+			if err != nil || len(blinded) == 0 {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+				return
+			}
+			user, err := a.user(r, req.Authority.Token)
+			if err != nil {
+				log.Printf("opaque register/start: %v", err)
+				stepUpInternalError(w)
+				return
+			}
+			if user == "" {
+				writeInvalidLink(w)
+				return
+			}
+			resp, err := s.opaque.RegistrationResponse([]byte(user), blinded)
+			if err != nil {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+				return
+			}
+			writeGroupJSON(w, map[string]any{"registrationResponse": opaqueB64.EncodeToString(resp), "ksf": opaqueKSF()})
+		}
+	})
+	route("finish", func(a opaqueAuthority, req opaqueRegisterRequest) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			record, err := opaqueB64.DecodeString(req.Record)
+			if err != nil || s.opaque.CheckRecord(record) != nil {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+				return
+			}
+			a.finish(w, r, req.Authority.Token, record)
+		}
+	})
+}
+
+// opaqueKSF tells the client which key-stretching function to run for this version.
+func opaqueKSF() map[string]any {
+	return map[string]any{"version": opaque.Version, "algorithm": "argon2id",
+		"memoryKiB": opaque.KSF.MemoryKiB, "time": opaque.KSF.Time, "threads": opaque.KSF.Threads}
+}
+
+func writeInvalidLink(w http.ResponseWriter) {
+	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
+}
+
+// redeem spends an activation or reset link and stores the OPAQUE record. Every failure is
+// the same generic answer.
+func (h *OnboardingHandler) redeem(w http.ResponseWriter, r *http.Request, kind, token string, record []byte) {
+	action := "auth.password_reset"
+	if kind == "activation" {
+		action = "auth.account_activated"
+	}
+	pending := h.audit.Prepare(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind})
+	u, err := h.store.RedeemAccountToken(token, kind, opaque.Version, record, pending.Row)
+	if errors.Is(err, store.ErrNotFound) {
+		h.invalidLink(w, r, action, kind)
+		return
+	}
+	if err != nil {
+		log.Printf("redeem %s link: %v", kind, err)
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	pending.Row.ActorID, pending.Row.ActorUsername, pending.Row.TargetID = u.ID, u.Username, u.ID
+	pending.Committed()
+	writeGroupJSON(w, map[string]any{"success": true, "username": u.Username})
+}

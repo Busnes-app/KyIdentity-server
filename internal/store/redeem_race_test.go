@@ -29,7 +29,7 @@ func TestRedemptionQueuedBehindRevocationFails(t *testing.T) {
 	defer tx.Rollback()
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.RedeemAccountToken(link, "activation", "new-hash", nil)
+		_, err := s.RedeemAccountToken(link, "activation", 1, []byte("fixture-record"), nil)
 		done <- err
 	}()
 	// Let the redemption start and queue on the lock (busy_timeout is 5s). A slow

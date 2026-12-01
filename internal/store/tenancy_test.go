@@ -16,7 +16,7 @@ import (
 var (
 	orgOwnedTables = []string{"users", "directory_groups", "group_memberships", "account_sync_events", "audit_events",
 		"scim_user_links", "sync_delivery_attempts", "scim_connectors", "logout_deliveries", "sync_resource_state", "alerts",
-		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "termination_grants", "reserved_name_rules", "reserved_name_exceptions"}
+		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records"}
 	derivedTables = map[string]string{
 		"sessions": "users", "login_failures": "users", "native_devices": "users", "device_pairing_tokens": "users",
 		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
@@ -41,7 +41,7 @@ var (
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",
 		"authorization_interactions", "app_roles", "enrollment_policies", "sync_reconcile_jobs", "rate_limits",
 		"push_relay_keys", "proxy_apps", "workstation_apps", "ad_connectors", "orgs", "platform_tokens", "platform_requests", "platform_events",
-		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray"}
+		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins"}
 )
 
 // testCatalogs is the SQLite catalog of a fresh database, and the Postgres one when the

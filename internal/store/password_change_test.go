@@ -133,7 +133,7 @@ func TestChoosingAPasswordClearsTheFlag(t *testing.T) {
 				t.Fatal(err)
 			}
 			event := &AuditEvent{ID: uuid.NewString(), Action: "auth.password_reset", TargetType: "user", Outcome: "success"}
-			if _, err := s.RedeemAccountToken(raw, "reset", "new", event); err != nil {
+			if _, err := s.RedeemAccountToken(raw, "reset", 1, []byte("fixture-record"), event); err != nil {
 				t.Fatal(err)
 			}
 			var target string

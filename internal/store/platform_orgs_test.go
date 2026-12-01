@@ -123,7 +123,7 @@ func TestSuspendEndsEveryGrant(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE orgs SET status='suspended' WHERE id=?`, org.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a pending holder activated in a suspended org: %v", err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM account_tokens WHERE user_id=? AND used_at IS NULL`, holder.ID); n == 0 {

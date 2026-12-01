@@ -69,7 +69,7 @@ func TestHRStagingVersionsAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "new-password-hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	in.SourceVersion = 2

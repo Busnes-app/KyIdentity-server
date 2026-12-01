@@ -143,65 +143,6 @@ func (h *OnboardingHandler) AdminIssueLink(kind string) http.HandlerFunc {
 	}
 }
 
-// Redeem spends a link and sets the password: POST /api/auth/activate and
-// POST /api/auth/password/reset. Every failure is the same generic answer.
-func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Token    string `json:"token"`
-			Password string `json:"password"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Token == "" || req.Password == "" {
-			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
-			return
-		}
-		action := "auth.password_reset"
-		if kind == "activation" {
-			action = "auth.account_activated"
-		}
-		if err := auth.CheckPolicy(req.Password); err != nil {
-			writeInputError(w, "password_policy", err)
-			return
-		}
-		// A dead link is refused before the Argon2id hash, so guessing links costs the
-		// server one indexed read, not a hash slot every tenant shares. Redemption still
-		// checks and spends the link in its own transaction.
-		live, err := h.store.AccountTokenLive(req.Token, kind)
-		if err != nil {
-			log.Printf("redeem %s link: %v", kind, err)
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
-		if !live {
-			h.invalidLink(w, r, action, kind)
-			return
-		}
-		hash, err := auth.HashPasswordContext(r.Context(), req.Password)
-		if argonBusy(w, err) {
-			return
-		}
-		if err != nil {
-			writeInputError(w, "password_policy", err)
-			return
-		}
-		pending := h.audit.Prepare(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind})
-		u, err := h.store.RedeemAccountToken(req.Token, kind, hash, pending.Row)
-		if errors.Is(err, store.ErrNotFound) {
-			h.invalidLink(w, r, action, kind)
-			return
-		}
-		if err != nil {
-			log.Printf("redeem %s link: %v", kind, err)
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
-		pending.Row.ActorID, pending.Row.ActorUsername, pending.Row.TargetID = u.ID, u.Username, u.ID
-		pending.Committed()
-		queueDirectoryPassword(store.NewADKeys(h.encryptionKey), h.store, h.audit, h.middleware, r, u.ID, u.Username, u.ID, hash, req.Password, false)
-		writeGroupJSON(w, map[string]any{"success": true, "username": u.Username})
-	}
-}
-
 func (h *OnboardingHandler) invalidLink(w http.ResponseWriter, r *http.Request, action, kind string) {
 	h.audit.Observe(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"kind": kind, "reason": "invalid_link"})
 	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
