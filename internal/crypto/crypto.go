@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -336,6 +337,7 @@ type JWTKeyManager struct {
 
 	mu        sync.RWMutex
 	extraKeys []VerificationKey
+	jwks      []JWK
 }
 
 const minimumRSASigningKeyBits = 2048
@@ -403,6 +405,7 @@ func LoadOrCreateRSAKey(keyPath string) (*JWTKeyManager, error) {
 		PrivateKey: privKey,
 		PublicKey:  pubKey,
 		KeyID:      kid,
+		jwks:       []JWK{rsaPublicToJWK(kid, pubKey)},
 	}, nil
 }
 
@@ -428,6 +431,11 @@ type JWKS struct {
 func (m *JWTKeyManager) GetJWKS() JWKS {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return JWKS{Keys: slices.Clone(m.jwks)}
+}
+
+// Call before sharing the manager, or with mu held for writing.
+func (m *JWTKeyManager) refreshJWKS() {
 	keys := make([]JWK, 0, 2+len(m.extraKeys))
 	seen := make(map[string]struct{}, 2+len(m.extraKeys))
 	if m.PublicKey != nil {
@@ -455,7 +463,7 @@ func (m *JWTKeyManager) GetJWKS() JWKS {
 			}
 		}
 	}
-	return JWKS{Keys: keys}
+	m.jwks = keys
 }
 
 // SignJWT creates an RS256 signed JWT string with the given claims.

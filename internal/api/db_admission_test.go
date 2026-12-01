@@ -1,15 +1,140 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 )
+
+func TestPublicRoutesWithoutDatabaseAdmission(t *testing.T) {
+	srv, db, syncEngine, mfaEngine, engine, cleanup := setupTestServerWith(t, func(c *config.Config) {
+		c.Replicated = true
+		c.SecureCookies = true
+		c.PostgresPools.MaxOpen = 1
+	})
+	defer cleanup()
+	t.Chdir("../..")
+	srv = NewServer(srv.cfg, db, srv.keyManager, syncEngine, mfaEngine, engine, srv.audit, os.DirFS("web/dist"))
+	assets, err := fs.Glob(srv.staticFS, "assets/index-*.js")
+	if err != nil || len(assets) != 1 {
+		t.Fatalf("expected one built entry bundle, got %v: %v", assets, err)
+	}
+	// No timings or live traffic: admission is full and even a stray DB read cannot succeed.
+	srv.admission.active <- struct{}{}
+	srv.admission.waiting <- struct{}{}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	request := func(method, path, session string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		if session != "" {
+			r.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: session})
+		}
+		w := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(w, r)
+		return w
+	}
+	public := func(t *testing.T, method, path, cache string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := request(method, path, "test-session")
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != cache ||
+			w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Content-Security-Policy") == "" {
+			t.Fatalf("%s %s: expected 200 with cache and security headers, got %d %v", method, path, w.Code, w.Header())
+		}
+		return w
+	}
+	for _, tc := range []struct{ path, file, cache string }{
+		{"/", "web/dist/index.html", "no-cache"},
+		{"/login", "web/dist/index.html", "no-cache"},
+		{"/" + assets[0], "web/dist/" + assets[0], ""},
+		{"/favicon.svg", "web/dist/favicon.svg", "public, max-age=86400"},
+		{"/css/styles.css", "css/styles.css", ""},
+		{"/fonts/IBM_Plex_Mono/IBMPlexMono-Regular.ttf", "fonts/IBM_Plex_Mono/IBMPlexMono-Regular.ttf", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			w := public(t, http.MethodGet, tc.path, tc.cache)
+			want, err := os.ReadFile(tc.file)
+			if err != nil || !bytes.Equal(w.Body.Bytes(), want) {
+				t.Fatalf("served content differs from %s: %v", tc.file, err)
+			}
+		})
+	}
+	const oidcCache = "public, max-age=3600"
+	t.Run("discovery", func(t *testing.T) {
+		const path = "/.well-known/openid-configuration"
+		w := public(t, http.MethodGet, path, oidcCache)
+		var metadata oauth.OIDCConfiguration
+		if err := json.Unmarshal(w.Body.Bytes(), &metadata); err != nil || metadata.Issuer != srv.cfg.IssuerURL || metadata.JwksURI != srv.cfg.IssuerURL+"/.well-known/jwks.json" {
+			t.Fatalf("wrong discovery metadata: %+v, %v", metadata, err)
+		}
+		public(t, http.MethodHead, path, oidcCache)
+	})
+	t.Run("jwks", func(t *testing.T) {
+		getKeys := func() []crypto.JWK {
+			w := public(t, http.MethodGet, "/.well-known/jwks.json", oidcCache)
+			var keys crypto.JWKS
+			if err := json.Unmarshal(w.Body.Bytes(), &keys); err != nil {
+				t.Fatal(err)
+			}
+			return keys.Keys
+		}
+		active := getKeys()
+		if len(active) != 1 || active[0].Kid != srv.keyManager.KeyID || active[0].N == "" || active[0].E == "" {
+			t.Fatal("JWKS did not publish the active RSA key")
+		}
+		next, err := crypto.LoadOrCreateRSAKey(filepath.Join(t.TempDir(), "next.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.keyManager.AddVerificationKey(next.KeyID, crypto.AlgRS256, next.PublicKey); err != nil {
+			t.Fatal(err)
+		}
+		if keys := getKeys(); len(keys) != 2 || keys[0] != active[0] || keys[1] != next.GetJWKS().Keys[0] {
+			t.Fatal("JWKS did not publish the staged key alongside the current key")
+		}
+	})
+	t.Run("csrf", func(t *testing.T) {
+		const path = "/api/auth/csrf"
+		for _, session := range []string{"", "test-session"} {
+			w := request(http.MethodGet, path, session)
+			var body map[string]string
+			cookies := w.Result().Cookies()
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" ||
+				len(cookies) != 1 || cookies[0].Name != "kyidentity_csrf" || cookies[0].Value != body["csrfToken"] ||
+				cookies[0].Path != "/" || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode {
+				t.Fatalf("invalid CSRF fetch: status %d, parse error %v", w.Code, err)
+			}
+			if session == "" && !strings.HasPrefix(body["csrfToken"], "u.") || session != "" && !srv.middleware.csrfTokenMatchesSession(session, body["csrfToken"]) {
+				t.Fatal("wrong CSRF token for the browser's session state")
+			}
+		}
+	})
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/auth/login"},
+		{http.MethodGet, "/api/branding/logo"},
+		{http.MethodPost, "/api/auth/csrf"},
+	} {
+		w := request(tc.method, tc.path, "")
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" || w.Header().Get("Cache-Control") != "no-store" ||
+			strings.TrimSpace(w.Body.String()) != `{"error":"database_busy","error_description":"The server is busy. Try again shortly."}` {
+			t.Errorf("%s %s: want neutral retryable 503, got %d %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+}
 
 func TestDatabaseAdmissionSharedAcrossListeners(t *testing.T) {
 	const budget = 5

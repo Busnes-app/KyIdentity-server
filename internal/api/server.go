@@ -82,7 +82,7 @@ func NewServer(
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrap(mm.CSRFValidate(mux)))), mux, requestDeadline)
+	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(mux, mm.CSRFValidate(mux)))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),

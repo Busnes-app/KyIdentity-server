@@ -150,6 +150,7 @@ func LoadOrCreateSigningKeys(rsaKeyPath, mldsaKeyPath string) (*JWTKeyManager, e
 		km.MLDSAPrivateKey = priv
 		km.MLDSAPublicKey = pub
 		km.MLDSAKeyID = kid
+		km.refreshJWKS()
 	}
 	return km, nil
 }
@@ -220,6 +221,7 @@ func (m *JWTKeyManager) AddVerificationKey(kid, alg string, pub any) error {
 		}
 	}
 	m.extraKeys = append(m.extraKeys, VerificationKey{Kid: kid, Alg: alg, PublicKey: pub})
+	m.refreshJWKS()
 	return nil
 }
 
