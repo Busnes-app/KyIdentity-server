@@ -130,16 +130,12 @@ func TestAppCallsAreLimitedByClientNotAddress(t *testing.T) {
 
 // Nothing another caller at the address does stops a healthy app reaching its own
 // bucket: not public traffic spending the per-IP bucket, not another app's stale secret,
-// not invented client IDs. A stale secret slows only its own app.
+// not invented client IDs, even on a replica the healthy app has not called yet. A stale
+// secret slows only its own app.
 func TestOneAppsFailuresDoNotThrottleAnother(t *testing.T) {
 	srv, _, post := appLimitFixture(t)
 	const node = "10.42.0.20"
-	// Each app has authenticated here once.
-	for _, app := range []string{"notes", "mail"} {
-		if code := post(node, "/oauth/token", limitExchange, app, limitSecret); code == http.StatusTooManyRequests {
-			t.Fatal(app, code)
-		}
-	}
+	// A cold replica: "mail" has never called before the others start failing.
 	public := url.Values{"grant_type": {"authorization_code"}, "code": {"x"}, "client_id": {"native"}, "code_verifier": {covVerifier}}
 	for range 40 {
 		post(node, "/oauth/token", public, "", "")

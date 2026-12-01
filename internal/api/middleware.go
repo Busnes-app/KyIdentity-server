@@ -65,7 +65,7 @@ const limiterEvictionProbe = 64
 
 type MiddlewareManager struct {
 	store             *store.Store
-	knownApps         sync.Map // client IDs that authenticated here once (authenticateApp)
+	appIDs            appIDCache // confidential client IDs (authenticateApp)
 	trustedCIDRs      []*net.IPNet
 	forwardedHeader   string
 	rateLimiters      map[string]*RateLimiter
