@@ -74,10 +74,10 @@ func TestPoWSolutionIsSingleUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok := SolvePoWForTest(t, c)
-	if err := p.Verify(context.Background(), tok, "login", " alice "); err != nil {
+	if err := p.Verify(context.Background(), tok, "login", " alice ", "192.0.2.1"); err != nil {
 		t.Fatalf("a fresh solution for the same account (case and space aside) was refused: %v", err)
 	}
-	if got := reason(p.Verify(context.Background(), tok, "login", "alice")); got != "replayed" {
+	if got := reason(p.Verify(context.Background(), tok, "login", "alice", "192.0.2.1")); got != "replayed" {
 		t.Fatalf("second use: %q, want replayed", got)
 	}
 }
@@ -102,50 +102,50 @@ func TestPoWRefusals(t *testing.T) {
 		return PoWSolution{}
 	}
 
-	if got := reason(p.Verify(ctx, "", "login", "alice")); got != "missing" {
+	if got := reason(p.Verify(ctx, "", "login", "alice", "192.0.2.1")); got != "missing" {
 		t.Errorf("no proof: %q", got)
 	}
-	if got := reason(p.Verify(ctx, "not base64!", "login", "alice")); got != "malformed" {
+	if got := reason(p.Verify(ctx, "not base64!", "login", "alice", "192.0.2.1")); got != "malformed" {
 		t.Errorf("garbage: %q", got)
 	}
 	// Bound to the route: a reset-request proof does not buy a password guess.
-	if got := reason(p.Verify(ctx, SolvePoWForTest(t, issue("forgot", "alice")), "login", "alice")); got != "purpose" {
+	if got := reason(p.Verify(ctx, SolvePoWForTest(t, issue("forgot", "alice")), "login", "alice", "192.0.2.1")); got != "purpose" {
 		t.Errorf("wrong purpose: %q", got)
 	}
 	// Relabelling the purpose breaks the signature.
 	s := solution(issue("forgot", "alice"))
 	s.Purpose = "login"
-	if got := reason(p.Verify(ctx, EncodePoWSolution(t, s), "login", "alice")); got != "signature" {
+	if got := reason(p.Verify(ctx, EncodePoWSolution(t, s), "login", "alice", "192.0.2.1")); got != "signature" {
 		t.Errorf("relabelled purpose: %q", got)
 	}
 	// Bound to the account: a cheap challenge for a decoy cannot be spent on the target.
-	if got := reason(p.Verify(ctx, SolvePoWForTest(t, issue("login", "decoy")), "login", "alice")); got != "signature" {
+	if got := reason(p.Verify(ctx, SolvePoWForTest(t, issue("login", "decoy")), "login", "alice", "192.0.2.1")); got != "signature" {
 		t.Errorf("other account: %q", got)
 	}
 	// Bound to its difficulty: any other size is a forgery.
 	s = solution(issue("login", "alice"))
 	s.MaxNumber++
-	if got := reason(p.Verify(ctx, EncodePoWSolution(t, s), "login", "alice")); got != "signature" {
+	if got := reason(p.Verify(ctx, EncodePoWSolution(t, s), "login", "alice", "192.0.2.1")); got != "signature" {
 		t.Errorf("changed difficulty: %q", got)
 	}
 	// Signed with another key.
 	other := NewPoW([]byte("another-install-another-pow-key!"), 500, 4000, 2000, memSpent())
 	other.load = p.load
 	oc, _ := other.Issue("login", "alice", "192.0.2.1")
-	if got := reason(p.Verify(ctx, SolvePoWForTest(t, oc), "login", "alice")); got != "signature" {
+	if got := reason(p.Verify(ctx, SolvePoWForTest(t, oc), "login", "alice", "192.0.2.1")); got != "signature" {
 		t.Errorf("foreign key: %q", got)
 	}
 	// A wrong answer under a genuine signature.
 	s = solution(issue("login", "alice"))
 	s.Number = (s.Number + 1) % (s.MaxNumber + 1)
-	if got := reason(p.Verify(ctx, EncodePoWSolution(t, s), "login", "alice")); got != "work" {
+	if got := reason(p.Verify(ctx, EncodePoWSolution(t, s), "login", "alice", "192.0.2.1")); got != "work" {
 		t.Errorf("wrong answer: %q", got)
 	}
 	// Expired: solvable for PoWTTL only.
 	tok := SolvePoWForTest(t, issue("login", "alice"))
 	start := p.now()
 	p.now = func() time.Time { return start.Add(PoWTTL) }
-	if got := reason(p.Verify(ctx, tok, "login", "alice")); got != "expired" {
+	if got := reason(p.Verify(ctx, tok, "login", "alice", "192.0.2.1")); got != "expired" {
 		t.Errorf("expired: %q", got)
 	}
 	p.now = func() time.Time { return start }
@@ -169,7 +169,7 @@ func TestPoWSpentStoreFailureIsNotARefusal(t *testing.T) {
 	p := newTestPoW()
 	p.spend = func(context.Context, string, time.Time) (bool, error) { return false, errors.New("database down") }
 	c, _ := p.Issue("login", "alice", "192.0.2.1")
-	if err := p.Verify(context.Background(), SolvePoWForTest(t, c), "login", "alice"); !errors.Is(err, ErrPoWUnavailable) {
+	if err := p.Verify(context.Background(), SolvePoWForTest(t, c), "login", "alice", "192.0.2.1"); !errors.Is(err, ErrPoWUnavailable) {
 		t.Fatalf("store failure: %v", err)
 	}
 }
@@ -250,5 +250,35 @@ func TestPoWMeterOverflowIsShared(t *testing.T) {
 	}
 	if got := p.Difficulty("login", "", "another-fresh-address"); got <= p.base {
 		t.Fatalf("an unknown address past the cap pays only the base: %d", got)
+	}
+}
+
+// A challenge is priced again when it is spent: one issued cheap and held while failures
+// pile up is refused once the price has risen more than one step, accepted within one.
+func TestPoWStockpiledChallengeGoesStale(t *testing.T) {
+	p := newTestPoW()
+	ctx := context.Background()
+	issue := func() string {
+		c, err := p.Issue("login", "alice", "192.0.2.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return SolvePoWForTest(t, c)
+	}
+	held, slack := issue(), issue()
+	for range 5 {
+		p.RecordFailure("alice", "198.51.100.1")
+	}
+	if err := p.Verify(ctx, slack, "login", "alice", "192.0.2.1"); err != nil {
+		t.Fatalf("one step dearer since issue: %v", err)
+	}
+	for range 15 {
+		p.RecordFailure("alice", "198.51.100.1")
+	}
+	if got := reason(p.Verify(ctx, held, "login", "alice", "192.0.2.1")); got != "stale" {
+		t.Fatalf("two steps dearer since issue: %q, want stale", got)
+	}
+	if err := p.Verify(ctx, issue(), "login", "alice", "192.0.2.1"); err != nil {
+		t.Fatalf("a fresh challenge at the new price: %v", err)
 	}
 }

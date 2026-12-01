@@ -105,8 +105,8 @@ async function openPage(origin, { rewrite, media, scripts = true } = {}) {
       if (r) { r.status = msg.params.response.status; r.doneAt = Date.now(); }
     } else if (msg.method === 'Fetch.requestPaused') {
       const { requestId, request } = msg.params;
-      const { body } = await page('Fetch.getResponseBody', { requestId });
-      const text = rewrite(request.url, Buffer.from(body, 'base64').toString());
+      const { body, base64Encoded } = await page('Fetch.getResponseBody', { requestId });
+      const text = rewrite(request.url, base64Encoded ? Buffer.from(body, 'base64').toString() : body);
       await page('Fetch.fulfillRequest', { requestId, responseCode: msg.params.responseStatusCode,
         responseHeaders: msg.params.responseHeaders, body: Buffer.from(text).toString('base64') });
     }

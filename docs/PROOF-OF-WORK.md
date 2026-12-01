@@ -55,7 +55,7 @@ that needs a session.
 3. Send the protected request with the header
    `KyIdentity-PoW: base64url(JSON of every challenge field plus "number": n)` (padding
    optional). Do this within two minutes of issue. A solution works once.
-4. A missing, malformed, expired, spent, wrong-route, wrong-account or forged proof gets
+4. A missing, malformed, expired, spent, stale, wrong-route, wrong-account or forged proof gets
    `428 {"error":"pow_required"}`. Fetch a new challenge and retry once. It is never counted
    as a failed sign-in. If the spent-challenge store is down, the answer is `503` with
    `Retry-After`.
@@ -100,6 +100,12 @@ The server sizes each challenge when it issues it, from this replica's view:
   on that route from 60, up to 3 times,
 - never above `KYIDENTITY_POW_CEILING` (default 300,000).
 
+A proof is priced again when it is spent. If the size the server would issue that client for
+that account now is more than twice the proof's, the proof is `stale` (428). Otherwise
+challenges fetched cheaply while the server was quiet, possibly for a victim's account, could
+be solved in advance and spent after failures had raised the price. The page re-solves on its
+own once.
+
 "Recent" decays with a five-minute half-life. Past 50,000 tracked keys, new addresses share
 one overflow counter, so a flood of fresh addresses raises the price for all of them.
 
@@ -137,7 +143,7 @@ On the loopback metrics listener (`KYIDENTITY_DB_METRICS_PORT`, see
   The second divided by the first is the average issued size.
 - `kyidentity_pow_solved_total{purpose}`.
 - `kyidentity_pow_failed_total{purpose,reason}`. The reasons are `missing`, `malformed`,
-  `purpose`, `signature`, `expired` (the expiry count), `work` and `replayed`.
+  `purpose`, `signature`, `expired` (the expiry count), `work`, `stale` and `replayed`.
 - `kyidentity_pow_base`, `kyidentity_pow_ceiling` and `kyidentity_pow_busy`.
 
 ## Clients outside the browser

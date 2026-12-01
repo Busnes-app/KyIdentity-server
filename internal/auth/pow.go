@@ -44,7 +44,7 @@ var PoWPurposes = []string{"login", "activate", "reset", "forgot", "recovery", "
 var powRatePurposes = map[string]bool{"forgot": true, "activation_resend": true, "termination": true, "hosted_signup": true, "activate": true}
 
 // The reasons a proof is refused, and so the failure metric's labels.
-var powFailures = []string{"missing", "malformed", "purpose", "signature", "expired", "work", "replayed"}
+var powFailures = []string{"missing", "malformed", "purpose", "signature", "expired", "work", "stale", "replayed"}
 
 // PoWChallenge is what a client solves. Salt doubles as the single-use ID.
 type PoWChallenge struct {
@@ -142,10 +142,11 @@ func (p *PoW) Issue(purpose, account, addr string) (*PoWChallenge, error) {
 	return c, nil
 }
 
-// Verify checks a solution for purpose and account and spends it. A *PoWError is a refused
-// proof; ErrPoWUnavailable is a store failure. Neither is a failed sign-in.
-func (p *PoW) Verify(ctx context.Context, token, purpose, account string) error {
-	err := p.verify(ctx, token, purpose, account)
+// Verify checks a solution for purpose and account, sent from addr (the client's rate-limit
+// key), and spends it. A *PoWError is a refused proof; ErrPoWUnavailable is a store failure.
+// Neither is a failed sign-in.
+func (p *PoW) Verify(ctx context.Context, token, purpose, account, addr string) error {
+	err := p.verify(ctx, token, purpose, account, addr)
 	var pe *PoWError
 	switch {
 	case err == nil:
@@ -159,7 +160,7 @@ func (p *PoW) Verify(ctx context.Context, token, purpose, account string) error 
 	return err
 }
 
-func (p *PoW) verify(ctx context.Context, token, purpose, account string) error {
+func (p *PoW) verify(ctx context.Context, token, purpose, account, addr string) error {
 	if token == "" {
 		return &PoWError{"missing"}
 	}
@@ -187,6 +188,12 @@ func (p *PoW) verify(ctx context.Context, token, purpose, account string) error 
 	}
 	if subtle.ConstantTimeCompare([]byte(powHash(s.Salt, s.Number)), []byte(s.Challenge)) != 1 {
 		return &PoWError{"work"}
+	}
+	// Priced now, not only when issued: cheap challenges stockpiled while the server was
+	// quiet buy nothing once pressure or failures have raised the price more than one step.
+	// The client fetches a fresh one (the page does so on its own, once).
+	if s.MaxNumber < p.Difficulty(purpose, account, addr)/2 {
+		return &PoWError{"stale"}
 	}
 	fresh, err := p.spend(ctx, s.Salt, expires)
 	if err != nil {

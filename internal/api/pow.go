@@ -63,7 +63,8 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 					return
 				}
 			}
-			err := s.pow.Verify(r.Context(), r.Header.Get(PoWHeader), purpose, account)
+			addr := s.middleware.rateLimitIP(r)
+			err := s.pow.Verify(r.Context(), r.Header.Get(PoWHeader), purpose, account, addr)
 			if errors.Is(err, auth.ErrPoWUnavailable) {
 				w.Header().Set("Retry-After", "5")
 				writeAPIError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Server is busy. Try again shortly.")
@@ -76,7 +77,7 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r)
 			if rec.status == http.StatusUnauthorized || rec.status == http.StatusBadRequest {
-				s.pow.RecordFailure(account, s.middleware.rateLimitIP(r))
+				s.pow.RecordFailure(account, addr)
 			}
 		})
 	}

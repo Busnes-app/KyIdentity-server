@@ -384,3 +384,20 @@ func powPostRaw(t *testing.T, srv *Server, ip, path string, body []byte, proof s
 	srv.httpServer.Handler.ServeHTTP(w, req)
 	return w
 }
+
+// Challenges fetched cheap before an attack and spent after the account's price rose are
+// refused; the attacker has to pay the current price.
+func TestPoWStockpiledChallengesGoStale(t *testing.T) {
+	f := newPoWFixture(t)
+	held := powProof(t, f.srv, "192.0.2.110", "login", f.user.Username)
+	wrong := map[string]string{"username": f.user.Username, "password": "wrong-password-here"}
+	for i := range 25 { // past the second step (20), with room for the meter's decay
+		ip := fmt.Sprintf("198.18.40.%d", i+1)
+		if w := powPostFrom(t, f.srv, ip, "/api/auth/login", wrong, powProof(t, f.srv, ip, "login", f.user.Username)); w.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong password %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	if w := powPostFrom(t, f.srv, "192.0.2.110", "/api/auth/login", wrong, held); !isPoWRequired(w) {
+		t.Fatalf("a stockpiled base-price proof after 25 failures: %d %s", w.Code, w.Body.String())
+	}
+}
