@@ -51,7 +51,14 @@ its own, past ten live login alerts further sources share a single "many sources
 alert, a login alert whose source has been quiet for a whole window resolves itself
 without mail, and login-failure mail is one mailing per four hours however many
 sources appear, so an attacker cycling names or addresses cannot flood the inbox, the
-mail or the table), push fatigue (three denied or unanswered sign-in pushes for one
+mail or the table), possible password spraying (`login_spray`: at least a set number of
+accounts, default 20, each with fewer failed sign-ins than the login-failure threshold
+within a window, default ten minutes; known accounts count by id, other names as typed;
+one platform alert for the whole install, visible to the default and staff organisations,
+whose text carries counts only, never a name; an open alert updates its count without
+mail, it resolves itself without mail once the count falls below the setting, and its
+opening mail follows the same one-per-four-hours bound as login failures; both numbers
+are in the alert settings, 5 to 10,000 accounts within 1 minute to 1 day), push fatigue (three denied or unanswered sign-in pushes for one
 account within an hour),
 failed or refused scheduled access removal, and outages (a connector whose deliveries are failing,
 given up, a removal still retrying after five attempts or blocked past recovery, a client whose back-channel logouts were given up). Every audit insert

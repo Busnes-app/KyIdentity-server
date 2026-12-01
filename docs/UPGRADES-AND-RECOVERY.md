@@ -35,6 +35,14 @@ termination routes now gets `428 pow_required` until it sends a solved challenge
 On PostgreSQL the four new settings join the shared configuration, so set them the same
 on every replica. A first start after the upgrade records them.
 
+## Password spraying
+
+Schema version 28 adds `login_spray`, the shared count of failing sign-in names behind the
+spray response ([Proof of work](PROOF-OF-WORK.md#password-spraying)). `KYIDENTITY_POW_SPRAY`
+(default 30) joins the shared configuration on PostgreSQL: set it the same on every replica.
+The alert settings gain `loginSprayAccounts` and `loginSprayWindowSeconds`; a client that
+omits them keeps the defaults.
+
 ## Queued MFA resets
 
 Stop old workers and settle their remote operations before starting the upgraded source,

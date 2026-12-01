@@ -81,6 +81,14 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 			if rec.status == http.StatusUnauthorized || rec.status == http.StatusBadRequest {
 				s.pow.RecordFailure(account, addr)
 			}
+			// Every refused sign-in name counts, known or not (they answer alike), so the
+			// spray signal and its per-domain pressure cannot tell them apart either.
+			if purpose == "login" && rec.status == http.StatusUnauthorized && account != "" {
+				hash, domain := s.pow.SprayName(account)
+				if err := s.store.RecordLoginSpray(hash, domain, time.Now(), sprayRowLimit); err != nil {
+					log.Printf("proof of work: recording a failed sign-in for the spray signal: %v", err)
+				}
+			}
 		})
 	}
 }
@@ -153,7 +161,8 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// sweepPoW drops expired spent salts (one replica's delete serves all) and decayed meters.
+// sweepPoW drops expired spent salts and spray rows (one replica's delete serves all) and
+// decayed meters.
 func (s *Server) sweepPoW() {
 	if s.pow == nil {
 		return
@@ -162,4 +171,24 @@ func (s *Server) sweepPoW() {
 	if err := s.store.SweepPoW(time.Now()); err != nil {
 		log.Printf("proof of work: sweeping spent challenges: %v", err)
 	}
+	if err := s.store.SweepLoginSpray(time.Now().Add(-auth.SprayWindow)); err != nil {
+		log.Printf("proof of work: sweeping the spray signal: %v", err)
+	}
+}
+
+// sprayRowLimit bounds the spray table: far past any threshold, small enough to count often.
+const sprayRowLimit = 100_000
+
+// refreshSpray reads the shared spray counts into this replica's proof-of-work pricing.
+// On a store error the state is left as it was.
+func (s *Server) refreshSpray(now time.Time) {
+	if s.pow == nil {
+		return
+	}
+	names, domains, err := s.store.LoginSprayCounts(now.Add(-auth.SprayWindow), s.pow.SprayDomainMin())
+	if err != nil {
+		log.Printf("proof of work: reading the spray signal: %v", err)
+		return
+	}
+	s.pow.UpdateSpray(names, domains)
 }

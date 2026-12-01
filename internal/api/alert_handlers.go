@@ -84,20 +84,24 @@ func (h *AlertHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 			recipients = append(recipients, alertRecipient{u.ID, u.Username})
 		}
 	}
-	writeGroupJSON(w, map[string]any{"loginFailureThreshold": settings.LoginFailureThreshold, "loginFailureWindowSeconds": settings.LoginFailureWindowSeconds, "recipients": recipients})
+	writeGroupJSON(w, map[string]any{"loginFailureThreshold": settings.LoginFailureThreshold, "loginFailureWindowSeconds": settings.LoginFailureWindowSeconds,
+		"loginSprayAccounts": settings.LoginSprayAccounts, "loginSprayWindowSeconds": settings.LoginSprayWindowSeconds, "recipients": recipients})
 }
 
 func (h *AlertHandler) PutSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LoginFailureThreshold     int      `json:"loginFailureThreshold"`
 		LoginFailureWindowSeconds int      `json:"loginFailureWindowSeconds"`
+		LoginSprayAccounts        int      `json:"loginSprayAccounts"`
+		LoginSprayWindowSeconds   int      `json:"loginSprayWindowSeconds"`
 		Recipients                []string `json:"recipients"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Recipients) > 50 {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}
-	settings := store.AlertSettings{LoginFailureThreshold: req.LoginFailureThreshold, LoginFailureWindowSeconds: req.LoginFailureWindowSeconds, Recipients: []string{}}
+	settings := store.AlertSettings{LoginFailureThreshold: req.LoginFailureThreshold, LoginFailureWindowSeconds: req.LoginFailureWindowSeconds,
+		LoginSprayAccounts: req.LoginSprayAccounts, LoginSprayWindowSeconds: req.LoginSprayWindowSeconds, Recipients: []string{}}
 	names := []string{}
 	for _, name := range req.Recipients {
 		u, err := h.store.GetUserByUsername(name)
@@ -114,13 +118,14 @@ func (h *AlertHandler) PutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := GetUserFromContext(r.Context())
 	event := h.audit.Prepare("admin.alerts_configured", actor.ID, actor.Username, "alerts", "settings", h.middleware.ClientIP(r), r.UserAgent(), "success",
-		map[string]any{"loginFailureThreshold": settings.LoginFailureThreshold, "loginFailureWindowSeconds": settings.LoginFailureWindowSeconds, "recipients": names})
+		map[string]any{"loginFailureThreshold": settings.LoginFailureThreshold, "loginFailureWindowSeconds": settings.LoginFailureWindowSeconds,
+			"loginSprayAccounts": settings.LoginSprayAccounts, "loginSprayWindowSeconds": settings.LoginSprayWindowSeconds, "recipients": names})
 	switch err := h.store.SetAlertSettings(settings, event.Row); {
 	case errors.Is(err, store.ErrAlertRecipient):
 		http.Error(w, `{"error":"alert_recipient","error_description":"Recipients must be administrators or auditors"}`, http.StatusBadRequest)
 		return
 	case errors.Is(err, store.ErrAlertSettings):
-		http.Error(w, `{"error":"invalid_settings","error_description":"Threshold must be 1 to 1000 failures within 1 minute to 1 day"}`, http.StatusBadRequest)
+		http.Error(w, `{"error":"invalid_settings","error_description":"Failures must be 1 to 1000 and spray accounts 5 to 10000 (0 for the default), each within 1 minute to 1 day"}`, http.StatusBadRequest)
 		return
 	case err != nil:
 		http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
