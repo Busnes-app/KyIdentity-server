@@ -708,6 +708,7 @@ export function parseAlertSettings(value: unknown): AlertSettings {
   const o = obj(value, 'alert settings');
   return {
     loginFailureThreshold: directoryCount(o, 'loginFailureThreshold'), loginFailureWindowSeconds: directoryCount(o, 'loginFailureWindowSeconds'),
+    loginSprayAccounts: directoryCount(o, 'loginSprayAccounts'), loginSprayWindowSeconds: directoryCount(o, 'loginSprayWindowSeconds'),
     recipients: list(o.recipients, item => { const r = obj(item, 'an alert recipient'); return { id: str(r, 'id'), username: str(r, 'username') }; }),
   };
 }

@@ -33,7 +33,7 @@ func testSetupProtectedConnector(t *testing.T, protocol string) {
 	token := filepath.Join(dir, "scim")
 	t.Setenv("KYIDENTITY_DATA_DIR", dir)
 	t.Setenv("KYIDENTITY_ENCRYPTION_KEY", "")
-	for path, value := range map[string]string{admin: "administrator-secret-123", user: "everyday-secret-456", secret: strings.Repeat("q", 48), token: strings.Repeat("s", 48), filepath.Join(dir, "encryption.key"): strings.Repeat("k", 32)} {
+	for path, value := range map[string]string{admin: "steward-secret-123x", user: "everyday-secret-456", secret: strings.Repeat("q", 48), token: strings.Repeat("s", 48), filepath.Join(dir, "encryption.key"): strings.Repeat("k", 32)} {
 		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func testSetupProtectedConnector(t *testing.T, protocol string) {
 		if err := runSetup(args, &out); err != nil {
 			t.Fatal(err)
 		}
-		for _, credential := range []string{"administrator-secret-123", "everyday-secret-456", strings.Repeat("q", 48), strings.Repeat("s", 48), strings.Repeat("k", 32), "argon2id"} {
+		for _, credential := range []string{"steward-secret-123x", "everyday-secret-456", strings.Repeat("q", 48), strings.Repeat("s", 48), strings.Repeat("k", 32), "argon2id"} {
 			if strings.Contains(out.String(), credential) {
 				t.Fatal("report leaked credentials")
 			}
@@ -75,7 +75,7 @@ func testSetupProtectedConnector(t *testing.T, protocol string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := auth.VerifyPassword("administrator-secret-123", u.PasswordHash); err != nil || !ok {
+	if ok, err := auth.VerifyPassword("steward-secret-123x", u.PasswordHash); err != nil || !ok {
 		t.Fatal("cannot authenticate created owner", err)
 	}
 	claims, err := s.UserAppClaims(u.ID, "drive")

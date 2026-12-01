@@ -73,10 +73,21 @@ type AlertDelivery struct {
 }
 
 type AlertSettings struct {
-	LoginFailureThreshold     int      `json:"loginFailureThreshold"`
-	LoginFailureWindowSeconds int      `json:"loginFailureWindowSeconds"`
-	Recipients                []string `json:"recipients"`
+	LoginFailureThreshold     int `json:"loginFailureThreshold"`
+	LoginFailureWindowSeconds int `json:"loginFailureWindowSeconds"`
+	// login_spray: this many accounts, each under LoginFailureThreshold failures, within
+	// the window. 0 when setting means the default.
+	LoginSprayAccounts      int      `json:"loginSprayAccounts"`
+	LoginSprayWindowSeconds int      `json:"loginSprayWindowSeconds"`
+	Recipients              []string `json:"recipients"`
 }
+
+// Default login_spray settings: about one account failing every 30 seconds for ten
+// minutes, from any number of addresses.
+const (
+	defaultSprayAccounts = 20
+	defaultSprayWindow   = 600
+)
 
 func (s *Store) migrateAlerts() error {
 	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS alerts (
@@ -108,7 +119,7 @@ func (s *Store) migrateAlerts() error {
 }
 
 func (s *Store) AlertSettings() (AlertSettings, error) {
-	out := AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, Recipients: []string{}}
+	out := AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, LoginSprayAccounts: defaultSprayAccounts, LoginSprayWindowSeconds: defaultSprayWindow, Recipients: []string{}}
 	raw, err := s.GetSetting(alertSettingsKey)
 	if errors.Is(err, ErrNotFound) {
 		return out, nil
@@ -138,7 +149,14 @@ func alertReaderTx(tx *sql.Tx, userID string) (email string, ok bool, err error)
 }
 
 func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
-	if a.LoginFailureThreshold < 1 || a.LoginFailureThreshold > 1000 || a.LoginFailureWindowSeconds < 60 || a.LoginFailureWindowSeconds > 86400 {
+	if a.LoginSprayAccounts == 0 {
+		a.LoginSprayAccounts = defaultSprayAccounts
+	}
+	if a.LoginSprayWindowSeconds == 0 {
+		a.LoginSprayWindowSeconds = defaultSprayWindow
+	}
+	if a.LoginFailureThreshold < 1 || a.LoginFailureThreshold > 1000 || a.LoginFailureWindowSeconds < 60 || a.LoginFailureWindowSeconds > 86400 ||
+		a.LoginSprayAccounts < 5 || a.LoginSprayAccounts > 10000 || a.LoginSprayWindowSeconds < 60 || a.LoginSprayWindowSeconds > 86400 {
 		return ErrAlertSettings
 	}
 	seen, recipients := map[string]bool{}, []string{}
@@ -225,6 +243,9 @@ func (s *Store) EvaluateAlerts(now time.Time) error {
 		if n < alertBatch {
 			break
 		}
+	}
+	if err := s.evaluateSpray(now, settings); err != nil {
+		return err
 	}
 	return s.evaluateOutages(now, settings)
 }
@@ -459,7 +480,7 @@ func raiseAlertTx(tx *sql.Tx, now time.Time, spec alertSpec, recipients []string
 		// Login failures are the one rule an unauthenticated client drives, so their
 		// mail is capped per rule, not per key: one mailing per cooldown, the rest of
 		// the alerts open on the page only.
-		if spec.rule == "login_failures" {
+		if spec.rule == "login_failures" || spec.rule == "login_spray" {
 			var recent int
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id WHERE a.rule=? AND d.created_at>?`, spec.rule, now.Add(-loginAlertCooldown)).Scan(&recent); err != nil {
 				return err

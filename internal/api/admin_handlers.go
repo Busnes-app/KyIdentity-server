@@ -137,6 +137,10 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Password == "" {
 		user.Pending, user.Status = true, "disabled"
 	} else {
+		if err := auth.CheckNewPassword(req.Password, req.Username, req.Email); err != nil {
+			writeInputError(w, "password_policy", err)
+			return
+		}
 		passHash, err := auth.HashPasswordContext(r.Context(), req.Password)
 		if argonBusy(w, err) {
 			return
@@ -223,7 +227,16 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	// Hashing is slow, so it happens before the write lock is taken.
 	var passHash string
 	if req.Password != "" {
+		// Checked against the names as they are now and as this request sets them; the
+		// username never changes here.
 		var err error
+		if target, gerr := orgStore(r).GetUserByID(userID); gerr == nil && target != nil {
+			err = auth.CheckNewPassword(req.Password, target.Username, target.Email, req.Email)
+		}
+		if err != nil {
+			writeInputError(w, "password_policy", err)
+			return
+		}
 		passHash, err = auth.HashPasswordContext(r.Context(), req.Password)
 		if argonBusy(w, err) {
 			return

@@ -98,6 +98,7 @@ The server sizes each challenge when it issues it, from this replica's view:
   password, a dead link or a wrong recovery code that carried a valid proof),
 - on mail and sign-up routes, doubled once for every fourfold of recent successful requests
   on that route from 60, up to 3 times,
+- on sign-in, at least the busy size while a password spray is under way (below),
 - never above `KYIDENTITY_POW_CEILING` (default 300,000).
 
 A proof is priced again when it is spent. If the size the server would issue that client for
@@ -115,6 +116,32 @@ should do 60,000–100,000 (an estimate, not a phone measurement). That puts the
 about 0.1–0.25 s on average on such a phone, and the ceiling at about 2–4 s on average,
 with the worst case twice that.
 
+## Password spraying
+
+Spraying tries one common password against many accounts from many addresses, so each
+account and each address sees one failure and none of the meters above moves. Every
+refused sign-in (`401`, for an existing account or an unknown name alike) also records a
+keyed hash of the name as typed, and the domain after its `@`, in `login_spray`
+(schema version 28), shared by every replica. Every replica reads the counts every five
+seconds:
+
+- **Install-wide.** When `KYIDENTITY_POW_SPRAY` (default 30) distinct names have failed
+  within ten minutes, every sign-in challenge is priced at least at `KYIDENTITY_POW_BUSY`,
+  so every sign-in page shows the visible check and holds the button until it is solved.
+  It drops back only after the count has stayed under half the threshold for ten minutes.
+- **Per typed domain.** A domain with a third of the threshold (at least 3) failing names
+  in the window gets the busy size for its sign-ins on its own. The domain is what the
+  client typed, recorded and applied the same way whether or not an account exists, so
+  the price says nothing about which accounts exist or which organisation they belong
+  to. Names without an `@` have no domain and only count install-wide.
+
+Names are never stored, only an HMAC of the lowercased name under the proof-of-work key.
+The table holds at most 100,000 rows; past that, new names are not added (the signal is
+already far past any threshold) and every replica deletes rows older than ten minutes once
+a minute. The spray response is part of the proof of work: with `KYIDENTITY_POW=off` it is
+off too, while the `login_spray` alert ([Audit and alerts](AUDIT-AND-ALERTS.md#alerts))
+works either way.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -123,8 +150,9 @@ with the worst case twice that.
 | `KYIDENTITY_POW_BASE` | `25000` | Puzzle size with no pressure. |
 | `KYIDENTITY_POW_CEILING` | `300000` | Largest puzzle; at most 2,000,000 and not below the base. |
 | `KYIDENTITY_POW_BUSY` | `100000` | From this size a challenge is marked busy and the page shows the visible check. Default: two doublings above the base. Set it above the ceiling to never show it, or equal to the base to always show it. |
+| `KYIDENTITY_POW_SPRAY` | `30` | Distinct sign-in names failing within ten minutes, install-wide, that put sign-in at the busy size (5 to 100,000). |
 
-Replicas must agree on all four; they are part of the shared configuration check.
+Replicas must agree on all five; they are part of the shared configuration check.
 
 ## Keys and state
 
@@ -145,6 +173,10 @@ On the loopback metrics listener (`KYIDENTITY_DB_METRICS_PORT`, see
 - `kyidentity_pow_failed_total{purpose,reason}`. The reasons are `missing`, `malformed`,
   `purpose`, `signature`, `expired` (the expiry count), `work`, `stale` and `replayed`.
 - `kyidentity_pow_base`, `kyidentity_pow_ceiling` and `kyidentity_pow_busy`.
+- `kyidentity_pow_spray_names` (distinct failing names in the window, as last read),
+  `kyidentity_pow_spray_threshold`, `kyidentity_pow_spray_active` (1 while sign-in is held
+  at the busy size install-wide), `kyidentity_pow_spray_domains` (typed domains held at it)
+  and `kyidentity_pow_spray_raised_total` (times the install-wide state was raised).
 
 ## Clients outside the browser
 

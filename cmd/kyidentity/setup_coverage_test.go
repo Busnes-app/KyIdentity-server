@@ -84,7 +84,7 @@ func credentialFixture(t *testing.T) (setupBundle, string) {
 	t.Setenv("KYIDENTITY_DATA_DIR", dir)
 	t.Setenv("KYIDENTITY_ENCRYPTION_KEY", "")
 	t.Setenv("KYIDENTITY_DB_PATH", "")
-	for name, value := range map[string]string{"admin": "administrator-secret-123", "everyday": "everyday-secret-456", "oidc": strings.Repeat("q", 48),
+	for name, value := range map[string]string{"admin": "steward-secret-123x", "everyday": "everyday-secret-456", "oidc": strings.Repeat("q", 48),
 		"scim": strings.Repeat("s", 48), "smtp": "relay-password", "encryption.key": strings.Repeat("k", 32)} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)
@@ -114,6 +114,8 @@ func TestPrepareSetupRefusesUnusableCredentials(t *testing.T) {
 	}{
 		{"password with carriage return", "admin", "administrator\rsecret-123", "invalid password file"},
 		{"short password", "everyday", "short", "password must contain 12 to 1024 bytes"},
+		{"common password", "admin", "Password1234!!", "too common or too easy to guess"},
+		{"username in password", "everyday", "my-OWNER-account-2024", "too common or too easy to guess"},
 		{"short client secret", "oidc", "too-short", "client secret requires at least 32 bytes"},
 		{"scim token with space", "scim", strings.Repeat("s", 40) + " x", "SCIM token requires 32 to 8192"},
 		{"empty relay password", "smtp", "\n", "mail password requires 1 to 1024 bytes"},

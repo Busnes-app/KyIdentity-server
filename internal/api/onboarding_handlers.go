@@ -166,7 +166,7 @@ func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
 		// A dead link is refused before the Argon2id hash, so guessing links costs the
 		// server one indexed read, not a hash slot every tenant shares. Redemption still
 		// checks and spends the link in its own transaction.
-		live, err := h.store.AccountTokenLive(req.Token, kind)
+		live, username, email, err := h.store.AccountTokenLive(req.Token, kind)
 		if err != nil {
 			log.Printf("redeem %s link: %v", kind, err)
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
@@ -174,6 +174,10 @@ func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
 		}
 		if !live {
 			h.invalidLink(w, r, action, kind)
+			return
+		}
+		if err := auth.CheckNewPassword(req.Password, username, email); err != nil {
+			writeInputError(w, "password_policy", err)
 			return
 		}
 		hash, err := auth.HashPasswordContext(r.Context(), req.Password)
@@ -334,6 +338,10 @@ func (h *OnboardingHandler) ChangePassword(w http.ResponseWriter, r *http.Reques
 			http.Error(w, `{"error":"invalid_credentials","error_description":"Current password is incorrect"}`, http.StatusUnauthorized)
 			return
 		}
+	}
+	if err := auth.CheckNewPassword(req.NewPassword, user.Username, user.Email); err != nil {
+		writeInputError(w, "password_policy", err)
+		return
 	}
 	if user.PasswordChangeRequired {
 		reused, err := auth.VerifyPasswordContext(r.Context(), req.NewPassword, user.PasswordHash)

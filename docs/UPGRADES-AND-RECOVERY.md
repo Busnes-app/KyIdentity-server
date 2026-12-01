@@ -35,6 +35,20 @@ termination routes now gets `428 pow_required` until it sends a solved challenge
 On PostgreSQL the four new settings join the shared configuration, so set them the same
 on every replica. A first start after the upgrade records them.
 
+## Guessable passwords and password spraying
+
+New passwords are checked against a bundled list of common and breached passwords and the
+account's own names ([SECURITY.md](../SECURITY.md#login-flow)). Existing passwords keep
+working; nobody is asked to reset. An automated install whose setup bundle or
+`bootstrap-admin` password is on the list, or contains the username, the email's local part,
+`kyidentity` or `zentri`, is now refused at setup: pick another password first.
+
+Schema version 28 adds `login_spray`, the shared count of failing sign-in names behind the
+spray response ([Proof of work](PROOF-OF-WORK.md#password-spraying)). `KYIDENTITY_POW_SPRAY`
+(default 30) joins the shared configuration on PostgreSQL: set it the same on every replica.
+The alert settings gain `loginSprayAccounts` and `loginSprayWindowSeconds`; a client that
+omits them keeps the defaults.
+
 ## Queued MFA resets
 
 Stop old workers and settle their remote operations before starting the upgraded source,
