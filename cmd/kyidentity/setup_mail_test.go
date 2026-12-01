@@ -19,7 +19,7 @@ import (
 func TestSetupConfiguresMailRelayFromProtectedFile(t *testing.T) {
 	b, _, db := stageFixture(t)
 	data := os.Getenv("KYIDENTITY_DATA_DIR")
-	files := map[string]string{"admin": "steward-secret-123x", "everyday": "everyday-secret-456", "oidc": strings.Repeat("q", 48), "webhook": strings.Repeat("w", 48), "smtp": "relay-password-789"}
+	files := map[string]string{"admin": "administrator-secret-123", "everyday": "everyday-secret-456", "oidc": strings.Repeat("q", 48), "webhook": strings.Repeat("w", 48), "smtp": "relay-password-789"}
 	for name, value := range files {
 		if err := os.WriteFile(filepath.Join(data, name), []byte(value+"\n"), 0600); err != nil {
 			t.Fatal(err)

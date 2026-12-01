@@ -281,14 +281,8 @@ func prepareSetup(raw []byte) (store.InstallerSetup, error) {
 			return p, errors.New("invalid password file")
 		}
 		hash, err := auth.HashPassword(password)
-		if errors.Is(err, auth.ErrGuessable) {
-			return p, fmt.Errorf("%s password: %w", u.Username, err)
-		}
 		if err != nil {
 			return p, errors.New("password must contain 12 to 1024 bytes")
-		}
-		if err := auth.CheckNewPassword(password, u.Username, u.Email); err != nil {
-			return p, fmt.Errorf("%s password: %w", u.Username, err)
 		}
 		account := store.InstallerUser{Username: u.Username, Email: u.Email, Role: "user", PasswordHash: hash}
 		if i == 0 {

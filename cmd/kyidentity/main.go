@@ -672,9 +672,6 @@ func bootstrapAdmin(dbStore *store.Store, username, email, password, via string)
 		return false, store.OrgID{}, fmt.Errorf("account %q exists but is not an active administrator; bootstrap will not promote or re-enable it", username)
 	}
 
-	if err := auth.CheckNewPassword(password, username, email); err != nil {
-		return false, store.OrgID{}, fmt.Errorf("bootstrap password rejected: %w", err)
-	}
 	passHash, err := auth.HashPassword(password)
 	if err != nil {
 		return false, store.OrgID{}, fmt.Errorf("bootstrap password rejected: %w", err)

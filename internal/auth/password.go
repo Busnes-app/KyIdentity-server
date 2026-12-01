@@ -147,17 +147,13 @@ type PolicyError string
 
 func (e PolicyError) Error() string { return string(e) }
 
-// CheckPolicy is the password policy HashPassword applies, without the hash: length, and
-// not a common or breached password. Set paths use CheckNewPassword, which adds context.
+// CheckPolicy is the password policy HashPassword applies, without the hash.
 func CheckPolicy(password string) error {
 	if len(password) < 12 {
 		return PolicyError("password must be at least 12 characters")
 	}
 	if len(password) > MaxPasswordLength {
 		return PolicyError(fmt.Sprintf("password must be at most %d characters", MaxPasswordLength))
-	}
-	if commonPassword(password) {
-		return ErrGuessable
 	}
 	return nil
 }

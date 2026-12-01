@@ -20,8 +20,6 @@ ISSUER="https://$HOST:$TLS_PORT"
 IMAGE=${E2E_IMAGE:-kyws-e2e-himmelblau:latest}
 WORK=$(mktemp -d "/tmp/$NAME.XXXXXX")
 PASS_ADMIN="adm-$(openssl rand -hex 12)"
-# Never built from the username: KyIdentity refuses a password that contains it.
-PASS_INITIAL="init-$(openssl rand -hex 12)"
 PIN=246813
 PIDS=()
 
@@ -136,11 +134,11 @@ seed() {
 	admin PUT "/api/admin/app-registry/$APP_ID/assignments/groups/$GROUP" '{}' >/dev/null
 	for u in alice bob carol; do
 		local id
-		id=$(admin POST /api/admin/users "$(jq -nc --arg u "$u" --arg p "$PASS_INITIAL" '{username:$u,displayName:$u,email:($u+"@e2e.test"),password:$p,role:"user",status:"active"}')" | jq -r '.id // .user.id')
+		id=$(admin POST /api/admin/users "$(jq -nc --arg u "$u" '{username:$u,displayName:$u,email:($u+"@e2e.test"),password:"initial-\($u)-passphrase",role:"user",status:"active"}')" | jq -r '.id // .user.id')
 		[ -n "$id" ] && [ "$id" != null ] || fail "create $u"
 		declare -g "ID_$u=$id"
 		[ "$u" = bob ] || admin PUT "/api/admin/groups/$GROUP/members/$id" '{}' >/dev/null
-		declare -g "PASS_$u=$(signin "$WORK/$u.jar" "$u" "$PASS_INITIAL")"
+		declare -g "PASS_$u=$(signin "$WORK/$u.jar" "$u" "initial-$u-passphrase")"
 	done
 	log "seeded: client $CLIENT, group linux-users (alice, carol), bob unassigned"
 }

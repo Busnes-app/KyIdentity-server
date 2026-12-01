@@ -299,7 +299,7 @@ func TestSambaADEndToEnd(t *testing.T) {
 	must("the old logon name is gone", !strings.Contains(old, "dn:"))
 
 	// A KyIdentity user whose name an unmanaged AD object holds is refused, not merged.
-	if rr := adminRequest(t, srv, "POST", "/api/admin/users", cookie, `{"username":"squatter","email":"squatter@kyws.test","password":"Kyws-Usurper-Pass-4"}`); rr.Code != http.StatusOK {
+	if rr := adminRequest(t, srv, "POST", "/api/admin/users", cookie, `{"username":"squatter","email":"squatter@kyws.test","password":"Kyws-Squatter-Pass-4"}`); rr.Code != http.StatusOK {
 		t.Fatal(rr.Body.String())
 	}
 	squatter, _ := db.GetUserByUsername("squatter")
