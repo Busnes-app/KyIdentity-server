@@ -336,6 +336,14 @@ The organisations the calling app serves. Same authentication, rate limit and `n
 - `enabled` and `quotas` (the plan's opaque object) are the calling app's only, read from
   the organisation's `org_apps` row. The platform API writes those rows in tenancy build plan
   PR 6; until then a multi-tenant install is refused at startup, so nothing serves this.
+- The platform API (billing) reaches customer organisations only, never the staff
+  organisation. A staff administrator turns an app on or off for the staff organisation
+  with `PUT /api/admin/app-registry/{id}/staff-org` and `{"enabled": true|false}`, with
+  the staff organisation selected (`X-Ky-Org`) and a fresh step-up. Any other organisation
+  is refused (`403` for a customer selection, `404` in a single-tenant install, whose
+  organisation already has every app). The change and its `admin.staff_org_app_changed`
+  audit row commit together in the staff organisation's log. This is how staff reach an
+  app's own administration, such as KyPost's mail-domain routes for `kypost.admin`.
 
 ```json
 {"orgs": [{"id": "…", "status": "active", "revision": 42, "home_region": "eu", "enabled": true, "quotas": {"storage_gb": 5}}],
