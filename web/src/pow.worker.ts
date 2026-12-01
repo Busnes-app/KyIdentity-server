@@ -9,7 +9,10 @@ interface Job { salt: string; challenge: string; maxnumber: number }
 const scope = self as unknown as { onmessage: ((e: MessageEvent<Job>) => void) | null; postMessage(m: unknown): void };
 
 scope.onmessage = (e) => {
+  // A dedicated worker hears only the page that made it; anything else is not ours.
+  if (e.origin && e.origin !== self.location.origin) return;
   const { salt, challenge, maxnumber } = e.data;
+  if (typeof salt !== 'string' || typeof challenge !== 'string' || !Number.isInteger(maxnumber)) return;
   for (let n = 0; n <= maxnumber; n++) {
     if (sha256Hex(salt + n) === challenge) {
       scope.postMessage({ number: n });

@@ -11,6 +11,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
+import { randomBytes } from 'node:crypto';
 
 const [binary, shots] = process.argv.slice(2);
 if (!binary) throw new Error('usage: node web/e2e/pow-browser.mjs <kyidentity binary> [screenshot directory]');
@@ -29,7 +30,7 @@ const check = (name, ok, detail = '') => { results.push([name, Boolean(ok)]); co
 async function startServer(name, env) {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const password = 'pow-e2e-' + Math.random().toString(36).slice(2) + '-Aa1';
+  const password = 'pow-e2e-' + randomBytes(12).toString('hex') + '-Aa1';
   const data = join(dir, name);
   const server = spawn(binary, [], {
     env: { PATH: process.env.PATH, HOME: data, KYIDENTITY_DATA_DIR: join(data, 'data'), KYIDENTITY_PORT: String(port),

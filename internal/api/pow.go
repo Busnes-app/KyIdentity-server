@@ -29,8 +29,8 @@ func (s *Server) powChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := s.pow.Issue(purpose, account, s.middleware.rateLimitIP(r))
-	if err != nil {
-		log.Printf("proof of work: issuing a challenge: %v", err)
+	if err != nil { // only the random source can fail here: the purpose is checked above
+		log.Print("proof of work: could not issue a challenge: random source failed")
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
 		return
 	}
