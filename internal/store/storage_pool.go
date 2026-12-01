@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
 
@@ -166,16 +167,28 @@ type StorageGrant struct {
 // cannot both grant the last bytes. Only a new sequence applies; a flip of
 // storage_over_since allocates a suite-wide revision and is audited.
 func (p *PlatformStore) ReportStorage(ctx context.Context, clientID string, reports []StorageReport, now time.Time) ([]StorageResult, error) {
-	var orgs []string
-	for _, r := range reports {
-		orgs = append(orgs, r.OrgID)
+	orgs := make([]string, len(reports))
+	seen := make(map[string]bool, len(reports))
+	for i, r := range reports {
+		if seen[r.OrgID] {
+			return nil, errors.New("store: duplicate org in storage report")
+		}
+		orgs[i], seen[r.OrgID] = r.OrgID, true
 	}
 	out := make([]StorageResult, 0, len(reports))
+	ctx = pgdialect.WithLockCaller(ctx, pgdialect.LockStorageReport)
 	tx, err := p.s.beginOrgWrite(ctx, orgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if p.s.postgres {
+		out, err := p.reportStorageBatchTx(ctx, tx, clientID, reports, orgs, now)
+		if err != nil {
+			return nil, err
+		}
+		return out, tx.Commit()
+	}
 	var app string
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM app_registry WHERE client_id=?`, clientID).Scan(&app); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -249,12 +262,6 @@ func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app str
 		}
 		if n, err := q.RowsAffected(); err != nil || n != 1 {
 			return res, fmt.Errorf("store: org_storage write changed %d rows: %v", n, err)
-		}
-		if p.s.postgres && (total > o.pool) != o.overSince.Valid {
-			// Org keys are non-negative in the first half of the two-int namespace.
-			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(-1, ?)`, int32(p.s.writerKey)); err != nil {
-				return res, err
-			}
 		}
 		if err := flipOverTx(tx, r.OrgID, &o, total, now); err != nil {
 			return res, err

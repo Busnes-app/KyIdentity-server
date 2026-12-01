@@ -69,32 +69,46 @@ func (s *Store) migrateAppAccess() error {
 	return tx.Commit()
 }
 
+func lostAppAccessSQL(user, client string) string {
+	return `NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=` + user + ` AND a.client_id=` + client + `)`
+}
+
+const (
+	liveIssuedTokenSQL = `revoked_at IS NULL`
+	liveDeviceCodeSQL  = `status='approved' AND redeemed_at IS NULL`
+)
+
 // Must run under the mutation's writer lock. Deleting even spent codes prevents an
 // in-flight exchange from reviving them if access is removed and then re-granted.
-// ponytail: scan live tokens/codes on access edits; scope to affected apps/users if this grows slow.
 func revokeLostAppAccessTx(tx *sql.Tx) error {
+	return revokeUsersLostAppAccessTx(tx, nil)
+}
+
+func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	now := time.Now().UTC()
-	lost := `NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=t.user_id AND a.client_id=t.client_id)`
-	if _, err := tx.Exec(`UPDATE issued_tokens AS t SET revoked_at=? WHERE revoked_at IS NULL AND `+lost, now); err != nil {
+	lost := lostAppAccessSQL("t.user_id", "t.client_id")
+	scope, args := repairScopeSQL("t.user_id", users)
+	if _, err := tx.Exec(`UPDATE issued_tokens AS t SET revoked_at=? WHERE `+liveIssuedTokenSQL+` AND `+lost+scope, append([]any{now}, args...)...); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM authorization_codes AS t WHERE ` + lost); err != nil {
+	if _, err := tx.Exec(`DELETE FROM authorization_codes AS t WHERE `+lost+scope, args...); err != nil {
 		return err
 	}
-	// An approval must not come back to life if the access is granted again.
-	if _, err := tx.Exec(`UPDATE device_codes AS t SET status='denied' WHERE status='approved' AND redeemed_at IS NULL AND ` + lost); err != nil {
+	scope, args = repairScopeSQL("COALESCE(t.user_id,'')", users)
+	if _, err := tx.Exec(`UPDATE device_codes AS t SET status='denied' WHERE `+liveDeviceCodeSQL+` AND `+lost+scope, args...); err != nil {
 		return err
 	}
-	// A client that saw a login for access that no longer exists is told to log out,
-	// and the sid mapping goes with the access so the delivery happens once.
-	lostSession := `NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=cs.user_id AND a.client_id=cs.client_id)`
-	if err := enqueueLogoutTx(tx, now, lostSession); err != nil {
+	// The sid mapping and its logout delivery must change in the same transaction.
+	scope, args = repairScopeSQL("cs.user_id", users)
+	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
+	if err := enqueueLogoutTx(tx, now, lostSession, args...); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions AS cs WHERE ` + lostSession); err != nil {
+	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions AS cs WHERE `+lostSession, args...); err != nil {
 		return err
 	}
-	_, err := revokeSessionsTx(tx, now, `workstation_client_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=sessions.user_id AND a.client_id=sessions.workstation_client_id)`)
+	scope, args = repairScopeSQL("sessions.user_id", users)
+	_, err := revokeSessionsTx(tx, now, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...)
 	return err
 }
 func (s *Store) ClientAccessAllowed(userID, clientID string) (bool, error) {

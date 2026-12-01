@@ -371,6 +371,20 @@ func main() {
 		}()
 	}
 
+	if port := os.Getenv("KYIDENTITY_DB_METRICS_PORT"); port != "" {
+		ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+		if err != nil {
+			log.Fatalf("Database metrics listener: %v", err)
+		}
+		metrics := &http.Server{Handler: server.DBMetrics(), ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second}
+		defer metrics.Close()
+		go func() {
+			if err := metrics.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("Database metrics listener: %v", err)
+			}
+		}()
+	}
+
 	// Graceful shutdown handling
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)

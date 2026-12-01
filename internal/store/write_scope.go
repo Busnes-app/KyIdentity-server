@@ -57,5 +57,5 @@ func (s *Store) beginPrincipalWrite(query, id string) (*sql.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.beginOrgWrite(context.Background(), org)
+	return s.beginOrgWrite(pgdialect.WithLockCaller(context.Background(), pgdialect.LockPrincipal), org)
 }

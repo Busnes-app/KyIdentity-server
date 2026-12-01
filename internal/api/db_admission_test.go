@@ -16,7 +16,47 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
+
+func TestDBMetricsReportsAdmissionAndPools(t *testing.T) {
+	srv, _, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
+		c.PostgresPools.MaxOpen = 1
+	})
+	defer cleanup()
+	srv.admission.active <- struct{}{}
+	srv.admission.waiting <- struct{}{}
+	r := httptest.NewRequest("GET", "/api/auth/me", nil)
+	w := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected rejection, got %d", w.Code)
+	}
+	r = httptest.NewRequest("GET", "http://127.0.0.1:9091/metrics", nil)
+	w = httptest.NewRecorder()
+	srv.DBMetrics().ServeHTTP(w, r)
+	body := w.Body.String()
+	want := []string{"kyidentity_db_admission_active 1", "kyidentity_db_admission_waiting 1", "kyidentity_db_admission_rejected_total 1"}
+	if store.OnPostgresTest() {
+		want = append(want, `kyidentity_db_pool_wait_total{pool="read"}`, `kyidentity_db_pool_wait_total{pool="write"}`, `kyidentity_db_pool_wait_total{pool="atomic"}`)
+	}
+	for _, line := range want {
+		if !strings.Contains(body, line) {
+			t.Errorf("metrics missing %q: %s", line, body)
+		}
+	}
+	w = httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(w, r)
+	if strings.Contains(w.Body.String(), "kyidentity_db_") {
+		t.Fatal("metrics exposed on the application router")
+	}
+	w = httptest.NewRecorder()
+	r.Host = "untrusted.test:9091"
+	srv.DBMetrics().ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("metrics must reject a non-loopback Host, got %d", w.Code)
+	}
+}
 
 func TestPublicRoutesWithoutDatabaseAdmission(t *testing.T) {
 	srv, db, syncEngine, mfaEngine, engine, cleanup := setupTestServerWith(t, func(c *config.Config) {

@@ -17,7 +17,8 @@ const nextOrgRevisionSQL = `(SELECT COALESCE(MAX(revision),0)+1 FROM orgs)`
 // learns it was turned off, and every deleted org, whose org_apps rows went with it, so
 // the app learns to drop its data. Never the single-tenant default org, which a
 // multi-tenant install does not have. Needs orgs o.
-const suiteOrgVisibleSQL = `(o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=?)))`
+const suiteOrgVisibleSQL = suiteOrgVisiblePrefixSQL + `?)))`
+const suiteOrgVisiblePrefixSQL = `(o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=`
 
 // SuiteOrg is one org as GET /api/suite/orgs lists it to an app. Enabled and Quotas are
 // that app's only.

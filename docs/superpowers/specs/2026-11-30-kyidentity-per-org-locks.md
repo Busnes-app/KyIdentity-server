@@ -50,6 +50,27 @@ The table records the lock at the outer transaction or statement boundary. Helpe
 
 Other explicit read transactions are `ListAppAccessUsers`, `ListAppAccessGroups`, `listAppRecords`, `ListAppRoles`, `UserAppClaims`, `PreviewEnrollmentPolicy`, `ExplainAccess`, `ListGroups`, `ListGroupUsers`, `InstallerSetupAdministrator`, `KeyringAppKeyForToken`, `ListProvisioningState`, `nameReadTx`, `GetUpstreamGroup`, `ListUpstreamGroups`, `SuiteGroupChanges` (after stamping), `GetSuiteGroup` and `SuiteGroupsFor`. The choice of snapshot pool versus writer fence is unchanged.
 
+## Bounded storage reporting and repair
+
+`ReportStorage` uses one read and at most one conditional metering upsert across the
+whole batch. On a flip, take the existing revision allocator first, then assign one
+revision per changed org in request order and insert the corresponding audits in one
+statement. Roll back the batch if any write fails. Dropping the shared barrier without
+changing the global quota, entitlement, lifecycle and registry writers would let the
+batch grant from stale policy. The SQLite path is unchanged.
+
+The PostgreSQL periodic expiry and provisioning repair passes discover candidates on the
+read pool, then recheck and apply at most 32 request or resource IDs per exclusive writer
+transaction. An empty discovery takes no writer lock; a failed chunk stays repairable on
+the next pass. The credential predicates enforce expiry independently of housekeeping.
+Explicit policy writes still revoke and reconcile under their existing writer lock.
+A slice bounds the resource count, not the cost of a single heavily connected user or
+large group. See [operator metrics](../../RUNNING.md#postgresql-connection-budget) for
+pool, admission and writer-lock counters.
+
 ## Local proof and limits
 
-The PostgreSQL race leg runs the tests above. `BenchmarkPostgresConcurrentStorageWrites` uses eight concurrent writers to eight separate orgs on one pool, one small real grant transaction per operation. Run both on loopback and with a synthetic 3 ms write delay (inside the transaction). Compare against the same workload and code with the old exclusive key restored. It measures the database path, not HTTP, peak cell capacity, PgBouncer, or synchronous replica latency. Do not extrapolate a new user ceiling from it.
+`TestPostgresStorageBatchStatementBound` covers 100 and 500 real reports, including
+batch-wide over-pool transitions; `TestPostgresStorageBatchOrderVisibilityAndRollback`
+covers hidden orgs, replays, audit failure and cursor order. The expiry tests pin quiet
+sweeps and retry after a failed chunk. The PostgreSQL race leg runs the tests above. `BenchmarkPostgresConcurrentStorageWrites` uses eight concurrent writers to eight separate orgs on one pool, one small real grant transaction per operation. Run both on loopback and with a synthetic 3 ms write delay (inside the transaction). Compare against the same workload and code with the old exclusive key restored. It measures the database path, not HTTP, peak cell capacity, PgBouncer, or synchronous replica latency. Do not extrapolate a new user ceiling from it.
