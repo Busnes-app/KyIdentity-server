@@ -262,7 +262,7 @@ Guided hosted signup is a separate lane (`internal/store/guided_onboarding.go`, 
 Read [the approved spec](https://github.com/Busnes-app/KyIdentity-server/pull/347) and the
 OPAQUE spec (#357, row P12). No guided route, store call or page takes a password, and a
 trigger refuses any `password_hash` on a guided account. The credential step completes
-only through `Store.CompleteGuidedCredential(ctx, tx, userID, grantHash, sessionHash)`,
+only through `Store.CompleteGuidedCredential(ctx, tx, userID, grantHash)`,
 which OPAQUE `register/finish` calls under authority kind `onboarding_grant`; until that
 lands no route calls it. Keep the holder pending until the credential, contact, factor and
 kit facts commit with the outbox event. `TestGuidedHostedSetup` and
