@@ -114,33 +114,37 @@ func (s *Store) GuidedGrantUser(ctx context.Context, raw string) (string, error)
 }
 
 // CompleteGuidedCredential is the guided credential step, run in the caller's write
-// transaction. OPAQUE register/finish calls it under authority kind onboarding_grant after
-// storing the holder's record. It checks grantHash is this guided holder's unspent grant
-// before onboarding_deadline, spends it, marks the step done and plants the setup
-// credential sessionHash (the browser keeps its preimage) for the remaining steps.
-// ErrNotFound covers every refusal. No password or password derivative reaches it.
-func (s *Store) CompleteGuidedCredential(ctx context.Context, tx *sql.Tx, userID, grantHash, sessionHash string) error {
-	if !validPasskeyGrant(grantHash) || !validPasskeyGrant(sessionHash) || grantHash == sessionHash {
-		return ErrNotFound
+// transaction. OPAQUE register/finish calls it under authority kind onboarding_grant, in
+// the transaction that stores the holder's record. It checks grantHash is this guided
+// holder's unspent grant before onboarding_deadline, spends it and marks the step done.
+// It returns the raw setup credential for the remaining steps; the caller sets it as the
+// guided cookie after commit. ErrNotFound covers every refusal.
+func (s *Store) CompleteGuidedCredential(ctx context.Context, tx *sql.Tx, userID, grantHash string) (string, error) {
+	if !validPasskeyGrant(grantHash) {
+		return "", ErrNotFound
+	}
+	setup, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		return "", err
 	}
 	now := rowTime()
 	var org string
-	err := tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND guided_credential_at IS NULL AND `+guidedCredentialUser+` AND `+guidedEligible+` RETURNING org_id`,
+	err = tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND guided_credential_at IS NULL AND `+guidedCredentialUser+` AND `+guidedEligible+` RETURNING org_id`,
 		now.Unix(), now, userID, grantHash, guidedGrantPurpose, now, now.Unix()).Scan(&org)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM webauthn_challenges WHERE challenge=? AND purpose=? AND user_id=?`, grantHash, guidedGrantPurpose, userID); err != nil {
-		return err
+		return "", err
 	}
-	if err := putGuidedCredential(tx, userID, sessionHash, guidedSessionPurpose, now, now.Add(GuidedSessionTTL)); err != nil {
-		return err
+	if err := putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedSessionPurpose, now, now.Add(GuidedSessionTTL)); err != nil {
+		return "", err
 	}
 	audit := &AuditEvent{ActorID: userID, TargetID: userID, TargetType: "user", Action: "onboarding.credential_set", Outcome: "success"}
-	return orgAuditTx(tx, org, audit, nil, now)
+	return setup, orgAuditTx(tx, org, audit, nil, now)
 }
 
 // UserWrite runs fn in a write transaction locked on userID's org.

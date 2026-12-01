@@ -117,13 +117,12 @@ func completeFixtureGuidedCredential(db *store.Store, grant string) (string, err
 	if user == "" {
 		return "", store.ErrNotFound
 	}
-	setup, err := crypto.GenerateRandomHex(32)
-	if err != nil {
-		return "", err
-	}
-	return setup, db.UserWrite(user, func(tx *sql.Tx) error {
-		return db.CompleteGuidedCredential(context.Background(), tx, user, crypto.HashSHA256(grant), crypto.HashSHA256(setup))
+	var setup string
+	err = db.UserWrite(user, func(tx *sql.Tx) error {
+		setup, err = db.CompleteGuidedCredential(context.Background(), tx, user, crypto.HashSHA256(grant))
+		return err
 	})
+	return setup, err
 }
 
 func writeGuidedRefusal(w http.ResponseWriter, err error) {

@@ -28,7 +28,6 @@ func testGuidedCompletion(t *testing.T) {
 	}
 	now := rowTime()
 	grant := strings.Repeat("a", 64)
-	session := strings.Repeat("b", 64)
 	org, err := lifecycle(s, "create", func(tx *sql.Tx, at time.Time) (*PlatformOrg, error) {
 		_, o, err := s.Platform().CreateGuidedOrg(tx, at, testCaller, NewGuidedOrg{
 			NewOrg: NewOrg{
@@ -50,6 +49,7 @@ func testGuidedCompletion(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM account_tokens WHERE user_id=?`, user); n != 0 {
 		t.Fatalf("issued %d legacy account links", n)
 	}
+	var session string // the setup credential, once the credential step completes
 	check := func(t *testing.T, at time.Time, want bool) {
 		t.Helper()
 		err := s.inTx(func(tx *sql.Tx) error {
@@ -70,15 +70,18 @@ func testGuidedCompletion(t *testing.T) {
 		}
 	}
 	check(t, now, false)
-	credential := func(user, grantHash, session string) error {
-		return s.UserWrite(user, func(tx *sql.Tx) error {
-			return s.CompleteGuidedCredential(ctx, tx, user, grantHash, crypto.HashSHA256(session))
+	credential := func(user, grantHash string) (setup string, err error) {
+		err = s.UserWrite(user, func(tx *sql.Tx) error {
+			setup, err = s.CompleteGuidedCredential(ctx, tx, user, grantHash)
+			return err
 		})
+		return setup, err
 	}
-	if err := credential(user, crypto.HashSHA256(grant), session); err != nil {
+	session, err = credential(user, crypto.HashSHA256(grant))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := credential(user, crypto.HashSHA256(grant), strings.Repeat("e", 64)); !errors.Is(err, ErrNotFound) {
+	if _, err := credential(user, crypto.HashSHA256(grant)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("grant replay: %v", err)
 	}
 	if _, err := newSessionFor(s, user); err == nil {
@@ -203,11 +206,10 @@ func TestCompleteGuidedCredentialRefusals(t *testing.T) {
 	}
 	grantA, grantB := strings.Repeat("a", 64), strings.Repeat("c", 64)
 	userA, userB := newGuided("alpha", grantA), newGuided("bravo", grantB)
-	session := crypto.HashSHA256(strings.Repeat("b", 64))
 	complete := func(user, grantHash string, commit bool) error {
 		errRollback := errors.New("rollback")
 		err := s.UserWrite(user, func(tx *sql.Tx) error {
-			if err := s.CompleteGuidedCredential(ctx, tx, user, grantHash, session); err != nil || commit {
+			if _, err := s.CompleteGuidedCredential(ctx, tx, user, grantHash); err != nil || commit {
 				return err
 			}
 			return errRollback
