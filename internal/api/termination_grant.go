@@ -31,7 +31,8 @@ func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, s
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || strings.TrimSpace(req.Email) == "" {
+		bad := dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF
+		if req.Email = powAccount(r, req.Email); bad || strings.TrimSpace(req.Email) == "" {
 			_ = auditRequest("denied", "invalid_request")
 			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 			return
