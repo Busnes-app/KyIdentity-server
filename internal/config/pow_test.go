@@ -31,3 +31,21 @@ func TestLoadPoW(t *testing.T) {
 		}
 	}
 }
+
+// The spray threshold defaults to DefaultPoWSpray and is bounded.
+func TestLoadPoWSpray(t *testing.T) {
+	t.Setenv("KYIDENTITY_DATA_DIR", t.TempDir())
+	if cfg, err := Load(); err != nil || cfg.PoWSpray != DefaultPoWSpray {
+		t.Fatalf("default: %v %v", cfg, err)
+	}
+	t.Setenv("KYIDENTITY_POW_SPRAY", "75")
+	if cfg, err := Load(); err != nil || cfg.PoWSpray != 75 {
+		t.Fatalf("tuned: %v", err)
+	}
+	for _, bad := range []string{"0", "4", "100001", "x"} {
+		t.Setenv("KYIDENTITY_POW_SPRAY", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "KYIDENTITY_POW_SPRAY") {
+			t.Errorf("%q: err = %v", bad, err)
+		}
+	}
+}

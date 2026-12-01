@@ -154,6 +154,7 @@ func TestReplicaConfigRefusesADifferentSharedSetting(t *testing.T) {
 		"KYIDENTITY_POW_BASE":                      "30000",
 		"KYIDENTITY_POW_CEILING":                   "200000",
 		"KYIDENTITY_POW_BUSY":                      "90000",
+		"KYIDENTITY_POW_SPRAY":                     "40",
 	}
 	// The table covers every field the record holds, the encryption key aside, and
 	// KYIDENTITY_TENANCY: Load accepts only single until multi-tenant mode lands, so
