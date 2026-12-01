@@ -331,7 +331,9 @@ func (o *OrgStore) DecideAccessRequest(id, actorID string, approve bool, note st
 }
 
 // expireAccessRequestsTx closes pending requests nobody answered in time.
+const dueAccessRequestSQL = `status='pending' AND expires_at<=?`
+
 func expireAccessRequestsTx(tx *sql.Tx, now time.Time) error {
-	_, err := tx.Exec(`UPDATE access_requests SET status='expired', decided_at=? WHERE status='pending' AND expires_at<=?`, now, now.Unix())
+	_, err := tx.Exec(`UPDATE access_requests SET status='expired', decided_at=? WHERE `+dueAccessRequestSQL, now, now.Unix())
 	return err
 }

@@ -11,6 +11,8 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/google/uuid"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
 
 // The platform provisioning API's org lifecycle (tenancy design, "Platform provisioning
@@ -66,11 +68,31 @@ type PlatformAnswer struct {
 // answer is stored in its transaction; a refusal (an error) changes and stores nothing.
 // ctx bounds the transaction, its wait for the writer lock included.
 func (p *PlatformStore) PlatformWrite(ctx context.Context, tokenID, key, hash string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) (*PlatformAnswer, bool, error) {
-	tx, err := p.s.db.BeginTx(ctx, nil)
+	return p.platformWrite(ctx, "", tokenID, key, hash, fn)
+}
+
+// PlatformMemberWrite is only for member mutations confined to org, with no mailbox edit.
+func (p *PlatformStore) PlatformMemberWrite(ctx context.Context, org, tokenID, key, hash string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) (*PlatformAnswer, bool, error) {
+	return p.platformWrite(ctx, org, tokenID, key, hash, fn)
+}
+
+func (p *PlatformStore) platformWrite(ctx context.Context, org, tokenID, key, hash string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) (*PlatformAnswer, bool, error) {
+	var orgs []string
+	if org != "" {
+		orgs = append(orgs, org)
+	}
+	tx, err := p.s.beginOrgWrite(ctx, orgs...)
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback()
+	if org != "" && p.s.postgres {
+		// The key belongs to the platform token, not the org in the URL.
+		hi, lo := pgdialect.RequestLockKey(p.s.writerKey, tokenID, key)
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?, ?)`, hi, lo); err != nil {
+			return nil, false, err
+		}
+	}
 	now := rowTime()
 	var stored PlatformAnswer
 	var storedHash, body string
@@ -439,7 +461,7 @@ func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, g
 			return nil, err
 		}
 	}
-	if err := reconcileProvisioningTx(tx, now); err != nil {
+	if err := reconcileOrgProvisioningTx(tx, now, org); err != nil {
 		return nil, err
 	}
 	if guided {

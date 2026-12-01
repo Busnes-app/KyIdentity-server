@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -143,7 +144,7 @@ func TestPlatformOrgReportsAppUsage(t *testing.T) {
 		t.Fatal(code, body)
 	}
 	id, _ := out["id"].(string)
-	reports, err := ps.db.Platform().ReportStorage("kydrive", []store.StorageReport{{OrgID: id, UsedBytes: 47, Seq: 3, WantBytes: 10}}, time.Now().UTC())
+	reports, err := ps.db.Platform().ReportStorage(context.Background(), "kydrive", []store.StorageReport{{OrgID: id, UsedBytes: 47, Seq: 3, WantBytes: 10}}, time.Now().UTC())
 	if err != nil || reports[0].Result != "ok" {
 		t.Fatal(reports, err)
 	}

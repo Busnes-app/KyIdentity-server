@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
 
@@ -161,25 +163,40 @@ type StorageGrant struct {
 	OverSince    *int64 `json:"over_since"`
 }
 
-// ReportStorage applies the calling client's usage reports in one write transaction, which
-// every replica serialises, so two apps can never both take the last bytes. A report is
-// applied only above the stored seq; the same seq and bytes is a replay. Reports are
-// metering and are not audited; a flip of storage_over_since is.
-func (p *PlatformStore) ReportStorage(clientID string, reports []StorageReport, now time.Time) ([]StorageResult, error) {
-	app, err := p.s.suiteAppID(clientID)
-	if err != nil {
-		return nil, err
+// ReportStorage commits the whole batch under locks for the reported orgs. Two apps
+// cannot both grant the last bytes. Only a new sequence applies; a flip of
+// storage_over_since allocates a suite-wide revision and is audited.
+func (p *PlatformStore) ReportStorage(ctx context.Context, clientID string, reports []StorageReport, now time.Time) ([]StorageResult, error) {
+	orgs := make([]string, len(reports))
+	seen := make(map[string]bool, len(reports))
+	for i, r := range reports {
+		if seen[r.OrgID] {
+			return nil, errors.New("store: duplicate org in storage report")
+		}
+		orgs[i], seen[r.OrgID] = r.OrgID, true
 	}
 	out := make([]StorageResult, 0, len(reports))
-	tx, err := p.s.db.Begin()
+	ctx = pgdialect.WithLockCaller(ctx, pgdialect.LockStorageReport)
+	tx, err := p.s.beginOrgWrite(ctx, orgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if p.s.postgres {
+		out, err := p.reportStorageBatchTx(ctx, tx, clientID, reports, orgs, now)
+		if err != nil {
+			return nil, err
+		}
+		return out, tx.Commit()
+	}
+	var app string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM app_registry WHERE client_id=?`, clientID).Scan(&app); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	for _, r := range reports {
 		res := StorageResult{OrgID: r.OrgID, Result: "unknown_org"}
 		if app != "" {
-			if res, err = reportStorageTx(tx, app, r, now); err != nil {
+			if res, err = p.reportStorageTx(ctx, tx, app, r, now); err != nil {
 				return nil, err
 			}
 		}
@@ -194,11 +211,11 @@ type poolOrg struct {
 	overSince                     sql.NullInt64
 }
 
-func reportStorageTx(tx *sql.Tx, app string, r StorageReport, now time.Time) (StorageResult, error) {
+func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app string, r StorageReport, now time.Time) (StorageResult, error) {
 	res := StorageResult{OrgID: r.OrgID, Result: "unknown_org"}
 	var o poolOrg
 	var enabled bool
-	err := tx.QueryRow(`SELECT o.status,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,(o.all_apps OR COALESCE(oa.enabled,FALSE))
+	err := tx.QueryRowContext(ctx, `SELECT o.status,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,(o.all_apps OR COALESCE(oa.enabled,FALSE))
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.id=? AND o.kind='`+customerKind+`' AND o.status<>'deleted' AND `+suiteOrgVisibleSQL, app, r.OrgID, app).
 		Scan(&o.status, &o.storage, &o.perSeat, &o.seats, &o.overSince, &enabled)
@@ -210,7 +227,7 @@ func reportStorageTx(tx *sql.Tx, app string, r StorageReport, now time.Time) (St
 	}
 	o.pool = PoolBytes(o.storage, o.perSeat, o.seats)
 	var used, seq, ceiling int64
-	err = tx.QueryRow(`SELECT used_bytes,seq,ceiling_bytes FROM org_storage WHERE org_id=? AND app_id=?`, r.OrgID, app).Scan(&used, &seq, &ceiling)
+	err = tx.QueryRowContext(ctx, `SELECT used_bytes,seq,ceiling_bytes FROM org_storage WHERE org_id=? AND app_id=?`, r.OrgID, app).Scan(&used, &seq, &ceiling)
 	found := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return res, err
@@ -222,7 +239,7 @@ func reportStorageTx(tx *sql.Tx, app string, r StorageReport, now time.Time) (St
 		res.Result = "ok"
 	default:
 		var otherUsed, held int64
-		if err := tx.QueryRow(`SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT),CAST(COALESCE(SUM(ceiling_bytes-used_bytes),0) AS BIGINT)
+		if err := tx.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT),CAST(COALESCE(SUM(ceiling_bytes-used_bytes),0) AS BIGINT)
  FROM org_storage WHERE org_id=? AND app_id<>?`, r.OrgID, app).Scan(&otherUsed, &held); err != nil {
 			return res, err
 		}
@@ -234,10 +251,10 @@ func reportStorageTx(tx *sql.Tx, app string, r StorageReport, now time.Time) (St
 		seq, ceiling = r.Seq, r.UsedBytes+grant
 		var q sql.Result
 		if found {
-			q, err = tx.Exec(`UPDATE org_storage SET used_bytes=?,seq=?,ceiling_bytes=?,reported_at=? WHERE org_id=? AND app_id=? AND seq<?`,
+			q, err = tx.ExecContext(ctx, `UPDATE org_storage SET used_bytes=?,seq=?,ceiling_bytes=?,reported_at=? WHERE org_id=? AND app_id=? AND seq<?`,
 				r.UsedBytes, r.Seq, ceiling, now.Unix(), r.OrgID, app, r.Seq)
 		} else {
-			q, err = tx.Exec(`INSERT INTO org_storage(org_id,app_id,used_bytes,seq,ceiling_bytes,reported_at) VALUES(?,?,?,?,?,?)`,
+			q, err = tx.ExecContext(ctx, `INSERT INTO org_storage(org_id,app_id,used_bytes,seq,ceiling_bytes,reported_at) VALUES(?,?,?,?,?,?)`,
 				r.OrgID, app, r.UsedBytes, r.Seq, ceiling, now.Unix())
 		}
 		if err != nil {

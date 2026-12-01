@@ -55,6 +55,11 @@ func changed(t *testing.T, c *Config, field string) *Config {
 		v.SetBool(!v.Bool())
 	case reflect.Int, reflect.Int64:
 		v.SetInt(v.Int() + 1)
+	case reflect.Struct:
+		if field != "PostgresPools" {
+			t.Fatalf("unhandled struct field %s", field)
+		}
+		out.PostgresPools.MaxOpen = 5
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			b := slices.Clone(v.Bytes())

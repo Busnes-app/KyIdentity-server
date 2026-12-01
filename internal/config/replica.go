@@ -65,7 +65,7 @@ var replicaShared = map[string]string{
 // stays per host so the documented rolling recovery-key replacement keeps working. RPID and
 // Origin derive from the issuer.
 var replicaPerHost = []string{
-	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "DataDir",
+	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
 	"PlatformPortalClientID", "HostedSMTP",

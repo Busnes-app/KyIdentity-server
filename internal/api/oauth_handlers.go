@@ -19,6 +19,7 @@ type OAuthHandler struct {
 	oauthEngine *oauth.Engine
 	audit       *audit.Logger
 	middleware  *MiddlewareManager
+	discovery   oauth.OIDCConfiguration
 }
 
 func NewOAuthHandler(s *store.Store, oauthEngine *oauth.Engine, audit *audit.Logger, mm *MiddlewareManager) *OAuthHandler {
@@ -27,6 +28,7 @@ func NewOAuthHandler(s *store.Store, oauthEngine *oauth.Engine, audit *audit.Log
 		oauthEngine: oauthEngine,
 		audit:       audit,
 		middleware:  mm,
+		discovery:   oauthEngine.GetOIDCConfiguration(),
 	}
 }
 
@@ -34,10 +36,10 @@ func NewOAuthHandler(s *store.Store, oauthEngine *oauth.Engine, audit *audit.Log
 func (h *OAuthHandler) OIDCConfiguration(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
-	_ = json.NewEncoder(w).Encode(h.oauthEngine.GetOIDCConfiguration())
+	_ = json.NewEncoder(w).Encode(h.discovery)
 }
 
-// JWKS returns the public RSA keys for ID token verification.
+// JWKS returns the public keys for ID token verification.
 func (h *OAuthHandler) JWKS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=3600")

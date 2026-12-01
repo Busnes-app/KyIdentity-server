@@ -12,7 +12,7 @@ import (
 // IssueOrgBlocksGrant releases a grant only after the holder check and audit commit.
 // mint signs locally: it must not use the network or a second database connection.
 func (p *PlatformStore) IssueOrgBlocksGrant(ctx context.Context, org, sub, client, jti string, caller PlatformCaller, mint func(cell, grantID string, now time.Time) (string, error)) (string, error) {
-	tx, err := p.s.db.BeginTx(ctx, nil)
+	tx, err := p.s.beginOrgWrite(ctx, org)
 	if err != nil {
 		return "", err
 	}

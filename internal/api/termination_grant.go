@@ -41,9 +41,9 @@ func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, s
 			return
 		}
 		writeGroupJSON(w, map[string]bool{"success": true})
-		go func() {
+		goDB(r.Context(), func() {
 			h.sendTerminationGrant(strings.ToLower(strings.TrimSpace(req.Email)), ip, ua, loadMailer())
-		}()
+		})
 	}
 }
 

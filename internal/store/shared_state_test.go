@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 )
 
 // replicas opens n stores on one database file: separate processes in everything the
@@ -638,7 +640,7 @@ func shiftedClock(t *testing.T, path string, shift string) *Store {
 			t.Fatal(err)
 		}
 	}
-	s, err := openPostgres(testDatabaseURL(), schema+","+clock+",pg_catalog,public", false, false, false)
+	s, err := openPostgres(testDatabaseURL(), schema+","+clock+",pg_catalog,public", false, false, false, config.PostgresPoolConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

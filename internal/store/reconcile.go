@@ -393,7 +393,7 @@ func (s *Store) ReconcileDrift(systemID string, listing RemoteListing, repair bo
 	wantedGroups := map[string]bool{}
 	var groups []desiredGroup
 	if listing.GroupsListed {
-		if groups, err = desiredGroupsTx(tx, systemID); err != nil {
+		if groups, err = desiredGroupsTx(tx, systemID, ""); err != nil {
 			return nil, err
 		}
 		for _, g := range groups {

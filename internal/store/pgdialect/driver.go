@@ -19,14 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// The single writer. SQLite lets one writer in at a time and the store's correctness rests
-// on that, so on Postgres every read-write transaction takes one transaction-scoped
-// advisory lock right after BEGIN, and every write statement outside a transaction is run
-// in its own transaction under the same lock. Writes are therefore serialised across every
-// replica sharing the database; reads take no lock.
-//
-// writerLockKey is the key in production. A test schema derives its own key from its
-// name (LockKeys), so unrelated tests sharing one database do not queue on each other.
+// Org writers take this key in shared mode, so global writers (including old replicas)
+// still exclude them. LockKeys isolates test schemas.
 const writerLockKey int64 = 0x4b79_4964_0001 // "KyId", 1
 
 func init() { sql.Register("kypg", Driver{}) }
@@ -140,13 +134,83 @@ func MaxLockWait(key int64) time.Duration {
 // ResetLockWait forgets the longest wait for key.
 func ResetLockWait(key int64) { lockWaits.Delete(key) }
 
-func recordLockWait(key int64, d time.Duration) {
+type LockCaller uint8
+
+const (
+	LockStorageReport LockCaller = iota + 1
+	LockExpiry
+	LockProvisioning
+	LockPrincipal
+	lockCallerCount
+)
+
+type lockCallerKey struct{}
+
+func WithLockCaller(ctx context.Context, caller LockCaller) context.Context {
+	return context.WithValue(ctx, lockCallerKey{}, caller)
+}
+
+func (c LockCaller) String() string {
+	switch c {
+	case LockStorageReport:
+		return "storage_report"
+	case LockExpiry:
+		return "expiry"
+	case LockProvisioning:
+		return "provisioning"
+	case LockPrincipal:
+		return "principal_write"
+	default:
+		return "other"
+	}
+}
+
+type lockScope uint8
+
+const (
+	globalLock lockScope = iota
+	sharedAndOrgLock
+	lockScopeCount
+)
+
+var lockScopeNames = [...]string{"global", "shared_and_org"}
+
+var lockStats [lockCallerCount][lockScopeCount]struct {
+	attempts atomic.Uint64
+	nanos    atomic.Uint64
+}
+
+type LockWaitStat struct {
+	Caller, Scope string
+	Attempts      uint64
+	Seconds       float64
+}
+
+// LockWaitStats is process-wide and never includes a schema, org or credential label.
+func LockWaitStats() []LockWaitStat {
+	out := make([]LockWaitStat, 0, lockCallerCount*LockCaller(lockScopeCount))
+	for caller := range lockStats {
+		for scope := range lockStats[caller] {
+			s := &lockStats[caller][scope]
+			out = append(out, LockWaitStat{LockCaller(caller).String(), lockScopeNames[scope], s.attempts.Load(), float64(s.nanos.Load()) / float64(time.Second)})
+		}
+	}
+	return out
+}
+
+func recordLockWait(ctx context.Context, key int64, scope lockScope, d time.Duration) {
+	caller, _ := ctx.Value(lockCallerKey{}).(LockCaller)
+	if caller >= lockCallerCount {
+		caller = 0
+	}
+	lockStats[caller][scope].attempts.Add(1)
+	lockStats[caller][scope].nanos.Add(uint64(d))
 	v, _ := lockWaits.LoadOrStore(key, new(atomic.Int64))
 	m := v.(*atomic.Int64)
 	for old := m.Load(); int64(d) > old && !m.CompareAndSwap(old, int64(d)); old = m.Load() {
 	}
 	if d >= SlowLockWait {
-		log.Printf("database: a transaction waited %s for the writer lock", d.Round(time.Millisecond))
+		log.Printf("database: a transaction waited %s for the writer lock caller=%s scope=%s", d.Round(time.Millisecond), caller, lockScopeNames[scope])
 	}
 }
 
@@ -189,8 +253,26 @@ type conn struct {
 
 func (c *conn) lock(ctx context.Context) error {
 	start := time.Now()
-	_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}})
-	recordLockWait(c.lockKey, time.Since(start))
+	scope := globalLock
+	defer func() { recordLockWait(ctx, c.lockKey, scope, time.Since(start)) }()
+	orgs, _ := ctx.Value(writeOrgsKey{}).([]string)
+	args := []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}}
+	if len(orgs) == 0 {
+		_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", args)
+		return err
+	}
+	scope = sharedAndOrgLock
+	keys := orgLockKeys(c.lockKey, orgs)
+	hi, lo := make([]int32, len(keys)), make([]int32, len(keys))
+	for i, key := range keys {
+		hi[i], lo[i] = int32(key>>32), int32(key)
+	}
+	// The materialized barrier is read before evaluating the target expression.
+	// PostgreSQL evaluates the volatile lock calls after sorting by ordinality.
+	_, err := c.inner.ExecContext(ctx, `WITH barrier AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($1))
+ SELECT pg_advisory_xact_lock(hi, lo) FROM barrier
+ CROSS JOIN unnest($2::int[], $3::int[]) WITH ORDINALITY AS keys(hi, lo, ord) ORDER BY ord`,
+		append(args, driver.NamedValue{Ordinal: 2, Value: hi}, driver.NamedValue{Ordinal: 3, Value: lo}))
 	return err
 }
 

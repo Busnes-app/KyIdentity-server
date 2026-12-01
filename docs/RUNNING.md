@@ -342,8 +342,8 @@ the database owner needs no superuser for it. The first replica to start creates
 while the others wait.
 
 Every connection requires a writable primary (`target_session_attrs=read-write` unless the
-URL sets another value), connects within 5 s and is replaced after 5 min, so the pool
-follows a failover. `/readyz` fails while the database is unreachable or read-only and
+URL sets another value), connects within 5 s and by default is replaced after 5 min, so the
+pool follows a failover. `/readyz` fails while the database is unreachable or read-only and
 recovers without a restart. Statements wait at most 5 s for a lock, and a transaction left
 idle for 30 s is ended by the server.
 
@@ -358,12 +358,52 @@ or use one address that always reaches the primary. Two rules keep a failover sa
   host in the URL, so an old primary that restarts on its own would be used again, with
   stale data. Whatever promotes the standby must also fence or rebuild the old primary.
 
-All writes are serialised: every write transaction takes one advisory lock, as SQLite lets
-one writer in at a time. Write throughput is therefore that of one connection, however many
-replicas run; reads are not affected.
+PostgreSQL can run independent organisations’ write transactions concurrently. Writers for
+one organisation still wait for each other across replicas. Install-wide changes and sweeps
+still exclude organisation writes; this includes billing lifecycle transitions and changes to
+shared app policy. An older replica also takes the install-wide lock, so a rolling upgrade
+preserves ordering but cannot remove all global contention until every replica is upgraded.
+Reads are unaffected. SQLite still allows one writer at a time.
 
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.
+
+### PostgreSQL connection budget
+
+These optional server settings apply to one process, across its writer, read and atomic
+statement pools. They require a PostgreSQL URL. Leave them unset to keep the default pools.
+
+| Variable | Meaning when set | Default |
+|---|---|---|
+| `KYIDENTITY_DB_MAX_OPEN_CONNS` | Total open connections, including idle ones. Minimum 4: two writer connections for startup migrations, one read and one for atomic statements. | Visible CPUs plus 4 each for writer and read; 8 for atomic statements. |
+| `KYIDENTITY_DB_MAX_IDLE_CONNS` | Total idle connections the pools may retain, from 0 to the effective open limit. 0 closes connections on return. | Up to 4 per pool, not exceeding its open limit. |
+| `KYIDENTITY_DB_CONN_MAX_LIFETIME` | Maximum reuse lifetime per connection. Use a Go duration such as `5m`, or `0` for no lifetime limit. | `5m`. |
+| `KYIDENTITY_DB_CONN_MAX_IDLE_TIME` | Maximum time a connection may be kept idle. Use a Go duration such as `1m`, or `0` for no idle-time limit. | `0`. |
+
+If the deployment already connects through **session-mode PgBouncer**, keep **replicas × per-replica open budget ≤ the database
+pool size**. Count overlapping replicas during rollout, one-off commands, and any other
+clients sharing that pool. For example, three replicas against 15 available slots can set
+`KYIDENTITY_DB_MAX_OPEN_CONNS=5` each (2 writer, 2 read, 1 atomic) only if no fourth replica
+or other client takes a slot. Otherwise leave headroom or roll without overlap. An idle
+application connection can still occupy a PgBouncer server slot in session mode.
+
+With an open budget set, the public and platform listeners share one admission queue. Up
+to the open budget can run and as many again can wait for up to one second. A full queue
+or an expired wait returns JSON `503 database_busy` with `Retry-After: 1`, before the
+handler runs. The health probes keep their existing checks outside the queue. A request
+admitted before a timeout may still take effect; the existing request deadlines and retry
+rules still apply.
+
+For local diagnostics, set `KYIDENTITY_DB_METRICS_PORT` to an unused port and scrape
+`http://127.0.0.1:<port>/metrics` from the server's own network namespace. The listener
+is off when unset, accepts the literal loopback Host only, and is not on either API
+listener. Don't publish or proxy it outside the local monitoring boundary. It reports
+open, in-use and idle connections, pool wait counters and closures for each PostgreSQL
+pool. With admission enabled it also reports active permits, queued requests and
+rejections that returned `database_busy`. Writer-lock attempt and elapsed-time counters
+(and slow-wait logs) use fixed caller and scope labels. `shared_and_org` includes the
+shared barrier and the org keys in the same SQL call; neither value is a breakdown of
+server-side lock wait alone. No label contains an org, user, SQL string or credential.
 
 ### Backups on Postgres
 
