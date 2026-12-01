@@ -31,23 +31,50 @@ func (m *MiddlewareManager) allowApp(clientID string) bool {
 	return m.allowRateLimit("app_client:"+clientID, appClientBurst, appClientRate)
 }
 
+// Failed client authentications have budgets of their own, apart from the per-IP request
+// bucket: one per address and client ID for an app that authenticated here before, so a
+// stale secret only slows that app, and one per address for any other ID, so guessed
+// secrets and invented IDs cannot buy unbounded lookups. Both are checked before the lookup.
+const appAuthFailBurst, appAuthFailRate = 30, 1
+
+// authenticateApp is AuthenticateConfidentialClient behind those failure budgets. It
+// returns the client, or nil for a failed or refused authentication (err only for a
+// lookup that failed).
+func (m *MiddlewareManager) authenticateApp(engine *oauth.Engine, r *http.Request, id, secret string) (*store.OAuthClient, error) {
+	key := "app_auth_fail:" + m.rateLimitIP(r)
+	if _, known := m.knownApps.Load(id); known {
+		key += ":" + id
+	}
+	if !m.peekLocal(key, appAuthFailBurst, appAuthFailRate) {
+		return nil, nil
+	}
+	client, err := engine.AuthenticateConfidentialClient(id, secret)
+	if errors.Is(err, oauth.ErrInvalidClient) {
+		m.allowLocal(key, appAuthFailBurst, appAuthFailRate, m.now())
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m.knownApps.Store(client.ID, struct{}{})
+	return client, nil
+}
+
 // clientRateLimit limits a request that authenticates a confidential client (HTTP Basic,
 // else the form's client_id and client_secret, as the handlers read them) by that client;
 // any other request, including a public client's or a failed authentication, keeps the
-// per-IP limit. Credentials are checked only while that per-IP bucket has tokens, so
-// guessing secrets cannot buy lookups past it.
+// per-IP limit.
 func (h *OAuthHandler) clientRateLimit(bucket string, maxTokens, refillRate float64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := h.middleware
-			key := bucket + ":" + m.rateLimitIP(r)
 			id, secret, ok := r.BasicAuth()
 			if !ok {
 				id, secret = r.FormValue("client_id"), r.FormValue("client_secret")
 			}
-			if secret != "" && m.peekLocal(key, maxTokens, refillRate) {
-				if _, err := h.oauthEngine.AuthenticateConfidentialClient(id, secret); err == nil {
-					if !m.allowApp(id) {
+			if secret != "" {
+				if c, err := m.authenticateApp(h.oauthEngine, r, id, secret); err == nil && c != nil {
+					if !m.allowApp(c.ID) {
 						rateLimited(w)
 						return
 					}
@@ -55,7 +82,7 @@ func (h *OAuthHandler) clientRateLimit(bucket string, maxTokens, refillRate floa
 					return
 				}
 			}
-			if !m.allowRateLimit(key, maxTokens, refillRate) {
+			if !m.allowRateLimit(bucket+":"+m.rateLimitIP(r), maxTokens, refillRate) {
 				rateLimited(w)
 				return
 			}
@@ -94,29 +121,23 @@ func (h *OAuthHandler) bearerRateLimit(bucket string, maxTokens, refillRate floa
 }
 
 // suiteClient admits an enabled confidential client by HTTP Basic and limits it by that
-// client; a missing or failed authentication spends the per-IP suite budget, checked
-// before the lookup.
+// client; a missing or failed authentication spends the per-IP suite budget.
 func (h *SuiteHandler) suiteClient(r *http.Request) (*store.OAuthClient, int) {
 	m := h.middleware
-	key := "suite:" + m.rateLimitIP(r)
-	id, secret, ok := r.BasicAuth()
-	if !ok || !m.peekLocal(key, suiteIPBurst, suiteIPRate) {
-		if !m.allowRateLimit(key, suiteIPBurst, suiteIPRate) {
-			return nil, http.StatusTooManyRequests
-		}
-		return nil, http.StatusUnauthorized
+	var client *store.OAuthClient
+	var err error
+	if id, secret, ok := r.BasicAuth(); ok {
+		client, err = m.authenticateApp(h.oauthEngine, r, id, secret)
 	}
-	client, err := h.oauthEngine.AuthenticateConfidentialClient(id, secret)
-	if errors.Is(err, oauth.ErrInvalidClient) {
-		if !m.allowRateLimit(key, suiteIPBurst, suiteIPRate) {
-			return nil, http.StatusTooManyRequests
-		}
-		return nil, http.StatusUnauthorized
-	}
-	if err != nil {
+	switch {
+	case err != nil:
 		return nil, http.StatusInternalServerError
-	}
-	if !m.allowApp(client.ID) {
+	case client == nil:
+		if !m.allowRateLimit("suite:"+m.rateLimitIP(r), suiteIPBurst, suiteIPRate) {
+			return nil, http.StatusTooManyRequests
+		}
+		return nil, http.StatusUnauthorized
+	case !m.allowApp(client.ID):
 		return nil, http.StatusTooManyRequests
 	}
 	return client, http.StatusOK
