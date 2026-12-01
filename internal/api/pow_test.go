@@ -368,6 +368,12 @@ func TestPoWAccountBindingFollowsTheHandlersFieldMatching(t *testing.T) {
 	if w := powPostRaw(t, f.srv, "192.0.2.92", "/api/auth/login", trailing, unbound); !isPoWRequired(w) {
 		t.Fatalf("trailing bytes after the body with an unbound proof: %d %s", w.Code, w.Body.String())
 	}
+	// Identical account keys with mixed-type values: map decoding kept the null and bound
+	// no account while the typed decoder kept the victim. Refused before the handler runs.
+	mixed := []byte(fmt.Sprintf(`{"username":%q,"password":%q,"username":null}`, f.user.Username, f.pass))
+	if w := powPostRaw(t, f.srv, "192.0.2.93", "/api/auth/login", mixed, powProof(t, f.srv, "192.0.2.93", "login", "")); w.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate account keys with mixed types and an unbound proof: %d %s", w.Code, w.Body.String())
+	}
 }
 
 // powPostRaw is powPostFrom with the body sent byte for byte.
@@ -399,5 +405,46 @@ func TestPoWStockpiledChallengesGoStale(t *testing.T) {
 	}
 	if w := powPostFrom(t, f.srv, "192.0.2.110", "/api/auth/login", wrong, held); !isPoWRequired(w) {
 		t.Fatalf("a stockpiled base-price proof after 25 failures: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Every account-bound route reads its account in requirePoW's single pass and refuses any
+// body where that pass and a typed decode could disagree, before the handler runs.
+func TestPoWAccountFieldRefusesAmbiguousBodies(t *testing.T) {
+	f := newPoWFixture(t)
+	for _, field := range []string{"username", "email", "identifier"} {
+		upper := strings.ToUpper(field)
+		for name, body := range map[string]string{
+			"exact duplicate":      `{"%k":"a","%k":"b"}`,
+			"identical duplicate":  `{"%k":"a","%k":"a"}`,
+			"cased duplicate":      `{"%k":"a","` + upper + `":"b"}`,
+			"escaped duplicate":    `{"%k":"a","\u00` + fmt.Sprintf("%x", field[0]) + field[1:] + `":"b"}`,
+			"mixed types":          `{"%k":"a","%k":7}`,
+			"mixed types reversed": `{"%k":7,"%k":"a"}`,
+			"null then string":     `{"%k":null,"%k":"a"}`,
+			"string then null":     `{"%k":"a","%k":null}`,
+			"null":                 `{"%k":null}`,
+			"number":               `{"%k":7}`,
+			"bool":                 `{"%k":true}`,
+			"nested object":        `{"%k":{"%k":"a"}}`,
+			"array":                `{"%k":["a"]}`,
+			"truncated":            `{"%k":"a",`,
+		} {
+			ran := false
+			h := f.srv.requirePoW("login", field)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { ran = true }))
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.ReplaceAll(body, "%k", field)))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest || ran {
+				t.Errorf("%s %s: %d, handler ran %v", field, name, w.Code, ran)
+			}
+		}
+		// One account key, however cased, beside a nested object reusing the name: the
+		// handler gets exactly the string the proof is bound to.
+		body := `{"` + upper + `":"acct","other":{"%k":"decoy"}} trailing`
+		got, ok := accountField([]byte(strings.ReplaceAll(body, "%k", field)), field)
+		if !ok || got != "acct" {
+			t.Errorf("%s single key: %q %v", field, got, ok)
+		}
 	}
 }

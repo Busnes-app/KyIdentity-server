@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -62,6 +63,7 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 					writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 					return
 				}
+				r = r.WithContext(context.WithValue(r.Context(), powAccountKey{}, account))
 			}
 			addr := s.middleware.rateLimitIP(r)
 			err := s.pow.Verify(r.Context(), r.Header.Get(PoWHeader), purpose, account, addr)
@@ -83,25 +85,52 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 	}
 }
 
-// accountField reads the body's account field exactly as the handler will, or a proof bound
-// to one account could carry a guess at another. The handlers decode the first JSON value
-// with json.Decoder, ignoring whatever follows, so this does too (json.Unmarshal would refuse
-// trailing bytes and bind no account). Struct fields match keys case-insensitively, so a body
-// with two keys that fold to field is refused. A body the decoder cannot read fails in the
-// handler too.
+// accountField reads the body's account field in one token-level pass. A repeated account
+// key (compared case-insensitively, as struct decoding matches keys) or a value that is not
+// a string is refused: map decoding would collapse the repeats and the typed decoder could
+// then name a different account than the proof is bound to. Only the first JSON value is
+// read, as the handlers' json.Decoder does. A body that is not an object binds no account
+// and fails in the handler's decode. The result reaches the handler via powAccount.
 func accountField(body []byte, field string) (string, bool) {
-	var fields map[string]json.RawMessage
-	if json.NewDecoder(bytes.NewReader(body)).Decode(&fields) != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return "", true
 	}
-	account, seen := "", 0
-	for k, v := range fields {
-		if strings.EqualFold(k, field) {
-			seen++
-			_ = json.Unmarshal(v, &account)
+	account, seen := "", false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return "", false
 		}
+		if k, _ := key.(string); !strings.EqualFold(k, field) {
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return "", false
+			}
+			continue
+		}
+		v, err := dec.Token()
+		s, isString := v.(string)
+		if err != nil || !isString || seen {
+			return "", false
+		}
+		account, seen = s, true
 	}
-	return account, seen <= 1
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return "", false
+	}
+	return account, true
+}
+
+type powAccountKey struct{}
+
+// powAccount is the account requirePoW bound the proof to, so a handler acts on exactly
+// that string; decoded (the handler's own read) applies only when the check is off.
+func powAccount(r *http.Request, decoded string) string {
+	if a, ok := r.Context().Value(powAccountKey{}).(string); ok {
+		return a
+	}
+	return decoded
 }
 
 // statusRecorder remembers the status a handler answered with.
