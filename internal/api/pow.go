@@ -82,13 +82,15 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 	}
 }
 
-// accountField reads the body's account field as the handler will. encoding/json matches
-// struct fields case-insensitively, so "USERNAME" reaches the handler as the username: a
-// body with two keys that fold to field is refused, or a proof bound to one account could
-// carry a guess at another. A body that is not a JSON object is left to the handler.
+// accountField reads the body's account field exactly as the handler will, or a proof bound
+// to one account could carry a guess at another. The handlers decode the first JSON value
+// with json.Decoder, ignoring whatever follows, so this does too (json.Unmarshal would refuse
+// trailing bytes and bind no account). Struct fields match keys case-insensitively, so a body
+// with two keys that fold to field is refused. A body the decoder cannot read fails in the
+// handler too.
 func accountField(body []byte, field string) (string, bool) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
+	if json.NewDecoder(bytes.NewReader(body)).Decode(&fields) != nil {
 		return "", true
 	}
 	account, seen := "", 0

@@ -361,4 +361,26 @@ func TestPoWAccountBindingFollowsTheHandlersFieldMatching(t *testing.T) {
 	if w := powPostFrom(t, f.srv, "192.0.2.91", "/api/auth/login", map[string]string{"UserName": f.user.Username, "password": f.pass}, proof); w.Code != http.StatusOK {
 		t.Fatalf("one cased account key with its own proof: %d %s", w.Code, w.Body.String())
 	}
+	// The handler reads the first JSON value and ignores what follows; so does the binding.
+	// A proof bound to no account does not buy a guess at one behind trailing bytes.
+	unbound := powProof(t, f.srv, "192.0.2.92", "login", "")
+	trailing := []byte(fmt.Sprintf(`{"username":%q,"password":%q} trailing`, f.user.Username, f.pass))
+	if w := powPostRaw(t, f.srv, "192.0.2.92", "/api/auth/login", trailing, unbound); !isPoWRequired(w) {
+		t.Fatalf("trailing bytes after the body with an unbound proof: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// powPostRaw is powPostFrom with the body sent byte for byte.
+func powPostRaw(t *testing.T, srv *Server, ip, path string, body []byte, proof string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	req.RemoteAddr = ip + ":1234"
+	req.Header.Set("Content-Type", "application/json")
+	csrf := "test-csrf-" + uuid.NewString()
+	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+	req.Header.Set("X-CSRF-Token", csrf)
+	req.Header.Set(PoWHeader, proof)
+	w := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(w, req)
+	return w
 }
