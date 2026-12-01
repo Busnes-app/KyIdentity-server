@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"log"
 	"net/http"
 	"net/url"
@@ -167,9 +168,13 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 	}
 	var user *store.User
 	if err == nil {
-		if user, err = h.store.GetUserByID(userID); err != nil {
+		// The name given at start finds the account; the proof must be for that account.
+		if user, err = h.store.GetUserByUsername(account); err != nil {
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 			return
+		}
+		if user != nil && user.ID != userID {
+			user = nil
 		}
 	}
 	if user == nil {

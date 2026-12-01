@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -233,4 +234,53 @@ func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (userID, accou
 		return "", account, opaque.ErrAuth
 	}
 	return userID, account, nil
+}
+
+// passwordFields are the request fields a plaintext password used to travel in.
+var passwordFields = map[string]bool{"password": true, "currentpassword": true, "newpassword": true}
+
+// refusePasswordFields answers 400 password_not_accepted to any API request whose JSON body
+// carries a password field, before any handler can read it (spec §2.4). The one exception is
+// the SMTP relay setting, a service credential, not a user's password.
+func refusePasswordFields(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Method == http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/admin/mail" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if hasPasswordField(body) {
+			writeAPIError(w, http.StatusBadRequest, "password_not_accepted", "KyIdentity never accepts a password. Update the client to use OPAQUE.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// hasPasswordField reports whether a JSON object has a top-level password field, compared
+// case-insensitively as struct decoding matches keys. Only the keys are read.
+func hasPasswordField(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if k, _ := key.(string); passwordFields[strings.ToLower(k)] {
+			return true
+		}
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return false
+		}
+	}
+	return false
 }
