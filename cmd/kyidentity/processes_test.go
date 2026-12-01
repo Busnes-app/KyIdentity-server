@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -226,6 +227,11 @@ func (b *browser) do(base, method, path string, body any, header map[string]stri
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
+	if method == "POST" && req.Header.Get("KyIdentity-PoW") == "" {
+		if proof := b.proof(base, path, body); proof != "" {
+			req.Header.Set("KyIdentity-PoW", proof)
+		}
+	}
 	res, err := b.client.Do(req)
 	if err != nil {
 		b.t.Fatalf("%s %s%s: %v", method, base, path, err)
@@ -235,6 +241,52 @@ func (b *browser) do(base, method, path string, body any, header map[string]stri
 	out.raw, _ = io.ReadAll(res.Body)
 	_ = json.Unmarshal(out.raw, &out.body)
 	return out
+}
+
+// powRoutes are the routes that need a proof of work, with the body field naming the account.
+var powRoutes = map[string][2]string{
+	"/api/auth/login": {"login", "username"}, "/api/auth/activate": {"activate", ""}, "/api/auth/password/reset": {"reset", ""},
+	"/api/auth/password/forgot": {"forgot", "identifier"}, "/api/auth/mfa/recovery/verify": {"recovery", ""},
+	"/api/auth/activation/resend": {"activation_resend", "email"}, "/api/auth/termination/request": {"termination", "email"},
+}
+
+// proof solves a challenge for path as a browser's worker would; "" when the route needs none
+// or no challenge is to be had (check off, server down), so the request goes without one.
+func (b *browser) proof(base, path string, body any) string {
+	route, ok := powRoutes[path]
+	if !ok {
+		return ""
+	}
+	account := ""
+	if m, ok := body.(map[string]string); ok && route[1] != "" {
+		account = m[route[1]]
+	}
+	req, err := http.NewRequest("GET", base+"/api/auth/pow?"+url.Values{"purpose": {route[0]}, "account": {account}}.Encode(), nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("X-Forwarded-For", b.ip)
+	res, err := b.client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer res.Body.Close()
+	var c map[string]any
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&c) != nil {
+		return ""
+	}
+	salt, _ := c["salt"].(string)
+	want, _ := c["challenge"].(string)
+	max, _ := c["maxnumber"].(float64)
+	for n := 0; n <= int(max); n++ {
+		sum := sha256.Sum256([]byte(salt + strconv.Itoa(n)))
+		if hex.EncodeToString(sum[:]) == want {
+			c["number"] = n
+			raw, _ := json.Marshal(c)
+			return base64.RawURLEncoding.EncodeToString(raw)
+		}
+	}
+	return ""
 }
 
 func (b *browser) get(base, path string) reply { return b.do(base, "GET", path, nil, nil, "") }
