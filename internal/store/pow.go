@@ -26,8 +26,13 @@ func (s *Store) SpendPoW(ctx context.Context, salt string, until time.Time) (boo
 	return n == 1, err
 }
 
-// SweepPoW deletes salts whose challenges have expired; their solutions are refused anyway.
+// PoWSpentGrace keeps a spent salt this long past its challenge's expiry. Replicas check
+// expiry by their own clocks: without the grace, a replica whose clock runs ahead could sweep
+// a salt that a replica running behind still accepts, and the solution would work twice.
+const PoWSpentGrace = 10 * time.Minute
+
+// SweepPoW deletes salts whose challenges expired more than PoWSpentGrace ago.
 func (s *Store) SweepPoW(now time.Time) error {
-	_, err := s.atomicDB().Exec(`DELETE FROM pow_spent WHERE expires_at < ?`, now.Unix())
+	_, err := s.atomicDB().Exec(`DELETE FROM pow_spent WHERE expires_at < ?`, now.Add(-PoWSpentGrace).Unix())
 	return err
 }

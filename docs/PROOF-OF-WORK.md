@@ -124,8 +124,9 @@ Replicas must agree on all four; they are part of the shared configuration check
 
 The HMAC key is `DeriveKey(encryption key, "kyidentity:pow/1")`. It is used for nothing
 else, needs no new secret, and every replica already holds the encryption key. Spent salts
-are rows in `pow_spent` (schema version 27) until their challenge expires. Every replica
-deletes expired rows once a minute.
+are rows in `pow_spent` (schema version 27) until ten minutes after their challenge
+expires. The margin covers clock differences between replicas, each of which checks expiry
+by its own clock. Every replica deletes older rows once a minute.
 
 ## Metrics
 
