@@ -1204,7 +1204,20 @@ func TestServerProcessesFollowAPostgresFailover(t *testing.T) {
 	if res := admin.do(b.url, "POST", "/api/admin/clients", client, admin.stepUp(a.url, "POST", "/api/admin/clients"), ""); res.status/100 != 2 {
 		t.Fatalf("a write after the failover: %v", res)
 	}
-	newBrowser(t, "198.51.100.13").signIn(c.issuer, "")
+	// The shared limiter has its own pool: the first use of each connection to the dead
+	// primary fails and that one request is refused 429 (a database error refuses, by
+	// design). Which request meets it depends on the load balancer's turn, so retry those.
+	after := newBrowser(t, "198.51.100.13")
+	for i := 0; ; i++ {
+		res := after.do(c.issuer, "POST", "/api/auth/login", map[string]string{"username": "admin", "password": processPassword}, nil, "")
+		if res.status == 200 && res.body["success"] == true {
+			break
+		}
+		if res.status != http.StatusTooManyRequests || i == 4 {
+			t.Fatalf("sign-in through the load balancer after the failover: %v", res)
+		}
+		t.Logf("sign-in %d after the failover refused by a stale limiter connection: %v", i, res)
+	}
 	if sql(standby, "SELECT pg_is_in_recovery()") != "f" {
 		t.Fatal("the servers are being served by a standby")
 	}
