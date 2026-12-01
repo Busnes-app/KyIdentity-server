@@ -167,6 +167,9 @@ type Config struct {
 	// PoWBusy (KYIDENTITY_POW_BUSY) is the puzzle size from which the page shows a visible
 	// check and holds the submit button until it is solved. Above the ceiling: never.
 	PoWBusy int
+	// PoWSpray (KYIDENTITY_POW_SPRAY) is how many distinct sign-in names failing within ten
+	// minutes, install-wide, put every sign-in challenge at PoWBusy until it is quiet again.
+	PoWSpray int
 }
 
 // Proof-of-work puzzle sizes. A mid-range phone's JavaScript SHA-256 runs roughly 60-100k
@@ -177,6 +180,8 @@ const (
 	// Two doublings above the base: slots full, or repeated failures.
 	DefaultPoWBusy = 100_000
 	maxPoWCeiling  = 2_000_000
+	// Well above an install's normal typos, well below a spray's hundreds an hour.
+	DefaultPoWSpray = 30
 )
 
 var certDigestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -430,7 +435,7 @@ func Load() (*Config, error) {
 	if platformPortalClient != "" && tenancy != "multi" {
 		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
 	}
-	powEnabled, powBase, powCeiling, powBusy, err := loadPoW()
+	powEnabled, powBase, powCeiling, powBusy, powSpray, err := loadPoW()
 	if err != nil {
 		return nil, err
 	}
@@ -486,6 +491,7 @@ func Load() (*Config, error) {
 		PoWBase:                    powBase,
 		PoWCeiling:                 powCeiling,
 		PoWBusy:                    powBusy,
+		PoWSpray:                   powSpray,
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
@@ -783,33 +789,36 @@ func loadTrustedProxies() ([]string, error) {
 }
 
 // loadPoW reads the proof-of-work settings: on by default, base <= ceiling <= maxPoWCeiling,
-// and base <= busy <= maxPoWCeiling.
-func loadPoW() (enabled bool, base, ceiling, busy int, err error) {
+// base <= busy <= maxPoWCeiling, and a spray threshold of 5 to 100000 names.
+func loadPoW() (enabled bool, base, ceiling, busy, spray int, err error) {
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("KYIDENTITY_POW"))); v {
 	case "", "on":
 		enabled = true
 	case "off":
 	default:
-		return false, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW must be on or off, not %q", v)
+		return false, 0, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW must be on or off, not %q", v)
 	}
-	base, ceiling, busy = DefaultPoWBase, DefaultPoWCeiling, DefaultPoWBusy
+	base, ceiling, busy, spray = DefaultPoWBase, DefaultPoWCeiling, DefaultPoWBusy, DefaultPoWSpray
 	for _, v := range []struct {
 		name string
 		dst  *int
-	}{{"KYIDENTITY_POW_BASE", &base}, {"KYIDENTITY_POW_CEILING", &ceiling}, {"KYIDENTITY_POW_BUSY", &busy}} {
+	}{{"KYIDENTITY_POW_BASE", &base}, {"KYIDENTITY_POW_CEILING", &ceiling}, {"KYIDENTITY_POW_BUSY", &busy}, {"KYIDENTITY_POW_SPRAY", &spray}} {
 		if s := strings.TrimSpace(os.Getenv(v.name)); s != "" {
 			n, err := strconv.Atoi(s)
 			if err != nil || n < 1 {
-				return false, 0, 0, 0, fmt.Errorf("%s must be a positive whole number", v.name)
+				return false, 0, 0, 0, 0, fmt.Errorf("%s must be a positive whole number", v.name)
 			}
 			*v.dst = n
 		}
 	}
 	if base > ceiling || ceiling > maxPoWCeiling {
-		return false, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW_BASE must not exceed KYIDENTITY_POW_CEILING, which must not exceed %d", maxPoWCeiling)
+		return false, 0, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW_BASE must not exceed KYIDENTITY_POW_CEILING, which must not exceed %d", maxPoWCeiling)
 	}
 	if busy < base || busy > maxPoWCeiling {
-		return false, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW_BUSY must be from KYIDENTITY_POW_BASE to %d", maxPoWCeiling)
+		return false, 0, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW_BUSY must be from KYIDENTITY_POW_BASE to %d", maxPoWCeiling)
 	}
-	return enabled, base, ceiling, busy, nil
+	if spray < 5 || spray > 100_000 {
+		return false, 0, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW_SPRAY must be from 5 to 100000")
+	}
+	return enabled, base, ceiling, busy, spray, nil
 }

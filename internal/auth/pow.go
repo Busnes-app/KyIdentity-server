@@ -91,6 +91,8 @@ type PoW struct {
 
 	issued, issuedWork, solved map[string]*atomic.Int64
 	failed                     map[string]*atomic.Int64 // purpose|reason
+
+	spray powSpray
 }
 
 // NewPoW takes a key used for nothing else, the puzzle bounds, the size from which a challenge
@@ -264,6 +266,9 @@ func (p *PoW) Difficulty(purpose, account, addr string) int {
 	for ; steps > 0 && d < p.ceiling; steps-- {
 		d *= 2
 	}
+	if purpose == "login" && p.sprayed(account) {
+		d = max(d, p.busy)
+	}
 	return min(d, p.ceiling)
 }
 
@@ -367,6 +372,7 @@ func (p *PoW) WriteMetrics(w io.Writer) {
 		}
 	}
 	fmt.Fprintf(w, "kyidentity_pow_base %d\nkyidentity_pow_ceiling %d\nkyidentity_pow_busy %d\n", p.base, p.ceiling, p.busy)
+	p.writeSprayMetrics(w)
 }
 
 // SetClock replaces the clock, for tests that need a challenge to expire.
