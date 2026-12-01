@@ -345,7 +345,8 @@ Every connection requires a writable primary (`target_session_attrs=read-write` 
 URL sets another value), connects within 5 s and by default is replaced after 5 min, so the
 pool follows a failover. `/readyz` fails while the database is unreachable or read-only and
 recovers without a restart. It checks the database on one connection of its own, so a full
-pool or a long lock wait leaves it ready (busy, not unready). Statements wait at most 5 s for a lock, and a transaction left
+pool or a long lock wait leaves it ready (busy, not unready). When it recovers after a failure, the server drops
+every idle pooled connection, so requests reconnect to the new primary. Statements wait at most 5 s for a lock, and a transaction left
 idle for 30 s is ended by the server.
 
 For a primary with a standby, name both in the URL (`postgres://user:pw@db1:5432,db2:5432/kyidentity`)

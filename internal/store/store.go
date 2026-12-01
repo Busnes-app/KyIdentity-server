@@ -39,6 +39,10 @@ type Store struct {
 	// probe is readiness's own connection, so a full pool or a lock queue reads as busy,
 	// never as unready; nil on SQLite and in read-only inspection.
 	probe *sql.DB
+	// probeDown is set while the probe fails; the next success drops every pool's idle
+	// connections (idle holds each pool's limit), which may still reach the old primary.
+	probeDown atomic.Bool
+	idle      map[*sql.DB]int
 	// path is what New was given; tests open more handles on it as replicas.
 	path string
 }
@@ -3243,11 +3247,22 @@ func (s *Store) PingContext(ctx context.Context) error {
 	}
 	if s.postgres {
 		if err := db.PingContext(ctx); err != nil {
+			s.probeDown.Store(s.probe != nil)
 			return err
 		}
 	}
 	var n int
-	return db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE status = 'active' LIMIT 1`).Scan(&n)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE status = 'active' LIMIT 1`).Scan(&n); err != nil {
+		s.probeDown.Store(s.probe != nil)
+		return err
+	}
+	if s.probeDown.Swap(false) {
+		for pool, idle := range s.idle {
+			pool.SetMaxIdleConns(0) // closes the idle connections now
+			pool.SetMaxIdleConns(idle)
+		}
+	}
+	return nil
 }
 
 // ConsumeDeviceSignOnJTI records a device assertion id once. A second call for the

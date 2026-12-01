@@ -115,6 +115,7 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 		}
 		// One connection beyond KYIDENTITY_DB_MAX_OPEN_CONNS, for readiness only.
 		s.probe = openPool(probe, config.PostgresPool{Open: 1, Idle: 1, Lifetime: atomicLimits.Lifetime})
+		s.idle = map[*sql.DB]int{s.db: writeLimits.Idle, s.rdb: readLimits.Idle, s.free: atomicLimits.Idle}
 	}
 	log.Printf("database: Postgres at %s", where)
 	return s, nil
