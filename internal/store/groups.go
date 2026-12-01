@@ -50,7 +50,7 @@ func groupWriteError(err error) error {
 }
 
 func (o *OrgStore) CreateGroup(g *Group, audit *AuditEvent) error {
-	tx, err := o.s.db.Begin()
+	tx, err := o.beginWrite()
 	if err != nil {
 		return err
 	}

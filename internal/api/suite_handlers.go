@@ -440,7 +440,7 @@ func (h *SuiteHandler) Storage(w http.ResponseWriter, r *http.Request, caller *s
 		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
-	results, err := h.store.Platform().ReportStorage(caller.ID, reports, time.Now().UTC())
+	results, err := h.store.Platform().ReportStorage(r.Context(), caller.ID, reports, time.Now().UTC())
 	if err != nil {
 		log.Printf("suite storage: internal error: %v", err)
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})

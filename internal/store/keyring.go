@@ -139,7 +139,7 @@ const keyringPrincipalSQL = ` FROM users u JOIN orgs o ON o.id=u.org_id
  AND o.status='active' AND o.kind IN ('default','customer') AND NOT s.export_only AND s.expires_at>?`
 
 func (o *OrgStore) keyringTx(p KeyringSession, grant *KeyringGrant, audit *AuditEvent, run func(*sql.Tx, time.Time) error) error {
-	return o.s.auditedTx(audit, func(tx *sql.Tx) error {
+	return o.s.auditedTxInOrg("", o.org, audit, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		var allowed bool
 		limits := o.s.sessionLimits(tx)

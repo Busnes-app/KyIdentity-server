@@ -145,7 +145,7 @@ func logoutRetryDelay(attempts int) time.Duration {
 // immediately with a fresh attempt budget; it reports whether a delivery was found.
 func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) (bool, error) {
 	now := time.Now().UTC()
-	tx, err := o.s.db.Begin()
+	tx, err := o.beginWrite()
 	if err != nil {
 		return false, err
 	}

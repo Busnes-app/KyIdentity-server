@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"time"
 )
@@ -75,7 +76,7 @@ func (o *OrgStore) ListUserAppGrants(userID string) ([]AppGrant, error) {
 // RevokeSession removes one of userID's sessions with everything it minted. A session that
 // does not exist or belongs to someone else is ErrNotFound and writes nothing.
 func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) error {
-	return o.auditedTx(audit, func(tx *sql.Tx) error {
+	return o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
@@ -108,7 +109,7 @@ func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *Audi
 // RevokeUserClientAccess revokes one app's tokens and pending codes for a user while
 // leaving browser sessions and other apps alone.
 func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditEvent) error {
-	return o.auditedTx(audit, func(tx *sql.Tx) error {
+	return o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
@@ -172,20 +173,32 @@ func revokeSessionGrantsTx(tx *sql.Tx, where string, now time.Time, args ...any)
 }
 
 func (s *Store) auditedTx(audit *AuditEvent, fn func(tx *sql.Tx) error) error {
-	return s.auditedTxInOrg("", audit, fn)
+	return s.auditedTxInOrg("", "", audit, fn)
 }
 
 // auditedTx records the mutation in the org bound to the store, including when
 // the audit target is a global resource and the actor is from another org.
 func (o *OrgStore) auditedTx(audit *AuditEvent, fn func(tx *sql.Tx) error) error {
-	return o.s.auditedTxInOrg(o.org, audit, fn)
+	return o.s.auditedTxInOrg(o.org, "", audit, fn)
 }
 
-func (s *Store) auditedTxInOrg(org string, audit *AuditEvent, fn func(tx *sql.Tx) error) error {
-	tx, err := s.db.Begin()
+func (o *OrgStore) auditedOrgWrite(audit *AuditEvent, fn func(tx *sql.Tx) error) error {
+	return o.s.auditedTxInOrg(o.org, o.org, audit, fn)
+}
+
+func (s *Store) auditedTxInOrg(org, writeOrg string, audit *AuditEvent, fn func(tx *sql.Tx) error) error {
+	var orgs []string
+	if writeOrg != "" {
+		orgs = append(orgs, writeOrg)
+	}
+	tx, err := s.beginOrgWrite(context.Background(), orgs...)
 	if err != nil {
 		return err
 	}
+	return commitAuditedWrite(tx, org, audit, fn)
+}
+
+func commitAuditedWrite(tx *sql.Tx, org string, audit *AuditEvent, fn func(*sql.Tx) error) error {
 	defer tx.Rollback()
 	if err := fn(tx); err != nil {
 		return err

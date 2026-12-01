@@ -64,7 +64,7 @@ func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Dur
 	}
 	now := time.Now().UTC()
 	var email string
-	err = o.auditedTx(audit, func(tx *sql.Tx) error {
+	err = o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
 		err := tx.QueryRow(eligible, o.org, userID).Scan(&email)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -107,13 +107,18 @@ func (s *Store) AccountTokenLive(raw, kind string) (bool, error) {
 // remaining link ends, so a reset also evicts whoever held the old password. Anything
 // but a live link for an eligible account is ErrNotFound.
 func (s *Store) RedeemAccountToken(raw, kind, passwordHash string, audit *AuditEvent) (*User, error) {
+	hash := crypto.HashSHA256(raw)
+	tx, err := s.beginPrincipalWrite(`SELECT u.org_id FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=?`, hash)
+	if err != nil {
+		return nil, err
+	}
 	var user *User
-	err := s.auditedTx(audit, func(tx *sql.Tx) error {
+	err = commitAuditedWrite(tx, "", audit, func(tx *sql.Tx) error {
 		// Read the clock under the write lock: a time taken while waiting behind a
 		// revocation would pass the expiry that revocation just set.
 		now := time.Now().UTC()
 		var id, userID, delivery string
-		err := tx.QueryRow(`SELECT id, user_id, delivery FROM account_tokens WHERE token_hash=? AND kind=? AND used_at IS NULL AND expires_at>?`, crypto.HashSHA256(raw), kind, now).Scan(&id, &userID, &delivery)
+		err := tx.QueryRow(`SELECT id, user_id, delivery FROM account_tokens WHERE token_hash=? AND kind=? AND used_at IS NULL AND expires_at>?`, hash, kind, now).Scan(&id, &userID, &delivery)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -148,10 +153,10 @@ func (s *Store) RedeemAccountToken(raw, kind, passwordHash string, audit *AuditE
 		if _, err := tx.Exec(`DELETE FROM login_failures WHERE user_id=?`, userID); err != nil {
 			return err
 		}
-		if err := reconcileProvisioningTx(tx, now); err != nil {
+		if user, err = scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, userID)); err != nil {
 			return err
 		}
-		if user, err = scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, userID)); err != nil {
+		if err := reconcileOrgProvisioningTx(tx, now, user.orgID); err != nil {
 			return err
 		}
 		// Billing hears of a customer member's activation (Events back to billing).
@@ -176,7 +181,7 @@ func (s *Store) RedeemAccountToken(raw, kind, passwordHash string, audit *AuditE
 // itself stays, every other session, token, code and outstanding link ends.
 func (o *OrgStore) ChangePassword(userID, keepSessionID, passwordHash string, audit *AuditEvent) error {
 	now := time.Now().UTC()
-	return o.s.auditedTx(audit, func(tx *sql.Tx) error {
+	return o.s.auditedTxInOrg("", o.org, audit, func(tx *sql.Tx) error {
 		// The session that proved itself must still be live under the write lock: a request
 		// held open past a reset or revocation must not overwrite the recovered password.
 		res, err := tx.Exec(`UPDATE users SET password_hash=?, password_change_required=FALSE, updated_at=? WHERE org_id=? AND id=? AND status='active' AND NOT pending

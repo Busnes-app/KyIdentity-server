@@ -419,11 +419,59 @@ func TestProvisioningBackfillMarksExistingPairsProvisioned(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT active,provisioned FROM sync_resource_state WHERE system_id='target' AND resource_id=?`, u.ID).Scan(&active, &provisioned); err != nil || !active || !provisioned {
 		t.Fatal("backfill", active, provisioned, err)
 	}
+	// Live reconciliation runs after the tenancy migration adds the scope column.
+	if _, err := s.db.Exec(`ALTER TABLE sync_resource_state ADD COLUMN ` + orgIDColumn("sync_resource_state")); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.ReconcileProvisioning(); err != nil {
 		t.Fatal(err)
 	}
 	if got := pendingFor(t, s, "target", u.ID); len(got) != 0 {
 		t.Fatal("upgrade re-sent the directory", got)
+	}
+}
+
+func TestCustomerWriteReconcilesOnlyItsOwnOrg(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	if err := s.SetAppPolicy(app, "all_active_users", true, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := CreateOrgForTest(s, customerKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := CreateOrgForTest(s, customerKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(org OrgID, name string) *User {
+		t.Helper()
+		u := &User{ID: uuid.NewString(), Username: name, Email: name + "@test.invalid", DisplayName: name, Role: "user", Status: "active"}
+		if err := s.Org(org).CreateUserWithSyncEvents(u, nil); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	other := create(b, "other-org")
+	for _, org := range []OrgID{a, b} {
+		if err := EnableOrgAppForTest(s, org, app, `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := create(a, "own-org")
+	if got := pendingFor(t, s, "target", own.ID); len(got) != 1 || got[0].Type != "user.created" {
+		t.Fatalf("customer write did not reconcile its own user: %+v", got)
+	}
+	if got := pendingFor(t, s, "target", other.ID); len(got) != 0 {
+		t.Fatalf("customer write reconciled another org: %+v", got)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingFor(t, s, "target", other.ID); len(got) != 1 || got[0].Type != "user.created" {
+		t.Fatalf("global reconcile did not catch up the other org: %+v", got)
 	}
 }
 

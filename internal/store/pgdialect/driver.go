@@ -19,14 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// The single writer. SQLite lets one writer in at a time and the store's correctness rests
-// on that, so on Postgres every read-write transaction takes one transaction-scoped
-// advisory lock right after BEGIN, and every write statement outside a transaction is run
-// in its own transaction under the same lock. Writes are therefore serialised across every
-// replica sharing the database; reads take no lock.
-//
-// writerLockKey is the key in production. A test schema derives its own key from its
-// name (LockKeys), so unrelated tests sharing one database do not queue on each other.
+// Org writers take this key in shared mode, so global writers (including old replicas)
+// still exclude them. LockKeys isolates test schemas.
 const writerLockKey int64 = 0x4b79_4964_0001 // "KyId", 1
 
 func init() { sql.Register("kypg", Driver{}) }
@@ -189,8 +183,24 @@ type conn struct {
 
 func (c *conn) lock(ctx context.Context) error {
 	start := time.Now()
-	_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}})
-	recordLockWait(c.lockKey, time.Since(start))
+	defer func() { recordLockWait(c.lockKey, time.Since(start)) }()
+	orgs, _ := ctx.Value(writeOrgsKey{}).([]string)
+	args := []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}}
+	if len(orgs) == 0 {
+		_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", args)
+		return err
+	}
+	keys := orgLockKeys(c.lockKey, orgs)
+	hi, lo := make([]int32, len(keys)), make([]int32, len(keys))
+	for i, key := range keys {
+		hi[i], lo[i] = int32(key>>32), int32(key)
+	}
+	// The materialized barrier is read before evaluating the target expression.
+	// PostgreSQL evaluates the volatile lock calls after sorting by ordinality.
+	_, err := c.inner.ExecContext(ctx, `WITH barrier AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($1))
+ SELECT pg_advisory_xact_lock(hi, lo) FROM barrier
+ CROSS JOIN unnest($2::int[], $3::int[]) WITH ORDINALITY AS keys(hi, lo, ord) ORDER BY ord`,
+		append(args, driver.NamedValue{Ordinal: 2, Value: hi}, driver.NamedValue{Ordinal: 3, Value: lo}))
 	return err
 }
 
