@@ -59,7 +59,7 @@ docker network create --subnet 10.89.0.0/24 --ip-range 10.89.0.128/25 kypost-net
 docker compose config --quiet
 docker compose pull
 docker compose up -d
-docker compose exec kyidentity-server cat /data/first-run-password.txt
+docker compose cp kyidentity-server:/data/first-run-password.txt - | tar -xO
 ```
 
 Choose a different unused subnet and compatible `KYIDENTITY_IP` if that range conflicts;

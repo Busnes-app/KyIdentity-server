@@ -133,7 +133,8 @@ services:
 
     healthcheck:
       # /readyz evaluates dependencies on every probe; /healthz caches for five seconds.
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:5867/readyz || exit 1"]
+      # The image has no shell or wget: the binary asks its own /readyz on loopback.
+      test: ["CMD", "/usr/local/bin/kyidentity", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3

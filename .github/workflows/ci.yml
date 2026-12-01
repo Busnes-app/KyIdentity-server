@@ -273,7 +273,7 @@ jobs:
           container_id=$(docker run -d -e PUSH_RELAY_URL= -e APNS_RELAY_URL= kyidentity-ci)
           trap 'docker rm -f "$container_id"' EXIT
           for _ in $(seq 1 30); do
-            if docker exec "$container_id" wget -q --spider http://localhost:5867/readyz; then
+            if docker exec "$container_id" /usr/local/bin/kyidentity healthcheck; then
               exit 0
             fi
             sleep 1

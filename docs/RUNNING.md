@@ -98,7 +98,7 @@ A digest-pinned install (`KYIDENTITY_IMAGE` in `.env`) gets nothing from `pull`:
 If you did not define `BOOTSTRAP_ADMIN_PASS` in `.env`, KyIdentity generates a one-time bootstrap password on first start:
 
 ```bash
-docker compose exec kyidentity-server cat /data/first-run-password.txt
+docker compose cp kyidentity-server:/data/first-run-password.txt - | tar -xO
 ```
 
 Open your `KYIDENTITY_ISSUER_URL` (for example `https://<id.example.com>`) through your TLS
@@ -553,12 +553,16 @@ These hold with or without the flag, because they cost a single instance nothing
   For a **single-server SQLite install**, keep the same suite public key and
   `KYIDENTITY_RECOVERY_KEY_ID` if set, and confirm the correct split against the ceremony
   record. From the install's Compose directory, stop the server and repair its
-  `kysignon_data` volume with this disposable helper (the server image has no SQLite shell;
-  `apk` installs it only in the helper, which needs access to the Alpine package mirror):
+  `kysignon_data` volume with this disposable digest-pinned Alpine helper (the server image
+  has no shell; `apk` installs SQLite only in the helper, which needs access to the Alpine
+  package mirror):
 
   ```bash
   docker compose stop kyidentity-server
-  docker compose run --rm --no-deps -T --user 0 --entrypoint /bin/sh kyidentity-server -es <<'REPAIR'
+  c=$(docker compose ps -aq kyidentity-server)
+  docker run --rm -i --volumes-from "$c" \
+    --env-file <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep '^KYIDENTITY_DB_PATH=') \
+    alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -es <<'REPAIR'
   apk add --no-cache sqlite
   db=${KYIDENTITY_DB_PATH:-/data/kyidentity.db}
   if [ -z "${KYIDENTITY_DB_PATH:-}" ] && [ ! -f "$db" ]; then db=/data/kysignon.db; fi

@@ -72,7 +72,7 @@ sha256sum kyidentity-from-source kyidentity-from-image
 
 The two hashes must match. This works because the image embeds `web/dist` rebuilt from source, and
 CI fails any commit whose committed `web/dist` differs from a fresh `npm run build`. The image
-layers around the binary (Alpine, CA certificates, fonts) are not rebuilt bit for bit; the
+layers around the binary (the distroless base with its CA certificates and time zones, the fonts) are not rebuilt bit for bit; the
 binary is what you are checking.
 
 `-buildvcs=false` is needed only because a clone has a `.git` directory; the image build context

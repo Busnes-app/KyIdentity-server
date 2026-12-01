@@ -72,6 +72,11 @@ func main() {
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "healthcheck":
+			if err := healthcheck(); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "apply-setup":
 			if err := runSetup(os.Args[2:], os.Stdout); err != nil {
 				log.Fatal(err)
