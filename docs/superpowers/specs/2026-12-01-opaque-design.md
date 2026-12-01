@@ -111,10 +111,15 @@ RFC 9807, "The OPAQUE Augmented PAKE Protocol", IRTF/CFRG, July 2025
 | OPRF | ristretto255-SHA512 | The first recommended configuration in §7, and the default of both chosen libraries |
 | KDF / MAC / Hash | HKDF-SHA-512 / HMAC-SHA-512 / SHA-512 | Matches the OPRF |
 | AKE | 3DH over ristretto255 | RFC 9807 §6.4 |
-| KSF | Argon2id, m=65536 KiB (64 MiB), t=3, p=4, 32-byte output, the RFC's zero salt | RFC 9106 §4's second recommended option, which is also the default in `@serenity-kit/opaque` (`memory-constrained`) and `bytemare/ksf`. The two libraries therefore agree with no custom settings, and the cost matches today's server hash. |
+| KSF | Argon2id, m=65536 KiB (64 MiB), t=3, p=4, 64-byte output (Nh), the RFC's 16 zero bytes as salt | RFC 9106 §4's second recommended option, which is also the default in `@serenity-kit/opaque` (`memory-constrained`) and `bytemare/ksf`. The two libraries therefore agree with no custom settings, and the cost matches today's server hash. |
 | Context | empty | `@serenity-kit/opaque` hard-codes `None`. Downgrade is prevented instead by one fixed configuration per record version (`opaque_records.version`). Changing anything in this table is a new version with re-registration at the next sign-in. |
 | server_identity, client_identity | nil, so each defaults to its public key (RFC 9807 §4) | Usernames and email change, and the user ID isn't known to the client before sign-in. The RFC says applications without other identity notions SHOULD leave them nil. |
 | credential_identifier | `users.id` | Stable and never reused, as RFC 9807 §5 requires |
+
+**Go clients must set the salt explicitly.** `bytemare/opaque`'s client default salt
+differs from opaque-ke's. Go clients pass `KSFSalt: make([]byte, 16)`, `KSFLength: 64` and
+the parameters above. PR 2's cross-implementation test registers with the Go client and
+signs in with the browser library, and it fails if the two disagree.
 
 **Argon2id timing.** On a desktop the WASM cost is about 0.2–1 s. Measurements: hash-wasm
 at 64 MiB/t=3 takes 165–175 ms; serenity-kit's finish takes about 1 s on an M1. On a
@@ -266,8 +271,10 @@ kit. Self-hosters keep their own retention, and the upgrade notes say so.
 
 ### 3.3 Unknown users
 
-RFC 9807 §6.3.2.2 and §9.1 require a fake record for unknown users. It is generated once
-and stored, and RFC 9807 recommends storing it.
+RFC 9807 §6.3.2.2 and §9.1 require a fake record for unknown users. The RFC recommends
+creating it once and storing it. KyIdentity derives it once from the encryption key instead
+(`kyidentity:opaque:v1:fake-client-key` and `fake-mask`), with an all-zero envelope. That
+has the same effect: one fixed, secret record per install, with no extra table.
 
 For an unknown username, the server uses that fake record with
 `credential_identifier = HMAC(DeriveKey(encKey, "kyidentity:opaque:v1:fake-id"), lower(username))`.
@@ -559,10 +566,11 @@ fails if a plaintext password field comes back.
 2. **Server core,** in new packages only, so it doesn't collide with #354, #355 or #356:
    - `internal/opaque`: configuration, keys derived from the keyring, fake records, the
      RFC 9807 vector test and a Go client for tests;
-   - the store tables `opaque_records` and `opaque_logins` in a new migration;
    - the cross-implementation test with `@serenity-kit/opaque` in Node;
-   - no routes.
+   - no routes and no schema. The tables `opaque_records` and `opaque_logins` move to PR 3,
+     so their migration number is chosen after #354 and #355 (migrations 27 and 28) land.
 3. **Wire-in, after #354 and #355 merge** (per `ky-merging`):
+   - the tables `opaque_records` and `opaque_logins` in a new migration;
    - the routes in §2.4 and the web client in a Worker;
    - the legacy upgrade and verifier keying, and the credential version;
    - removal of every plaintext route and admin password field;
