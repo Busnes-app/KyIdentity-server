@@ -211,6 +211,11 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- dist
       - run: npm test
+      # The browser OPAQUE library (opaque-ke via @serenity-kit/opaque) against the Go server.
+      - run: go test -count=1 -run '^TestInteropSerenityKit$' -v ./internal/opaque/
+        working-directory: .
+        env:
+          KYIDENTITY_OPAQUE_INTEROP: "1"
 
   relay:
     if: github.event.pull_request.draft != true
