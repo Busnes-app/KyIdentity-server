@@ -130,11 +130,12 @@ func TestChangePasswordRefusals(t *testing.T) {
 	}
 }
 
-// Redeeming a link refuses malformed requests and weak passwords before spending the link.
+// Redeeming a link refuses malformed requests before spending the link. Password quality
+// is the client's check: the server never sees the password.
 func TestRedeemLinkRefusals(t *testing.T) {
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
-	covRefused(t, anonPost(t, srv, "/api/auth/password/reset", map[string]string{"token": "t"}), 400, "invalid_request")
-	covRefused(t, anonPost(t, srv, "/api/auth/activate", map[string]string{"token": "t", "password": "short"}), 400, "password_policy")
-	covRefused(t, anonPost(t, srv, "/api/auth/activate", map[string]string{"token": "never-issued", "password": "long-enough-password"}), 400, "invalid_link")
+	covRefused(t, anonPost(t, srv, "/api/auth/opaque/register/finish", map[string]any{"authority": map[string]string{"kind": "reset", "token": "t"}}), 400, "invalid_request")
+	covRefused(t, anonPost(t, srv, "/api/auth/opaque/register/start", map[string]any{"authority": map[string]string{"kind": "nonsense", "token": "t"}, "registrationRequest": "AA"}), 400, "invalid_request")
+	covRefused(t, redeemLink(t, srv, "activation", "never-issued", "long-enough-password"), 400, "invalid_link")
 }

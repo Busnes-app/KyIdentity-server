@@ -92,16 +92,13 @@ func TestInvitedAccountActivatesThroughItsLink(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("link GET: %d %s", page.Code, page.Header().Get("Content-Type"))
 	}
-	if got := anonPost(t, srv, "/api/auth/activate", map[string]string{"token": token, "password": "short"}); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "password_policy") {
-		t.Fatalf("weak password: %d %s", got.Code, got.Body.String())
-	}
-	if got := anonPost(t, srv, "/api/auth/password/reset", map[string]string{"token": token, "password": "a-long-enough-password"}); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "invalid_link") {
+	if got := redeemLink(t, srv, "reset", token, "a-long-enough-password"); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "invalid_link") {
 		t.Fatalf("activation token accepted as reset: %d %s", got.Code, got.Body.String())
 	}
-	if got := anonPost(t, srv, "/api/auth/activate", map[string]string{"token": token, "password": "a-long-enough-password"}); got.Code != http.StatusOK {
+	if got := redeemLink(t, srv, "activation", token, "a-long-enough-password"); got.Code != http.StatusOK {
 		t.Fatalf("activate: %d %s", got.Code, got.Body.String())
 	}
-	if got := anonPost(t, srv, "/api/auth/activate", map[string]string{"token": token, "password": "another-long-password"}); got.Code != http.StatusBadRequest {
+	if got := redeemLink(t, srv, "activation", token, "another-long-password"); got.Code != http.StatusBadRequest {
 		t.Fatalf("replayed link: %d", got.Code)
 	}
 	if got := login(t, srv, "newcomer", "a-long-enough-password"); got.Code != http.StatusOK {
@@ -162,7 +159,7 @@ func TestForgotIsGenericAndResetSignsOutEverywhere(t *testing.T) {
 		t.Fatalf("reset link: %d %s", issued.Code, issued.Body.String())
 	}
 	token := tokenFromLink(t, issued.Body.Bytes())
-	if got := anonPost(t, srv, "/api/auth/password/reset", map[string]string{"token": token, "password": "brand-new-password-1"}); got.Code != http.StatusOK {
+	if got := redeemLink(t, srv, "reset", token, "brand-new-password-1"); got.Code != http.StatusOK {
 		t.Fatalf("reset: %d %s", got.Code, got.Body.String())
 	}
 	if got := call(t, srv, old, "GET", "/api/auth/me"); got.Code != http.StatusUnauthorized {

@@ -168,7 +168,7 @@ func TestPasswordChangeBurnsPendingStepUpChallenges(t *testing.T) {
 	if err := s.CreateStepUpChallenge(c, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().ChangePassword(user.ID, "session", "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(user.ID, "session", 1, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if saved, err := s.GetStepUpChallenge(c.TokenHash, c.UserID, c.SessionID); err != nil || saved != nil {
@@ -205,7 +205,7 @@ func TestPasswordChangeAndRevocationSpendPendingMFALogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending("before-change")
-	if err := s.DefaultOrg().ChangePassword(user.ID, "session", "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(user.ID, "session", 1, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if live("before-change") {
@@ -234,7 +234,7 @@ func TestMFATokenNotIssuedAfterThePasswordChanged(t *testing.T) {
 		t.Fatalf("token for the current password: %v", err)
 	}
 	session := seedSession(t, s, user.ID, now.Add(time.Hour), now)
-	if err := s.DefaultOrg().ChangePassword(user.ID, session, "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(user.ID, session, 1, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := issue("stale"); !errors.Is(err, ErrNotFound) {

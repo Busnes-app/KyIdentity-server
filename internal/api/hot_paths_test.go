@@ -119,7 +119,7 @@ func TestConcurrentOnboardingHasNoLongLockWait(t *testing.T) {
 		}
 		// Activation pays an Argon2id hash; a busy slot is retried, it is not what is measured.
 		for try := 0; ; try++ {
-			rr := anonPostFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 10+i%240), "/api/auth/activate", map[string]string{"token": ps.activationLinkAsync(holder), "password": "correct-horse-battery"})
+			rr := redeemLinkFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 10+i%240), "activation", ps.activationLinkAsync(holder), "correct-horse-battery")
 			if rr.Code == http.StatusOK {
 				orgs[i] = out["id"].(string)
 				return
@@ -186,25 +186,6 @@ func (ps *platformSuite) activationLinkAsync(addr string) string {
 		}
 	}
 	return ""
-}
-
-// H3: a link that is not live is refused before the Argon2id hash, so guessing links
-// spends no hash slot: with every slot taken, a dead link still gets its answer at once.
-func TestDeadLinksAreRefusedBeforeTheHash(t *testing.T) {
-	srv, _, _, _, _, cleanup := setupTestServer(t)
-	defer cleanup()
-	release := sync.OnceFunc(auth.Saturate())
-	defer release()
-	for _, path := range []string{"/api/auth/activate", "/api/auth/password/reset"} {
-		start := time.Now()
-		rr := anonPost(t, srv, path, map[string]string{"token": "not-a-live-link", "password": "correct-horse-battery"})
-		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), `"error":"invalid_link"`) {
-			t.Errorf("%s with a dead link while hashing is saturated: %d %s", path, rr.Code, rr.Body.String())
-		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("%s waited %s for a hash slot", path, d)
-		}
-	}
 }
 
 // The session's last activity is written once per twentieth of the idle limit, not on

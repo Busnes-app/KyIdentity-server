@@ -197,20 +197,26 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, record []byte,
 	return user, nil
 }
 
-// ChangePassword sets a new password for a signed-in owner: the session that proved
+// ChangePassword stores a new OPAQUE record for a signed-in owner: the session that proved
 // itself stays, every other session, token, code and outstanding link ends.
-func (o *OrgStore) ChangePassword(userID, keepSessionID, passwordHash string, audit *AuditEvent) error {
+func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, record []byte, audit *AuditEvent) error {
+	if len(record) == 0 {
+		return ErrNotFound
+	}
 	now := time.Now().UTC()
 	return o.s.auditedTxInOrg("", o.org, audit, func(tx *sql.Tx) error {
 		// The session that proved itself must still be live under the write lock: a request
 		// held open past a reset or revocation must not overwrite the recovered password.
-		res, err := tx.Exec(`UPDATE users SET password_hash=?, password_change_required=FALSE, updated_at=? WHERE org_id=? AND id=? AND status='active' AND NOT pending
- AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires_at>?)`, passwordHash, now, o.org, userID, keepSessionID, userID, now)
+		res, err := tx.Exec(`UPDATE users SET password_change_required=FALSE, updated_at=? WHERE org_id=? AND id=? AND status='active' AND NOT pending
+ AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires_at>?)`, now, o.org, userID, keepSessionID, userID, now)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrNotFound
+		}
+		if err := putOpaqueRecordTx(tx, o.org, userID, version, record, now); err != nil {
+			return err
 		}
 		if _, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err

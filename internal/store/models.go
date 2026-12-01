@@ -12,8 +12,13 @@ type User struct {
 	DisplayName  string `json:"displayName"`
 	Email        string `json:"email"`
 	PasswordHash string `json:"-"`
-	Role         string `json:"role"`   // "user", "admin"
-	Status       string `json:"status"` // "active", "disabled"
+	// CredentialVersion moves on with every password registration or reset; a token proven
+	// against an older one is refused (spec §4.6).
+	CredentialVersion int64 `json:"-"`
+	// HasPassword: an OPAQUE record, or a legacy hash until the upgrade window closes.
+	HasPassword bool   `json:"-"`
+	Role        string `json:"role"`   // "user", "admin"
+	Status      string `json:"status"` // "active", "disabled"
 	// Pending accounts were invited but have no password yet; they stay disabled until
 	// an activation link sets one.
 	Pending bool `json:"pending"`

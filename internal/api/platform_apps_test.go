@@ -55,7 +55,7 @@ func TestPlatformOrgApps(t *testing.T) {
 	if post := suiteOrgsFor(t, ps.srv, "kypost", "post-secret", id, 0); len(post) != 0 {
 		t.Fatalf("kypost was told about an org without it: %+v", post)
 	}
-	if rr := anonPost(t, ps.srv, "/api/auth/activate", map[string]string{"token": ps.activationLink("a1@example.test"), "password": "correct-horse-battery"}); rr.Code != 200 {
+	if rr := redeemLink(t, ps.srv, "activation", ps.activationLink("a1@example.test"), "correct-horse-battery"); rr.Code != 200 {
 		t.Fatalf("activate: %d %s", rr.Code, rr.Body.String())
 	}
 	holder, _ := ps.db.GetUserByEmail("a1@example.test")

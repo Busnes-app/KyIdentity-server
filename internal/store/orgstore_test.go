@@ -337,7 +337,7 @@ func TestOrgStoreSessionsRefuseAnotherOrgsIDs(t *testing.T) {
 		"RevokeUserClientAccess": a.RevokeUserClientAccess(userB.ID, "x", nil),
 		"RevokeUserAccess":       a.RevokeUserAccess(userB.ID, nil),
 		"ResetUserMFA":           a.ResetUserMFA(userB.ID, nil),
-		"ChangePassword":         a.ChangePassword(userB.ID, sessB.ID, "taken", nil),
+		"ChangePassword":         a.ChangePassword(userB.ID, sessB.ID, 1, []byte("taken"), nil),
 	} {
 		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s on B's user: %v", name, err)

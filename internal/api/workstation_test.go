@@ -451,7 +451,7 @@ func TestWorkstationSessionsEndWithAccess(t *testing.T) {
 				f.t.Fatal(err)
 			}
 			hash, _ := auth.HashPassword("another-long-passphrase")
-			if err := f.db.DefaultOrg().ChangePassword(u.ID, sess.ID, hash, nil); err != nil {
+			if err := f.db.DefaultOrg().ChangePassword(u.ID, sess.ID, 1, []byte("fixture-record"), nil); err != nil {
 				f.t.Fatal(err)
 			}
 		},
@@ -620,7 +620,7 @@ func TestPasswordChangeWithdrawsUnredeemedApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash, _ := auth.HashPassword("another-long-passphrase")
-	if err := f.db.DefaultOrg().ChangePassword(u.ID, sess.ID, hash, nil); err != nil {
+	if err := f.db.DefaultOrg().ChangePassword(u.ID, sess.ID, 1, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if status, body := f.poll(f.clientID, device); status == 200 || body["error"] != "access_denied" {

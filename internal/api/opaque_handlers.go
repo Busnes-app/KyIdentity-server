@@ -8,7 +8,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -142,4 +144,73 @@ func (h *OnboardingHandler) redeem(w http.ResponseWriter, r *http.Request, kind,
 	pending.Row.ActorID, pending.Row.ActorUsername, pending.Row.TargetID = u.ID, u.Username, u.ID
 	pending.Committed()
 	writeGroupJSON(w, map[string]any{"success": true, "username": u.Username})
+}
+
+// opaqueLoginTTL bounds the gap between login/start and its finish (spec §2.4).
+const opaqueLoginTTL = 60 * time.Second
+
+// opaqueProver runs the server half of an OPAQUE sign-in for login and step-up. Its state
+// between the two requests is sealed in opaque_logins, single use, so it survives across
+// replicas and a replayed KE3 fails.
+type opaqueProver struct {
+	store *store.Store
+	op    *opaque.Server
+	key   []byte
+}
+
+func (s *Server) prover() *opaqueProver {
+	return &opaqueProver{store: s.store, op: s.opaque, key: s.cfg.EncryptionKey}
+}
+
+// start answers KE1 for user, bound to purpose. A nil user (unknown, refused or locked)
+// gets the install's fake record under account's fake identifier, an answer of the same
+// shape, and fails at finish exactly as a wrong password does.
+func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []byte) (handle string, ke2 []byte, err error) {
+	credID, userID := p.op.FakeCredentialID(account), ""
+	var record []byte
+	if user != nil {
+		if record, _, err = p.store.OpaqueRecord(user.ID); err != nil {
+			return "", nil, err
+		}
+		if record != nil {
+			credID, userID = []byte(user.ID), user.ID
+		}
+	}
+	ke2, state, err := p.op.LoginStart(credID, record, ke1)
+	if err != nil {
+		return "", nil, err
+	}
+	if handle, err = crypto.GenerateRandomHex(32); err != nil {
+		return "", nil, err
+	}
+	row := crypto.HashSHA256(handle)
+	sealed, err := crypto.Seal(p.key, "opaque_login", row, state)
+	if err != nil {
+		return "", nil, err
+	}
+	return handle, ke2, p.store.PutOpaqueLogin(row, userID, purpose, sealed, time.Now().Add(opaqueLoginTTL))
+}
+
+// finish checks KE3 for a handle of purpose and names the account it proves. opaque.ErrAuth
+// covers a wrong password, an unknown account and a used, expired or foreign handle alike.
+func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (string, error) {
+	row := crypto.HashSHA256(handle)
+	userID, sealed, err := p.store.TakeOpaqueLogin(row, purpose, time.Now())
+	if errors.Is(err, store.ErrNotFound) {
+		return "", opaque.ErrAuth
+	}
+	if err != nil {
+		return "", err
+	}
+	state, err := crypto.Open(p.key, "opaque_login", row, sealed)
+	if err != nil {
+		return "", err
+	}
+	if _, err := p.op.LoginFinish(state, ke3); err != nil {
+		return "", opaque.ErrAuth
+	}
+	if userID == "" {
+		return "", opaque.ErrAuth
+	}
+	return userID, nil
 }

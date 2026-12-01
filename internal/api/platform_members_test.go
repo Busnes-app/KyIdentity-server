@@ -20,7 +20,7 @@ import (
 
 func (ps *platformSuite) activate(addr string) *store.User {
 	ps.t.Helper()
-	if rr := anonPost(ps.t, ps.srv, "/api/auth/activate", map[string]string{"token": ps.activationLink(addr), "password": "correct-horse-battery"}); rr.Code != 200 {
+	if rr := redeemLink(ps.t, ps.srv, "activation", ps.activationLink(addr), "correct-horse-battery"); rr.Code != 200 {
 		ps.t.Fatalf("activate %s: %d %s", addr, rr.Code, rr.Body.String())
 	}
 	u, _ := ps.db.GetUserByEmail(addr)
@@ -167,7 +167,7 @@ func TestPlatformMembers(t *testing.T) {
 	if code, out, _ := ps.call(ps.portal, "POST", base+"/"+kid+"/resend-invite", "r1", ""); code != 200 || out["status"] != "pending" {
 		t.Fatalf("resend: %d %v", code, out)
 	}
-	if rr := anonPost(t, ps.srv, "/api/auth/activate", map[string]string{"token": old, "password": "correct-horse-battery"}); rr.Code == 200 {
+	if rr := redeemLink(t, ps.srv, "activation", old, "correct-horse-battery"); rr.Code == 200 {
 		t.Fatal("the old invite still works")
 	}
 	kidUser := ps.activate("kid@example.test")

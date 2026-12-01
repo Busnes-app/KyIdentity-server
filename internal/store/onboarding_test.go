@@ -161,7 +161,7 @@ func TestChangePasswordKeepsTheCurrentSessionAndRevokesTheRest(t *testing.T) {
 	jti, _, _ := seedGrants(t, s, u.ID, other, "app")
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "reset", "manual", time.Hour, nil)
 
-	if err := s.DefaultOrg().ChangePassword(u.ID, keep, "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(u.ID, keep, 1, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	left, _ := s.DefaultOrg().ListUserSessions(u.ID, time.Hour)
@@ -178,7 +178,7 @@ func TestChangePasswordKeepsTheCurrentSessionAndRevokesTheRest(t *testing.T) {
 	if stored.PasswordHash != "changed" {
 		t.Fatal("password not changed")
 	}
-	if err := s.DefaultOrg().ChangePassword(uuid.NewString(), keep, "x", nil); !errors.Is(err, ErrNotFound) {
+	if err := s.DefaultOrg().ChangePassword(uuid.NewString(), keep, 1, []byte("x"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown user: %v", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestChangePasswordNeedsTheLiveSessionAndEndsPairingTokens(t *testing.T) {
 	if err := s.CreateDevicePairingToken(&DevicePairingToken{ID: "pair", UserID: u.ID, TokenHash: "pair-hash", PINHash: "pin", ExpiresAt: now.Add(90 * time.Second)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().ChangePassword(u.ID, keep, "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(u.ID, keep, 1, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM device_pairing_tokens WHERE id='pair' AND expires_at>?`, time.Now().UTC()); n != 0 {
@@ -204,7 +204,7 @@ func TestChangePasswordNeedsTheLiveSessionAndEndsPairingTokens(t *testing.T) {
 	if err := s.DefaultOrg().RevokeUserAccess(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().ChangePassword(u.ID, keep, "attacker", nil); !errors.Is(err, ErrNotFound) {
+	if err := s.DefaultOrg().ChangePassword(u.ID, keep, 1, []byte("attacker"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("change from a revoked session: %v", err)
 	}
 	if stored, _ := s.DefaultOrg().GetUserByID(u.ID); stored.PasswordHash != "changed" {
