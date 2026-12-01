@@ -675,7 +675,7 @@ describe('parseAlert', () => {
     expect(parseAlert(alert).delivery.pending).toBe(1);
     expect(parseAlert({ ...alert, status: 'acknowledged', acknowledgedBy: 'root', acknowledgedAt: '2026-06-01T08:00:00Z' }).acknowledgedBy).toBe('root');
     expect(parseAlertPage({ alerts: [alert], total: 1, limit: 50, offset: 0 }).items).toHaveLength(1);
-    expect(parseAlertSettings({ loginFailureThreshold: 10, loginFailureWindowSeconds: 600, recipients: [{ id: 'u1', username: 'root' }] }).recipients[0]?.username).toBe('root');
+    expect(parseAlertSettings({ loginFailureThreshold: 10, loginFailureWindowSeconds: 600, loginSprayAccounts: 20, loginSprayWindowSeconds: 600, recipients: [{ id: 'u1', username: 'root' }] }).recipients[0]?.username).toBe('root');
   });
   it.each(['closed', '', undefined])('refuses the unknown status %p', (status) => {
     expect(() => parseAlert({ ...alert, status })).toThrow(/status/);
@@ -683,7 +683,7 @@ describe('parseAlert', () => {
   it('refuses a missing delivery summary or a bad severity', () => {
     expect(() => parseAlert({ ...alert, delivery: undefined })).toThrow(/delivery/);
     expect(() => parseAlert({ ...alert, severity: 'fatal' })).toThrow(/severity/);
-    expect(() => parseAlertSettings({ loginFailureThreshold: -1, loginFailureWindowSeconds: 600, recipients: [] })).toThrow();
+    expect(() => parseAlertSettings({ loginFailureThreshold: -1, loginFailureWindowSeconds: 600, loginSprayAccounts: 20, loginSprayWindowSeconds: 600, recipients: [] })).toThrow();
   });
 });
 
