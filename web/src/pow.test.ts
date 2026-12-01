@@ -118,6 +118,21 @@ describe('PoWSession', () => {
   });
 });
 
+describe('PoWSession.dispose', () => {
+  it('stops for good: no refresh, no new solve, take refuses', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const urls = stubChallenges({ expires_in: 16 });
+    const s = new PoWSession('login', 'alice');
+    s.start();
+    await vi.advanceTimersByTimeAsync(0);
+    s.dispose();
+    s.start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(urls).toHaveLength(1);
+    await expect(s.take()).rejects.toThrow('moved on');
+  });
+});
+
 describe('apiRequest with a proof', () => {
   it('sends the proof and, on 428 pow_required, takes a fresh one once', async () => {
     vi.stubGlobal('window', { dispatchEvent: vi.fn() } as unknown as Window);

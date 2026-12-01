@@ -180,7 +180,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("activate", "")(onboardH.Redeem("activation")))))
 	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("reset", "")(onboardH.Redeem("reset")))))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
-	mux.Handle("POST /api/auth/termination/request", pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer)))
+	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(http.HandlerFunc(onboardH.Forgot))))
 	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))

@@ -190,11 +190,11 @@ func TestPoWRefusesExpiredMisdirectedAndForgedProofs(t *testing.T) {
 	if w := post("192.0.2.21", powProof(t, f.srv, "192.0.2.21", "login", "decoy")); !isPoWRequired(w) {
 		t.Errorf("decoy account's proof: %d", w.Code)
 	}
-	// Forged: the size lowered after signing, and a proof from another install's key.
+	// Forged: the size changed after signing, and a proof from another install's key.
 	c := challengeFrom(t, f.srv, "192.0.2.22", "login", f.user.Username)
-	c.MaxNumber = 1
+	c.MaxNumber *= 2
 	if w := post("192.0.2.22", solveForged(c)); !isPoWRequired(w) {
-		t.Errorf("lowered difficulty: %d", w.Code)
+		t.Errorf("changed difficulty: %d", w.Code)
 	}
 	stranger, _, _, _, _, cleanup := setupTestServerWith(t, withPoW)
 	defer cleanup()
@@ -342,5 +342,23 @@ func TestPoWChallengeEndpoint(t *testing.T) {
 		if !strings.Contains(mw.Body.String(), want) {
 			t.Errorf("metrics lack %q", want)
 		}
+	}
+}
+
+// The proof is bound to the account the handler will use: Go matches JSON keys to fields
+// case-insensitively, so a second, differently cased account key cannot ride on a proof
+// bound to a cheaper decoy, and a single differently cased key binds like the plain one.
+func TestPoWAccountBindingFollowsTheHandlersFieldMatching(t *testing.T) {
+	f := newPoWFixture(t)
+	decoy := powProof(t, f.srv, "192.0.2.90", "login", "decoy")
+	// Raw, so the victim's key comes last and would win in the handler's decode.
+	body := json.RawMessage(fmt.Sprintf(`{"username":"decoy","password":%q,"USERNAME":%q}`, f.pass, f.user.Username))
+	w := powPostFrom(t, f.srv, "192.0.2.90", "/api/auth/login", body, decoy)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("two cased account keys with a decoy's proof: %d %s", w.Code, w.Body.String())
+	}
+	proof := powProof(t, f.srv, "192.0.2.91", "login", f.user.Username)
+	if w := powPostFrom(t, f.srv, "192.0.2.91", "/api/auth/login", map[string]string{"UserName": f.user.Username, "password": f.pass}, proof); w.Code != http.StatusOK {
+		t.Fatalf("one cased account key with its own proof: %d %s", w.Code, w.Body.String())
 	}
 }

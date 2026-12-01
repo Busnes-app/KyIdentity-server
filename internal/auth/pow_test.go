@@ -122,11 +122,11 @@ func TestPoWRefusals(t *testing.T) {
 	if got := reason(p.Verify(ctx, SolvePoWForTest(t, issue("login", "decoy")), "login", "alice")); got != "signature" {
 		t.Errorf("other account: %q", got)
 	}
-	// Bound to its difficulty: shrinking the search is a forgery.
+	// Bound to its difficulty: any other size is a forgery.
 	s = solution(issue("login", "alice"))
-	s.MaxNumber = s.Number
+	s.MaxNumber++
 	if got := reason(p.Verify(ctx, EncodePoWSolution(t, s), "login", "alice")); got != "signature" {
-		t.Errorf("shrunk difficulty: %q", got)
+		t.Errorf("changed difficulty: %q", got)
 	}
 	// Signed with another key.
 	other := NewPoW([]byte("another-install-another-pow-key!"), 500, 4000, 2000, memSpent())

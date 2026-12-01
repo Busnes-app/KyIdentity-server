@@ -59,6 +59,7 @@ export class PoWSession {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private token: string | null = null;
   private off = false;
+  private disposed = false;
   private waiters: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
   private listeners = new Set<(s: PoWState) => void>();
 
@@ -89,6 +90,7 @@ export class PoWSession {
 
   /** Fetch and solve a fresh challenge, dropping any earlier one. */
   start(): void {
+    if (this.disposed) return;
     this.stop();
     const run = this.run;
     this.token = null;
@@ -140,6 +142,7 @@ export class PoWSession {
 
   /** The proof for one request, waiting for the solve if needed; null when the check is off. */
   take = async (): Promise<string | null> => {
+    if (this.disposed) throw new Error('The page moved on');
     if (this.off) return null;
     if (this.state.status === 'idle' || this.state.status === 'error') this.start();
     if (this.state.status !== 'ready' || this.token === null) {
@@ -158,6 +161,7 @@ export class PoWSession {
   };
 
   dispose(): void {
+    this.disposed = true;
     this.stop();
     this.settle(new Error('The page moved on'));
     this.listeners.clear();
@@ -180,27 +184,33 @@ export function usePoW(purpose: string, active: boolean, account?: string) {
   const [state, setState] = useState<PoWState>(idle);
   const key = needsAccount ? settled?.trim() ?? '' : '';
 
+  // One session at a time, whoever made it: replacing one (here or in take) disposes it.
+  const replace = useCallback((next: PoWSession | null) => {
+    session.current?.dispose();
+    session.current = next;
+    next?.subscribe(setState);
+  }, []);
+
   useEffect(() => {
-    if (!active || (needsAccount && !key)) { setState(idle); return; }
+    if (!active || (needsAccount && !key)) { replace(null); setState(idle); return; }
+    // take() may already have started one for this account while the typing pause ran.
+    if (session.current && session.current.account === (needsAccount ? key : undefined)) return;
     const s = new PoWSession(purpose, needsAccount ? key : undefined);
-    session.current = s;
-    const unsubscribe = s.subscribe(setState);
+    replace(s);
     s.start();
-    return () => { unsubscribe(); s.dispose(); if (session.current === s) session.current = null; };
-  }, [purpose, active, needsAccount, key]);
+  }, [purpose, active, needsAccount, key, replace]);
+  useEffect(() => () => replace(null), [replace]);
 
   const take = useCallback(async () => {
     // Typed and submitted inside the pause: use the account as sent, not the stale one.
     const wanted = needsAccount ? (account ?? '').trim() : '';
     let s = session.current;
     if (!s || (needsAccount && s.account !== wanted)) {
-      s?.dispose();
       s = new PoWSession(purpose, needsAccount ? wanted : undefined);
-      session.current = s;
-      s.subscribe(setState);
+      replace(s);
     }
     return s.take();
-  }, [purpose, needsAccount, account]);
+  }, [purpose, needsAccount, account, replace]);
   const retry = useCallback(() => session.current?.start(), []);
   // A busy check holds the submit button until its proof is ready.
   const blocked = state.busy && state.status !== 'ready';

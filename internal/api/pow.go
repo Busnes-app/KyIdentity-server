@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
@@ -56,9 +57,10 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 					return
 				}
 				r.Body = io.NopCloser(bytes.NewReader(body))
-				var fields map[string]json.RawMessage
-				if json.Unmarshal(body, &fields) == nil {
-					_ = json.Unmarshal(fields[field], &account)
+				var ok bool
+				if account, ok = accountField(body, field); !ok {
+					writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+					return
 				}
 			}
 			err := s.pow.Verify(r.Context(), r.Header.Get(PoWHeader), purpose, account)
@@ -78,6 +80,25 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 			}
 		})
 	}
+}
+
+// accountField reads the body's account field as the handler will. encoding/json matches
+// struct fields case-insensitively, so "USERNAME" reaches the handler as the username: a
+// body with two keys that fold to field is refused, or a proof bound to one account could
+// carry a guess at another. A body that is not a JSON object is left to the handler.
+func accountField(body []byte, field string) (string, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return "", true
+	}
+	account, seen := "", 0
+	for k, v := range fields {
+		if strings.EqualFold(k, field) {
+			seen++
+			_ = json.Unmarshal(v, &account)
+		}
+	}
+	return account, seen <= 1
 }
 
 // statusRecorder remembers the status a handler answered with.
