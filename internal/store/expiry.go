@@ -109,7 +109,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 
 	// Accounts past their end date are disabled and offboarded. The last administrator
 	// is kept and the refusal audited; the invariant outranks the schedule.
-	ended, err := scanUsers(s.db.Query(`SELECT `+userColumns+` FROM users WHERE ends_at IS NOT NULL AND ends_at<=? AND status='active'`, unix))
+	ended, err := scanUsers(s.rdb.Query(`SELECT `+userColumns+` FROM users WHERE ends_at IS NOT NULL AND ends_at<=? AND status='active'`, unix))
 	if err != nil {
 		return run, err
 	}
@@ -158,7 +158,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 	// Expired memberships leave the group the way a removal does: roles mapped through
 	// the group end, and a required MFA policy no longer applies. The administrator who
 	// scheduled the instant already spent step-up; no live session is needed now.
-	members, err := scanIDPairs(s.db.Query(`SELECT group_id,user_id FROM group_memberships WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
+	members, err := scanIDPairs(s.rdb.Query(`SELECT group_id,user_id FROM group_memberships WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
 	if err != nil {
 		return run, errors.Join(append(errs, err)...)
 	}
@@ -197,7 +197,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 		}
 	}
 
-	assignments, err := scanIDPairs(s.db.Query(`SELECT app_id,user_id FROM app_user_assignments WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
+	assignments, err := scanIDPairs(s.rdb.Query(`SELECT app_id,user_id FROM app_user_assignments WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
 	if err != nil {
 		return run, errors.Join(append(errs, err)...)
 	}
@@ -226,9 +226,13 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 		}
 	}
 
-	// The shared follow-up is set-based: it converges grants and downstream state for
-	// everything the views now deny, whichever items above succeeded.
-	if err := s.auditedTx(nil, func(tx *sql.Tx) error {
+	// Repair work isn't limited to the rows this pass removed. The views may have
+	// denied access even when a previous follow-up failed before it could revoke.
+	if s.postgres {
+		if err := s.repairExpiries(now); err != nil {
+			fail("access.expiry_reconcile_failed", "", "directory", err)
+		}
+	} else if err := s.auditedTx(nil, func(tx *sql.Tx) error {
 		if err := expireAccessRequestsTx(tx, now); err != nil {
 			return err
 		}

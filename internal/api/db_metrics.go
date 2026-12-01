@@ -1,0 +1,51 @@
+package api
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
+)
+
+// DBMetrics is for the opt-in loopback listener, not either application router.
+func (s *Server) DBMetrics() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if (err != nil || host != "127.0.0.1") && r.Host != "127.0.0.1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		stats := s.store.PostgresPoolStats()
+		for _, pool := range []string{"read", "write", "atomic"} {
+			p, ok := stats[pool]
+			if !ok {
+				continue
+			}
+			fmt.Fprintf(w, "kyidentity_db_pool_max_open{pool=%q} %d\n", pool, p.MaxOpenConnections)
+			fmt.Fprintf(w, "kyidentity_db_pool_open{pool=%q} %d\n", pool, p.OpenConnections)
+			fmt.Fprintf(w, "kyidentity_db_pool_in_use{pool=%q} %d\n", pool, p.InUse)
+			fmt.Fprintf(w, "kyidentity_db_pool_idle{pool=%q} %d\n", pool, p.Idle)
+			fmt.Fprintf(w, "kyidentity_db_pool_wait_total{pool=%q} %d\n", pool, p.WaitCount)
+			fmt.Fprintf(w, "kyidentity_db_pool_wait_seconds_total{pool=%q} %g\n", pool, p.WaitDuration.Seconds())
+			fmt.Fprintf(w, "kyidentity_db_pool_closed_total{pool=%q,reason=\"max_idle\"} %d\n", pool, p.MaxIdleClosed)
+			fmt.Fprintf(w, "kyidentity_db_pool_closed_total{pool=%q,reason=\"idle_time\"} %d\n", pool, p.MaxIdleTimeClosed)
+			fmt.Fprintf(w, "kyidentity_db_pool_closed_total{pool=%q,reason=\"lifetime\"} %d\n", pool, p.MaxLifetimeClosed)
+		}
+		if len(stats) != 0 {
+			for _, lock := range pgdialect.LockWaitStats() {
+				fmt.Fprintf(w, "kyidentity_db_writer_lock_attempts_total{caller=%q,scope=%q} %d\n", lock.Caller, lock.Scope, lock.Attempts)
+				fmt.Fprintf(w, "kyidentity_db_writer_lock_seconds_total{caller=%q,scope=%q} %g\n", lock.Caller, lock.Scope, lock.Seconds)
+			}
+		}
+		if a := s.admission; a != nil {
+			fmt.Fprintf(w, "kyidentity_db_admission_active %d\n", len(a.active))
+			fmt.Fprintf(w, "kyidentity_db_admission_waiting %d\n", len(a.waiting))
+			fmt.Fprintf(w, "kyidentity_db_admission_rejected_total %d\n", a.rejected.Load())
+		}
+	})
+	return mux
+}

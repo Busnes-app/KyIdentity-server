@@ -13,6 +13,7 @@ const dbAdmissionWait = time.Second
 // in front of them. Both listeners share it because they share the pools.
 type dbAdmission struct {
 	active, waiting chan struct{}
+	rejected        atomic.Uint64
 }
 
 func newDBAdmission(maxOpen int) *dbAdmission {
@@ -48,6 +49,7 @@ func (a *dbAdmission) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.acquire(r) {
 			if r.Context().Err() == nil {
+				a.rejected.Add(1)
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Retry-After", "1")
 				writeAPIError(w, http.StatusServiceUnavailable, "database_busy", "The server is busy. Try again shortly.")

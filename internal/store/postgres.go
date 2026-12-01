@@ -142,6 +142,21 @@ func connectPostgresPool(rawURL, searchPath string, readOnly bool, limits config
 	return &Store{db: db, rdb: db, postgres: true, writerKey: writerKey, migrationKey: migrationKey}, read, nil
 }
 
+// PostgresPoolStats omits aliases and pools that are not configured.
+func (s *Store) PostgresPoolStats() map[string]sql.DBStats {
+	out := make(map[string]sql.DBStats, 3)
+	if s.postgres {
+		out["write"] = s.db.Stats()
+		if s.rdb != s.db {
+			out["read"] = s.rdb.Stats()
+		}
+		if s.free != nil {
+			out["atomic"] = s.free.Stats()
+		}
+	}
+	return out
+}
+
 func openPool(c driver.Connector, limits config.PostgresPool) *sql.DB {
 	db := sql.OpenDB(c)
 	db.SetMaxOpenConns(limits.Open)

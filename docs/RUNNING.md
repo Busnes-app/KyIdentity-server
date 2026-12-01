@@ -394,6 +394,17 @@ handler runs. The health probes keep their existing checks outside the queue. A 
 admitted before a timeout may still take effect; the existing request deadlines and retry
 rules still apply.
 
+For local diagnostics, set `KYIDENTITY_DB_METRICS_PORT` to an unused port and scrape
+`http://127.0.0.1:<port>/metrics` from the server's own network namespace. The listener
+is off when unset, accepts the literal loopback Host only, and is not on either API
+listener. Don't publish or proxy it outside the local monitoring boundary. It reports
+open, in-use and idle connections, pool wait counters and closures for each PostgreSQL
+pool. With admission enabled it also reports active permits, queued requests and
+rejections that returned `database_busy`. Writer-lock attempt and elapsed-time counters
+(and slow-wait logs) use fixed caller and scope labels. `shared_and_org` includes the
+shared barrier and the org keys in the same SQL call; neither value is a breakdown of
+server-side lock wait alone. No label contains an org, user, SQL string or credential.
+
 ### Backups on Postgres
 
 A backup copies the database out of one consistent Postgres snapshot into a SQLite file, so
