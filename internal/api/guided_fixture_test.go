@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -61,6 +62,15 @@ func TestGuidedBillingFixture(t *testing.T) {
 		}
 	}
 	mux.Handle("/platform/", ps.h)
+	// Stands in for OPAQUE register/finish (PR 3): the grant authorizes the credential step.
+	mux.HandleFunc("POST /__fixture/onboarding/credential", fixture(func(w http.ResponseWriter, r *http.Request) {
+		setup, err := completeFixtureGuidedCredential(ps.db, r.Header.Get("Ky-Test-Grant"))
+		if err != nil {
+			writeGuidedRefusal(w, err)
+			return
+		}
+		writePlatformJSON(w, http.StatusOK, map[string]string{"setup": setup})
+	}))
 	mux.HandleFunc("POST /__fixture/onboarding/{channel}", fixture(func(w http.ResponseWriter, r *http.Request) {
 		if channel := r.PathValue("channel"); channel != "email" && channel != "sms" {
 			http.NotFound(w, r)
@@ -95,6 +105,33 @@ func TestGuidedBillingFixture(t *testing.T) {
 	case <-time.After(10 * time.Minute):
 		t.Fatal("guided billing fixture timed out")
 	}
+}
+
+// completeFixtureGuidedCredential drives the store hook as OPAQUE register/finish will,
+// and returns the setup credential the browser would hold.
+func completeFixtureGuidedCredential(db *store.Store, grant string) (string, error) {
+	user, err := db.GuidedGrantUser(context.Background(), grant)
+	if err != nil {
+		return "", err
+	}
+	if user == "" {
+		return "", store.ErrNotFound
+	}
+	setup, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		return "", err
+	}
+	return setup, db.UserWrite(user, func(tx *sql.Tx) error {
+		return db.CompleteGuidedCredential(context.Background(), tx, user, crypto.HashSHA256(grant), crypto.HashSHA256(setup))
+	})
+}
+
+func writeGuidedRefusal(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
+		return
+	}
+	stepUpInternalError(w)
 }
 
 func completeFixtureGuidedSetup(ctx context.Context, db *store.Store, setup string) error {

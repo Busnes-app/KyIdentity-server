@@ -158,9 +158,8 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
-	"Store.GuidedGrantLive":         "pre-org: the indexed grant identifies exactly its own pending holder",
-	"Store.GuidedSetupLive":         "pre-org: the indexed setup credential identifies exactly its own pending holder",
-	"Store.GuidedPasswordCandidate": "pre-org: a password proof follows the unique address lookup",
+	"Store.GuidedGrantUser": "pre-org: the indexed grant identifies exactly its own pending holder",
+	"Store.GuidedSetupLive": "pre-org: the indexed setup credential identifies exactly its own pending holder",
 
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",

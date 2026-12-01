@@ -23,7 +23,7 @@ func testGuidedCompletion(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
-	if _, _, err := s.SetSuiteEmailDomains([]string{"mail.example.test"}, &AuditEvent{Action: "test"}); err != nil {
+	if _, _, err := s.SetSuiteEmailDomains([]string{"mail.example.test"}, &AuditEvent{Action: "test", Outcome: "success"}); err != nil {
 		t.Fatal(err)
 	}
 	now := rowTime()
@@ -70,10 +70,15 @@ func testGuidedCompletion(t *testing.T) {
 		}
 	}
 	check(t, now, false)
-	if err := s.SetGuidedPassword(ctx, grant, "fixture-hash", crypto.HashSHA256(session), &AuditEvent{Action: "onboarding.password_set"}); err != nil {
+	credential := func(user, grantHash string) error {
+		return s.UserWrite(user, func(tx *sql.Tx) error {
+			return s.CompleteGuidedCredential(ctx, tx, user, grantHash, crypto.HashSHA256(session))
+		})
+	}
+	if err := credential(user, crypto.HashSHA256(grant)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetGuidedPassword(ctx, grant, "other-fixture-hash", crypto.HashSHA256(session), &AuditEvent{Action: "onboarding.password_set"}); !errors.Is(err, ErrNotFound) {
+	if err := credential(user, crypto.HashSHA256(grant)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("grant replay: %v", err)
 	}
 	if _, err := newSessionFor(s, user); err == nil {
@@ -97,7 +102,7 @@ func testGuidedCompletion(t *testing.T) {
 		name, clear, restore string
 		args                 []any
 	}{
-		{"password", "password_hash=''", "password_hash='fixture-hash'", nil},
+		{"credential", "guided_credential_at=NULL", "guided_credential_at=?", []any{now.Unix()}},
 		{"verified contact", "guided_recovery_verified_at=NULL", "guided_recovery_verified_at=?", []any{now.Unix()}},
 		{"proved factor", "guided_factor_id=NULL", "guided_factor_id='fixture-factor'", nil},
 	} {
@@ -141,7 +146,7 @@ func testGuidedCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	var body map[string]any
-	if err := json.Unmarshal([]byte(payload), &body); err != nil || len(body) != 10 || body["at"] != float64(now.Unix()) || body["onboarding_completed_at"] != body["at"] ||
+	if err := json.Unmarshal([]byte(payload), &body); err != nil || len(body) != 11 || body["seats_used"] != float64(1) || body["at"] != float64(now.Unix()) || body["onboarding_completed_at"] != body["at"] ||
 		body["revision"] != float64(checked.OrgRevision) || body["status"] != "active" || body["billing_ref"] != "guided" || body["home_region"] != "us-east-2" || body["user_id"] != user || body["org_id"] != org.ID || body["type"] != guidedCompleted || body["event_id"] == "" {
 		t.Fatalf("unexpected completion payload: %s (%v)", payload, err)
 	}
@@ -168,5 +173,91 @@ func testGuidedCompletion(t *testing.T) {
 		return s.Platform().ResumeHostedOrg(tx, at, testCaller, org.ID, 3, deadline)
 	}); err != nil || resumed.OnboardingCompletedAt == nil || *resumed.OnboardingCompletedAt != now.Unix() {
 		t.Fatalf("resume changed completion fact: %+v, %v", resumed, err)
+	}
+}
+
+func TestCompleteGuidedCredentialRefusals(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	if _, _, err := s.SetSuiteEmailDomains([]string{"mail.example.test"}, &AuditEvent{Action: "test", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	newGuided := func(name, grant string) string {
+		t.Helper()
+		org, err := lifecycle(s, "create-"+name, func(tx *sql.Tx, at time.Time) (*PlatformOrg, error) {
+			_, o, err := s.Platform().CreateGuidedOrg(tx, at, testCaller, NewGuidedOrg{
+				NewOrg: NewOrg{
+					Name: "Guided " + name, HomeRegion: "us-east-2", Plan: "personal", MaxSeats: 1, StorageBytes: 10 << 30,
+					HolderEmail: name + "@mail.example.test", HolderName: "Test Holder", HolderMailboxAddress: name + "@mail.example.test",
+					BillingRef: "guided-" + name, Revision: 1,
+				}, OnboardingGrantHash: crypto.HashSHA256(grant), OnboardingDeadline: rowTime().Add(20 * time.Minute).Unix(),
+			}, "guided-"+name)
+			return o, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return org.AccountHolderUserID
+	}
+	grantA, grantB := strings.Repeat("a", 64), strings.Repeat("c", 64)
+	userA, userB := newGuided("alpha", grantA), newGuided("bravo", grantB)
+	session := crypto.HashSHA256(strings.Repeat("b", 64))
+	complete := func(user, grantHash string, commit bool) error {
+		errRollback := errors.New("rollback")
+		err := s.UserWrite(user, func(tx *sql.Tx) error {
+			if err := s.CompleteGuidedCredential(ctx, tx, user, grantHash, session); err != nil || commit {
+				return err
+			}
+			return errRollback
+		})
+		if errors.Is(err, errRollback) {
+			return nil
+		}
+		return err
+	}
+	if got, err := s.GuidedGrantUser(ctx, grantA); err != nil || got != userA {
+		t.Fatalf("grant user = %q, %v", got, err)
+	}
+	for name, try := range map[string]func() error{
+		"another holder's grant": func() error { return complete(userA, crypto.HashSHA256(grantB), true) },
+		"raw grant not its hash": func() error { return complete(userA, grantA, true) },
+		"malformed hash":         func() error { return complete(userA, "x", true) },
+	} {
+		if err := try(); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The caller's rollback leaves the grant unspent and the step undone.
+	if err := complete(userA, crypto.HashSHA256(grantA), false); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM users WHERE id=? AND guided_credential_at IS NULL`, userA); n != 1 {
+		t.Fatal("rolled-back credential step persisted")
+	}
+	// Past onboarding_deadline the grant authorizes nothing.
+	if _, err := s.db.Exec(`UPDATE webauthn_challenges SET expires_at=? WHERE user_id=?`, rowTime().Add(-time.Second), userB); err != nil {
+		t.Fatal(err)
+	}
+	if err := complete(userB, crypto.HashSHA256(grantB), true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired grant: %v", err)
+	}
+	// Only the guided lane: a guided-purpose grant held by any other account is refused.
+	other := "not-guided"
+	if err := s.DefaultOrg().CreateUser(&User{ID: other, Username: "plain", DisplayName: "Plain", Email: "plain@example.test", Role: "user", Status: "disabled", Pending: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.inTx(func(tx *sql.Tx) error {
+		return putGuidedCredential(tx, other, crypto.HashSHA256(strings.Repeat("d", 64)), guidedGrantPurpose, rowTime(), rowTime().Add(time.Hour))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := complete(other, crypto.HashSHA256(strings.Repeat("d", 64)), true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("non-guided user: %v", err)
+	}
+	// A guided account never holds a server-verifiable password.
+	if _, err := s.db.Exec(`UPDATE users SET password_hash='fixture-hash' WHERE id=?`, userB); err == nil {
+		t.Fatal("guided account accepted a password hash")
 	}
 }

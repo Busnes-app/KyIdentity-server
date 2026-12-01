@@ -22,6 +22,7 @@ var guidedColumns = []struct{ table, column, kind string }{
 	{"orgs", "onboarding_deadline", "BIGINT CHECK (onboarding_deadline>0)"},
 	{"orgs", "onboarding_completed_at", "BIGINT CHECK (onboarding_completed_at IS NULL OR (onboarding_completed_at>0 AND onboarding_deadline IS NOT NULL AND onboarding_completed_at<onboarding_deadline))"},
 	{"users", "hosted_guided", "BOOLEAN NOT NULL DEFAULT FALSE"},
+	{"users", "guided_credential_at", "BIGINT"},
 	{"users", "guided_recovery_verified_at", "BIGINT"},
 	{"users", "guided_factor_id", "TEXT"},
 	{"users", "guided_factor_bit", "BIGINT"},
@@ -29,6 +30,8 @@ var guidedColumns = []struct{ table, column, kind string }{
 
 var guidedTriggers = []tenancyTrigger{
 	{"orgs_guided_write_once", "BEFORE UPDATE", "orgs", `(OLD.onboarding_completed_at IS NOT NULL AND NEW.onboarding_completed_at IS DISTINCT FROM OLD.onboarding_completed_at) OR (OLD.onboarding_deadline IS NOT NULL AND NEW.onboarding_deadline IS DISTINCT FROM OLD.onboarding_deadline)`, "guided onboarding history is immutable"},
+	// The guided lane never holds a server-verifiable password (OPAQUE only).
+	{"users_guided_no_password", "BEFORE UPDATE", "users", `NEW.hosted_guided AND NEW.password_hash<>''`, "guided accounts hold no password hash"},
 	{"users_guided_pending", "BEFORE UPDATE", "users", `OLD.hosted_guided AND (NOT NEW.hosted_guided OR ((NOT NEW.pending OR NEW.status='active') AND NOT EXISTS(SELECT 1 FROM orgs o WHERE o.id=OLD.org_id AND o.onboarding_completed_at IS NOT NULL)))`, "guided onboarding is incomplete"},
 }
 
@@ -95,85 +98,59 @@ func putGuidedCredential(tx *sql.Tx, userID, hash, purpose string, now, expiry t
 	return err
 }
 
-func (s *Store) GuidedGrantLive(ctx context.Context, raw string) (bool, error) {
+// GuidedGrantUser names the pending holder a live onboarding grant authorizes, or "".
+func (s *Store) GuidedGrantUser(ctx context.Context, raw string) (string, error) {
 	if !validPasskeyGrant(raw) {
-		return false, nil
+		return "", nil
 	}
 	now := rowTime()
-	var live bool
-	err := s.rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND password_hash='')`,
-		crypto.HashSHA256(raw), guidedGrantPurpose, now, now.Unix()).Scan(&live)
-	return live, err
+	var userID string
+	err := s.rdb.QueryRowContext(ctx, `SELECT id FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at IS NULL`,
+		crypto.HashSHA256(raw), guidedGrantPurpose, now, now.Unix()).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return userID, err
 }
 
-// SetGuidedPassword spends only a guided grant. The user remains pending and no normal session is issued.
-func (s *Store) SetGuidedPassword(ctx context.Context, raw, passwordHash, sessionHash string, audit *AuditEvent) error {
-	if !validPasskeyGrant(raw) || passwordHash == "" || !validPasskeyGrant(sessionHash) || audit == nil {
+// CompleteGuidedCredential is the guided credential step, run in the caller's write
+// transaction. OPAQUE register/finish calls it under authority kind onboarding_grant after
+// storing the holder's record. It checks grantHash is this guided holder's unspent grant
+// before onboarding_deadline, spends it, marks the step done and plants the setup
+// credential sessionHash (the browser keeps its preimage) for the remaining steps.
+// ErrNotFound covers every refusal. No password or password derivative reaches it.
+func (s *Store) CompleteGuidedCredential(ctx context.Context, tx *sql.Tx, userID, grantHash, sessionHash string) error {
+	if !validPasskeyGrant(grantHash) || !validPasskeyGrant(sessionHash) || grantHash == sessionHash {
 		return ErrNotFound
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	now := rowTime()
-	var userID, org string
-	hash := crypto.HashSHA256(raw)
-	err = tx.QueryRow(`UPDATE users SET password_hash=?,updated_at=? WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND password_hash='' RETURNING id,org_id`,
-		passwordHash, now, hash, guidedGrantPurpose, now, now.Unix()).Scan(&userID, &org)
+	var org string
+	err := tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND guided_credential_at IS NULL AND `+guidedCredentialUser+` AND `+guidedEligible+` RETURNING org_id`,
+		now.Unix(), now, userID, grantHash, guidedGrantPurpose, now, now.Unix()).Scan(&org)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM webauthn_challenges WHERE challenge=? AND purpose=? AND user_id=?`, hash, guidedGrantPurpose, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM webauthn_challenges WHERE challenge=? AND purpose=? AND user_id=?`, grantHash, guidedGrantPurpose, userID); err != nil {
 		return err
 	}
 	if err := putGuidedCredential(tx, userID, sessionHash, guidedSessionPurpose, now, now.Add(GuidedSessionTTL)); err != nil {
 		return err
 	}
-	audit.ActorID, audit.TargetID = userID, userID
-	if err := orgAuditTx(tx, org, audit, nil, now); err != nil {
-		return err
-	}
-	return tx.Commit()
+	audit := &AuditEvent{ActorID: userID, TargetID: userID, TargetType: "user", Action: "onboarding.credential_set", Outcome: "success"}
+	return orgAuditTx(tx, org, audit, nil, now)
 }
 
-const guidedNoFactor = `NOT EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=users.id)`
-
-// GuidedPasswordCandidate is for pre-factor setup resume. Once any factor exists,
-// the password alone cannot resume setup.
-func (s *Store) GuidedPasswordCandidate(ctx context.Context, address string) (*User, error) {
-	return scanUser(s.rdb.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username=? AND `+guidedEligible+` AND password_hash<>'' AND `+guidedNoFactor,
-		address, rowTime().Unix()))
-}
-
-func (o *OrgStore) ResumeGuidedSetup(ctx context.Context, user *User, sessionHash string, audit *AuditEvent) error {
-	if user.Org() != o.org || user.PasswordHash == "" || !validPasskeyGrant(sessionHash) || audit == nil {
-		return ErrNotFound
-	}
-	tx, err := o.s.db.BeginTx(ctx, nil)
+// UserWrite runs fn in a write transaction locked on userID's org.
+func (s *Store) UserWrite(userID string, fn func(*sql.Tx) error) error {
+	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	now := rowTime()
-	var eligible bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE org_id=? AND id=? AND password_hash=? AND `+guidedEligible+` AND `+guidedNoFactor+`)`, o.org, user.ID, user.PasswordHash, now.Unix()).Scan(&eligible); err != nil {
-		return err
-	}
-	if !eligible {
-		return ErrNotFound
-	}
-	if err := clearGuidedSession(tx, user.ID); err != nil {
-		return err
-	}
-	if err := putGuidedCredential(tx, user.ID, sessionHash, guidedSessionPurpose, now, now.Add(GuidedSessionTTL)); err != nil {
-		return err
-	}
-	audit.ActorID, audit.TargetID = user.ID, user.ID
-	if err := orgAuditTx(tx, o.org.id, audit, nil, now); err != nil {
+	if err := fn(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -190,7 +167,7 @@ func (s *Store) GuidedSetupLive(ctx context.Context, raw string) (bool, error) {
 	}
 	now := rowTime()
 	var live bool
-	err := s.rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND password_hash<>'')`,
+	err := s.rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0)`,
 		crypto.HashSHA256(raw), guidedSessionPurpose, now, now.Unix()).Scan(&live)
 	return live, err
 }
@@ -209,7 +186,7 @@ func (s *Store) ApplyGuidedSetupStep(ctx context.Context, raw string, apply func
 	now := rowTime()
 	hash := crypto.HashSHA256(raw)
 	var userID, org string
-	err = tx.QueryRow(`SELECT id,org_id FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND password_hash<>''`,
+	err = tx.QueryRow(`SELECT id,org_id FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
 		hash, guidedSessionPurpose, now, now.Unix()).Scan(&userID, &org)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
@@ -227,7 +204,7 @@ func (s *Store) ApplyGuidedSetupStep(ctx context.Context, raw string, apply func
 	return completed, tx.Commit()
 }
 
-const guidedCompletionFacts = `password_hash<>'' AND guided_recovery_verified_at>0 AND EXISTS(
+const guidedCompletionFacts = `guided_credential_at>0 AND guided_recovery_verified_at>0 AND EXISTS(
  SELECT 1 FROM enrollment_requirements r WHERE r.user_id=users.id AND (r.allowed_mask & users.guided_factor_bit)<>0
  AND ((users.guided_factor_bit=4 AND EXISTS(SELECT 1 FROM webauthn_credentials c WHERE c.user_id=users.id AND c.id=users.guided_factor_id AND c.signed_in_at IS NOT NULL))
  OR (users.guided_factor_bit=2 AND EXISTS(SELECT 1 FROM native_devices d WHERE d.user_id=users.id AND d.id=users.guided_factor_id AND d.is_mfa_approver AND COALESCE(d.public_key,'')<>''))))

@@ -184,7 +184,7 @@ func (s *Server) routes() *http.ServeMux {
 	})))
 
 	if s.cfg.Tenancy == "multi" {
-		s.addGuidedRoutes(mux, preAuth)
+		s.addGuidedRoutes(mux)
 		mux.HandleFunc("GET /api/auth/hosted-passkey/enabled", func(w http.ResponseWriter, _ *http.Request) {
 			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true})
 		})

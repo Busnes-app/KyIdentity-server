@@ -1,13 +1,16 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +21,10 @@ import (
 	kysync "github.com/Busnes-app/kyidentity-server/internal/sync"
 )
 
-func TestGuidedHostedPasswordSetup(t *testing.T) {
+func TestGuidedHostedSetup(t *testing.T) {
 	ps := newPlatformSuite(t)
 	ps.noMail = true
 	const address = "guided@mail.example.test"
-	const password = "correct-horse-battery"
 	grant := strings.Repeat("a", 64)
 	deadline := time.Now().Add(25 * time.Minute).Unix()
 	body := orgBody("guided", address, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"onboarding_grant_hash":%q,"onboarding_deadline":%d`, address, crypto.HashSHA256(grant), deadline))
@@ -44,53 +46,21 @@ func TestGuidedHostedPasswordSetup(t *testing.T) {
 	if ps.mailsTo(address) != 0 {
 		t.Fatal("guided signup sent an invite")
 	}
+	probeGuidedPasswordRoutes(t, ps.srv, grant)
 
-	post := func(path, origin string, withCSRF bool, data map[string]string) *httptest.ResponseRecorder {
-		t.Helper()
-		payload, err := json.Marshal(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest(http.MethodPost, "/api/onboarding/"+path, bytes.NewReader(payload))
-		r.RemoteAddr = "192.0.2.3:1234"
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Origin", origin)
-		if withCSRF {
-			r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: "csrf-fixture"})
-			r.Header.Set("X-CSRF-Token", "csrf-fixture")
-		}
-		w := httptest.NewRecorder()
-		ps.srv.httpServer.Handler.ServeHTTP(w, r)
-		return w
+	if _, err := completeFixtureGuidedCredential(ps.db, crypto.HashSHA256(grant)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("wrong grant: %v", err)
 	}
-	origin := ps.srv.cfg.Origin
-	data := map[string]string{"grant": grant, "password": password}
-	if w := post("password", "https://other.example.test", true, data); w.Code != http.StatusForbidden {
-		t.Fatalf("wrong origin: %d", w.Code)
+	setup, err := completeFixtureGuidedCredential(ps.db, grant)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if w := post("password", origin, false, data); w.Code != http.StatusForbidden {
-		t.Fatalf("missing CSRF: %d", w.Code)
-	}
-	if w := post("password", origin, true, map[string]string{"grant": crypto.HashSHA256(grant), "password": password}); w.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong grant: %d", w.Code)
-	}
-	w := post("password", origin, true, data)
-	if w.Code != http.StatusOK {
-		t.Fatalf("set password: %d %s", w.Code, w.Body)
-	}
-	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != guidedCookie || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
-		t.Fatal("password setup did not issue only its secure scoped credential")
-	}
-	if w := post("password", origin, true, data); w.Code != http.StatusUnauthorized {
-		t.Fatalf("grant replay: %d", w.Code)
-	}
-	if w := login(t, ps.srv, address, password); w.Code != http.StatusUnauthorized {
-		t.Fatalf("pending account signed in: %d", w.Code)
+	if _, err := completeFixtureGuidedCredential(ps.db, grant); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("grant replay: %v", err)
 	}
 	u, err := ps.db.GetUserByEmail(address)
-	if err != nil || u == nil || !u.Pending || u.Status == "active" || u.PasswordHash == "" {
-		t.Fatalf("password setup did not keep a pending identity: %v", err)
+	if err != nil || u == nil || !u.Pending || u.Status == "active" || u.PasswordHash != "" {
+		t.Fatalf("credential step did not keep a pending, password-free identity: %v", err)
 	}
 	if _, err := ps.db.Org(u.Org()).IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("guided holder can obtain a legacy link: %v", err)
@@ -102,31 +72,80 @@ func TestGuidedHostedPasswordSetup(t *testing.T) {
 		ps.srv.httpServer.Handler.ServeHTTP(w, r)
 		return w
 	}
-	if w := get("/api/auth/me", cookies[0]); w.Code != http.StatusUnauthorized {
+	cookie := &http.Cookie{Name: guidedCookie, Value: setup}
+	if w := get("/api/auth/me", cookie); w.Code != http.StatusUnauthorized {
 		t.Fatalf("setup cookie authenticated as a login: %d", w.Code)
 	}
-	if w := get("/api/onboarding/status", cookies[0]); w.Code != http.StatusOK {
+	if w := get("/api/onboarding/status", cookie); w.Code != http.StatusOK {
 		t.Fatalf("setup status: %d %s", w.Code, w.Body)
 	}
-	w = post("resume", origin, true, map[string]string{"address": address, "password": password})
-	if w.Code != http.StatusOK || w.Result().Cookies()[0].Value == cookies[0].Value {
-		t.Fatalf("resume did not rotate setup: %d", w.Code)
-	}
-	if w := get("/api/onboarding/status", cookies[0]); w.Code != http.StatusUnauthorized {
-		t.Fatalf("old setup still works: %d", w.Code)
-	}
 	if status, org, _ := ps.call(ps.billing, http.MethodGet, orgPath, "", ""); status != http.StatusOK || org["hosted_signup_mode"] != "guided" || org["onboarding_completed_at"] != nil || org["hosted_holder_activated_at"] != nil {
-		t.Fatalf("password setup changed the trial clock: %d %+v", status, org)
+		t.Fatalf("credential step changed the trial clock: %d %+v", status, org)
 	}
-	setup := w.Result().Cookies()[0].Value
 	if err := completeFixtureGuidedSetup(t.Context(), ps.db, setup); err != nil {
 		t.Fatal(err)
 	}
 	if err := completeFixtureGuidedSetup(t.Context(), ps.db, setup); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("setup credential survives completion: %v", err)
 	}
+	if w := get("/api/onboarding/status", cookie); w.Code != http.StatusUnauthorized {
+		t.Fatalf("setup status after completion: %d", w.Code)
+	}
 	_, completed, _ := ps.call(ps.billing, http.MethodGet, orgPath, "", "")
 	verifyGuidedEvent(t, ps, completed)
+}
+
+// No server ever receives a password (OPAQUE). Every guided-looking route must refuse a
+// password-bearing body without spending the grant.
+func probeGuidedPasswordRoutes(t *testing.T, srv *Server, grant string) {
+	t.Helper()
+	payload := fmt.Sprintf(`{"grant":%q,"address":"guided@mail.example.test","password":"correct-horse-battery","new_password":"correct-horse-battery","passphrase":"correct-horse-battery"}`, grant)
+	for _, path := range []string{"password", "resume", "credential", "register", "setup", "status", "complete"} {
+		r := httptest.NewRequest(http.MethodPost, "/api/onboarding/"+path, strings.NewReader(payload))
+		r.RemoteAddr = "192.0.2.3:1234"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", srv.cfg.Origin)
+		r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: "csrf-fixture"})
+		r.Header.Set("X-CSRF-Token", "csrf-fixture")
+		w := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST /api/onboarding/%s took a password body: %d", path, w.Code)
+		}
+		if len(w.Result().Cookies()) != 0 {
+			t.Errorf("POST /api/onboarding/%s set a cookie", path)
+		}
+	}
+	if user, err := srv.store.GuidedGrantUser(t.Context(), grant); err != nil || user == "" {
+		t.Fatalf("a password route spent the grant: %q %v", user, err)
+	}
+}
+
+// TestGuidedRoutesTakeNoPassword fails if guided handler code names a password-like field
+// or reaches the server password hashing package.
+func TestGuidedRoutesTakeNoPassword(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "guided_onboarding.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	banned := regexp.MustCompile(`(?i)pass(word|phrase)|secret|argon|verifier`)
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			if banned.MatchString(n.Name) {
+				t.Errorf("guided handler names %q", n.Name)
+			}
+		case *ast.BasicLit:
+			if banned.MatchString(n.Value) {
+				t.Errorf("guided handler literal %s", n.Value)
+			}
+		case *ast.ImportSpec:
+			if strings.HasSuffix(n.Path.Value, `/internal/auth"`) {
+				t.Error("guided handler imports internal/auth")
+			}
+		}
+		return true
+	})
 }
 
 func verifyGuidedEvent(t *testing.T, ps *platformSuite, org map[string]any) {
