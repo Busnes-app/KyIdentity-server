@@ -70,15 +70,15 @@ func testGuidedCompletion(t *testing.T) {
 		}
 	}
 	check(t, now, false)
-	credential := func(user, grantHash string) error {
+	credential := func(user, grantHash, session string) error {
 		return s.UserWrite(user, func(tx *sql.Tx) error {
 			return s.CompleteGuidedCredential(ctx, tx, user, grantHash, crypto.HashSHA256(session))
 		})
 	}
-	if err := credential(user, crypto.HashSHA256(grant)); err != nil {
+	if err := credential(user, crypto.HashSHA256(grant), session); err != nil {
 		t.Fatal(err)
 	}
-	if err := credential(user, crypto.HashSHA256(grant)); !errors.Is(err, ErrNotFound) {
+	if err := credential(user, crypto.HashSHA256(grant), strings.Repeat("e", 64)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("grant replay: %v", err)
 	}
 	if _, err := newSessionFor(s, user); err == nil {
