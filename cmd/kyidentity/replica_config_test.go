@@ -150,6 +150,10 @@ func TestReplicaConfigRefusesADifferentSharedSetting(t *testing.T) {
 		"KYIDENTITY_KYAUTH_CERT_SHA256":            strings.Repeat("c", 64),
 		"KYIDENTITY_APPATTEST_APP_IDS":             "ABCDE12345.org.example.other",
 		"KYIDENTITY_APPATTEST_ALLOW_DEVELOPMENT":   "true",
+		"KYIDENTITY_POW":                           "off",
+		"KYIDENTITY_POW_BASE":                      "30000",
+		"KYIDENTITY_POW_CEILING":                   "200000",
+		"KYIDENTITY_POW_BUSY":                      "90000",
 	}
 	// The table covers every field the record holds, the encryption key aside, and
 	// KYIDENTITY_TENANCY: Load accepts only single until multi-tenant mode lands, so

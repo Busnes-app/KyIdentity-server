@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -99,14 +100,27 @@ func cgroupMemoryLimit(root, procCgroup string) int64 {
 	}
 }
 
+// argonWaiting counts callers queued for a slot; with the slots in use it is the load the
+// proof-of-work difficulty follows (ArgonLoad).
+var argonWaiting atomic.Int64
+
+// ArgonLoad reports the hashes running now, the callers waiting for a slot, and the slots.
+func ArgonLoad() (inUse, waiting, slots int) {
+	return len(argonSlots), int(argonWaiting.Load()), cap(argonSlots)
+}
+
 func idKey(ctx context.Context, password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) ([]byte, error) {
 	wait := time.NewTimer(argonWait)
 	defer wait.Stop()
+	argonWaiting.Add(1)
 	select {
 	case argonSlots <- struct{}{}:
+		argonWaiting.Add(-1)
 	case <-wait.C:
+		argonWaiting.Add(-1)
 		return nil, ErrBusy
 	case <-ctx.Done():
+		argonWaiting.Add(-1)
 		return nil, ErrBusy
 	}
 	defer func() { <-argonSlots }()

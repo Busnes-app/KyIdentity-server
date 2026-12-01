@@ -185,6 +185,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`UPDATE reserved_name_policy SET revision=7`, nil},
 		{`INSERT INTO reserved_name_rules (org_id,shared,id,value) VALUES(?,FALSE,'copy-rule','Fixture Name')`, []any{DefaultOrgID}},
 		{`INSERT INTO reserved_name_exceptions (id,org_id,provisional,target,field,value_hash,rules,expires_at) VALUES('copy-grant',?,FALSE,?,'display_name','value-hash','addition:copy-rule',?)`, []any{DefaultOrgID, userID, time.Now().Add(time.Hour).Unix()}},
+		{`INSERT INTO pow_spent (salt,expires_at) VALUES('00112233445566778899aabbccddeeff',?)`, []any{time.Now().Add(time.Minute).Unix()}},
 	} {
 		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
 			t.Fatal(err)

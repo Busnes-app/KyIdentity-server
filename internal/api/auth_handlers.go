@@ -87,6 +87,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid_request","error_description":"Malformed JSON body"}`, http.StatusBadRequest)
 		return
 	}
+	req.Username = powAccount(r, req.Username)
 
 	ip := h.middleware.ClientIP(r)
 	ua := r.UserAgent()
