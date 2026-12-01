@@ -169,5 +169,20 @@ func (s *Server) Serve(ln net.Listener) error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go s.middleware.sweepLimitersEvery(ctx, time.Minute)
+	go func() {
+		t, spray := time.NewTicker(time.Minute), time.NewTicker(5*time.Second)
+		defer t.Stop()
+		defer spray.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.sweepPoW()
+			case now := <-spray.C:
+				s.refreshSpray(now)
+			}
+		}
+	}()
 	return s.httpServer.Serve(ln)
 }
