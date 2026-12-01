@@ -185,6 +185,8 @@ const recorder = `(() => {
   for (let i = 0; i < 100 && !p.challenges().some((c) => c.status); i++) await sleep(50);
   const pre = p.challenges()[0];
   check('invisible: the challenge is fetched while typing, before any submit', pre?.status === 200 && /purpose=login/.test(pre.url) && /account=admin/.test(pre.url) && p.logins().length === 0);
+  // The worker starts once the challenge is parsed: give a slow runner a moment.
+  for (let i = 0; i < 100 && p.workers() === 0; i++) await sleep(50);
   check('invisible: the solver loaded as a Web Worker', p.workers() > 0);
   await p.type('#password', password);
   await p.screenshot('pow-invisible.png');
