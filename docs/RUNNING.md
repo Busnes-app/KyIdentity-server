@@ -247,7 +247,7 @@ Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing
 `KYIDENTITY_BACKUP_DEPOSIT_INTERVAL`, `KYIDENTITY_BACKUP_ALLOW_PRIVATE_RECOVERY`,
 `KYIDENTITY_ATTESTATION_STATUS_URL`, the content of `KYIDENTITY_ATTESTATION_EXTRA_ROOTS`,
 `KYIDENTITY_KYAUTH_CERT_SHA256`, `KYIDENTITY_APPATTEST_APP_IDS` and `_ALLOW_DEVELOPMENT`,
-`KYIDENTITY_TENANCY`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
+`KYIDENTITY_TENANCY`, `KYIDENTITY_POW`, `KYIDENTITY_POW_BASE`, `KYIDENTITY_POW_CEILING` and `KYIDENTITY_POW_BUSY`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
 order), `KYIDENTITY_FORWARDED_HEADER` and `KYIDENTITY_PLATFORM_EVENTS_URL`.
 
 Per host, free to differ: port and listen host, data directory and SQLite path, the
@@ -404,6 +404,7 @@ rejections that returned `database_busy`. Writer-lock attempt and elapsed-time c
 (and slow-wait logs) use fixed caller and scope labels. `shared_and_org` includes the
 shared barrier and the org keys in the same SQL call; neither value is a breakdown of
 server-side lock wait alone. No label contains an org, user, SQL string or credential.
+The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
 
 ### Backups on Postgres
 

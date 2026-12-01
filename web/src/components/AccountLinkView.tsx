@@ -3,6 +3,8 @@ import { apiJson, errorMessage } from '../api';
 import { parseSuccess } from '../parsers';
 import { AuthFrame } from './AuthFrame';
 import { AlertCircle } from 'lucide-react';
+import { usePoW } from '../pow';
+import { PoWCheck, heldButton } from './PoWCheck';
 
 /**
  * The page an activation or reset link opens. Opening it spends nothing; only submitting
@@ -15,16 +17,20 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  // Solved while the user chooses a password (pow.ts).
+  const pow = usePoW(kind === 'activation' ? 'activate' : 'reset', Boolean(token) && !done);
   const title = kind === 'activation' ? 'Choose your password' : 'Choose a new password';
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pow.blocked) return;
     if (password !== confirm) { setError('The two passwords do not match.'); return; }
     setBusy(true);
     setError(null);
     try {
       await apiJson(kind === 'activation' ? '/api/auth/activate' : '/api/auth/password/reset', parseSuccess, {
         method: 'POST', body: JSON.stringify({ token, password }),
+        proof: pow.take,
       });
       setDone(true);
     } catch (err) {
@@ -46,7 +52,7 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
       ) : !token ? (
         <div className="ky-auth-step"><h2>Missing link</h2><p className="ky-auth-note">Open the full link you were given.</p></div>
       ) : (
-        <form onSubmit={submit}>
+        <form onSubmit={submit} aria-busy={busy || pow.blocked}>
           <h2>{title}</h2>
           <p className="ky-auth-note">At least 12 characters. {kind === 'reset' ? 'Your second factor stays as it is.' : ''}</p>
           <div className="ky-auth-field">
@@ -57,7 +63,8 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
             <label htmlFor="confirm-password">Repeat password</label>
             <input id="confirm-password" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} minLength={12} required />
           </div>
-          <button type="submit" className="ky-auth-submit" disabled={busy}>{kind === 'activation' ? 'Activate account' : 'Set new password'}</button>
+          <PoWCheck state={pow.state} onRetry={pow.retry} />
+          <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(pow.blocked)}>{kind === 'activation' ? 'Activate account' : 'Set new password'}</button>
         </form>
       )}
     </AuthFrame>
