@@ -62,12 +62,6 @@ func (h *AuthHandler) GetCSRFToken(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"csrfToken": csrfToken})
 }
 
-type LoginRequest struct {
-	Interaction string `json:"interaction"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-}
-
 type LoginResponse struct {
 	RestartAuthorization bool     `json:"restartAuthorization,omitempty"`
 	Success              bool     `json:"success"`
@@ -80,38 +74,43 @@ type LoginResponse struct {
 	User                 any      `json:"user,omitempty"`
 }
 
-// Login handles primary username/password verification.
-func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
-	var req LoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+// LoginStart is the first half of an OPAQUE sign-in: POST /api/auth/opaque/login/start.
+// Unknown, refused and locked accounts get an answer of the same shape from the install's
+// fake record and fail at finish exactly as a wrong password does. The attempt is counted
+// here, not at finish: from this answer alone the client learns whether its guess opened
+// the envelope. A finish that proves the password hands the attempt back.
+func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaqueProver) {
+	var req struct {
+		Username string `json:"username"`
+		KE1      string `json:"ke1"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // a password field is refused, never read
+	err := dec.Decode(&req)
+	var ke1 []byte
+	if err == nil {
+		ke1, err = opaqueB64.DecodeString(req.KE1)
+	}
+	if err != nil || len(ke1) == 0 {
 		http.Error(w, `{"error":"invalid_request","error_description":"Malformed JSON body"}`, http.StatusBadRequest)
 		return
 	}
 	req.Username = powAccount(r, req.Username)
-
-	ip := h.middleware.ClientIP(r)
-	ua := r.UserAgent()
-
+	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
 	user, err := h.store.GetUserByUsername(req.Username)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-
-	// Unknown, inactive and locked accounts answer exactly as a wrong password does, after
-	// the same Argon2 cost; anything else enumerates accounts or reveals a lockout. Audit
-	// records keep the real reason. The attempt is reserved against the account's counter
-	// before the password is checked, so concurrent guesses cannot all pass a lockout none
-	// of them has filled yet; a correct password or an unchecked one hands it back.
 	source := h.middleware.rateLimitIP(r)
 	reason, err := h.loginRefusal(user, source)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	attempts := 0
 	if reason == "" {
-		if attempts, err = h.store.ReserveFailedLogin(user.ID, source); err != nil {
+		attempts, err := h.store.ReserveFailedLogin(user.ID, source)
+		if err != nil {
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 			return
 		}
@@ -119,40 +118,80 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			reason = "account_locked"
 		}
 	}
+	proving := user
 	if reason != "" {
-		if argonBusy(w, auth.DummyVerifyContext(r.Context(), req.Password)) {
-			return
-		}
 		if user == nil {
 			h.audit.Observe("auth.login", "", req.Username, "", "user", ip, ua, "failure", map[string]any{"reason": reason})
 		} else {
 			h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "denied", map[string]any{"reason": reason})
 		}
-		http.Error(w, invalidCredentials, http.StatusUnauthorized)
+		proving = nil
+	}
+	handle, ke2, err := p.start(proving, req.Username, "login", ke1)
+	if errors.Is(err, opaque.ErrInput) {
+		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	writeStepUpJSON(w, map[string]any{"handle": handle, "ke2": opaqueB64.EncodeToString(ke2), "ksf": opaqueKSF()})
+}
 
-	validPass, err := auth.VerifyPasswordContext(r.Context(), req.Password, user.PasswordHash)
-	if errors.Is(err, auth.ErrBusy) || (err == nil && validPass) {
-		if rerr := h.store.ReleaseFailedLogin(user.ID, source); rerr != nil {
-			log.Printf("releasing a sign-in attempt for %s: %v", user.ID, rerr)
+// LoginFinish completes an OPAQUE sign-in: POST /api/auth/opaque/login/finish. A wrong
+// password, an unknown or refused account and a spent or expired handle answer alike.
+func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opaqueProver) {
+	var req struct {
+		Handle      string `json:"handle"`
+		KE3         string `json:"ke3"`
+		Interaction string `json:"interaction"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // a password field is refused, never read
+	err := dec.Decode(&req)
+	var ke3 []byte
+	if err == nil {
+		ke3, err = opaqueB64.DecodeString(req.KE3)
+	}
+	if err != nil || req.Handle == "" || len(ke3) == 0 {
+		http.Error(w, `{"error":"invalid_request","error_description":"Malformed JSON body"}`, http.StatusBadRequest)
+		return
+	}
+	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
+	userID, account, err := p.finish(req.Handle, "login", ke3)
+	if err != nil && !errors.Is(err, opaque.ErrAuth) {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	var user *store.User
+	if err == nil {
+		if user, err = h.store.GetUserByID(userID); err != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
 		}
 	}
-	if argonBusy(w, err) {
-		return
-	}
-	if err != nil || !validPass {
-		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "failure",
-			map[string]any{"reason": "invalid_password", "consecutiveFailures": attempts})
+	if user == nil {
+		p.failed(r, account)
+		h.audit.Observe("auth.login", userID, account, userID, "user", ip, ua, "failure", map[string]any{"reason": "invalid_password"})
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
 	}
+	if rerr := h.store.ReleaseFailedLogin(user.ID, h.middleware.rateLimitIP(r)); rerr != nil {
+		log.Printf("releasing a sign-in attempt for %s: %v", user.ID, rerr)
+	}
+	h.afterPrimary(w, r, user, req.Interaction)
+}
 
+// afterPrimary continues a sign-in whose password was proven: the authorization
+// interaction, then a second factor or the session.
+func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user *store.User, interactionRaw string) {
+	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
 	// Checked only after the password, so it cannot tell an existing account from an unknown one.
 	interactionHash := ""
 	var interaction *store.AuthorizationInteraction
-	if req.Interaction != "" {
-		interactionHash = crypto.HashSHA256(req.Interaction)
+	if interactionRaw != "" {
+		interactionHash = crypto.HashSHA256(interactionRaw)
 		i, err := h.store.GetAuthorizationInteraction(interactionHash, h.middleware.authorizationBrowserHash(r))
 		if err != nil || i.SessionID != "" || (i.UserID != "" && i.UserID != user.ID) {
 			writeAPIError(w, http.StatusBadRequest, "invalid_interaction", "Restart authorization with the original account and browser")
@@ -277,7 +316,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 		// The token is persisted and bound to this user and challenge. The user identity is
 		// read back from that record on completion; it is never parsed from client input.
-		mfaToken, err := h.mfaEngine.IssueMFATokenForInteraction(user.ID, challengeID, primaryAt, interactionHash, user.PasswordHash)
+		mfaToken, err := h.mfaEngine.IssueMFATokenForInteraction(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user))
 		if errors.Is(err, store.ErrNotFound) {
 			h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "failure", map[string]any{"reason": "credentials_changed"})
 			http.Error(w, invalidCredentials, http.StatusUnauthorized)
@@ -344,7 +383,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		IPAddress:              ip,
 		UserAgent:              ua,
 		ExpiresAt:              expiresAt,
-		ProvenPasswordHash:     user.PasswordHash,
+		ProvenCredential:       store.CredentialStamp(user),
 		ProvenHostedPasskey:    hostedPasskeyID,
 	}
 

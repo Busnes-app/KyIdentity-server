@@ -69,9 +69,9 @@ type Session struct {
 	// WorkstationClientID names the workstation app of a workstation session; empty for a browser.
 	WorkstationClientID string `json:"workstationClientId,omitempty"`
 	WorkstationApp      string `json:"workstationApp,omitempty"`
-	// ProvenPasswordHash, when set, creates the session only while the account still has
-	// the password the sign-in proved. Not persisted.
-	ProvenPasswordHash string `json:"-"`
+	// ProvenCredential (CredentialStamp), when set, creates the session only while the
+	// account still has the credential the sign-in proved. Not persisted.
+	ProvenCredential string `json:"-"`
 	// ProvenHostedPasskey must still belong to a passwordless account when a session starts.
 	ProvenHostedPasskey string `json:"-"`
 }
@@ -186,9 +186,9 @@ type MFAChallenge struct {
 // MFAToken is a single-use, server-side bearer token issued after primary password
 // verification and redeemed by exactly one second-factor completion.
 type MFAToken struct {
-	// ProvenPasswordHash, when set, stores the token only while the account is active and
-	// still has the password the sign-in proved. Not persisted.
-	ProvenPasswordHash     string     `json:"-"`
+	// ProvenCredential (CredentialStamp), when set, stores the token only while the account
+	// is active and still has the credential the sign-in proved. Not persisted.
+	ProvenCredential       string     `json:"-"`
 	InteractionHash        string     `json:"-"`
 	PrimaryAuthenticatedAt *time.Time `json:"-"`
 	ID                     string     `json:"id"`

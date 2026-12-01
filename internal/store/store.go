@@ -1234,9 +1234,9 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	// A password change, reset or disable that committed after the sign-in read the
 	// account has already ended its sessions; this one must not start after it.
 	// The org must be active, or this be its one export-only exception.
-	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR users.password_hash=?)
+	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR ('v' || CAST(users.credential_version AS TEXT))=?)
  AND (o.status='active' OR ` + exportOnlySQL("users", "o") + `))`
-	args := []any{sess.UserID, sess.ProvenPasswordHash, sess.ProvenPasswordHash}
+	args := []any{sess.UserID, sess.ProvenCredential, sess.ProvenCredential}
 	if sess.ProvenHostedPasskey != "" {
 		eligible += ` AND EXISTS(SELECT 1 FROM users JOIN webauthn_credentials c ON c.user_id=users.id
  WHERE ` + hostedPasskeyLoginUser + ` AND users.id=? AND c.id=?)`
@@ -2207,7 +2207,7 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 	if t.ChallengeID != "" {
 		challengeID = t.ChallengeID
 	}
-	if t.ProvenPasswordHash == "" {
+	if t.ProvenCredential == "" {
 		_, err := s.db.Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash)
 		return err
 	}
@@ -2215,8 +2215,8 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 	// (push dispatch sits between the two) has already spent the pending sign-ins; this
 	// one must not be created after it.
 	res, err := s.db.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash)
- SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND password_hash=?)`,
-		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.UserID, t.ProvenPasswordHash)
+ SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND ('v' || CAST(credential_version AS TEXT))=?)`,
+		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.UserID, t.ProvenCredential)
 	if err != nil {
 		return err
 	}

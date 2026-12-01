@@ -807,16 +807,16 @@ func (e *Engine) IssueMFAToken(userID, challengeID string, primaryAt time.Time) 
 }
 
 // IssueMFATokenForInteraction is IssueMFAToken bound to an authorization interaction. A
-// non-empty provenPasswordHash refuses the token (store.ErrNotFound) once the account has
-// another password or is no longer active.
-func (e *Engine) IssueMFATokenForInteraction(userID, challengeID string, primaryAt time.Time, interactionHash, provenPasswordHash string) (string, error) {
+// non-empty provenCredential (store.CredentialStamp) refuses the token (store.ErrNotFound)
+// once the account has another credential or is no longer active.
+func (e *Engine) IssueMFATokenForInteraction(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential string) (string, error) {
 	raw, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		return "", err
 	}
 
 	token := &store.MFAToken{
-		ProvenPasswordHash:     provenPasswordHash,
+		ProvenCredential:       provenCredential,
 		InteractionHash:        interactionHash,
 		PrimaryAuthenticatedAt: &primaryAt,
 		ID:                     uuid.New().String(),

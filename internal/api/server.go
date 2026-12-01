@@ -189,7 +189,10 @@ func (s *Server) routes() *http.ServeMux {
 	// handler: rate limit, then proof, then Argon2, link lookup or mail.
 	mux.Handle("GET /api/auth/pow", s.middleware.RateLimit("pow", 60, 1)(http.HandlerFunc(s.powChallenge)))
 	pow := s.requirePoW
-	mux.Handle("POST /api/auth/login", s.middleware.RateLimitExemptible("login", 10, 0.2)(preAuth(pow("login", "username")(http.HandlerFunc(authH.Login)))))
+	// OPAQUE sign-in: the password never reaches the server (no /api/auth/login).
+	prover := s.prover()
+	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.RateLimitExemptible("login", 10, 0.2)(preAuth(pow("login", "username")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) })))))
+	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimitExemptible("login_finish", 10, 0.2)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
 	s.addOpaqueRegisterRoutes(mux, preAuth, s.opaqueAuthorities(onboardH))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
@@ -231,7 +234,6 @@ func (s *Server) routes() *http.ServeMux {
 	s.registerKeyring(mux)
 	mux.Handle("POST /api/auth/logout", authM(http.HandlerFunc(authH.Logout)))
 	mux.Handle("GET /api/auth/me", authM(http.HandlerFunc(authH.Me)))
-	prover := s.prover()
 	mux.Handle("POST /api/auth/step-up/start", authM(s.middleware.RateLimit("step_up", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.StepUpStart(w, r, prover) }))))
 	mux.Handle("POST /api/auth/step-up", authM(s.middleware.RateLimit("step_up", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.RequestStepUp(w, r, webauthnH, prover) }))))
 	mux.Handle("GET /api/auth/step-up/methods", authM(http.HandlerFunc(authH.StepUpMethods)))

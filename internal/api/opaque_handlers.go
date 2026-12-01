@@ -156,10 +156,26 @@ type opaqueProver struct {
 	store *store.Store
 	op    *opaque.Server
 	key   []byte
+	// failed is told of a sign-in whose proof failed, for the proof of work's per-account
+	// difficulty and the spray signal (requirePoW sees only login/start, which never fails).
+	failed func(r *http.Request, account string)
 }
 
 func (s *Server) prover() *opaqueProver {
-	return &opaqueProver{store: s.store, op: s.opaque, key: s.cfg.EncryptionKey}
+	p := &opaqueProver{store: s.store, op: s.opaque, key: s.cfg.EncryptionKey, failed: func(*http.Request, string) {}}
+	if s.pow != nil {
+		p.failed = func(r *http.Request, account string) {
+			s.pow.RecordFailure(account, s.middleware.rateLimitIP(r))
+			if account == "" {
+				return
+			}
+			hash, domain := s.pow.SprayName(account)
+			if err := s.store.RecordLoginSpray(hash, domain, time.Now(), sprayRowLimit); err != nil {
+				log.Printf("proof of work: recording a failed sign-in for the spray signal: %v", err)
+			}
+		}
+	}
+	return p
 }
 
 // start answers KE1 for user, bound to purpose. A nil user (unknown, refused or locked)
@@ -188,29 +204,27 @@ func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []by
 	if err != nil {
 		return "", nil, err
 	}
-	return handle, ke2, p.store.PutOpaqueLogin(row, userID, purpose, sealed, time.Now().Add(opaqueLoginTTL))
+	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, sealed, time.Now().Add(opaqueLoginTTL))
 }
 
-// finish checks KE3 for a handle of purpose and names the account it proves. opaque.ErrAuth
-// covers a wrong password, an unknown account and a used, expired or foreign handle alike.
-func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (string, error) {
+// finish checks KE3 for a handle of purpose and names the account it proves, and the name
+// the client gave at start. opaque.ErrAuth covers a wrong password, an unknown account and a
+// used, expired or foreign handle alike.
+func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (userID, account string, err error) {
 	row := crypto.HashSHA256(handle)
-	userID, sealed, err := p.store.TakeOpaqueLogin(row, purpose, time.Now())
+	userID, account, sealed, err := p.store.TakeOpaqueLogin(row, purpose, time.Now())
 	if errors.Is(err, store.ErrNotFound) {
-		return "", opaque.ErrAuth
+		return "", "", opaque.ErrAuth
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	state, err := crypto.Open(p.key, "opaque_login", row, sealed)
 	if err != nil {
-		return "", err
+		return "", account, err
 	}
-	if _, err := p.op.LoginFinish(state, ke3); err != nil {
-		return "", opaque.ErrAuth
+	if _, err := p.op.LoginFinish(state, ke3); err != nil || userID == "" {
+		return "", account, opaque.ErrAuth
 	}
-	if userID == "" {
-		return "", opaque.ErrAuth
-	}
-	return userID, nil
+	return userID, account, nil
 }

@@ -193,7 +193,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 	}
 	var valid bool
 	if !hosted {
-		proved, err := p.finish(req.Handle, stepUpPurpose(sess.ID), ke3)
+		proved, _, err := p.finish(req.Handle, stepUpPurpose(sess.ID), ke3)
 		if err != nil && !errors.Is(err, opaque.ErrAuth) {
 			stepUpInternalError(w)
 			return

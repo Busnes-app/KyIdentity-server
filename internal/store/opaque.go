@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -17,7 +18,7 @@ CREATE TABLE IF NOT EXISTS opaque_records (
  PRIMARY KEY (org_id, user_id),
  FOREIGN KEY (org_id, user_id) REFERENCES users(org_id, id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS opaque_logins (handle_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, expires_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS opaque_logins (handle_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, account TEXT NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, expires_at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_opaque_logins_expiry ON opaque_logins(expires_at);`)
 	return err
 }
@@ -40,20 +41,21 @@ func (s *Store) OpaqueRecord(userID string) ([]byte, int, error) {
 
 // PutOpaqueLogin keeps a login's sealed server state until finish, single use. userID is
 // "" for an unknown or refused account: finish fails it the same way as a wrong password.
-func (s *Store) PutOpaqueLogin(handleHash, userID, purpose, sealedState string, expires time.Time) error {
-	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, purpose, state, expires_at) VALUES(?,?,?,?,?)`,
-		handleHash, userID, purpose, sealedState, expires.Unix())
+// account is the name the client gave, for the failure's audit and spray signal.
+func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose, sealedState string, expires time.Time) error {
+	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, state, expires_at) VALUES(?,?,?,?,?,?)`,
+		handleHash, userID, account, purpose, sealedState, expires.Unix())
 	return err
 }
 
 // TakeOpaqueLogin spends a live login state. ErrNotFound when it is unknown, used or expired.
-func (s *Store) TakeOpaqueLogin(handleHash, purpose string, now time.Time) (userID, sealedState string, err error) {
-	err = s.atomicDB().QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING user_id, state`,
-		handleHash, purpose, now.Unix()).Scan(&userID, &sealedState)
+func (s *Store) TakeOpaqueLogin(handleHash, purpose string, now time.Time) (userID, account, sealedState string, err error) {
+	err = s.atomicDB().QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING user_id, account, state`,
+		handleHash, purpose, now.Unix()).Scan(&userID, &account, &sealedState)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", ErrNotFound
+		return "", "", "", ErrNotFound
 	}
-	return userID, sealedState, err
+	return userID, account, sealedState, err
 }
 
 // DeleteExpiredOpaqueLogins drops states whose finish never came.
@@ -94,3 +96,7 @@ func (s *Store) SetOpaqueRecord(userID string, version int, record []byte) error
 	}
 	return tx.Commit()
 }
+
+// CredentialStamp names the credential a sign-in proved, for ProvenCredential: it changes
+// with every registration, reset and upgrade.
+func CredentialStamp(u *User) string { return "v" + strconv.FormatInt(u.CredentialVersion, 10) }
