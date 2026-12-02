@@ -268,8 +268,8 @@ Read [the approved spec](https://github.com/Busnes-app/KyIdentity-server/pull/34
 OPAQUE spec (#357, row P12). No guided route, store call or page takes a password, and a
 trigger refuses any `password_hash` on a guided account. The credential step completes
 only through `Store.CompleteGuidedCredential(ctx, tx, userID, grantHash)`,
-which OPAQUE `register/finish` calls under authority kind `onboarding_grant`; until that
-lands no route calls it. Keep the holder pending until the credential, contact, factor and
+which OPAQUE `register/finish` calls under authority kind `onboarding_grant`
+(`Store.RegisterGuidedCredential`: grant and record in one transaction). Keep the holder pending until the credential, contact, factor and
 kit facts commit with the outbox event. `TestGuidedHostedSetup` and
 `TestGuidedRoutesTakeNoPassword` cover the HTTP side, `TestCompleteGuidedCredentialRefusals`
 the hook, and `TestGuidedCompletionRequiresEveryStep` the later proofs with test-only
