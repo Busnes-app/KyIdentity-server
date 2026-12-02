@@ -219,6 +219,34 @@ func TestLogoutDeliverySuccessAndExpiredLeaseReclaim(t *testing.T) {
 	}
 }
 
+func TestExpiredFinalLogoutLeaseFailsWithoutAnotherDueDelivery(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	now := time.Now().UTC()
+	sess := seedSession(t, s, u.ID, now.Add(time.Hour), now)
+	seedLogoutClient(t, s, "app", "https://app.example/bc")
+	if _, err := s.EnsureClientSession("app", sess, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DefaultOrg().RevokeSession(u.ID, sess, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE logout_deliveries SET attempts=?, lease_until=?, claim_token='lapsed'`, logoutDeliveryAttempts, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.Platform().ClaimLogoutDelivery(time.Minute); err != nil || d != nil {
+		t.Fatalf("exhausted delivery was claimable: %+v, %v", d, err)
+	}
+	rows, err := s.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
+	if err != nil || len(rows) != 1 || rows[0].Status != "failed" || rows[0].ClaimToken != "" {
+		t.Fatalf("expired final attempt was not marked failed: %+v, %v", rows, err)
+	}
+	if err := s.Platform().FinishLogoutDelivery(&LogoutDelivery{ID: rows[0].ID, ClaimToken: "lapsed"}, nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("lapsed worker could finish the failed delivery: %v", err)
+	}
+}
+
 // A client whose delivery is mid-flight is skipped, so one slow receiver holds at most
 // one worker; a lapsed lease does not count.
 func TestClaimSkipsClientsWithAnActiveLease(t *testing.T) {

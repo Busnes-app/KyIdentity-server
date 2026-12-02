@@ -65,8 +65,9 @@ func (p *PlatformStore) SuiteOrgs(clientID string, afterRevision int64, afterID 
  (o.status<>'deleted' AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),
  o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
- WHERE `+suiteOrgVisibleSQL+` AND (o.revision>? OR ?<>'' AND o.revision=? AND o.id>?)
- ORDER BY o.revision,o.id LIMIT ?`, app, app, afterRevision, afterID, afterRevision, afterID, limit)
+ WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
+ AND (o.revision,o.id)>(?,?) AND (?<>'' OR o.revision>?)
+ ORDER BY o.revision,o.id LIMIT ?`, app, afterRevision, afterID, afterID, afterRevision, limit)
 	if err != nil {
 		return nil, err
 	}
