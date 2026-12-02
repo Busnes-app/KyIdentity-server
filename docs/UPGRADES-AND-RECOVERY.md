@@ -20,6 +20,17 @@ Verify the resolved address through the existing `/api/installer/network` respon
 and sign-in audit, following [Security](../SECURITY.md#verification-confirm-your-setup).
 No client-IP parser or installer-network response change accompanies this check.
 
+## OPAQUE sign-in
+
+From schema version 29 KyIdentity never receives a password ([design](superpowers/specs/2026-12-01-opaque-design.md)):
+
+- **Scripts and clients that post a password stop working.** `POST /api/auth/login`, `/api/auth/activate`, `/api/auth/password/reset`, and the `password` fields of `POST /api/user/password` and the admin user routes are gone; a body carrying one gets `400 password_not_accepted`. Use an OPAQUE client (the web app, or the Go client in `internal/opaque`).
+- **Bootstrap.** Remove `BOOTSTRAP_ADMIN_PASS` from your environment: startup refuses it. The first start writes a one-time activation link to `first-run-password.txt`; `kyidentity bootstrap-admin` prints one.
+- **Administrators** invite accounts and issue reset links; they cannot set a password.
+- **Existing passwords.** This release alone cannot sign in an account whose password was set before it: the legacy upgrade path (the server checks a value the browser derives with the old Argon2id salt, plus a second proof, then registers OPAQUE) ships in the same series and must be in the release you install. Do not install a build without it on an install with existing users.
+- **Active Directory password sync** pauses until the client-side sealing release in this series.
+- **Rollback** across this migration means restoring the backup taken just before the upgrade ([RESTORE.md](RESTORE.md)); OPAQUE registrations made since are lost.
+
 ## Proof of work on sign-in
 
 This release puts a proof-of-work check in front of password sign-in, link redemption,

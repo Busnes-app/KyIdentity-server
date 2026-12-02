@@ -163,7 +163,7 @@ Everything KyIdentity needs to keep secret lives in its data volume (`/data` in 
 | `jwt_rs256.key` | RSA signing key for ID and access tokens (`KYIDENTITY_RSA_KEY_PATH`) |
 | `push-vapid-private.key` | VAPID key for UnifiedPush (`KYIDENTITY_VAPID_KEY_PATH`); startup refuses a mode looser than `0600`, or any access by others at a path you name |
 | `push-relay-*.key` | Push relay keys from installs before the keys moved into the database (table `push_relay_keys`, sealed under the encryption key). Read once to seed the database, never written again |
-| `first-run-password.txt` | Generated bootstrap password, until first sign-in |
+| `first-run-password.txt` | One-time activation link for the bootstrap administrator, until its first sign-in (never a password) |
 
 - Keys not supplied through the environment are generated on first start, written `0600` in a `0700` directory, and reused.
 - With `KYIDENTITY_REPLICATED=true` no key is ever generated: a replica that cannot load all four stops at startup. See [Running more than one replica](docs/RUNNING.md#running-more-than-one-replica).
@@ -173,19 +173,24 @@ Everything KyIdentity needs to keep secret lives in its data volume (`/data` in 
 
 ### First Run & Bootstrap
 
-- When no administrator exists, KyIdentity creates one named `BOOTSTRAP_ADMIN_USER` (default `admin`). Its password is `BOOTSTRAP_ADMIN_PASS` or, when unset, a random one written to `first-run-password.txt` (mode `0600`). Only the file's path is logged, never the password.
-- The file is removed automatically after the first sign-in. If an administrator already exists, `BOOTSTRAP_ADMIN_PASS` is ignored.
-- The bootstrap account must choose a new password at its first sign-in, MFA included. Until it does, every session it holds can only read its own identity (`GET /api/auth/me`), step up for the change, change the password, enroll a replacement factor, or sign out. Every other API, admin APIs included, answers `403 password_change_required`; `/oauth/authorize` sends the app `interaction_required`; no authorization code or token is issued, and tokens issued earlier stop validating. Enroll a second factor right after the change.
-- The same applies to a password an administrator sets on someone else's account, at creation or later. Upgrading flags an existing bootstrap administrator that never replaced its first password (see [docs/ACCOUNTS-AND-ACCESS.md](docs/ACCOUNTS-AND-ACCESS.md#onboarding-and-passwords)).
+- When no administrator is active, KyIdentity creates one named `BOOTSTRAP_ADMIN_USER` (default `admin`), pending and with no password, and writes a one-time activation link (24 hours) to `first-run-password.txt` (mode `0600`). The administrator opens it and sets the password in the browser over OPAQUE. Only the file's path is logged. A restart before activation writes a fresh link for the same account.
+- `BOOTSTRAP_ADMIN_PASS` is refused at startup: no server or file ever holds the password. `kyidentity bootstrap-admin` prints a one-time link on the operator's terminal instead; `-password` is refused. A replica (`KYIDENTITY_REPLICATED`) with no administrator stops and names `bootstrap-admin`.
+- The file is removed automatically after the first sign-in.
+- An account flagged to replace its password (an administrator set it before OPAQUE) must choose a new one at its first sign-in, MFA included. Until it does, every session it holds can only read its own identity (`GET /api/auth/me`), step up for the change, change the password, enroll a replacement factor, or sign out. Every other API, admin APIs included, answers `403 password_change_required`; `/oauth/authorize` sends the app `interaction_required`; no authorization code or token is issued, and tokens issued earlier stop validating.
+- Administrators never set or learn a password: creating an account always invites it, and a request carrying a password field is refused (below).
 
 ## Authentication & Authorization
 
 ### Login Flow
 
-- Username and password, sent to the server over the TLS proxy and checked against an Argon2id hash (64 MiB, 3 iterations, parallelism 4, 16-byte salt). Passwords are 12 to 1024 characters.
-- 10 failures, with no 15-minute gap between them, lock the account for 15 minutes. Wrong passwords count per client address (an IPv6 /64), so a stranger's guesses never lock the owner out from elsewhere; wrong second factors count for the account from every address, since only a password holder can make them. A locked account gets the same answer as a wrong password.
+- **No server ever receives a password, or anything it can test a guess against offline.** Sign-in, step-up, activation, reset and change use OPAQUE (RFC 9807; ristretto255, 3DH, Argon2id on the client at 64 MiB, 3 iterations, parallelism 4). The browser runs it in a Web Worker; the server stores a registration record that allows no offline guessing without its OPRF seed, which is derived from the encryption key. Design: [docs/superpowers/specs/2026-12-01-opaque-design.md](docs/superpowers/specs/2026-12-01-opaque-design.md).
+  - Routes: `POST /api/auth/opaque/login/start|finish`, `/api/auth/opaque/register/start|finish` (an activation or reset link is the authority), `POST /api/auth/step-up/start` then `/api/auth/step-up`, `POST /api/user/password/start` then `/api/user/password`. The server's state between start and finish is sealed, single use and lives 60 seconds.
+  - Any `/api/` request whose JSON body has a `password`, `currentPassword` or `newPassword` field gets `400 password_not_accepted`; the value is never read (the one exception is the SMTP relay setting, a service credential). `POST /api/auth/login`, `/api/auth/activate` and `/api/auth/password/reset` are gone.
+  - Unknown, disabled and locked accounts get a fake answer of the same shape and fail at finish exactly as a wrong password does.
+  - Passwords are 12 to 1024 characters, checked in the browser. A modified client can skip that check and weakens only its own account.
+  - Limits: compelled or compromised server-side code could serve web JavaScript that captures the password (native apps and KyVerify close this for their users); OPAQUE is not post-quantum (TLS's hybrid exchange is the outer layer); online guessing stays possible, which the lockout, rate limits and proof of work bound.
+- 10 failures, with no 15-minute gap between them, lock the account for 15 minutes. An OPAQUE sign-in or password step-up counts as a failure from its start, because the client learns from the server's first answer whether its guess was right; a finish that proves the password takes it back. Wrong passwords count per client address (an IPv6 /64), so a stranger's guesses never lock the owner out from elsewhere; wrong second factors count for the account from every address, since only a password holder can make them. A locked account gets the same answer as a wrong password.
 - Per-address rate limits cover sign-in, every MFA step, recovery codes, password reset and account-link redemption.
-- At most 8 password hashes run at once; a sign-in that waits more than 3 seconds for a slot gets `503`, which does not count as a failure.
 - Before any password hash, link lookup or mail, these routes need a solved proof of work: password sign-in, account activation and password reset (link redemption), forgot-password, recovery codes, hosted sign-up, and the activation-resend and termination-code mails. The page solves it in a Web Worker while the user types; when the server is busy it shows a progress check and holds the submit button until it is done (a hint only: the server still refuses any request without a valid proof). The order is rate limit, then proof, then Argon2. Passkey sign-in, token endpoints, `/oauth/userinfo`, discovery, JWKS and CSRF need none. Protocol and settings: [docs/PROOF-OF-WORK.md](docs/PROOF-OF-WORK.md).
   - The server signs each challenge (HMAC-SHA256 under a key derived from the encryption key for this use only) and binds it to the route, the account the route names, the puzzle size, and a two-minute expiry. A solution works once, on any replica: its ID is spent in the shared database.
   - The puzzle is sized when it is issued. It starts low (about 100–250 ms on a mid-range phone) and doubles for each sign of pressure: busy or queued Argon2 slots, recent failures from the client's address (IPv6 /64) or against the account, and recent sign-up and mail rates. It never passes the ceiling (about 2–4 s on a phone). The phone figures are estimates from a desktop measurement, not a phone test.
@@ -222,7 +227,7 @@ Sealed with AES-256-GCM under a per-purpose key derived from `encryption.key`:
 - Mail (SMTP) settings
 - The KyRecovery API token
 
-Hashed, not stored: passwords (Argon2id), session tokens (SHA-256), recovery codes (keyed HMAC).
+Never held: passwords. Stored instead: OPAQUE registration records (`opaque_records`), which allow no offline guessing without the server's key. Hashed, not stored: session tokens (SHA-256), recovery codes (keyed HMAC). Accounts not yet upgraded may still hold a legacy Argon2id hash until the legacy upgrade path removes it.
 
 Not encrypted: account metadata (usernames, names, email addresses, roles, groups, status), client registrations, app assignments and the audit log. Anyone who can read the database file can read these.
 
