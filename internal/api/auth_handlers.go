@@ -231,8 +231,8 @@ func (h *AuthHandler) recordPrimary(w http.ResponseWriter, r *http.Request, user
 
 // afterPrimary continues a sign-in whose password was proven: the authorization
 // interaction, then a second factor or the session. upgrade, when set, is a sealed pending
-// legacy upgrade: a second factor is then required whatever the policy, and its token
-// carries the upgrade.
+// legacy upgrade: a factor the policies allow is then required (never a session without
+// one), and its token carries the upgrade.
 func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user *store.User, interactionRaw, upgrade string) {
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
 	// Failures clear only when the whole login succeeds (createSessionAndRespond); clearing
@@ -275,7 +275,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		stepUpInternalError(w)
 		return
 	}
-	if upgrade == "" && enrollment.Required && enrollment.Enrolled {
+	if enrollment.Required && enrollment.Enrolled {
 		filtered := []string{}
 		for _, method := range methodTypes {
 			if slices.Contains(enrollment.AllowedMethods, method) {
@@ -287,7 +287,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 			hasPush = slices.Contains(filtered, "push")
 		}
 	}
-	if upgrade == "" && interaction != nil {
+	if interaction != nil {
 		q, err := url.ParseQuery(interaction.Request)
 		if err != nil {
 			stepUpInternalError(w)
@@ -312,7 +312,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		}
 		if len(methodTypes) == 0 && (policy.Factor != "password" || requirements.ACR == oauth.MFAACR) {
 			// A disallowed factor is still an enrolled credential; it must not be bypassed.
-			if enrollment.Required && len(mfaMethods) == 0 && len(passkeys) == 0 && enrollment.Deadline <= time.Now().Unix() {
+			if upgrade == "" && enrollment.Required && len(mfaMethods) == 0 && len(passkeys) == 0 && enrollment.Deadline <= time.Now().Unix() {
 				h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: &primaryAt}, interactionHash)
 				return
 			}
