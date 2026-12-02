@@ -42,18 +42,43 @@ export async function opaqueRegister(
   }
 }
 
+/** The self-hosted upgrade window's answer: the salt and Argon2id parameters of the
+ *  account's password from before OPAQUE (or a fake of the same shape). */
+export interface LegacySalt { salt: string; memoryKiB: number; time: number; threads: number }
+
+export function parseLegacySalt(value: unknown): LegacySalt {
+  const v = value as Record<string, unknown> | null;
+  if (!v || typeof v.salt !== 'string' || typeof v.memoryKiB !== 'number' || typeof v.time !== 'number' || typeof v.threads !== 'number') {
+    throw new Error('The server sent an unreadable password setting.');
+  }
+  return { salt: v.salt, memoryKiB: v.memoryKiB, time: v.time, threads: v.threads };
+}
+
 /** Proves password: start sends KE1 to a login/start route; the result is KE3, or null when
- *  the password is wrong (the envelope did not open). */
+ *  the password is wrong (the envelope did not open). When the envelope does not open and
+ *  start answered a legacy salt, upgrade (if given) sends the old hash H with a registration
+ *  request to legacy/finish; the result is then the registration record for legacy/upgrade. */
+type LoginStart = (ke1: string) => Promise<{ ke2: string; ksf: KSF; legacy?: LegacySalt }>;
+type LegacyUpgrade = (h: string, registrationRequest: string) => Promise<{ registrationResponse: string; registrationContext: string; ksf: KSF }>;
+export function opaqueLogin(password: string, start: LoginStart): Promise<string | null>;
+export function opaqueLogin(password: string, start: LoginStart, upgrade: LegacyUpgrade): Promise<string | null | { registrationRecord: string; registrationContext: string }>;
 export async function opaqueLogin(
   password: string,
-  start: (ke1: string) => Promise<{ ke2: string; ksf: KSF }>,
-): Promise<string | null> {
+  start: LoginStart,
+  upgrade?: LegacyUpgrade,
+): Promise<string | null | { registrationRecord: string; registrationContext: string }> {
   const worker = newWorker();
   try {
     const { ke1 } = await run(worker, { op: 'loginStart', password });
     const answer = await start(String(ke1));
-    const out = await run(worker, { op: 'loginFinish', ke2: answer.ke2, ksf: answer.ksf });
-    return out.failed ? null : String(out.ke3);
+    const legacy = upgrade ? answer.legacy : undefined;
+    const out = await run(worker, { op: 'loginFinish', ke2: answer.ke2, ksf: answer.ksf, legacy: Boolean(legacy) });
+    if (!out.failed) return String(out.ke3);
+    if (!legacy || !upgrade) return null;
+    const { h, registrationRequest } = await run(worker, { op: 'legacy', ...legacy });
+    const reg = await upgrade(String(h), String(registrationRequest));
+    const { registrationRecord } = await run(worker, { op: 'regFinish', registrationResponse: reg.registrationResponse, ksf: reg.ksf });
+    return { registrationRecord: String(registrationRecord), registrationContext: reg.registrationContext };
   } finally {
     worker.terminate();
   }

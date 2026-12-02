@@ -8,14 +8,27 @@ import { ScanFace, RefreshCw, AlertCircle, LogIn } from 'lucide-react';
 import { AuthFrame } from './AuthFrame';
 import { hostedPasskeyLogin } from '../hostedPasskey';
 import { usePoW } from '../pow';
-import { opaqueLogin, parseKSF } from '../opaque';
+import { opaqueLogin, parseKSF, parseLegacySalt } from '../opaque';
+import { parseRegistration } from './AccountLinkView';
 
 // 64 zero bytes: a KE3 that never verifies, sent when the envelope did not open.
 const WRONG_PASSWORD_KE3 = 'A'.repeat(86);
 
 function parseLoginStart(value: unknown) {
   if (!isRecord(value) || typeof value.handle !== 'string' || typeof value.ke2 !== 'string') throw new Error('The server sent an unreadable answer.');
-  return { handle: value.handle, ke2: value.ke2, ksf: parseKSF(value.ksf) };
+  return { handle: value.handle, ke2: value.ke2, ksf: parseKSF(value.ksf), legacy: value.legacy === undefined ? undefined : parseLegacySalt(value.legacy) };
+}
+
+// legacy/finish: a registration for the new record and the sealed ticket for the next step.
+function parseLegacyFinish(value: unknown) {
+  if (!isRecord(value) || typeof value.upgrade !== 'string') throw new Error('The server sent an unreadable answer.');
+  return { ...parseRegistration(value), upgrade: value.upgrade };
+}
+
+// legacy/upgrade: either the usual second-factor step, or a code sent to the verified address.
+function parseLegacyStep(value: unknown) {
+  if (isRecord(value) && value.codeRequired === true && typeof value.upgrade === 'string') return { codeRequired: true as const, upgrade: value.upgrade };
+  return { codeRequired: false as const, step: parseAuthStep(value) };
 }
 import { PoWCheck, heldButton } from './PoWCheck';
 
@@ -63,7 +76,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   // MFA State
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaToken, setMfaToken] = useState('');
-  const [mfaMode, setMfaMode] = useState<'push' | 'totp' | 'recovery' | 'webauthn'>('push');
+  const [mfaMode, setMfaMode] = useState<'push' | 'totp' | 'recovery' | 'webauthn' | 'legacy'>('push');
+  // The self-hosted upgrade's mailed code: the sealed ticket and the code typed.
+  const [legacyTicket, setLegacyTicket] = useState('');
+  const [legacyCode, setLegacyCode] = useState('');
   const [mfaMethods, setMfaMethods] = useState<string[]>([]);
   const [totpCode, setTotpCode] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
@@ -111,43 +127,81 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     try {
       // OPAQUE: the password never leaves this browser.
       let handle = '';
-      const ke3 = await opaqueLogin(password, async (ke1) => {
+      let ticket = '';
+      const proof = await opaqueLogin(password, async (ke1) => {
         const start = await apiJson('/api/auth/opaque/login/start', parseLoginStart, {
           method: 'POST', body: JSON.stringify({ username, ke1 }), proof: loginPoW.take,
         });
         handle = start.handle;
         return start;
+      }, async (h, registrationRequest) => {
+        // The self-hosted upgrade: the old hash H, recomputed here, never upgrades alone.
+        const answer = await apiJson('/api/auth/opaque/legacy/finish', parseLegacyFinish, {
+          method: 'POST', body: JSON.stringify({ handle, h, registrationRequest }),
+        });
+        ticket = answer.upgrade;
+        return answer;
       });
-      // A wrong password still finishes, so the server answers and records it as usual.
-      const resp = await apiJson('/api/auth/opaque/login/finish', parseAuthStep, {
-        method: 'POST',
-        body: JSON.stringify({ handle, ke3: ke3 ?? WRONG_PASSWORD_KE3, interaction: interaction ?? '' }),
-      });
-
-      if (resp.mfaRequired) {
-        setMfaRequired(true);
-        setMfaToken(resp.mfaToken ?? '');
-        setMfaMethods(resp.mfaMethods);
-        if (resp.challengeId && resp.matchDigits) {
-          setChallengeId(resp.challengeId);
-          setMatchDigits(resp.matchDigits);
+      if (proof !== null && typeof proof === 'object') {
+        const next = await apiJson('/api/auth/opaque/legacy/upgrade', parseLegacyStep, {
+          method: 'POST', body: JSON.stringify({ upgrade: ticket, ...proof, interaction: interaction ?? '' }),
+        });
+        if (next.codeRequired) {
+          setLegacyTicket(next.upgrade);
+          setMfaRequired(true);
+          setMfaMode('legacy');
+          return;
         }
-        if (resp.mfaMethods.includes('webauthn') && (isPasskeySupported() || resp.mfaMethods.length === 1)) {
-          setMfaMode('webauthn');
-        } else if (resp.challengeId && resp.matchDigits) {
-          setMfaMode('push');
-        } else {
-          setMfaMode('totp');
-        }
-        const notice = unsentPushNotice(resp);
-        if (notice) setError(notice);
-      } else if (resp.success) {
-        finishLogin(resp.user, resp.restartAuthorization);
+        handleAuthStep(next.step);
+        return;
       }
+      // A wrong password still finishes, so the server answers and records it as usual.
+      handleAuthStep(await apiJson('/api/auth/opaque/login/finish', parseAuthStep, {
+        method: 'POST',
+        body: JSON.stringify({ handle, ke3: proof ?? WRONG_PASSWORD_KE3, interaction: interaction ?? '' }),
+      }));
     } catch (err) {
       setError(errorMessage(err, 'Authentication failed'));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLegacyCodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      handleAuthStep(await apiJson('/api/auth/opaque/legacy/verify', parseAuthStep, {
+        method: 'POST', body: JSON.stringify({ upgrade: legacyTicket, code: legacyCode.trim(), interaction: interaction ?? '' }),
+      }));
+    } catch (err) {
+      setError(errorMessage(err, 'That code did not work'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAuthStep = (resp: ReturnType<typeof parseAuthStep>) => {
+    if (resp.mfaRequired) {
+      setMfaRequired(true);
+      setMfaToken(resp.mfaToken ?? '');
+      setMfaMethods(resp.mfaMethods);
+      if (resp.challengeId && resp.matchDigits) {
+        setChallengeId(resp.challengeId);
+        setMatchDigits(resp.matchDigits);
+      }
+      if (resp.mfaMethods.includes('webauthn') && (isPasskeySupported() || resp.mfaMethods.length === 1)) {
+        setMfaMode('webauthn');
+      } else if (resp.challengeId && resp.matchDigits) {
+        setMfaMode('push');
+      } else {
+        setMfaMode('totp');
+      }
+      const notice = unsentPushNotice(resp);
+      if (notice) setError(notice);
+    } else if (resp.success) {
+      finishLogin(resp.user, resp.restartAuthorization);
     }
   };
 
@@ -482,6 +536,19 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             )}
             {!interactionDetails?.requiresMFA && <button type="button" className="ky-auth-link" onClick={() => setMfaMode('recovery')}>Use a recovery code</button>}
           </div>
+        </form>
+      )}
+
+      {mfaRequired && mfaMode === 'legacy' && (
+        <form onSubmit={handleLegacyCodeSubmit}>
+          <h2>Check your email</h2>
+          <p className="ky-auth-note">Your sign-in is being upgraded so your password never reaches the server. To confirm it’s you, enter the eight-digit code we just emailed you. It expires in 10 minutes.</p>
+          <div className="ky-auth-field">
+            <label htmlFor="legacy-code">Eight-digit code</label>
+            <input id="legacy-code" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={8} className="ky-code-input"
+              placeholder="00000000" value={legacyCode} onChange={(e) => setLegacyCode(e.target.value)} autoFocus required />
+          </div>
+          <button type="submit" className="ky-auth-submit" disabled={loading || legacyCode.trim().length < 8}>{loading ? spinner : 'Continue'}</button>
         </form>
       )}
 
