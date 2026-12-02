@@ -8,6 +8,15 @@ import { ScanFace, RefreshCw, AlertCircle, LogIn } from 'lucide-react';
 import { AuthFrame } from './AuthFrame';
 import { hostedPasskeyLogin } from '../hostedPasskey';
 import { usePoW } from '../pow';
+import { opaqueLogin, parseKSF } from '../opaque';
+
+// 64 zero bytes: a KE3 that never verifies, sent when the envelope did not open.
+const WRONG_PASSWORD_KE3 = 'A'.repeat(86);
+
+function parseLoginStart(value: unknown) {
+  if (!isRecord(value) || typeof value.handle !== 'string' || typeof value.ke2 !== 'string') throw new Error('The server sent an unreadable answer.');
+  return { handle: value.handle, ke2: value.ke2, ksf: parseKSF(value.ksf) };
+}
 import { PoWCheck, heldButton } from './PoWCheck';
 
 interface LoginViewProps {
@@ -100,10 +109,19 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     setError(null);
 
     try {
-      const resp = await apiJson('/api/auth/login', parseAuthStep, {
+      // OPAQUE: the password never leaves this browser.
+      let handle = '';
+      const ke3 = await opaqueLogin(password, async (ke1) => {
+        const start = await apiJson('/api/auth/opaque/login/start', parseLoginStart, {
+          method: 'POST', body: JSON.stringify({ username, ke1 }), proof: loginPoW.take,
+        });
+        handle = start.handle;
+        return start;
+      });
+      // A wrong password still finishes, so the server answers and records it as usual.
+      const resp = await apiJson('/api/auth/opaque/login/finish', parseAuthStep, {
         method: 'POST',
-        body: JSON.stringify({ username, password, interaction: interaction ?? '' }),
-        proof: loginPoW.take,
+        body: JSON.stringify({ handle, ke3: ke3 ?? WRONG_PASSWORD_KE3, interaction: interaction ?? '' }),
       });
 
       if (resp.mfaRequired) {
