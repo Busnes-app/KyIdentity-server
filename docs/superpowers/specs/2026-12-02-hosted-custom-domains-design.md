@@ -164,21 +164,21 @@ for the domain. `removed` is final for that binding; adding the domain again is 
 When an org proves a domain (or a parent of a domain) that another org has bound:
 
 1. KyIdentity rechecks the old binding's TXT at once, under the `domain_claims` lock.
-2. If the old value is gone, the old binding stops sending and receiving immediately, its
+2. If the old value is definitively gone (section 1, Re-verification; a temporary error
+   changes nothing), the old binding stops sending and receiving immediately, its
    holder is told by mail, and after 72 h it becomes `removed` and the new org's binding
    becomes `verified`, provided the new proof still matches then.
 3. If both values are present, nothing changes and a staff case opens.
 
-The requester sees: "This domain is in use by another account. If it's yours, remove any other
-`_krotri-domain` values from your DNS and check again." Staff can end an old binding after
+The requester sees the same text for every domain that is not yet bound to them, whether or
+not another org holds it: "Checking. If this domain is yours, make sure the only
+`_krotri-domain` value in your DNS is the one shown here." So the page is not an oracle for
+which domains other orgs use. Staff can end an old binding after
 reviewing evidence (a registrar record, the old holder's consent), with step-up and a case
 reference. The new org starts with an empty namespace on that domain: no address, alias,
 suppression, mail or key moves with it.
 
-When a binding is removed or transferred, sign-in emails of the old org's members on that
-domain or its subdomains become unverified. Email-based reset to them is refused until the
-member verifies another address, and the holder is told. Otherwise the new owner of the domain
-could reset those accounts.
+Sign-in emails on a domain that changes hands are covered in section 5, Sign-in email.
 
 ## 2. The records shown to the customer
 
@@ -223,6 +223,12 @@ same or better preference); *Waiting for AWS* (DKIM CNAMEs right, SES not yet ve
 *Receiving only* or *Receiving and sending*, and why sending is off when it is. Checks run in
 KyIdentity's DNS checker with the same validating resolver and rate limits as the proof. Only
 the SES fields come from KyPost.
+
+**The resolver** is a dedicated validating resolver for these checks. It refuses to query
+nameservers on private, loopback, link-local or Krotri's own addresses (Unbound
+`private-address` and `do-not-query-address`), so a customer's NS records cannot point the
+checker into Krotri's network. Answers are cached for at most 60 s, and DNS answers are never
+logged with the token.
 
 ## 3. Sending
 
@@ -292,11 +298,19 @@ as org and cell pauses do now. Suppressions stay per account.
   receiving profile. H5's cross-cell routing (#824) does not apply: a custom-domain address
   carries no cell code, and the MX is already per cell. If the cell's replicas are unavailable,
   the MX host defers with `4xx`, as for suite addresses.
-- **At `RCPT TO`.** A domain known to be `removed`, or `lapsed` past its grace, is refused with
-  `550 5.7.1`. A domain the feed does not know is deferred with `451 4.4.0` while the feed copy
-  is older than 10 minutes, and refused with `550 5.7.1` otherwise, so a customer who sets MX
-  right after binding does not lose mail to feed lag. A replica still refuses an org whose cell
-  is not one of its `KY_CELLS` (C5).
+- **At `RCPT TO`.** KyPost polls the feed every 30 s.
+  - A domain known to be `removed`, or `lapsed` past its grace, is refused with `550 5.7.1`.
+  - A domain that is `pending` for an org in this cell is deferred with `451 4.7.0`: the
+    customer often sets MX before the proof completes, and its mail must not bounce.
+  - A domain the feed does not know triggers one coalesced feed refresh (at most once per 10 s
+    per replica, never once per domain, so spam to random domains cannot drive load onto
+    KyIdentity). If it is still unknown, it is refused with `550 5.7.1`.
+  - If the feed copy is older than 10 minutes, every custom domain is deferred with
+    `451 4.4.0`. A stale copy could still name a domain's previous org, and mail must never
+    land there after a transfer.
+  - A replica still refuses an org whose cell is not one of its `KY_CELLS` (C5).
+  - The portal shows the MX record as ready only after KyPost reports that the cell has the
+    binding.
 - **Resolving the recipient.** Use the existing `NativeAddressFor` rule on the ledger: an exact
   address, else the plus base. The ledger key becomes `(binding id, local part)` for a custom
   domain, so a later owner of the domain never matches an old org's rows. An unknown local part
@@ -348,12 +362,20 @@ refused at create, at confirm and at every send. When a domain is bound, existin
 records on it in other orgs are disabled. Otherwise SES would sign another org's mail with the
 domain owner's DKIM, and it would pass DMARC.
 
-**Sign-in email.** A member may sign in with an address on their org's custom domain, under the
-existing rules. It can never be a recovery contact: the hosted recovery design
-(`2026-11-30-hosted-onboarding-recovery-design.md`, section 2) already refuses every hosted
-domain, "including active custom hosted mail domains", through the authoritative domain policy.
-I2 makes the bound domains part of that policy, and the check fails closed when it is
-unavailable.
+**Sign-in email.** A sign-in email may not be on a bound custom domain, as it may not be on a
+suite domain. A Krotri-hosted address is controlled by whoever administers that domain's
+addresses, so a holder could take a member's address and reset their account through it, and
+a lost password would need the mailbox it protects. KyIdentity enforces this at every write of
+a sign-in email, through the same domain policy the hosted recovery design
+(`2026-11-30-hosted-onboarding-recovery-design.md`, section 2) uses to refuse hosted recovery
+contacts, "including active custom hosted mail domains". I2 adds the bound domains to that
+policy, and the check fails closed when it is unavailable.
+
+When a domain is bound, or a binding is removed or transferred, sign-in emails and recovery
+contacts on that domain or its subdomains, in any org, stop being used for email-based reset
+or recovery. The members keep signing in with their existing credentials. They and their
+holder are told to verify an outside address. Otherwise whoever controls the domain's mail
+after the change could reset those accounts.
 
 ## 6. Abuse
 
@@ -431,7 +453,7 @@ section.
 
 | # | Repo | PR | Size | Depends on |
 |---|---|---|---|---|
-| I1 | KyIdentity | `org_domains` and `domain_claims` migration (new version), domain normaliser with pinned PSL, platform list, challenge, proof, 24 h scheduler, states, reclaim, sign-in email unverification on removal, plan cap and trial gate derived from `orgs.plan` (as #367 does), portal and staff APIs, audit, rate limits | L (~1,500 lines with tests) | — |
+| I1 | KyIdentity | `org_domains` and `domain_claims` migration (new version), domain normaliser with pinned PSL, platform list, challenge, proof, 24 h scheduler, states, reclaim, refusal of sign-in emails on bound domains, email reset stopped on a binding change, plan cap and trial gate derived from `orgs.plan` (as #367 does), portal and staff APIs, audit, rate limits | L (~1,500 lines with tests) | — |
 | I2 | KyIdentity | `GET /api/suite/v1/org-domains` (KyPost only, filtered to the caller's cells, cursor and revision like `/api/suite/orgs`), `PUT /api/suite/v1/org-domains/{id}/mail-status` for SES status, and `native_address` and `sender_label` classification for custom domains | M (~700) | I1 |
 | P1 | KyPost | Feed consumer and per-cell domain registry keyed by binding ID; receiving profile, `RCPT TO` rules (including the feed-lag `451`), recipient resolution, implicit `postmaster@` and `abuse@`, with the C5 refusal tested for every credential type | M (~900) | I2 |
 | P2 | KyPost | SES reconcile loop (SESv2 identity with binding and cell tags, MAIL FROM, default configuration set, tag-checked delete), status report to I2, IAM policy in the cell docs | M (~800) | I2 |
@@ -492,3 +514,6 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
     cell's customer domains. The cost is one more account to run per cell.
 14. **Custom domains during the card-free trial?** *Recommended:* add, prove and receive during
     the trial; sending waits for the first settled payment.
+15. **May members sign in with an address on their own custom domain?** *Recommended:* no, as
+    on suite domains. The domain's administrator controls that mailbox, so it could reset the
+    member's account. Members sign in with an outside address and send from the custom one.
