@@ -159,7 +159,8 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
 	"Store.OpaqueRecord":    "pre-org sign-in: the record of the account being proven, by its unique id",
-	"Store.SetOpaqueRecord": "pre-org: the account's own org, read by its unique id under its own write lock",
+	"migrateOpaque":         "migration: adds users.credential_version for every org",
+	"migrateOpaquePostgres": "migration: adds users.credential_version for every org",
 
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",
