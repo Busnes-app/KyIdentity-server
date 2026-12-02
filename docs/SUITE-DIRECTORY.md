@@ -12,7 +12,9 @@ this file is the durable copy.
 
 HTTP Basic, `client_id:client_secret`, exactly as at the token endpoint
 (`client_secret_basic`). Only enabled confidential clients. A wrong or missing credential is
-`401 {"error":"invalid_client"}` with no hint which part failed. Rate limited per client.
+`401 {"error":"invalid_client"}` with no hint which part failed. Rate limited per client
+(1,000 burst, 100 a second across all of an app's calls to KyIdentity, shared by every
+replica); a missing or failed authentication is limited per address instead.
 Responses are `Cache-Control: no-store`.
 
 ## `GET /api/suite/apps`
@@ -170,7 +172,7 @@ delete, and never archive because a group is absent from a response. Client:
 ## `GET /api/suite/email-domains`
 
 The suite's mail domains, set by the administrator (staff on the hosted platform) under
-Administration › Suite settings. Same authentication, rate limits (per IP and per client) and
+Administration › Suite settings. Same authentication, rate limit and
 `no-store`.
 
 ```json

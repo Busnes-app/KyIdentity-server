@@ -88,6 +88,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = powAccount(r, req.Username)
+	if !h.middleware.allowLogin(r, req.Username) {
+		rateLimited(w)
+		return
+	}
 
 	ip := h.middleware.ClientIP(r)
 	ua := r.UserAgent()

@@ -25,6 +25,18 @@ import (
 // A single server records too, so the wording names no other replicas.
 var errReplicaConfig = errors.New("this server's configuration differs from the one recorded in the database by an earlier start")
 
+// exitReplicaConfig (EX_CONFIG) is a start refused because a shared setting differs from the
+// record, so a rollout can tell it from a crash (docs/RUNNING.md, Shared configuration).
+const exitReplicaConfig = 78
+
+// startRefusal is the one log line and the exit status of a refused start.
+func startRefusal(err error) (string, int) {
+	if errors.Is(err, errReplicaConfig) {
+		return fmt.Sprintf("Refusing to start (exit %d): %v", exitReplicaConfig, err), exitReplicaConfig
+	}
+	return "Refusing to start: " + err.Error(), 1
+}
+
 // keyDiffers is never accepted: every sealed secret opens only under the recorded key, so a
 // different one is the wrong file, not a rotation.
 const keyDiffers = "KYIDENTITY_ENCRYPTION_KEY differs from the key recorded by an earlier start. Supply that key; accept-replica-config never changes it, because every sealed secret opens only under it"
