@@ -51,9 +51,11 @@ func commandInstance(t *testing.T, pinned bool) (*config.Config, recoverykey.Pri
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, _, err := bootstrapAdmin(s, "admin", "", "test"); err != nil {
+	raw, _, err := bootstrapAdmin(s, "admin", "", "test")
+	if err != nil {
 		t.Fatal(err)
 	}
+	activate(t, s, raw)
 	var priv recoverykey.PrivateKey
 	if pinned {
 		if priv, err = recoverykey.Generate(); err != nil {

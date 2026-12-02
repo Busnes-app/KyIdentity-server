@@ -150,6 +150,12 @@ func legacyPassword(t *testing.T, srv *Server, path string, body any, post func(
 	if !ok {
 		return nil, false
 	}
+	// The session's account is not known here: upgrade any fixture whose legacy hash this is.
+	if users, err := srv.store.DefaultOrg().ListUsers(); err == nil {
+		for _, u := range users {
+			upgradeFixturePassword(t, srv, u.Username, password)
+		}
+	}
 	delete(fields, "password")
 	var refused *httptest.ResponseRecorder
 	ke3, err := testOpaque.Login([]byte(password), func(ke1 []byte) ([]byte, error) {
