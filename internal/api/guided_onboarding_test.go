@@ -120,7 +120,9 @@ func probeGuidedPasswordRoutes(t *testing.T, srv *Server, grant string) {
 		r.Header.Set("X-CSRF-Token", "csrf-fixture")
 		w := httptest.NewRecorder()
 		srv.httpServer.Handler.ServeHTTP(w, r)
-		if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		// No such route, or the global gate refuses the password field before routing (OPAQUE).
+		refused := w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "password_not_accepted")
+		if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed && !refused {
 			t.Errorf("POST /api/onboarding/%s took a password body: %d", path, w.Code)
 		}
 		if len(w.Result().Cookies()) != 0 {
