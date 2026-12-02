@@ -141,6 +141,7 @@ const (
 	LockExpiry
 	LockProvisioning
 	LockPrincipal
+	LockSignIn
 	lockCallerCount
 )
 
@@ -160,6 +161,8 @@ func (c LockCaller) String() string {
 		return "provisioning"
 	case LockPrincipal:
 		return "principal_write"
+	case LockSignIn:
+		return "sign_in"
 	default:
 		return "other"
 	}
@@ -170,10 +173,11 @@ type lockScope uint8
 const (
 	globalLock lockScope = iota
 	sharedAndOrgLock
+	sharedAndUserLock
 	lockScopeCount
 )
 
-var lockScopeNames = [...]string{"global", "shared_and_org"}
+var lockScopeNames = [...]string{"global", "shared_and_org", "shared_and_user"}
 
 var lockStats [lockCallerCount][lockScopeCount]struct {
 	attempts atomic.Uint64
@@ -256,23 +260,36 @@ func (c *conn) lock(ctx context.Context) error {
 	scope := globalLock
 	defer func() { recordLockWait(ctx, c.lockKey, scope, time.Since(start)) }()
 	orgs, _ := ctx.Value(writeOrgsKey{}).([]string)
+	user, isUser := ctx.Value(writeUserKey{}).(userScope)
 	args := []driver.NamedValue{{Ordinal: 1, Value: c.lockKey}}
-	if len(orgs) == 0 {
+	if len(orgs) == 0 && !isUser {
 		_, err := c.inner.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", args)
 		return err
 	}
 	scope = sharedAndOrgLock
 	keys := orgLockKeys(c.lockKey, orgs)
+	// The materialized barrier is read before evaluating the target expression.
+	// PostgreSQL evaluates the volatile lock calls after sorting by ordinality.
+	from, orgCTE, orgArgs := "barrier", "", []driver.NamedValue(nil)
+	if isUser {
+		// A principal's org key in shared mode, so org writers exclude it and other
+		// principals' writers in the org do not; then the principal keys.
+		scope, keys = sharedAndUserLock, userLockKeys(c.lockKey, user.keys)
+		if user.org != "" {
+			from, orgCTE = "org", `,
+ org AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($4::int, $5::int) FROM barrier)`
+			org := orgLockKeys(c.lockKey, []string{user.org})[0]
+			orgArgs = []driver.NamedValue{{Ordinal: 4, Value: int32(org >> 32)}, {Ordinal: 5, Value: int32(org)}}
+		}
+	}
 	hi, lo := make([]int32, len(keys)), make([]int32, len(keys))
 	for i, key := range keys {
 		hi[i], lo[i] = int32(key>>32), int32(key)
 	}
-	// The materialized barrier is read before evaluating the target expression.
-	// PostgreSQL evaluates the volatile lock calls after sorting by ordinality.
-	_, err := c.inner.ExecContext(ctx, `WITH barrier AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($1))
- SELECT pg_advisory_xact_lock(hi, lo) FROM barrier
- CROSS JOIN unnest($2::int[], $3::int[]) WITH ORDINALITY AS keys(hi, lo, ord) ORDER BY ord`,
-		append(args, driver.NamedValue{Ordinal: 2, Value: hi}, driver.NamedValue{Ordinal: 3, Value: lo}))
+	args = append(append(args, driver.NamedValue{Ordinal: 2, Value: hi}, driver.NamedValue{Ordinal: 3, Value: lo}), orgArgs...)
+	_, err := c.inner.ExecContext(ctx, `WITH barrier AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($1))`+orgCTE+`
+ SELECT pg_advisory_xact_lock(hi, lo) FROM `+from+`
+ CROSS JOIN unnest($2::int[], $3::int[]) WITH ORDINALITY AS keys(hi, lo, ord) ORDER BY ord`, args)
 	return err
 }
 

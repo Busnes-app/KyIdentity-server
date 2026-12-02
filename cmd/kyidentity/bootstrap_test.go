@@ -282,4 +282,3 @@ func TestFreshMultiTenantPostgresBootstrapsStaffOrg(t *testing.T) {
 		t.Fatalf("administrators passkey policy was not pinned: %+v", policies)
 	}
 }
-

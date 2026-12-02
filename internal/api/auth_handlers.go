@@ -97,6 +97,10 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		return
 	}
 	req.Username = powAccount(r, req.Username)
+	if !h.middleware.allowLogin(r, req.Username) {
+		rateLimited(w)
+		return
+	}
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
 	user, err := h.store.GetUserByUsername(req.Username)
 	if err != nil {
