@@ -230,21 +230,27 @@ never its `-wal` and `-shm` sidecars; a write-ahead log left over from the old d
 would be replayed into the restored one at first open, mixing two databases. Any other
 leftover file the capsule does not overwrite would survive too.
 
+The server image has no shell, so the file steps below run in a digest-pinned Alpine helper
+that mounts the service's volumes. `on_data` creates the (stopped) service container if
+`down` removed it, so the helper always finds the `kysignon_data` volume the service uses:
+
 ```bash
+helper=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+on_data() { docker compose create --no-recreate kyidentity-server >/dev/null &&
+  docker run --rm --volumes-from "$(docker compose ps -aq kyidentity-server)" "$@"; }
 docker compose down
-docker compose run --rm --no-deps --entrypoint sh kyidentity-server -c 'ls -A /data | wc -l'
+on_data "$helper" sh -c 'ls -A /data | wc -l'
 ```
 
 That must print `0`. If it does not, the old volume still holds data, and you keep a copy
 of it before anything else: it holds every change made after the capsule was sealed, and it
 is the only record Step 5 can walk. Create the destination yourself, mode 700, so the daemon
 does not create it world-readable; run the copy as root, as the copy-in below does, because
-the image's user cannot write a directory it does not own:
+the image's user cannot write a directory it does not own (the helper runs as root):
 
 ```bash
 mkdir -m 700 old-data
-docker compose run --rm --no-deps --user root -v "$PWD/old-data:/out" --entrypoint sh kyidentity-server \
-  -c 'cp -a /data/. /out/ && ls -A /out | wc -l'
+on_data -v "$PWD/old-data:/out" "$helper" sh -c 'cp -a /data/. /out/ && ls -A /out | wc -l'
 ```
 
 The count it prints must equal the count from the `/data` check above, and the command must
@@ -255,20 +261,19 @@ Only with the copy confirmed, remove the volume. This is irreversible:
 
 ```bash
 docker compose down -v
-docker compose run --rm --no-deps --entrypoint sh kyidentity-server -c 'ls -A /data | wc -l'
+on_data "$helper" sh -c 'ls -A /data | wc -l'
 ```
 
 With `0` confirmed, copy the restored files in and start:
 
 ```bash
-docker compose run --rm --no-deps --user root --entrypoint sh \
-  -v "$PWD/restored/data:/from:ro" kyidentity-server \
-  -c 'cp -a /from/. /data/ && chown -R kyidentity:kyidentity /data && chmod 600 /data/*'
+on_data -v "$PWD/restored/data:/from:ro" "$helper" \
+  sh -c 'cp -a /from/. /data/ && chown -R 100:101 /data && chmod 600 /data/*'
 docker compose up -d
 ```
 
-The one-off container mounts the same `kysignon_data` volume the service uses, so the copy
-lands where the server will read it, owned by the image's `kyidentity` user. Keep
+The helper mounts the same `kysignon_data` volume the service uses, so the copy lands where
+the server will read it, owned by the image's user (uid 100, gid 101). Keep
 `KYIDENTITY_ISSUER_URL` identical to the old deployment, from `config/kyidentity.json`: the RSA
 key, every OIDC client and every passkey are bound to it.
 
@@ -366,13 +371,13 @@ against the restored server.
    and the pairing are gone for good, on a server you just recovered. It sits beside the two
    files below; leave it there.
 
-   File form (the default). Stop the service, remove the signing key and the secret key, and
-   start; both are regenerated on start when missing:
+   File form (the default). Stop the service, remove the signing key and the secret key with
+   Step 3's `helper` and `on_data` (define them again in a new shell), and start; both are
+   regenerated on start when missing:
 
    ```bash
    docker compose down
-   docker compose run --rm --no-deps --user root --entrypoint sh kyidentity-server \
-     -c 'rm /data/jwt_rs256.key /data/secret.key && ls -A /data'
+   on_data "$helper" sh -c 'rm /data/jwt_rs256.key /data/secret.key && ls -A /data'
    docker compose up -d
    docker compose logs kyidentity-server | head -20
    ```

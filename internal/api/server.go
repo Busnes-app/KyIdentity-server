@@ -211,6 +211,7 @@ func (s *Server) routes() *http.ServeMux {
 	})))
 
 	if s.cfg.Tenancy == "multi" {
+		s.addGuidedRoutes(mux)
 		mux.HandleFunc("GET /api/auth/hosted-passkey/enabled", func(w http.ResponseWriter, _ *http.Request) {
 			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true})
 		})
@@ -374,6 +375,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/app-registry/{id}/roles/{roleId}/assignments/{kind}/{principal}", permAppGrants, orgRoute, true, http.HandlerFunc(adminH.SetAppRoleAssignment)},
 		{"DELETE", "/api/admin/app-registry/{id}/roles/{roleId}/assignments/{kind}/{principal}", permAppGrants, orgRoute, true, http.HandlerFunc(adminH.SetAppRoleAssignment)},
 		{"PUT", "/api/admin/app-registry/{id}/claims", permAdmin, platformRoute, true, http.HandlerFunc(adminH.SetAppClaimSettings)},
+		{"PUT", "/api/admin/app-registry/{id}/staff-org", permAdmin, staffOrgRoute, true, http.HandlerFunc(adminH.SetStaffOrgApp)},
 		{"GET", "/api/admin/scim-connectors", permRead, orgRoute, false, http.HandlerFunc(scimH.AdminList)},
 		{"PUT", "/api/admin/scim-connectors/{id}/hr", permAdmin, staffOrgRoute, true, http.HandlerFunc(s.configureHR)},
 		{"GET", "/api/admin/scim-connectors/{id}/hr", permRead, orgRoute, false, http.HandlerFunc(s.hrStatus)},
@@ -556,7 +558,7 @@ func (s *Server) routes() *http.ServeMux {
 	})
 
 	// Static Frontend SPA fallback handler
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	serveFrontend := func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 
 		// Check if requesting static asset file directly
@@ -593,6 +595,16 @@ func (s *Server) routes() *http.ServeMux {
 		// Serve minimal SPA bootstrap
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(defaultIndexHTML))
+	}
+	mux.HandleFunc("GET /", serveFrontend)
+	mux.HandleFunc("GET /onboarding", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Tenancy != "multi" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		serveFrontend(w, r)
 	})
 
 	return mux

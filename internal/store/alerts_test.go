@@ -648,7 +648,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN admin_since ` + colType); err != nil {
 		t.Fatal(err)
 	}
-	// And users.credential_version with opaque_records (version 29).
+	// And users.credential_version with opaque_records (version 30).
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`); err != nil {
 		t.Fatal(err)
 	}

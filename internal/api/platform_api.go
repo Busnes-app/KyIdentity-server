@@ -77,6 +77,7 @@ func (h *PlatformHandler) routes() http.Handler {
 	route := func(pattern, scope string, fn http.HandlerFunc) { mux.Handle(pattern, h.authenticate(scope, fn)) }
 	route("POST /platform/v1/orgs", store.ScopeOrgsWrite, h.nameWrite(h.createOrg(false)))
 	route("POST /platform/v1/orgs/passkey", store.ScopeOrgsWrite, h.nameWrite(h.createOrg(true)))
+	route("POST /platform/v1/orgs/onboarding", store.ScopeOrgsWrite, h.nameWrite(h.createGuidedOrg))
 	route("GET /platform/v1/orgs", store.ScopeOrgsRead, h.listOrgs)
 	route("GET /platform/v1/orgs/{id}", store.ScopeOrgsRead, h.getOrg)
 	route("PATCH /platform/v1/orgs/{id}", store.ScopeOrgsWrite, h.nameWrite(h.patchOrg))
@@ -354,6 +355,17 @@ func (h *PlatformHandler) createOrg(passkey bool) http.HandlerFunc {
 	}
 }
 
+func (h *PlatformHandler) createGuidedOrg(w http.ResponseWriter, r *http.Request) {
+	var req store.NewGuidedOrg
+	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
+		status, org, err := h.store.Platform().CreateGuidedOrg(tx, now, h.caller(r), req, crypto.HashSHA256(canonicalJSON(req)))
+		if errors.Is(err, store.ErrEmailInUse) || errors.Is(err, store.ErrMailboxDomain) {
+			err = store.ErrReservedName
+		}
+		return status, org, err
+	})
+}
+
 // canonicalJSON is the create request as decoded, so create_request_hash does not depend
 // on key order or spacing.
 func canonicalJSON(v any) string {
@@ -457,9 +469,10 @@ func (h *PlatformHandler) expireHosted(w http.ResponseWriter, r *http.Request) {
 		Revision    int64  `json:"revision"`
 		DeleteAfter int64  `json:"delete_after"`
 		ActivatedAt *int64 `json:"activated_at"`
+		CompletedAt *int64 `json:"onboarding_completed_at"`
 	}
 	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().ExpireHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.ActivatedAt, req.DeleteAfter)
+		o, err := h.store.Platform().ExpireHostedOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.ActivatedAt, req.CompletedAt, req.DeleteAfter)
 		return http.StatusOK, o, err
 	})
 }

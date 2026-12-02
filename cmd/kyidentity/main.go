@@ -53,8 +53,9 @@ const attestationSweepInterval = 24 * time.Hour
 
 // hostedCommands are the subcommands a hosted build runs. Each goes through config.Load, which
 // there refuses every mode but multi; the others would open a single-tenant install.
+// healthcheck (the image HEALTHCHECK) opens nothing: it only asks /readyz on loopback.
 var hostedCommands = []string{"platform-events", "platform-token", "bootstrap-admin", "backup-drill",
-	"export-capsule", "deposit", "accept-replica-config"}
+	"export-capsule", "deposit", "accept-replica-config", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
@@ -69,6 +70,11 @@ func main() {
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "healthcheck":
+			if err := healthcheck(); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "apply-setup":
 			if err := runSetup(os.Args[2:], os.Stdout); err != nil {
 				log.Fatal(err)

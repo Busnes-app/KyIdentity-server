@@ -1,7 +1,8 @@
 # Multi-stage build for KyIdentity Server
 
+# Builders run on the build host and cross-compile, so an arm64 image needs no emulation.
 # Compile the browser PQ helper from the same pinned module and Go toolchain.
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS pq-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS pq-builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
@@ -10,7 +11,7 @@ RUN mkdir -p web/.pq && GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -o 
     && cp "$(go list -m -f '{{.Dir}}' github.com/Busnes-app/ky-primitives)/xwing/testdata/vectors.json" web/.pq/vectors.json
 
 # Stage 1: Build React Frontend
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS frontend-builder
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
@@ -21,7 +22,8 @@ COPY --from=pq-builder /app/web/.pq ./.pq
 RUN node src/ky-ui/check-vendor.mjs && npx tsc -b && npx vite build
 
 # Stage 2: Build Go Binary with Embedded Frontend
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS backend-builder
+ARG TARGETOS=linux TARGETARCH
 WORKDIR /app
 RUN apk add --no-cache git ca-certificates tzdata
 COPY go.mod go.sum ./
@@ -32,24 +34,27 @@ COPY --from=frontend-builder /app/web/dist ./web/dist
 # -trimpath keeps the build directory out of the binary, so the same commit, Go version and
 # VERSION give the same bytes wherever it is built (docs/VERIFYING-RELEASES.md).
 ARG VERSION=
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags="-s -w -X github.com/Busnes-app/kyidentity-server/internal/appversion.release=${VERSION}" \
     -o /kyidentity ./cmd/kyidentity
 
-# Stage 3: Minimal Production Image
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -S kyidentity && adduser -S kyidentity -G kyidentity \
-    && mkdir -p /data /css /fonts \
-    && chown -R kyidentity:kyidentity /data /css /fonts
+# The directories the runtime image needs; it has no shell to make them with.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS dirs
+RUN mkdir -m 755 -p /out/data /out/css /out/fonts
 
+# Stage 3: Minimal Production Image. Distroless static: CA certificates, tzdata, no shell.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 WORKDIR /
+# uid 100, gid 101: the kyidentity system user the Alpine image had, which existing volumes
+# belong to. The directories are its; their contents stay root's, as before.
+COPY --from=dirs --chown=100:101 /out/ /
 COPY --from=backend-builder /kyidentity /usr/local/bin/kyidentity
 COPY css/ /css/
 COPY fonts/ /fonts/
 
-USER kyidentity:kyidentity
+USER 100:101
 VOLUME ["/data"]
 EXPOSE 5867
 
+HEALTHCHECK CMD ["/usr/local/bin/kyidentity", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/kyidentity"]

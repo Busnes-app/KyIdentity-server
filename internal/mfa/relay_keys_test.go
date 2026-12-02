@@ -49,14 +49,23 @@ func storedRelayKey(t *testing.T, keys RelayKeys, keyFile string) string {
 	if sealed == "" {
 		return ""
 	}
-	if bytes.Contains([]byte(sealed), []byte("key")) {
-		t.Fatalf("relay key stored unsealed: %q", sealed)
-	}
 	key, err := crypto.Open(relaySealKey, store.SealRelayKey, name, sealed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(key)
+}
+
+func TestStoredRelayKeyAcceptsBase64Collision(t *testing.T) {
+	const name = "relay.key"
+	const sealed = "v2:EzHVAyIreNaCj3AKUoXtgB6P0OgNKUMdh8gkeyG7YuwxnpzMSw=="
+	keys := relayKeyStore(t)
+	if ok, err := keys.SetRelayKey(name, sealed, 0); err != nil || !ok {
+		t.Fatalf("store sealed fixture: ok=%v err=%v", ok, err)
+	}
+	if got := storedRelayKey(t, keys, name); got != "relay-key" {
+		t.Fatal("sealed relay key did not round trip")
+	}
 }
 
 // brokenRelayKeys fails every store while fail is set.

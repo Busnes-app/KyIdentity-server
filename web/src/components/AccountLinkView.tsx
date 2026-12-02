@@ -15,19 +15,21 @@ export function parseRegistration(value: unknown) {
 }
 
 /**
- * The page an activation or reset link opens. Opening it spends nothing; only submitting
- * the form redeems the token, so a mail scanner that follows the link changes nothing.
+ * The page an activation or reset link opens, and the guided signup's password step (the
+ * onboarding grant). Opening it spends nothing; only submitting the form redeems the token,
+ * so a mail scanner that follows the link changes nothing.
  */
-export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ kind }) => {
-  const token = new URLSearchParams(window.location.search).get('token') ?? '';
+export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboarding_grant'; token?: string; onDone?: () => void }> = ({
+  kind, token = new URLSearchParams(window.location.search).get('token') ?? '', onDone,
+}) => {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   // Solved while the user chooses a password (pow.ts).
-  const pow = usePoW(kind === 'activation' ? 'activate' : 'reset', Boolean(token) && !done);
-  const title = kind === 'activation' ? 'Choose your password' : 'Choose a new password';
+  const pow = usePoW(kind === 'reset' ? 'reset' : 'activate', Boolean(token) && !done);
+  const title = kind === 'reset' ? 'Choose a new password' : 'Choose your password';
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,7 +49,7 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
         method: 'POST', body: JSON.stringify({ authority, ...registration }),
         proof: pow.take,
       });
-      setDone(true);
+      if (onDone) onDone(); else setDone(true);
     } catch (err) {
       setError(errorMessage(err, 'This link could not be used'));
     } finally {
@@ -79,7 +81,7 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
             <input id="confirm-password" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} minLength={12} required />
           </div>
           <PoWCheck state={pow.state} onRetry={pow.retry} />
-          <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(pow.blocked)}>{kind === 'activation' ? 'Activate account' : 'Set new password'}</button>
+          <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(pow.blocked)}>{kind === 'reset' ? 'Set new password' : kind === 'activation' ? 'Activate account' : 'Set password'}</button>
         </form>
       )}
     </AuthFrame>

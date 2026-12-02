@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -26,10 +27,10 @@ type opaqueAuthority struct {
 	// powPurpose is the proof of work register/finish requires ("" for none).
 	powPurpose string
 	// user is the account the token authorises, or "" for a dead or unknown token.
-	user func(r *http.Request, token string) (string, error)
-	// finish spends the token and stores record, registered under credential version next,
-	// in one transaction, then answers.
-	finish func(w http.ResponseWriter, r *http.Request, token string, record []byte, next int64)
+	user func(ctx context.Context, token string) (string, error)
+	// finish spends the token and stores record for user, registered under credential
+	// version next, in one transaction, then answers.
+	finish func(w http.ResponseWriter, r *http.Request, user, token string, record []byte, next int64)
 }
 
 type opaqueRegisterRequest struct {
@@ -81,12 +82,37 @@ var opaqueB64 = base64.RawURLEncoding
 func (s *Server) opaqueAuthorities(onboardH *OnboardingHandler) map[string]opaqueAuthority {
 	link := func(kind, purpose string) opaqueAuthority {
 		return opaqueAuthority{powPurpose: purpose,
-			user: func(_ *http.Request, token string) (string, error) { return s.store.AccountTokenUser(token, kind) },
-			finish: func(w http.ResponseWriter, r *http.Request, token string, record []byte, next int64) {
+			user: func(_ context.Context, token string) (string, error) { return s.store.AccountTokenUser(token, kind) },
+			finish: func(w http.ResponseWriter, r *http.Request, _, token string, record []byte, next int64) {
 				onboardH.redeem(w, r, kind, token, record, next)
 			}}
 	}
-	return map[string]opaqueAuthority{"activation": link("activation", "activate"), "reset": link("reset", "reset")}
+	return map[string]opaqueAuthority{"activation": link("activation", "activate"), "reset": link("reset", "reset"),
+		// Guided hosted signup (#363): the browser's onboarding grant sets the holder's first
+		// password; the holder stays pending until the remaining setup steps commit.
+		"onboarding_grant": {powPurpose: "activate", user: s.store.GuidedGrantUser, finish: s.finishGuidedRegistration}}
+}
+
+// finishGuidedRegistration stores the holder's record and spends the grant in one
+// transaction, then hands the browser the setup credential for the remaining steps.
+func (s *Server) finishGuidedRegistration(w http.ResponseWriter, r *http.Request, user, token string, record []byte, next int64) {
+	setup, err := s.store.RegisterGuidedCredential(r.Context(), user, token, opaque.Version, next, record)
+	if errors.Is(err, store.ErrNotFound) {
+		writeInvalidLink(w)
+		return
+	}
+	if errors.Is(err, store.ErrCredentialChanged) {
+		writeCredentialChanged(w)
+		return
+	}
+	if err != nil {
+		log.Printf("guided register/finish: %v", err)
+		stepUpInternalError(w)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: guidedCookie, Value: setup, Path: "/", MaxAge: int(store.GuidedSessionTTL.Seconds()),
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	writeGroupJSON(w, map[string]any{"success": true})
 }
 
 // addOpaqueRegisterRoutes mounts register/start and register/finish. The authority kind is
@@ -121,7 +147,7 @@ func (s *Server) addOpaqueRegisterRoutes(mux *http.ServeMux, preAuth func(http.H
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 				return
 			}
-			user, err := a.user(r, req.Authority.Token)
+			user, err := a.user(r.Context(), req.Authority.Token)
 			if err != nil {
 				log.Printf("opaque register/start: %v", err)
 				stepUpInternalError(w)
@@ -151,7 +177,7 @@ func (s *Server) addOpaqueRegisterRoutes(mux *http.ServeMux, preAuth func(http.H
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 				return
 			}
-			user, err := a.user(r, req.Authority.Token)
+			user, err := a.user(r.Context(), req.Authority.Token)
 			if err != nil {
 				log.Printf("opaque register/finish: %v", err)
 				stepUpInternalError(w)
@@ -166,7 +192,7 @@ func (s *Server) addOpaqueRegisterRoutes(mux *http.ServeMux, preAuth func(http.H
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 				return
 			}
-			a.finish(w, r, req.Authority.Token, record, next)
+			a.finish(w, r, user, req.Authority.Token, record, next)
 		}
 	})
 }

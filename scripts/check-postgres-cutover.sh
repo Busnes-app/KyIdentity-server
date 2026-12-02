@@ -35,7 +35,7 @@ offline=(-e PUSH_RELAY_URL= -e APNS_RELAY_URL= -e KYIDENTITY_ATTESTATION_STATUS_
 
 ready() { # container
   for _ in $(seq 1 60); do
-    if docker exec "$1" wget -q -O /dev/null http://localhost:5867/readyz 2>/dev/null; then
+    if docker exec "$1" /usr/local/bin/kyidentity healthcheck 2>/dev/null; then
       return 0
     fi
     sleep 1
@@ -43,8 +43,9 @@ ready() { # container
   return 1
 }
 
-# Runs the image with the volume read-only, for inspecting the SQLite file.
-inspect() { docker run --rm --network none -v "$volume:/data:ro" --entrypoint sh "$image" -c "$1"; }
+# The image has no shell: a pinned Alpine mounts the volume read-only to inspect the SQLite file.
+helper=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+inspect() { docker run --rm --network none -v "$volume:/data:ro" "$helper" sh -c "$1"; }
 
 docker network create --internal "$net" >/dev/null
 docker volume create "$volume" >/dev/null

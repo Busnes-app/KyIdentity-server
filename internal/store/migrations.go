@@ -48,7 +48,8 @@ var migrations = []migration{
 	{version: 26, name: "reserved_names", up: migrateReservedNames, pgUp: migrateReservedNamesPostgres},
 	{version: 27, name: "pow_spent", up: migratePoWSpent},
 	{version: 28, name: "login_spray", up: migrateLoginSpray},
-	{version: 29, name: "opaque", up: migrateOpaque, pgUp: migrateOpaquePostgres},
+	{version: 29, name: "guided_onboarding", up: migrateGuidedOnboarding, pgUp: migrateGuidedOnboardingPostgres},
+	{version: 30, name: "opaque", up: migrateOpaque, pgUp: migrateOpaquePostgres},
 }
 
 // migrateOAuthClientSigningAlg records the per-client JWS signing algorithm preference

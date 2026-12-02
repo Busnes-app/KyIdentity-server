@@ -162,6 +162,8 @@ var orgSQLAllowlist = map[string]string{
 	"Store.CredentialVersion": "pre-org registration: the version of the account a link or session already names, by its unique id",
 	"migrateOpaque":           "migration: adds users.credential_version for every org",
 	"migrateOpaquePostgres":   "migration: adds users.credential_version for every org",
+	"Store.GuidedGrantUser":   "pre-org: the indexed grant identifies exactly its own pending holder",
+	"Store.GuidedSetupLive":   "pre-org: the indexed setup credential identifies exactly its own pending holder",
 
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",
