@@ -343,17 +343,15 @@ func TestOfficeBudgetIsSharedThenFallsBackToThePerIPLimit(t *testing.T) {
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	freeze(srv)
-	malformed := func(peer string) int { // the limiter runs before the body is read
-		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader("{"))
+	seq := 0
+	attempt := func(peer string) int { // what Login spends once it has the account
+		seq++
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 		req.RemoteAddr = peer + ":41000"
-		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: "test-csrf"})
-		req.Header.Set("X-CSRF-Token", "test-csrf")
-		w := httptest.NewRecorder()
-		srv.httpServer.Handler.ServeHTTP(w, req)
-		if w.Code != http.StatusTooManyRequests && w.Code != http.StatusBadRequest {
-			t.Fatalf("malformed sign-in answered %d %s", w.Code, w.Body.String())
+		if !srv.middleware.allowLogin(req, fmt.Sprint("account-", seq)) {
+			return http.StatusTooManyRequests
 		}
-		return w.Code
+		return http.StatusBadRequest
 	}
 	const first, second = "203.0.113.5", "203.0.113.6"
 	for n := range officeBudget {
@@ -361,27 +359,27 @@ func TestOfficeBudgetIsSharedThenFallsBackToThePerIPLimit(t *testing.T) {
 		if n%2 == 1 {
 			peer = second
 		}
-		if code := malformed(peer); code == http.StatusTooManyRequests {
+		if code := attempt(peer); code == http.StatusTooManyRequests {
 			t.Fatalf("office request %d was throttled inside the office budget", n+1)
 		}
 	}
 	if got := officeExempted(srv); got != officeBudget {
 		t.Fatalf("exempted count %d, want %d", got, officeBudget)
 	}
-	for n := range 10 {
-		if code := malformed(first); code == http.StatusTooManyRequests {
+	for n := range loginAddressBurst {
+		if code := attempt(first); code == http.StatusTooManyRequests {
 			t.Fatalf("first office address throttled at per-IP attempt %d", n+1)
 		}
 	}
-	if code := malformed(first); code != http.StatusTooManyRequests {
+	if code := attempt(first); code != http.StatusTooManyRequests {
 		t.Fatalf("first office address past its budget and per-IP limit answered %d, want 429", code)
 	}
-	for n := range 10 {
-		if code := malformed(second); code == http.StatusTooManyRequests {
+	for n := range loginAddressBurst {
+		if code := attempt(second); code == http.StatusTooManyRequests {
 			t.Fatalf("second office address throttled by the first one's per-IP window at %d", n+1)
 		}
 	}
-	if code := malformed(second); code != http.StatusTooManyRequests {
+	if code := attempt(second); code != http.StatusTooManyRequests {
 		t.Fatalf("second office address answered %d past its per-IP limit, want 429", code)
 	}
 	if got := officeExempted(srv); got != officeBudget {

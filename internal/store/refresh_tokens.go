@@ -76,7 +76,7 @@ CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_jt
 // CreateRefreshFamily registers a family for a just-spent authorization code through the
 // same guard as its access token, plus its first token, in one transaction.
 func (s *Store) CreateRefreshFamily(f *RefreshFamily, authorizationCodeID, tokenHash string) error {
-	tx, err := s.beginUserWrite(f.UserID)
+	tx, err := s.beginSignInWrite(f.UserID)
 	if err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func (s *Store) RotateWorkstationRefreshToken(oldHash, clientID, newHash string,
 }
 
 func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *IssuedToken, slideTo time.Time) (*RefreshFamily, error) {
-	tx, err := s.beginRefreshWrite(oldHash)
+	tx, err := s.beginRefreshSignInWrite(oldHash)
 	if err != nil {
 		return nil, err
 	}
