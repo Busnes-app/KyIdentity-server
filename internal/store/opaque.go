@@ -14,7 +14,7 @@ import (
 // offline guess without the server's OPRF seed.
 const opaqueSchema = `
 CREATE TABLE IF NOT EXISTS opaque_records (
- org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL, version INTEGER NOT NULL, record TEXT NOT NULL, created_at BIGINT NOT NULL,
+ org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL, version BIGINT NOT NULL, record TEXT NOT NULL, created_at BIGINT NOT NULL,
  PRIMARY KEY (org_id, user_id),
  FOREIGN KEY (org_id, user_id) REFERENCES users(org_id, id) ON DELETE CASCADE
 );
