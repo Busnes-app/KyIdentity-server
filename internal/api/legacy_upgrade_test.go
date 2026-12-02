@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -161,49 +162,114 @@ func TestLegacyUpgradeNeedsTheFactor(t *testing.T) {
 	}
 }
 
+// mailedCodes captures the legacy mail, which goes out after the answer.
+func mailedCodes(t *testing.T, srv *Server) func() sentMail {
+	mails := make(chan sentMail, 16)
+	srv.legacy.mailer = func() (func(to, subject, body string) error, error) {
+		return func(to, subject, body string) error { mails <- sentMail{to, subject, body}; return nil }, nil
+	}
+	return func() sentMail {
+		t.Helper()
+		select {
+		case m := <-mails:
+			return m
+		case <-time.After(10 * time.Second):
+			t.Fatal("no mail")
+		}
+		return sentMail{}
+	}
+}
+
+func codeStep(t *testing.T, srv *Server, ip, username, password string) (string, *httptest.ResponseRecorder) {
+	t.Helper()
+	w := legacySignIn(t, srv, ip, username, password)
+	var out struct {
+		CodeRequired bool   `json:"codeRequired"`
+		Upgrade      string `json:"upgrade"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.CodeRequired {
+		return "", w
+	}
+	return out.Upgrade, w
+}
+
 // Without a factor, a code mailed to the verified address is the second proof.
 func TestLegacyUpgradeByMailedCode(t *testing.T) {
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	verifyEmail(t, f.srv, f.user)
-	var sent []sentMail
-	f.srv.legacy.mailer = func() (func(to, subject, body string) error, error) {
-		return func(to, subject, body string) error { sent = append(sent, sentMail{to, subject, body}); return nil }, nil
-	}
+	next := mailedCodes(t, f.srv)
 	openLegacyWindow(t, f.srv)
 
-	w := legacySignIn(t, f.srv, "198.51.100.1", f.user.Username, f.pass)
-	var out struct {
-		CodeRequired bool   `json:"codeRequired"`
-		Upgrade      string `json:"upgrade"`
+	upgrade, w := codeStep(t, f.srv, "198.51.100.1", f.user.Username, f.pass)
+	if upgrade == "" {
+		t.Fatalf("no code step: %d %s", w.Code, w.Body)
 	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.CodeRequired || len(sent) != 1 || sent[0].to != f.user.Email {
-		t.Fatalf("no code mailed: %d %s %v", w.Code, w.Body, sent)
-	}
-	code := regexp.MustCompile(`\b\d{8}\b`).FindString(sent[0].body)
-	if code == "" || strings.Contains(out.Upgrade, code) {
-		t.Fatalf("code: %q", code)
+	mail := next()
+	code := regexp.MustCompile(`\b\d{8}\b`).FindString(mail.body)
+	if mail.to != f.user.Email || code == "" || strings.Contains(upgrade, code) {
+		t.Fatalf("code mail: %+v", mail)
 	}
 	assertNotUpgraded(t, f.srv, f.user.ID, "before the code")
 	wrong := "00000000"
 	if code == wrong {
 		wrong = "11111111"
 	}
-	if w := anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": out.Upgrade, "code": wrong}); w.Code != http.StatusUnauthorized {
+	if w := anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": upgrade, "code": wrong}); w.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong code: %d %s", w.Code, w.Body)
 	}
 	assertNotUpgraded(t, f.srv, f.user.ID, "after a wrong code")
-	w = anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": out.Upgrade, "code": code})
+	w = anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": upgrade, "code": code})
 	if w.Code != http.StatusOK || !slices.ContainsFunc(w.Result().Cookies(), func(c *http.Cookie) bool { return c.Name == "kyidentity_session" && c.Value != "" }) {
 		t.Fatalf("right code: %d %s", w.Code, w.Body)
 	}
 	assertUpgraded(t, f.srv, f.user.ID, 1)
-	if len(sent) != 2 || !strings.Contains(sent[1].subject, "upgraded") {
-		t.Fatalf("no upgrade notice: %v", sent)
+	if notice := next(); !strings.Contains(notice.subject, "upgraded") {
+		t.Fatalf("no upgrade notice: %+v", notice)
 	}
 	// The same ticket does not upgrade twice.
-	if w := anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": out.Upgrade, "code": code}); w.Code != http.StatusConflict {
+	if w := anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": upgrade, "code": code}); w.Code != http.StatusConflict {
 		t.Fatalf("replayed upgrade: %d %s", w.Code, w.Body)
+	}
+}
+
+// Wrong codes count for the account from every address, so one ticket can't be guessed
+// from many; and an account gets at most three codes an hour, however the ticket is replayed.
+func TestLegacyCodeGuessesAndMailAreBounded(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	verifyEmail(t, f.srv, f.user)
+	next := mailedCodes(t, f.srv)
+	openLegacyWindow(t, f.srv)
+	upgrade, w := codeStep(t, f.srv, "198.51.100.1", f.user.Username, f.pass)
+	if upgrade == "" {
+		t.Fatalf("no code step: %d %s", w.Code, w.Body)
+	}
+	code := regexp.MustCompile(`\b\d{8}\b`).FindString(next().body)
+	wrong := "00000000"
+	if code == wrong {
+		wrong = "11111111"
+	}
+	for i := range 10 {
+		anonPostFrom(t, f.srv, fmt.Sprintf("203.0.113.%d", i+1), "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": upgrade, "code": wrong})
+	}
+	if w := anonPostFrom(t, f.srv, "203.0.113.99", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": upgrade, "code": code}); w.Code == http.StatusOK {
+		t.Fatal("ten wrong codes from ten addresses still let the right one through")
+	}
+	assertNotUpgraded(t, f.srv, f.user.ID, "after spread guesses")
+
+	g, cleanup2 := newStepUpFixture(t)
+	defer cleanup2()
+	verifyEmail(t, g.srv, g.user)
+	mailedCodes(t, g.srv)
+	openLegacyWindow(t, g.srv)
+	for i := range 3 {
+		if up, w := codeStep(t, g.srv, fmt.Sprintf("198.51.100.%d", 10+i), g.user.Username, g.pass); up == "" {
+			t.Fatalf("code %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if up, w := codeStep(t, g.srv, "198.51.100.20", g.user.Username, g.pass); up != "" || w.Code != http.StatusTooManyRequests {
+		t.Fatalf("a fourth code within the hour: %d %s", w.Code, w.Body)
 	}
 }
 

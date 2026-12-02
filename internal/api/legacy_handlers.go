@@ -209,14 +209,17 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 			user, reason = nil, why
 		}
 	}
+	// The same read and MAC for every name, so timing tells no account from an unknown one.
+	id := ""
 	if user != nil {
-		if _, _, verifier, err = h.store.LegacyCredential(user.ID); err != nil {
-			stepUpInternalError(w)
-			return
-		}
-		if verifier == "" || subtle.ConstantTimeCompare([]byte(store.LegacyVerifier(h.legacy.verifier, hraw)), []byte(verifier)) != 1 {
-			user = nil
-		}
+		id = user.ID
+	}
+	if _, _, verifier, err = h.store.LegacyCredential(id); err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if mac := store.LegacyVerifier(h.legacy.verifier, hraw); user != nil && (verifier == "" || subtle.ConstantTimeCompare([]byte(mac), []byte(verifier)) != 1) {
+		user = nil
 	}
 	if user == nil {
 		h.audit.Observe("auth.login", "", l.Account, "", "user", ip, ua, "failure", map[string]any{"reason": reason, "legacy": true})
@@ -311,6 +314,11 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 		}
 		h.afterPrimary(w, r, user, req.Interaction, sealed)
 	case "email":
+		// Codes per account, whichever address asks: a replayed ticket can't mail a stream.
+		if !h.middleware.allowRateLimit("legacy_code:"+user.ID, 3, 3.0/3600) {
+			rateLimited(w)
+			return
+		}
 		code, err := crypto.GenerateRandomPIN(8)
 		if err != nil {
 			stepUpInternalError(w)
@@ -323,17 +331,23 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 			return
 		}
 		send, err := h.legacy.mailer()
-		if err == nil && send != nil {
-			err = send(user.Email, "Your sign-in code",
-				"Your one-time code to finish signing in is "+code+". It expires in 10 minutes.\n\nIf this wasn't you, change your password: someone knows it.")
-		}
 		if err != nil || send == nil {
-			log.Printf("legacy upgrade: mailing the code to %s: %v", user.ID, err)
+			log.Printf("legacy upgrade: no mail for the code to %s: %v", user.ID, err)
 			writeAPIError(w, http.StatusServiceUnavailable, "mail_failed", "The code could not be sent. Try again later.")
 			return
 		}
-		h.audit.Observe("auth.legacy_code_sent", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 		writeStepUpJSON(w, map[string]any{"codeRequired": true, "upgrade": sealed})
+		// After the answer: a slow relay never holds the request.
+		ip, ua := h.middleware.ClientIP(r), r.UserAgent()
+		goDB(r.Context(), func() {
+			outcome := "success"
+			if err := send(user.Email, "Your sign-in code",
+				"Your one-time code to finish signing in is "+code+". It expires in 10 minutes.\n\nIf this wasn't you, change your password: someone knows it."); err != nil {
+				log.Printf("legacy upgrade: mailing the code to %s: %v", user.ID, err)
+				outcome = "failure"
+			}
+			h.audit.Observe("auth.legacy_code_sent", user.ID, user.Username, user.ID, "user", ip, ua, outcome, nil)
+		})
 	default:
 		writeAPIError(w, http.StatusForbidden, "reset_required", "Your password needs to be set again. Ask your administrator for a reset link.")
 	}
@@ -374,14 +388,21 @@ func (h *AuthHandler) LegacyVerify(w http.ResponseWriter, r *http.Request) {
 		legacyTicketInvalid(w)
 		return
 	}
+	accountLocked, err := h.store.IsAccountLocked(user.ID, "")
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
 	if why, err := h.loginRefusal(user, source); err != nil {
 		stepUpInternalError(w)
 		return
-	} else if why != "" {
+	} else if why != "" || accountLocked {
 		writeAPIError(w, http.StatusTooManyRequests, "account_locked", "Too many failed attempts. Try again later.")
 		return
 	}
-	attempts, err := h.store.ReserveFailedLogin(user.ID, source)
+	// A wrong code comes from someone who knew the old hash, so it counts for the account from
+	// every address, as a wrong second factor does: a ticket can't be guessed from many.
+	attempts, err := h.store.ReserveFailedLogin(user.ID, "")
 	if err != nil {
 		stepUpInternalError(w)
 		return
@@ -421,9 +442,11 @@ func (h *AuthHandler) legacyUpgraded(r *http.Request, user *store.User) {
 		return
 	}
 	if send, err := h.legacy.mailer(); err == nil && send != nil {
-		if err := send(user.Email, "Your sign-in was upgraded",
-			"Your password now signs you in without KyIdentity ever receiving it. Nothing changes in how you sign in.\n\nIf this wasn't you, change your password and tell your administrator."); err != nil {
-			log.Printf("legacy upgrade: notice to %s: %v", user.ID, err)
-		}
+		goDB(r.Context(), func() {
+			if err := send(user.Email, "Your sign-in was upgraded",
+				"Your password now signs you in without KyIdentity ever receiving it. Nothing changes in how you sign in.\n\nIf this wasn't you, change your password and tell your administrator."); err != nil {
+				log.Printf("legacy upgrade: notice to %s: %v", user.ID, err)
+			}
+		})
 	}
 }
