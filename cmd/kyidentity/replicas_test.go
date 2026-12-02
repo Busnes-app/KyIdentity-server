@@ -245,22 +245,38 @@ func TestHousekeepingPurgesOnEveryReplicaAtOnce(t *testing.T) {
 	}
 }
 
-// Restarts racing on one data directory while the first administrator is still pending each
-// issue a link, which retires the one before. The file must still hold the live one.
+// A restart that has issued its link but not yet written it, while another restart issues
+// (retiring the first) and writes: without the lock the first then overwrites the live link
+// with its retired one. The lock makes the second wait, so the file holds the live link.
 func TestConcurrentRestartsLeaveALiveLink(t *testing.T) {
-	for round := range 5 {
-		dir := t.TempDir()
-		stores := handles(t, filepath.Join(dir, "test.db"), 8)
-		if err := bootstrapOnStart(stores[0], "admin", "", dir, "https://id.example.test", false); err != nil {
+	dir := t.TempDir()
+	stores := handles(t, filepath.Join(dir, "test.db"), 2)
+	if err := bootstrapOnStart(stores[0], "admin", "", dir, "https://id.example.test", false); err != nil {
+		t.Fatal(err)
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	beforeFirstRunWrite = func() { once.Do(func() { close(held); <-release }) }
+	t.Cleanup(func() { beforeFirstRunWrite = func() {} })
+	first := make(chan error, 1)
+	go func() { first <- bootstrapOnStart(stores[0], "admin", "", dir, "https://id.example.test", false) }()
+	<-held
+	second := make(chan error, 1)
+	go func() { second <- bootstrapOnStart(stores[1], "admin", "", dir, "https://id.example.test", false) }()
+	select { // without the lock the second finishes while the first is held
+	case err := <-second:
+		close(release)
+		if err != nil {
 			t.Fatal(err)
 		}
-		for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error {
-			return bootstrapOnStart(s, "admin", "", dir, "https://id.example.test", false)
-		}) {
-			if err != nil {
-				t.Fatalf("round %d, restart %d: %v", round, i, err)
-			}
+	case <-time.After(2 * time.Second):
+		close(release)
+		if err := <-second; err != nil {
+			t.Fatal(err)
 		}
-		activate(t, stores[0], linkToken(t, dir))
 	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	activate(t, stores[0], linkToken(t, dir))
 }

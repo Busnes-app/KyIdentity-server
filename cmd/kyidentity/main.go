@@ -527,6 +527,7 @@ func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerU
 	if err != nil || raw == "" {
 		return err
 	}
+	beforeFirstRunWrite()
 	linkFile, err := writeFirstRunLink(dataDir, username, activationLink(issuerURL, raw))
 	if err != nil {
 		return err
@@ -538,6 +539,10 @@ func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerU
 	}
 	return nil
 }
+
+// beforeFirstRunWrite runs between issuing the first-run link and writing it; a test holds a
+// start there to check the lock.
+var beforeFirstRunWrite = func() {}
 
 // lockFirstRun holds an exclusive lock on the data directory's first-run lock file.
 func lockFirstRun(dataDir string) (func(), error) {
