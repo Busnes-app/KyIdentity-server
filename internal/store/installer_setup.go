@@ -96,6 +96,7 @@ func OpenInstallerStore(path string, inspect bool) (*Store, error) {
 	q.Set("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Set("_txlock", "immediate")
+	q.Set("_timezone", "UTC")
 	if inspect {
 		q.Set("mode", "ro")
 		q.Set("_txlock", "deferred")
