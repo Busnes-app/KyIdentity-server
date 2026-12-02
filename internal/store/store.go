@@ -923,7 +923,8 @@ func (o *OrgStore) CreateUserWithSyncEvents(u *User, audit *AuditEvent) error {
 // CreateBootstrapAdmin is for the local startup/CLI only. Its fixed operator labels
 // do not grant an exception to a network caller or to a sign-in address.
 func (o *OrgStore) CreateBootstrapAdmin(u *User, audit *AuditEvent) error {
-	if u.Role != "admin" || u.Status != "active" || u.Pending || u.PasswordHash == "" {
+	// Pending and without a password: its activation link sets one over OPAQUE.
+	if u.Role != "admin" || u.Status != "disabled" || !u.Pending || u.PasswordHash != "" {
 		return ErrStaffOnly
 	}
 	return o.createUserWithSyncEvents(u, audit, true)
