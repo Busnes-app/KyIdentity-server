@@ -67,7 +67,9 @@ func newSQLite(dbPath string) (*Store, error) {
 	// IMMEDIATE: a deferred transaction that reads and then writes cannot wait out a
 	// concurrent writer and fails with SQLITE_BUSY at the upgrade instead, which the
 	// dispatcher, the reconcile worker and request handlers would otherwise hit.
-	dsn := fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_txlock=immediate", dbPath)
+	// _timezone=UTC writes every time in UTC: SQLite compares stored times as text, so a
+	// time in another zone (a non-UTC server's time.Now()) sorts wrong against them.
+	dsn := fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_txlock=immediate&_timezone=UTC", dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
@@ -102,7 +104,7 @@ func newSQLite(dbPath string) (*Store, error) {
 	}
 	// A second :memory: connection would be a different, empty database.
 	if dbPath != ":memory:" {
-		rdb, err := sql.Open("sqlite", fmt.Sprintf("%s?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=query_only(1)", dbPath))
+		rdb, err := sql.Open("sqlite", fmt.Sprintf("%s?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=query_only(1)&_timezone=UTC", dbPath))
 		if err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("failed to open sqlite read pool: %w", err)
