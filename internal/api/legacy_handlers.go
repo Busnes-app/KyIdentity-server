@@ -452,7 +452,7 @@ func (h *AuthHandler) LegacyVerify(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) sessionAfterFactor(w http.ResponseWriter, r *http.Request, user *store.User, evidence store.AuthenticationEvidence, token *store.MFAToken) {
 	if token.LegacyUpgrade != "" {
 		pending, ok := h.legacy.pending(token.LegacyUpgrade, user.ID)
-		if !ok {
+		if !ok || !h.legacy.open() { // the window may have closed since the token was issued
 			http.Error(w, `{"error":"invalid_mfa_token","error_description":"Second-factor token is invalid or expired"}`, http.StatusUnauthorized)
 			return
 		}

@@ -392,3 +392,23 @@ func TestLegacyFinishAnswersAreBoundedPerAccount(t *testing.T) {
 		t.Fatalf("a sixth answer within the hour: %d %s", w.Code, w.Body)
 	}
 }
+
+// An upgrade the window allowed at legacy/upgrade does not complete once it has closed.
+func TestLegacyUpgradeStopsWhenTheWindowCloses(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	secret := enrolTOTP(t, f)
+	openLegacyWindow(t, f.srv)
+	w := legacySignIn(t, f.srv, "198.51.100.1", f.user.Username, f.pass)
+	var mfa struct {
+		MFAToken string `json:"mfaToken"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &mfa) != nil || mfa.MFAToken == "" {
+		t.Fatalf("no factor step: %d %s", w.Code, w.Body)
+	}
+	f.srv.SetLegacyWindow(time.Time{})
+	if w := anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/mfa/totp/verify", map[string]string{"mfaToken": mfa.MFAToken, "code": testTOTPCode(t, secret)}); w.Code == http.StatusOK {
+		t.Fatalf("the upgrade completed after the window closed: %s", w.Body)
+	}
+	assertNotUpgraded(t, f.srv, f.user.ID, "after the window closed")
+}
