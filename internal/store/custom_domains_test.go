@@ -182,13 +182,20 @@ func TestCustomDomainRefusals(t *testing.T) {
 	}
 	for _, d := range []string{"krotrimail.com", "mail.krotrimail.com", "krotri.com", "suite.example.net", "eu.suite.example.net",
 		"krotri-mail.com", "krotrimai1.net", "paypal-billing.com", "micr0soft.org", "mіcrosoft.com", "zentri-support.co.uk",
-		"pаypal.com" /* Cyrillic а */, "аcme.com" /* Cyrillic а beside Latin */} {
+		"pаypal.com" /* Cyrillic а */, "аcme.com" /* Cyrillic а beside Latin */, "mail.ups.com", "ups.co.uk"} {
 		if _, err := f.add(org, h, d); !errors.Is(err, ErrDomainUnavailable) && !isInput(err) {
 			t.Errorf("%s: %v", d, err)
 		}
 	}
-	for _, d := range []string{"acme-support.com", "metcalfe.co.uk"} {
+	for _, d := range []string{"acme-support.com", "metcalfe.co.uk", "groups.com"} {
 		f.mustAdd(org, h, d)
+	}
+	// A staff addition is exact, and still matches one label of a longer name.
+	if _, err := f.s.Platform().EditNameRule(context.Background(), f.staff, "", "", "Acmecorp", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.add(org, h, "shop.acmecorp.net"); !errors.Is(err, ErrDomainUnavailable) {
+		t.Errorf("addition on one label: %v", err)
 	}
 }
 
@@ -319,6 +326,15 @@ func TestCustomDomainBindAndReclaim(t *testing.T) {
 	if _, err := f.s.db.Exec(`UPDATE org_domains SET release_at=? WHERE org_id=? AND id=?`, time.Now().Add(-time.Second).Unix(), a, da.ID); err != nil {
 		t.Fatal(err)
 	}
+	// A temporary DNS failure in the pass that ends the old binding does not stall the transfer.
+	f.dns.fail(db.RecordName, dnscheck.Temporary)
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil {
+		t.Fatal(err)
+	}
+	if f.state(a, da.ID) != DomainRemoved || f.state(b, db.ID) != DomainPending {
+		t.Fatalf("after release with DNS down: a %s, b %s", f.state(a, da.ID), f.state(b, db.ID))
+	}
+	f.dns.set(db.RecordName, db.RecordText)
 	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil {
 		t.Fatal(err)
 	}
@@ -500,5 +516,52 @@ func TestCustomDomainRemovalAndErasure(t *testing.T) {
 	staffList, err := f.s.Platform().StaffListDomains(ctx, f.staff, "", &AuditEvent{ActorID: f.admin.ID})
 	if err != nil || len(staffList) != 0 {
 		t.Fatalf("staff list: %v %v", staffList, err)
+	}
+}
+
+// Revoking the override that admitted a lookalike stops its binding at once, and no later
+// proof, by the holder or the scheduler, restores it.
+func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	p := f.s.Platform()
+	actor := &AuditEvent{ActorID: f.admin.ID}
+	org, h := f.org("revoked")
+	id, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: org, Domain: "paypal-billing.com", Reason: "Registered trading name", Case: "case-2"}, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := f.mustAdd(org, h, "paypal-billing.com")
+	f.publish(d)
+	if got, err := f.verify(org, h, d); err != nil || got.State != DomainVerified {
+		t.Fatalf("bind with override: %+v %v", got, err)
+	}
+	if err := p.RevokeDomainOverride(ctx, f.staff, id, actor); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.state(org, d.ID); st != DomainLapsed {
+		t.Fatalf("revocation left the binding %s", st)
+	}
+	if got, err := f.verify(org, h, d); err != nil || got.State != DomainLapsed {
+		t.Fatalf("manual proof restored it: %+v %v", got, err)
+	}
+	f.backdate(org, d.ID, "checked_at", 25*time.Hour)
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil || f.state(org, d.ID) != DomainLapsed {
+		t.Fatalf("scheduled proof restored it: %s %v", f.state(org, d.ID), err)
+	}
+	// The same holds when the override row goes some other way: a verified binding whose
+	// admission fails at its next proof lapses then.
+	other, oh := f.org("revoked-other")
+	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: other, Domain: "g00gle-shop.com", Reason: "Trading name", Case: "case-3"}, actor); err != nil {
+		t.Fatal(err)
+	}
+	d2 := f.mustAdd(other, oh, "g00gle-shop.com")
+	f.publish(d2)
+	f.verify(other, oh, d2)
+	if _, err := f.s.db.Exec(`DELETE FROM org_domain_overrides WHERE org_id=?`, other); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.verify(other, oh, d2); got.State != DomainLapsed {
+		t.Fatalf("proof without its override kept the binding %s", got.State)
 	}
 }

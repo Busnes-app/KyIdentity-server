@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS org_domains (
  state TEXT NOT NULL CHECK (state IN ('pending','verified','lapsed','releasing','removed')),
  token TEXT NOT NULL UNIQUE, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL,
  checked_at BIGINT NOT NULL DEFAULT 0, verified_at BIGINT, miss_at BIGINT, temp_since BIGINT,
- lapsed_at BIGINT, release_at BIGINT, ended_at BIGINT
+ lapsed_at BIGINT, release_at BIGINT, ended_at BIGINT, reclaim_at BIGINT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS org_domains_bound ON org_domains(domain) WHERE state IN ('verified','lapsed','releasing');
 CREATE UNIQUE INDEX IF NOT EXISTS org_domains_open ON org_domains(org_id,domain) WHERE state IN ('pending','verified','lapsed','releasing');
@@ -198,23 +198,28 @@ func domainLookalike(tx *sql.Tx, org, domain string) ([]string, error) {
 	if err != nil {
 		return nil, InputError("not a domain that can be added")
 	}
-	keys, err := reservedKeys(unicodeName)
-	if err != nil {
-		return nil, err
-	}
 	policy, err := loadNamePolicy(tx, org)
 	if err != nil {
 		return nil, err
 	}
+	// The whole name (labels run together) and each label on its own, so an exact rule
+	// such as "ups" or a staff addition still matches one label of mail.ups.example.
+	labels := strings.Split(unicodeName, ".")
 	var ids []string
-	for _, rules := range [][]reservedRule{reservedDefaults, policy.additions} {
-		for _, rule := range rules {
-			if !strings.HasPrefix(rule.id, "role:") && matchReserved(keys, rule) {
-				ids = append(ids, rule.id)
+	for _, part := range append([]string{unicodeName}, labels...) {
+		keys, err := reservedKeys(part)
+		if err != nil {
+			return nil, err
+		}
+		for _, rules := range [][]reservedRule{reservedDefaults, policy.additions} {
+			for _, rule := range rules {
+				if !strings.HasPrefix(rule.id, "role:") && matchReserved(keys, rule) {
+					ids = append(ids, rule.id)
+				}
 			}
 		}
 	}
-	for _, label := range strings.Split(unicodeName, ".") {
+	for _, label := range labels {
 		if !scriptsAllowed(label) {
 			ids = append(ids, "script:mixed")
 			break
@@ -615,6 +620,13 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		return nil, nil
 	}
 	if matched {
+		// A proof is not enough on its own: the binding must still pass admission (an
+		// override revoked, the platform list or another org's parent binding since).
+		if _, err := admitNameTx(tx, org, r.domain, id, now); errors.Is(err, ErrDomainUnavailable) {
+			return refuseBindingTx(tx, r, actor, now)
+		} else if err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(`UPDATE org_domains SET state='verified',miss_at=NULL,temp_since=NULL,lapsed_at=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
 			return nil, err
 		}
@@ -651,6 +663,18 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		"We could no longer find the Krotri verification record for "+r.domain+" in its DNS. Sending from it is paused. Put the record back to resume, or remove the domain.")
 }
 
+// refuseBindingTx lapses a verified binding that no longer passes admission, at once, and
+// keeps a lapsed one lapsed; the 30-day end follows as for any lapse.
+func refuseBindingTx(tx *sql.Tx, r *domainRow, actor *AuditEvent, now time.Time) ([]DomainNotice, error) {
+	if r.state != DomainVerified {
+		return nil, nil
+	}
+	if _, err := tx.Exec(`UPDATE org_domains SET state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
+		return nil, err
+	}
+	return nil, domainAudit(tx, r.org, r.id, "custom_domain.refused", actor, map[string]any{"domain": r.domain}, now)
+}
+
 // bindTx binds a pending row whose proof matched, or starts the reclaim flow when another
 // org holds the same name.
 func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now time.Time) ([]DomainNotice, error) {
@@ -674,6 +698,10 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 			return nil, err
 		}
 		if err := domainAudit(tx, r.org, r.id, "custom_domain.reclaim_started", actor, map[string]any{"domain": r.domain}, now); err != nil {
+			return nil, err
+		}
+		// The scheduler keeps rechecking this challenge until it binds or expires.
+		if _, err := tx.Exec(`UPDATE org_domains SET reclaim_at=? WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 			return nil, err
 		}
 		return holderNotice(tx, otherOrg, "Your domain "+r.domain+" is being claimed",
@@ -761,7 +789,6 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 	if err != nil {
 		return nil, err
 	}
-	var reclaimed []string
 	for _, p := range ended {
 		var domain, state string
 		if err := tx.QueryRow(`SELECT domain,state FROM org_domains WHERE org_id=? AND id=?`, p[0], p[1]).Scan(&domain, &state); err != nil {
@@ -775,13 +802,13 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 				return nil, err
 			}
 		}
-		if state == DomainReleasing {
-			reclaimed = append(reclaimed, domain)
-		}
 	}
+	// A reclaim challenge is retried every pass once the old binding has ended, until it
+	// binds or expires, so one temporary DNS failure cannot stall the transfer.
 	due, err := domainPairs(tx, `SELECT org_id,id FROM org_domains WHERE state IN ('verified','lapsed') AND (checked_at<=? OR miss_at IS NOT NULL AND checked_at<=?)
- UNION ALL SELECT org_id,id FROM org_domains WHERE state='pending' AND domain IN (?`+strings.Repeat(",?", max(len(reclaimed), 1)-1)+`)
- ORDER BY 2 LIMIT ?`, append(append([]any{now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix()}, anySlice(reclaimed, "")...), limit)...)
+ UNION ALL SELECT org_id,id FROM org_domains d WHERE d.state='pending' AND d.reclaim_at IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM org_domains o WHERE o.domain=d.domain AND o.org_id<>d.org_id AND o.state='releasing')
+ ORDER BY 2 LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -797,17 +824,6 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 		notices = append(notices, n...)
 	}
 	return notices, nil
-}
-
-func anySlice(in []string, empty string) []any {
-	if len(in) == 0 {
-		return []any{empty}
-	}
-	out := make([]any, len(in))
-	for i, v := range in {
-		out[i] = v
-	}
-	return out
 }
 
 func domainPairs(tx *sql.Tx, query string, args ...any) ([][2]string, error) {
@@ -931,8 +947,8 @@ func (p *PlatformStore) GrantDomainOverride(ctx context.Context, staff OrgID, in
 	return id, tx.Commit()
 }
 
-// RevokeDomainOverride withdraws a grant. A binding it admitted is not ended here; its
-// next proof needs a current override and fails without one.
+// RevokeDomainOverride withdraws a grant. A verified binding it admitted lapses at once
+// (sending stops); every later proof needs a current override and keeps it lapsed.
 func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, id string, actor *AuditEvent) error {
 	tx, err := p.s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -950,8 +966,24 @@ func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, i
 	if err != nil {
 		return err
 	}
+	var binding sql.NullString
+	if err := tx.QueryRow(`SELECT binding_id FROM org_domain_overrides WHERE org_id=? AND id=?`, org, id).Scan(&binding); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND id=?`, org, id); err != nil {
 		return err
+	}
+	// The binding it admitted stops sending now, not at its next proof.
+	if binding.Valid {
+		r, err := readDomainTx(tx, org, binding.String)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if _, err := refuseBindingTx(tx, r, actor, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
 	}
 	for _, o := range []string{staff.id, org} {
 		if err := domainAudit(tx, o, id, "custom_domain.override_revoked", actor, map[string]any{"org_id": org, "domain": domain}, time.Now().UTC()); err != nil {
