@@ -430,6 +430,7 @@ func TestConcurrentOfficeGuessesStayWithinTheAccountLockout(t *testing.T) {
 	defer cleanup()
 	freeze(srv)
 	victim := newUser(t, db, "user")
+	registerFixturePassword(t, srv, victim.ID, "correct-horse-battery")
 	for range 4 { // waves no wider than the Argon2 slots, so none is refused as busy
 		var wg sync.WaitGroup
 		start := make(chan struct{})

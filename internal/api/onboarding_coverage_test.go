@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -119,10 +118,11 @@ func TestChangePasswordRefusals(t *testing.T) {
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	const op = "POST /api/user/password"
+	grants := []string{f.grant(t, op), f.grant(t, op), f.grant(t, op)}
 	before := mustUser(t, f.store, f.user.ID)
-	covRefused(t, f.post(t, "/api/user/password", map[string]string{}, f.grant(t, op)), 400, "invalid_request")
-	covRefused(t, f.post(t, "/api/user/password", map[string]string{"registrationRecord": "AAAA"}, f.grant(t, op)), 400, "invalid_request")
-	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass, "newPassword": "a-long-enough-password"}, f.grant(t, op)), 400, "password_not_accepted")
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{}, grants[0]), 400, "invalid_request")
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{"registrationRecord": "AAAA"}, grants[1]), 400, "invalid_request")
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass, "newPassword": "a-long-enough-password"}, grants[2]), 400, "password_not_accepted")
 	if u := mustUser(t, f.store, f.user.ID); u.CredentialVersion != before.CredentialVersion || u.PasswordHash != before.PasswordHash {
 		t.Fatal("a refused change replaced the password")
 	}

@@ -616,6 +616,7 @@ func TestLoginDoesNotRevealWhetherAUserExists(t *testing.T) {
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	existing := newUser(t, db, "user")
+	registerFixturePassword(t, srv, existing.ID, "correct-horse-battery")
 
 	realCode, realDur := postLogin(t, srv, existing.Username, "definitely-wrong-password", "198.51.100.10")
 	fakeCode, fakeDur := postLogin(t, srv, "no-such-user-here", "definitely-wrong-password", "198.51.100.11")

@@ -178,6 +178,7 @@ func TestPoWGuardsExpensiveRoutesBeforeTheirWork(t *testing.T) {
 					body any
 				}{"/api/auth/hosted-passkey/enroll/finish", map[string]string{"grant": "x"}})
 			}
+			registerFixturePassword(t, f.srv, f.user.ID, f.pass)
 			release := auth.Saturate()
 			defer release()
 			for i, r := range routes {
