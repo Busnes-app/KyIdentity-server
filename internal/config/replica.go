@@ -62,6 +62,8 @@ var replicaShared = map[string]string{
 	"PoWCeiling":                 "KYIDENTITY_POW_CEILING",
 	"PoWBusy":                    "KYIDENTITY_POW_BUSY",
 	"PoWSpray":                   "KYIDENTITY_POW_SPRAY",
+	"LegacyPasswords":            "KYIDENTITY_LEGACY_PASSWORDS",
+	"LegacyPasswordUntil":        "KYIDENTITY_LEGACY_PASSWORD_UNTIL",
 }
 
 // Proxy trust, PlatformEventsURL and HostedSMTP are compared only in multi-tenant mode.
@@ -135,6 +137,8 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 		{f["PoWCeiling"], strconv.Itoa(c.PoWCeiling)},
 		{f["PoWBusy"], strconv.Itoa(c.PoWBusy)},
 		{f["PoWSpray"], strconv.Itoa(c.PoWSpray)},
+		{f["LegacyPasswords"], c.LegacyPasswords},
+		{f["LegacyPasswordUntil"], c.LegacyPasswordUntil},
 	}
 	if c.Tenancy == "multi" {
 		// Replicas that disagree on proxy trust key one client's lockouts differently, and

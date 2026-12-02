@@ -54,6 +54,9 @@ type AuthenticationEvidence struct {
 	PrimaryAuthenticatedAt *time.Time `json:"-"`
 	FactorAuthenticatedAt  *time.Time `json:"-"`
 	FactorMethod           string     `json:"-"` // "", "totp", "push", "webauthn", "recovery"
+	// LegacyUpgrade, when set, is a legacy account's new record; creating the session
+	// stores it in the same transaction (legacy upgrade, second proof passed). Not persisted.
+	LegacyUpgrade *LegacyUpgrade `json:"-"`
 }
 
 type Session struct {
@@ -199,6 +202,8 @@ type MFAToken struct {
 	ExpiresAt              time.Time  `json:"expiresAt"`
 	UsedAt                 *time.Time `json:"usedAt,omitempty"`
 	CreatedAt              time.Time  `json:"createdAt"`
+	// LegacyUpgrade is the sealed pending legacy upgrade this second factor completes, or "".
+	LegacyUpgrade string `json:"-"`
 }
 
 type RecoveryCode struct {

@@ -158,12 +158,17 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
-	"Store.OpaqueRecord":      "pre-org sign-in: the record of the account being proven, by its unique id",
-	"Store.CredentialVersion": "pre-org registration: the version of the account a link or session already names, by its unique id",
-	"migrateOpaque":           "migration: adds users.credential_version for every org",
-	"migrateOpaquePostgres":   "migration: adds users.credential_version for every org",
-	"Store.GuidedGrantUser":   "pre-org: the indexed grant identifies exactly its own pending holder",
-	"Store.GuidedSetupLive":   "pre-org: the indexed setup credential identifies exactly its own pending holder",
+	"Store.OpaqueRecord":             "pre-org sign-in: the record of the account being proven, by its unique id",
+	"Store.CredentialVersion":        "pre-org registration: the version of the account a link or session already names, by its unique id",
+	"migrateOpaque":                  "migration: adds users.credential_version for every org",
+	"migrateOpaquePostgres":          "migration: adds users.credential_version for every org",
+	"Store.KeyLegacyPasswords":       "platform startup: keys every org's legacy hashes once (OPAQUE 3b)",
+	"Store.WipeLegacyVerifiers":      "platform startup: the legacy window closes for every org at once",
+	"Store.CountLegacyVerifiers":     "platform: install-wide count of accounts not yet upgraded",
+	"Store.LegacyCredential":         "pre-org sign-in: the legacy salt of the account being proven, by its unique id",
+	"migrateLegacyPasswordsPostgres": "migration: adds the legacy columns for every org",
+	"Store.GuidedGrantUser":          "pre-org: the indexed grant identifies exactly its own pending holder",
+	"Store.GuidedSetupLive":          "pre-org: the indexed setup credential identifies exactly its own pending holder",
 
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",

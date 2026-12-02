@@ -50,6 +50,7 @@ var migrations = []migration{
 	{version: 28, name: "login_spray", up: migrateLoginSpray},
 	{version: 29, name: "guided_onboarding", up: migrateGuidedOnboarding, pgUp: migrateGuidedOnboardingPostgres},
 	{version: 30, name: "opaque", up: migrateOpaque, pgUp: migrateOpaquePostgres},
+	{version: 31, name: "legacy_passwords", up: migrateLegacyPasswords, pgUp: migrateLegacyPasswordsPostgres},
 }
 
 // migrateOAuthClientSigningAlg records the per-client JWS signing algorithm preference

@@ -170,6 +170,15 @@ type Config struct {
 	// PoWSpray (KYIDENTITY_POW_SPRAY) is how many distinct sign-in names failing within ten
 	// minutes, install-wide, put every sign-in challenge at PoWBusy until it is quiet again.
 	PoWSpray int
+	// LegacyPasswords (KYIDENTITY_LEGACY_PASSWORDS) is what happens to password hashes from
+	// before OPAQUE: "upgrade" (the default) lets each account upgrade at its next sign-in
+	// until LegacyPasswordUntil; "reset" drops them all at start, and those accounts need a
+	// reset link. A hosted build is always "reset" (design §4.1).
+	LegacyPasswords string
+	// LegacyPasswordUntil (KYIDENTITY_LEGACY_PASSWORD_UNTIL, YYYY-MM-DD, UTC) ends the upgrade
+	// window; empty is 90 days after the first start that keyed the hashes. Startup checks it
+	// lies 30 to 180 days after that start.
+	LegacyPasswordUntil string
 }
 
 // Proof-of-work puzzle sizes. A mid-range phone's JavaScript SHA-256 runs roughly 60-100k
@@ -439,6 +448,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	legacyMode, legacyUntil, err := loadLegacyPasswords()
+	if err != nil {
+		return nil, err
+	}
 	if replicated && databaseURL == "" {
 		return nil, errors.New("KYIDENTITY_REPLICATED is set but the database is a local SQLite file: replicas must share one database, so set KYIDENTITY_DATABASE_URL or KYIDENTITY_DATABASE_URL_FILE")
 	}
@@ -492,6 +505,8 @@ func Load() (*Config, error) {
 		PoWCeiling:                 powCeiling,
 		PoWBusy:                    powBusy,
 		PoWSpray:                   powSpray,
+		LegacyPasswords:            legacyMode,
+		LegacyPasswordUntil:        legacyUntil,
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
@@ -786,6 +801,54 @@ func loadTrustedProxies() ([]string, error) {
 		cidrs = append(cidrs, entry)
 	}
 	return cidrs, nil
+}
+
+// loadLegacyPasswords reads the legacy upgrade mode and deadline. A hosted build has no
+// window: "upgrade" and a deadline are refused there, and the mode is "reset".
+func loadLegacyPasswords() (mode, until string, err error) {
+	mode = strings.ToLower(strings.TrimSpace(os.Getenv("KYIDENTITY_LEGACY_PASSWORDS")))
+	until = strings.TrimSpace(os.Getenv("KYIDENTITY_LEGACY_PASSWORD_UNTIL"))
+	switch {
+	case mode == "" && HostedBuild:
+		mode = "reset"
+	case mode == "":
+		mode = "upgrade"
+	case mode != "upgrade" && mode != "reset":
+		return "", "", fmt.Errorf("KYIDENTITY_LEGACY_PASSWORDS must be upgrade or reset, not %q", mode)
+	}
+	if HostedBuild && mode != "reset" {
+		return "", "", errors.New("this is a hosted build: KYIDENTITY_LEGACY_PASSWORDS can only be reset")
+	}
+	if until != "" {
+		if mode == "reset" {
+			return "", "", errors.New("KYIDENTITY_LEGACY_PASSWORD_UNTIL is only for KYIDENTITY_LEGACY_PASSWORDS=upgrade")
+		}
+		if _, err := time.Parse(time.DateOnly, until); err != nil {
+			return "", "", fmt.Errorf("KYIDENTITY_LEGACY_PASSWORD_UNTIL must be a date, YYYY-MM-DD: %w", err)
+		}
+	}
+	return mode, until, nil
+}
+
+// LegacyWindow is the upgrade window's end for an install that first keyed its hashes at
+// since, or the zero time when there is none (reset mode). A deadline outside 30 to 180 days
+// after since refuses startup rather than being clamped.
+func (c *Config) LegacyWindow(since time.Time) (time.Time, error) {
+	if c.LegacyPasswords != "upgrade" {
+		return time.Time{}, nil
+	}
+	if c.LegacyPasswordUntil == "" {
+		return since.Add(90 * 24 * time.Hour), nil
+	}
+	since = since.UTC().Truncate(24 * time.Hour) // whole days: the deadline is a date
+	until, err := time.Parse(time.DateOnly, c.LegacyPasswordUntil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if until.Before(since.Add(30*24*time.Hour)) || until.After(since.Add(180*24*time.Hour)) {
+		return time.Time{}, fmt.Errorf("KYIDENTITY_LEGACY_PASSWORD_UNTIL %s must lie 30 to 180 days after the upgrade on %s", c.LegacyPasswordUntil, since.Format(time.DateOnly))
+	}
+	return until, nil
 }
 
 // loadPoW reads the proof-of-work settings: on by default, base <= ceiling <= maxPoWCeiling,
