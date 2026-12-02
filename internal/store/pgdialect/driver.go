@@ -143,6 +143,13 @@ const (
 	LockPrincipal
 	LockSignIn
 	LockAlertEvaluation
+	LockLogoutDelivery
+	LockSyncClaim
+	LockReconcileClaim
+	LockHRClaim
+	LockPlatformEventClaim
+	LockAlertDelivery
+	LockSessionCleanup
 	lockCallerCount
 )
 
@@ -166,6 +173,20 @@ func (c LockCaller) String() string {
 		return "sign_in"
 	case LockAlertEvaluation:
 		return "alert_evaluation"
+	case LockLogoutDelivery:
+		return "logout_delivery"
+	case LockSyncClaim:
+		return "sync_claim"
+	case LockReconcileClaim:
+		return "reconcile_claim"
+	case LockHRClaim:
+		return "hr_claim"
+	case LockPlatformEventClaim:
+		return "platform_event_claim"
+	case LockAlertDelivery:
+		return "alert_delivery"
+	case LockSessionCleanup:
+		return "session_cleanup"
 	default:
 		return "other"
 	}

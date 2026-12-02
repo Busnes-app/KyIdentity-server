@@ -1,10 +1,12 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
 
@@ -73,21 +75,26 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDelivery, error) {
 	s := p.s
 	now := time.Now().UTC()
-	tx, err := s.db.Begin()
+	const due = `status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
+ AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`
+	const exhausted = `status='queued' AND lease_until<=? AND attempts>=?`
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE `+due+`)`,
+		now, now, logoutDeliveryAttempts, now); err != nil || !ready {
+		return nil, err
+	}
+	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockLogoutDelivery)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`UPDATE logout_deliveries SET status='failed', last_error='interrupted repeatedly', claim_token='', lease_until=NULL, updated_at=?
- WHERE status='queued' AND lease_until IS NOT NULL AND lease_until<=? AND attempts>=?`, now, now, logoutDeliveryAttempts); err != nil {
+ WHERE `+exhausted, now, now, logoutDeliveryAttempts); err != nil {
 		return nil, err
 	}
 	token := uuid.NewString()
 	res, err := tx.Exec(`UPDATE logout_deliveries SET claim_token=?, lease_until=?, attempts=attempts+1, updated_at=?
- WHERE id=(SELECT id FROM logout_deliveries WHERE status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
-   AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?) ORDER BY created_at LIMIT 1)
- AND status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
- AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`,
+ WHERE id=(SELECT id FROM logout_deliveries WHERE `+due+` ORDER BY created_at LIMIT 1) AND `+due,
 		token, now.Add(lease), now, now, now, logoutDeliveryAttempts, now, now, now, logoutDeliveryAttempts, now)
 	if err != nil {
 		return nil, err
@@ -119,7 +126,7 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 		}
 		next = now.Add(logoutRetryDelay(d.Attempts))
 	}
-	res, err := s.db.Exec(`UPDATE logout_deliveries SET status=?, last_error=?, next_attempt_at=?, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
+	res, err := s.atomicDB().Exec(`UPDATE logout_deliveries SET status=?, last_error=?, next_attempt_at=?, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
 		status, message, next, now, d.ID, d.ClaimToken)
 	if err != nil {
 		return err

@@ -207,11 +207,15 @@ func TestLogoutDeliverySuccessAndExpiredLeaseReclaim(t *testing.T) {
 	if err != nil || second == nil || second.ID != first.ID || second.Attempts != 2 {
 		t.Fatalf("expired lease not reclaimed: %+v %v", second, err)
 	}
+	before := lockAttempts()["global"]
 	if err := s.Platform().FinishLogoutDelivery(first, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the lapsed worker finished the job: %v", err)
 	}
 	if err := s.Platform().FinishLogoutDelivery(second, nil); err != nil {
 		t.Fatal(err)
+	}
+	if n := lockAttempts()["global"] - before; n != 0 {
+		t.Fatalf("delivery outcomes took %d global locks", n)
 	}
 	rows, _ := s.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
 	if len(rows) != 1 || rows[0].Status != "delivered" || rows[0].ClientName != "App app" {

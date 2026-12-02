@@ -95,7 +95,7 @@ func TestPostgresConnectionBudget(t *testing.T) {
 			t.Fatalf("PostgreSQL saw %d connections from one process, budget is 7 + readiness", n)
 		}
 		w, r, a := s.db.Stats(), s.rdb.Stats(), s.free.Stats()
-		if n == 8 && w.WaitCount >= 2 && r.WaitCount >= 2 && a.WaitCount >= 1 {
+		if n == 8 && w.WaitCount >= 1 && r.WaitCount >= 2 && a.WaitCount >= 2 {
 			t.Logf("PostgreSQL saw exactly %d connections including readiness while the three application pools had waiters", n)
 			break
 		}
@@ -135,7 +135,15 @@ func TestSignInReadsDoNotBorrowWriterConnection(t *testing.T) {
 			done <- err
 			return
 		}
-		_, err := s.SessionEnrollmentStatus(u.ID, "")
+		if _, err := s.SessionEnrollmentStatus(u.ID, ""); err != nil {
+			done <- err
+			return
+		}
+		if _, err := s.DefaultOrg().Delegations(u.ID); err != nil {
+			done <- err
+			return
+		}
+		_, err := s.HasLegacyRecoveryCodes(u.ID)
 		done <- err
 	}()
 	select {

@@ -394,10 +394,10 @@ statement pools. They require a PostgreSQL URL. Leave them unset to keep the def
 | `KYIDENTITY_DB_CONN_MAX_LIFETIME` | Maximum reuse lifetime per connection. Use a Go duration such as `5m`, or `0` for no lifetime limit. | `5m`. |
 | `KYIDENTITY_DB_CONN_MAX_IDLE_TIME` | Maximum time a connection may be kept idle. Use a Go duration such as `1m`, or `0` for no idle-time limit. | `0`. |
 | `KYIDENTITY_DB_WRITE_CONNS` | Writer share of the open budget, at least 2. The reader gets what is left after the writer and atomic shares; it must get at least 1. | Half the remainder after the atomic share, rounded up. |
-| `KYIDENTITY_DB_ATOMIC_CONNS` | Atomic statement share of the open budget, at least 1. | One fifth of the budget, rounded down, with a floor of three when there is room for two writer and two reader connections. |
-| `KYIDENTITY_DB_ADMISSION_ACTIVE` | Requests that can be inside the database-backed handlers at once. | Open budget plus the atomic share. |
+| `KYIDENTITY_DB_ATOMIC_CONNS` | Atomic statement share of the open budget, at least 1. | One fifth of the budget, rounded down, with a floor of two when there is room for two writer and two reader connections. |
+| `KYIDENTITY_DB_ADMISSION_ACTIVE` | Requests that can be inside the database-backed handlers at once. | Open budget plus the writer share. |
 | `KYIDENTITY_DB_ADMISSION_QUEUE` | Requests allowed to wait for a permit, at least 1. | Open budget. |
-| `KYIDENTITY_DB_ADMISSION_WAIT` | How long to wait for a permit before retrying, a positive Go duration up to `1s`. | `250ms`. |
+| `KYIDENTITY_DB_ADMISSION_WAIT` | How long to wait for a permit before retrying, a positive Go duration up to `1s`. | `500ms`. |
 
 Pool share and admission overrides require `KYIDENTITY_DB_MAX_OPEN_CONNS`. Each process also
 opens one more connection, for `/readyz` only, outside this budget.
@@ -409,7 +409,7 @@ clients sharing that pool. For example, three replicas against 18 available slot
 or other client takes a slot. Otherwise leave headroom or roll without overlap. An idle
 application connection can still occupy a PgBouncer server slot in session mode.
 
-With `KYIDENTITY_DB_MAX_OPEN_CONNS=7`, the default split is **2 writer / 2 reader / 3 atomic**.
+With `KYIDENTITY_DB_MAX_OPEN_CONNS=7`, the default split is **3 writer / 2 reader / 2 atomic**.
 A password sign-in does several short atomic writes (limits, proof spend, failed-attempt
 bookkeeping and audit), but holds a writer connection only while creating its session
 or MFA token. Reads use the read pool. Four pods, including a rollout surge, use at most
@@ -417,7 +417,7 @@ or MFA token. Reads use the read pool. Four pods, including a rollout surge, use
 PgBouncer pool during surge.
 
 The public and platform listeners share one bounded admission queue. The seven-connection
-example allows 10 requests to run and 7 more to wait for up to 250 ms. Requests can be
+example allows 10 requests to run and 7 more to wait for up to 500 ms. Requests can be
 hashing a password or reading a body without holding a connection. A full queue or an
 expired wait returns JSON `503 database_busy` with `Retry-After: 1`, before the handler runs.
 The health probes stay outside the queue. A request admitted before a timeout may still

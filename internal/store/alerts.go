@@ -710,8 +710,13 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	// Claim before sending, as ClaimDueSyncEvents does: the outer WHERE re-checks the lease,
 	// so two replicas never hold the same row. A claim a dead replica left expires.
 	nowMS := now.UnixMilli()
-	claimed, err := s.db.Query(`UPDATE alert_deliveries SET lease_until_ms=?
- WHERE id IN (SELECT id FROM alert_deliveries WHERE status='pending' AND next_attempt_at<=? AND lease_until_ms<=? ORDER BY id LIMIT 50)
+	const claimable = `status='pending' AND next_attempt_at<=? AND lease_until_ms<=?`
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alert_deliveries WHERE `+claimable+`)`, now, nowMS); err != nil || !ready {
+		return 0, err
+	}
+	lockCtx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockAlertDelivery)
+	claimed, err := s.db.QueryContext(lockCtx, `UPDATE alert_deliveries SET lease_until_ms=?
+ WHERE id IN (SELECT id FROM alert_deliveries WHERE `+claimable+` ORDER BY id LIMIT 50)
  AND status='pending' AND lease_until_ms<=? RETURNING id`, nowMS+alertDeliveryLease.Milliseconds(), now, nowMS, nowMS)
 	if err != nil {
 		return 0, err
@@ -734,7 +739,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	unreached := map[int64]bool{}
 	defer func() {
 		for id := range unreached {
-			_, _ = s.db.Exec(`UPDATE alert_deliveries SET lease_until_ms=0 WHERE id=? AND status='pending'`, id)
+			_, _ = s.db.ExecContext(lockCtx, `UPDATE alert_deliveries SET lease_until_ms=0 WHERE id=? AND status='pending'`, id)
 		}
 	}()
 	var batch []due
@@ -749,7 +754,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	}
 	sent := 0
 	for _, d := range batch {
-		tx, err := s.db.Begin()
+		tx, err := s.db.BeginTx(lockCtx, nil)
 		if err != nil {
 			return sent, err
 		}
@@ -787,11 +792,11 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		attempts := d.attempts + 1
 		switch {
 		case sendErr == nil:
-			_, err = s.db.Exec(`UPDATE alert_deliveries SET status='delivered', attempts=?, last_error='', delivered_at=?, updated_at=? WHERE id=?`, attempts, now, now, d.id)
+			_, err = s.db.ExecContext(lockCtx, `UPDATE alert_deliveries SET status='delivered', attempts=?, last_error='', delivered_at=?, updated_at=? WHERE id=?`, attempts, now, now, d.id)
 		case attempts >= alertDeliveryAttempts:
-			_, err = s.db.Exec(`UPDATE alert_deliveries SET status='failed', attempts=?, last_error=?, updated_at=? WHERE id=?`, attempts, alertText(sendErr.Error()), now, d.id)
+			_, err = s.db.ExecContext(lockCtx, `UPDATE alert_deliveries SET status='failed', attempts=?, last_error=?, updated_at=? WHERE id=?`, attempts, alertText(sendErr.Error()), now, d.id)
 		default:
-			_, err = s.db.Exec(`UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(alertBackoff(attempts)), now, d.id)
+			_, err = s.db.ExecContext(lockCtx, `UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(alertBackoff(attempts)), now, d.id)
 		}
 		if err != nil {
 			return sent, err

@@ -90,7 +90,7 @@ func TestPostgresPoolSettings(t *testing.T) {
 		}
 	}
 	t.Setenv(pgMaxOpen, "7")
-	check(2, 2, 3, 10, 7, 250*time.Millisecond)
+	check(3, 2, 2, 10, 7, 500*time.Millisecond)
 	t.Setenv(pgWrite, "4")
 	t.Setenv(pgAtomic, "2")
 	t.Setenv(pgActive, "8")

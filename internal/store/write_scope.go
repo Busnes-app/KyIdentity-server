@@ -97,3 +97,14 @@ func (s *Store) beginNarrowWrite(org string, keys ...string) (*sql.Tx, error) {
 	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockSignIn)
 	return s.db.BeginTx(pgdialect.WithWriteUser(ctx, org, keys...), nil)
 }
+
+// pollHasWork can skip an empty PostgreSQL poll, but only the locked claim decides
+// whether work is still eligible. A row committed after the probe waits for the next tick.
+func (s *Store) pollHasWork(query string, args ...any) (bool, error) {
+	if !s.postgres {
+		return true, nil
+	}
+	var ready bool
+	err := s.rdb.QueryRow(query, args...).Scan(&ready)
+	return ready, err
+}

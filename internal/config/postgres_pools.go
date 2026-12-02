@@ -36,16 +36,16 @@ func (c PostgresPoolConfig) AdmissionLimits() (active, queued int, wait time.Dur
 	if c.MaxOpen == 0 {
 		return 0, 0, 0
 	}
-	_, _, atomic := c.Pools()
+	write, _, _ := c.Pools()
 	active, queued, wait = c.AdmissionActive, c.AdmissionQueue, c.AdmissionWait
 	if active == 0 {
-		active = c.MaxOpen + atomic.Open
+		active = c.MaxOpen + write.Open
 	}
 	if queued == 0 {
 		queued = c.MaxOpen
 	}
 	if wait == 0 {
-		wait = 250 * time.Millisecond
+		wait = 500 * time.Millisecond
 	}
 	return active, queued, wait
 }
@@ -61,7 +61,7 @@ func (c PostgresPoolConfig) Pools() (write, read, atomic PostgresPool) {
 	write.Open, read.Open, atomic.Open = runtime.NumCPU()+4, runtime.NumCPU()+4, 8
 	write.Idle, read.Idle, atomic.Idle = 4, 4, 4
 	if c.MaxOpen != 0 {
-		atomic.Open = min(max(3, c.MaxOpen/5), max(1, c.MaxOpen-4))
+		atomic.Open = min(max(2, c.MaxOpen/5), max(1, c.MaxOpen-4))
 		if c.atomic != 0 {
 			atomic.Open = c.atomic
 		}

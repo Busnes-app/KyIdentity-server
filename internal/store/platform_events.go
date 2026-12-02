@@ -1,11 +1,13 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
 
@@ -48,14 +50,19 @@ func (s *Store) PlatformEventsSecret(key []byte) ([]byte, error) {
 // ClaimPlatformEvent leases the oldest due event, or returns nil.
 func (p *PlatformStore) ClaimPlatformEvent(lease time.Duration) (*PlatformEvent, error) {
 	now := time.Now().UTC()
-	tx, err := p.s.db.Begin()
+	const due = `status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)`
+	if ready, err := p.s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM platform_events WHERE `+due+`)`, now, now); err != nil || !ready {
+		return nil, err
+	}
+	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockPlatformEventClaim)
+	tx, err := p.s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	var e PlatformEvent
 	err = tx.QueryRow(`SELECT id,org_id,type,payload_json,attempts FROM platform_events
- WHERE status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_attempt_at,created_at LIMIT 1`, now, now).
+ WHERE `+due+` ORDER BY next_attempt_at,created_at LIMIT 1`, now, now).
 		Scan(&e.ID, &e.OrgID, &e.Type, &e.Payload, &e.Attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -124,10 +124,15 @@ func (s *Store) CreateAuthorizationInteraction(i *AuthorizationInteraction) erro
 	return tx.Commit()
 }
 
-func (s *Store) ExtendAuthorizationInteraction(hash, browserHash, sessionID string, expiresAt time.Time) error {
+func (s *Store) ExtendAuthorizationInteraction(hash, browserHash, userID, sessionID string, expiresAt time.Time) error {
 	now := time.Now().UTC()
-	res, err := s.db.Exec(`UPDATE authorization_interactions SET expires_at=? WHERE hash=? AND browser_hash=? AND session_id=? AND session_id<>'' AND expires_at>?`,
-		expiresAt, hash, browserHash, sessionID, now)
+	tx, err := s.beginSignInWrite(userID, "browser:"+browserHash)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE authorization_interactions SET expires_at=? WHERE hash=? AND browser_hash=? AND user_id=? AND session_id=? AND session_id<>'' AND expires_at>?`,
+		expiresAt, hash, browserHash, userID, sessionID, now)
 	if err != nil {
 		return err
 	}
@@ -138,7 +143,7 @@ func (s *Store) ExtendAuthorizationInteraction(hash, browserHash, sessionID stri
 	if n != 1 {
 		return ErrAuthorizationInteraction
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) GetAuthorizationInteraction(hash, browserHash string) (*AuthorizationInteraction, error) {
@@ -152,7 +157,7 @@ func (s *Store) GetAuthorizationInteraction(hash, browserHash string) (*Authoriz
 }
 
 func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) error {
-	_, err := s.db.Exec(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?`, hash, browserHash)
+	_, err := s.atomicDB().Exec(`DELETE FROM authorization_interactions WHERE hash=? AND browser_hash=?`, hash, browserHash)
 	return err
 }
 

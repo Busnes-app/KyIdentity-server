@@ -93,7 +93,7 @@ func (h *OAuthHandler) beginKeyringHandoff(w http.ResponseWriter, r *http.Reques
 	now := time.Now().UTC()
 	raw := existingRaw
 	if raw != "" && existingHash != "" {
-		if err := h.store.ExtendAuthorizationInteraction(existingHash, browserHash, sess.ID, now.Add(keyringHandoffTTL)); err != nil {
+		if err := h.store.ExtendAuthorizationInteraction(existingHash, browserHash, user.ID, sess.ID, now.Add(keyringHandoffTTL)); err != nil {
 			redirectError(w, r, q.Get("redirect_uri"), q.Get("state"), "login_required", "Sign-in expired; restart from the application")
 			return
 		}

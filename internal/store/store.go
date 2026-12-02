@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 	"modernc.org/sqlite"
 )
@@ -1324,7 +1325,7 @@ func (s *Store) HasAnySession(userID string) (bool, error) {
 }
 
 func (s *Store) CleanupExpiredSessions() error {
-	_, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, time.Now().UTC())
+	_, err := s.db.ExecContext(pgdialect.WithLockCaller(context.Background(), pgdialect.LockSessionCleanup), `DELETE FROM sessions WHERE expires_at < ?`, time.Now().UTC())
 	return err
 }
 
@@ -1521,7 +1522,24 @@ func (s *Store) GetPendingSyncEvents(limit int) ([]AccountSyncEvent, error) {
 // the resource durably once a dispatcher might send a remote write.
 func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyncEvent, error) {
 	now := time.Now().UTC()
-	tx, err := s.db.Begin()
+	due := `
+		WHERE status = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM sync_delivery_attempts a
+            WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
+          AND NOT EXISTS (SELECT 1 FROM account_sync_events older
+            WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
+            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
+          AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
+            AND (p.status='disabled' OR p.provisioning_hold
+             OR p.system_type NOT IN ` + deliverableTypes + `))
+		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+		  AND (lease_until IS NULL OR lease_until <= ?)`
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
+ SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`)`, now, now, now); err != nil || !ready {
+		return nil, err
+	}
+	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockSyncClaim)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1532,19 +1550,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 
 	// Pending is always deliverable: a create or update is failed at its attempt budget,
 	// removals and MFA resets never are.
-	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events
-		WHERE status = 'pending'
-          AND NOT EXISTS (SELECT 1 FROM sync_delivery_attempts a
-            WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
-          AND NOT EXISTS (SELECT 1 FROM account_sync_events older
-            WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
-          AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
-            AND (p.status='disabled' OR p.provisioning_hold
-             OR p.system_type NOT IN `+deliverableTypes+`))
-		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-		  AND (lease_until IS NULL OR lease_until <= ?)
-		ORDER BY created_at ASC LIMIT ?`, now, now, limit)
+	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events `+due+` ORDER BY created_at ASC LIMIT ?`, now, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2554,7 +2560,7 @@ var errNoRecoveryCode = errors.New("no unused recovery code matched")
 // user should regenerate.
 func (s *Store) HasLegacyRecoveryCodes(userID string) (bool, error) {
 	var legacy bool
-	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM recovery_codes WHERE user_id = ? AND used_at IS NULL AND code_hash NOT LIKE 'hmac:%')`, userID).Scan(&legacy)
+	err := s.rdb.QueryRow(`SELECT EXISTS (SELECT 1 FROM recovery_codes WHERE user_id = ? AND used_at IS NULL AND code_hash NOT LIKE 'hmac:%')`, userID).Scan(&legacy)
 	return legacy, err
 }
 

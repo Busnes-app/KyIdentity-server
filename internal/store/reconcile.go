@@ -1,12 +1,14 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
 
@@ -165,7 +167,11 @@ func (s *Store) ScheduleReconcileJobs(now time.Time) error {
 // whatever serialises the writers.
 func (s *Store) ClaimReconcileJob(lease time.Duration) (*ReconcileJob, error) {
 	now := time.Now().UTC()
-	tx, err := s.db.Begin()
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM sync_reconcile_jobs WHERE status='queued' OR (status='running' AND lease_until<=?))`, now); err != nil || !ready {
+		return nil, err
+	}
+	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockReconcileClaim)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}

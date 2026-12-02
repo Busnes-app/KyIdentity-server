@@ -144,7 +144,30 @@ func TestPostgresPasswordSignInCapacity(t *testing.T) {
 	if !store.OnPostgresTest() || os.Getenv("KY_PASSWORD_CAPACITY") == "" {
 		t.Skip("optional three-replica PostgreSQL capacity measurement")
 	}
-	f, srvs := signInReplicas(t, config.PostgresPoolConfig{MaxOpen: 7})
+	rtt := os.Getenv("KY_PASSWORD_CAPACITY_RTT") != ""
+	if rtt {
+		delayPostgres(t, 750*time.Microsecond)
+	}
+	w, r, a := 0, 0, 0
+	pools := config.PostgresPoolConfig{MaxOpen: 7}
+	if split := os.Getenv("KY_PASSWORD_CAPACITY_SPLIT"); split != "" {
+		if n, err := fmt.Sscanf(split, "%d/%d/%d", &w, &r, &a); err != nil || n != 3 || w < 2 || r < 1 || a < 1 || w+r+a > 12 {
+			t.Fatalf("invalid split %q: want writer/read/atomic totaling at most 12", split)
+		}
+		pools.MaxOpen = w + r + a
+	}
+	if admission := os.Getenv("KY_PASSWORD_CAPACITY_ADMISSION"); admission != "" {
+		if n, err := fmt.Sscanf(admission, "%d/%d/%d", &pools.AdmissionActive, &pools.AdmissionQueue, &pools.AdmissionWait); err != nil || n != 3 || pools.AdmissionActive < 1 || pools.AdmissionQueue < 1 || pools.AdmissionWait < 1 || pools.AdmissionWait > 1000 {
+			t.Fatalf("invalid admission %q: want active/queue/wait milliseconds", admission)
+		}
+		pools.AdmissionWait *= time.Millisecond
+	}
+	f, srvs := signInReplicas(t, pools)
+	if w != 0 {
+		for _, srv := range srvs {
+			srv.store.SetPoolSizesForTest(w, r, a)
+		}
+	}
 	users := make([]string, 96)
 	for i := range users {
 		name := fmt.Sprintf("capacity-user-%d", i)
@@ -152,15 +175,6 @@ func TestPostgresPasswordSignInCapacity(t *testing.T) {
 			t.Fatal(err)
 		}
 		users[i] = name
-	}
-	if split := os.Getenv("KY_PASSWORD_CAPACITY_SPLIT"); split != "" {
-		var w, r, a int
-		if n, err := fmt.Sscanf(split, "%d/%d/%d", &w, &r, &a); err != nil || n != 3 || w < 2 || r < 1 || a < 1 || w+r+a != 7 {
-			t.Fatalf("invalid split %q: want writer/read/atomic totaling 7", split)
-		}
-		for _, s := range srvs {
-			s.store.SetPoolSizesForTest(w, r, a)
-		}
 	}
 	if delay := os.Getenv("KY_PASSWORD_CAPACITY_WRITE_MS"); delay != "" {
 		ms, err := strconv.Atoi(delay)
@@ -173,11 +187,15 @@ func TestPostgresPasswordSignInCapacity(t *testing.T) {
 		}
 		defer db.Close()
 		if _, err := db.Exec(fmt.Sprintf(`CREATE FUNCTION bench_login_delay() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN PERFORM pg_sleep(%d / 1000.0); RETURN NEW; END $$`, ms)); err != nil {
+BEGIN PERFORM pg_sleep(%d / 1000.0); IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END $$`, ms)); err != nil {
 			t.Fatal(err)
 		}
-		for _, table := range []string{"rate_limits", "pow_spent", "login_failures", "sessions", "audit_events"} {
-			if _, err := db.Exec(`CREATE TRIGGER bench_login_delay BEFORE INSERT OR UPDATE ON ` + table + ` FOR EACH ROW EXECUTE FUNCTION bench_login_delay()`); err != nil {
+		tables, events := []string{"rate_limits", "pow_spent", "login_failures", "sessions", "audit_events"}, "INSERT OR UPDATE"
+		if rtt {
+			tables, events = []string{"sessions"}, "INSERT OR DELETE"
+		}
+		for _, table := range tables {
+			if _, err := db.Exec(`CREATE TRIGGER bench_login_delay BEFORE ` + events + ` ON ` + table + ` FOR EACH ROW EXECUTE FUNCTION bench_login_delay()`); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -198,6 +216,10 @@ BEGIN PERFORM pg_sleep(%d / 1000.0); RETURN NEW; END $$`, ms)); err != nil {
 	}
 	sequence, second := 0, 12
 	rates := []int{5, 8, 10, 12, 15, 20, 25, 30}
+	if rtt {
+		rates, second = rates[:4], 15
+		defer runLatencyWorkers(t, srvs)()
+	}
 	if v := os.Getenv("KY_PASSWORD_CAPACITY_CONFIRM"); v != "" {
 		rate, err := strconv.Atoi(v)
 		if err != nil || !slices.Contains(rates, rate) {
@@ -210,7 +232,7 @@ BEGIN PERFORM pg_sleep(%d / 1000.0); RETURN NEW; END $$`, ms)); err != nil {
 		before, rejected := stats()
 		locks := pgdialect.LockWaitStats()
 		var wg sync.WaitGroup
-		start := time.Now()
+		start, cpu := time.Now(), signInCPU()
 		for i := range lat {
 			due := start.Add(time.Duration(i) * time.Second / time.Duration(rate))
 			time.Sleep(time.Until(due))
@@ -219,7 +241,7 @@ BEGIN PERFORM pg_sleep(%d / 1000.0); RETURN NEW; END $$`, ms)); err != nil {
 			wg.Go(func() {
 				srv := srvs[seq%len(srvs)]
 				ip := fmt.Sprintf("198.18.%d.%d", seq/256, seq%256)
-				statuses[i] = timedPasswordSignIn(t, srv, ip, users[seq%len(users)], f.pass)
+				statuses[i] = timedPasswordSignIn(t, srv, ip, users[seq%len(users)], f.pass, rtt)
 				lat[i] = time.Since(due)
 			})
 		}
@@ -236,6 +258,7 @@ BEGIN PERFORM pg_sleep(%d / 1000.0); RETURN NEW; END $$`, ms)); err != nil {
 		slices.Sort(lat)
 		after, rejectedAfter := stats()
 		t.Logf("capacity: offered=%d/s success=%.1f/s p95=%s errors=%d/%d %v admission_busy=%d", rate, float64(len(lat)-failures)/elapsed.Seconds(), lat[(95*len(lat)+99)/100-1].Round(time.Millisecond), failures, len(lat), codes, rejectedAfter-rejected)
+		t.Logf("  estimated Go CPU: %.1f ms per attempt", 1000*(signInCPU()-cpu)/float64(len(lat)))
 		for _, name := range []string{"write", "read", "atomic"} {
 			a, b := after[name], before[name]
 			t.Logf("  %s pool: %d waits in %s", name, a.WaitCount-b.WaitCount, (a.WaitDuration - b.WaitDuration).Round(time.Millisecond))
@@ -248,7 +271,7 @@ BEGIN PERFORM pg_sleep(%d / 1000.0); RETURN NEW; END $$`, ms)); err != nil {
 	}
 }
 
-func timedPasswordSignIn(t *testing.T, srv *Server, ip, username, password string) int {
+func timedPasswordSignIn(t *testing.T, srv *Server, ip, username, password string, browserFlow bool) int {
 	// Include challenge fetch and PoW solving in the end-to-end result, without assuming
 	// the fetch succeeded: a rejected fetch is one failed sign-in, not a benchmark abort.
 	q := url.Values{"purpose": {"login"}, "account": {username}}
@@ -266,9 +289,21 @@ func timedPasswordSignIn(t *testing.T, srv *Server, ip, username, password strin
 	}
 	w = powPostFrom(t, srv, ip, "/api/auth/login", LoginRequest{Username: username, Password: password}, solvePoW(t, challenge))
 	if w.Code == http.StatusOK {
-		if session, _ := signInCookies(w); session == nil {
+		session, csrf := signInCookies(w)
+		if session == nil || csrf == nil {
 			t.Error("successful sign-in returned no session")
 			return 0
+		}
+		if browserFlow {
+			me := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+			me.RemoteAddr = ip + ":1234"
+			me.AddCookie(session)
+			profile := httptest.NewRecorder()
+			srv.httpServer.Handler.ServeHTTP(profile, me)
+			if profile.Code != http.StatusOK {
+				return profile.Code
+			}
+			return signInLogout(srv, ip, session, csrf).Code
 		}
 	}
 	return w.Code

@@ -85,6 +85,38 @@ func TestAuthorizationInteractionAtomicity(t *testing.T) {
 	}
 }
 
+func TestAuthorizationInteractionRenewsAndCancelsWithoutGlobalLock(t *testing.T) {
+	s, u, _ := appAccessFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	i := &AuthorizationInteraction{Hash: "bound", BrowserHash: "browser", UserID: u.ID, SessionID: "session", CreatedAt: now, ExpiresAt: now.Add(time.Minute), Request: "client_id=client"}
+	if err := s.CreateAuthorizationInteraction(i); err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(2 * time.Minute)
+	before := lockAttempts()["global"]
+	if err := s.ExtendAuthorizationInteraction(i.Hash, i.BrowserHash, u.ID, "wrong-session", until); !errors.Is(err, ErrAuthorizationInteraction) {
+		t.Fatalf("renewal crossed the session boundary: %v", err)
+	}
+	if err := s.ExtendAuthorizationInteraction(i.Hash, i.BrowserHash, u.ID, i.SessionID, until); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelAuthorizationInteraction(i.Hash, "wrong-browser"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetAuthorizationInteraction(i.Hash, i.BrowserHash); err != nil || !got.ExpiresAt.Equal(until) {
+		t.Fatalf("the bound interaction did not keep its renewed expiry: %+v %v", got, err)
+	}
+	if err := s.CancelAuthorizationInteraction(i.Hash, i.BrowserHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetAuthorizationInteraction(i.Hash, i.BrowserHash); !errors.Is(err, ErrAuthorizationInteraction) {
+		t.Fatalf("cancelled interaction is still live: %v", err)
+	}
+	if n := lockAttempts()["global"] - before; n != 0 {
+		t.Fatalf("renewal or cancellation took %d global locks", n)
+	}
+}
+
 func TestAuthorizationCodeMaximumAgeAtRegistration(t *testing.T) {
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "all_active_users", true, a.Revision, nil); err != nil {
