@@ -36,8 +36,15 @@ func TestHostedIPv6PasswordBudgetIsShared(t *testing.T) {
 	if rr := anonPostFrom(t, other, "[2001:db8:43::1]", paths[0], invalid); rr.Code != http.StatusBadRequest {
 		t.Fatalf("another prefix hit the first prefix's budget: %d", rr.Code)
 	}
+	// Spend that /64's sign-in ceiling as Login would; requests the gate then refuses
+	// must not reach the /48 budget.
+	for i := range loginAddressBurst {
+		srv.middleware.allowLogin(loginRequest("[2001:db8:44::1]:41000"), fmt.Sprint("account-", i))
+	}
 	for range preAuthIPv6Burst {
-		anonPostFrom(t, srv, "[2001:db8:44::1]", paths[0], invalid)
+		if rr := anonPostFrom(t, srv, "[2001:db8:44::1]", paths[0], invalid); rr.Code != http.StatusTooManyRequests {
+			t.Fatalf("a spent /64 reached the handler: %d", rr.Code)
+		}
 	}
 	if rr := anonPostFrom(t, other, "[2001:db8:44:1::1]", paths[0], invalid); rr.Code != http.StatusBadRequest {
 		t.Fatalf("requests refused by the /64 limiter spent the /48 budget: %d", rr.Code)

@@ -89,6 +89,25 @@ func TestListUserSessionsOmitsExpiredAndIdleSessions(t *testing.T) {
 	}
 }
 
+// A server not on UTC passes times in its own zone; SQLite must still compare them as instants.
+func TestSessionExpiryIgnoresTheWritersTimeZone(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	behind, ahead := time.FixedZone("EST", -5*3600), time.FixedZone("IST", 5*3600+1800)
+	now := time.Now()
+	live := seedSession(t, s, u.ID, now.Add(time.Hour).In(behind), now.In(behind))
+	seedSession(t, s, u.ID, now.Add(-time.Minute).In(ahead), now.In(ahead))
+
+	got, err := s.DefaultOrg().ListUserSessions(u.ID, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != live {
+		t.Fatalf("got %+v, want only %s", got, live)
+	}
+}
+
 func TestRevokeSessionLeavesTheUsersOtherSessionIntact(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()

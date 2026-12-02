@@ -108,6 +108,14 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 		// Atomic statements are short; a few connections keep them off the locked pool,
 		// whose connections can all be waiting for the writer lock.
 		s.free = openPool(free, atomicLimits)
+		probe, err := pgdialect.NewUnlockedConnector(u)
+		if err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		// One connection beyond KYIDENTITY_DB_MAX_OPEN_CONNS, for readiness only.
+		s.probe = openPool(probe, config.PostgresPool{Open: 1, Idle: 1, Lifetime: atomicLimits.Lifetime})
+		s.idle = map[*sql.DB]int{s.db: writeLimits.Idle, s.rdb: readLimits.Idle, s.free: atomicLimits.Idle}
 	}
 	log.Printf("database: Postgres at %s", where)
 	return s, nil
@@ -372,7 +380,11 @@ func PostgresURLForTest(path string) (string, error) {
 func OpenRawForTest(path string) (*sql.DB, error) {
 	rawURL := testDatabaseURL()
 	if rawURL == "" {
-		return sql.Open("sqlite", path)
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		return sql.Open("sqlite", path+sep+"_timezone=UTC") // as New writes times
 	}
 	path, _, _ = strings.Cut(path, "?")
 	schema, _, err := testSchema(path)
@@ -426,6 +438,40 @@ func (s *Store) WriterLockHeldForTest() (bool, error) {
 		return false, err
 	}
 	return false, tx.Rollback()
+}
+
+// SaturatePoolsForTest holds every connection of the write, read and atomic pools, the
+// write one inside a transaction holding the global writer lock, until release. Test
+// binaries on PostgreSQL only.
+func (s *Store) SaturatePoolsForTest(ctx context.Context) (release func(), err error) {
+	if !testing.Testing() || !s.postgres {
+		return nil, errors.New("PostgreSQL test binaries only")
+	}
+	var held []func()
+	release = func() {
+		for _, f := range held {
+			f()
+		}
+	}
+	for _, db := range []*sql.DB{s.db, s.rdb, s.free} {
+		db.SetMaxOpenConns(1)
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		held = append(held, func() { _ = tx.Rollback() })
+	}
+	return release, nil
+}
+
+// SetPoolSizesForTest caps the write, read and atomic pools. Test binaries only.
+func (s *Store) SetPoolSizesForTest(write, read, atomic int) {
+	if testing.Testing() && s.postgres {
+		s.db.SetMaxOpenConns(write)
+		s.rdb.SetMaxOpenConns(read)
+		s.free.SetMaxOpenConns(atomic)
+	}
 }
 
 // SetWritePoolSizeForTest caps the write pool's connections. Test binaries only.

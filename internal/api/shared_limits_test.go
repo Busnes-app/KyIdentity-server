@@ -179,7 +179,7 @@ func TestOverflowKey(t *testing.T) {
 		"authorize:ip:2001:db8::/64": "authorize:ip:overflow",
 		"reset:6f1c7c2e-account":     "",
 		"login_push:user-1":          "",
-		"suite_client:kycalendar":    "",
+		"app_client:kycalendar":      "",
 	} {
 		got, ok := overflowKey(key)
 		if got != want || ok != (want != "") {

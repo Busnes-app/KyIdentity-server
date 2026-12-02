@@ -31,7 +31,7 @@ func (s *Store) EnsureClientSession(clientID, sessionID, userID string) (string,
 	if err != nil {
 		return "", err
 	}
-	tx, err := s.beginUserWrite(userID)
+	tx, err := s.beginSignInWrite(userID)
 	if err != nil {
 		return "", err
 	}
