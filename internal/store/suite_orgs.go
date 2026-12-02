@@ -32,6 +32,9 @@ type SuiteOrg struct {
 	Quotas     json.RawMessage `json:"quotas"`
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
+	// Only KyPost receives these. Unlike Quotas, they are derived from the billing plan.
+	MemberSendPerHour      int `json:"memberSendPerHour,omitempty"`
+	MemberRecipientsPerDay int `json:"memberRecipientsPerDay,omitempty"`
 }
 
 // SuiteStorage is the org's pool and when its usage passed it (unix seconds, null while
@@ -60,7 +63,7 @@ func (p *PlatformStore) SuiteOrgs(clientID string, afterRevision int64, afterID 
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
  (o.status<>'deleted' AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),
- o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since
+ o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE `+suiteOrgVisibleSQL+` AND (o.revision>? OR ?<>'' AND o.revision=? AND o.id>?)
  ORDER BY o.revision,o.id LIMIT ?`, app, app, afterRevision, afterID, afterRevision, afterID, limit)
@@ -71,13 +74,19 @@ func (p *PlatformStore) SuiteOrgs(clientID string, afterRevision int64, afterID 
 	out := []SuiteOrg{}
 	for rows.Next() {
 		var o SuiteOrg
-		var quotas, kind string
+		var quotas, kind, plan string
 		var storage, perSeat, seats int64
 		var over sql.NullInt64
-		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &kind, &storage, &perSeat, &seats, &over); err != nil {
+		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &kind, &storage, &perSeat, &seats, &over, &plan); err != nil {
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)
+		if clientID == "kypost" {
+			o.MemberSendPerHour, o.MemberRecipientsPerDay = 20, 100
+			if plan == "business" {
+				o.MemberSendPerHour, o.MemberRecipientsPerDay = 60, 1000
+			}
+		}
 		if kind == customerKind {
 			o.Storage = &SuiteStorage{PoolBytes: PoolBytes(storage, perSeat, seats)}
 			if over.Valid {
