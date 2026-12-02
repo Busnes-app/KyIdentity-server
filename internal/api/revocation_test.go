@@ -242,14 +242,7 @@ func TestAuthResponsesCarryTheUnionFieldsTheUIValidates(t *testing.T) {
 	}
 	assertUnionFields(t, rr.Body.Bytes(), "/api/auth/me")
 
-	login := httptest.NewRequest("POST", "/api/auth/login",
-		strings.NewReader(`{"username":"`+user.Username+`","password":"correct-horse-battery"}`))
-	login.Header.Set("Content-Type", "application/json")
-	csrf := srv.middleware.IssueCSRFToken("")
-	login.Header.Set("X-CSRF-Token", csrf)
-	login.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
-	loginRR := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(loginRR, login)
+	loginRR := login(t, srv, user.Username, "correct-horse-battery")
 	if loginRR.Code != http.StatusOK {
 		t.Fatalf("login failed: %d %s", loginRR.Code, loginRR.Body.String())
 	}
@@ -262,7 +255,7 @@ func TestAuthResponsesCarryTheUnionFieldsTheUIValidates(t *testing.T) {
 	if len(body.User) == 0 {
 		t.Fatal("the login response carried no user object")
 	}
-	assertUnionFields(t, body.User, "/api/auth/login")
+	assertUnionFields(t, body.User, "/api/auth/opaque/login/finish")
 }
 
 func assertUnionFields(t *testing.T, payload []byte, what string) {

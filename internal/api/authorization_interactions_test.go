@@ -427,14 +427,7 @@ func TestAuthorizationRateLimitCookiesCannotExhaustSharedMap(t *testing.T) {
 		t.Errorf("one source allocated %d buckets by rotating cookies", count)
 	}
 	// The same pressure must not deny a fresh source a login bucket.
-	csrf := srv.middleware.IssueCSRFToken("")
-	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"unknown","password":"wrong"}`))
-	req.RemoteAddr = "198.51.100.42:12345"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-CSRF-Token", csrf)
-	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
-	r := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(r, req)
+	r := loginWith(t, srv, "198.51.100.42", "unknown", "wrong", "")
 	if r.Code != 401 {
 		t.Fatalf("new source could not attempt login: %d %s", r.Code, r.Body.String())
 	}

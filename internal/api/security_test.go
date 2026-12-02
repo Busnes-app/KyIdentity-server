@@ -606,16 +606,8 @@ func postLogin(t *testing.T, srv *Server, username, password, ip string) (int, t
 	t.Helper()
 	// Pre-login there is no session to bind to, which is exactly the case the server
 	// issues an unbound token for.
-	csrf := srv.middleware.IssueCSRFToken("")
-	body := `{"username":"` + username + `","password":"` + password + `"}`
-	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-CSRF-Token", csrf)
-	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
-	req.RemoteAddr = ip + ":1"
-	rr := httptest.NewRecorder()
 	start := time.Now()
-	srv.httpServer.Handler.ServeHTTP(rr, req)
+	rr := loginWith(t, srv, ip, username, password, "")
 	return rr.Code, time.Since(start)
 }
 
@@ -666,15 +658,7 @@ func TestSessionCookieIsSecureWhenConfigured(t *testing.T) {
 	defer cleanup()
 	u := newUser(t, db, "user")
 
-	csrf := srv.middleware.IssueCSRFToken("")
-	body := `{"username":"` + u.Username + `","password":"correct-horse-battery"}`
-	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-CSRF-Token", csrf)
-	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
-	rr := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(rr, req)
-
+	rr := login(t, srv, u.Username, "correct-horse-battery")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("login returned %d: %s", rr.Code, rr.Body.String())
 	}
