@@ -361,6 +361,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/app-registry/{id}/roles/{roleId}/assignments/{kind}/{principal}", permAppGrants, orgRoute, true, http.HandlerFunc(adminH.SetAppRoleAssignment)},
 		{"DELETE", "/api/admin/app-registry/{id}/roles/{roleId}/assignments/{kind}/{principal}", permAppGrants, orgRoute, true, http.HandlerFunc(adminH.SetAppRoleAssignment)},
 		{"PUT", "/api/admin/app-registry/{id}/claims", permAdmin, platformRoute, true, http.HandlerFunc(adminH.SetAppClaimSettings)},
+		{"PUT", "/api/admin/app-registry/{id}/staff-org", permAdmin, staffOrgRoute, true, http.HandlerFunc(adminH.SetStaffOrgApp)},
 		{"GET", "/api/admin/scim-connectors", permRead, orgRoute, false, http.HandlerFunc(scimH.AdminList)},
 		{"PUT", "/api/admin/scim-connectors/{id}/hr", permAdmin, staffOrgRoute, true, http.HandlerFunc(s.configureHR)},
 		{"GET", "/api/admin/scim-connectors/{id}/hr", permRead, orgRoute, false, http.HandlerFunc(s.hrStatus)},
