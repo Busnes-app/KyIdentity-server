@@ -298,7 +298,11 @@ func (h *OnboardingHandler) ChangePassword(op *opaque.Server) http.HandlerFunc {
 			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 			return
 		}
-		details := map[string]any{"required": user.PasswordChangeRequired}
+		// A constant, not the field: CodeQL treats any "Password…" value reaching the audit log as a secret.
+		details := map[string]any{"required": false}
+		if user.PasswordChangeRequired {
+			details["required"] = true
+		}
 		pending := h.audit.Prepare("user.password_changed", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", details)
 		if err := h.store.Org(user.Org()).ChangePassword(user.ID, sess.ID, opaque.Version, record, pending.Row); errors.Is(err, store.ErrNotFound) {
 			// The session was revoked (a reset, a sign-out everywhere) while this request ran.

@@ -47,9 +47,10 @@ async function startServer(name, env) {
   // No password is configured anywhere: the first start writes a one-time activation link,
   // and the administrator sets the password in the browser over OPAQUE.
   const file = readFileSync(join(data, 'data', 'first-run-password.txt'), 'utf8');
-  const link = file.match(/https?:\/\/\S+\/activate\?token=\S+/)?.[0];
-  if (!link || file.includes(password)) throw new Error(name + ': no activation link in the first-run file');
-  const p = await openPage(origin, { path: link.slice(origin.length) });
+  // Only the 64-hex token is taken from the file; the page is always this server's own.
+  const token = /\/activate\?token=([0-9a-f]{64})\s/.exec(file)?.[1];
+  if (!token || !/^[0-9a-f]{64}$/.test(token) || file.includes(password)) throw new Error(name + ': no activation link in the first-run file');
+  const p = await openPage(origin, { path: '/activate?token=' + token });
   await p.waitFor(`!!document.querySelector('#new-password')`, 'the activation form');
   await p.type('#new-password', password);
   await p.type('#confirm-password', password);
