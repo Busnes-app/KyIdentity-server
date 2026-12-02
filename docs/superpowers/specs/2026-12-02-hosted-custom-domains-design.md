@@ -1,8 +1,8 @@
 # Hosted custom email domains, design
 
-Date: 2026-12-02. **Status: proposed. Design only; nothing here is built.** The owner made the
-product decisions below. The [open questions](#10-open-questions-for-the-owner) carry
-recommended answers, and the build starts on those until the owner answers.
+Date: 2026-12-02. **Status: approved by owner, 2 Dec 2026. Nothing here is built yet.** The
+owner made the product decisions below and approved every recommended answer in
+[Owner answers](#owner-answers-2-dec-2026).
 
 **Owner decisions, 2 Dec:**
 
@@ -517,3 +517,34 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
 15. **May members sign in with an address on their own custom domain?** *Recommended:* no, as
     on suite domains. The domain's administrator controls that mailbox, so it could reset the
     member's account. Members sign in with an outside address and send from the custom one.
+
+## Owner answers (2 Dec 2026)
+
+The owner approved all 15 recommendations in section 10, exactly as recommended:
+
+1. **Domains per plan:** Personal 1, Couple 1, Family 2, Business 5; staff can raise Business
+   on request.
+2. **Who manages domains:** the account holder only, with step-up, in v1. Business org admins
+   later, when the org admin role exists.
+3. **DMARC before sending:** a valid record is required; `p=none` is accepted with a warning,
+   and the page suggests `p=quarantine`.
+4. **Custom address as primary mailbox address:** not in v1. The `@krotrimail.com` address
+   stays the anchor; a custom address can be the default `From`.
+5. **DKIM:** SES Easy DKIM.
+6. **Receiving after a lapse:** 7 days, then `550`, ending at once if RDAP shows the domain was
+   registered again. Sending stops on the first definitive miss.
+7. **Transfer to another org:** through the reclaim flow. When the old TXT value is gone, the old
+   binding stops at once and ends after 72 h. If both values are present, staff decide.
+8. **Newly registered domains:** under 30 days old (RDAP), sending waits for staff review. With
+   no creation date from the registry, sending waits 7 days after binding or for staff.
+9. **Brand lookalikes:** platform lookalikes are refused outright; third-party brand matches are
+   held for staff review.
+10. **Catch-all addresses:** not in v1.
+11. **Subdomains:** each needs its own proof. No other org may bind a subdomain of a bound
+    domain. A proved parent outranks another org's subdomain binding, through a staff case.
+12. **Domain Connect:** after Business opens, Cloudflare and GoDaddy first.
+13. **AWS accounts:** one AWS account per cell that serves custom domains, from the start.
+14. **Card-free trial:** add, prove and receive during the trial. Sending waits for the first
+    settled payment.
+15. **Sign-in on a custom domain:** no, as on suite domains. Members sign in with an outside
+    address and send from the custom one.
