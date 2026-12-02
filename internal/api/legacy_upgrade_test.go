@@ -374,3 +374,21 @@ func TestLegacyLastAllowedAttemptSucceeds(t *testing.T) {
 		t.Fatalf("the last allowed legacy sign-in: %d %s", w.Code, w.Body)
 	}
 }
+
+// legacy/finish answers an OPRF evaluation under the key the new record will use, so an
+// account gets only a few an hour: whoever holds an old hash can't harvest them for later
+// offline guessing against the record.
+func TestLegacyFinishAnswersAreBoundedPerAccount(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	enrolTOTP(t, f) // a factor: each answer reaches the registration step
+	openLegacyWindow(t, f.srv)
+	for i := range 5 {
+		if w := legacySignIn(t, f.srv, fmt.Sprintf("198.51.100.%d", 30+i), f.user.Username, f.pass); w.Code != http.StatusOK {
+			t.Fatalf("answer %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if w := legacySignIn(t, f.srv, "198.51.100.40", f.user.Username, f.pass); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("a sixth answer within the hour: %d %s", w.Code, w.Body)
+	}
+}

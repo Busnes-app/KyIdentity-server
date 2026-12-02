@@ -236,6 +236,14 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
 	}
+	// The answer below is an OPRF evaluation under the key the account's new record will
+	// use. Whoever holds H (an old database copy) must not harvest them for later offline
+	// guessing against that record: a few per account an hour, however many addresses ask.
+	if !h.middleware.allowRateLimit("legacy_finish:"+user.ID, 5, 5.0/3600) {
+		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "denied", map[string]any{"reason": "legacy_rate_limited"})
+		rateLimited(w)
+		return
+	}
 	proof, err := h.secondProof(user)
 	if err != nil {
 		stepUpInternalError(w)
