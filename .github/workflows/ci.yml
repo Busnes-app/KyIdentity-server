@@ -107,6 +107,8 @@ jobs:
           cmp "$RUNNER_TEMP/a/kyidentity" "$RUNNER_TEMP/elsewhere/b/kyidentity"
 
   # The same suite under the supported strong-key profile, in parallel with go-default.
+  # It also runs off UTC (behind it, where a local time sorts as already past), so a
+  # time written or compared in the server's zone fails here.
   go-strong-key:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -120,6 +122,7 @@ jobs:
       - name: test supported strong-key profile
         env:
           GODEBUG: fips140=on
+          TZ: America/New_York
         run: go test -race -count=1 -timeout 50m ./...
 
   # The required check covers both SQLite profiles and all PostgreSQL legs.
@@ -211,6 +214,11 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- dist
       - run: npm test
+      # The browser OPAQUE library (opaque-ke via @serenity-kit/opaque) against the Go server.
+      - run: go test -count=1 -run '^TestInteropSerenityKit$' -v ./internal/opaque/
+        working-directory: .
+        env:
+          KYIDENTITY_OPAQUE_INTEROP: "1"
       # The proof-of-work solver end to end: the built server, the real page, headless Chrome.
       - name: proof of work in a headless browser
         working-directory: .

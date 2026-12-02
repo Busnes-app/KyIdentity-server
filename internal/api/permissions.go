@@ -204,7 +204,7 @@ func (s *Server) staffOrgRequest(w http.ResponseWriter, r *http.Request, user *s
 		return r, false
 	}
 	if scope == staffOrgRoute && customer {
-		writeAPIError(w, http.StatusForbidden, "customer_credentials_protected", "Staff cannot configure inbound provisioning or issue connector tokens for a customer organisation.")
+		writeAPIError(w, http.StatusForbidden, "customer_credentials_protected", "Select the staff organisation: this setting never applies to a customer organisation.")
 		return r, false
 	}
 	o := s.store.Org(org)

@@ -175,7 +175,9 @@ func main() {
 		err = checkTenancy(cfg, dbStore)
 	}
 	if err != nil {
-		log.Fatalf("Refusing to start: %v", err)
+		line, code := startRefusal(err)
+		log.Print(line)
+		os.Exit(code)
 	}
 	// A crash mid-backup leaves a plaintext snapshot under the data directory.
 	backup.SweepScratch(cfg.DataDir)

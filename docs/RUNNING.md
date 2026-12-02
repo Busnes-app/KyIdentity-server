@@ -236,8 +236,18 @@ until the change is accepted. A server that differs refuses to start and names t
 settings, never their values:
 
 ```
-Refusing to start: this server's configuration differs from the one recorded in the database by an earlier start: KYIDENTITY_ISSUER_URL. Use the same values on every server. After a deliberate change: stop every server, run `kyidentity accept-replica-config` once with the new values, then start them
+Refusing to start (exit 78): this server's configuration differs from the one recorded in the database by an earlier start: KYIDENTITY_ISSUER_URL. Use the same values on every server. After a deliberate change: stop every server, run `kyidentity accept-replica-config` once with the new values, then start them
 ```
+
+That refusal, and a different encryption key, exit with status **78** (`EX_CONFIG`); every
+other refused start exits 1. So a plain environment edit to a shared setting (`kubectl set
+env`, a changed Compose file) never rolls out half way unnoticed: on Kubernetes the new pod
+exits 78 and crash-loops while the old pods keep serving the old value. The pod's last
+state shows exit code 78 and, with `terminationMessagePolicy: FallbackToLogsOnError`, the
+line above (`kubectl describe pod`). Give the Deployment a `progressDeadlineSeconds` a
+little longer than its startup probe allows, so `kubectl rollout status` fails at that
+deadline instead of only timing out. Then roll back (`kubectl rollout undo`) or apply the
+change with the steps below.
 
 Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing and VAPID
 **public** keys (the paths may differ), `KYIDENTITY_REPLICATED`,
