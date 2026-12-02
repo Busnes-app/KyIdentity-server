@@ -121,6 +121,14 @@ func testGuidedCompletion(t *testing.T) {
 	update(`UPDATE orgs SET status='suspended',status_reason='restore_reconciliation' WHERE id=?`, org.ID)
 	check(t, now, false)
 	update(`UPDATE orgs SET status='active',status_reason='' WHERE id=?`, org.ID)
+	// Drift in another org stays that org's work: completion reconciles only its own org.
+	app := provisioningFixture(t, s, "elsewhere")
+	other := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", other.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	update(`DELETE FROM account_sync_events WHERE user_id=?`, other.ID)
+	update(`DELETE FROM sync_resource_state WHERE resource_id=?`, other.ID)
 
 	var wg sync.WaitGroup
 	for range 2 {
@@ -140,6 +148,9 @@ func testGuidedCompletion(t *testing.T) {
 	}
 	if live, err := s.GuidedSetupLive(ctx, session); err != nil || live {
 		t.Fatalf("setup session after completion: %v, %v", live, err)
+	}
+	if got := pendingFor(t, s, "elsewhere", other.ID); len(got) != 0 {
+		t.Fatalf("completion reconciled another org: %v", got)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM platform_events WHERE org_id=? AND type=?`, org.ID, guidedCompleted); n != 1 {
 		t.Fatalf("queued %d completion events", n)

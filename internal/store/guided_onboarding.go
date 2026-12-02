@@ -236,7 +236,7 @@ func tryCompleteGuidedTx(tx *sql.Tx, now time.Time, org, userID, sessionHash str
 	if err := clearGuidedSession(tx, userID); err != nil {
 		return false, err
 	}
-	if err := reconcileProvisioningTx(tx, now); err != nil {
+	if err := reconcileOrgProvisioningTx(tx, now, org); err != nil {
 		return false, err
 	}
 	if err := queuePlatformEventTx(tx, org, guidedCompleted, userID, "", now); err != nil {
