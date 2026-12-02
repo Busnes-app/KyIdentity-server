@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,6 +31,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/recoverykey"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -37,7 +39,6 @@ import (
 var serverBuildFlags []string
 
 const (
-	firstPassword   = "two-process-first-password"
 	processPassword = "two-process-chosen-password"
 )
 
@@ -96,7 +97,6 @@ func (c *cluster) spawn(name string, extra ...string) *process {
 		"KYIDENTITY_RSA_KEY_PATH=" + filepath.Join(c.secrets, "jwt_rs256.key"),
 		"KYIDENTITY_MLDSA_KEY_PATH=" + filepath.Join(c.secrets, "jwt_mldsa65.key"),
 		"KYIDENTITY_VAPID_KEY_PATH=" + filepath.Join(c.secrets, "push-vapid-private.key"),
-		"BOOTSTRAP_ADMIN_PASS=" + firstPassword,
 		"TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128",
 		// Nothing in this test may leave the machine.
 		"PUSH_RELAY_URL=", "APNS_RELAY_URL=", "KYIDENTITY_ATTESTATION_STATUS_URL=",
@@ -245,7 +245,7 @@ func (b *browser) do(base, method, path string, body any, header map[string]stri
 
 // powRoutes are the routes that need a proof of work, with the body field naming the account.
 var powRoutes = map[string][2]string{
-	"/api/auth/login": {"login", "username"}, "/api/auth/activate": {"activate", ""}, "/api/auth/password/reset": {"reset", ""},
+	"/api/auth/opaque/login/start": {"login", "username"}, "/api/auth/opaque/register/finish": {"activate", ""},
 	"/api/auth/password/forgot": {"forgot", "identifier"}, "/api/auth/mfa/recovery/verify": {"recovery", ""},
 	"/api/auth/activation/resend": {"activation_resend", "email"}, "/api/auth/termination/request": {"termination", "email"},
 }
@@ -291,45 +291,113 @@ func (b *browser) proof(base, path string, body any) string {
 
 func (b *browser) get(base, path string) reply { return b.do(base, "GET", path, nil, nil, "") }
 
-func (b *browser) signIn(base, csrfFrom string, password ...string) {
+// testOpaque is the Go OPAQUE client with a cheap KSF: the server never runs or checks it.
+var testOpaque = opaque.Client{KSF: struct{ MemoryKiB, Time, Threads uint32 }{8, 1, 1}}
+
+var errRefused = errors.New("refused")
+
+func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+// login signs in over OPAQUE as the browser does: the password stays here. A wrong password
+// still finishes (with a KE3 that cannot verify), so the server answers 401.
+func (b *browser) login(base, csrfFrom, username, password string) reply {
 	b.t.Helper()
-	password = append(password, processPassword)
-	res := b.do(base, "POST", "/api/auth/login", map[string]string{"username": "admin", "password": password[0]}, nil, csrfFrom)
-	if res.status != 200 || res.body["success"] != true {
+	var refused *reply
+	var handle string
+	ke3, err := testOpaque.Login([]byte(password), func(ke1 []byte) ([]byte, error) {
+		r := b.do(base, "POST", "/api/auth/opaque/login/start", map[string]string{"username": username, "ke1": b64(ke1)}, nil, csrfFrom)
+		if r.status != 200 {
+			refused = &r
+			return nil, errRefused
+		}
+		handle, _ = r.body["handle"].(string)
+		ke2, _ := r.body["ke2"].(string)
+		return base64.RawURLEncoding.DecodeString(ke2)
+	})
+	if refused != nil {
+		return *refused
+	}
+	if errors.Is(err, opaque.ErrAuth) {
+		ke3 = make([]byte, 64)
+	} else if err != nil {
+		b.t.Fatalf("OPAQUE sign-in: %v", err)
+	}
+	return b.do(base, "POST", "/api/auth/opaque/login/finish", map[string]string{"handle": handle, "ke3": b64(ke3)}, nil, csrfFrom)
+}
+
+func (b *browser) signIn(base, csrfFrom string) {
+	b.t.Helper()
+	if res := b.login(base, csrfFrom, "admin", processPassword); res.status != 200 || res.body["success"] != true {
 		b.t.Fatalf("sign-in at %s: %v", base, res)
 	}
 }
 
-// stepUp re-authenticates on grantFrom for one operation and returns the grant header.
-func (b *browser) stepUp(grantFrom, method, path string) map[string]string {
+// register sets password through an activation or reset link over OPAQUE.
+func (b *browser) register(base, kind, token, password string) {
 	b.t.Helper()
-	res := b.do(grantFrom, "POST", "/api/auth/step-up", map[string]string{"password": processPassword, "operation": method + " " + path}, nil, "")
-	token, _ := res.body["stepUpToken"].(string)
-	if res.status != 200 || token == "" {
-		b.t.Fatalf("step-up for %s %s at %s: %v", method, path, grantFrom, res)
+	authority := map[string]string{"kind": kind, "token": token}
+	record, err := testOpaque.Register([]byte(password), func(req []byte) ([]byte, error) {
+		r := b.do(base, "POST", "/api/auth/opaque/register/start", map[string]any{"authority": authority, "registrationRequest": b64(req)}, nil, "")
+		resp, _ := r.body["registrationResponse"].(string)
+		if r.status != 200 || resp == "" {
+			b.t.Fatalf("register/start at %s: %v", base, r)
+		}
+		return base64.RawURLEncoding.DecodeString(resp)
+	})
+	if err != nil {
+		b.t.Fatal(err)
 	}
-	return map[string]string{"X-KyIdentity-StepUp": token}
+	if r := b.do(base, "POST", "/api/auth/opaque/register/finish", map[string]any{"authority": authority, "registrationRecord": b64(record)}, nil, ""); r.status != 200 {
+		b.t.Fatalf("register/finish at %s: %v", base, r)
+	}
 }
 
-// chooseFirstPassword replaces the bootstrap password: grantFrom re-authenticates, changeAt
-// makes the change.
-func (b *browser) chooseFirstPassword(grantFrom, changeAt string) {
+// bootstrap runs bootstrap-admin with p's configuration, as the operator does once for a
+// replicated install, and opens the link it printed (through base) to set the password.
+func (c *cluster) bootstrap(p *process, b *browser, base string) {
+	c.t.Helper()
+	cmd := exec.Command(c.bin, "bootstrap-admin")
+	cmd.Env = p.env
+	out, err := cmd.CombinedOutput()
+	if err != nil || c.leaked(string(out)) {
+		c.t.Fatalf("bootstrap-admin: %v\n%s", err, out)
+	}
+	_, rest, ok := strings.Cut(string(out), "/activate?token=")
+	if !ok {
+		c.t.Fatalf("bootstrap-admin printed no link: %s", out)
+	}
+	b.register(base, "activation", strings.Fields(rest)[0], processPassword)
+}
+
+// stepUp re-authenticates over OPAQUE on grantFrom for one operation and returns the grant header.
+func (b *browser) stepUp(grantFrom, method, path string) map[string]string {
 	b.t.Helper()
-	change := map[string]string{"currentPassword": firstPassword, "newPassword": processPassword}
-	grant := b.do(grantFrom, "POST", "/api/auth/step-up", map[string]string{"password": firstPassword, "operation": "POST /api/user/password"}, nil, "")
-	token, _ := grant.body["stepUpToken"].(string)
-	if res := b.do(changeAt, "POST", "/api/user/password", change, map[string]string{"X-KyIdentity-StepUp": token}, grantFrom); res.status/100 != 2 {
-		b.t.Fatalf("changing the first password: %v (grant %v)", res, grant)
+	operation := method + " " + path
+	var handle string
+	ke3, err := testOpaque.Login([]byte(processPassword), func(ke1 []byte) ([]byte, error) {
+		r := b.do(grantFrom, "POST", "/api/auth/step-up/start", map[string]string{"ke1": b64(ke1), "operation": operation}, nil, "")
+		handle, _ = r.body["handle"].(string)
+		ke2, _ := r.body["ke2"].(string)
+		if r.status != 200 {
+			b.t.Fatalf("step-up start at %s: %v", grantFrom, r)
+		}
+		return base64.RawURLEncoding.DecodeString(ke2)
+	})
+	if err != nil {
+		b.t.Fatal(err)
 	}
-	if me := b.get(grantFrom, "/api/auth/me"); me.status != 200 {
-		b.signIn(grantFrom, changeAt)
+	res := b.do(grantFrom, "POST", "/api/auth/step-up", map[string]string{"handle": handle, "ke3": b64(ke3), "operation": operation}, nil, "")
+	token, _ := res.body["stepUpToken"].(string)
+	if res.status != 200 || token == "" {
+		b.t.Fatalf("step-up for %s at %s: %v", operation, grantFrom, res)
 	}
+	return map[string]string{"X-KyIdentity-StepUp": token}
 }
 
 // leaked reports whether out holds a password, a key or the database credentials.
 func (c *cluster) leaked(out string) bool {
 	u, _ := url.Parse(c.databaseURL)
-	secrets := []string{firstPassword, processPassword, u.User.String() + "@"}
+	secrets := []string{processPassword, u.User.String() + "@"}
 	if pw, _ := u.User.Password(); len(pw) >= 8 {
 		secrets = append(secrets, pw)
 	}
@@ -535,14 +603,13 @@ func TestTwoServerProcessesAreOneIdentity(t *testing.T) {
 	admin := newBrowser(t, "198.51.100.10")
 
 	// A CSRF token minted by B is accepted by A; the session A creates is B's too.
-	admin.signIn(a.url, b.url, firstPassword)
+	c.bootstrap(a, admin, b.url)
+	admin.signIn(a.url, b.url)
 	for _, p := range []*process{a, b} {
 		if me := admin.get(p.url, "/api/auth/me"); me.status != 200 {
 			t.Fatalf("the session from a is not a session on %s: %v", p.name, me)
 		}
 	}
-	// The first password must be replaced: A is asked, B makes the change.
-	admin.chooseFirstPassword(a.url, b.url)
 	users := admin.get(b.url, "/api/admin/users")
 	if list, _ := users.body["users"].([]any); users.status != 200 || len(list) != 1 {
 		t.Fatalf("two first starts did not leave exactly one account: %v", users)
@@ -645,14 +712,14 @@ func TestTwoServerProcessesAreOneIdentity(t *testing.T) {
 	guesser := newBrowser(t, "198.51.100.40")
 	for i := range store.MaxFailedLogins {
 		p := []*process{a, b}[i%2]
-		if res := guesser.do(p.url, "POST", "/api/auth/login", map[string]string{"username": "admin", "password": "wrong-password"}, nil, ""); res.status != 401 {
+		if res := guesser.login(p.url, "", "admin", "wrong-password"); res.status != 401 {
 			t.Fatalf("wrong password %d at %s: %v", i, p.name, res)
 		}
 	}
 	// The login limiter (ten, refilling one every five seconds) is shared as well, so the
 	// right password is tried from the locked address only once a token is back.
 	time.Sleep(6 * time.Second)
-	if res := guesser.do(a.url, "POST", "/api/auth/login", map[string]string{"username": "admin", "password": processPassword}, nil, ""); res.status != 401 {
+	if res := guesser.login(a.url, "", "admin", processPassword); res.status != 401 {
 		t.Fatalf("five wrong passwords on each server did not lock the account: %v", res)
 	}
 	newBrowser(t, "198.51.100.41").signIn(b.url, "")
@@ -830,8 +897,8 @@ func TestServerProcessesThroughOperatorChanges(t *testing.T) {
 	c.waitReady(single)
 	setLive(single)
 	admin := newBrowser(t, "198.51.100.10")
-	admin.signIn(single.url, "", firstPassword)
-	admin.chooseFirstPassword(single.url, single.url)
+	c.bootstrap(single, admin, single.url)
+	admin.signIn(single.url, "")
 	newClient := func(base, name string) string {
 		t.Helper()
 		res := admin.do(base, "POST", "/api/admin/clients", map[string]any{"clientName": name, "clientType": "public", "redirectUris": []string{"https://app.example/cb"}}, admin.stepUp(base, "POST", "/api/admin/clients"), "")
@@ -1155,8 +1222,8 @@ func TestServerProcessesFollowAPostgresFailover(t *testing.T) {
 	live = both
 	liveMu.Unlock()
 	admin := newBrowser(t, "198.51.100.10")
-	admin.signIn(a.url, b.url, firstPassword)
-	admin.chooseFirstPassword(a.url, b.url)
+	c.bootstrap(a, admin, a.url)
+	admin.signIn(a.url, b.url)
 	gone := newBrowser(t, "198.51.100.11")
 	gone.signIn(b.url, "")
 	if res := gone.do(a.url, "POST", "/api/auth/logout", nil, nil, ""); res.status/100 != 2 {
@@ -1176,7 +1243,7 @@ func TestServerProcessesFollowAPostgresFailover(t *testing.T) {
 	for _, p := range both {
 		t.Logf("%s not ready %v after the primary died", p.name, waitFor(t, p.name+" stops being ready", 30*time.Second, func() bool { return !ready(p) }))
 	}
-	if res := newBrowser(t, "198.51.100.12").do(a.url, "POST", "/api/auth/login", map[string]string{"username": "admin", "password": processPassword}, nil, ""); res.status/100 == 2 {
+	if res := newBrowser(t, "198.51.100.12").login(a.url, "", "admin", processPassword); res.status/100 == 2 {
 		t.Fatalf("a sign-in succeeded with no database: %v", res)
 	}
 
@@ -1209,7 +1276,7 @@ func TestServerProcessesFollowAPostgresFailover(t *testing.T) {
 	// design). Which request meets it depends on the load balancer's turn, so retry those.
 	after := newBrowser(t, "198.51.100.13")
 	for i := 0; ; i++ {
-		res := after.do(c.issuer, "POST", "/api/auth/login", map[string]string{"username": "admin", "password": processPassword}, nil, "")
+		res := after.login(c.issuer, "", "admin", processPassword)
 		if res.status == 200 && res.body["success"] == true {
 			break
 		}
