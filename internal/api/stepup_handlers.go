@@ -206,18 +206,6 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		http.Error(w, `{"error":"enrollment_required"}`, 403)
 		return
 	}
-	// A password proof was counted against the lockout at StepUpStart. The lock is checked
-	// again here, for every step-up: a handle opened before a lockout must not fund a
-	// second-factor guess after it.
-	locked, err := h.store.IsAccountLocked(user.ID, h.middleware.rateLimitIP(r))
-	if err != nil {
-		stepUpInternalError(w)
-		return
-	}
-	if locked {
-		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
-		return
-	}
 	var valid bool
 	if !hosted {
 		proof, err := p.finish(req.Handle, stepUpPurpose(sess.ID, req.Operation), ke3)
@@ -234,6 +222,18 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 			stepUpInternalError(w)
 			return
 		}
+	}
+	// The password proof was counted at StepUpStart and is settled above, so this attempt's
+	// own reservation never locks it out. The lock is checked for every step-up: a handle
+	// opened before a lockout must not fund a second-factor guess after it.
+	locked, err := h.store.IsAccountLocked(user.ID, h.middleware.rateLimitIP(r))
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if locked {
+		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
+		return
 	}
 	primaryAt := time.Now().UTC()
 	req.Operation = stepUpOperation(req.Operation)

@@ -206,3 +206,20 @@ func TestStepUpFinishHonoursALaterLockout(t *testing.T) {
 		t.Fatalf("a pre-lock handle after the lockout: %d %s", w.Code, w.Body)
 	}
 }
+
+// The last attempt the lockout allows still succeeds with the right password: its own
+// reservation at start must not lock it out at finish.
+func TestStepUpLastAllowedAttemptSucceeds(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	upgradeFixturePassword(t, f.srv, f.user.Username, f.pass)
+	for range store.MaxFailedLogins - 1 {
+		if _, err := f.store.RecordFailedLogin(f.user.ID, "192.0.2.1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := f.post(t, "/api/auth/step-up", map[string]string{"password": f.pass, "operation": "DELETE /api/user/passkeys/x"}, "")
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("stepUpToken")) {
+		t.Fatalf("the last allowed step-up: %d %s", w.Code, w.Body)
+	}
+}
