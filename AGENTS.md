@@ -261,6 +261,19 @@ cannot be removed while it is the account's only sign-in method. The platform
 activation and recorded deletion deadline. The full wire contract is in the
 [tenancy design](docs/superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
 
+Guided hosted signup is a separate lane (`internal/store/guided_onboarding.go`, migration 29).
+Read [the approved spec](https://github.com/Busnes-app/KyIdentity-server/pull/347) and the
+OPAQUE spec (#357, row P12). No guided route, store call or page takes a password, and a
+trigger refuses any `password_hash` on a guided account. The credential step completes
+only through `Store.CompleteGuidedCredential(ctx, tx, userID, grantHash)`,
+which OPAQUE `register/finish` calls under authority kind `onboarding_grant`; until that
+lands no route calls it. Keep the holder pending until the credential, contact, factor and
+kit facts commit with the outbox event. `TestGuidedHostedSetup` and
+`TestGuidedRoutesTakeNoPassword` cover the HTTP side, `TestCompleteGuidedCredentialRefusals`
+the hook, and `TestGuidedCompletionRequiresEveryStep` the later proofs with test-only
+fixtures. Keep admission closed; the legacy activation and expiry clock belongs only to the
+passkey-first lane.
+
 # Ponytail, lazy senior dev mode
 
 Use the smallest correct change.

@@ -126,7 +126,7 @@ func (o *OrgStore) IsHostedPasskeyOnly(userID string) (bool, error) {
 // ExpireHostedOrg schedules a hosted account for deletion at the caller's absolute
 // deadline. An activation between the caller's read and this write invalidates the
 // request, so the cleanup of abandoned signups cannot erase a newly activated account.
-func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64, activatedAt *int64, deleteAfter int64) (*PlatformOrg, error) {
+func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64, activatedAt, completedAt *int64, deleteAfter int64) (*PlatformOrg, error) {
 	if deleteAfter <= 0 || deleteAfter > now.Add(90*24*time.Hour).Unix() {
 		return nil, InputError("invalid delete_after")
 	}
@@ -137,26 +137,14 @@ func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 	if o.Status != "active" || o.AccountHolderUserID == "" {
 		return nil, ErrOrgState
 	}
-	var hosted bool
-	if err := tx.QueryRow(`SELECT hosted_passkey FROM users WHERE org_id=? AND id=?`, id, o.AccountHolderUserID).Scan(&hosted); err != nil {
-		return nil, err
-	}
-	switch {
-	case !hosted:
-		return nil, ErrOrgState
-	case activatedAt == nil && o.HostedHolderActivatedAt == nil:
-		var grantLive bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM webauthn_challenges WHERE user_id=? AND purpose=? AND used_at IS NULL AND expires_at>?)`,
-			o.AccountHolderUserID, hostedPasskeyGrant, now).Scan(&grantLive); err != nil {
+	if o.onboardingDeadline != nil {
+		if err := checkGuidedExpiry(now, o, activatedAt, completedAt, deleteAfter); err != nil {
 			return nil, err
 		}
-		if grantLive {
-			return nil, ErrOrgState
-		}
-	case activatedAt == nil || o.HostedHolderActivatedAt == nil || *activatedAt != *o.HostedHolderActivatedAt:
+	} else if completedAt != nil {
 		return nil, ErrOrgState
-	case deleteAfter <= *activatedAt:
-		return nil, InputError("delete_after must follow activation")
+	} else if err := checkPasskeyExpiry(tx, now, o, activatedAt, deleteAfter); err != nil {
+		return nil, err
 	}
 	o, err = p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", "", &deleteAfter, "org.hosted_expired", revision)
 	if err != nil {
@@ -164,6 +152,31 @@ func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 	}
 	_, err = tx.Exec(`UPDATE orgs SET hosted_expiry_at=? WHERE id=?`, deleteAfter, id)
 	return o, err
+}
+
+func checkPasskeyExpiry(tx *sql.Tx, now time.Time, o *PlatformOrg, activatedAt *int64, deleteAfter int64) error {
+	var hosted bool
+	if err := tx.QueryRow(`SELECT hosted_passkey FROM users WHERE org_id=? AND id=?`, o.ID, o.AccountHolderUserID).Scan(&hosted); err != nil {
+		return err
+	}
+	switch {
+	case !hosted:
+		return ErrOrgState
+	case activatedAt == nil && o.HostedHolderActivatedAt == nil:
+		var grantLive bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM webauthn_challenges WHERE user_id=? AND purpose=? AND used_at IS NULL AND expires_at>?)`,
+			o.AccountHolderUserID, hostedPasskeyGrant, now).Scan(&grantLive); err != nil {
+			return err
+		}
+		if grantLive {
+			return ErrOrgState
+		}
+	case activatedAt == nil || o.HostedHolderActivatedAt == nil || *activatedAt != *o.HostedHolderActivatedAt:
+		return ErrOrgState
+	case deleteAfter <= *activatedAt:
+		return InputError("delete_after must follow activation")
+	}
+	return nil
 }
 
 // ResumeHostedOrg can finish a conversion already accepted by the provisioning caller
@@ -182,10 +195,17 @@ func (p *PlatformStore) ResumeHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 	if err != nil {
 		return nil, err
 	}
+	completed := o.HostedHolderActivatedAt != nil
+	if o.onboardingDeadline != nil {
+		completed = o.OnboardingCompletedAt != nil
+		if !completed || deadline <= *o.OnboardingCompletedAt {
+			return nil, ErrOrgState
+		}
+	}
 	if o.Status == "active" {
 		return o, nil
 	}
-	if !expiry.Valid || expiry.Int64 != deadline || o.Status != "deletion_scheduled" || o.StatusReason != "" || o.HostedHolderActivatedAt == nil ||
+	if !expiry.Valid || expiry.Int64 != deadline || o.Status != "deletion_scheduled" || o.StatusReason != "" || !completed ||
 		o.DeleteAfter == nil || *o.DeleteAfter != deadline {
 		return nil, ErrOrgState
 	}

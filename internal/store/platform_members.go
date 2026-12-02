@@ -188,7 +188,7 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 		return 200, &MemberResult{existing.ID, memberStatus(existing)}, nil, nil, nil
 	}
 	claim := nameAdmission{provisionalName("member-create", email), c.audit("", org, "org", now)}
-	inv, err := addPendingMember(tx, org, email, name, mailbox, "", now, claim)
+	inv, err := addPendingMember(tx, org, email, name, mailbox, "", false, now, claim)
 	if err != nil {
 		return 0, nil, nil, nil, err
 	}
@@ -241,7 +241,7 @@ func (p *PlatformStore) ResendInvite(tx *sql.Tx, now time.Time, c PlatformCaller
 // them. Nil, nil for anyone else, so the caller answers alike.
 func (p *PlatformStore) ResendHolderActivation(email, ip, ua string, now time.Time, allow func(userID string) bool) (*Invite, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	q := `SELECT ` + userColumns + ` FROM users WHERE email=? AND role='user' AND pending AND NOT hosted_passkey AND ends_at IS NULL
+	q := `SELECT ` + userColumns + ` FROM users WHERE email=? AND role='user' AND pending AND NOT hosted_passkey AND NOT hosted_guided AND ends_at IS NULL
  AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.account_holder_user_id=users.id AND o.status='active' AND o.kind='` + customerKind + `')`
 	if u, err := scanUser(p.s.db.QueryRow(q, email)); err != nil || u == nil || !allow(u.ID) {
 		return nil, err

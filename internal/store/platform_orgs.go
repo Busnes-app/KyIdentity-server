@@ -171,12 +171,16 @@ type PlatformOrg struct {
 	PendingInvites          int64                      `json:"pending_invites"`
 	AccountHolderUserID     string                     `json:"account_holder_user_id,omitempty"`
 	HostedHolderActivatedAt *int64                     `json:"hosted_holder_activated_at,omitempty"`
+	HostedSignupMode        string                     `json:"hosted_signup_mode,omitempty"`
+	OnboardingCompletedAt   *int64                     `json:"onboarding_completed_at,omitempty"`
 	HolderActivated         bool                       `json:"holder_activated"`
 	DeleteAfter             *int64                     `json:"delete_after"`
 	StorageBytes            int64                      `json:"storage_bytes"`
 	StoragePerSeatBytes     int64                      `json:"storage_per_seat_bytes"`
 	PoolBytes               int64                      `json:"pool_bytes"`
 	StorageOverSince        *int64                     `json:"storage_over_since"`
+
+	onboardingDeadline *int64
 }
 
 var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.plan,COALESCE(o.billing_ref,''),o.billing_revision,o.revision,o.max_seats,
@@ -185,13 +189,13 @@ var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.p
  COALESCE(o.account_holder_user_id,''),
  EXISTS(SELECT 1 FROM users u WHERE u.id=o.account_holder_user_id AND NOT u.pending),
  o.delete_after,o.storage_bytes,o.storage_per_seat_bytes,o.storage_over_since,
- (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id)`
+ (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id),o.onboarding_deadline,o.onboarding_completed_at`
 
 func scanPlatformOrg(r interface{ Scan(...any) error }) (*PlatformOrg, error) {
 	var o PlatformOrg
 	var del, over sql.NullInt64
 	if err := r.Scan(&o.ID, &o.Name, &o.Status, &o.StatusReason, &o.HomeRegion, &o.Plan, &o.BillingRef, &o.Revision, &o.OrgRevision, &o.MaxSeats,
-		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt); err != nil {
+		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt, &o.onboardingDeadline, &o.OnboardingCompletedAt); err != nil {
 		return nil, err
 	}
 	if del.Valid {
@@ -199,6 +203,9 @@ func scanPlatformOrg(r interface{ Scan(...any) error }) (*PlatformOrg, error) {
 	}
 	if over.Valid {
 		o.StorageOverSince = &over.Int64
+	}
+	if o.onboardingDeadline != nil {
+		o.HostedSignupMode = "guided"
 	}
 	o.PoolBytes = PoolBytes(o.StorageBytes, o.StoragePerSeatBytes, o.MaxSeats)
 	return &o, nil
@@ -297,6 +304,12 @@ type NewOrg struct {
 	PasskeyGrantHash string            `json:"passkey_grant_hash,omitempty"`
 }
 
+type NewGuidedOrg struct {
+	NewOrg
+	OnboardingGrantHash string `json:"onboarding_grant_hash"`
+	OnboardingDeadline  int64  `json:"onboarding_deadline"`
+}
+
 // Invite is an activation link to mail after the transaction commits. Raw is never stored.
 type Invite struct{ UserID, Email, Name, Raw string }
 
@@ -308,6 +321,15 @@ func validOrgText(name, plan string) bool {
 // link, under the caller's idempotency row. A billing_ref that exists answers by the
 // org's create hash: the same is 200 with the org, another ErrBillingRefConflict.
 func (p *PlatformStore) CreateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, req NewOrg, hash string) (int, *PlatformOrg, *Invite, error) {
+	return p.createOrg(tx, now, c, req, hash, nil)
+}
+
+func (p *PlatformStore) CreateGuidedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, req NewGuidedOrg, hash string) (int, *PlatformOrg, error) {
+	status, org, _, err := p.createOrg(tx, now, c, req.NewOrg, hash, &req)
+	return status, org, err
+}
+
+func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, req NewOrg, hash string, guided *NewGuidedOrg) (int, *PlatformOrg, *Invite, error) {
 	if !validOrgText(req.Name, req.Plan) || req.BillingRef == "" || len(req.BillingRef) > 128 || req.Revision < 1 {
 		return 0, nil, nil, ErrInvalidOrg
 	}
@@ -335,15 +357,29 @@ func (p *PlatformStore) CreateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	if req.PasskeyGrantHash != "" && (req.HolderMailboxAddress != email || !validPasskeyGrant(req.PasskeyGrantHash)) {
 		return 0, nil, nil, ErrInvalidOrg
 	}
+	if guided != nil {
+		if req.PasskeyGrantHash != "" || req.HolderMailboxAddress != email || !validPasskeyGrant(guided.OnboardingGrantHash) ||
+			guided.OnboardingDeadline <= now.Unix() || guided.OnboardingDeadline > now.Add(30*time.Minute).Unix() {
+			return 0, nil, nil, ErrInvalidOrg
+		}
+		switch req.Plan {
+		case "personal", "couple", "family":
+		default:
+			return 0, nil, nil, ErrInvalidOrg
+		}
+	}
 	id := uuid.NewString()
 	if _, err := tx.Exec(`INSERT INTO orgs(id,name,kind,status,home_region,plan,max_seats,storage_bytes,storage_per_seat_bytes,billing_ref,create_request_hash,billing_revision,revision,created_at,updated_at)
  VALUES(?,?,'`+customerKind+`','active',?,?,?,?,?,?,?,?,`+nextOrgRevisionSQL+`,?,?)`,
 		id, strings.TrimSpace(req.Name), req.HomeRegion, req.Plan, req.MaxSeats, req.StorageBytes, req.StoragePerSeatBytes, req.BillingRef, hash, req.Revision, now, now); err != nil {
 		return 0, nil, nil, err
 	}
-	// D14: a hosted org requires MFA of every member, with HostedMFAGrace to enroll.
+	grace := HostedMFAGrace
+	if guided != nil {
+		grace = 0
+	}
 	if _, err := tx.Exec(`UPDATE enrollment_policies SET required=TRUE, grace_seconds=?, revision=revision+1 WHERE scope=?`,
-		int64(HostedMFAGrace.Seconds()), "org:"+id); err != nil {
+		int64(grace.Seconds()), "org:"+id); err != nil {
 		return 0, nil, nil, err
 	}
 	actor := c.audit("", id, "org", now)
@@ -351,12 +387,17 @@ func (p *PlatformStore) CreateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 		return 0, nil, nil, err
 	}
 	claim := nameAdmission{provisionalName("holder-create", req.BillingRef, email), actor}
-	inv, err := addPendingMember(tx, id, email, strings.TrimSpace(req.HolderName), req.HolderMailboxAddress, req.PasskeyGrantHash, now, claim)
+	inv, err := addPendingMember(tx, id, email, strings.TrimSpace(req.HolderName), req.HolderMailboxAddress, req.PasskeyGrantHash, guided != nil, now, claim)
 	if err != nil {
 		return 0, nil, nil, err
 	}
 	if _, err := tx.Exec(`UPDATE orgs SET account_holder_user_id=? WHERE id=?`, inv.UserID, id); err != nil {
 		return 0, nil, nil, err
+	}
+	if guided != nil {
+		if err := stageGuidedOnboarding(tx, id, inv.UserID, guided.OnboardingGrantHash, guided.OnboardingDeadline, now); err != nil {
+			return 0, nil, nil, err
+		}
 	}
 	apps, err := setOrgAppsTx(tx, id, req.Apps)
 	if err != nil {
@@ -389,7 +430,7 @@ func validMemberEmail(e string) bool {
 // mailbox address when given, and its activation link. An email or mailbox address in use
 // anywhere is ErrEmailInUse; a full org is ErrSeatLimit.
 func addPendingMemberTx(tx *sql.Tx, org, email, name, mailbox string, now time.Time) (*Invite, error) {
-	return addPendingMember(tx, org, email, name, mailbox, "", now, nameAdmission{target: provisionalName("member-create", email)})
+	return addPendingMember(tx, org, email, name, mailbox, "", false, now, nameAdmission{target: provisionalName("member-create", email)})
 }
 
 type nameAdmission struct {
@@ -397,7 +438,7 @@ type nameAdmission struct {
 	actor  *AuditEvent
 }
 
-func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, now time.Time, claim nameAdmission) (*Invite, error) {
+func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, guided bool, now time.Time, claim nameAdmission) (*Invite, error) {
 	u := &User{ID: uuid.NewString(), Username: email, DisplayName: name, Email: email, Role: "user", Status: "disabled", Pending: true}
 	if err := checkNamesTx(tx, org, claim.target, claim.actor, accountNameClaims(nil, u)...); err != nil {
 		return nil, err
@@ -422,6 +463,9 @@ func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, n
 	}
 	if err := reconcileOrgProvisioningTx(tx, now, org); err != nil {
 		return nil, err
+	}
+	if guided {
+		return &Invite{UserID: u.ID}, nil
 	}
 	if grantHash != "" {
 		if err := stageHostedPasskey(tx, org, u.ID, grantHash, now); err != nil {
@@ -532,6 +576,9 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 		}
 	}
 	if req.AccountHolderUserID != nil && *req.AccountHolderUserID != o.AccountHolderUserID {
+		if o.onboardingDeadline != nil && o.OnboardingCompletedAt == nil {
+			return nil, ErrOrgState
+		}
 		if _, err := tx.Exec(`UPDATE orgs SET account_holder_user_id=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, *req.AccountHolderUserID, now, id); err != nil {
 			if strings.Contains(err.Error(), msgHolderNotLive) {
 				return nil, ErrHolderNotMember
