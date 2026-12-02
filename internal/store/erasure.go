@@ -484,7 +484,9 @@ func queuePlatformEventTx(tx *sql.Tx, org, typ, userID, change string, now time.
 	id := uuid.NewString()
 	body := map[string]any{"event_id": id, "type": typ, "org_id": org, "home_region": region, "billing_ref": billingRef, "revision": revision,
 		"status": status, "seats_used": seats, "at": now.Unix()}
-	if userID != "" {
+	if typ == guidedCompleted {
+		body["user_id"], body["onboarding_completed_at"] = userID, now.Unix()
+	} else if userID != "" {
 		body["user_id"], body["change"] = userID, change
 	}
 	payload, err := json.Marshal(body)
