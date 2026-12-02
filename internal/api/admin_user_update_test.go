@@ -33,7 +33,9 @@ func TestAdminUserEditsDoNotRevertConcurrentChanges(t *testing.T) {
 		var changeErr error
 		together(
 			put(&renamed, `{"displayName":"`+name+`"}`, mintStepUp(t, srv, admin, "PUT "+path)),
-			func() { changeErr = db.DefaultOrg().ChangePassword(target.ID, keep, 1, 0, []byte("fixture-record"), nil) },
+			func() {
+				changeErr = db.DefaultOrg().ChangePassword(target.ID, keep, 1, 0, []byte("fixture-record"), nil)
+			},
 		)
 		if renamed.Code != http.StatusOK || changeErr != nil {
 			t.Fatalf("round %d: %d %s / %v", i, renamed.Code, renamed.Body.String(), changeErr)
