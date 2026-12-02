@@ -78,8 +78,8 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	const due = `status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
  AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`
 	const exhausted = `status='queued' AND lease_until<=? AND attempts>=?`
-	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE `+due+`)`,
-		now, now, logoutDeliveryAttempts, now); err != nil || !ready {
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE (`+due+`) OR (`+exhausted+`))`,
+		now, now, logoutDeliveryAttempts, now, now, logoutDeliveryAttempts); err != nil || !ready {
 		return nil, err
 	}
 	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockLogoutDelivery)
@@ -99,8 +99,10 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	if err != nil {
 		return nil, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
+	if n, err := res.RowsAffected(); err != nil {
 		return nil, err
+	} else if n == 0 {
+		return nil, tx.Commit()
 	}
 	d, err := scanLogoutDelivery(tx.QueryRow(`SELECT `+logoutDeliveryColumns+` FROM logout_deliveries d LEFT JOIN oauth_clients c ON c.id=d.client_id WHERE d.claim_token=?`, token))
 	if err != nil {

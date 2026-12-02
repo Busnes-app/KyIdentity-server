@@ -125,7 +125,8 @@ at one rate. These measurements do not establish the cell's ceiling.
 - PostgreSQL's idle logout, connector sync, reconciliation, HR, platform event
   and alert delivery polls probe for work on the read pool. A miss skips a writer
   checkout; a hit does not grant a lease. A real claim rechecks the predicates and
-  still takes the global lock, including the one-active-logout-per-client check.
+  still takes the global lock, including the one-active-logout-per-client check. Expired final logout leases
+  count as work even when there is nothing to claim: the failure must commit.
   Logout completion checks its claim token in one row update; it can only remove
   a lease, not grant another. Alert evaluation and session cleanup retain their
   locks. Fixed caller labels distinguish these transactions in the next sample.
