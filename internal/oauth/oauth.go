@@ -798,6 +798,17 @@ func (e *Engine) KeyringAccessToken(raw string) (sub, client, jti, org string, v
 	return sub, client, jti, org, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
 }
 
+// AccessTokenClient is the audience of a validly signed access token of this issuer,
+// without the revocation lookup: enough to choose a rate limit, never to authorize.
+func (e *Engine) AccessTokenClient(raw string) (string, bool) {
+	claims, err := e.keyManager.VerifyJWT(raw, e.issuerURL, "access_token")
+	if err != nil {
+		return "", false
+	}
+	aud, _ := claims["aud"].(string)
+	return aud, aud != ""
+}
+
 // GetUserinfo returns OIDC profile claims for a valid, unrevoked access token.
 func (e *Engine) GetUserinfo(tokenString string) (map[string]any, error) {
 	claims, err := e.verifyAccessToken(tokenString)
