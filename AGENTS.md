@@ -288,6 +288,8 @@ Non-trivial logic must include one runnable check (unit test or minimal self-che
 
 ## Verification
 
+- `TestSuiteConditionalPolls` checks authenticated empty incremental [suite polls](docs/SUITE-DIRECTORY.md#conditional-incremental-polls), including changes and restore resets. PostgreSQL worker probes skip the writer only on a negative due check; `TestPostgresIdleWorkersSkipWriterLock` checks all six claim paths.
+
 - Merge gate `go` requires every application CI job in `.github/workflows/ci.yml` to succeed on pull requests and merge-queue candidates.
 
 - Hosted reserved-name claims are checked in their write transactions; single-tenant and unchanged claims bypass the policy. For suite admission, staff exceptions, or the read-only inventory, see [Reserved names](docs/SUITE-DIRECTORY.md#reserved-name-admission-hosted-only). `TestReserved*` covers the versioned corpus, HTTP write paths, neutral refusals, rate limits, and exception scope and rollback on both database backends.

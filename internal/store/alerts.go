@@ -708,8 +708,12 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	// Claim before sending, as ClaimDueSyncEvents does: the outer WHERE re-checks the lease,
 	// so two replicas never hold the same row. A claim a dead replica left expires.
 	nowMS := now.UnixMilli()
+	const claimable = `status='pending' AND next_attempt_at<=? AND lease_until_ms<=?`
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alert_deliveries WHERE `+claimable+`)`, now, nowMS); err != nil || !ready {
+		return 0, err
+	}
 	claimed, err := s.db.Query(`UPDATE alert_deliveries SET lease_until_ms=?
- WHERE id IN (SELECT id FROM alert_deliveries WHERE status='pending' AND next_attempt_at<=? AND lease_until_ms<=? ORDER BY id LIMIT 50)
+ WHERE id IN (SELECT id FROM alert_deliveries WHERE `+claimable+` ORDER BY id LIMIT 50)
  AND status='pending' AND lease_until_ms<=? RETURNING id`, nowMS+alertDeliveryLease.Milliseconds(), now, nowMS, nowMS)
 	if err != nil {
 		return 0, err

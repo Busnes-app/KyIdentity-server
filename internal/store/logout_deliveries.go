@@ -73,6 +73,11 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDelivery, error) {
 	s := p.s
 	now := time.Now().UTC()
+	// Expired leases count as work even with no claimable deliveries: the final attempt must settle.
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='queued'
+ AND (lease_until<=? OR (lease_until IS NULL AND next_attempt_at<=?)))`, now, now); err != nil || !ready {
+		return nil, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err

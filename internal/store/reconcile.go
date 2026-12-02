@@ -165,6 +165,10 @@ func (s *Store) ScheduleReconcileJobs(now time.Time) error {
 // whatever serialises the writers.
 func (s *Store) ClaimReconcileJob(lease time.Duration) (*ReconcileJob, error) {
 	now := time.Now().UTC()
+	const due = `(status='queued' OR (status='running' AND lease_until<=?))`
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM sync_reconcile_jobs WHERE `+due+`)`, now); err != nil || !ready {
+		return nil, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -176,8 +180,8 @@ func (s *Store) ClaimReconcileJob(lease time.Duration) (*ReconcileJob, error) {
 	}
 	token := uuid.NewString()
 	job, err := scanReconcileJob(tx.QueryRow(`UPDATE sync_reconcile_jobs SET status='running',claim_token=?,lease_until=?,started_at=COALESCE(started_at,?),attempts=attempts+1
- WHERE id=(SELECT id FROM sync_reconcile_jobs WHERE (status='queued' OR (status='running' AND lease_until<=?)) AND attempts<? ORDER BY created_at LIMIT 1)
- AND (status='queued' OR (status='running' AND lease_until<=?)) AND attempts<?
+ WHERE id=(SELECT id FROM sync_reconcile_jobs WHERE `+due+` AND attempts<? ORDER BY created_at LIMIT 1)
+ AND `+due+` AND attempts<?
  RETURNING `+reconcileJobColumns, token, now.Add(lease), now, now, reconcileAttempts, now, reconcileAttempts))
 	if err != nil {
 		return nil, err

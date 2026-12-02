@@ -50,6 +50,12 @@ var migrations = []migration{
 	{version: 28, name: "login_spray", up: migrateLoginSpray},
 	{version: 29, name: "guided_onboarding", up: migrateGuidedOnboarding, pgUp: migrateGuidedOnboardingPostgres},
 	{version: 30, name: "kypost_send_entitlements", up: migrateKyPostSendEntitlements},
+	{version: 31, name: "suite_org_revision_index", up: migrateSuiteOrgRevisionIndex},
+}
+
+func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS orgs_revision_id ON orgs(revision,id)`)
+	return err
 }
 
 // Give KyPost-visible orgs fresh revisions above every pre-upgrade checkpoint.

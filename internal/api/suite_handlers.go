@@ -269,6 +269,9 @@ func (h *SuiteHandler) GroupChanges(w http.ResponseWriter, r *http.Request, call
 	if !ok {
 		return
 	}
+	if len(groups) == 0 && (after > 0 || afterID != "") && suiteUnchanged(w, r, "groups", body) {
+		return
+	}
 	body["groups"] = groups
 	if len(groups) == limit {
 		last := groups[len(groups)-1]
@@ -320,6 +323,23 @@ func (h *SuiteHandler) restoreChecked(w http.ResponseWriter, r *http.Request, af
 	return body, true
 }
 
+// suiteUnchanged is called only after a live, authorized incremental page is empty
+// and its restore generation has been checked. It never validates a nonempty page.
+func suiteUnchanged(w http.ResponseWriter, r *http.Request, feed string, body map[string]any) bool {
+	generation, _ := body["restore_generation"].(string)
+	tag := `"empty-` + feed + `-v1:` + base64.RawURLEncoding.EncodeToString([]byte(generation)) + `"`
+	w.Header().Set("ETag", "W/"+tag)
+	for _, header := range r.Header.Values("If-None-Match") {
+		for value := range strings.SplitSeq(header, ",") {
+			if strings.TrimPrefix(strings.TrimSpace(value), "W/") == tag {
+				w.WriteHeader(http.StatusNotModified)
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // suiteOrgsLimit bounds one /api/suite/orgs page.
 const suiteOrgsLimit = 500
 
@@ -342,6 +362,9 @@ func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *stor
 	}
 	body, ok := h.restoreChecked(w, r, after, afterID)
 	if !ok {
+		return
+	}
+	if len(orgs) == 0 && (after > 0 || afterID != "") && suiteUnchanged(w, r, "orgs", body) {
 		return
 	}
 	body["orgs"] = orgs
