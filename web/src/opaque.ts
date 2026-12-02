@@ -24,17 +24,19 @@ function newWorker() {
   return new Worker(new URL('./opaque.worker.ts', import.meta.url), { type: 'module' });
 }
 
-/** Registers password: exchange sends the request to register/start and returns its answer. */
+/** Registers password: exchange sends the request to a register/start route and returns its
+ *  answer. The result is the body the matching finish route takes (the server's context is
+ *  passed back untouched). */
 export async function opaqueRegister(
   password: string,
-  exchange: (registrationRequest: string) => Promise<{ registrationResponse: string; ksf: KSF }>,
-): Promise<string> {
+  exchange: (registrationRequest: string) => Promise<{ registrationResponse: string; registrationContext: string; ksf: KSF }>,
+): Promise<{ registrationRecord: string; registrationContext: string }> {
   const worker = newWorker();
   try {
     const { registrationRequest } = await run(worker, { op: 'regStart', password });
     const answer = await exchange(String(registrationRequest));
     const { registrationRecord } = await run(worker, { op: 'regFinish', registrationResponse: answer.registrationResponse, ksf: answer.ksf });
-    return String(registrationRecord);
+    return { registrationRecord: String(registrationRecord), registrationContext: answer.registrationContext };
   } finally {
     worker.terminate();
   }

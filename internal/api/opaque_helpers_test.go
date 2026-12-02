@@ -9,6 +9,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 // testOpaque is the Go OPAQUE client with a cheap KSF: the server never runs or checks the
@@ -28,6 +29,7 @@ func redeemLinkFrom(t *testing.T, srv *Server, ip, kind, token, password string)
 	t.Helper()
 	authority := map[string]string{"kind": kind, "token": token}
 	var refused *httptest.ResponseRecorder
+	var context string
 	record, err := testOpaque.Register([]byte(password), func(req []byte) ([]byte, error) {
 		w := anonPostFrom(t, srv, ip, "/api/auth/opaque/register/start", map[string]any{"authority": authority, "registrationRequest": opaqueB64.EncodeToString(req)})
 		if w.Code != http.StatusOK {
@@ -36,10 +38,12 @@ func redeemLinkFrom(t *testing.T, srv *Server, ip, kind, token, password string)
 		}
 		var out struct {
 			Response string `json:"registrationResponse"`
+			Context  string `json:"registrationContext"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 			t.Fatalf("register/start answer: %v", err)
 		}
+		context = out.Context
 		return opaqueB64.DecodeString(out.Response)
 	})
 	if refused != nil {
@@ -48,7 +52,7 @@ func redeemLinkFrom(t *testing.T, srv *Server, ip, kind, token, password string)
 	if err != nil {
 		t.Fatalf("OPAQUE registration: %v", err)
 	}
-	return anonPostFrom(t, srv, ip, "/api/auth/opaque/register/finish", map[string]any{"authority": authority, "registrationRecord": opaqueB64.EncodeToString(record)})
+	return anonPostFrom(t, srv, ip, "/api/auth/opaque/register/finish", map[string]any{"authority": authority, "registrationRecord": opaqueB64.EncodeToString(record), "registrationContext": context})
 }
 
 // login signs in as the browser does: OPAQUE start and finish. A wrong password still sends
@@ -83,11 +87,15 @@ func upgradeFixturePassword(t *testing.T, srv *Server, username, password string
 // registerFixturePassword stores an OPAQUE record for password directly, without a link.
 func registerFixturePassword(t *testing.T, srv *Server, userID, password string) {
 	t.Helper()
+	current, err := srv.store.CredentialVersion(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	record, err := testOpaque.Register([]byte(password), func(req []byte) ([]byte, error) {
-		return srv.opaque.RegistrationResponse([]byte(userID), req)
+		return srv.opaque.RegistrationResponse(store.OpaqueCredentialID(userID, current+1), req)
 	})
 	if err == nil {
-		err = srv.store.SetOpaqueRecord(userID, opaque.Version, record)
+		err = srv.store.SetOpaqueRecord(userID, opaque.Version, current+1, record)
 	}
 	if err != nil {
 		t.Fatalf("fixture OPAQUE record: %v", err)
@@ -188,6 +196,7 @@ func legacyPassword(t *testing.T, srv *Server, path string, body any, post func(
 // /api/user/password/start and returns the body POST /api/user/password takes.
 func changePasswordBody(t *testing.T, srv *Server, cookie, newPassword string) string {
 	t.Helper()
+	var context string
 	record, err := testOpaque.Register([]byte(newPassword), func(req []byte) ([]byte, error) {
 		w := adminRequestNoStepUp(t, srv, http.MethodPost, "/api/user/password/start", cookie, `{"registrationRequest":"`+opaqueB64.EncodeToString(req)+`"}`)
 		if w.Code != http.StatusOK {
@@ -195,14 +204,17 @@ func changePasswordBody(t *testing.T, srv *Server, cookie, newPassword string) s
 		}
 		var out struct {
 			Response string `json:"registrationResponse"`
+			Context  string `json:"registrationContext"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
+		context = out.Context
 		return opaqueB64.DecodeString(out.Response)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return `{"registrationRecord":"` + opaqueB64.EncodeToString(record) + `"}`
+	body, _ := json.Marshal(map[string]string{"registrationRecord": opaqueB64.EncodeToString(record), "registrationContext": context})
+	return string(body)
 }

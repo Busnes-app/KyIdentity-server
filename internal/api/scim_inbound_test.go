@@ -117,7 +117,7 @@ func TestInboundSCIMUserLifecycle(t *testing.T) {
 
 	// Activate locally, then let the upstream drive the active flag.
 	raw, _ := db.DefaultOrg().IssueAccountToken(id, "activation", "manual", time.Hour, nil)
-	if _, err := db.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != nil {
+	if _, err := db.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	sess := newSession(t, db, mustUser(t, db, id), time.Now().UTC().Add(time.Hour))
@@ -253,7 +253,7 @@ func TestInboundSCIMBoundaries(t *testing.T) {
 
 	// Local override: an administrator disables; the upstream's active=true does not lift it.
 	raw, _ := db.DefaultOrg().IssueAccountToken(id, "activation", "manual", time.Hour, nil)
-	if _, err := db.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != nil {
+	if _, err := db.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := adminRequest(t, srv, "PUT", "/api/admin/users/"+id, admin, `{"status":"disabled"}`); got.Code != http.StatusOK {
@@ -373,7 +373,7 @@ func TestDisconnectingAConnectorNeedsAChoiceForItsAccounts(t *testing.T) {
 	created := scimCall(t, srv, token, "POST", "/scim/v2/Users", `{"externalId":"e1","userName":"leaver","emails":[{"value":"l@up.test"}]}`)
 	id, _ := scimUser(t, created.Body.Bytes())["id"].(string)
 	raw, _ := db.DefaultOrg().IssueAccountToken(id, "activation", "manual", time.Hour, nil)
-	if _, err := db.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != nil {
+	if _, err := db.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := adminRequest(t, srv, "DELETE", "/api/admin/scim-connectors/"+connectorID, admin, `{}`); got.Code != http.StatusBadRequest {

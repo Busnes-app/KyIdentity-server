@@ -252,8 +252,9 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// ChangePasswordStart answers the OPAQUE registration request for the signed-in account:
-// POST /api/user/password/start. It is stateless and spends nothing.
+// ChangePasswordStart answers the OPAQUE registration request for the signed-in account's
+// next credential: POST /api/user/password/start. It spends nothing, and its answer is under
+// a key no stored record uses, so it tells nothing about the current password.
 func (h *OnboardingHandler) ChangePasswordStart(op *opaque.Server) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -266,15 +267,21 @@ func (h *OnboardingHandler) ChangePasswordStart(op *opaque.Server) http.HandlerF
 		if err == nil {
 			blinded, err = opaqueB64.DecodeString(req.Request)
 		}
-		var resp []byte
-		if err == nil && len(blinded) > 0 {
-			resp, err = op.RegistrationResponse([]byte(GetUserFromContext(r.Context()).ID), blinded)
-		}
 		if err != nil || len(blinded) == 0 {
 			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		writeGroupJSON(w, map[string]any{"registrationResponse": opaqueB64.EncodeToString(resp), "ksf": opaqueKSF()})
+		answer, err := registrationAnswer(op, h.store, h.encryptionKey, GetUserFromContext(r.Context()).ID, blinded)
+		if errors.Is(err, opaque.ErrInput) {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+			return
+		}
+		if err != nil {
+			log.Printf("password change start: %v", err)
+			stepUpInternalError(w)
+			return
+		}
+		writeGroupJSON(w, answer)
 	}
 }
 
@@ -285,7 +292,8 @@ func (h *OnboardingHandler) ChangePassword(op *opaque.Server) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
 		var req struct {
-			Record string `json:"registrationRecord"`
+			Record  string `json:"registrationRecord"`
+			Context string `json:"registrationContext"`
 		}
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields() // a password field is refused, never read
@@ -294,7 +302,8 @@ func (h *OnboardingHandler) ChangePassword(op *opaque.Server) http.HandlerFunc {
 		if err == nil {
 			record, err = opaqueB64.DecodeString(req.Record)
 		}
-		if err != nil || !stepUpSpent(r) || op.CheckRecord(record) != nil {
+		next, ok := openRegistrationContext(h.encryptionKey, user.ID, req.Context)
+		if err != nil || !ok || !stepUpSpent(r) || op.CheckRecord(record) != nil {
 			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 			return
 		}
@@ -304,9 +313,12 @@ func (h *OnboardingHandler) ChangePassword(op *opaque.Server) http.HandlerFunc {
 			details["required"] = true
 		}
 		pending := h.audit.Prepare("user.password_changed", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", details)
-		if err := h.store.Org(user.Org()).ChangePassword(user.ID, sess.ID, opaque.Version, record, pending.Row); errors.Is(err, store.ErrNotFound) {
+		if err := h.store.Org(user.Org()).ChangePassword(user.ID, sess.ID, opaque.Version, next, record, pending.Row); errors.Is(err, store.ErrNotFound) {
 			// The session was revoked (a reset, a sign-out everywhere) while this request ran.
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		} else if errors.Is(err, store.ErrCredentialChanged) {
+			writeCredentialChanged(w)
 			return
 		} else if err != nil {
 			log.Printf("password change for %s: %v", user.ID, err)

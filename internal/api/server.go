@@ -192,8 +192,8 @@ func (s *Server) routes() *http.ServeMux {
 	// OPAQUE sign-in: the password never reaches the server (no /api/auth/login).
 	prover := s.prover()
 	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) })))))
-	// finish needs a single-use handle that only a rate-limited start mints, within 60 s.
-	mux.Handle("POST /api/auth/opaque/login/finish", preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) })))
+	// Its own bucket, sized for an office's 9 am: a finish spends a handle only start mints.
+	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
 	s.addOpaqueRegisterRoutes(mux, preAuth, s.opaqueAuthorities(onboardH))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,8 +27,9 @@ type opaqueAuthority struct {
 	powPurpose string
 	// user is the account the token authorises, or "" for a dead or unknown token.
 	user func(r *http.Request, token string) (string, error)
-	// finish spends the token and stores record in one transaction, then answers.
-	finish func(w http.ResponseWriter, r *http.Request, token string, record []byte)
+	// finish spends the token and stores record, registered under credential version next,
+	// in one transaction, then answers.
+	finish func(w http.ResponseWriter, r *http.Request, token string, record []byte, next int64)
 }
 
 type opaqueRegisterRequest struct {
@@ -37,6 +39,41 @@ type opaqueRegisterRequest struct {
 	} `json:"authority"`
 	Request string `json:"registrationRequest"`
 	Record  string `json:"registrationRecord"`
+	Context string `json:"registrationContext"`
+}
+
+// registrationContext seals the credential version a registration targets, so finish stores
+// the record under the identifier start answered for. Each registration uses the next
+// version's identifier, an OPRF key no stored record uses: register/start is never an oracle
+// for the current password.
+func registrationContext(key []byte, userID string, next int64) (string, error) {
+	return crypto.Seal(key, "opaque_register", userID, []byte(strconv.FormatInt(next, 10)))
+}
+
+func openRegistrationContext(key []byte, userID, sealed string) (int64, bool) {
+	raw, err := crypto.Open(key, "opaque_register", userID, sealed)
+	if err != nil {
+		return 0, false
+	}
+	next, err := strconv.ParseInt(string(raw), 10, 64)
+	return next, err == nil && next > 0
+}
+
+// registrationAnswer answers a registration request for userID's next credential version.
+func registrationAnswer(op *opaque.Server, st *store.Store, key []byte, userID string, blinded []byte) (map[string]any, error) {
+	current, err := st.CredentialVersion(userID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := op.RegistrationResponse(store.OpaqueCredentialID(userID, current+1), blinded)
+	if err != nil {
+		return nil, err
+	}
+	ctx, err := registrationContext(key, userID, current+1)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"registrationResponse": opaqueB64.EncodeToString(resp), "registrationContext": ctx, "ksf": opaqueKSF()}, nil
 }
 
 var opaqueB64 = base64.RawURLEncoding
@@ -45,8 +82,8 @@ func (s *Server) opaqueAuthorities(onboardH *OnboardingHandler) map[string]opaqu
 	link := func(kind, purpose string) opaqueAuthority {
 		return opaqueAuthority{powPurpose: purpose,
 			user: func(_ *http.Request, token string) (string, error) { return s.store.AccountTokenUser(token, kind) },
-			finish: func(w http.ResponseWriter, r *http.Request, token string, record []byte) {
-				onboardH.redeem(w, r, kind, token, record)
+			finish: func(w http.ResponseWriter, r *http.Request, token string, record []byte, next int64) {
+				onboardH.redeem(w, r, kind, token, record, next)
 			}}
 	}
 	return map[string]opaqueAuthority{"activation": link("activation", "activate"), "reset": link("reset", "reset")}
@@ -94,12 +131,17 @@ func (s *Server) addOpaqueRegisterRoutes(mux *http.ServeMux, preAuth func(http.H
 				writeInvalidLink(w)
 				return
 			}
-			resp, err := s.opaque.RegistrationResponse([]byte(user), blinded)
-			if err != nil {
+			answer, err := registrationAnswer(s.opaque, s.store, s.cfg.EncryptionKey, user, blinded)
+			if errors.Is(err, opaque.ErrInput) {
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 				return
 			}
-			writeGroupJSON(w, map[string]any{"registrationResponse": opaqueB64.EncodeToString(resp), "ksf": opaqueKSF()})
+			if err != nil {
+				log.Printf("opaque register/start: %v", err)
+				stepUpInternalError(w)
+				return
+			}
+			writeGroupJSON(w, answer)
 		}
 	})
 	route("finish", func(a opaqueAuthority, req opaqueRegisterRequest) http.HandlerFunc {
@@ -109,7 +151,22 @@ func (s *Server) addOpaqueRegisterRoutes(mux *http.ServeMux, preAuth func(http.H
 				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 				return
 			}
-			a.finish(w, r, req.Authority.Token, record)
+			user, err := a.user(r, req.Authority.Token)
+			if err != nil {
+				log.Printf("opaque register/finish: %v", err)
+				stepUpInternalError(w)
+				return
+			}
+			if user == "" {
+				writeInvalidLink(w)
+				return
+			}
+			next, ok := openRegistrationContext(s.cfg.EncryptionKey, user, req.Context)
+			if !ok {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+				return
+			}
+			a.finish(w, r, req.Authority.Token, record, next)
 		}
 	})
 }
@@ -120,21 +177,29 @@ func opaqueKSF() map[string]any {
 		"memoryKiB": opaque.KSF.MemoryKiB, "time": opaque.KSF.Time, "threads": opaque.KSF.Threads}
 }
 
+func writeCredentialChanged(w http.ResponseWriter) {
+	writeAPIError(w, http.StatusConflict, "credential_changed", "The password changed meanwhile. Start again.")
+}
+
 func writeInvalidLink(w http.ResponseWriter) {
 	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
 }
 
 // redeem spends an activation or reset link and stores the OPAQUE record. Every failure is
 // the same generic answer.
-func (h *OnboardingHandler) redeem(w http.ResponseWriter, r *http.Request, kind, token string, record []byte) {
+func (h *OnboardingHandler) redeem(w http.ResponseWriter, r *http.Request, kind, token string, record []byte, next int64) {
 	action := "auth.password_reset"
 	if kind == "activation" {
 		action = "auth.account_activated"
 	}
 	pending := h.audit.Prepare(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind})
-	u, err := h.store.RedeemAccountToken(token, kind, opaque.Version, record, pending.Row)
+	u, err := h.store.RedeemAccountToken(token, kind, opaque.Version, next, record, pending.Row)
 	if errors.Is(err, store.ErrNotFound) {
 		h.invalidLink(w, r, action, kind)
+		return
+	}
+	if errors.Is(err, store.ErrCredentialChanged) {
+		writeCredentialChanged(w)
 		return
 	}
 	if err != nil {
@@ -189,14 +254,15 @@ func (s *Server) prover() *opaqueProver {
 // gets the install's fake record under account's fake identifier, an answer of the same
 // shape, and fails at finish exactly as a wrong password does.
 func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []byte) (handle string, ke2 []byte, err error) {
-	credID, userID := p.op.FakeCredentialID(account), ""
+	credID, userID, credential := p.op.FakeCredentialID(account), "", int64(-1)
 	var record []byte
 	if user != nil {
-		if record, _, err = p.store.OpaqueRecord(user.ID); err != nil {
+		var version int64
+		if record, version, err = p.store.OpaqueRecord(user.ID); err != nil {
 			return "", nil, err
 		}
 		if record != nil {
-			credID, userID = []byte(user.ID), user.ID
+			credID, userID, credential = store.OpaqueCredentialID(user.ID, version), user.ID, version
 		}
 	}
 	ke2, state, err := p.op.LoginStart(credID, record, ke1)
@@ -211,29 +277,31 @@ func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []by
 	if err != nil {
 		return "", nil, err
 	}
-	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, sealed, time.Now().Add(opaqueLoginTTL))
+	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, credential, sealed, time.Now().Add(opaqueLoginTTL))
 }
 
-// finish checks KE3 for a handle of purpose and names the account it was started for (also
-// on a failed proof, for the audit) and the name the client gave. opaque.ErrAuth covers a
-// wrong password, an unknown account and a used, expired or foreign handle alike.
-func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (userID, account string, err error) {
+// finish checks KE3 for a handle of purpose. It names the account the handle was started for
+// (also on a failed proof, for the audit), the name the client gave, and the credential
+// version the proof is for: a caller must refuse it once the account's version moved on.
+// opaque.ErrAuth covers a wrong password, an unknown account and a used, expired or foreign
+// handle alike.
+func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (store.OpaqueLogin, error) {
 	row := crypto.HashSHA256(handle)
-	userID, account, sealed, err := p.store.TakeOpaqueLogin(row, purpose, time.Now())
+	l, err := p.store.TakeOpaqueLogin(row, purpose, time.Now())
 	if errors.Is(err, store.ErrNotFound) {
-		return "", "", opaque.ErrAuth
+		return l, opaque.ErrAuth
 	}
 	if err != nil {
-		return "", "", err
+		return l, err
 	}
-	state, err := crypto.Open(p.key, "opaque_login", row, sealed)
+	state, err := crypto.Open(p.key, "opaque_login", row, l.SealedState)
 	if err != nil {
-		return userID, account, err
+		return l, err
 	}
-	if _, err := p.op.LoginFinish(state, ke3); err != nil || userID == "" {
-		return userID, account, opaque.ErrAuth
+	if _, err := p.op.LoginFinish(state, ke3); err != nil || l.UserID == "" {
+		return l, opaque.ErrAuth
 	}
-	return userID, account, nil
+	return l, nil
 }
 
 // passwordFields are the request fields a plaintext password used to travel in.

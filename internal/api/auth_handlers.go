@@ -165,24 +165,26 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	userID, account, err := p.finish(req.Handle, "login", ke3)
+	proof, err := p.finish(req.Handle, "login", ke3)
 	if err != nil && !errors.Is(err, opaque.ErrAuth) {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
+	userID, account, reason := proof.UserID, proof.Account, "invalid_password"
 	var user *store.User
 	if err == nil {
-		// The name given at start finds the account; the proof must be for that account.
+		// The name given at start finds the account; the proof must be for that account and
+		// for the credential it holds now: a reset or change between start and finish ends it.
 		if user, err = h.store.GetUserByUsername(account); err != nil {
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 			return
 		}
-		if user != nil && user.ID != userID {
-			user = nil
+		if user != nil && (user.ID != userID || user.CredentialVersion != proof.Credential) {
+			user, reason = nil, "credentials_changed"
 		}
 	}
 	if user == nil {
-		h.audit.Observe("auth.login", userID, account, userID, "user", ip, ua, "failure", map[string]any{"reason": "invalid_password"})
+		h.audit.Observe("auth.login", userID, account, userID, "user", ip, ua, "failure", map[string]any{"reason": reason})
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
 	}
@@ -326,7 +328,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 
 		// The token is persisted and bound to this user and challenge. The user identity is
 		// read back from that record on completion; it is never parsed from client input.
-		mfaToken, err := h.mfaEngine.IssueMFATokenForInteraction(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user))
+		mfaToken, err := h.mfaEngine.IssueMFATokenForInteraction(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user.CredentialVersion))
 		if errors.Is(err, store.ErrNotFound) {
 			h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "failure", map[string]any{"reason": "credentials_changed"})
 			http.Error(w, invalidCredentials, http.StatusUnauthorized)
@@ -393,7 +395,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		IPAddress:              ip,
 		UserAgent:              ua,
 		ExpiresAt:              expiresAt,
-		ProvenCredential:       store.CredentialStamp(user),
+		ProvenCredential:       store.CredentialStamp(user.CredentialVersion),
 		ProvenHostedPasskey:    hostedPasskeyID,
 	}
 

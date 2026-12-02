@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../opaque', () => ({
   parseKSF: (v: unknown) => v,
-  opaqueRegister: async (_password: string, exchange: (req: string) => Promise<unknown>) => { await exchange('REQ'); return 'RECORD'; },
+  opaqueRegister: async (_password: string, exchange: (req: string) => Promise<unknown>) => { await exchange('REQ'); return { registrationRecord: 'RECORD', registrationContext: 'CTX' }; },
 }));
 import { fetchCSRF } from '../api';
 import { changeGivenPassword, PasswordChangeRequired } from './PasswordChangeRequired';
@@ -34,7 +34,7 @@ describe('forced password change submission', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   async function stubFetch() {
-    const fetch = vi.fn((_path: string, _init: RequestInit) => Promise.resolve(new Response(JSON.stringify({ csrfToken: 'csrf', success: true, registrationResponse: 'RESP', ksf: {} }), { status: 200 })));
+    const fetch = vi.fn((_path: string, _init: RequestInit) => Promise.resolve(new Response(JSON.stringify({ csrfToken: 'csrf', success: true, registrationResponse: 'RESP', registrationContext: 'CTX', ksf: {} }), { status: 200 })));
     vi.stubGlobal('fetch', fetch);
     await fetchCSRF(true);
     fetch.mockClear();
@@ -53,7 +53,7 @@ describe('forced password change submission', () => {
     expect(path).toBe('/api/user/password');
     expect(init.method).toBe('POST');
     expect(new Headers(init.headers).get('X-KyIdentity-StepUp')).toBe('grant-1');
-    expect(JSON.parse(String(init.body))).toEqual({ registrationRecord: 'RECORD' });
+    expect(JSON.parse(String(init.body))).toEqual({ registrationRecord: 'RECORD', registrationContext: 'CTX' });
     expect(fetch.mock.calls.some(([, i]) => String(i.body ?? '').includes('my-own-password-42'))).toBe(false);
   });
 

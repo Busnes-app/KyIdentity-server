@@ -10,8 +10,8 @@ import { PoWCheck, heldButton } from './PoWCheck';
 
 export function parseRegistration(value: unknown) {
   const v = value as Record<string, unknown> | null;
-  if (!v || typeof v.registrationResponse !== 'string') throw new Error('The server sent an unreadable answer.');
-  return { registrationResponse: v.registrationResponse, ksf: parseKSF(v.ksf) };
+  if (!v || typeof v.registrationResponse !== 'string' || typeof v.registrationContext !== 'string') throw new Error('The server sent an unreadable answer.');
+  return { registrationResponse: v.registrationResponse, registrationContext: v.registrationContext, ksf: parseKSF(v.ksf) };
 }
 
 /**
@@ -41,10 +41,10 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' }> = ({ ki
       // OPAQUE: the password stays in this browser; the server stores only a record it
       // cannot test guesses against.
       const authority = { kind, token };
-      const registrationRecord = await opaqueRegister(password, (registrationRequest) =>
+      const registration = await opaqueRegister(password, (registrationRequest) =>
         apiJson('/api/auth/opaque/register/start', parseRegistration, { method: 'POST', body: JSON.stringify({ authority, registrationRequest }) }));
       await apiJson('/api/auth/opaque/register/finish', parseSuccess, {
-        method: 'POST', body: JSON.stringify({ authority, registrationRecord }),
+        method: 'POST', body: JSON.stringify({ authority, ...registration }),
         proof: pow.take,
       });
       setDone(true);

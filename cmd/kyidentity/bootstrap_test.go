@@ -44,7 +44,7 @@ func linkToken(t *testing.T, dir string) string {
 // activate redeems the link as the browser does: an OPAQUE record, never a password.
 func activate(t *testing.T, db *store.Store, token string) *store.User {
 	t.Helper()
-	u, err := db.RedeemAccountToken(token, "activation", 1, []byte("fixture-opaque-record"), nil)
+	u, err := db.RedeemAccountToken(token, "activation", 1, 0, []byte("fixture-opaque-record"), nil)
 	if err != nil {
 		t.Fatalf("redeeming the bootstrap link: %v", err)
 	}

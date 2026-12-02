@@ -333,11 +333,11 @@ func TestSeatCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != ErrNotFound {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != ErrNotFound {
 		t.Fatalf("activation past the cap: %v", err)
 	}
 	tenancyExec(t, s, `UPDATE orgs SET max_seats=3 WHERE id='`+org.id+`'`)
-	if _, err := s.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatalf("the link was spent by the refused activation: %v", err)
 	}
 	// Default and staff orgs have no cap.

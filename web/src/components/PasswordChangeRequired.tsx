@@ -18,9 +18,9 @@ export async function changeGivenPassword(newPassword: string, requestGrant: (re
   if (problem) throw new Error(problem);
   const stepUpToken = await requestGrant('Enter the password you were given to confirm it is you.', 'POST /api/user/password');
   // OPAQUE: the new password never leaves this browser.
-  const registrationRecord = await opaqueRegister(newPassword, (registrationRequest) =>
+  const registration = await opaqueRegister(newPassword, (registrationRequest) =>
     apiJson('/api/user/password/start', parseRegistration, { method: 'POST', body: JSON.stringify({ registrationRequest }) }));
-  await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify({ registrationRecord }) });
+  await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify(registration) });
 }
 
 /**

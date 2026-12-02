@@ -116,7 +116,7 @@ func (s *Store) AccountTokenUser(raw, kind string) (string, error) {
 // account active; a link that was mailed proves the address. Every session, grant and
 // remaining link ends, so a reset also evicts whoever held the old password. Anything
 // but a live link for an eligible account is ErrNotFound.
-func (s *Store) RedeemAccountToken(raw, kind string, version int, record []byte, audit *AuditEvent) (*User, error) {
+func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, record []byte, audit *AuditEvent) (*User, error) {
 	if len(record) == 0 {
 		return nil, ErrNotFound
 	}
@@ -164,7 +164,7 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, record []byte,
 		if err := tx.QueryRow(`SELECT org_id FROM users WHERE id=?`, userID).Scan(&org); err != nil {
 			return err
 		}
-		if err := putOpaqueRecordTx(tx, org, userID, version, record, now); err != nil {
+		if err := putOpaqueRecordTx(tx, org, userID, version, next, record, now); err != nil {
 			return err
 		}
 		if err := revokeUserAccessTx(tx, userID, now); err != nil {
@@ -199,7 +199,7 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, record []byte,
 
 // ChangePassword stores a new OPAQUE record for a signed-in owner: the session that proved
 // itself stays, every other session, token, code and outstanding link ends.
-func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, record []byte, audit *AuditEvent) error {
+func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, next int64, record []byte, audit *AuditEvent) error {
 	if len(record) == 0 {
 		return ErrNotFound
 	}
@@ -215,7 +215,7 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, rec
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrNotFound
 		}
-		if err := putOpaqueRecordTx(tx, o.org, userID, version, record, now); err != nil {
+		if err := putOpaqueRecordTx(tx, o.org, userID, version, next, record, now); err != nil {
 			return err
 		}
 		if _, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {

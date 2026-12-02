@@ -194,12 +194,12 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 	}
 	var valid bool
 	if !hosted {
-		proved, _, err := p.finish(req.Handle, stepUpPurpose(sess.ID), ke3)
+		proof, err := p.finish(req.Handle, stepUpPurpose(sess.ID), ke3)
 		if err != nil && !errors.Is(err, opaque.ErrAuth) {
 			stepUpInternalError(w)
 			return
 		}
-		if err != nil || proved != user.ID {
+		if err != nil || proof.UserID != user.ID || proof.Credential != user.CredentialVersion {
 			h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "bad_password"})
 			http.Error(w, `{"error":"invalid_credentials","error_description":"Re-authentication failed"}`, 401)
 			return

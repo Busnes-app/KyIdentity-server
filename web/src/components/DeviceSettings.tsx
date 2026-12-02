@@ -99,9 +99,9 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
     try {
       // The step-up proves the current password; the new one is registered over OPAQUE.
       const stepUpToken = await requestGrant('Changing your password signs out every other session and app.', 'POST /api/user/password');
-      const registrationRecord = await opaqueRegister(pwNew, (registrationRequest) =>
+      const registration = await opaqueRegister(pwNew, (registrationRequest) =>
         apiJson('/api/user/password/start', parseRegistration, { method: 'POST', body: JSON.stringify({ registrationRequest }) }));
-      await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify({ registrationRecord }) });
+      await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify(registration) });
       setPwNew(''); setPwConfirm(''); setPwDone(true);
       loadSessions();
     } catch (err) {

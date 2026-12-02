@@ -336,9 +336,11 @@ func (b *browser) signIn(base, csrfFrom string) {
 func (b *browser) register(base, kind, token, password string) {
 	b.t.Helper()
 	authority := map[string]string{"kind": kind, "token": token}
+	var context string
 	record, err := testOpaque.Register([]byte(password), func(req []byte) ([]byte, error) {
 		r := b.do(base, "POST", "/api/auth/opaque/register/start", map[string]any{"authority": authority, "registrationRequest": b64(req)}, nil, "")
 		resp, _ := r.body["registrationResponse"].(string)
+		context, _ = r.body["registrationContext"].(string)
 		if r.status != 200 || resp == "" {
 			b.t.Fatalf("register/start at %s: %v", base, r)
 		}
@@ -347,7 +349,7 @@ func (b *browser) register(base, kind, token, password string) {
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	if r := b.do(base, "POST", "/api/auth/opaque/register/finish", map[string]any{"authority": authority, "registrationRecord": b64(record)}, nil, ""); r.status != 200 {
+	if r := b.do(base, "POST", "/api/auth/opaque/register/finish", map[string]any{"authority": authority, "registrationRecord": b64(record), "registrationContext": context}, nil, ""); r.status != 200 {
 		b.t.Fatalf("register/finish at %s: %v", base, r)
 	}
 }

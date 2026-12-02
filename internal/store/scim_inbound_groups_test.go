@@ -10,7 +10,7 @@ func activated(t *testing.T, s *Store, connectorID, external, username string) *
 	t.Helper()
 	u := upstream(t, s, connectorID, external, username)
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", 1, []byte("fixture-record"), nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	return u

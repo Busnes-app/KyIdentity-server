@@ -14,11 +14,11 @@ import (
 // offline guess without the server's OPRF seed.
 const opaqueSchema = `
 CREATE TABLE IF NOT EXISTS opaque_records (
- org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL, version BIGINT NOT NULL, record TEXT NOT NULL, created_at BIGINT NOT NULL,
+ org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL, version BIGINT NOT NULL, credential_version BIGINT NOT NULL, record TEXT NOT NULL, created_at BIGINT NOT NULL,
  PRIMARY KEY (org_id, user_id),
  FOREIGN KEY (org_id, user_id) REFERENCES users(org_id, id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS opaque_logins (handle_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, account TEXT NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, expires_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS opaque_logins (handle_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, account TEXT NOT NULL, purpose TEXT NOT NULL, credential_version BIGINT NOT NULL, state TEXT NOT NULL, expires_at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_opaque_logins_expiry ON opaque_logins(expires_at);
 `
 
@@ -54,12 +54,23 @@ func migrateOpaquePostgres(tx *sql.Tx) error {
 	return err
 }
 
-// OpaqueRecord is userID's stored registration record and its configuration version, or
-// nil when the account has none.
-func (s *Store) OpaqueRecord(userID string) ([]byte, int, error) {
+// ErrCredentialChanged: the account's credential moved on between a registration's start and
+// its finish (another reset or change won). The client starts again.
+var ErrCredentialChanged = errors.New("credential changed; start again")
+
+// OpaqueCredentialID is the OPAQUE credential identifier of userID's credential version v,
+// and so picks the OPRF key. A registration always uses the next version's, a key no stored
+// record uses: a registration answer is never an oracle for the current password.
+func OpaqueCredentialID(userID string, version int64) []byte {
+	return []byte(userID + ":" + strconv.FormatInt(version, 10))
+}
+
+// OpaqueRecord is userID's stored registration record and the credential version it was
+// registered under (its credential identifier), or a nil record when the account has none.
+func (s *Store) OpaqueRecord(userID string) ([]byte, int64, error) {
 	var record string
-	var version int
-	err := s.rdb.QueryRow(`SELECT record, version FROM opaque_records WHERE user_id=?`, userID).Scan(&record, &version)
+	var credential int64
+	err := s.rdb.QueryRow(`SELECT record, credential_version FROM opaque_records WHERE user_id=?`, userID).Scan(&record, &credential)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, nil
 	}
@@ -67,52 +78,76 @@ func (s *Store) OpaqueRecord(userID string) ([]byte, int, error) {
 		return nil, 0, err
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(record)
-	return raw, version, err
+	return raw, credential, err
 }
 
-// PutOpaqueLogin keeps a login's sealed server state until finish, single use. userID is
-// "" for an unknown or refused account: finish fails it the same way as a wrong password.
-// account is the name the client gave, for the failure's audit and spray signal.
-func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose, sealedState string, expires time.Time) error {
-	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, state, expires_at) VALUES(?,?,?,?,?,?)`,
-		handleHash, userID, account, purpose, sealedState, expires.Unix())
+// CredentialVersion is userID's current credential version; a registration targets the next.
+func (s *Store) CredentialVersion(userID string) (int64, error) {
+	var v int64
+	err := s.rdb.QueryRow(`SELECT credential_version FROM users WHERE id=?`, userID).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return v, err
+}
+
+// PutOpaqueLogin keeps a login's sealed server state until finish, single use, and drops
+// states whose finish never came. userID is "" for an unknown or refused account: finish
+// fails it the same way as a wrong password. account is the name the client gave, for the
+// failure's audit and spray signal; credential the version the record proves.
+func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time) error {
+	if _, err := s.atomicDB().Exec(`DELETE FROM opaque_logins WHERE expires_at<=?`, time.Now().Unix()); err != nil {
+		return err
+	}
+	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at) VALUES(?,?,?,?,?,?,?)`,
+		handleHash, userID, account, purpose, credential, sealedState, expires.Unix())
 	return err
+}
+
+// OpaqueLogin is a spent login state.
+type OpaqueLogin struct {
+	UserID, Account, SealedState string
+	Credential                   int64
 }
 
 // TakeOpaqueLogin spends a live login state. ErrNotFound when it is unknown, used or expired.
-func (s *Store) TakeOpaqueLogin(handleHash, purpose string, now time.Time) (userID, account, sealedState string, err error) {
-	err = s.atomicDB().QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING user_id, account, state`,
-		handleHash, purpose, now.Unix()).Scan(&userID, &account, &sealedState)
+func (s *Store) TakeOpaqueLogin(handleHash, purpose string, now time.Time) (OpaqueLogin, error) {
+	var l OpaqueLogin
+	err := s.atomicDB().QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING user_id, account, credential_version, state`,
+		handleHash, purpose, now.Unix()).Scan(&l.UserID, &l.Account, &l.Credential, &l.SealedState)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", "", ErrNotFound
+		return l, ErrNotFound
 	}
-	return userID, account, sealedState, err
+	return l, err
 }
 
-// DeleteExpiredOpaqueLogins drops states whose finish never came.
-func (s *Store) DeleteExpiredOpaqueLogins(now time.Time) error {
-	_, err := s.atomicDB().Exec(`DELETE FROM opaque_logins WHERE expires_at<=?`, now.Unix())
-	return err
-}
-
-// putOpaqueRecordTx stores userID's new record, replacing any earlier one, drops the
-// legacy hash and moves the credential version on, so every token proven against the old
-// credential stops working.
-func putOpaqueRecordTx(tx *sql.Tx, org, userID string, version int, record []byte, now time.Time) error {
+// putOpaqueRecordTx stores userID's record, registered under credential version next,
+// replacing any earlier one, drops the legacy hash and moves the version on, so every token
+// proven against the old credential stops working. The version moves only from next-1: a
+// registration started before another one finished gets ErrCredentialChanged. next 0 is for
+// fixtures only.
+func putOpaqueRecordTx(tx *sql.Tx, org, userID string, version int, next int64, record []byte, now time.Time) error {
+	if next <= 0 { // fixtures hold no registration context: the next version, whatever it is
+		if err := tx.QueryRow(`SELECT credential_version+1 FROM users WHERE org_id=? AND id=?`, org, userID).Scan(&next); err != nil {
+			return errors.Join(ErrNotFound, err)
+		}
+	}
+	res, err := tx.Exec(`UPDATE users SET password_hash='', credential_version=?, updated_at=? WHERE org_id=? AND id=? AND credential_version=?`, next, now, org, userID, next-1)
+	if err := keyringAffected(res, err, ErrCredentialChanged); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM opaque_records WHERE org_id=? AND user_id=?`, org, userID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO opaque_records(org_id, user_id, version, record, created_at) VALUES(?,?,?,?,?)`,
-		org, userID, version, base64.RawURLEncoding.EncodeToString(record), now.Unix()); err != nil {
-		return err
-	}
-	res, err := tx.Exec(`UPDATE users SET password_hash='', credential_version=credential_version+1, updated_at=? WHERE org_id=? AND id=?`, now, org, userID)
-	return keyringAffected(res, err, ErrNotFound)
+	_, err = tx.Exec(`INSERT INTO opaque_records(org_id, user_id, version, credential_version, record, created_at) VALUES(?,?,?,?,?,?)`,
+		org, userID, version, next, base64.RawURLEncoding.EncodeToString(record), now.Unix())
+	return err
 }
 
-// SetOpaqueRecord stores userID's OPAQUE record outside a link or session flow: the legacy
-// upgrade (spec §4.3) and test fixtures. It does not end sessions.
-func (s *Store) SetOpaqueRecord(userID string, version int, record []byte) error {
+// SetOpaqueRecord stores userID's OPAQUE record, registered under credential version next,
+// outside a link or session flow: the legacy upgrade (spec §4.3) and test fixtures. It does
+// not end sessions.
+func (s *Store) SetOpaqueRecord(userID string, version int, next int64, record []byte) error {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return err
@@ -122,12 +157,11 @@ func (s *Store) SetOpaqueRecord(userID string, version int, record []byte) error
 	if err := tx.QueryRow(`SELECT org_id FROM users WHERE id=?`, userID).Scan(&org); err != nil {
 		return err
 	}
-	if err := putOpaqueRecordTx(tx, org, userID, version, record, time.Now().UTC()); err != nil {
+	if err := putOpaqueRecordTx(tx, org, userID, version, next, record, time.Now().UTC()); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// CredentialStamp names the credential a sign-in proved, for ProvenCredential: it changes
-// with every registration, reset and upgrade.
-func CredentialStamp(u *User) string { return "v" + strconv.FormatInt(u.CredentialVersion, 10) }
+// CredentialStamp names a credential version, for ProvenCredential.
+func CredentialStamp(version int64) string { return "v" + strconv.FormatInt(version, 10) }
