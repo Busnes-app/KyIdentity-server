@@ -30,7 +30,7 @@ func TestStartLegacyPasswords(t *testing.T) {
 		t.Fatal(err)
 	}
 	good, bad := legacyUser(t, db, hash), legacyUser(t, db, "$argon2id$v=19$m=1,t=1,p=1$!!$!!")
-	cfg := &config.Config{EncryptionKey: make([]byte, 32), LegacyPasswords: "upgrade"}
+	cfg := &config.Config{EncryptionKey: make([]byte, 32), LegacyMode: "upgrade"}
 	now := time.Now().UTC()
 	until, err := startLegacyPasswords(db, cfg, now)
 	if err != nil || !until.After(now.Add(89*24*time.Hour)) {
@@ -57,11 +57,11 @@ func TestStartLegacyPasswords(t *testing.T) {
 	if again, _ := db.LegacySince(); !again.Equal(since) {
 		t.Fatal("the upgrade date moved")
 	}
-	cfg.LegacyPasswordUntil = since.Add(10 * 24 * time.Hour).Format(time.DateOnly)
+	cfg.LegacyUntil = since.Add(10 * 24 * time.Hour).Format(time.DateOnly)
 	if _, err := startLegacyPasswords(db, cfg, now); err == nil {
 		t.Fatal("a deadline 10 days out was accepted")
 	}
-	cfg.LegacyPasswordUntil = ""
+	cfg.LegacyUntil = ""
 	// Past the deadline the window closes and the verifiers go; the salt stays.
 	if until, err := startLegacyPasswords(db, cfg, now.Add(91*24*time.Hour)); err != nil || !until.IsZero() {
 		t.Fatalf("past the deadline: %v %v", until, err)
@@ -71,7 +71,7 @@ func TestStartLegacyPasswords(t *testing.T) {
 	}
 	// Reset mode never opens the window.
 	legacyUser(t, db, hash)
-	if until, err := startLegacyPasswords(db, &config.Config{EncryptionKey: make([]byte, 32), LegacyPasswords: "reset"}, now); err != nil || !until.IsZero() {
+	if until, err := startLegacyPasswords(db, &config.Config{EncryptionKey: make([]byte, 32), LegacyMode: "reset"}, now); err != nil || !until.IsZero() {
 		t.Fatalf("reset: %v %v", until, err)
 	}
 	if n, _ := db.CountLegacyVerifiers(); n != 0 {

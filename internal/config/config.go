@@ -170,15 +170,15 @@ type Config struct {
 	// PoWSpray (KYIDENTITY_POW_SPRAY) is how many distinct sign-in names failing within ten
 	// minutes, install-wide, put every sign-in challenge at PoWBusy until it is quiet again.
 	PoWSpray int
-	// LegacyPasswords (KYIDENTITY_LEGACY_PASSWORDS) is what happens to password hashes from
+	// LegacyMode (KYIDENTITY_LEGACY_PASSWORDS) is what happens to password hashes from
 	// before OPAQUE: "upgrade" (the default) lets each account upgrade at its next sign-in
-	// until LegacyPasswordUntil; "reset" drops them all at start, and those accounts need a
+	// until LegacyUntil; "reset" drops them all at start, and those accounts need a
 	// reset link. A hosted build is always "reset" (design §4.1).
-	LegacyPasswords string
-	// LegacyPasswordUntil (KYIDENTITY_LEGACY_PASSWORD_UNTIL, YYYY-MM-DD, UTC) ends the upgrade
+	LegacyMode string
+	// LegacyUntil (KYIDENTITY_LEGACY_PASSWORD_UNTIL, YYYY-MM-DD, UTC) ends the upgrade
 	// window; empty is 90 days after the first start that keyed the hashes. Startup checks it
 	// lies 30 to 180 days after that start.
-	LegacyPasswordUntil string
+	LegacyUntil string
 }
 
 // Proof-of-work puzzle sizes. A mid-range phone's JavaScript SHA-256 runs roughly 60-100k
@@ -505,8 +505,8 @@ func Load() (*Config, error) {
 		PoWCeiling:                 powCeiling,
 		PoWBusy:                    powBusy,
 		PoWSpray:                   powSpray,
-		LegacyPasswords:            legacyMode,
-		LegacyPasswordUntil:        legacyUntil,
+		LegacyMode:                 legacyMode,
+		LegacyUntil:                legacyUntil,
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
@@ -834,19 +834,19 @@ func loadLegacyPasswords() (mode, until string, err error) {
 // since, or the zero time when there is none (reset mode). A deadline outside 30 to 180 days
 // after since refuses startup rather than being clamped.
 func (c *Config) LegacyWindow(since time.Time) (time.Time, error) {
-	if c.LegacyPasswords != "upgrade" {
+	if c.LegacyMode != "upgrade" {
 		return time.Time{}, nil
 	}
-	if c.LegacyPasswordUntil == "" {
+	if c.LegacyUntil == "" {
 		return since.Add(90 * 24 * time.Hour), nil
 	}
 	since = since.UTC().Truncate(24 * time.Hour) // whole days: the deadline is a date
-	until, err := time.Parse(time.DateOnly, c.LegacyPasswordUntil)
+	until, err := time.Parse(time.DateOnly, c.LegacyUntil)
 	if err != nil {
 		return time.Time{}, err
 	}
 	if until.Before(since.Add(30*24*time.Hour)) || until.After(since.Add(180*24*time.Hour)) {
-		return time.Time{}, fmt.Errorf("KYIDENTITY_LEGACY_PASSWORD_UNTIL %s must lie 30 to 180 days after the upgrade on %s", c.LegacyPasswordUntil, since.Format(time.DateOnly))
+		return time.Time{}, fmt.Errorf("KYIDENTITY_LEGACY_PASSWORD_UNTIL %s must lie 30 to 180 days after the upgrade on %s", c.LegacyUntil, since.Format(time.DateOnly))
 	}
 	return until, nil
 }

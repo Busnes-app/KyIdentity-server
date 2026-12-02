@@ -38,7 +38,7 @@ func startLegacyPasswords(st *store.Store, cfg *config.Config, now time.Time) (t
 		return time.Time{}, err
 	}
 	if wiped > 0 {
-		log.Printf("Legacy passwords: the upgrade window is closed (%s); %d accounts that never upgraded now need a reset link", cfg.LegacyPasswords, wiped)
+		log.Printf("Legacy passwords: the upgrade window is closed (%s); %d accounts that never upgraded now need a reset link", cfg.LegacyMode, wiped)
 	}
 	return time.Time{}, nil
 }

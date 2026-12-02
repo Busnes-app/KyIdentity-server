@@ -19,8 +19,8 @@ func TestLegacyPasswordSettings(t *testing.T) {
 	if HostedBuild {
 		want = "reset" // a hosted build has no window (design §4.1)
 	}
-	if cfg.LegacyPasswords != want {
-		t.Fatalf("default mode %q", cfg.LegacyPasswords)
+	if cfg.LegacyMode != want {
+		t.Fatalf("default mode %q", cfg.LegacyMode)
 	}
 	if until, err := cfg.LegacyWindow(since); err != nil || (want == "upgrade" && !until.Equal(since.Add(90*24*time.Hour))) || (want == "reset" && !until.IsZero()) {
 		t.Fatalf("default window: %v %v", until, err)
@@ -36,13 +36,13 @@ func TestLegacyPasswordSettings(t *testing.T) {
 		until string
 		ok    bool
 	}{{"2026-12-31", true}, {"2027-05-30", true}, {"2026-12-30", false}, {"2027-05-31", false}} {
-		cfg.LegacyPasswordUntil = c.until
+		cfg.LegacyUntil = c.until
 		if _, err := cfg.LegacyWindow(since); (err == nil) != c.ok {
 			t.Errorf("until %s: err %v, want ok=%v", c.until, err, c.ok)
 		}
 	}
 	t.Setenv("KYIDENTITY_LEGACY_PASSWORDS", "reset")
-	if cfg, err := Load(); err != nil || cfg.LegacyPasswords != "reset" {
+	if cfg, err := Load(); err != nil || cfg.LegacyMode != "reset" {
 		t.Fatalf("reset: %v %v", cfg, err)
 	} else if until, _ := cfg.LegacyWindow(since); !until.IsZero() {
 		t.Fatal("reset mode opened a window")
