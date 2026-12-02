@@ -1523,6 +1523,23 @@ func (s *Store) GetPendingSyncEvents(limit int) ([]AccountSyncEvent, error) {
 // the resource durably once a dispatcher might send a remote write.
 func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyncEvent, error) {
 	now := time.Now().UTC()
+	// Removals and MFA resets can remain pending beyond the normal attempt budget.
+	const due = `
+		WHERE status = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM sync_delivery_attempts a
+            WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
+          AND NOT EXISTS (SELECT 1 FROM account_sync_events older
+            WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
+            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
+          AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
+            AND (p.status='disabled' OR p.provisioning_hold
+             OR p.system_type NOT IN ` + deliverableTypes + `))
+		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+		  AND (lease_until IS NULL OR lease_until <= ?)`
+	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
+ SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`)`, now, now, now); err != nil || !ready {
+		return nil, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -1532,20 +1549,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil, err
 	}
 
-	// Pending is always deliverable: a create or update is failed at its attempt budget,
-	// removals and MFA resets never are.
-	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events
-		WHERE status = 'pending'
-          AND NOT EXISTS (SELECT 1 FROM sync_delivery_attempts a
-            WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
-          AND NOT EXISTS (SELECT 1 FROM account_sync_events older
-            WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
-          AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
-            AND (p.status='disabled' OR p.provisioning_hold
-             OR p.system_type NOT IN `+deliverableTypes+`))
-		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-		  AND (lease_until IS NULL OR lease_until <= ?)
+	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
 		ORDER BY created_at ASC LIMIT ?`, now, now, limit)
 	if err != nil {
 		return nil, err

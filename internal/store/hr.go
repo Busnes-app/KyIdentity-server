@@ -223,7 +223,13 @@ func updateHRUserTx(tx *sql.Tx, w *HRWorker) error {
 // are idempotent assignments, so recovery from a lost response never creates twice.
 func (s *Store) ClaimHR() (*HRWorker, error) {
 	now := time.Now().UTC()
-	return scanHR(s.db.QueryRow(`UPDATE hr_workers SET lease=?,lease_until=? WHERE id=(SELECT w.id FROM hr_workers w JOIN hr_connections h ON h.connector_id=w.connector_id JOIN scim_connectors c ON c.id=w.connector_id JOIN paired_systems p ON p.id=h.system_id WHERE w.state IN ('mailbox_pending','writeback_pending') AND w.next_attempt<=? AND (w.lease='' OR w.lease_until<=?) AND c.status='active' AND NOT h.held AND p.status<>'disabled' AND NOT p.provisioning_hold ORDER BY w.next_attempt,w.id LIMIT 1) RETURNING `+hrWorkerColumns, uuid.NewString(), now.Add(time.Minute), now, now))
+	const due = `SELECT w.id FROM hr_workers w JOIN hr_connections h ON h.connector_id=w.connector_id JOIN scim_connectors c ON c.id=w.connector_id JOIN paired_systems p ON p.id=h.system_id WHERE w.state IN ('mailbox_pending','writeback_pending') AND w.next_attempt<=? AND (w.lease='' OR w.lease_until<=?) AND c.status='active' AND NOT h.held AND p.status<>'disabled' AND NOT p.provisioning_hold`
+	if ready, err := s.pollHasWork(`SELECT EXISTS(`+due+`)`, now, now); err != nil {
+		return nil, err
+	} else if !ready {
+		return nil, ErrNotFound
+	}
+	return scanHR(s.db.QueryRow(`UPDATE hr_workers SET lease=?,lease_until=? WHERE id=(`+due+` ORDER BY w.next_attempt,w.id LIMIT 1) RETURNING `+hrWorkerColumns, uuid.NewString(), now.Add(time.Minute), now, now))
 }
 
 func hrAudit(w *HRWorker, action, outcome string) *AuditEvent {

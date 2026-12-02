@@ -485,6 +485,16 @@ a signed webhook or a suite answer, never a URL, form or header; stop serving an
 organisation whose status is not `active`, and drop its data only at `deleted`; enforce
 your own quotas from this list. Client: `ky-primitives/suitedir` `Orgs`.
 
+### Conditional incremental polls
+
+An empty incremental org or bulk group page (`since` above zero or `cursor`) includes an
+`ETag`. A poller may echo that tag in `If-None-Match` on the same request. `304 Not
+Modified` means the authenticated page is still empty: keep the cursor and all local
+state as-is. A changed page is always returned as `200`, and a restore mismatch is
+still `409`. Responses remain `no-store`; keep only the validator with the poll state.
+Do not extend the poll interval or reuse an old authorization or quota decision.
+Clients that do not send the header continue to receive `200` with an empty list.
+
 ### Org cache reset after a KyIdentity restore
 
 A restored multi-tenant directory returns `restore_generation` from `/api/suite/orgs`.
