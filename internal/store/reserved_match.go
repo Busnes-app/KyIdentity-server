@@ -127,7 +127,7 @@ var reservedDefaults = func() []reservedRule {
 	for i, role := range roles {
 		add("role:"+role, role, false, i < len(operatorRoles))
 	}
-	for _, brand := range strings.Fields("microsoft google oracle meta facebook apple visa mastercard paypal stripe fedex zentri busnes kyidentity kysignon kypost kymessage kymessages kycalendar kydrive kynotes kyvault kyguard kypulse kyyard kyverify kysecurity") {
+	for _, brand := range strings.Fields("microsoft google oracle meta facebook apple visa mastercard paypal stripe fedex krotri zentri busnes kyidentity kysignon kypost kymessage kymessages kycalendar kydrive kynotes kyvault kyguard kypulse kyyard kyverify kysecurity") {
 		add("brand:"+brand, brand, true, false)
 	}
 	// Exact-only brands still reserve brand/role combinations, without making a

@@ -1,0 +1,253 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/dnscheck"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+)
+
+// CustomDomainHandler is hosted custom-domain binding (design
+// docs/superpowers/specs/2026-12-02-hosted-custom-domains-design.md, I1). The account
+// holder adds, proves and removes domains under /api/user/org-domains; stepped-up
+// platform staff hold the switch, the lookalike overrides and ending a binding. The
+// routes answer 404 on a single-tenant install and while the staff switch is off.
+type CustomDomainHandler struct {
+	store      *store.Store
+	audit      *audit.Logger
+	middleware *MiddlewareManager
+	lookup     store.TXTLookup
+	mail       mail.Source
+	multi      bool
+}
+
+const domainUnavailableText = "This domain can’t be added. Check the name, or contact support."
+
+func newCustomDomainHandler(s *Server) *CustomDomainHandler {
+	resolver := dnscheck.Resolver{Addr: s.cfg.DomainResolver}
+	return &CustomDomainHandler{store: s.store, audit: s.audit, middleware: s.middleware, lookup: resolver.TXT, mail: s.mailSource,
+		multi: s.cfg.Tenancy == "multi"}
+}
+
+// only answers 404 on a single-tenant install, before any step-up grant is spent.
+func (h *CustomDomainHandler) only(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !h.multi {
+			writeAPIError(w, http.StatusNotFound, "not_found", "")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeDomainError(w http.ResponseWriter, err error) {
+	var input store.InputError
+	switch {
+	case errors.Is(err, store.ErrDomainsUnavailable), errors.Is(err, store.ErrNotFound):
+		writeAPIError(w, http.StatusNotFound, "not_found", "")
+	case errors.Is(err, store.ErrDomainUnavailable):
+		writeAPIError(w, http.StatusConflict, "domain_unavailable", domainUnavailableText)
+	case errors.Is(err, store.ErrDomainLimit):
+		writeAPIError(w, http.StatusConflict, "domain_limit", "Your plan has no room for another domain right now.")
+	case errors.Is(err, store.ErrNamePolicy):
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "")
+	case errors.As(err, &input):
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", string(input))
+	default:
+		log.Printf("custom domains: %v", err)
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "")
+	}
+}
+
+func (h *CustomDomainHandler) actor(r *http.Request) *store.AuditEvent {
+	u := GetUserFromContext(r.Context())
+	return &store.AuditEvent{ActorID: u.ID, ActorUsername: u.Username, IPAddress: h.middleware.ClientIP(r), UserAgent: r.UserAgent()}
+}
+
+// List is GET /api/user/org-domains.
+func (h *CustomDomainHandler) List(w http.ResponseWriter, r *http.Request) {
+	u := GetUserFromContext(r.Context())
+	list, err := h.store.ListOrgDomains(r.Context(), u.Org().String(), u.ID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"domains": list})
+}
+
+// Add is POST /api/user/org-domains {"domain"}, behind step-up.
+func (h *CustomDomainHandler) Add(w http.ResponseWriter, r *http.Request) {
+	u := GetUserFromContext(r.Context())
+	var req struct {
+		Domain string `json:"domain"`
+	}
+	if !decodeNameRequest(w, r, &req) {
+		return
+	}
+	d, err := h.store.AddOrgDomain(r.Context(), u.Org().String(), u.ID, req.Domain, h.actor(r))
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, d)
+}
+
+// Verify is POST /api/user/org-domains/{id}/verify: one live check of the record.
+func (h *CustomDomainHandler) Verify(w http.ResponseWriter, r *http.Request) {
+	u := GetUserFromContext(r.Context())
+	org, id := u.Org().String(), r.PathValue("id")
+	// The org's budget first, so made-up IDs cannot mint buckets.
+	if len(id) > 64 || !h.middleware.allowRateLimit("org_domain_checks:"+org, 60, 1.0/60) || !h.middleware.allowRateLimit("org_domain_check:"+id, 1, 0.1) {
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "")
+		return
+	}
+	d, notices, err := h.store.VerifyOrgDomain(r.Context(), org, u.ID, id, h.lookup, h.actor(r))
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	h.send(notices)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, d)
+}
+
+// Remove is DELETE /api/user/org-domains/{id}, behind step-up.
+func (h *CustomDomainHandler) Remove(w http.ResponseWriter, r *http.Request) {
+	u := GetUserFromContext(r.Context())
+	if err := h.store.RemoveOrgDomain(r.Context(), u.Org().String(), u.ID, r.PathValue("id"), h.actor(r)); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// send mails holder notices after their change committed; a failure is logged only.
+func (h *CustomDomainHandler) send(notices []store.DomainNotice) {
+	if len(notices) == 0 {
+		return
+	}
+	settings, err := h.mail()
+	if err != nil || settings == nil {
+		log.Printf("custom domains: %d holder notices not sent: mail unavailable", len(notices))
+		return
+	}
+	for _, n := range notices {
+		if err := settings.Send(n.Email, n.Subject, n.Body); err != nil {
+			log.Printf("custom domains: holder notice not sent: %v", err)
+		}
+	}
+}
+
+// Recheck is the scheduler's pass.
+func (h *CustomDomainHandler) Recheck(ctx context.Context) {
+	notices, err := h.store.RecheckDomains(ctx, h.lookup, 200)
+	if err != nil {
+		log.Printf("custom domains: recheck: %v", err)
+	}
+	h.send(notices)
+}
+
+func (h *CustomDomainHandler) staff(w http.ResponseWriter, r *http.Request) (*store.User, *store.AuditEvent) {
+	u := GetUserFromContext(r.Context())
+	if !h.middleware.allowRateLimit("custom_domain_staff:"+u.ID, 20, 0.25) {
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "")
+		return nil, nil
+	}
+	return u, h.actor(r)
+}
+
+// StaffList is GET /api/admin/custom-domains[?domain=].
+func (h *CustomDomainHandler) StaffList(w http.ResponseWriter, r *http.Request) {
+	u, actor := h.staff(w, r)
+	if u == nil {
+		return
+	}
+	domain := r.URL.Query().Get("domain")
+	if domain != "" {
+		var err error
+		if domain, err = store.NormalizeCustomDomain(domain); err != nil {
+			writeDomainError(w, err)
+			return
+		}
+	}
+	list, err := h.store.Platform().StaffListDomains(r.Context(), u.Org(), domain, actor)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"domains": list, "enabled": h.store.CustomDomainsEnabled()})
+}
+
+// StaffSwitch is PUT /api/admin/custom-domains/settings {"enabled"}, behind step-up.
+func (h *CustomDomainHandler) StaffSwitch(w http.ResponseWriter, r *http.Request) {
+	u, actor := h.staff(w, r)
+	if u == nil {
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !decodeNameRequest(w, r, &req) {
+		return
+	}
+	if err := h.store.Platform().SetCustomDomainsEnabled(r.Context(), u.Org(), req.Enabled, actor); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"enabled": req.Enabled})
+}
+
+// StaffOverride is POST /api/admin/custom-domains/overrides and DELETE
+// /api/admin/custom-domains/overrides/{id}, behind step-up.
+func (h *CustomDomainHandler) StaffOverride(w http.ResponseWriter, r *http.Request) {
+	u, actor := h.staff(w, r)
+	if u == nil {
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if err := h.store.Platform().RevokeDomainOverride(r.Context(), u.Org(), r.PathValue("id"), actor); err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var req store.DomainOverride
+	if !decodeNameRequest(w, r, &req) {
+		return
+	}
+	id, err := h.store.Platform().GrantDomainOverride(r.Context(), u.Org(), req, actor)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": id})
+}
+
+// StaffEnd is POST /api/admin/custom-domains/{id}/end {"reason","case_reference"},
+// behind step-up.
+func (h *CustomDomainHandler) StaffEnd(w http.ResponseWriter, r *http.Request) {
+	u, actor := h.staff(w, r)
+	if u == nil {
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+		Case   string `json:"case_reference"`
+	}
+	if !decodeNameRequest(w, r, &req) {
+		return
+	}
+	if err := h.store.Platform().EndDomainBinding(r.Context(), u.Org(), r.PathValue("id"), req.Reason, req.Case, actor); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

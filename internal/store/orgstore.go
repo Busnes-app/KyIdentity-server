@@ -121,6 +121,16 @@ func SetAccountHolderForTest(s *Store, org OrgID, userID string) error {
 	return err
 }
 
+// SetOrgPlanForTest sets the billing plan. Test binaries only: billing sets it through the
+// platform API.
+func SetOrgPlanForTest(s *Store, org OrgID, plan string) error {
+	if !testing.Testing() {
+		panic("store: SetOrgPlanForTest outside a test binary")
+	}
+	_, err := s.db.Exec(`UPDATE orgs SET plan=?,revision=`+nextOrgRevisionSQL+` WHERE id=?`, plan, org.id)
+	return err
+}
+
 // connectorOrgTx is the org of an inbound SCIM connector: its token decided it, so every
 // account it writes is in that org. A missing connector is ErrNotFound.
 func connectorOrgTx(q interface {

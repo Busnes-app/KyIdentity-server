@@ -169,6 +169,20 @@ func (s *Server) Serve(ln net.Listener) error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go s.middleware.sweepLimitersEvery(ctx, time.Minute)
+	if s.domains.multi && s.cfg.DomainResolver != "" {
+		go func() {
+			t := time.NewTicker(time.Hour)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					s.domains.Recheck(ctx)
+				}
+			}
+		}()
+	}
 	go func() {
 		t, spray := time.NewTicker(time.Minute), time.NewTicker(5*time.Second)
 		defer t.Stop()

@@ -157,6 +157,9 @@ type Config struct {
 	// (multi-tenant only). Empty refuses every member write.
 	PlatformPortalClientID string
 	HostedSMTP             string
+	// DomainResolver is KYIDENTITY_DOMAIN_RESOLVER, the host:port of the validating DNS
+	// resolver custom-domain proofs use (multi-tenant only). Empty means no proof can pass.
+	DomainResolver string
 	// PoWEnabled (KYIDENTITY_POW, on unless "off") puts the proof-of-work check in front of
 	// password sign-in, link redemption, recovery codes and mail-sending routes. PoWBase and
 	// PoWCeiling (KYIDENTITY_POW_BASE, KYIDENTITY_POW_CEILING) bound the puzzle size: the
@@ -431,6 +434,15 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	domainResolver := strings.TrimSpace(os.Getenv("KYIDENTITY_DOMAIN_RESOLVER"))
+	if domainResolver != "" {
+		if tenancy != "multi" {
+			return nil, errors.New("KYIDENTITY_DOMAIN_RESOLVER is for multi-tenant mode only")
+		}
+		if host, port, err := net.SplitHostPort(domainResolver); err != nil || host == "" || port == "" {
+			return nil, errors.New("KYIDENTITY_DOMAIN_RESOLVER must be host:port")
+		}
+	}
 	platformPortalClient := strings.TrimSpace(os.Getenv("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID"))
 	if platformPortalClient != "" && tenancy != "multi" {
 		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
@@ -496,6 +508,7 @@ func Load() (*Config, error) {
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
 		HostedSMTP:                 hostedSMTP,
+		DomainResolver:             domainResolver,
 	}, nil
 }
 

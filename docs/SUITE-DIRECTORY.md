@@ -218,6 +218,36 @@ Do not roll out enforcement cell-wide until every native mail claim, send-as pro
 - For an existing account/org use its ID. For a provisional local claim, use `prefix:hex(SHA-256(parts joined with the NUL byte))`. `member-create` takes the normalized sign-in email, `admin-create` the requested stored username, and `scim-create` the connector ID and external ID. Uncreated orgs and holders use empty `org_id` with `org-create` or `holder-create`, with billing reference and normalized holder email as the parts. Preflight remains unavailable for a reserved address even if staff preapproved a specific write; use the original authorized provisioning flow for that case.
 - Stepped-up platform staff can add an exact rule with `POST /api/admin/reserved-names/rules` (`org_id`, `value`), and remove it with `DELETE /api/admin/reserved-names/rules/{id}` (the same `org_id`). Empty `org_id` means a deployment-wide rule. These additions cannot remove the built-in list. The hosted platform has no tenant-admin rule editor.
 
+## Custom email domains (hosted only)
+
+Design: `docs/superpowers/specs/2026-12-02-hosted-custom-domains-design.md`. KyIdentity
+owns which org a customer domain belongs to. This build step (I1) has no suite endpoint
+yet; KyPost's feed comes next (I2). Off until staff turn on `custom_domains_enabled`.
+
+- **Holder.** The active account holder of an active customer org, signed in to
+  KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
+  (step-up for that exact operation); `POST /api/user/org-domains/{id}/verify` (one live
+  check, at most one per 10 s per domain and 60 an hour per org);
+  `DELETE /api/user/org-domains/{id}` (step-up). Anyone else, and every call while the
+  switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
+  gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits
+  are `409 domain_limit`.
+- **Proof.** TXT `_krotri-domain.<domain>` = `krotri-domain-verify=<token>`, read through
+  `KYIDENTITY_DOMAIN_RESOLVER` only. States: `pending` (14 days), `verified`, `lapsed`
+  (two definitive misses at least an hour apart; ends after 30 days), `releasing` (another
+  org proved it and this org's record is gone; ends after 72 hours, and serves no mail)
+  and `removed`. A domain is in at most one of `verified`, `lapsed` or `releasing` across
+  the install. No other org may add a subdomain of a bound domain.
+- **Staff** (platform administrator, staff org): `GET /api/admin/custom-domains[?domain=]`;
+  with step-up, `PUT /api/admin/custom-domains/settings` `{"enabled"}`,
+  `POST /api/admin/custom-domains/overrides` `{"org_id","domain","reason","case_reference"}`
+  (a lookalike domain for one org, for the rules it matches now, spent by one add or
+  expired after 7 days), `DELETE /api/admin/custom-domains/overrides/{id}` and
+  `POST /api/admin/custom-domains/{id}/end` `{"reason","case_reference"}`. Every change is
+  audited in the org's log and, for staff actions, the staff org's. Cases for staff
+  (both proofs present, a parent over another org's subdomain) are
+  `custom_domain.review_needed` audit rows.
+
 ## Multi-tenant installs
 
 A multi-tenant install (design `docs/superpowers/specs/2026-11-19-tenancy-design.md`) holds
