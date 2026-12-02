@@ -59,3 +59,41 @@ func (s *Store) beginPrincipalWrite(query, id string) (*sql.Tx, error) {
 	}
 	return s.beginOrgWrite(pgdialect.WithLockCaller(context.Background(), pgdialect.LockPrincipal), org)
 }
+
+// beginSignInWrite scopes a sign-in write to userID: the writer and org keys in shared
+// mode, then the user's key and each of keys. Org and global writers (revocations,
+// lifecycle, policy) still exclude it; other users' sign-ins in the org do not. Every
+// caller writes only this user's rows, or one row a narrower key names, and rechecks
+// eligibility inside the transaction. A missing user keeps the global lock.
+func (s *Store) beginSignInWrite(userID string, keys ...string) (*sql.Tx, error) {
+	return s.beginSignInScope(`SELECT org_id, id FROM users WHERE id=?`, userID, keys...)
+}
+
+func (s *Store) beginRefreshSignInWrite(tokenHash string) (*sql.Tx, error) {
+	return s.beginSignInScope(`SELECT u.org_id, u.id FROM refresh_tokens r
+ JOIN issued_tokens t ON t.jti=r.family_jti JOIN users u ON u.id=t.user_id WHERE r.token_hash=?`, tokenHash)
+}
+
+func (s *Store) beginSignInScope(query, id string, keys ...string) (*sql.Tx, error) {
+	if !s.postgres {
+		return s.db.Begin()
+	}
+	var org, user string
+	err := s.rdb.QueryRow(query, id).Scan(&org, &user)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.db.Begin()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.beginNarrowWrite(org, append(keys, "user:"+user)...)
+}
+
+// beginNarrowWrite is beginSignInWrite for known keys; org "" takes no org key.
+func (s *Store) beginNarrowWrite(org string, keys ...string) (*sql.Tx, error) {
+	if !s.postgres {
+		return s.db.Begin()
+	}
+	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockSignIn)
+	return s.db.BeginTx(pgdialect.WithWriteUser(ctx, org, keys...), nil)
+}

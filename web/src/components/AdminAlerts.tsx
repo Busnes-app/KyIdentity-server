@@ -33,6 +33,8 @@ export function AdminAlerts({ access }: { access?: Access }) {
   const [settings, setSettings] = useState<AlertSettings | null>(null);
   const [threshold, setThreshold] = useState(10);
   const [windowMinutes, setWindowMinutes] = useState(10);
+  const [sprayAccounts, setSprayAccounts] = useState(20);
+  const [sprayMinutes, setSprayMinutes] = useState(10);
   const [recipients, setRecipients] = useState('');
   const { requestGrant, stepUpPrompt } = useStepUp();
   const params = new URLSearchParams({ status, limit: String(pageSize), offset: String(offset) });
@@ -42,7 +44,8 @@ export function AdminAlerts({ access }: { access?: Access }) {
   const loadSettings = async () => {
     try {
       const s = await apiJson('/api/admin/alerts/settings', parseAlertSettings);
-      setSettings(s); setThreshold(s.loginFailureThreshold); setWindowMinutes(Math.round(s.loginFailureWindowSeconds / 60)); setRecipients(s.recipients.map(r => r.username).join(', '));
+      setSettings(s); setThreshold(s.loginFailureThreshold); setWindowMinutes(Math.round(s.loginFailureWindowSeconds / 60));
+      setSprayAccounts(s.loginSprayAccounts); setSprayMinutes(Math.round(s.loginSprayWindowSeconds / 60)); setRecipients(s.recipients.map(r => r.username).join(', '));
     } catch (err) { setError(errorMessage(err, 'Could not load alert settings')); }
   };
   useEffect(() => { void loadSettings(); }, []);
@@ -61,7 +64,7 @@ export function AdminAlerts({ access }: { access?: Access }) {
     const names = recipients.split(',').map(s => s.trim()).filter(Boolean);
     try {
       const stepUpToken = await requestGrant('Changing who is mailed about security alerts and when repeated login failures count.', 'PUT /api/admin/alerts/settings');
-      await apiRequest('/api/admin/alerts/settings', { method: 'PUT', stepUpToken, body: JSON.stringify({ loginFailureThreshold: threshold, loginFailureWindowSeconds: windowMinutes * 60, recipients: names }) });
+      await apiRequest('/api/admin/alerts/settings', { method: 'PUT', stepUpToken, body: JSON.stringify({ loginFailureThreshold: threshold, loginFailureWindowSeconds: windowMinutes * 60, loginSprayAccounts: sprayAccounts, loginSprayWindowSeconds: sprayMinutes * 60, recipients: names }) });
       setNotice('Saved.');
       await loadSettings();
     } catch (err) { if (!isCancelled(err)) setError(errorMessage(err, 'Could not save alert settings')); } finally { setBusy(false); }
@@ -70,7 +73,7 @@ export function AdminAlerts({ access }: { access?: Access }) {
   return <div className="admin-page">
     {stepUpPrompt}
     <div className="page-header"><div><h1 className="page-title">Alerts</h1>
-      <p>Privilege changes, recovery use, connector credential changes, repeated login failures, failed access removal and provisioning outages. Repeats fold into one alert; an acknowledged alert reopens on the next occurrence and an outage resolves itself when deliveries succeed again.</p></div></div>
+      <p>Privilege changes, recovery use, connector credential changes, repeated login failures, possible password spraying (many accounts each failing a few times), failed access removal and provisioning outages. Repeats fold into one alert; an acknowledged alert reopens on the next occurrence and an outage resolves itself when deliveries succeed again.</p></div></div>
     {(error || loadError) && <div className="alert-box error" role="alert">{error || loadError} <button className="secondary-btn sm" onClick={reload}>Refresh</button></div>}
     {notice && <div className="alert-box" role="status">{notice}</div>}
     <div className="form-group"><label className="form-label" htmlFor="alert-status">Show</label>
@@ -99,6 +102,10 @@ export function AdminAlerts({ access }: { access?: Access }) {
         <div className="form-row">
           <div className="form-group"><label className="form-label" htmlFor="alert-threshold">Login failures</label><input id="alert-threshold" className="form-input" type="number" min={1} max={1000} value={threshold} onChange={e => setThreshold(e.target.valueAsNumber)} disabled={busy || !admin} required /></div>
           <div className="form-group"><label className="form-label" htmlFor="alert-window">within minutes</label><input id="alert-window" className="form-input" type="number" min={1} max={1440} value={windowMinutes} onChange={e => setWindowMinutes(e.target.valueAsNumber)} disabled={busy || !admin} required /></div>
+        </div>
+        <div className="form-row">
+          <div className="form-group"><label className="form-label" htmlFor="alert-spray-accounts">Spraying: accounts each under the failure count</label><input id="alert-spray-accounts" className="form-input" type="number" min={5} max={10000} value={sprayAccounts} onChange={e => setSprayAccounts(e.target.valueAsNumber)} disabled={busy || !admin} required /></div>
+          <div className="form-group"><label className="form-label" htmlFor="alert-spray-window">within minutes</label><input id="alert-spray-window" className="form-input" type="number" min={1} max={1440} value={sprayMinutes} onChange={e => setSprayMinutes(e.target.valueAsNumber)} disabled={busy || !admin} required /></div>
         </div>
         <div className="form-group"><label className="form-label" htmlFor="alert-recipients">Recipients (usernames, comma separated)</label><input id="alert-recipients" className="form-input" value={recipients} onChange={e => setRecipients(e.target.value)} disabled={busy || !admin} /></div>
         {admin && <div className="modal-footer"><button type="submit" className="primary-btn" disabled={busy}>Save</button></div>}

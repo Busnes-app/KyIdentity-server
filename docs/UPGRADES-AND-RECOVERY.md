@@ -20,6 +20,29 @@ Verify the resolved address through the existing `/api/installer/network` respon
 and sign-in audit, following [Security](../SECURITY.md#verification-confirm-your-setup).
 No client-IP parser or installer-network response change accompanies this check.
 
+## Proof of work on sign-in
+
+This release puts a proof-of-work check in front of password sign-in, link redemption,
+recovery codes and the mail-sending routes ([Proof of work](PROOF-OF-WORK.md)). It is on by
+default. Schema version 27 adds the `pow_spent` table. The browser pages solve it without
+anything to click. A sign-in usually takes 0.1–0.3 s longer on a phone, and up to a few
+seconds while the server is under pressure.
+
+A script or test harness that posts to `/api/auth/login`, `/api/auth/activate`,
+`/api/auth/password/*`, `/api/auth/mfa/recovery/verify` or the activation-resend and
+termination routes now gets `428 pow_required` until it sends a solved challenge in
+`KyIdentity-PoW`. Add a solver to it, or start the server it tests with `KYIDENTITY_POW=off`.
+On PostgreSQL the four new settings join the shared configuration, so set them the same
+on every replica. A first start after the upgrade records them.
+
+## Password spraying
+
+Schema version 28 adds `login_spray`, the shared count of failing sign-in names behind the
+spray response ([Proof of work](PROOF-OF-WORK.md#password-spraying)). `KYIDENTITY_POW_SPRAY`
+(default 30) joins the shared configuration on PostgreSQL: set it the same on every replica.
+The alert settings gain `loginSprayAccounts` and `loginSprayWindowSeconds`; a client that
+omits them keeps the defaults.
+
 ## Queued MFA resets
 
 Stop old workers and settle their remote operations before starting the upgraded source,

@@ -47,29 +47,23 @@ func suiteJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// Authenticate admits an enabled confidential client by HTTP Basic, then rate limits it.
+// Authenticate admits an enabled confidential client by HTTP Basic, limited per client
+// (suiteClient).
 func (h *SuiteHandler) Authenticate(next func(http.ResponseWriter, *http.Request, *store.OAuthClient)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		err := oauth.ErrInvalidClient
-		var client *store.OAuthClient
-		if id, secret, ok := r.BasicAuth(); ok {
-			client, err = h.oauthEngine.AuthenticateConfidentialClient(id, secret)
-		}
-		if errors.Is(err, oauth.ErrInvalidClient) {
+		client, status := h.suiteClient(r)
+		switch status {
+		case http.StatusOK:
+			next(w, r, client)
+		case http.StatusUnauthorized:
 			w.Header().Set("WWW-Authenticate", `Basic realm="kyidentity"`)
-			suiteJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
-			return
+			suiteJSON(w, status, map[string]string{"error": "invalid_client"})
+		case http.StatusTooManyRequests:
+			suiteJSON(w, status, map[string]string{"error": "rate_limit_exceeded"})
+		default:
+			suiteJSON(w, status, map[string]string{"error": "internal_error"})
 		}
-		if err != nil {
-			suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
-			return
-		}
-		if !h.middleware.allowRateLimit("suite_client:"+client.ID, 120, 2) {
-			suiteJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limit_exceeded"})
-			return
-		}
-		next(w, r, client)
 	})
 }
 
