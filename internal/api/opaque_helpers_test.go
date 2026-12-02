@@ -182,3 +182,26 @@ func legacyPassword(t *testing.T, srv *Server, path string, body any, post func(
 	fields["ke3"] = opaqueB64.EncodeToString(ke3)
 	return post(path, fields), true
 }
+
+// changePasswordBody registers newPassword for the session's account through
+// /api/user/password/start and returns the body POST /api/user/password takes.
+func changePasswordBody(t *testing.T, srv *Server, cookie, newPassword string) string {
+	t.Helper()
+	record, err := testOpaque.Register([]byte(newPassword), func(req []byte) ([]byte, error) {
+		w := adminRequestNoStepUp(t, srv, http.MethodPost, "/api/user/password/start", cookie, `{"registrationRequest":"`+opaqueB64.EncodeToString(req)+`"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("password/start: %d %s", w.Code, w.Body.String())
+		}
+		var out struct {
+			Response string `json:"registrationResponse"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return opaqueB64.DecodeString(out.Response)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `{"registrationRecord":"` + opaqueB64.EncodeToString(record) + `"}`
+}

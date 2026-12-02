@@ -124,12 +124,13 @@ func TestPendingAccountActivatesOnlyByPassword(t *testing.T) {
 	if got := adminRequest(t, srv, "PUT", "/api/admin/users/"+resp.User.ID, admin, `{"status":"active"}`); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "account_pending") {
 		t.Fatalf("status flip on a pending account: %d %s", got.Code, got.Body.String())
 	}
-	if got := adminRequest(t, srv, "PUT", "/api/admin/users/"+resp.User.ID, admin, `{"status":"active","password":"set-by-the-admin-12"}`); got.Code != http.StatusOK {
-		t.Fatalf("manual activation: %d %s", got.Code, got.Body.String())
+	// An administrator cannot activate by setting a password: only the owner's link can.
+	if got := adminRequest(t, srv, "PUT", "/api/admin/users/"+resp.User.ID, admin, `{"status":"active","password":"set-by-the-admin-12"}`); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "password_not_accepted") {
+		t.Fatalf("admin-set password: %d %s", got.Code, got.Body.String())
 	}
 	u, _ := db.DefaultOrg().GetUserByID(resp.User.ID)
-	if u.Pending || u.Status != "active" {
-		t.Fatalf("after manual activation: %+v", u)
+	if !u.Pending || u.Status == "active" || u.HasPassword {
+		t.Fatalf("after a refused admin password: %+v", u)
 	}
 }
 
@@ -179,12 +180,12 @@ func TestChangePasswordNeedsStepUpAndKeepsOnlyThisSession(t *testing.T) {
 	exp := time.Now().UTC().Add(time.Hour)
 	u := newUser(t, db, "user")
 	mine, other := newSession(t, db, u, exp), newSession(t, db, u, exp)
-	body := `{"currentPassword":"correct-horse-battery","newPassword":"a-new-long-password-9"}`
+	body := changePasswordBody(t, srv, mine, "a-new-long-password-9")
 	if got := adminRequestNoStepUp(t, srv, "POST", "/api/user/password", mine, body); got.Code == http.StatusOK {
 		t.Fatal("password changed without step-up")
 	}
-	if got := adminRequest(t, srv, "POST", "/api/user/password", mine, `{"currentPassword":"wrong-wrong-wrong","newPassword":"a-new-long-password-9"}`); got.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong current password: %d %s", got.Code, got.Body.String())
+	if got := adminRequest(t, srv, "POST", "/api/user/password", mine, `{"currentPassword":"wrong-wrong-wrong","newPassword":"a-new-long-password-9"}`); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "password_not_accepted") {
+		t.Fatalf("a plaintext change body: %d %s", got.Code, got.Body.String())
 	}
 	if got := adminRequest(t, srv, "POST", "/api/user/password", mine, body); got.Code != http.StatusOK {
 		t.Fatalf("change: %d %s", got.Code, got.Body.String())

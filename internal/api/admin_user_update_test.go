@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -24,27 +23,12 @@ func TestAdminUserEditsDoNotRevertConcurrentChanges(t *testing.T) {
 	put := func(rec **httptest.ResponseRecorder, body, stepUp string) func() {
 		return func() { *rec = adminRequestWithStepUp(t, srv, "PUT", path, admin, body, stepUp) }
 	}
-	for i := range 10 {
-		name, password := fmt.Sprintf("Renamed %d", i), fmt.Sprintf("Fresh-password-%02d-xyz", i)
-		var renamed, reset *httptest.ResponseRecorder
-		together(
-			put(&renamed, `{"displayName":"`+name+`"}`, mintStepUp(t, srv, admin, "PUT "+path)),
-			put(&reset, `{"password":"`+password+`"}`, mintStepUp(t, srv, admin, "PUT "+path)),
-		)
-		if renamed.Code != http.StatusOK || reset.Code != http.StatusOK {
-			t.Fatalf("round %d: %d %s / %d %s", i, renamed.Code, renamed.Body.String(), reset.Code, reset.Body.String())
-		}
-		u := mustUser(t, db, target.ID)
-		if ok, _ := auth.VerifyPassword(password, u.PasswordHash); !ok || u.DisplayName != name {
-			t.Fatalf("round %d lost an update: password kept=%v name=%q", i, ok, u.DisplayName)
-		}
-	}
 	keep := uuid.NewString()
 	if err := db.CreateSession(&store.Session{ID: keep, UserID: target.ID, SessionTokenHash: keep, IPAddress: "1.2.3.4", UserAgent: "test", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 10 {
-		name, hash := fmt.Sprintf("Again %d", i), fmt.Sprintf("changed-hash-%d", i)
+		name := fmt.Sprintf("Again %d", i)
 		var renamed *httptest.ResponseRecorder
 		var changeErr error
 		together(
@@ -54,8 +38,8 @@ func TestAdminUserEditsDoNotRevertConcurrentChanges(t *testing.T) {
 		if renamed.Code != http.StatusOK || changeErr != nil {
 			t.Fatalf("round %d: %d %s / %v", i, renamed.Code, renamed.Body.String(), changeErr)
 		}
-		if u := mustUser(t, db, target.ID); u.PasswordHash != hash || u.DisplayName != name {
-			t.Fatalf("round %d lost an update: hash=%q name=%q", i, u.PasswordHash, u.DisplayName)
+		if u := mustUser(t, db, target.ID); u.CredentialVersion != int64(i+1) || u.DisplayName != name {
+			t.Fatalf("round %d lost an update: version=%d name=%q", i, u.CredentialVersion, u.DisplayName)
 		}
 	}
 }

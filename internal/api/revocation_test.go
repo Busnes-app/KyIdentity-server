@@ -175,7 +175,7 @@ func TestUserMutationsAndTheirAuditRowsCommitTogether(t *testing.T) {
 	admin := newUser(t, db, "admin")
 	cookie := newSession(t, db, admin, time.Now().UTC().Add(time.Hour))
 
-	body := fmt.Sprintf(`{"username":"audited-%s","password":"correct-horse-battery","displayName":"A","email":"a-%s@x.test"}`,
+	body := fmt.Sprintf(`{"username":"audited-%s","displayName":"A","email":"a-%s@x.test"}`,
 		uuid.New().String()[:8], uuid.New().String()[:8])
 	rr := adminRequest(t, srv, "POST", "/api/admin/users", cookie, body)
 	if rr.Code != http.StatusOK {

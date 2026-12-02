@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
@@ -25,13 +26,11 @@ func TestPasswordChangeRequiredRestrictsTheSessionUntilChanged(t *testing.T) {
 	defer cleanup()
 	adminCookie := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
 	newClient(t, db, "app", []string{"https://app.example/cb"}, []string{"openid"})
-	r := adminRequest(t, srv, "POST", "/api/admin/users", adminCookie, `{"username":"newadmin","email":"newadmin@x.test","password":"temporary-password-1","role":"admin"}`)
-	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"passwordChangeRequired":true`) {
-		t.Fatalf("create: %d %s", r.Code, r.Body.String())
-	}
+	_ = adminCookie
+	flaggedUser(t, db, "newadmin", "temporary-password-1", "admin")
 
 	other := login(t, srv, "newadmin", "temporary-password-1")
-	r = login(t, srv, "newadmin", "temporary-password-1")
+	r := login(t, srv, "newadmin", "temporary-password-1")
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"passwordChangeRequired":true`) {
 		t.Fatalf("login: %d %s", r.Code, r.Body.String())
 	}
@@ -74,11 +73,7 @@ func TestPasswordChangeRequiredRestrictsTheSessionUntilChanged(t *testing.T) {
 		}
 		return reply.StepUpToken
 	}
-	same := `{"currentPassword":"temporary-password-1","newPassword":"temporary-password-1"}`
-	if r := adminRequestWithStepUp(t, srv, "POST", "/api/user/password", cookie, same, grant()); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "password_reused") {
-		t.Fatalf("kept the given password: %d %s", r.Code, r.Body.String())
-	}
-	body := `{"currentPassword":"temporary-password-1","newPassword":"my-own-password-42"}`
+	body := changePasswordBody(t, srv, cookie, "my-own-password-42")
 	if r := adminRequestWithStepUp(t, srv, "POST", "/api/user/password", cookie, body, grant()); r.Code != http.StatusOK {
 		t.Fatalf("change: %d %s", r.Code, r.Body.String())
 	}
@@ -150,47 +145,6 @@ func TestPasswordChangeRequiredGatesIssuedTokens(t *testing.T) {
 	}
 }
 
-// Only a password an administrator sets on someone else's account must be replaced; an
-// account whose owner chose its password is untouched.
-func TestAdminSetPasswordsAreFlagged(t *testing.T) {
-	srv, db, _, _, _, cleanup := setupTestServer(t)
-	defer cleanup()
-	admin := newUser(t, db, "admin")
-	adminCookie := newSession(t, db, admin, time.Now().UTC().Add(time.Hour))
-	target, bystander := newUser(t, db, "user"), newUser(t, db, "user")
-	flagged := func(id string) bool {
-		t.Helper()
-		u, err := db.DefaultOrg().GetUserByID(id)
-		if err != nil || u == nil {
-			t.Fatal(err)
-		}
-		return u.PasswordChangeRequired
-	}
-	if r := adminRequest(t, srv, "PUT", "/api/admin/users/"+target.ID, adminCookie, `{"displayName":"Renamed"}`); r.Code != http.StatusOK || flagged(target.ID) {
-		t.Fatalf("profile edit flagged the account: %d %s", r.Code, r.Body.String())
-	}
-	if r := adminRequest(t, srv, "PUT", "/api/admin/users/"+target.ID, adminCookie, `{"password":"handed-over-password-1"}`); r.Code != http.StatusOK || !flagged(target.ID) {
-		t.Fatalf("admin-set password not flagged: %d %s", r.Code, r.Body.String())
-	}
-	if r := adminRequest(t, srv, "POST", "/api/admin/users", adminCookie, `{"username":"invited","email":"invited@x.test"}`); r.Code != http.StatusOK || strings.Contains(r.Body.String(), `"passwordChangeRequired":true`) {
-		t.Fatalf("invitation flagged: %d %s", r.Code, r.Body.String())
-	}
-	// Setting one's own password also ends one's own sessions, so it comes last for this admin.
-	if r := adminRequest(t, srv, "PUT", "/api/admin/users/"+admin.ID, adminCookie, `{"password":"my-own-admin-password"}`); r.Code != http.StatusOK || flagged(admin.ID) {
-		t.Fatalf("own password flagged: %d %s", r.Code, r.Body.String())
-	}
-	// An account that chose its own password signs in to an unrestricted session and may
-	// even re-enter the same password, as before.
-	cookie := sessionCookie(login(t, srv, bystander.Username, "correct-horse-battery")).Value
-	if r := call(t, srv, cookie, "GET", "/api/user/sessions"); r.Code != http.StatusOK || flagged(bystander.ID) {
-		t.Fatalf("unflagged session restricted: %d %s", r.Code, r.Body.String())
-	}
-	same := `{"currentPassword":"correct-horse-battery","newPassword":"correct-horse-battery"}`
-	if r := adminRequest(t, srv, "POST", "/api/user/password", cookie, same); r.Code != http.StatusOK {
-		t.Fatalf("unflagged change: %d %s", r.Code, r.Body.String())
-	}
-}
-
 // Issue #136: the spent step-up grant proves the password, so the forced change needs no
 // second copy of it. Only this request's own grant counts: none, one for another route, user
 // or session, and a bare handler call without one are all refused.
@@ -198,9 +152,8 @@ func TestPasswordChangeTakesItsOwnGrantAsProof(t *testing.T) {
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	adminCookie := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
-	if r := adminRequest(t, srv, "POST", "/api/admin/users", adminCookie, `{"username":"alex","email":"alex@x.test","password":"temporary-password-1","role":"user"}`); r.Code != http.StatusOK {
-		t.Fatalf("create: %d %s", r.Code, r.Body.String())
-	}
+	_ = adminCookie
+	flaggedUser(t, db, "alex", "temporary-password-1", "user")
 	other := sessionCookie(login(t, srv, "alex", "temporary-password-1")).Value
 	cookie := sessionCookie(login(t, srv, "alex", "temporary-password-1")).Value
 	bystander := newSession(t, db, newUser(t, db, "user"), time.Now().UTC().Add(time.Hour))
@@ -216,7 +169,7 @@ func TestPasswordChangeTakesItsOwnGrantAsProof(t *testing.T) {
 		}
 		return u.PasswordChangeRequired
 	}
-	fresh := `{"newPassword":"my-own-password-42"}`
+	fresh := changePasswordBody(t, srv, cookie, "my-own-password-42")
 
 	for name, grant := range map[string]string{
 		"no grant":      "",
@@ -247,11 +200,8 @@ func TestPasswordChangeTakesItsOwnGrantAsProof(t *testing.T) {
 		t.Fatalf("ungranted bare handler: %d %s", rr.Code, rr.Body.String())
 	}
 
-	if r := change(`{"newPassword":"temporary-password-1"}`, mintStepUp(t, srv, cookie, op)); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "password_reused") {
-		t.Fatalf("kept the given password: %d %s", r.Code, r.Body.String())
-	}
-	if r := change(`{"currentPassword":"wrong-password-123","newPassword":"my-own-password-42"}`, mintStepUp(t, srv, cookie, op)); r.Code != http.StatusUnauthorized || !flagged() {
-		t.Fatalf("a sent current password is no longer checked: %d %s", r.Code, r.Body.String())
+	if r := change(`{"currentPassword":"wrong-password-123","newPassword":"my-own-password-42"}`, mintStepUp(t, srv, cookie, op)); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "password_not_accepted") || !flagged() {
+		t.Fatalf("a plaintext change body: %d %s", r.Code, r.Body.String())
 	}
 
 	// The grant the dialog obtains, through the real step-up endpoint.
@@ -270,4 +220,20 @@ func TestPasswordChangeTakesItsOwnGrantAsProof(t *testing.T) {
 	if r := call(t, srv, other, "GET", "/api/auth/me"); r.Code != http.StatusUnauthorized {
 		t.Fatalf("other session survived the change: %d", r.Code)
 	}
+}
+
+// flaggedUser is an account whose password an administrator once set (data from before
+// OPAQUE): it must choose its own at its first sign-in.
+func flaggedUser(t *testing.T, db *store.Store, username, password, role string) *store.User {
+	t.Helper()
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &store.User{ID: uuid.New().String(), Username: username, DisplayName: username, Email: username + "@x.test",
+		PasswordHash: hash, Role: role, Status: "active", PasswordChangeRequired: true}
+	if err := db.DefaultOrg().CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	return u
 }
