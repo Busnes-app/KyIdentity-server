@@ -64,6 +64,12 @@ func legacyStart(t *testing.T, srv *Server, ip, username, password string) (stri
 // same password, and legacy/upgrade. It returns the last answer (or the first refusal).
 func legacySignIn(t *testing.T, srv *Server, ip, username, password string) *httptest.ResponseRecorder {
 	t.Helper()
+	return legacySignInThen(t, srv, ip, username, password, func() {})
+}
+
+// legacySignInThen is legacySignIn with between run after legacy/finish, before legacy/upgrade.
+func legacySignInThen(t *testing.T, srv *Server, ip, username, password string, between func()) *httptest.ResponseRecorder {
+	t.Helper()
 	handle, opened, salt := legacyStart(t, srv, ip, username, password)
 	if opened || salt == nil {
 		t.Fatalf("not a legacy sign-in: opened=%v salt=%v", opened, salt)
@@ -97,6 +103,7 @@ func legacySignIn(t *testing.T, srv *Server, ip, username, password string) *htt
 	if err != nil {
 		t.Fatal(err)
 	}
+	between()
 	return anonPostFrom(t, srv, ip, "/api/auth/opaque/legacy/upgrade", map[string]string{"upgrade": answer.Upgrade, "registrationRecord": opaqueB64.EncodeToString(record), "registrationContext": answer.Context})
 }
 
@@ -333,5 +340,18 @@ func TestLegacyAnswersAreUniform(t *testing.T) {
 	}
 	if w := anonPostFrom(t, f.srv, "198.51.100.3", "/api/auth/opaque/legacy/finish", map[string]string{"handle": handle, "h": opaqueB64.EncodeToString(make([]byte, 32)), "registrationRequest": "AA"}); w.Code != http.StatusNotFound {
 		t.Fatalf("legacy/finish with the window closed: %d", w.Code)
+	}
+}
+
+// A ticket from before a lockout asks for no factor and mails no code after it.
+func TestLegacyUpgradeHonoursALaterLockout(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	verifyEmail(t, f.srv, f.user)
+	mailedCodes(t, f.srv)
+	openLegacyWindow(t, f.srv)
+	w := legacySignInThen(t, f.srv, "198.51.100.1", f.user.Username, f.pass, func() { recordFailures(t, f, store.MaxFailedLogins) })
+	if w.Code != http.StatusTooManyRequests || strings.Contains(w.Body.String(), "codeRequired") {
+		t.Fatalf("legacy/upgrade after the lockout: %d %s", w.Code, w.Body)
 	}
 }

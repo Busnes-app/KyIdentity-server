@@ -299,6 +299,14 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 		writeCredentialChanged(w)
 		return
 	}
+	// A ticket from before a lockout asks for no factor and mails no code after it.
+	if why, err := h.loginRefusal(user, h.middleware.rateLimitIP(r)); err != nil {
+		stepUpInternalError(w)
+		return
+	} else if why != "" {
+		writeAPIError(w, http.StatusTooManyRequests, "account_locked", "Too many failed attempts. Try again later.")
+		return
+	}
 	proof, err := h.secondProof(user)
 	if err != nil {
 		stepUpInternalError(w)
