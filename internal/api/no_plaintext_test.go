@@ -115,6 +115,8 @@ func TestPasswordRoutesRefuseAPasswordUnread(t *testing.T) {
 		`{"password":"` + sentinel + `"}`,
 		`{"username":"` + admin.Username + `","Password":"` + sentinel + `"}`,
 		`{"currentPassword":"` + sentinel + `","newPassword":"` + sentinel + `"}`,
+		// encoding/json folds case as Unicode does: the long s still matches "password".
+		`{"paſſword":"` + sentinel + `"}`,
 	}
 	for _, route := range passwordRoutes {
 		path := strings.ReplaceAll(route.path, "{id}", admin.ID)

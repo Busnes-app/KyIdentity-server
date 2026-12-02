@@ -368,8 +368,13 @@ func hasPasswordField(body []byte) bool {
 		if err != nil {
 			return false
 		}
-		if k, _ := key.(string); passwordFields[strings.ToLower(k)] {
-			return true
+		// EqualFold, as encoding/json matches keys: "paſſword" (long s) still decodes into a
+		// password field, so it must be refused too.
+		k, _ := key.(string)
+		for f := range passwordFields {
+			if strings.EqualFold(k, f) {
+				return true
+			}
 		}
 		var skip json.RawMessage
 		if dec.Decode(&skip) != nil {
