@@ -41,6 +41,9 @@ func (s *Server) DBMetrics() http.Handler {
 				fmt.Fprintf(w, "kyidentity_db_writer_lock_seconds_total{caller=%q,scope=%q} %g\n", lock.Caller, lock.Scope, lock.Seconds)
 			}
 		}
+		if s.pow != nil {
+			s.pow.WriteMetrics(w)
+		}
 		if a := s.admission; a != nil {
 			fmt.Fprintf(w, "kyidentity_db_admission_active %d\n", len(a.active))
 			fmt.Fprintf(w, "kyidentity_db_admission_waiting %d\n", len(a.waiting))

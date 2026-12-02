@@ -214,6 +214,12 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- dist
       - run: npm test
+      # The proof-of-work solver end to end: the built server, the real page, headless Chrome.
+      - name: proof of work in a headless browser
+        working-directory: .
+        run: |
+          go build -o "$RUNNER_TEMP/kyidentity" ./cmd/kyidentity
+          CHROME="$(command -v google-chrome || command -v chromium)" node web/e2e/pow-browser.mjs "$RUNNER_TEMP/kyidentity"
 
   relay:
     if: github.event.pull_request.draft != true

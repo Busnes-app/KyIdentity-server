@@ -51,8 +51,9 @@ tls() {
 server() {
 	(cd "$ROOT" && go build -o "$WORK/kyidentity" ./cmd/kyidentity)
 	mkdir -p "$WORK/data"
+	# The api helper signs in with curl, which solves no proof of work: off for this throwaway server.
 	(cd "$WORK" && exec env -i PATH="$PATH" HOME="$WORK" KYIDENTITY_ISSUER_URL="$ISSUER" KYIDENTITY_PORT="$PORT" \
-		KYIDENTITY_LISTEN_HOST=127.0.0.1 KYIDENTITY_DATA_DIR="$WORK/data" BOOTSTRAP_ADMIN_USER=admin \
+		KYIDENTITY_LISTEN_HOST=127.0.0.1 KYIDENTITY_DATA_DIR="$WORK/data" BOOTSTRAP_ADMIN_USER=admin KYIDENTITY_POW=off \
 		BOOTSTRAP_ADMIN_PASS="$PASS_ADMIN" PUSH_RELAY_URL= APNS_RELAY_URL= ./kyidentity >"$WORK/server.log" 2>&1) &
 	PIDS+=($!)
 	tls_up

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
@@ -46,6 +47,8 @@ type Server struct {
 	work      *backupWork
 	admission *dbAdmission
 	mux       *http.ServeMux
+	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
+	pow *auth.PoW
 }
 
 func NewServer(
@@ -78,6 +81,15 @@ func NewServer(
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 	}
 
+	if cfg.PoWEnabled {
+		// Its own key, derived like the other purpose keys, so every replica holds it.
+		srv.pow = auth.NewPoW(crypto.DeriveKey(cfg.EncryptionKey, "kyidentity:pow/1"), cfg.PoWBase, cfg.PoWCeiling, cfg.PoWBusy, s.SpendPoW)
+		spray := cfg.PoWSpray
+		if spray == 0 {
+			spray = config.DefaultPoWSpray
+		}
+		srv.pow.SetSprayThreshold(spray)
+	}
 	mux := srv.routes()
 	srv.mux = mux
 
@@ -165,14 +177,18 @@ func (s *Server) routes() *http.ServeMux {
 	if s.cfg.Tenancy == "multi" {
 		preAuth = s.middleware.preAuthIPv6Budget
 	}
-	mux.Handle("POST /api/auth/login", s.middleware.RateLimitExemptible("login", 10, 0.2)(preAuth(http.HandlerFunc(authH.Login))))
-	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(onboardH.Redeem("activation"))))
-	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(onboardH.Redeem("reset"))))
-	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(http.HandlerFunc(onboardH.ResendActivation)))
-	mux.HandleFunc("POST /api/auth/termination/request", onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))
-	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(http.HandlerFunc(onboardH.Forgot)))
+	// Proof of work (requirePoW) sits inside each route's rate limits and before its
+	// handler: rate limit, then proof, then Argon2, link lookup or mail.
+	mux.Handle("GET /api/auth/pow", s.middleware.RateLimit("pow", 60, 1)(http.HandlerFunc(s.powChallenge)))
+	pow := s.requirePoW
+	mux.Handle("POST /api/auth/login", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(authH.Login)))))
+	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("activate", "")(onboardH.Redeem("activation")))))
+	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("reset", "")(onboardH.Redeem("reset")))))
+	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
+	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
+	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(http.HandlerFunc(onboardH.Forgot))))
 	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
-	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(http.HandlerFunc(authH.VerifyRecoveryCode)))
+	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))
 	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitExemptible("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
 	mux.Handle("POST /api/auth/mfa/push/finish", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.FinishPushLogin)))
 	mux.Handle("POST /api/mfa/push/respond", s.middleware.RateLimitExemptible("push_respond", 15, 0.5)(http.HandlerFunc(authH.RespondPush)))
@@ -191,7 +207,8 @@ func (s *Server) routes() *http.ServeMux {
 			mux.Handle("POST /api/auth/hosted-passkey/"+path, s.middleware.RateLimit("hosted_passkey", 15, 0.3)(preAuth(fn)))
 		}
 		passkeyRoute("enroll/begin", webauthnH.beginHostedPasskey)
-		passkeyRoute("enroll/finish", webauthnH.activateHostedPasskey)
+		// Hosted sign-up: the finish activates the account, so it costs a proof; passkey sign-in does not.
+		passkeyRoute("enroll/finish", pow("hosted_signup", "")(http.HandlerFunc(webauthnH.activateHostedPasskey)).ServeHTTP)
 		passkeyRoute("login/begin", webauthnH.beginHostedPasskeyLogin)
 		passkeyRoute("login/finish", func(w http.ResponseWriter, r *http.Request) {
 			webauthnH.finishHostedPasskeyLogin(w, r, authH)
@@ -253,22 +270,22 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("GET /oauth/authorize", s.middleware.OptionalAuth(http.HandlerFunc(oauthH.Authorize)))
 	mux.Handle("GET /oauth/logout", s.middleware.OptionalAuth(s.middleware.RateLimit("oauth_logout", 30, 1.0)(http.HandlerFunc(oauthH.EndSession))))
 	mux.Handle("POST /oauth/logout", s.middleware.OptionalAuth(s.middleware.RateLimit("oauth_logout", 30, 1.0)(http.HandlerFunc(oauthH.EndSession))))
-	mux.Handle("POST /oauth/token", s.middleware.RateLimit("oauth_token", 30, 1.0)(http.HandlerFunc(oauthH.Token)))
+	mux.Handle("POST /oauth/token", oauthH.clientRateLimit("oauth_token", 30, 1.0)(http.HandlerFunc(oauthH.Token)))
 	mux.HandleFunc("POST /oauth/device_authorization", oauthH.DeviceAuthorization)
 	mux.Handle("POST /api/device/lookup", authM(http.HandlerFunc(oauthH.DeviceLookup)))
 	mux.Handle("POST /api/device/decision", authM(http.HandlerFunc(oauthH.DeviceDecision)))
-	mux.Handle("GET /oauth/userinfo", s.middleware.RateLimit("oauth_userinfo", 120, 2.0)(http.HandlerFunc(oauthH.Userinfo)))
-	mux.Handle("POST /oauth/revoke", s.middleware.RateLimit("oauth_revoke", 30, 1.0)(http.HandlerFunc(oauthH.Revoke)))
+	mux.Handle("GET /oauth/userinfo", oauthH.bearerRateLimit("oauth_userinfo", 120, 2.0)(http.HandlerFunc(oauthH.Userinfo)))
+	mux.Handle("POST /oauth/revoke", oauthH.clientRateLimit("oauth_revoke", 30, 1.0)(http.HandlerFunc(oauthH.Revoke)))
 
 	// Suite directory: server-to-server, HTTP Basic client credentials (docs/SUITE-DIRECTORY.md).
 	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, multiTenant: s.cfg.Tenancy == "multi"}
-	mux.Handle("GET /api/suite/apps", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.Apps)))
-	mux.Handle("GET /api/suite/peer", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.Peer)))
-	mux.Handle("GET /api/suite/people", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.People)))
-	mux.Handle("GET /api/suite/groups", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.Groups)))
-	mux.Handle("GET /api/suite/orgs", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.Orgs)))
-	mux.Handle("GET /api/suite/erased", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.Erased)))
-	mux.Handle("POST /api/suite/storage", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.Storage)))
+	mux.Handle("GET /api/suite/apps", suiteH.Authenticate(suiteH.Apps))
+	mux.Handle("GET /api/suite/peer", suiteH.Authenticate(suiteH.Peer))
+	mux.Handle("GET /api/suite/people", suiteH.Authenticate(suiteH.People))
+	mux.Handle("GET /api/suite/groups", suiteH.Authenticate(suiteH.Groups))
+	mux.Handle("GET /api/suite/orgs", suiteH.Authenticate(suiteH.Orgs))
+	mux.Handle("GET /api/suite/erased", suiteH.Authenticate(suiteH.Erased))
+	mux.Handle("POST /api/suite/storage", suiteH.Authenticate(suiteH.Storage))
 
 	// Active Directory agent (docs/ACTIVE-DIRECTORY.md): Bearer agent token, one connector's queue.
 	adAgentH := &ADAgentHandler{store: s.store}
@@ -292,7 +309,7 @@ func (s *Server) routes() *http.ServeMux {
 	// Suite settings: the default theme is public like branding; the domains are suite-only.
 	suiteSettingsH := &SuiteSettingsHandler{store: s.store, audit: s.audit, middleware: s.middleware}
 	mux.Handle("GET /api/appearance", s.middleware.RateLimit("branding", 120, 2)(http.HandlerFunc(suiteSettingsH.Appearance)))
-	mux.Handle("GET /api/suite/email-domains", s.middleware.RateLimit("suite", 120, 2)(suiteH.Authenticate(suiteH.EmailDomains)))
+	mux.Handle("GET /api/suite/email-domains", suiteH.Authenticate(suiteH.EmailDomains))
 
 	// Admin routes: every one names its permission and whether it spends a step-up grant.
 	//
@@ -439,7 +456,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"POST", "/api/admin/access-requests/{id}/deny", permRequests, orgRoute, true, requestH.Decide(false)},
 	}
 	if s.cfg.Tenancy == "multi" {
-		mux.Handle("POST "+nameCheckPath, s.middleware.RateLimit("name_check_ip", 120, 2)(suiteH.Authenticate(suiteH.CheckNames)))
+		mux.Handle("POST "+nameCheckPath, suiteH.Authenticate(suiteH.CheckNames))
 		s.adminRoutes = append(s.adminRoutes,
 			adminRoute{"GET", "/api/admin/reserved-names/report", permAdmin, orgRoute, false, http.HandlerFunc(adminH.nameReport)},
 			adminRoute{"POST", "/api/admin/reserved-names/exceptions", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameException)},

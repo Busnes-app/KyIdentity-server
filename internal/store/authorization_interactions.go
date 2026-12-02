@@ -69,8 +69,18 @@ func reconcileAuthorizationInteractionsTx(tx *sql.Tx) error {
 	return err
 }
 
+// CreateAuthorizationInteraction takes the browser's key (and the account's, when bound),
+// which serializes the per-browser and per-account caps. The install-wide 10,000 is a
+// memory bound, not a security one: concurrent creates can pass it by at most the number
+// of writer connections, and the next create reclaims the excess.
 func (s *Store) CreateAuthorizationInteraction(i *AuthorizationInteraction) error {
-	tx, err := s.db.Begin()
+	var tx *sql.Tx
+	var err error
+	if i.UserID != "" {
+		tx, err = s.beginSignInWrite(i.UserID, "browser:"+i.BrowserHash)
+	} else {
+		tx, err = s.beginNarrowWrite("", "browser:"+i.BrowserHash)
+	}
 	if err != nil {
 		return err
 	}
@@ -153,7 +163,12 @@ func (s *Store) CancelAuthorizationInteraction(hash, browserHash string) error {
 // login says to restart instead of failing later at the code.
 func (s *Store) RecordInteractionPassword(hash, browserHash, userID string, at time.Time) error {
 	now := time.Now().UTC()
-	res, err := s.db.Exec(`UPDATE authorization_interactions SET password_at=?, user_id=? WHERE hash=? AND browser_hash=? AND session_id='' AND expires_at>? AND (user_id='' OR user_id=?)
+	tx, err := s.beginSignInWrite(userID) // the per-account cap below
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE authorization_interactions SET password_at=?, user_id=? WHERE hash=? AND browser_hash=? AND session_id='' AND expires_at>? AND (user_id='' OR user_id=?)
  AND EXISTS(SELECT 1 FROM workstation_apps w WHERE w.client_id=authorization_interactions.client_id AND w.require_password)
  AND (SELECT COUNT(*) FROM authorization_interactions o WHERE o.user_id=? AND o.hash<>? AND o.expires_at>?)<10`,
 		at, userID, hash, browserHash, now, userID, userID, hash, now)
@@ -161,10 +176,13 @@ func (s *Store) RecordInteractionPassword(hash, browserHash, userID string, at t
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		if err == nil {
+			err = tx.Commit()
+		}
 		return err
 	}
 	var required bool
-	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM authorization_interactions i JOIN workstation_apps w ON w.client_id=i.client_id WHERE i.hash=? AND w.require_password)`, hash).Scan(&required); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM authorization_interactions i JOIN workstation_apps w ON w.client_id=i.client_id WHERE i.hash=? AND w.require_password)`, hash).Scan(&required); err != nil {
 		return err
 	}
 	if required {

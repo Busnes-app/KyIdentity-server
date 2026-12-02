@@ -1,4 +1,5 @@
 import type { DirectoryPage } from './types';
+import { POW_HEADER } from './pow';
 
 let csrfTokenCache: string | null = null;
 
@@ -47,6 +48,8 @@ export function setStaffOrg(id: string): void {
 export interface ApiOptions extends RequestInit {
   /** Step-up grant authorizing an account-security change. */
   stepUpToken?: string;
+  /** The route's proof of work (PoWSession.take, pow.ts); called again once on 428 pow_required. */
+  proof?: () => Promise<string | null>;
 }
 
 /**
@@ -58,7 +61,8 @@ export interface ApiOptions extends RequestInit {
  * of surfacing as an undefined field somewhere in a login or admin screen.
  */
 export async function apiRequest(path: string, options: ApiOptions = {}): Promise<unknown> {
-  const { stepUpToken, ...init } = options;
+  const { stepUpToken, proof: takeProof, ...init } = options;
+  let proof = takeProof ? await takeProof() : null;
   const selectedOrg = staffOrg; // Keep CSRF waits and retries bound to the original selection.
   const method = init.method || 'GET';
   const isMutating = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
@@ -74,6 +78,9 @@ export async function apiRequest(path: string, options: ApiOptions = {}): Promis
     if (stepUpToken) {
       headers.set('X-KyIdentity-StepUp', stepUpToken);
     }
+    if (proof) {
+      headers.set(POW_HEADER, proof);
+    }
     if (selectedOrg && path.startsWith('/api/admin/')) {
       headers.set('X-Ky-Org', selectedOrg);
     }
@@ -86,6 +93,13 @@ export async function apiRequest(path: string, options: ApiOptions = {}): Promis
 
   if (isMutating && res.status === 403 && isRecord(data) && data.error === 'invalid_csrf') {
     res = await send(true);
+    data = parseBody(await res.text());
+  }
+
+  // A proof that expired while the user waited, or was already spent: solve a fresh one once.
+  if (takeProof && res.status === 428 && isRecord(data) && data.error === 'pow_required') {
+    proof = await takeProof();
+    res = await send(false);
     data = parseBody(await res.text());
   }
 
