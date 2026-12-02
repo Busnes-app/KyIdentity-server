@@ -302,8 +302,9 @@ func TestLegacyUpgradeRefusals(t *testing.T) {
 	}
 	defer raw.Close()
 	var failures int
-	if err := raw.QueryRow(`SELECT COALESCE(SUM(failures),0) FROM login_failures WHERE user_id=?`, f.user.ID).Scan(&failures); err != nil || failures < 2 {
-		t.Fatalf("legacy attempts were not counted as failed sign-ins: %d %v", failures, err)
+	if err := raw.QueryRow(`SELECT COALESCE(SUM(failures),0) FROM login_failures WHERE user_id=?`, f.user.ID).Scan(&failures); err != nil || failures != 1 {
+		// The wrong password counts; the right H settles its own attempt.
+		t.Fatalf("failed legacy sign-ins counted: %d %v, want 1", failures, err)
 	}
 }
 
@@ -353,5 +354,23 @@ func TestLegacyUpgradeHonoursALaterLockout(t *testing.T) {
 	w := legacySignInThen(t, f.srv, "198.51.100.1", f.user.Username, f.pass, func() { recordFailures(t, f, store.MaxFailedLogins) })
 	if w.Code != http.StatusTooManyRequests || strings.Contains(w.Body.String(), "codeRequired") {
 		t.Fatalf("legacy/upgrade after the lockout: %d %s", w.Code, w.Body)
+	}
+}
+
+// The last attempt the lockout allows still upgrades with the right password: login/start's
+// own reservation must not lock it out at legacy/finish.
+func TestLegacyLastAllowedAttemptSucceeds(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	verifyEmail(t, f.srv, f.user)
+	mailedCodes(t, f.srv)
+	openLegacyWindow(t, f.srv)
+	for range store.MaxFailedLogins - 1 {
+		if _, err := f.store.RecordFailedLogin(f.user.ID, "198.51.100.1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if upgrade, w := codeStep(t, f.srv, "198.51.100.1", f.user.Username, f.pass); upgrade == "" {
+		t.Fatalf("the last allowed legacy sign-in: %d %s", w.Code, w.Body)
 	}
 }

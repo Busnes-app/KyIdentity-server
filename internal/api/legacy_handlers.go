@@ -202,12 +202,6 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 			stepUpInternalError(w)
 			return
 		}
-		if why, err := h.loginRefusal(user, h.middleware.rateLimitIP(r)); err != nil {
-			stepUpInternalError(w)
-			return
-		} else if why != "" {
-			user, reason = nil, why
-		}
 	}
 	// The same read and MAC for every name, so timing tells no account from an unknown one.
 	id := ""
@@ -220,6 +214,22 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 	}
 	if mac := store.LegacyVerifier(h.legacy.verifier, hraw); user != nil && (verifier == "" || subtle.ConstantTimeCompare([]byte(mac), []byte(verifier)) != 1) {
 		user = nil
+	}
+	// A matching H settles the attempt login/start reserved, as a proven password does at
+	// step-up; then the refusals run, so this attempt's own reservation never locks it out.
+	// The second proof that follows counts for the account from every address.
+	if user != nil {
+		source := h.middleware.rateLimitIP(r)
+		if err := h.store.ReleaseFailedLogin(user.ID, source); err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		if why, err := h.loginRefusal(user, source); err != nil {
+			stepUpInternalError(w)
+			return
+		} else if why != "" {
+			user, reason = nil, why
+		}
 	}
 	if user == nil {
 		h.audit.Observe("auth.login", "", l.Account, "", "user", ip, ua, "failure", map[string]any{"reason": reason, "legacy": true})
