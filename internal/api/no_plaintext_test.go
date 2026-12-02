@@ -199,7 +199,7 @@ func TestUnfinishedStepUpsCountTowardLockout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if w := f.post(t, "/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(fixtureKE1(t))}, ""); w.Code != http.StatusOK {
+	if w := f.post(t, "/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(fixtureKE1(t)), "operation": "POST /api/user/recovery-codes"}, ""); w.Code != http.StatusOK {
 		t.Fatalf("start: %d %s", w.Code, w.Body.String())
 	}
 	w := f.post(t, "/api/auth/step-up", map[string]string{"password": f.pass, "operation": "POST /api/user/recovery-codes"}, "")

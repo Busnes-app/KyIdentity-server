@@ -97,7 +97,10 @@ type stepUpRequest struct {
 	Operation string `json:"operation"`
 }
 
-func stepUpPurpose(sessionID string) string { return "step_up:" + sessionID }
+// stepUpPurpose binds a password proof to its session and the one operation it is for.
+func stepUpPurpose(sessionID, operation string) string {
+	return "step_up:" + sessionID + ":" + stepUpOperation(operation)
+}
 
 // StepUpStart is the first half of a password step-up: the OPAQUE KE1 for the signed-in
 // account, answered with a handle bound to this session for RequestStepUp.
@@ -105,7 +108,7 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
 	var req struct {
 		KE1       string `json:"ke1"`
-		Operation string `json:"operation"` // optional: names the target in the audit
+		Operation string `json:"operation"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields() // a password field is refused, never read
@@ -114,8 +117,31 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 	if err == nil {
 		ke1, err = opaqueB64.DecodeString(req.KE1)
 	}
-	if err != nil || len(ke1) == 0 || (req.Operation != "" && !validStepUpOperation(req.Operation)) {
+	if err != nil || len(ke1) == 0 || !validStepUpOperation(req.Operation) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	// The checks RequestStepUp makes come first, so a refused step-up spends no attempt.
+	hosted, err := h.hostedStepUp(user)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if hosted {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "This account has no password; use its passkey.")
+		return
+	}
+	enrollment, err := h.store.SessionEnrollmentStatus(user.ID, sess.ID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if user.PasswordChangeRequired && !passwordChangeOperationAllowed(stepUpOperation(req.Operation)) {
+		writePasswordChangeRequired(w)
+		return
+	}
+	if enrollment.Restricted && !enrollmentOperationAllowed(stepUpOperation(req.Operation)) {
+		http.Error(w, `{"error":"enrollment_required"}`, 403)
 		return
 	}
 	// Count the attempt now: the answer alone tells the client whether its guess was right.
@@ -134,7 +160,7 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
 		return
 	}
-	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID), ke1)
+	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID, req.Operation), ke1)
 	if errors.Is(err, opaque.ErrInput) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
@@ -194,7 +220,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 	}
 	var valid bool
 	if !hosted {
-		proof, err := p.finish(req.Handle, stepUpPurpose(sess.ID), ke3)
+		proof, err := p.finish(req.Handle, stepUpPurpose(sess.ID, req.Operation), ke3)
 		if err != nil && !errors.Is(err, opaque.ErrAuth) {
 			stepUpInternalError(w)
 			return

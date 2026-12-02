@@ -90,3 +90,28 @@ func TestRacingRegistrationsCannotStrandTheAccount(t *testing.T) {
 		t.Fatalf("the winning password: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// A password step-up proof is for the operation named at its start: it cannot finish a
+// step-up for another operation, which may carry other rules.
+func TestStepUpProofIsBoundToItsOperation(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	registerFixturePassword(t, f.srv, f.user.ID, f.pass)
+	var handle string
+	ke3, err := testOpaque.Login([]byte(f.pass), func(ke1 []byte) ([]byte, error) {
+		w := f.post(t, "/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(ke1), "operation": "POST /api/user/recovery-codes"}, "")
+		var out struct{ Handle, KE2 string }
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("start: %d %s", w.Code, w.Body.String())
+		}
+		handle = out.Handle
+		return opaqueB64.DecodeString(out.KE2)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.post(t, "/api/auth/step-up", map[string]string{"handle": handle, "ke3": opaqueB64.EncodeToString(ke3), "operation": "DELETE /api/user/account"}, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("a proof for one operation granted another: %d %s", w.Code, w.Body.String())
+	}
+}
