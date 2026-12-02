@@ -165,6 +165,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.KeyLegacyPasswords":       "platform startup: keys every org's legacy hashes once (OPAQUE 3b)",
 	"Store.WipeLegacyVerifiers":      "platform startup: the legacy window closes for every org at once",
 	"Store.CountLegacyVerifiers":     "platform: install-wide count of accounts not yet upgraded",
+	"Store.HasOpaqueRecord":          "pre-org sign-in: whether the account being proven holds an OPAQUE credential, by its unique id",
 	"Store.LegacyCredential":         "pre-org sign-in: the legacy salt of the account being proven, by its unique id",
 	"migrateLegacyPasswordsPostgres": "migration: adds the legacy columns for every org",
 	"Store.GuidedGrantUser":          "pre-org: the indexed grant identifies exactly its own pending holder",

@@ -163,6 +163,13 @@ func (s *Store) CountLegacyVerifiers() (int, error) {
 	return n, err
 }
 
+// HasOpaqueRecord reports whether userID holds an OPAQUE credential.
+func (s *Store) HasOpaqueRecord(userID string) (bool, error) {
+	var ok bool
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM opaque_records WHERE user_id=?)`, userID).Scan(&ok)
+	return ok, err
+}
+
 // LegacyCredential is userID's legacy salt and parameters (kept after an upgrade, so the
 // answer never changes) and its verifier ("" once upgraded or wiped).
 func (s *Store) LegacyCredential(userID string) (salt, params, verifier string, err error) {
@@ -187,14 +194,14 @@ type LegacyUpgrade struct {
 // a pending upgrade completes once.
 func upgradeLegacyTx(tx *sql.Tx, userID string, u *LegacyUpgrade, now time.Time) error {
 	var org string
-	err := tx.QueryRow(`SELECT org_id FROM users WHERE id=? AND legacy_verifier<>'' AND legacy_verifier=?`, userID, u.Verifier).Scan(&org)
+	// Only an account that still has the proven verifier and no OPAQUE credential: a reset or
+	// any other registration since the ticket wins.
+	err := tx.QueryRow(`SELECT org_id FROM users WHERE id=? AND legacy_verifier<>'' AND legacy_verifier=?
+ AND NOT EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id)`, userID, u.Verifier).Scan(&org)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrCredentialChanged
 	}
 	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE users SET legacy_verifier='' WHERE org_id=? AND id=?`, org, userID); err != nil {
 		return err
 	}
 	return putOpaqueRecordTx(tx, org, userID, u.Version, u.Next, u.Record, now)

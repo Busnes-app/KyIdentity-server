@@ -412,3 +412,124 @@ func TestLegacyUpgradeStopsWhenTheWindowCloses(t *testing.T) {
 	}
 	assertNotUpgraded(t, f.srv, f.user.ID, "after the window closed")
 }
+
+// A password reset ends the legacy path for good. The reset retires the verifier with the
+// record it stores, and a legacy proof is refused for an account holding an OPAQUE
+// credential, also through a handle from a refused (locked) start, both when the upgrade is
+// issued and when it commits. The reset record is never replaced.
+func TestLegacyProofAfterAResetCannotReplaceIt(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	secret := enrolTOTP(t, f)
+	openLegacyWindow(t, f.srv)
+	admin := newSession(t, f.store, newUser(t, f.store, "admin"), time.Now().UTC().Add(time.Hour))
+	_, _, verifier, _ := f.store.LegacyCredential(f.user.ID)
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	restoreVerifier := func() { // as if some path had missed retiring it
+		if _, err := raw.Exec(`UPDATE users SET legacy_verifier=? WHERE id=?`, verifier, f.user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reset := func(password string) {
+		t.Helper()
+		issued := adminRequest(t, f.srv, http.MethodPost, "/api/admin/users/"+f.user.ID+"/reset-link", admin, "{}")
+		if issued.Code != http.StatusOK {
+			t.Fatalf("reset link: %d %s", issued.Code, issued.Body)
+		}
+		if w := redeemLink(t, f.srv, "reset", tokenFromLink(t, issued.Body.Bytes()), password); w.Code != http.StatusOK {
+			t.Fatalf("reset: %d %s", w.Code, w.Body)
+		}
+	}
+	resetOpens := func(password, when string) {
+		t.Helper()
+		if _, opened, _ := legacyStart(t, f.srv, "198.51.100.9", f.user.Username, password); !opened {
+			t.Fatalf("%s: the reset password no longer opens the record", when)
+		}
+	}
+
+	// An upgrade waiting for its factor when the reset lands does not commit.
+	w := legacySignIn(t, f.srv, "198.51.100.1", f.user.Username, f.pass)
+	var mfa struct {
+		MFAToken string `json:"mfaToken"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &mfa) != nil || mfa.MFAToken == "" {
+		t.Fatalf("no factor step: %d %s", w.Code, w.Body)
+	}
+	reset("the-reset-password-1")
+	if _, _, v, _ := f.store.LegacyCredential(f.user.ID); v != "" {
+		t.Fatal("the reset left the legacy verifier in place")
+	}
+	restoreVerifier()
+	if w := anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/mfa/totp/verify", map[string]string{"mfaToken": mfa.MFAToken, "code": testTOTPCode(t, secret)}); w.Code == http.StatusOK {
+		t.Fatalf("a pending legacy upgrade replaced the reset password: %s", w.Body)
+	}
+	resetOpens("the-reset-password-1", "after a pending upgrade")
+
+	// A new legacy proof is refused at issue, from a normal start and from a locked one.
+	if w := legacySignIn(t, f.srv, "198.51.100.2", f.user.Username, f.pass); w.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy proof after a reset: %d %s", w.Code, w.Body)
+	}
+	recordFailures(t, f, store.MaxFailedLogins)
+	if w := legacySignIn(t, f.srv, "198.51.100.3", f.user.Username, f.pass); w.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy proof through a locked start after a reset: %d %s", w.Code, w.Body)
+	}
+	if _, err := raw.Exec(`DELETE FROM login_failures WHERE user_id=?`, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	resetOpens("the-reset-password-1", "after refused legacy proofs")
+}
+
+// legacyFinish sends legacy/finish for a start handle as the browser would: H with the
+// answered salt and a registration request of the same password.
+func legacyFinish(t *testing.T, srv *Server, ip, handle string, salt *legacySalt, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	rawSalt, err := opaqueB64.DecodeString(salt.Salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := argon2.IDKey([]byte(password), rawSalt, salt.Time, salt.MemoryKiB, uint8(salt.Threads), 32)
+	var w *httptest.ResponseRecorder
+	_, _ = testOpaque.Register([]byte(password), func(req []byte) ([]byte, error) {
+		w = anonPostFrom(t, srv, ip, "/api/auth/opaque/legacy/finish", map[string]string{"handle": handle, "h": opaqueB64.EncodeToString(h), "registrationRequest": opaqueB64.EncodeToString(req)})
+		return nil, errStopExchange
+	})
+	return w
+}
+
+// A handle from a start refused while the account was locked carries no user, so it can't
+// show the account lacks an OPAQUE credential: after a reset, finishing it once the lock has
+// lifted is still refused (H proven against a verifier some path failed to retire).
+func TestLegacyLockedStartHandleAfterAReset(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	enrolTOTP(t, f)
+	openLegacyWindow(t, f.srv)
+	_, _, verifier, _ := f.store.LegacyCredential(f.user.ID)
+	registerFixturePassword(t, f.srv, f.user.ID, "the-reset-password-1") // as a reset does
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE users SET legacy_verifier=? WHERE id=?`, verifier, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	recordFailures(t, f, store.MaxFailedLogins)
+	handle, opened, salt := legacyStart(t, f.srv, "198.51.100.5", f.user.Username, f.pass)
+	if opened || salt == nil {
+		t.Fatalf("locked start: opened=%v salt=%v", opened, salt)
+	}
+	if _, err := raw.Exec(`DELETE FROM login_failures WHERE user_id=?`, f.user.ID); err != nil { // the lock lifts
+		t.Fatal(err)
+	}
+	if w := legacyFinish(t, f.srv, "198.51.100.5", handle, salt, f.pass); w.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy/finish on a locked-start handle after a reset: %d %s", w.Code, w.Body)
+	}
+	if _, opened, _ := legacyStart(t, f.srv, "198.51.100.6", f.user.Username, "the-reset-password-1"); !opened {
+		t.Fatal("the reset record was replaced")
+	}
+}

@@ -212,7 +212,14 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 		stepUpInternalError(w)
 		return
 	}
-	if mac := store.LegacyVerifier(h.legacy.verifier, hraw); user != nil && (verifier == "" || subtle.ConstantTimeCompare([]byte(mac), []byte(verifier)) != 1) {
+	// An empty handle user also means a refused start, so eligibility is read here: an
+	// account with an OPAQUE credential (a reset since the upgrade began) is never legacy.
+	hasRecord, err := h.store.HasOpaqueRecord(id)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if mac := store.LegacyVerifier(h.legacy.verifier, hraw); user != nil && (hasRecord || verifier == "" || subtle.ConstantTimeCompare([]byte(mac), []byte(verifier)) != 1) {
 		user = nil
 	}
 	// A matching H settles the attempt login/start reserved, as a proven password does at
@@ -314,6 +321,13 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 		return
 	}
 	if user == nil || !user.CredentialPrincipal() || user.CredentialVersion != t.Next-1 {
+		writeCredentialChanged(w)
+		return
+	}
+	if hasRecord, err := h.store.HasOpaqueRecord(user.ID); err != nil {
+		stepUpInternalError(w)
+		return
+	} else if hasRecord { // an OPAQUE credential was set since legacy/finish
 		writeCredentialChanged(w)
 		return
 	}
