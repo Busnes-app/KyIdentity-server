@@ -5,7 +5,7 @@ go 1.27.0
 toolchain go1.27.3
 
 require (
-	github.com/Busnes-app/ky-primitives v0.11.0
+	github.com/Busnes-app/ky-primitives v0.13.2-0.20261202181421-28b56c45b98e
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/bytemare/opaque v0.18.0
 	github.com/fxamacker/cbor/v2 v2.10.0
