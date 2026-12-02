@@ -214,6 +214,11 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- dist
       - run: npm test
+      # The browser OPAQUE library (opaque-ke via @serenity-kit/opaque) against the Go server.
+      - run: go test -count=1 -run '^TestInteropSerenityKit$' -v ./internal/opaque/
+        working-directory: .
+        env:
+          KYIDENTITY_OPAQUE_INTEROP: "1"
       # The proof-of-work solver end to end: the built server, the real page, headless Chrome.
       - name: proof of work in a headless browser
         working-directory: .
