@@ -19,13 +19,12 @@ password on a pending account also retires its activation link. Opening a link o
 spends the token and sets the password in one transaction, so a mail scanner that
 follows the link changes nothing. Activation makes the account active and, when the link
 was mailed, records the address as verified; the first sign-in then goes through any
-required factor enrollment before app access. An administrator setting a password on a
-pending account is the manual activation; flipping its status alone is refused.
+required factor enrollment before app access. Only the link activates a pending
+account: an administrator never sets a password, and flipping its status alone is refused.
 
-**Given passwords.** A password the account's owner did not choose must be replaced at the
-next sign-in: the bootstrap administrator's (generated, or `BOOTSTRAP_ADMIN_PASS`, or
-`bootstrap-admin`), and any password an administrator sets on someone else's account when
-creating it or later. Sign-in, MFA included, succeeds but opens only **Choose a new
+**Given passwords (data from before OPAQUE).** A password the account's owner did not choose,
+which an earlier release let a bootstrap setting or an administrator set, must be replaced
+at the next sign-in. No release with OPAQUE sets one. Sign-in, MFA included, succeeds but opens only **Choose a new
 password**. Until the change, the session can read `GET /api/auth/me` (which reports
 `passwordChangeRequired: true`), step up for the change, call `POST /api/user/password`,
 enroll a replacement factor (for a sign-in with a recovery code, whose step-up cannot

@@ -49,9 +49,8 @@ inspect() { docker run --rm --network none -v "$volume:/data:ro" --entrypoint sh
 docker network create --internal "$net" >/dev/null
 docker volume create "$volume" >/dev/null
 
-echo "1. SQLite install on a named /data volume, with a bootstrap administrator"
-docker run -d --name "$sqlite_app" --network "$net" -v "$volume:/data" "${offline[@]}" \
-  -e BOOTSTRAP_ADMIN_PASS=cutover-first-password "$image" >/dev/null
+echo "1. SQLite install on a named /data volume, with a bootstrap administrator (pending, link only)"
+docker run -d --name "$sqlite_app" --network "$net" -v "$volume:/data" "${offline[@]}" "$image" >/dev/null
 ready "$sqlite_app" || fail "the SQLite server never became ready"
 
 echo "2. docker stop at its default timeout"
@@ -93,7 +92,7 @@ echo "6. the image starts on PostgreSQL"
 docker run -d --name "$pg_app" --network "$net" -v "$volume:/data" -e KYIDENTITY_DATABASE_URL "${offline[@]}" \
   "$image" >/dev/null
 ready "$pg_app" || fail "the server never became ready on PostgreSQL"
-admins=$(docker exec -u postgres "$pg" psql -qAtX -d postgres -c "SELECT count(*) FROM users WHERE username='admin' AND role='admin' AND status='active'")
+admins=$(docker exec -u postgres "$pg" psql -qAtX -d postgres -c "SELECT count(*) FROM users WHERE username='admin' AND role='admin' AND pending AND password_hash=''")
 [ "$admins" = 1 ] || fail "the bootstrap administrator is not in PostgreSQL ($admins rows)"
 docker logs "$pg_app" 2>&1 | grep -qF "$password" && fail "the server logged the database password"
 

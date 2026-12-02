@@ -16,9 +16,9 @@ and `internal/api/pow.go` (routes). The browser solver is `web/src/pow.ts` and
 
 | Route | Purpose | Account field |
 |---|---|---|
-| `POST /api/auth/login` | `login` | `username` |
-| `POST /api/auth/activate` | `activate` | none |
-| `POST /api/auth/password/reset` | `reset` | none |
+| `POST /api/auth/opaque/login/start` | `login` | `username` |
+| `POST /api/auth/opaque/register/finish` (activation link) | `activate` | none |
+| `POST /api/auth/opaque/register/finish` (reset link) | `reset` | none |
 | `POST /api/auth/password/forgot` | `forgot` | `identifier` |
 | `POST /api/auth/mfa/recovery/verify` | `recovery` | none |
 | `POST /api/auth/activation/resend` | `activation_resend` | `email` |
@@ -182,6 +182,6 @@ On the loopback metrics listener (`KYIDENTITY_DB_METRICS_PORT`, see
 
 No first-party app posts to these routes outside the browser: KyAuth, KyPost and KyDrive
 sign in through the browser OIDC flow or their own servers. The end-to-end harnesses of
-KyQuickStart (`test/e2e`) and KyCalendar (`e2e/suite`) do post to `/api/auth/login` and
-`/api/auth/activate` directly. Against this release they need a solver (steps 1 to 3
-above, about 20 lines of Go) or a server started with `KYIDENTITY_POW=off`.
+KyQuickStart (`test/e2e`) and KyCalendar (`e2e/suite`) post passwords to the routes OPAQUE
+removed. They need an OPAQUE client (the Go client in `internal/opaque`, moving to
+`ky-primitives`) as well as a solver (steps 1 to 3 above) or a server with `KYIDENTITY_POW=off`.

@@ -511,8 +511,10 @@ func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerU
 		return nil
 	}
 	if replicated {
-		// The file would land in one pod's own directory, where nobody looks for it.
-		return errors.New("KYIDENTITY_REPLICATED is set and no administrator exists: run `kyidentity bootstrap-admin` once and open the link it prints")
+		// A link file would land in one pod's own directory, where nobody looks for it, and a
+		// link in the log is a credential in collected output. Serve, and say what to do.
+		log.Println("No administrator yet: run `kyidentity bootstrap-admin` once, with this replica's configuration, and open the link it prints.")
+		return nil
 	}
 	raw, orgID, err := bootstrapAdmin(dbStore, username, "", "kyidentity-startup")
 	if err != nil || raw == "" {

@@ -190,10 +190,18 @@ func TestBootstrapMultiTenantUsesStaffOrg(t *testing.T) {
 	}
 }
 
-func TestBootstrapReplicatedNeedsTheCLI(t *testing.T) {
-	db := testStore(t)
-	if err := bootstrapOnStart(db, "admin", "", t.TempDir(), "https://id.example.test", true); err == nil || !strings.Contains(err.Error(), "bootstrap-admin") {
+// A replica serves without an administrator and creates none: the operator runs
+// bootstrap-admin, which prints the link on their own terminal.
+func TestBootstrapReplicatedLeavesItToTheCLI(t *testing.T) {
+	db, dir := testStore(t), t.TempDir()
+	if err := bootstrapOnStart(db, "admin", "", dir, "https://id.example.test", true); err != nil {
 		t.Fatalf("replicated first start: %v", err)
+	}
+	if u, _ := db.GetUserByUsername("admin"); u != nil {
+		t.Fatal("a replica created an administrator")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Fatalf("files written: %v", left)
 	}
 }
 

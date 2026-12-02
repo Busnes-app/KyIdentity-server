@@ -69,11 +69,11 @@ func TestConcurrentFirstStartsCreateOneAdministrator(t *testing.T) {
 	}
 }
 
-// A replica cannot hand a link to anyone: it fails instead of writing one into its own pod.
+// A replica cannot hand a link to anyone: it writes none into its own pod and leaves the
+// first administrator to bootstrap-admin.
 func TestReplicaRefusesToWriteTheFirstLink(t *testing.T) {
 	db, dir := testStore(t), t.TempDir()
-	err := bootstrapOnStart(db, "admin", "", dir, "https://id.example.test", true)
-	if err == nil || !strings.Contains(err.Error(), "bootstrap-admin") {
+	if err := bootstrapOnStart(db, "admin", "", dir, "https://id.example.test", true); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if u, _ := db.GetUserByUsername("admin"); u != nil {
