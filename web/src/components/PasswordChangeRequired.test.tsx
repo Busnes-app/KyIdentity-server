@@ -1,5 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../opaque', () => ({
+  parseKSF: (v: unknown) => v,
+  opaqueRegister: async (_password: string, exchange: (req: string) => Promise<unknown>) => { await exchange('REQ'); return 'RECORD'; },
+}));
 import { fetchCSRF } from '../api';
 import { changeGivenPassword, PasswordChangeRequired } from './PasswordChangeRequired';
 import type { User } from '../types';
@@ -29,24 +34,27 @@ describe('forced password change submission', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   async function stubFetch() {
-    const fetch = vi.fn((_path: string, _init: RequestInit) => Promise.resolve(new Response(JSON.stringify({ csrfToken: 'csrf', success: true }), { status: 200 })));
+    const fetch = vi.fn((_path: string, _init: RequestInit) => Promise.resolve(new Response(JSON.stringify({ csrfToken: 'csrf', success: true, registrationResponse: 'RESP', ksf: {} }), { status: 200 })));
     vi.stubGlobal('fetch', fetch);
     await fetchCSRF(true);
     fetch.mockClear();
     return fetch;
   }
 
-  it('sends the new password under the grant for this operation, without a current password', async () => {
+  it('registers the new password over OPAQUE under the grant for this operation; no request carries it', async () => {
     const fetch = await stubFetch();
     const requestGrant = vi.fn().mockResolvedValue('grant-1');
     await changeGivenPassword('my-own-password-42', requestGrant);
     expect(requestGrant).toHaveBeenCalledWith(expect.any(String), 'POST /api/user/password');
-    expect(fetch).toHaveBeenCalledTimes(1);
-    const [path, init] = fetch.mock.calls[0];
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0][0]).toBe('/api/user/password/start');
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ registrationRequest: 'REQ' });
+    const [path, init] = fetch.mock.calls[1];
     expect(path).toBe('/api/user/password');
     expect(init.method).toBe('POST');
     expect(new Headers(init.headers).get('X-KyIdentity-StepUp')).toBe('grant-1');
-    expect(JSON.parse(String(init.body))).toEqual({ newPassword: 'my-own-password-42' });
+    expect(JSON.parse(String(init.body))).toEqual({ registrationRecord: 'RECORD' });
+    expect(fetch.mock.calls.some(([, i]) => String(i.body ?? '').includes('my-own-password-42'))).toBe(false);
   });
 
   it('sends nothing when step-up is cancelled', async () => {
