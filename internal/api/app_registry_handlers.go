@@ -76,3 +76,29 @@ func (h *AdminHandler) UnlinkAppRecord(w http.ResponseWriter, r *http.Request) {
 	event.Committed()
 	writeGroupJSON(w, map[string]string{"id": id})
 }
+
+// SetStaffOrgApp turns an app on or off for the staff org (multi-tenant): billing's
+// platform API reaches customer orgs only. Any other org answers 404.
+func (h *AdminHandler) SetStaffOrgApp(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+		return
+	}
+	actor := GetUserFromContext(r.Context())
+	event := h.audit.Prepare("admin.staff_org_app_changed", actor.ID, actor.Username, r.PathValue("id"), "application", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"enabled": *req.Enabled})
+	err := orgStore(r).SetStaffApp(r.PathValue("id"), *req.Enabled, event.Row)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeAPIError(w, http.StatusNotFound, "not_found", "Only the staff organisation's apps are set here.")
+	case errors.Is(err, store.ErrInvalidApps):
+		writeAPIError(w, http.StatusBadRequest, "invalid_apps", "The application has no OAuth client.")
+	case err != nil:
+		writeAppRegistryError(w, err)
+	default:
+		event.Committed()
+		writeGroupJSON(w, map[string]bool{"enabled": *req.Enabled})
+	}
+}

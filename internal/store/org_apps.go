@@ -101,3 +101,32 @@ func setOrgAppsTx(tx *sql.Tx, org string, apps map[string]OrgApp) (map[string]bo
 	}
 	return changed, nil
 }
+
+// SetStaffApp turns one app on or off for the staff org. Billing's platform API reaches
+// customer orgs only, so this is the staff org's way in. The store must be bound to the
+// live staff org (else ErrNotFound); the app must have an OAuth client (else
+// ErrInvalidApps). The audit row commits with the change.
+func (o *OrgStore) SetStaffApp(appID string, enabled bool, audit *AuditEvent) error {
+	return o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
+		var staff bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='staff' AND status='active')`, o.org).Scan(&staff); err != nil {
+			return err
+		}
+		if !staff {
+			return ErrNotFound
+		}
+		var client sql.NullString
+		err := tx.QueryRow(`SELECT client_id FROM app_registry WHERE id=?`, appID).Scan(&client)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAppRecordMissing
+		}
+		if err != nil {
+			return err
+		}
+		if !client.Valid {
+			return ErrInvalidApps
+		}
+		_, err = setOrgAppsTx(tx, o.org, map[string]OrgApp{client.String: {Enabled: &enabled}})
+		return err
+	})
+}
