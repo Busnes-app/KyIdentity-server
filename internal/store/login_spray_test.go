@@ -132,6 +132,27 @@ func TestLoginSpraySettingsAreValidated(t *testing.T) {
 	}
 }
 
+func TestConcurrentSprayObservationsKeepOneFreshName(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	stores := replicasOf(t, s, 3)
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.RecordLoginSpray("a-keyed-name", "a.test", now, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range race(stores, 3, func(_ int, h *Store) error {
+		return h.RecordLoginSpray("a-keyed-name", "a.test", now.Add(-time.Minute), 1)
+	}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	total, domains, err := stores[2].LoginSprayCounts(now.Add(-time.Second), 1)
+	if err != nil || total != 1 || domains["a.test"] != 1 {
+		t.Fatalf("late writes lost or duplicated the fresh observation: %d %v %v", total, domains, err)
+	}
+}
+
 // The spray table is shared, bounded and swept.
 func TestLoginSprayRowsAreBoundedAndSwept(t *testing.T) {
 	s, cleanup := setupTestStore(t)

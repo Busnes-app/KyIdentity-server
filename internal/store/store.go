@@ -21,8 +21,7 @@ import (
 
 type Store struct {
 	db *sql.DB
-	// rdb serves read-only snapshot transactions, which must not take the
-	// IMMEDIATE write lock db's transactions begin with.
+	// rdb serves sign-in lookups and read-only snapshots without using the writer pool.
 	rdb *sql.DB
 	// limits caches the browser session limits every session lookup applies; limitsSeed and
 	// limitsAt let SessionLimits re-read them, so another replica's change is picked up.
@@ -986,13 +985,13 @@ func (o *OrgStore) GetUserByID(id string) (*User, error) {
 // code, a refresh family, an MFA or step-up token, a device sign-on or a verified token's
 // sub. Never call it with an ID from a request: that is OrgStore.GetUserByID.
 func (s *Store) PrincipalByID(id string) (*User, error) {
-	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+	return scanUser(s.rdb.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id))
 }
 
 // GetUserByUsername and GetUserByEmail are the pre-org lookups of sign-in, forgot-password
 // and the operator commands: username and email are unique across orgs (D5).
 func (s *Store) GetUserByUsername(username string) (*User, error) {
-	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE username = ?`, username))
+	return scanUser(s.rdb.QueryRow(`SELECT `+userColumns+` FROM users WHERE username = ?`, username))
 }
 
 func (s *Store) GetUserByEmail(email string) (*User, error) {
@@ -1296,7 +1295,7 @@ func (s *Store) GetSessionByTokenHash(tokenHash string, idleTTL time.Duration) (
 	now := time.Now().UTC()
 	query := `SELECT id, user_id, session_token_hash, ip_address, user_agent, expires_at, created_at, last_active_at, primary_authenticated_at, factor_authenticated_at, factor_method FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND ` + sessionOrgSQL("sessions")
 	sess := &Session{}
-	err := s.db.QueryRow(query, tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL())).Scan(&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt, &sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod)
+	err := s.rdb.QueryRow(query, tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL())).Scan(&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt, &sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1393,7 +1392,7 @@ func (s *Store) ReleaseFailedLogin(userID, source string) error {
 // that address, or its second-factor failures, have reached the limit inside the window.
 func (s *Store) IsAccountLocked(userID, source string) (bool, error) {
 	var locked bool
-	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_failures WHERE user_id = ? AND source IN (?, '') AND failures >= ? AND last_failure_at > ?)`,
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_failures WHERE user_id = ? AND source IN (?, '') AND failures >= ? AND last_failure_at > ?)`,
 		userID, source, MaxFailedLogins, time.Now().UTC().Add(-LockoutDuration)).Scan(&locked)
 	return locked, err
 }
@@ -2115,7 +2114,7 @@ func (s *Store) GetMFAMethod(userID, methodType string) (*MFAMethod, error) {
 
 func (s *Store) ListUserMFAMethods(userID string) ([]MFAMethod, error) {
 	query := `SELECT id, user_id, method_type, encrypted_secret, is_primary, created_at FROM mfa_methods WHERE user_id = ?`
-	rows, err := s.db.Query(query, userID)
+	rows, err := s.rdb.Query(query, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -2148,7 +2147,12 @@ func (s *Store) CreateMFAChallenge(ch *MFAChallenge) error {
 // one, in one statement, so concurrent logins cannot each send a push. False: one is pending.
 func (s *Store) CreateLoginPushChallenge(ch *MFAChallenge) (bool, error) {
 	ch.CreatedAt = time.Now().UTC()
-	res, err := s.db.Exec(`INSERT INTO mfa_challenges (id, user_id, method_type, match_digits, decoy_digits_json, status, purpose, expires_at, created_at)
+	tx, err := s.beginSignInWrite(ch.UserID)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO mfa_challenges (id, user_id, method_type, match_digits, decoy_digits_json, status, purpose, expires_at, created_at)
 		SELECT ?, ?, ?, ?, ?, ?, 'login', ?, ? WHERE NOT EXISTS (
 			SELECT 1 FROM mfa_challenges WHERE user_id = ? AND purpose = 'login' AND status = 'pending' AND expires_at > ?)`,
 		ch.ID, ch.UserID, ch.MethodType, ch.MatchDigits, ch.DecoyDigitsJSON, ch.Status, ch.ExpiresAt, ch.CreatedAt, ch.UserID, ch.CreatedAt)
@@ -2156,13 +2160,16 @@ func (s *Store) CreateLoginPushChallenge(ch *MFAChallenge) (bool, error) {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // HasPendingLoginPush reports a live login push challenge for the user.
 func (s *Store) HasPendingLoginPush(userID string) (bool, error) {
 	var pending bool
-	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM mfa_challenges WHERE user_id = ? AND purpose = 'login' AND status = 'pending' AND expires_at > ?)`, userID, time.Now().UTC()).Scan(&pending)
+	err := s.rdb.QueryRow(`SELECT EXISTS (SELECT 1 FROM mfa_challenges WHERE user_id = ? AND purpose = 'login' AND status = 'pending' AND expires_at > ?)`, userID, time.Now().UTC()).Scan(&pending)
 	return pending, err
 }
 
@@ -2170,7 +2177,7 @@ func (s *Store) HasPendingLoginPush(userID string) (bool, error) {
 // expire: the shape of someone holding the password and fishing for an approval.
 func (s *Store) CountUnansweredLoginPushes(userID string, since time.Time) (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM mfa_challenges WHERE user_id = ? AND purpose = 'login' AND created_at > ?
+	err := s.rdb.QueryRow(`SELECT COUNT(*) FROM mfa_challenges WHERE user_id = ? AND purpose = 'login' AND created_at > ?
 		AND (status IN ('denied', 'expired') OR (status = 'pending' AND expires_at <= ?))`, userID, since, time.Now().UTC()).Scan(&n)
 	return n, err
 }
@@ -2219,23 +2226,32 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 	if t.ChallengeID != "" {
 		challengeID = t.ChallengeID
 	}
-	if t.ProvenPasswordHash == "" {
-		_, err := s.db.Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash)
+	tx, err := s.beginSignInWrite(t.UserID)
+	if err != nil {
 		return err
+	}
+	defer tx.Rollback()
+	if t.ProvenPasswordHash == "" {
+		if _, err := tx.Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	// A password change, reset or disable that committed after the password was checked
 	// (push dispatch sits between the two) has already spent the pending sign-ins; this
 	// one must not be created after it.
-	res, err := s.db.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash)
+	res, err := tx.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash)
  SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND password_hash=?)`,
 		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.UserID, t.ProvenPasswordHash)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // GetValidMFAToken returns an unused, unexpired token that still has attempts left.
@@ -2244,7 +2260,7 @@ func (s *Store) GetValidMFAToken(tokenHash string, maxAttempts int) (*MFAToken, 
 	          FROM mfa_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? AND attempts < ?`
 	t := &MFAToken{}
 	var challengeID sql.NullString
-	err := s.db.QueryRow(query, tokenHash, time.Now().UTC(), maxAttempts).
+	err := s.rdb.QueryRow(query, tokenHash, time.Now().UTC(), maxAttempts).
 		Scan(&t.ID, &t.UserID, &t.TokenHash, &challengeID, &t.Attempts, &t.ExpiresAt, &t.UsedAt, &t.CreatedAt, &t.PrimaryAuthenticatedAt, &t.InteractionHash)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -2263,7 +2279,7 @@ func (s *Store) GetValidMFAToken(tokenHash string, maxAttempts int) (*MFAToken, 
 // concurrent guesses within maxAttempts.
 func (s *Store) ReserveMFAAttempt(tokenID string, maxAttempts int) (int, error) {
 	var attempts int
-	err := s.db.QueryRow(`UPDATE mfa_tokens SET attempts = attempts + 1
+	err := s.atomicDB().QueryRow(`UPDATE mfa_tokens SET attempts = attempts + 1
 		WHERE id = ? AND used_at IS NULL AND expires_at > ? AND attempts < ? RETURNING attempts`,
 		tokenID, time.Now().UTC(), maxAttempts).Scan(&attempts)
 	if err == sql.ErrNoRows {
@@ -2274,7 +2290,7 @@ func (s *Store) ReserveMFAAttempt(tokenID string, maxAttempts int) (int, error) 
 
 // ConsumeMFAToken atomically marks a token used. It reports false if it was already consumed.
 func (s *Store) ConsumeMFAToken(tokenID string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE mfa_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL`, time.Now().UTC(), tokenID)
+	res, err := s.atomicDB().Exec(`UPDATE mfa_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL`, time.Now().UTC(), tokenID)
 	if err != nil {
 		return false, err
 	}
@@ -2306,7 +2322,7 @@ func (s *Store) CreateWebAuthnChallenge(ch *WebAuthnChallenge) error {
 // the user are part of the predicate, so a challenge minted for enrolment cannot complete
 // a login, and one user's challenge cannot complete another's.
 func (s *Store) ConsumeWebAuthnChallenge(challenge, purpose, userID string) (bool, error) {
-	res, err := s.db.Exec(
+	res, err := s.atomicDB().Exec(
 		`UPDATE webauthn_challenges SET used_at = ?
 		 WHERE challenge = ? AND purpose = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`,
 		time.Now().UTC(), challenge, purpose, userID, time.Now().UTC())
@@ -2370,7 +2386,7 @@ func scanWebAuthnCredential(scan func(dest ...any) error) (*WebAuthnCredential, 
 const webAuthnCredentialColumns = `id, user_id, credential_id, public_key_spki, sign_count, name, backup_eligible, backup_state, last_used_at, created_at`
 
 func (s *Store) ListUserWebAuthnCredentials(userID string) ([]WebAuthnCredential, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rdb.Query(
 		`SELECT `+webAuthnCredentialColumns+` FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, err

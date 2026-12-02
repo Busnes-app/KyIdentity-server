@@ -137,7 +137,7 @@ type AppPolicyBinding struct {
 func (s *Store) ClientAuthenticationPolicyBinding(clientID string) (AppAuthenticationPolicy, AppPolicyBinding, error) {
 	var p AppAuthenticationPolicy
 	var b AppPolicyBinding
-	err := s.db.QueryRow(`SELECT id,auth_revision,role_revision,auth_mode,auth_primary_max_age,auth_factor,auth_factor_max_age,auth_refresh_idle,auth_refresh_lifetime FROM app_registry WHERE client_id=?`, clientID).Scan(&b.AppID, &b.AuthRevision, &b.RoleRevision, &p.Mode, &p.PrimaryMaxAge, &p.Factor, &p.FactorMaxAge, &p.RefreshIdle, &p.RefreshLifetime)
+	err := s.rdb.QueryRow(`SELECT id,auth_revision,role_revision,auth_mode,auth_primary_max_age,auth_factor,auth_factor_max_age,auth_refresh_idle,auth_refresh_lifetime FROM app_registry WHERE client_id=?`, clientID).Scan(&b.AppID, &b.AuthRevision, &b.RoleRevision, &p.Mode, &p.PrimaryMaxAge, &p.Factor, &p.FactorMaxAge, &p.RefreshIdle, &p.RefreshLifetime)
 	return p, b, err
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
 
@@ -228,15 +229,16 @@ type alertSpec struct {
 // bounded number of batches; the rest wait for the next pass) and to the connectors'
 // current state. Safe to run at any cadence.
 func (s *Store) EvaluateAlerts(now time.Time) error {
+	ctx := pgdialect.WithLockCaller(context.Background(), pgdialect.LockAlertEvaluation)
 	settings, err := s.AlertSettings()
 	if err != nil {
 		return err
 	}
-	if err := s.resolveQuietLoginAlerts(now, settings); err != nil {
+	if err := s.resolveQuietLoginAlerts(ctx, now, settings); err != nil {
 		return err
 	}
 	for i := 0; i < alertMaxBatches; i++ {
-		n, err := s.evaluateBatch(now, settings)
+		n, err := s.evaluateBatch(ctx, now, settings)
 		if err != nil {
 			return err
 		}
@@ -244,25 +246,25 @@ func (s *Store) EvaluateAlerts(now time.Time) error {
 			break
 		}
 	}
-	if err := s.evaluateSpray(now, settings); err != nil {
+	if err := s.evaluateSpray(ctx, now, settings); err != nil {
 		return err
 	}
-	return s.evaluateOutages(now, settings)
+	return s.evaluateOutages(ctx, now, settings)
 }
 
 // resolveQuietLoginAlerts closes login alerts whose source has recorded no failure for
 // a whole window, so retention can reclaim them and a later burst opens a fresh alert.
 // Resolution is not mailed: a quiet attacker is not news.
-func (s *Store) resolveQuietLoginAlerts(now time.Time, settings AlertSettings) error {
+func (s *Store) resolveQuietLoginAlerts(ctx context.Context, now time.Time, settings AlertSettings) error {
 	since := now.Add(-time.Duration(settings.LoginFailureWindowSeconds) * time.Second)
-	_, err := s.db.Exec(`UPDATE alerts SET status='resolved', resolved_at=?, last_seen=? WHERE rule='login_failures' AND status<>'resolved'
+	_, err := s.db.ExecContext(ctx, `UPDATE alerts SET status='resolved', resolved_at=?, last_seen=? WHERE rule='login_failures' AND status<>'resolved'
  AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.action='auth.login' AND e.outcome<>'success' AND e.created_at>?
  AND (alerts.key='many-sources' OR e.target_id=alerts.key OR e.ip_address=alerts.key))`, now, now, since)
 	return err
 }
 
-func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error) {
-	tx, err := s.db.Begin()
+func (s *Store) evaluateBatch(ctx context.Context, now time.Time, settings AlertSettings) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -514,8 +516,8 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 // evaluateOutages keeps one alert per connector that is failing right now, resolves it
 // when the connector delivers again, and opens a fresh one if it fails later, so an
 // acknowledged outage never hides a new one.
-func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
-	tx, err := s.db.Begin()
+func (s *Store) evaluateOutages(ctx context.Context, now time.Time, settings AlertSettings) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

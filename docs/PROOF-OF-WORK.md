@@ -136,9 +136,10 @@ seconds:
   to. Names without an `@` have no domain and only count install-wide.
 
 Names are never stored, only an HMAC of the lowercased name under the proof-of-work key.
-The table holds at most 100,000 rows; past that, new names are not added (the signal is
-already far past any threshold) and every replica deletes rows older than ten minutes once
-a minute. The spray response is part of the proof of work: with `KYIDENTITY_POW=off` it is
+At 100,000 rows the table stops admitting new names, except for inserts already in flight
+on PostgreSQL. A name already counted can still refresh its timestamp; a late observation
+cannot move it backwards. Every replica deletes rows older than ten minutes once a minute.
+The spray response is part of the proof of work: with `KYIDENTITY_POW=off` it is
 off too, while the `login_spray` alert ([Audit and alerts](AUDIT-AND-ALERTS.md#alerts))
 works either way.
 

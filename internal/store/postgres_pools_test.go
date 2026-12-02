@@ -36,7 +36,7 @@ func TestPostgresConnectionBudget(t *testing.T) {
 	t.Setenv("KYIDENTITY_DATA_DIR", filepath.Dir(path))
 	t.Setenv("KYIDENTITY_DATABASE_URL", u.String())
 	t.Setenv("KYIDENTITY_DATABASE_URL_FILE", "")
-	t.Setenv("KYIDENTITY_DB_MAX_OPEN_CONNS", "5")
+	t.Setenv("KYIDENTITY_DB_MAX_OPEN_CONNS", "7")
 	t.Setenv("KYIDENTITY_DB_MAX_IDLE_CONNS", "3")
 	t.Setenv("KYIDENTITY_DB_CONN_MAX_LIFETIME", "0")
 	t.Setenv("KYIDENTITY_DB_CONN_MAX_IDLE_TIME", "0")
@@ -65,6 +65,9 @@ func TestPostgresConnectionBudget(t *testing.T) {
 		return n
 	}
 
+	if err := s.PingContext(ctx); err != nil {
+		t.Fatalf("readiness: %v", err)
+	}
 	const perPool = 4
 	pools := []*sql.DB{s.db, s.rdb, s.free}
 	finished := make(chan error, len(pools)*perPool)
@@ -88,12 +91,12 @@ func TestPostgresConnectionBudget(t *testing.T) {
 	defer tick.Stop()
 	for {
 		n := count()
-		if n > 5 {
-			t.Fatalf("PostgreSQL saw %d connections from one process, budget is 5", n)
+		if n > 8 {
+			t.Fatalf("PostgreSQL saw %d connections from one process, budget is 7 + readiness", n)
 		}
 		w, r, a := s.db.Stats(), s.rdb.Stats(), s.free.Stats()
-		if n == 5 && w.WaitCount >= 2 && r.WaitCount >= 2 && a.WaitCount >= 3 {
-			t.Logf("PostgreSQL saw exactly %d connections while all three pools had waiters", n)
+		if n == 8 && w.WaitCount >= 2 && r.WaitCount >= 2 && a.WaitCount >= 1 {
+			t.Logf("PostgreSQL saw exactly %d connections including readiness while the three application pools had waiters", n)
 			break
 		}
 		select {
@@ -108,12 +111,42 @@ func TestPostgresConnectionBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for n := count(); n != 3; n = count() {
+	for n := count(); n != 4; n = count() {
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			t.Fatalf("PostgreSQL retained %d idle connections, want 3", n)
+			t.Fatalf("PostgreSQL retained %d idle connections, want 3 + readiness", n)
 		}
+	}
+}
+
+func TestSignInReadsDoNotBorrowWriterConnection(t *testing.T) {
+	requirePostgres(t)
+	s, u := newStoreWithUser(t, "user")
+	s.db.SetMaxOpenConns(1)
+	hold, err := s.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+	done := make(chan error, 1)
+	go func() {
+		if _, err := s.GetUserByUsername(u.Username); err != nil {
+			done <- err
+			return
+		}
+		_, err := s.SessionEnrollmentStatus(u.ID, "")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		_ = hold.Close()
+		<-done
+		t.Fatal("sign-in reads waited for a writer connection")
 	}
 }
 

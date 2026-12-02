@@ -143,7 +143,7 @@ func (s *Store) ExtendAuthorizationInteraction(hash, browserHash, sessionID stri
 
 func (s *Store) GetAuthorizationInteraction(hash, browserHash string) (*AuthorizationInteraction, error) {
 	i := &AuthorizationInteraction{}
-	err := s.db.QueryRow(`SELECT hash,browser_hash,user_id,original_session_id,session_id,request,created_at,expires_at,client_id FROM authorization_interactions i
+	err := s.rdb.QueryRow(`SELECT hash,browser_hash,user_id,original_session_id,session_id,request,created_at,expires_at,client_id FROM authorization_interactions i
  WHERE hash=? AND browser_hash=? AND expires_at>? AND (original_session_id='' OR EXISTS(SELECT 1 FROM sessions WHERE id=i.original_session_id AND expires_at>?))`, hash, browserHash, time.Now().UTC(), time.Now().UTC()).Scan(&i.Hash, &i.BrowserHash, &i.UserID, &i.OriginalSessionID, &i.SessionID, &i.Request, &i.CreatedAt, &i.ExpiresAt, &i.ClientID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrAuthorizationInteraction

@@ -88,3 +88,30 @@ shared holder, and the org-scoped issuance writes ran one at a time per org.
 handles with the cell's 3/3/1 pool split, a 3 ms in-transaction delay on each sign-in row
 write and, in its busy mode, an org writer holding its org lock 20 ms every 200 ms. It
 measures the database path only, not Argon2, HTTP or PgBouncer.
+
+## Password path and pool allocation (2 December 2026)
+
+- Proof-of-work spends already used the lock-free pool: the salt primary key is
+  the single-use guarantee. MFA token attempts and MFA and WebAuthn spends use the
+  row lock and recheck of the conditional update. They do not have to exclude org writes.
+- A spray upsert uses the keyed-name primary key and keeps the newest observation.
+  The cap on distinct rows is soft on PostgreSQL by at most the inserts already in flight.
+  Alert evaluation is separate: queue processing and opening or resolving one live
+  alert with a rule-wide mail cooldown keep the writer lock (`alert_evaluation`).
+- Login MFA token issuance must serialize with password changes and account disable.
+  The pending push check must serialize with other pushes for that user. Single-session
+  revocation invalidates that session and its grants and inserts the audit row and
+  any back-channel deliveries in the same transaction. These three writes take the
+  principal lock and share the org and install barriers. Org-wide revocations still
+  take their original locks.
+
+`TestPostgresConcurrentPasswordSignInsAvoidGlobalLock` drives concurrent password
+success, refusal, login MFA issuance and logout across three instances; it checks
+lock metrics as well as the responses. `TestPostgresPasswordSignInCapacity`
+(`KY_PASSWORD_CAPACITY=1`) measures challenge fetch, client proof and password login
+on the production router with three server instances in one Go process. Each has
+its own pools and rate limiter but they share the process's Argon2 slots. A test-only
+`KY_PASSWORD_CAPACITY_WRITE_MS` adds a per-row delay to selected writes; it is not
+PgBouncer or a synchronous standby. `KY_PASSWORD_CAPACITY_SPLIT=3/2/2` compares
+pool allocations, and `KY_PASSWORD_CAPACITY_CONFIRM=10` samples at least 3,000 sign-ins
+at one rate. These measurements do not establish the cell's ceiling.

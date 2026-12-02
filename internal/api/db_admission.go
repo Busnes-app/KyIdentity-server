@@ -7,20 +7,19 @@ import (
 	"time"
 )
 
-const dbAdmissionWait = time.Second
-
 // dbAdmission bounds the requests that can reach the pools, as well as the queue
 // in front of them. Both listeners share it because they share the pools.
 type dbAdmission struct {
 	active, waiting chan struct{}
+	wait            time.Duration
 	rejected        atomic.Uint64
 }
 
-func newDBAdmission(maxOpen int) *dbAdmission {
-	if maxOpen == 0 {
+func newDBAdmission(active, queued int, wait time.Duration) *dbAdmission {
+	if active == 0 {
 		return nil
 	}
-	return &dbAdmission{active: make(chan struct{}, maxOpen), waiting: make(chan struct{}, maxOpen)}
+	return &dbAdmission{active: make(chan struct{}, active), waiting: make(chan struct{}, queued), wait: wait}
 }
 
 func (a *dbAdmission) wrapPublic(mux *http.ServeMux, next http.Handler) http.Handler {
@@ -79,7 +78,7 @@ func (a *dbAdmission) acquire(r *http.Request) bool {
 	default:
 		return false
 	}
-	deadline := time.Now().Add(dbAdmissionWait)
+	deadline := time.Now().Add(a.wait)
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {

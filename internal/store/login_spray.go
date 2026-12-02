@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -18,19 +19,13 @@ CREATE INDEX IF NOT EXISTS idx_login_spray_domain ON login_spray(domain, seen_at
 	return err
 }
 
-// RecordLoginSpray notes a failed sign-in for a name. Rows past limit are not added (a
-// name already present is still refreshed): by then the signal is far past any threshold,
-// and the table stays bounded under a flood of fresh names.
+// The primary key deduplicates names; concurrent new names may exceed the soft row cap
+// by the in-flight inserts. Old observations must not shorten a newer observation.
 func (s *Store) RecordLoginSpray(nameHash, domain string, now time.Time, limit int) error {
-	res, err := s.atomicDB().Exec(`UPDATE login_spray SET seen_at=? WHERE name_hash=?`, now.Unix(), nameHash)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
-		return err
-	}
-	_, err = s.atomicDB().Exec(`INSERT INTO login_spray(name_hash, domain, seen_at) SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM login_spray) < ?
- ON CONFLICT(name_hash) DO UPDATE SET seen_at=excluded.seen_at`, nameHash, domain, now.Unix(), limit)
+	_, err := s.atomicDB().Exec(`INSERT INTO login_spray(name_hash, domain, seen_at) SELECT ?, ?, ?
+ WHERE EXISTS (SELECT 1 FROM login_spray WHERE name_hash=?) OR (SELECT COUNT(*) FROM login_spray) < ?
+ ON CONFLICT(name_hash) DO UPDATE SET seen_at=excluded.seen_at WHERE login_spray.seen_at<excluded.seen_at`,
+		nameHash, domain, now.Unix(), nameHash, limit)
 	return err
 }
 
@@ -38,10 +33,10 @@ func (s *Store) RecordLoginSpray(nameHash, domain string, now time.Time, limit i
 // domains with at least domainMin of them (at most 100, busiest first).
 func (s *Store) LoginSprayCounts(since time.Time, domainMin int) (int, map[string]int, error) {
 	var total int
-	if err := s.atomicDB().QueryRow(`SELECT COUNT(*) FROM login_spray WHERE seen_at>?`, since.Unix()).Scan(&total); err != nil {
+	if err := s.rdb.QueryRow(`SELECT COUNT(*) FROM login_spray WHERE seen_at>?`, since.Unix()).Scan(&total); err != nil {
 		return 0, nil, err
 	}
-	rows, err := s.atomicDB().Query(`SELECT domain, COUNT(*) FROM login_spray WHERE seen_at>? AND domain<>'' GROUP BY domain HAVING COUNT(*)>=? ORDER BY COUNT(*) DESC LIMIT 100`, since.Unix(), domainMin)
+	rows, err := s.rdb.Query(`SELECT domain, COUNT(*) FROM login_spray WHERE seen_at>? AND domain<>'' GROUP BY domain HAVING COUNT(*)>=? ORDER BY COUNT(*) DESC LIMIT 100`, since.Unix(), domainMin)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -70,14 +65,14 @@ func (s *Store) SweepLoginSpray(before time.Time) error {
 // resolves it, unmailed, once they are fewer. Opening mails under the same per-rule
 // cooldown as login_failures; an open alert only updates its count, so mail stays one per
 // cooldown however long the spray lasts. The text carries numbers only, never a name.
-func (s *Store) evaluateSpray(now time.Time, settings AlertSettings) error {
+func (s *Store) evaluateSpray(ctx context.Context, now time.Time, settings AlertSettings) error {
 	since := now.Add(-time.Duration(settings.LoginSprayWindowSeconds) * time.Second)
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE action='auth.login' AND outcome<>'success' AND created_at>?
+	if err := s.rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE action='auth.login' AND outcome<>'success' AND created_at>?
  GROUP BY COALESCE(NULLIF(target_id,''), 'name:' || LOWER(COALESCE(actor_username,''))) HAVING COUNT(*)<?) few`, since, settings.LoginFailureThreshold).Scan(&n); err != nil {
 		return err
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

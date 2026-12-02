@@ -7,6 +7,16 @@ import (
 	"time"
 )
 
+func TestConcurrentPoWSpendIsSingleUse(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	until := time.Now().Add(time.Minute)
+	exactlyOne(t, "spend a proof salt", race(replicasOf(t, s, 3), 3, func(_ int, h *Store) once {
+		ok, err := h.SpendPoW(t.Context(), "00112233445566778899aabbccddeeff", until)
+		return once{ok, err}
+	}))
+}
+
 // A salt is spent once, and stays spent past its expiry by the grace, so a replica whose
 // clock runs behind the sweeper's cannot accept its solution again.
 func TestSpendPoWOnceAndSweepAfterTheGrace(t *testing.T) {

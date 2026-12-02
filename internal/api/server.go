@@ -78,7 +78,7 @@ func NewServer(
 		staticFS:    staticFS,
 		mailSource:  mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP),
 		work:        newBackupWork(),
-		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
+		admission:   newDBAdmission(cfg.PostgresPools.AdmissionLimits()),
 	}
 
 	if cfg.PoWEnabled {

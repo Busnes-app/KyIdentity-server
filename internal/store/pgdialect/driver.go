@@ -142,6 +142,7 @@ const (
 	LockProvisioning
 	LockPrincipal
 	LockSignIn
+	LockAlertEvaluation
 	lockCallerCount
 )
 
@@ -163,6 +164,8 @@ func (c LockCaller) String() string {
 		return "principal_write"
 	case LockSignIn:
 		return "sign_in"
+	case LockAlertEvaluation:
+		return "alert_evaluation"
 	default:
 		return "other"
 	}

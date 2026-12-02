@@ -21,7 +21,7 @@ import (
 
 func TestDBMetricsReportsAdmissionAndPools(t *testing.T) {
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
-		c.PostgresPools.MaxOpen = 1
+		c.PostgresPools = config.PostgresPoolConfig{MaxOpen: 4, AdmissionActive: 1, AdmissionQueue: 1}
 	})
 	defer cleanup()
 	srv.admission.active <- struct{}{}
@@ -62,7 +62,7 @@ func TestPublicRoutesWithoutDatabaseAdmission(t *testing.T) {
 	srv, db, syncEngine, mfaEngine, engine, cleanup := setupTestServerWith(t, func(c *config.Config) {
 		c.Replicated = true
 		c.SecureCookies = true
-		c.PostgresPools.MaxOpen = 1
+		c.PostgresPools = config.PostgresPoolConfig{MaxOpen: 4, AdmissionActive: 1, AdmissionQueue: 1}
 	})
 	defer cleanup()
 	t.Chdir("../..")
@@ -181,7 +181,7 @@ func TestDatabaseAdmissionSharedAcrossListeners(t *testing.T) {
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
 		c.Tenancy = "multi"
 		c.PlatformListen = "127.0.0.1:5868"
-		c.PostgresPools.MaxOpen = budget
+		c.PostgresPools = config.PostgresPoolConfig{MaxOpen: budget, AdmissionActive: budget, AdmissionQueue: budget, AdmissionWait: 100 * time.Millisecond}
 	})
 	defer cleanup()
 	if srv.admission == nil {
@@ -234,8 +234,31 @@ func TestDatabaseAdmissionSharedAcrossListeners(t *testing.T) {
 		for range budget {
 			busy(<-queued)
 		}
-		if got := time.Since(start); got != dbAdmissionWait {
-			t.Fatalf("queued requests timed out after %v, want %v", got, dbAdmissionWait)
+		if got := time.Since(start); got != 100*time.Millisecond {
+			t.Fatalf("queued requests timed out after %v, want %v", got, 100*time.Millisecond)
+		}
+	})
+}
+
+func TestDatabaseAdmissionRunsQueuedRequestWhenPermitReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newDBAdmission(1, 1, 250*time.Millisecond)
+		a.active <- struct{}{}
+		result := make(chan int, 1)
+		h := a.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		go func() {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+			result <- w.Code
+		}()
+		synctest.Wait()
+		queued := len(a.waiting)
+		time.Sleep(100 * time.Millisecond)
+		<-a.active
+		if status := <-result; queued != 1 || status != http.StatusNoContent || a.rejected.Load() != 0 {
+			t.Fatalf("queued=%d status=%d rejected=%d", queued, status, a.rejected.Load())
 		}
 	})
 }
@@ -243,7 +266,7 @@ func TestDatabaseAdmissionSharedAcrossListeners(t *testing.T) {
 func TestDatabaseAdmissionRetainsPermitUntilHandlerReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release, exited := make(chan struct{}), make(chan struct{})
-		a := newDBAdmission(1)
+		a := newDBAdmission(1, 1, time.Second)
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /work", func(http.ResponseWriter, *http.Request) {
 			<-release
@@ -268,7 +291,7 @@ func TestDatabaseAdmissionRetainsPermitUntilHandlerReturns(t *testing.T) {
 
 func TestDatabaseAdmissionRetainsPermitForDetachedWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := newDBAdmission(1)
+		a := newDBAdmission(1, 1, time.Second)
 		release := make(chan struct{})
 		h := a.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			goDB(r.Context(), func() { <-release })

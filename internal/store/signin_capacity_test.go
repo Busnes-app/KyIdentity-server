@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
 
@@ -135,10 +134,9 @@ func TestPostgresSignInCapacity(t *testing.T) {
 	}
 	s, users := signInFixture(t, 200)
 	stores := replicasOf(t, s, 3)
-	// KYIDENTITY_DB_MAX_OPEN_CONNS=7 on the fsn1 cell: 3 write, 3 read, 1 atomic.
-	w, r, a := config.PostgresPoolConfig{MaxOpen: 7}.Pools()
+	// Keep the Run 6a split for comparison with earlier store-only runs.
 	for _, h := range stores {
-		h.SetPoolSizesForTest(w.Open, r.Open, a.Open)
+		h.SetPoolSizesForTest(3, 3, 1)
 	}
 	// The cell's writes cross PgBouncer and wait for a synchronous standby: hold each
 	// sign-in row write 3 ms inside its transaction, as BenchmarkPostgresConcurrentStorageWrites does.

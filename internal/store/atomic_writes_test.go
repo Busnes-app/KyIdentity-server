@@ -23,6 +23,9 @@ func TestHotWritesDoNotWaitForTheWriterLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := tok
+	if err := s.CreateMFAToken(&MFAToken{ID: "hot-mfa", UserID: u.ID, TokenHash: "hot-mfa", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	holder, err := s.db.Begin() // holds the writer lock until rolled back
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +43,17 @@ func TestHotWritesDoNotWaitForTheWriterLock(t *testing.T) {
 		"RecordFailed":    func() error { _, err := s.RecordFailedLogin(u.ID, "192.0.2.1"); return err },
 		"ClearFailed":     func() error { return s.ClearFailedLogins(u.ID, "192.0.2.1") },
 		"ExpireFailed":    func() error { return s.DeleteExpiredLoginFailures() },
+		"SpendPoW": func() error {
+			_, err := s.SpendPoW(t.Context(), "hot-pow", time.Now().Add(time.Minute))
+			return err
+		},
+		"RecordLoginSpray":  func() error { return s.RecordLoginSpray("hot-name", "hot.test", time.Now(), 100) },
+		"ReserveMFAAttempt": func() error { _, err := s.ReserveMFAAttempt("hot-mfa", 5); return err },
+		"ConsumeMFAToken":   func() error { _, err := s.ConsumeMFAToken("hot-mfa"); return err },
+		"ConsumeWebAuthnChallenge": func() error {
+			_, err := s.ConsumeWebAuthnChallenge("hot-challenge", "login", u.ID)
+			return err
+		},
 		"RecordAuditEvent": func() error {
 			return s.RecordAuditEvent(&AuditEvent{ID: uuid.NewString(), Action: "hot", Outcome: "success"})
 		},

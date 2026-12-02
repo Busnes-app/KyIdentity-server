@@ -63,7 +63,7 @@ func storedSessionLimits(q settingsQuerier, seed SessionLimits) (SessionLimits, 
 // they are re-read every sessionLimitsRefresh by one caller at a time; a failed re-read
 // keeps the last good limits.
 func (s *Store) SessionLimits() SessionLimits {
-	return s.sessionLimits(s.db)
+	return s.sessionLimits(s.rdb)
 }
 
 // A caller holding the writer lock must refresh on its transaction, not the pool.

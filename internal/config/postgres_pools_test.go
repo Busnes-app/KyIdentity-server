@@ -11,7 +11,7 @@ func TestPostgresPoolSettings(t *testing.T) {
 	t.Setenv("KYIDENTITY_DATA_DIR", t.TempDir())
 	t.Setenv("KYIDENTITY_DATABASE_URL_FILE", "")
 	t.Setenv("KYIDENTITY_DATABASE_URL", "postgres://localhost/kyidentity")
-	for _, name := range []string{pgMaxOpen, pgMaxIdle, pgMaxLifetime, pgMaxIdleTime} {
+	for _, name := range []string{pgMaxOpen, pgMaxIdle, pgMaxLifetime, pgMaxIdleTime, pgWrite, pgAtomic, pgActive, pgQueued, pgWait} {
 		t.Setenv(name, "")
 	}
 	cfg, err := Load()
@@ -24,6 +24,11 @@ func TestPostgresPoolSettings(t *testing.T) {
 		t.Fatalf("unset settings changed the default pools: %v %v %v", w, r, a)
 	}
 
+	t.Setenv(pgAtomic, "2")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), pgMaxOpen) {
+		t.Fatalf("an override without an open budget: %v", err)
+	}
+	t.Setenv(pgAtomic, "")
 	t.Setenv(pgMaxOpen, "5")
 	for _, bad := range []struct{ name, value, want string }{
 		{pgMaxOpen, "3", pgMaxOpen},
@@ -35,6 +40,14 @@ func TestPostgresPoolSettings(t *testing.T) {
 		{pgMaxLifetime, "100", pgMaxLifetime},
 		{pgMaxIdleTime, "-1s", pgMaxIdleTime},
 		{pgMaxIdleTime, "forever", pgMaxIdleTime},
+		{pgWrite, "1", pgWrite},
+		{pgWrite, "5", pgMaxOpen},
+		{pgAtomic, "0", pgAtomic},
+		{pgAtomic, "4", pgMaxOpen},
+		{pgActive, "0", pgActive},
+		{pgQueued, "-1", pgQueued},
+		{pgWait, "0", pgWait},
+		{pgWait, "2s", pgWait},
 		{"KYIDENTITY_DATABASE_URL", "", "pool settings require KYIDENTITY_DATABASE_URL"},
 	} {
 		t.Run(bad.name+"="+bad.value, func(t *testing.T) {
@@ -60,6 +73,30 @@ func TestPostgresPoolSettings(t *testing.T) {
 			t.Fatalf("pool settings = %v", p)
 		}
 	}
+
+	check := func(wantWrite, wantRead, wantAtomic, wantActive, wantQueued int, wantWait time.Duration) {
+		t.Helper()
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, r, a := cfg.PostgresPools.Pools()
+		if w.Open != wantWrite || r.Open != wantRead || a.Open != wantAtomic {
+			t.Fatalf("configured split: %d/%d/%d, want %d/%d/%d", w.Open, r.Open, a.Open, wantWrite, wantRead, wantAtomic)
+		}
+		x, q, d := cfg.PostgresPools.AdmissionLimits()
+		if x != wantActive || q != wantQueued || d != wantWait {
+			t.Fatalf("admission %d active, %d queued, %v wait; want %d, %d, %v", x, q, d, wantActive, wantQueued, wantWait)
+		}
+	}
+	t.Setenv(pgMaxOpen, "7")
+	check(2, 2, 3, 10, 7, 250*time.Millisecond)
+	t.Setenv(pgWrite, "4")
+	t.Setenv(pgAtomic, "2")
+	t.Setenv(pgActive, "8")
+	t.Setenv(pgQueued, "3")
+	t.Setenv(pgWait, "100ms")
+	check(4, 1, 2, 8, 3, 100*time.Millisecond)
 }
 
 func TestPostgresPoolSplitRespectsBothTotals(t *testing.T) {
