@@ -284,3 +284,17 @@ func hasPasswordField(body []byte) bool {
 	}
 	return false
 }
+
+// MountOpaqueLogin serves OPAQUE sign-in on mux for a fixture outside this package that
+// mounts handlers one by one (internal/sync's native KyNotes test).
+func MountOpaqueLogin(mux *http.ServeMux, s *store.Store, encKey []byte, ah *AuthHandler) error {
+	op, err := opaque.NewServer(encKey)
+	if err != nil {
+		return err
+	}
+	none := func(*http.Request, string) {}
+	p := &opaqueProver{store: s, op: op, key: encKey, attempted: none, proved: none}
+	mux.HandleFunc("POST /api/auth/opaque/login/start", func(w http.ResponseWriter, r *http.Request) { ah.LoginStart(w, r, p) })
+	mux.HandleFunc("POST /api/auth/opaque/login/finish", func(w http.ResponseWriter, r *http.Request) { ah.LoginFinish(w, r, p) })
+	return nil
+}
