@@ -618,8 +618,17 @@ func TestLoginDoesNotRevealWhetherAUserExists(t *testing.T) {
 	existing := newUser(t, db, "user")
 	registerFixturePassword(t, srv, existing.ID, "correct-horse-battery")
 
-	realCode, realDur := postLogin(t, srv, existing.Username, "definitely-wrong-password", "198.51.100.10")
-	fakeCode, fakeDur := postLogin(t, srv, "no-such-user-here", "definitely-wrong-password", "198.51.100.11")
+	postLogin(t, srv, "warm-up", "definitely-wrong-password", "198.51.100.9") // first-request setup is not the account's
+	best := func(username, ip string) (int, time.Duration) {
+		code, least := 0, time.Hour
+		for range 5 {
+			c, d := postLogin(t, srv, username, "definitely-wrong-password", ip)
+			code, least = c, min(least, d)
+		}
+		return code, least
+	}
+	realCode, realDur := best(existing.Username, "198.51.100.10")
+	fakeCode, fakeDur := best("no-such-user-here", "198.51.100.11")
 
 	if realCode != http.StatusUnauthorized {
 		t.Fatalf("a wrong password for a real user returned %d, want 401", realCode)
