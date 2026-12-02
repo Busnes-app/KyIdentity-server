@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -128,6 +129,10 @@ func TestNormalizeCustomDomain(t *testing.T) {
 		if d, err := NormalizeCustomDomain(bad); err == nil {
 			t.Errorf("%q normalised to %q", bad, d)
 		}
+	}
+	long := strings.Repeat(strings.Repeat("a", 60)+".", 3) + strings.Repeat("b", 55) + ".com" // 242 octets
+	if _, err := NormalizeCustomDomain(long); err == nil {
+		t.Errorf("a %d-octet domain leaves no room for its proof record", len(long))
 	}
 	for raw, want := range map[string]string{"Acme.CO.uk.": "acme.co.uk", "bücher.de": "xn--bcher-kva.de", " mail.acme.com ": "mail.acme.com", "me.github.io": "me.github.io"} {
 		if got, err := NormalizeCustomDomain(raw); err != nil || got != want {
@@ -563,5 +568,35 @@ func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
 	}
 	if got, _ := f.verify(other, oh, d2); got.State != DomainLapsed {
 		t.Fatalf("proof without its override kept the binding %s", got.State)
+	}
+}
+
+// The scheduler takes the oldest checks first, so a backlog never starves a binding.
+func TestCustomDomainRecheckOldestFirst(t *testing.T) {
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	org, h := f.org("oldest")
+	if _, err := f.s.db.Exec(`UPDATE orgs SET plan='business' WHERE id=?`, org); err != nil {
+		t.Fatal(err)
+	}
+	var ds []*OrgDomain
+	for _, name := range []string{"one.com", "two.com", "three.com"} {
+		d := f.mustAdd(org, h, name)
+		f.publish(d)
+		f.verify(org, h, d)
+		ds = append(ds, d)
+	}
+	// Each due; the one checked longest ago is the one with the highest ID, so an order by
+	// ID alone would pick another.
+	slices.SortFunc(ds, func(a, b *OrgDomain) int { return strings.Compare(a.ID, b.ID) })
+	for i, d := range ds {
+		f.backdate(org, d.ID, "checked_at", time.Duration(30+i)*time.Hour)
+	}
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 1); err != nil {
+		t.Fatal(err)
+	}
+	var checked int64
+	if err := f.s.db.QueryRow(`SELECT checked_at FROM org_domains WHERE id=?`, ds[2].ID).Scan(&checked); err != nil || time.Since(time.Unix(checked, 0)) > time.Minute {
+		t.Fatalf("oldest binding not checked first: %v %v", checked, err)
 	}
 }

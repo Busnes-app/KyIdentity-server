@@ -151,7 +151,8 @@ func NormalizeCustomDomain(raw string) (string, error) {
 		return "", err
 	}
 	bad := InputError("not a domain that can be added")
-	if len(d) > 253 {
+	// The proof record's name must fit in a DNS name too.
+	if len(domainProofName(d)) > 253 {
 		return "", bad
 	}
 	labels := strings.Split(d, ".")
@@ -805,10 +806,11 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 	}
 	// A reclaim challenge is retried every pass once the old binding has ended, until it
 	// binds or expires, so one temporary DNS failure cannot stall the transfer.
-	due, err := domainPairs(tx, `SELECT org_id,id FROM org_domains WHERE state IN ('verified','lapsed') AND (checked_at<=? OR miss_at IS NOT NULL AND checked_at<=?)
- UNION ALL SELECT org_id,id FROM org_domains d WHERE d.state='pending' AND d.reclaim_at IS NOT NULL
- AND NOT EXISTS(SELECT 1 FROM org_domains o WHERE o.domain=d.domain AND o.org_id<>d.org_id AND o.state='releasing')
- ORDER BY 2 LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
+	// Oldest check first, so a backlog over the limit never starves a binding.
+	due, err := domainPairs(tx, `SELECT org_id,id FROM (SELECT org_id,id,checked_at FROM org_domains WHERE state IN ('verified','lapsed') AND (checked_at<=? OR miss_at IS NOT NULL AND checked_at<=?)
+ UNION ALL SELECT org_id,id,checked_at FROM org_domains d WHERE d.state='pending' AND d.reclaim_at IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM org_domains o WHERE o.domain=d.domain AND o.org_id<>d.org_id AND o.state='releasing')) due
+ ORDER BY checked_at,id LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
