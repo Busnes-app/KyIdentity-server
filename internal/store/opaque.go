@@ -5,21 +5,52 @@ import (
 	"encoding/base64"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // OPAQUE storage (docs/superpowers/specs/2026-12-01-opaque-design.md §2.4, §4.6). A record
 // holds only what RFC 9807 lets the server keep: no password and nothing that allows an
 // offline guess without the server's OPRF seed.
-func migrateOpaque(tx *sql.Tx) error {
-	_, err := tx.Exec(`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0;
+const opaqueSchema = `
 CREATE TABLE IF NOT EXISTS opaque_records (
  org_id TEXT NOT NULL REFERENCES orgs(id), user_id TEXT NOT NULL, version INTEGER NOT NULL, record TEXT NOT NULL, created_at BIGINT NOT NULL,
  PRIMARY KEY (org_id, user_id),
  FOREIGN KEY (org_id, user_id) REFERENCES users(org_id, id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS opaque_logins (handle_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, account TEXT NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, expires_at BIGINT NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_opaque_logins_expiry ON opaque_logins(expires_at);`)
+CREATE INDEX IF NOT EXISTS idx_opaque_logins_expiry ON opaque_logins(expires_at);
+`
+
+func opaqueSchemaWithTriggers(triggerSQL func(tenancyTrigger, string) string) string {
+	refusals := tenancyRefusals("unixepoch()")
+	return opaqueSchema +
+		triggerSQL(tenancyTrigger{"opaque_records_org_exists", "BEFORE INSERT", "opaque_records", "org_missing", msgOrgMissing}, refusals["org_missing"]) +
+		triggerSQL(tenancyTrigger{"opaque_records_org_immutable", "BEFORE UPDATE OF org_id", "opaque_records", "org_changed", msgOrgChanged}, refusals["org_changed"])
+}
+
+func migrateOpaque(tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='credential_version')`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(opaqueSchemaWithTriggers(sqliteTriggerSQL))
+	return err
+}
+
+func migrateOpaquePostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS credential_version BIGINT NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	replace := strings.NewReplacer("CREATE FUNCTION ", "CREATE OR REPLACE FUNCTION ", "CREATE TRIGGER ", "CREATE OR REPLACE TRIGGER ")
+	_, err := tx.Exec(opaqueSchemaWithTriggers(func(trigger tenancyTrigger, refusal string) string {
+		return replace.Replace(pgTriggerSQL(trigger, refusal))
+	}))
 	return err
 }
 

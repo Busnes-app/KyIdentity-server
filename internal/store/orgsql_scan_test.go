@@ -158,6 +158,9 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"Store.OpaqueRecord":    "pre-org sign-in: the record of the account being proven, by its unique id",
+	"Store.SetOpaqueRecord": "pre-org: the account's own org, read by its unique id under its own write lock",
+
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",
 
@@ -333,7 +336,8 @@ var preOrgCallers = map[string]string{
 	"cmd/kyidentity/main.go:clearFirstRunPasswordFile":                           "operator start-up: the first-run administrator, by username",
 	"internal/api/alert_handlers.go:AlertHandler.PutSettings":                    "a recipient named by username must be in the caller's org (checked)",
 	"internal/api/authorization_interactions.go:OAuthHandler.InteractionDetails": "the user bound to a pending authorization",
-	"internal/api/auth_handlers.go:AuthHandler.Login":                            "sign-in",
+	"internal/api/auth_handlers.go:AuthHandler.LoginStart":                       "sign-in",
+	"internal/api/auth_handlers.go:AuthHandler.LoginFinish":                      "sign-in: the name given at start, checked against the proof",
 	"internal/api/auth_handlers.go:AuthHandler.resolveMFAToken":                  "the user an MFA token names",
 	"internal/api/onboarding_handlers.go:OnboardingHandler.Forgot":               "forgot-password",
 	"internal/api/keyring.go:keyringHandler.appForToken":                         "org binding for the subject from a verified keyring access token",

@@ -648,6 +648,13 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN admin_since ` + colType); err != nil {
 		t.Fatal(err)
 	}
+	// And users.credential_version with opaque_records (version 29).
+	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`); err != nil {
+		t.Fatal(err)
+	}
 	admin := alertAdmin(t, s, "root")
 	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 1, LoginFailureWindowSeconds: 600, Recipients: []string{admin.ID}}, nil); err != nil {
 		t.Fatal(err)

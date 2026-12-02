@@ -45,7 +45,7 @@ func TestPendingUserActivatesThroughASingleUseLink(t *testing.T) {
 		t.Fatalf("redeem: %+v %v", got, err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
-	if stored.Pending || stored.Status != "active" || stored.PasswordHash != "hash-1" || stored.EmailVerifiedAt != nil {
+	if stored.Pending || stored.Status != "active" || !stored.HasPassword || stored.CredentialVersion != 1 || stored.PasswordHash != "" || stored.EmailVerifiedAt != nil {
 		t.Fatalf("after activation: %+v", stored)
 	}
 	if _, err := s.RedeemAccountToken(second, "activation", 1, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
@@ -128,7 +128,7 @@ func TestResetLinkReplacesPasswordAndRevokesEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
-	if stored.PasswordHash != "new-hash" || stored.Status != "active" {
+	if !stored.HasPassword || stored.PasswordHash != "" || stored.CredentialVersion == 0 || stored.Status != "active" {
 		t.Fatalf("after reset: %+v", stored)
 	}
 	if left, _ := s.DefaultOrg().ListUserSessions(u.ID, time.Hour); len(left) != 0 {
@@ -175,7 +175,7 @@ func TestChangePasswordKeepsTheCurrentSessionAndRevokesTheRest(t *testing.T) {
 		t.Fatalf("reset link survived a password change: %v", err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
-	if stored.PasswordHash != "changed" {
+	if !stored.HasPassword || stored.CredentialVersion == 0 {
 		t.Fatal("password not changed")
 	}
 	if err := s.DefaultOrg().ChangePassword(uuid.NewString(), keep, 1, []byte("x"), nil); !errors.Is(err, ErrNotFound) {
@@ -207,8 +207,8 @@ func TestChangePasswordNeedsTheLiveSessionAndEndsPairingTokens(t *testing.T) {
 	if err := s.DefaultOrg().ChangePassword(u.ID, keep, 1, []byte("attacker"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("change from a revoked session: %v", err)
 	}
-	if stored, _ := s.DefaultOrg().GetUserByID(u.ID); stored.PasswordHash != "changed" {
-		t.Fatalf("revoked session overwrote the password: %q", stored.PasswordHash)
+	if stored, _ := s.DefaultOrg().GetUserByID(u.ID); stored.CredentialVersion != 1 {
+		t.Fatalf("revoked session overwrote the password: version %d", stored.CredentialVersion)
 	}
 }
 

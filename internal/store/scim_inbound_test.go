@@ -522,7 +522,7 @@ func TestActivationDerivesStatusFromSourceState(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := s.DefaultOrg().GetUserByID(flipped.ID)
-	if got.Pending || got.Status != "disabled" || got.PasswordHash != "hash" {
+	if got.Pending || got.Status != "disabled" || !got.HasPassword {
 		t.Fatalf("activation outranked the upstream's inactive flag: %+v", got)
 	}
 

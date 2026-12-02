@@ -228,7 +228,7 @@ func TestMFATokenNotIssuedAfterThePasswordChanged(t *testing.T) {
 	user := createTestUser(t, s)
 	now := time.Now().UTC()
 	issue := func(id string) error {
-		return s.CreateMFAToken(&MFAToken{ID: id, UserID: user.ID, TokenHash: id, ExpiresAt: now.Add(time.Minute), PrimaryAuthenticatedAt: &now, ProvenCredential: "x"})
+		return s.CreateMFAToken(&MFAToken{ID: id, UserID: user.ID, TokenHash: id, ExpiresAt: now.Add(time.Minute), PrimaryAuthenticatedAt: &now, ProvenCredential: "v0"})
 	}
 	if err := issue("current"); err != nil {
 		t.Fatalf("token for the current password: %v", err)

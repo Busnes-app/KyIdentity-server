@@ -144,7 +144,7 @@ func TestChoosingAPasswordClearsTheFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := s.DefaultOrg().GetUserByID(u.ID)
-		if got.PasswordChangeRequired || got.PasswordHash != "new" {
+		if got.PasswordChangeRequired || got.PasswordHash != "" || !got.HasPassword {
 			t.Fatalf("viaLink=%v: flag=%v hash=%q", viaLink, got.PasswordChangeRequired, got.PasswordHash)
 		}
 	}
