@@ -22,7 +22,7 @@ No client-IP parser or installer-network response change accompanies this check.
 
 ## OPAQUE sign-in
 
-From schema version 30 KyIdentity never receives a password ([design](superpowers/specs/2026-12-01-opaque-design.md)):
+From schema version 31 KyIdentity never receives a password ([design](superpowers/specs/2026-12-01-opaque-design.md)):
 
 - **Scripts and clients that post a password stop working.** `POST /api/auth/login`, `/api/auth/activate`, `/api/auth/password/reset`, and the `password` fields of `POST /api/user/password` and the admin user routes are gone; a body carrying one gets `400 password_not_accepted`. Use an OPAQUE client (the web app, or the Go client in `internal/opaque`).
 - **Bootstrap.** Remove `BOOTSTRAP_ADMIN_PASS` from your environment: startup refuses it. The first start writes a one-time activation link to `first-run-password.txt`; `kyidentity bootstrap-admin` prints one.

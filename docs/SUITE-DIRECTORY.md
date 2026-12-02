@@ -360,6 +360,16 @@ pool across every app, and the unix second its usage passed the pool (`null` whi
 it). Either change takes a new `revision`. The staff organisation has no `storage`. See
 Storage pool.
 
+KyPost entries also carry the top-level integers `memberSendPerHour` and
+`memberRecipientsPerDay`. The stored billing plan `business` gets 60 and 1,000; all
+other plans get 20 and 100. KyPost reads only these top-level fields for these
+entitlements, never `quotas`. The raw plan is not published, and other apps do not get
+the fields. A billing plan change takes a new `revision`. On upgrade, migration 30
+revises existing KyPost-visible entries once; other apps sharing those orgs may see a
+new revision with unchanged content. If old and new Identity replicas overlap, KyPost
+must take a fresh snapshot after every serving replica publishes the fields, since an
+old replica can return the new revision with the old response shape.
+
 `status` is `active`, `suspended`, `deletion_scheduled` or `deleted`. Apps poll about every
 60 s. Remember the highest `revision` seen once a pass ends without `next`, and start the
 next poll from it. An error changes nothing.
