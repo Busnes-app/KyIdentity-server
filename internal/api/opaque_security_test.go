@@ -223,3 +223,48 @@ func TestStepUpLastAllowedAttemptSucceeds(t *testing.T) {
 		t.Fatalf("the last allowed step-up: %d %s", w.Code, w.Body)
 	}
 }
+
+// On 3a alone, an account that still holds only a password hash from before OPAQUE can't
+// sign in (it gets the fake record), and its way back is a reset link: the new password is
+// registered over OPAQUE and signs in. No fixture shortcut installs a record here.
+func TestLegacyOnlyAccountRecoversThroughAReset(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
+	u := newUser(t, db, "user") // an Argon2id hash only, as an earlier release left it
+	signIn := func(password string) int {
+		var handle string
+		ke3, err := testOpaque.Login([]byte(password), func(ke1 []byte) ([]byte, error) {
+			w := anonPost(t, srv, "/api/auth/opaque/login/start", map[string]string{"username": u.Username, "ke1": opaqueB64.EncodeToString(ke1)})
+			var out struct{ Handle, KE2 string }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+				t.Fatalf("login/start: %d %s", w.Code, w.Body)
+			}
+			handle = out.Handle
+			return opaqueB64.DecodeString(out.KE2)
+		})
+		if err != nil {
+			ke3 = make([]byte, 64) // the envelope did not open: finish fails as a wrong password
+		}
+		return anonPost(t, srv, "/api/auth/opaque/login/finish", map[string]string{"handle": handle, "ke3": opaqueB64.EncodeToString(ke3)}).Code
+	}
+	if code := signIn("correct-horse-battery"); code != http.StatusUnauthorized {
+		t.Fatalf("a hash-only account signed in on 3a: %d", code)
+	}
+	issued := adminRequest(t, srv, http.MethodPost, "/api/admin/users/"+u.ID+"/reset-link", admin, "{}")
+	if issued.Code != http.StatusOK {
+		t.Fatalf("reset link: %d %s", issued.Code, issued.Body)
+	}
+	if w := redeemLink(t, srv, "reset", tokenFromLink(t, issued.Body.Bytes()), "a-new-password-12"); w.Code != http.StatusOK {
+		t.Fatalf("reset: %d %s", w.Code, w.Body)
+	}
+	if got, _ := db.DefaultOrg().GetUserByID(u.ID); got.PasswordHash != "" {
+		t.Fatal("the old hash survived the reset")
+	}
+	if code := signIn("a-new-password-12"); code != http.StatusOK {
+		t.Fatalf("the reset password does not sign in: %d", code)
+	}
+	if code := signIn("correct-horse-battery"); code != http.StatusUnauthorized {
+		t.Fatalf("the old password still signs in: %d", code)
+	}
+}
