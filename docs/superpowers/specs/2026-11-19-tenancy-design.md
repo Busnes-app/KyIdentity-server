@@ -1194,7 +1194,7 @@ drive, messages); which apps an org has is still `org_apps`, set by billing.
 
 | # | Decision | Why |
 |---|---|---|
-| P1 | **One `customer` kind** replaces `person` and `household`: `orgs.kind IN ('default','customer','staff')`. The plan is `orgs.plan` (billing's opaque name) and its size is `max_seats`. KyIdentity never branches on `plan`. | The smallest safe change. No shipped code tells `person` from `household`: every check names both (`internal/store/erasure.go:61,163,254`, `internal/store/mailbox_address.go:42,187`). Plans do not map onto kinds (Couple has none), so a `business` kind would be one more name with no behaviour, and each new plan would change the `CHECK` again. SQLite cannot change a `CHECK` without rebuilding `orgs` (D2), and every Postgres backup is a fresh SQLite file built by the migrations (`internal/store/pgcopy.go:367`), so it must accept every kind Postgres holds. With one customer kind, a new plan needs no migration. |
+| P1 | **One `customer` kind** replaces `person` and `household`: `orgs.kind IN ('default','customer','staff')`. The plan is `orgs.plan` (billing's opaque name) and its size is `max_seats`. KyIdentity does not branch on `plan` for identity or tenancy policy. | The smallest safe change. No shipped code tells `person` from `household`: every check names both (`internal/store/erasure.go:61,163,254`, `internal/store/mailbox_address.go:42,187`). Plans do not map onto kinds (Couple has none), so a `business` kind would be one more name with no behaviour, and each new plan would change the `CHECK` again. SQLite cannot change a `CHECK` without rebuilding `orgs` (D2), and every Postgres backup is a fresh SQLite file built by the migrations (`internal/store/pgcopy.go:367`), so it must accept every kind Postgres holds. With one customer kind, a new plan needs no migration. |
 | P2 | `max_seats` of a customer org is 1 to `MaxSeats` (1000). `0` (unlimited) stays for the `default` and `staff` orgs only. Set by billing (`POST /orgs`, `PATCH`) or by staff (the org page, PR 5, step-up, audited in the org's log); never by the holder. Out of range is `400 invalid_max_seats`. | Validate at the boundary. A customer org always has a cap, so a missing field cannot mean unlimited. Above the ceiling is Enterprise. |
 | P3 | Seats (Entitlements): a seat is an active or pending everyday account (owner answer 7). Checked at every add (member add, admin create, enable), and again at activation. **A downgrade below the seats in use is refused** (`409 seats_in_use`, nothing changes); billing removes members, pending invites included, first. | The safe rule. An org never holds more seats than it pays for, nobody is disabled by surprise, and there is no `over_limit` state to derive, signal or reconcile. |
 | P4 | The account holder (D9) is the same for every plan: a pointer, not a role, with no admin route. A business's holder is its billing contact. Member invites and removals go through the billing portal (`members:*`) or staff, for every plan. | Owner decision 6: staff stay the only administrators. A business that needs its own administrators or delegations buys Enterprise. |
@@ -1496,6 +1496,10 @@ KyIdentity stores `max_seats` on `orgs`, and per-app enablement and opaque quota
     suite listing.
 - **Apps enforce their own quotas** (per-app safety limits, mailboxes) from
   `GET /api/suite/orgs` (`org_apps.quotas_json`, per org and per app).
+- *Amended 2026-12-02:* Identity publishes plan-derived per-member send entitlements to
+  KyPost, which enforces them without reading the plan. No quota or staff override can
+  raise them. The [suite directory contract](../../SUITE-DIRECTORY.md#get-apisuiteorgs)
+  defines the fields and upgrade replay.
 - *Amended 2026-11-23:* **KyIdentity holds the org's storage pool** and grants each app
   headroom against it; each app refuses a write that adds bytes beyond its grant (Org
   storage pool).

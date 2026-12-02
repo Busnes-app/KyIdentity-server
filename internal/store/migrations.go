@@ -49,8 +49,21 @@ var migrations = []migration{
 	{version: 27, name: "pow_spent", up: migratePoWSpent},
 	{version: 28, name: "login_spray", up: migrateLoginSpray},
 	{version: 29, name: "guided_onboarding", up: migrateGuidedOnboarding, pgUp: migrateGuidedOnboardingPostgres},
-	{version: 30, name: "opaque", up: migrateOpaque, pgUp: migrateOpaquePostgres},
-	{version: 31, name: "legacy_passwords", up: migrateLegacyPasswords, pgUp: migrateLegacyPasswordsPostgres},
+	{version: 30, name: "kypost_send_entitlements", up: migrateKyPostSendEntitlements},
+	{version: 31, name: "opaque", up: migrateOpaque, pgUp: migrateOpaquePostgres},
+	{version: 32, name: "legacy_passwords", up: migrateLegacyPasswords, pgUp: migrateLegacyPasswordsPostgres},
+}
+
+// Give KyPost-visible orgs fresh revisions above every pre-upgrade checkpoint.
+func migrateKyPostSendEntitlements(tx *sql.Tx) error {
+	_, err := tx.Exec(`WITH replay AS (
+ SELECT o.id, (SELECT COALESCE(MAX(revision),0) FROM orgs) + ROW_NUMBER() OVER (ORDER BY o.revision,o.id) AS revision
+ FROM orgs o
+ WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR EXISTS (
+  SELECT 1 FROM org_apps oa JOIN app_registry a ON a.id=oa.app_id WHERE oa.org_id=o.id AND a.client_id='kypost'))
+ )
+ UPDATE orgs SET revision=replay.revision FROM replay WHERE orgs.id=replay.id`)
+	return err
 }
 
 // migrateOAuthClientSigningAlg records the per-client JWS signing algorithm preference

@@ -77,6 +77,12 @@ func TestStaffAuditByActorAndOrgLimits(t *testing.T) {
 	if res.Code != 403 || !strings.Contains(res.Body.String(), "step_up_required") {
 		t.Fatal(res.Code, res.Body.String())
 	}
+	for _, extra := range []string{`,"plan":"business"}`, `,"memberSendPerHour":9999}`, `,"memberRecipientsPerDay":9999}`} {
+		res = staffCall(t, srv, "PUT", "/api/admin/org/limits", admin, customer.String(), strings.TrimSuffix(body, "}")+extra)
+		if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "invalid_request") {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
 	res = staffCall(t, srv, "PUT", "/api/admin/org/limits", admin, customer.String(), body)
 	if res.Code != 200 {
 		t.Fatal(res.Code, res.Body.String())
