@@ -516,6 +516,13 @@ func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerU
 		log.Println("No administrator yet: run `kyidentity bootstrap-admin` once, with this replica's configuration, and open the link it prints.")
 		return nil
 	}
+	// Issuing a link retires the one before it, so issuing and writing the file happen under
+	// one lock: concurrent starts on this data directory never leave a retired link behind.
+	unlock, err := lockFirstRun(dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	raw, orgID, err := bootstrapAdmin(dbStore, username, "", "kyidentity-startup")
 	if err != nil || raw == "" {
 		return err
@@ -530,6 +537,19 @@ func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerU
 		log.Printf("Bootstrap admin created. A one-time activation link is in %s (removed after first sign-in).", linkFile)
 	}
 	return nil
+}
+
+// lockFirstRun holds an exclusive lock on the data directory's first-run lock file.
+func lockFirstRun(dataDir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dataDir, ".first-run.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("could not write the first-run lock in %s: %w", dataDir, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("could not lock %s: %w", f.Name(), err)
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
 
 func activationLink(issuerURL, raw string) string {

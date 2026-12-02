@@ -244,3 +244,23 @@ func TestHousekeepingPurgesOnEveryReplicaAtOnce(t *testing.T) {
 		t.Fatalf("sessions after overlapping purges: %v, want the live ones %v", left, want)
 	}
 }
+
+// Restarts racing on one data directory while the first administrator is still pending each
+// issue a link, which retires the one before. The file must still hold the live one.
+func TestConcurrentRestartsLeaveALiveLink(t *testing.T) {
+	for round := range 5 {
+		dir := t.TempDir()
+		stores := handles(t, filepath.Join(dir, "test.db"), 8)
+		if err := bootstrapOnStart(stores[0], "admin", "", dir, "https://id.example.test", false); err != nil {
+			t.Fatal(err)
+		}
+		for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error {
+			return bootstrapOnStart(s, "admin", "", dir, "https://id.example.test", false)
+		}) {
+			if err != nil {
+				t.Fatalf("round %d, restart %d: %v", round, i, err)
+			}
+		}
+		activate(t, stores[0], linkToken(t, dir))
+	}
+}
