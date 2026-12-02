@@ -93,6 +93,8 @@
 - Dependencies: `golang.org/x/crypto` 0.59.0, clearing OSV report GO-2026-5932 (the unmaintained `x/crypto/openpgp` package, which KyIdentity never imports; it uses only `argon2`). This raises `golang.org/x/sync` to 0.25.0, `golang.org/x/sys` to 0.50.0 and `golang.org/x/text` to 0.44.0.
 - CodeQL runs on every pull request, including one opened against another branch and later retargeted to `master`.
 
+- **SQLite stores every time in UTC, whatever the server's time zone.** SQLite compares stored times as text, so a time written in another zone sorted wrong against UTC ones: behind UTC a live session or fence looked expired, ahead of it an expired one looked live. The server already passed UTC everywhere a time is compared; the database connection now converts any other zone too. Existing rows are unchanged. Tests that wrote local times failed off UTC (11 in `internal/api` behind UTC, one in `internal/store` ahead of it); CI's strong-key leg now runs in `America/New_York`.
+
 ## 0.6.0 — 2026-11-02
 
 ### Changes
