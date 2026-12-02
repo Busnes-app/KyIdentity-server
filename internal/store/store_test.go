@@ -363,17 +363,10 @@ func TestWebAuthnChallengeIsSingleUse(t *testing.T) {
 		t.Fatalf("CreateWebAuthnChallenge: %v", err)
 	}
 
-	ok, err := s.ConsumeWebAuthnChallenge(ch.Challenge, "authenticate", user.ID)
-	if err != nil || !ok {
-		t.Fatalf("first consume: ok=%v err=%v", ok, err)
-	}
-	ok, err = s.ConsumeWebAuthnChallenge(ch.Challenge, "authenticate", user.ID)
-	if err != nil {
-		t.Fatalf("second consume errored: %v", err)
-	}
-	if ok {
-		t.Fatal("a challenge must not be redeemable twice")
-	}
+	exactlyOne(t, "consume a WebAuthn challenge", race(replicasOf(t, s, 3), 3, func(_ int, h *Store) once {
+		ok, err := h.ConsumeWebAuthnChallenge(ch.Challenge, "authenticate", user.ID)
+		return once{ok, err}
+	}))
 }
 
 func TestWebAuthnChallengeRejectsWrongPurposeUserAndExpiry(t *testing.T) {
