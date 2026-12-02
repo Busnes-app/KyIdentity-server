@@ -1,0 +1,568 @@
+# Hosted custom email domains, design
+
+Date: 2026-12-02. **Status: approved by owner, 2 Dec 2026. Nothing here is built yet.** The
+owner made the product decisions below and answered every open question in
+[Owner answers](#owner-answers-2-dec-2026): 13 as recommended, and Q3 (DMARC) and Q9
+(lookalike domains) changed.
+
+**Owner decisions, 2 Dec:**
+
+- Hosted Krotri gets custom email domains (`name@theirdomain.com`) on every paid plan:
+  Personal, Couple, Family and Business.
+- They ship before Business plans open for sale. They do not block the invite-only opening.
+- The customer keeps their DNS wherever it is. Krotri shows the records, checks them live
+  and activates the domain for one org. One-click Domain Connect comes later. **Krotri never
+  hosts customer DNS and never sells domains.**
+- Until this ships, hosted accounts get only `@krotrimail.com`, and the site FAQ says "Not at
+  launch".
+
+**The invariants.**
+
+1. A domain is bound to at most one org on the whole install, and only after a live DNS
+   proof made with that org's own challenge.
+2. An address on a custom domain is routable and usable as `From` only while its domain is
+   bound to the address's org and that org's cell serves it.
+3. A lapsed proof, a breaker trip, a removal or a downgrade stops new use (sending first).
+   It never deletes stored mail, and it never hands an address to another org.
+4. Krotri never holds a DKIM private key for a customer domain, and no secret goes into DNS,
+   logs, URLs or metrics labels.
+
+Single-tenant installs, dedicated Enterprise installs and the self-hosted `Server → Mail
+domain` flow are unchanged.
+
+## What exists today
+
+Read from KyIdentity `origin/master` (`ca89b57`) and KyPost `origin/main` (`d0489b8f`), plus
+the open PRs named below. This is a source and document reading, not a live test.
+
+- **KyPost self-hosted domains.** `GET|POST /api/admin/mail-domains`,
+  `POST /api/admin/mail-domains/{domain}/verify` and `DELETE /api/admin/mail-domains/{domain}`
+  (`backend/internal/api/native_domain_handlers.go`) drive `NativeDomainStore`
+  (`backend/internal/sso/native_domain.go`). The proof is TXT `_kypost-mail.<domain>` =
+  `kypost-mail-verify=<64 hex>`, from 32 random bytes; a challenge expires after 24 h. The UI
+  states are *awaiting verification*, *established*, *lapsed* (challenge expired before a
+  match) and *retired*. `established` grants nothing by itself: every allocation, receipt and
+  send does a fresh DNS match that is good for 5 minutes, and a failed match suspends only that
+  domain while outbound jobs wait. Retire refuses while an active address, queued job, pending
+  ingress binding or relay use remains, keeps the address records, and re-adding issues a new
+  token. The registry is a file or a `vol.Document` with no `org_id`. KyPost's tenancy design
+  says "No customer configures a domain in v1" (K9) and that `native-domains.json` would need a
+  per-domain `org_id`.
+- **KyPost DKIM** (`mailmsg/dkim.go`, `dkim_rotation.go`) is RSA-2048 per domain with selector
+  `kypost-<8 hex>`, encrypted in `native-relay.json`, and is used only for direct delivery.
+  Relay mode, which hosted uses, never signs.
+- **KyPost SES** (spec `2026-11-28-ses-feedback-design.md`, PRs #778 and #779). Hosted mail
+  leaves through the SES SMTP interface in `eu-central-1`. Each cell sets
+  `KYPOST_SES_CONFIGURATION_SET` and `KYPOST_SES_SNS_TOPIC_ARN`, and the relay stamps
+  `X-SES-CONFIGURATION-SET`. Signed SNS notices reach `POST /api/ses/sns` and land in
+  `ses_messages`, `ses_events`, `ses_suppressions` and `ses_pauses`. The breakers work over 30
+  rolling days: account and org at 50 recipients minimum, 2 % hard bounces or 0.1 % complaints
+  from at least 2 recipients; cell at 1,000 recipients, 4 % or 0.3 %. A pause refuses sending
+  (`ErrSendPaused`), never receiving. **KyPost creates no AWS resource today.**
+- **Send limits.** KyPost holds hosted members to 20 messages per hour and 100 recipients per
+  day (`HostedSendQuota`), with an org ceiling. KyIdentity PR #367 publishes plan-derived
+  ceilings: 60 per hour and 1,000 per day for Business seats, 20 and 100 for every other plan.
+- **Receiving.** Edge seal (`2026-11-29-edge-seal-design.md`) seals each copy before the first
+  durable write, and multi-tenant mode forces encryption to required. Hosted forwarding is
+  off. KyPost PR #824 (H5) defers a recipient whose cell is unavailable at `RCPT TO`, and
+  forwards DATA only to cells that accepted a recipient. `NativeAddressFor` resolves a
+  recipient (exact ledger address, else the plus base). Ledger addresses are
+  `active|disabled|reserved` and never deleted.
+- **KyIdentity.** `GET /api/suite/email-domains` lists the platform's suite mail domains, which
+  bound hosted mailbox addresses. The `native_address` check in
+  `POST /api/suite/v1/reserved-names/check` derives the namespace from the exact registered
+  suite domain; "custom-domain admission is not implemented" (`docs/SUITE-DIRECTORY.md`). The
+  approved reserved-names design allows role names on a domain only with "a live exact-domain
+  proof bound to the same org". Orgs carry an immutable `home_region` naming their cell
+  (tenancy design H1–H4 and C1–C5).
+- **Names.** KyPost's source still names the hosted relay domain `zentrimail.com`. This spec
+  uses `krotrimail.com`, the owner's name for it on 2 Dec. The DMARC plan for it is
+  `p=quarantine`, then `p=reject`.
+
+## Who owns what
+
+| Concern | Owner | Why |
+|---|---|---|
+| Domain binding, challenge, proof, re-verification, transfer, plan gate | **KyIdentity** | It is the only install-wide store. Cells have separate KyPost databases, so uniqueness across cells can live only here. It already owns orgs, `home_region`, plan entitlements and reserved names. |
+| SES identity, DKIM, MAIL FROM, mail readiness, routing, receiving, sending, breakers | **KyPost** in the org's cell | It already owns the relay, the SES configuration set and feedback, the address ledger, edge seal and send admission. |
+| The customer page (records, live status, add and remove) | **KyIdentity** portal (Krotri Account) | The holder already manages the org there; KyPost reports mail status back to it. |
+| Selling the feature | **Billing** | It owns `orgs.plan`; KyIdentity derives the domain count from it, as #367 does for send limits. |
+
+KyIdentity does not send mail, and KyPost does not decide who owns a domain.
+
+## 1. Ownership proof
+
+**Normalising the name.** Trim and lowercase, then convert to an IDNA2008 (UTS #46,
+non-transitional) A-label. Refuse anything over 253 octets or with a label over 63, fewer than
+two labels, a trailing dot, an IP literal, or a special-use name (`localhost`, `local`,
+`internal`, `arpa`, `test`, `example`, `invalid`, `onion`, `alt`). Refuse a public suffix itself
+(pinned Public Suffix List, ICANN and private sections), so `co.uk` or `github.io` can never be
+bound. Store and compare only the A-label, and use it in the SMTP envelope and the `From`
+header: SES does not offer SMTPUTF8, so local parts on custom domains are ASCII. Show the
+U-label to the customer.
+
+**Refused at add**, with the neutral `409 domain_unavailable`:
+
+- the platform list: every suite mail domain from `/api/suite/email-domains`, `krotrimail.com`,
+  `krotri.com`, `busnes.app` and the former brand domains, plus every subdomain of each;
+- a subdomain of a domain bound to another org. A parent of another org's bound subdomain
+  is not refused: the parent's owner controls the child's DNS, so its proof opens a staff case
+  for the child binding (section 1, Reclaim);
+- a lookalike: any label that the reserved-names matcher blocks (protected brands anywhere in
+  the label, brand plus role, digit and leet swaps, UTS #39 confusable skeletons), platform and
+  third-party brands alike, and any label that fails the UTS #39 "moderately restrictive"
+  mixed-script profile. Owner decision (Q9): lookalike domains are treated like lookalike
+  addresses, so they are **blocked, with a staff override** (below).
+
+**Staff override for lookalikes.** It works like a reserved-names exception. Stepped-up platform
+staff grant it for one exact A-label and one org, after verifying the legitimate claim, with a
+reason and a case reference. It names the matched rule IDs. It expires after 7 days unless an
+add consumes it, and a consumed override belongs to that binding only: a removal, a new
+binding, a different org or a new rule match needs fresh approval. Grant, use and revoke are in
+the transactional audit. No customer or integration token can grant one. It never overrides
+the platform list above (exact platform domains and their subdomains), a binding held by
+another org, the proof, the plan cap or any other refusal. It covers the domain name only: the
+org's sender labels on that domain still need their own reserved-names exceptions.
+
+The response does not say which rule refused. MX records already show whose mail a domain
+uses, so `domain_unavailable` gives away nothing an outsider cannot learn from DNS. A domain
+bound to another org can still be added as `pending`, for the reclaim flow below.
+
+**Challenge.** Adding a domain creates a *pending* row for `(org, domain)` with 32 random bytes
+of token. The customer publishes TXT `_krotri-domain.<domain>` with value
+`krotri-domain-verify=<base32 token>`. The token is unique per org and domain and is not
+reused after removal. Several orgs may hold a pending challenge for one domain at once, so a
+squatter cannot block the real owner by adding it first. Pending rows expire after 14 days
+and are capped at 10 per org.
+
+**Proof.** A check makes a fresh, DNSSEC-validating TXT lookup with a 5 s timeout and accepts
+an exact match on one TXT string. A DNSSEC-bogus answer is a failure, never a temporary error.
+Binding takes a row lock on the registrable domain (eTLD+1, a `domain_claims` row), so a
+parent and a child, or two orgs, cannot bind in parallel. On a match, and with no other org's
+binding on the domain or a parent, KyIdentity binds in one transaction: the domain becomes
+`verified` for that org, a partial unique index (`UNIQUE (domain) WHERE state IN
+('verified','lapsed')`) makes a second binding fail, and the other orgs' pending rows for that
+domain are closed. Customer checks are rate limited (one per 10 s per domain, 60 per hour per
+org). A check never sends mail and never touches DNS outside the domain.
+
+**Re-verification.** Two layers, because a daily check alone would let a domain that has just
+changed hands keep sending for days:
+
+- **Before use, in KyPost.** The feed carries each binding's expected TXT value (it is public
+  in DNS). KyPost matches it before an address allocation and a send, with the existing 5-minute
+  evidence window of `NativeDomainStore`. A definitive miss (NXDOMAIN, no data, other values
+  only, or DNSSEC-bogus) stops sending at once and reports the miss to KyIdentity. A temporary
+  error (SERVFAIL without a bogus result, timeout) makes queued mail wait. This is the "live
+  exact-domain proof" the reserved-names design requires.
+- **Scheduled, in KyIdentity.** Every bound domain is rechecked every 24 h (jittered), on
+  demand, and within an hour of a miss KyPost reports. Two definitive misses at least an hour
+  apart move it to `lapsed`. Seven days of nothing but temporary errors also counts as a miss.
+
+The customer keeps the TXT record for as long as the domain is in use.
+
+**States** (KyIdentity, `org_domains.state`):
+
+| State | Meaning | Receiving | Sending |
+|---|---|---|---|
+| `pending` | Challenge issued, not yet proved | No | No |
+| `verified` | Bound to this org; latest proof matched | Yes | When mail readiness passes (section 3) |
+| `lapsed` | Bound to this org; the proof has failed | For 7 days after the lapse, then refused | Paused |
+| `removed` | The org released it, or the binding was ended | Refused | No |
+
+A `lapsed` domain returns to `verified` on the next good proof. A domain `lapsed` for 30 days
+becomes `removed`. The receiving grace also ends at once if RDAP shows a new registration date
+for the domain. `removed` is final for that binding; adding the domain again is a new binding.
+
+**Reclaim and transfer.** A domain moves to another org only through the new org's own proof.
+When an org proves a domain (or a parent of a domain) that another org has bound:
+
+1. KyIdentity rechecks the old binding's TXT at once, under the `domain_claims` lock.
+2. If the old value is definitively gone (section 1, Re-verification; a temporary error
+   changes nothing), the old binding stops sending and receiving immediately, its
+   holder is told by mail, and after 72 h it becomes `removed` and the new org's binding
+   becomes `verified`, provided the new proof still matches then.
+3. If both values are present, nothing changes and a staff case opens.
+
+The requester sees the same text for every domain that is not yet bound to them, whether or
+not another org holds it: "Checking. If this domain is yours, make sure the only
+`_krotri-domain` value in your DNS is the one shown here." So the page is not an oracle for
+which domains other orgs use. Staff can end an old binding after
+reviewing evidence (a registrar record, the old holder's consent), with step-up and a case
+reference. The new org starts with an empty namespace on that domain: no address, alias,
+suppression, mail or key moves with it.
+
+Sign-in emails on a domain that changes hands are covered in section 5, Sign-in email.
+
+## 2. The records shown to the customer
+
+The page lists each record with its purpose, exact name and value, a copy button and a live
+status. Everything goes on the customer's own DNS.
+
+| Record | Name | Value | Gate |
+|---|---|---|---|
+| Ownership | `_krotri-domain.<domain>` TXT | `krotri-domain-verify=<token>` | Binding (section 1) |
+| Receiving | `<domain>` MX | `10 mx.<cell>.krotrimail.com.` | Receiving works only when it points here; not a sending gate |
+| DKIM | `<t1>._domainkey.<domain>` (three) CNAME | `<t1>.dkim.amazonses.com.` | Sending: SES reports DKIM success |
+| Bounce domain (MAIL FROM) | `kbounce.<domain>` MX and TXT | `10 feedback-smtp.<ses-region>.amazonses.com.` and `v=spf1 include:amazonses.com -all` | Recommended; gives aligned SPF |
+| DMARC | `_dmarc.<domain>` TXT | A valid record at `p=quarantine` or `p=reject`, for example `v=DMARC1; p=quarantine; adkim=r; aspf=r` | Sending: required; `p=none` is refused |
+
+**Mail clients.** No discovery records in v1. Clients use the cell's own host name, as the
+tenancy design already says for IMAP and submission. RFC 6186 and RFC 8314 SRV records would
+point at a host whose certificate does not name the customer's domain (RFC 7817), and an
+`autoconfig.<domain>` CNAME would need a certificate for that name. Both come later, with
+Outlook Autodiscover.
+
+**SPF.** The bounce domain carries the SPF include, so the customer's apex SPF does not change
+and Krotri does not spend their 10-lookup budget. Sending with the bounce domain unset still
+passes DMARC through aligned DKIM; the page marks it as recommended.
+
+**DKIM.** SES Easy DKIM, 2048-bit. SES generates, stores and rotates the keys behind the three
+CNAMEs, so Krotri never holds a customer private key and a rotation needs no customer change.
+KyPost's own DKIM code stays for self-hosted direct delivery. The token names come from SES
+(section 3) and are not secret.
+
+**DMARC.** Owner decision (Q3): sending needs a valid record whose effective policy is
+`p=quarantine` or `p=reject`. `p=none` is refused, with no warning-only path. The effective
+policy is the domain's own `_dmarc` record, or, when it has none, the organisational domain's
+`sp=` (else `p=`). The record must parse, appear exactly once, and have no `pct` below 100.
+The page shows *Policy too weak* for `p=none` and *Missing* or *Invalid* otherwise. It never
+edits the record.
+
+**MX.** `mx.<cell>.krotrimail.com` is a stable per-cell name under Krotri's own zone, so the
+cell can change hosts without a customer edit. An MX set that also lists other hosts is shown
+as a warning: mail that lands elsewhere never reaches Krotri.
+
+**Live status.** Each record shows one of: *OK*; *Missing*; *Wrong value* (with the value
+found); *Conflict* (two SPF records at the bounce name, two DMARC records, another MX at the
+same or better preference); *Waiting for AWS* (DKIM CNAMEs right, SES not yet verified);
+*Couldn't check* (temporary DNS error, retried). The domain shows a summary: *Not verified*,
+*Receiving only* or *Receiving and sending*, and why sending is off when it is. Checks run in
+KyIdentity's DNS checker with the same validating resolver and rate limits as the proof. Only
+the SES fields come from KyPost.
+
+**The resolver** is a dedicated validating resolver for these checks. It refuses to query
+nameservers on private, loopback, link-local or Krotri's own addresses (Unbound
+`private-address` and `do-not-query-address`), so a customer's NS records cannot point the
+checker into Krotri's network. Answers are cached for at most 60 s, and DNS answers are never
+logged with the token.
+
+## 3. Sending
+
+**SES identity per domain.** KyPost in the org's cell runs one reconcile loop over the
+domains feed (section 9, I2). For each `verified` domain of an org it serves, it ensures an
+SESv2 email identity in the cell's SES region: `CreateEmailIdentity` with Easy DKIM 2048,
+`PutEmailIdentityMailFromAttributes` (`kbounce.<domain>`, `UseDefaultValue` on MX failure),
+and `PutEmailIdentityConfigurationSetAttributes` with the cell's configuration set as default.
+For a `removed` domain it deletes the identity. Each identity is created with the tags
+`krotri:binding=<binding id>` and `krotri:cell=<cell>`. KyPost adopts, changes or deletes an
+identity only when both tags match its own binding and cell (read, compare, then act). While an
+identity for the domain still carries another binding's tags, as after a transfer between two
+cells that share an AWS account, the new binding shows *Waiting for AWS* and staff are told.
+It reports to KyIdentity the DKIM tokens, the
+DKIM and verification status, and the MAIL FROM status. The loop is idempotent, backs off on
+SES throttling, and changes nothing on an error. A `lapsed` domain keeps its identity so that
+re-verifying it needs no new DNS.
+
+**Credentials.** The reconcile loop uses a per-cell IAM role limited to those identity
+actions. An explicit `Deny` covers the platform's own identities (`krotrimail.com` and the
+other suite domains), and tag conditions (`aws:RequestTag` on create, `aws:ResourceTag` on
+change and delete) limit the role to its cell's identities. Check which SESv2 actions honour
+those conditions when building, and record the result in the cell docs. The SMTP sending
+credential is separate. One SMTP credential can send as any identity verified in its account
+and region, so within a cell **KyPost's `From` check is the barrier between orgs**: keep it the
+single admission point (section 5) and test cross-org `From` refusal at the send boundary.
+Narrow the SMTP credential to the cell's identities with IAM conditions where SES supports
+them. Question 13 asks whether each cell gets its own AWS account from the start, which turns
+this into a hard boundary between cells.
+
+**Sending is enabled** for a domain only when all of these hold, in KyPost's send admission and
+checked again at dispatch:
+
+1. KyIdentity reports the domain `verified` for the sending address's org, the org's cell is
+   one of KyPost's `KY_CELLS`, and KyPost's own live TXT match is under 5 minutes old
+   (section 1);
+2. SES reports the identity verified with DKIM `SUCCESS`;
+3. a valid DMARC record at `p=quarantine` or `p=reject` was seen in the last 24 h;
+4. no domain, org, account or cell pause applies, and no staff hold is open (newly registered
+   domain, section 6);
+5. the plan allows the domain and the org has a settled payment (sections 6 and 7).
+
+When a condition fails, queued messages wait and retry, as a lapsed self-hosted proof does
+today. A message still waiting after 5 days fails back to the sender with a clear reason.
+
+**Quotas and limits.** SES limits verified identities per account and region (10,000 at the
+time of writing), and sets one sending quota and rate for each account and region, shared by
+every cell there. Check the current figures in the AWS console when building. Alarm at 70 % of
+identities and of the daily quota. Beyond that, open the next cell in a new AWS account rather
+than asking for a larger shared one, which also limits how far one cell's reputation reaches.
+Per-member send limits stay as they are: 20 messages per hour and 100 recipients per day, and
+60 and 1,000 for Business seats. A custom domain grants no extra volume.
+
+**Feedback attribution.** KyPost already maps the SES message ID to account and org in
+`ses_messages`. Add the `From` domain's binding ID there when the message is admitted, from
+KyPost's own record, not from the notice. SES's `ses:from-domain` tag is a cross-check only.
+Add a **domain breaker** next to the account, org and cell ones: the org rule (50 recipients,
+2 % hard bounces, 0.1 % complaints from at least 2 recipients, 30 rolling days), kept as
+`ses_pauses` row `domain:<binding id>`. A trip pauses sending from every address on the domain
+and opens a staff review. Receiving is unaffected. Lifting needs platform admin with step-up,
+as org and cell pauses do now. Suppressions stay per account.
+
+## 4. Receiving
+
+- **MX goes to the org's cell.** The org's `home_region` names its cell, and the record shows
+  that cell's MX host. An org never moves at launch (C4), so the record stays valid. The cell's
+  MX host accepts only the custom domains in its own feed; P1 adds them to its hosted
+  receiving profile. H5's cross-cell routing (#824) does not apply: a custom-domain address
+  carries no cell code, and the MX is already per cell. If the cell's replicas are unavailable,
+  the MX host defers with `4xx`, as for suite addresses.
+- **At `RCPT TO`.** KyPost polls the feed every 30 s.
+  - A domain known to be `removed`, or `lapsed` past its grace, is refused with `550 5.7.1`.
+  - A domain that is `pending` for an org in this cell is deferred with `451 4.7.0`: the
+    customer often sets MX before the proof completes, and its mail must not bounce.
+  - A domain the feed does not know triggers one coalesced feed refresh (at most once per 10 s
+    per replica, never once per domain, so spam to random domains cannot drive load onto
+    KyIdentity). If it is still unknown, it is refused with `550 5.7.1`.
+  - If the feed copy is older than 10 minutes, every custom domain is deferred with
+    `451 4.4.0`. A stale copy could still name a domain's previous org, and mail must never
+    land there after a transfer.
+  - A replica still refuses an org whose cell is not one of its `KY_CELLS` (C5).
+  - The portal shows the MX record as ready only after KyPost reports that the cell has the
+    binding.
+- **Resolving the recipient.** Use the existing `NativeAddressFor` rule on the ledger: an exact
+  address, else the plus base. The ledger key becomes `(binding id, local part)` for a custom
+  domain, so a later owner of the domain never matches an old org's rows. An unknown local part
+  gets `550 5.1.1`. There is no catch-all in v1.
+- **`postmaster@` and `abuse@`** must deliver (RFC 5321, RFC 2142). If the org has not created
+  them, they reach the account holder's mailbox as implicit aliases.
+- **Edge seal and encryption** are unchanged: each copy is sealed in `commitAccept` before the
+  first durable write, with the mailbox's key, and required encryption applies. A custom domain
+  adds a lookup before the seal and nothing after it.
+- **No local shortcut.** Mail from Krotri to a custom-domain address goes through MX like any
+  outside mail, so a customer who moves their MX elsewhere stops receiving here at once.
+- **Forwarding** stays off on hosted. A custom domain does not turn it on.
+- **Inbound authentication.** Mail claiming to be from the customer's own domain but arriving
+  from outside is judged by the customer's published SPF, DKIM and DMARC like any other mail.
+  It is not trusted because the domain is bound here.
+
+## 5. Address admission
+
+**`native_address` for custom domains.** Extend the KyIdentity check, without a new endpoint:
+
+- KyPost sends the org and cell from trusted tenant state and the full candidate address.
+  KyIdentity classifies the domain itself: suite domain → hosted namespace (today's rules);
+  a domain bound to **the same org** and `verified` → custom namespace; anything else, including
+  a domain bound to another org, `pending`, `lapsed` or `removed`, → `409 name_unavailable`.
+- KyPost then applies its own ledger rules (uniqueness, tombstones, quotas, ownership, cell)
+  under the existing allocation lock. A KyIdentity allow is not an allocation grant.
+
+**Reserved names on a custom domain.** As the approved reserved-names design says: on its own
+verified domain an org may use role local parts (`support@`, `info@`, `billing@`, `admin@`)
+and the platform's brand list does not reserve local parts. The org's own additions still
+apply. Sender **labels** keep the brand and impersonation checks on every domain, so
+`PayPal Support <help@acme.example>` is refused while `Acme Support` is allowed. A domain that
+itself matched a brand needed a staff override to be added (section 1). Only a separate exact
+reserved-names exception lets a sender label use that brand.
+
+**Mailbox address and aliases.** The KyIdentity mailbox address (the member's primary
+`@krotrimail.com` address) does not change, and it stays the routing anchor that survives a
+removed or lapsed domain. Custom-domain addresses are KyPost addresses on that mailbox, and the
+member can choose one as their default `From`. The holder assigns them, and members do not
+create their own in v1. They count against the existing per-seat address limit. Plus
+addressing works as it does today.
+
+**Send-as.** Native sending admits a custom-domain `From` only as an `active` address owned by
+the sending mailbox, on a domain whose sending is enabled (section 3), through the same
+`nativeFrom` admission as every other native address. Relay send-as of outside addresses
+(`resolveMailFrom` in `server_mail_send.go`) needs a new refusal in multi-tenant mode: a send-as
+address whose domain is a platform domain, a bound custom domain or a subdomain of one is
+refused at create, at confirm and at every send. When a domain is bound, existing send-as
+records on it in other orgs are disabled. Otherwise SES would sign another org's mail with the
+domain owner's DKIM, and it would pass DMARC.
+
+**Sign-in email.** A sign-in email may not be on a bound custom domain, as it may not be on a
+suite domain. A Krotri-hosted address is controlled by whoever administers that domain's
+addresses, so a holder could take a member's address and reset their account through it, and
+a lost password would need the mailbox it protects. KyIdentity enforces this at every write of
+a sign-in email, through the same domain policy the hosted recovery design
+(`2026-11-30-hosted-onboarding-recovery-design.md`, section 2) uses to refuse hosted recovery
+contacts, "including active custom hosted mail domains". I2 adds the bound domains to that
+policy, and the check fails closed when it is unavailable.
+
+When a domain is bound, or a binding is removed or transferred, sign-in emails and recovery
+contacts on that domain or its subdomains, in any org, stop being used for email-based reset
+or recovery. The members keep signing in with their existing credentials. They and their
+holder are told to verify an outside address. Otherwise whoever controls the domain's mail
+after the change could reset those accounts.
+
+## 6. Abuse
+
+Personal plans get custom domains, so a new account can bring its own domain. The plan send
+limits are the main control: 20 messages per hour and 100 recipients per day per member.
+
+**In v1:**
+
+| Control | Rule |
+|---|---|
+| Lookalike domains | Blocked at add, with a staff override (section 1): platform and third-party brand lookalikes alike (`krotri-mail.com`, `krotrimai1.com`, `paypal-billing.example`), by the reserved-names matcher on each label. |
+| Mixed-script IDN | Labels that fail the UTS #39 "moderately restrictive" profile are blocked the same way, with the same override. |
+| Newly registered domains | RDAP creation date under 30 days: staff hold on sending. If the registry gives no creation date (some ccTLDs), sending waits 7 days after binding or until staff release it. |
+| Trials | An org in its card-free trial can add and prove a domain and receive on it. Sending waits for the first settled payment. |
+| Plan send limits | Unchanged and per member; no warm-up bypass. |
+| Domain breaker | Section 3. A trip pauses the domain and opens a review. |
+| DMARC | A valid record at `p=quarantine` or `p=reject` is required before sending; `p=none` is refused. |
+| Counts and rates | A plan cap on bound domains (question 1); 10 pending domains and 5 adds per day per org. |
+| Staff review triggers | A lookalike override request, a newly registered domain, a transfer, a breaker trip, an org reaching its domain cap within 24 h of signup, and abuse reports to the platform's abuse mailbox that name a custom domain. Each opens a case in the existing staff queue. |
+
+Staff actions (hold, release, suspend sending, end a binding) need platform admin with
+step-up, are audited with the actor, org, domain and case reference, and never delete stored
+mail.
+
+**Later:** domain blocklist lookups (Spamhaus DBL needs a commercial licence), outbound content
+scoring, per-domain warm-up curves, RDAP expiry warnings, SES tenant isolation, BIMI, MTA-STS
+and TLS-RPT for customer domains, WKD for custom domains, catch-all, and Domain Connect.
+
+## 7. Lifecycle
+
+Nothing here deletes stored mail. Address rows are never deleted (KyPost's ledger rule), only
+disabled.
+
+| Event | Sending | Receiving | Addresses | Mail |
+|---|---|---|---|---|
+| **Holder removes the domain** (step-up, typed confirmation) | Stops at once; queued mail fails back to the sender | Refused (`550`) | Disabled. If the same org proves the domain again within 90 days and no other org bound it in between, the new binding records `predecessor_binding_id` and the rows are re-keyed to it | Kept |
+| **Proof lapses** (expiry, record deleted) | Paused; queued mail waits up to 5 days | Continues for 7 days, then refused; `removed` after 30 days | Kept active; usable again after the next good proof | Kept |
+| **Domain breaker or staff hold** | Paused | Continues | Unchanged | Kept |
+| **Plan downgrade below the domain cap** | Paused on the domains over the cap; the holder chooses which to keep | Continues for 30 days, then the domains over the cap become `removed` (notice at the start and 7 days before) | Unchanged until removal | Kept |
+| **No paid plan left** (cancelled, unpaid) | Stops | Follows the org's suspension and deletion rules; the bindings end with the org or become `removed` 30 days after the plan ends | Unchanged until removal | Kept |
+| **Org suspended** | Follows the existing org suspension | Follows the existing org suspension | Unchanged | Kept |
+| **Org deletion scheduled** (export window) | Stops | Follows the existing rule for the org's suite addresses | Unchanged until erasure | Exportable |
+| **Org erased** | — | — | Erased with the org | Erased with the org |
+
+At erasure the binding becomes `removed` and the SES identity is deleted; another org can then
+bind the domain with its own proof. The old org's rows are keyed by its binding ID, so nothing
+crosses over. The holder gets a notice by mail at lapse, at the end of the grace period, and
+before a removal takes effect. Every state change is in the org's audit log.
+
+## 8. Cross-cell and region
+
+- An org's domains live in its `home_region` cell, and only that cell's KyPost reconciles,
+  receives and sends for them. The feed shows each cell only the domains of the orgs it serves
+  (C5), and every way into KyPost refuses an org from another cell, custom domains included.
+- The SES identity is created in the SES region that serves the cell: `eu-central-1` for the
+  current EU cells. Hillsboro is the first US cell; its SES region is a build-time choice,
+  `us-west-2` (Oregon) being the nearest. The identity, configuration set and feedback topic all
+  belong to the cell.
+- The MX target is the cell's own name, `mx.<cell>.krotrimail.com`.
+- **Moving an org between cells** is the later audited move flow (H2, C4). For a custom domain
+  it must create the SES identity in the new region before switching, and the customer must
+  replace the three DKIM CNAMEs (Easy DKIM tokens are per region). The MX name changes to the
+  new cell. Until that flow exists, orgs with custom domains do not move.
+- **Cross-cell sign-in** (after launch) changes nothing here: a domain still follows its org's
+  cell.
+
+## 9. Build plan
+
+Every piece stays off in hosted builds until the last one is qualified. A platform setting
+`custom_domains_enabled` (staff, step-up, default off) gates the portal page, the add route
+and the reconcile loop. Single-tenant goldens must stay byte-identical. Each PR carries
+SQLite and PostgreSQL tests, mutation proofs for its safety properties and a Trust boundary
+section.
+
+| # | Repo | PR | Size | Depends on |
+|---|---|---|---|---|
+| I1 | KyIdentity | `org_domains` and `domain_claims` migration (new version), domain normaliser with pinned PSL, platform list, lookalike block with staff override (reserved-names matcher, audited), challenge, proof, 24 h scheduler, states, reclaim, refusal of sign-in emails on bound domains, email reset stopped on a binding change, plan cap and trial gate derived from `orgs.plan` (as #367 does), portal and staff APIs, audit, rate limits | L (~1,500 lines with tests) | — |
+| I2 | KyIdentity | `GET /api/suite/v1/org-domains` (KyPost only, filtered to the caller's cells, cursor and revision like `/api/suite/orgs`), `PUT /api/suite/v1/org-domains/{id}/mail-status` for SES status, and `native_address` and `sender_label` classification for custom domains | M (~700) | I1 |
+| P1 | KyPost | Feed consumer and per-cell domain registry keyed by binding ID; receiving profile, `RCPT TO` rules (including the feed-lag `451`), recipient resolution, implicit `postmaster@` and `abuse@`, with the C5 refusal tested for every credential type | M (~900) | I2 |
+| P2 | KyPost | SES reconcile loop (SESv2 identity with binding and cell tags, MAIL FROM, default configuration set, tag-checked delete), status report to I2, IAM policy in the cell docs | M (~800) | I2 |
+| P3 | KyPost | Addresses on custom domains through `native_address`, live TXT match, default `From`, sending gate (DMARC at `p=quarantine` or `p=reject`), send-as refusal on bound domains, domain attribution in `ses_messages`, domain breaker and staff lift | M (~900) | P1, P2 |
+| I3 | KyIdentity | Portal page: add, records, live per-record status (DMARC *Policy too weak*), remove; staff domain review queue and lookalike override grant and revoke | M (~900 with web tests and screenshots) | I1, I2 |
+| C1 | Cell config | `mx.<cell>.krotrimail.com` names, the AWS account per cell (question 13), the reconcile IAM role, SES quota alarms, a validating resolver for KyIdentity | S | — |
+| B1 | Billing | Plan table shows domain counts; no new plan field (KyIdentity derives the cap from `orgs.plan`) | S | I1 |
+| S1 | Site | FAQ change, below | S | Everything above, on release |
+
+**Order.** I1, then I2. P1 and P2 in parallel, then P3. I3 can start against I2's API.
+C1 runs alongside. Qualify end to end in a staging cell with a real test domain: proof, SES
+verification, send, receive, lapse, removal, breaker and transfer. Then staff turn on
+`custom_domains_enabled`, before Business plans open for sale.
+
+**Site FAQ, when it ships.** Replace "Not at launch" with:
+
+> **Can I use my own domain?** Yes, on every paid plan. Keep your domain and DNS where they
+> are. Add the domain in Krotri Account, copy the records we show into your DNS provider, and
+> we check them for you. Once they pass, you can receive and send as `you@yourdomain.com`.
+> Krotri doesn't sell domains or host DNS.
+
+## 10. Open questions for the owner
+
+1. **How many domains per plan?** *Recommended:* Personal 1, Couple 1, Family 2, Business 5,
+   and staff can raise Business on request.
+2. **Who manages domains?** *Recommended:* the account holder only, with step-up, for v1.
+   Business org admins later, when the org admin role exists.
+3. **What DMARC policy before sending?** *Recommended:* require a valid record, accept
+   `p=none` with a warning and suggest `p=quarantine`. **Owner changed this:** `p=quarantine`
+   or `p=reject` is required; see Owner answers.
+4. **Can a custom address be a member's primary mailbox address?** *Recommended:* not in v1.
+   The `@krotrimail.com` address stays the anchor; a custom address can be the default `From`.
+5. **DKIM: SES Easy DKIM, or keys Krotri generates (BYODKIM)?** *Recommended:* Easy DKIM. Krotri
+   holds no private key and SES rotates the keys. The cost is new CNAMEs if an org ever moves
+   between cells.
+6. **How long does receiving continue after a lapse?** *Recommended:* 7 days, then `550`, and
+   at once if RDAP shows the domain was registered again. During the grace, a new registrant
+   who leaves the MX pointing here would have their mail land in the old org, so keep it short.
+   Sending stops on the first definitive miss.
+7. **When can a domain move to another org?** *Recommended:* through the reclaim flow: when the
+   new org proves it and the old TXT value is gone, the old binding stops at once and ends after
+   72 h. If both values are present, staff decide.
+8. **What about newly registered domains?** *Recommended:* under 30 days old (RDAP), receiving
+   works but sending waits for staff review. With no creation date from the registry, sending
+   waits 7 days after binding or for staff.
+9. **Domains that look like other brands?** *Recommended:* refuse platform lookalikes outright,
+   and hold third-party brand matches for staff review. **Owner changed this:** all lookalikes
+   are blocked, with a staff override; see Owner answers.
+10. **Catch-all addresses?** *Recommended:* not in v1.
+11. **Subdomains?** *Recommended:* each needs its own proof. No other org may bind a subdomain
+    of a bound domain. A proved parent outranks another org's subdomain binding, through a
+    staff case.
+12. **When does Domain Connect come?** *Recommended:* after Business opens, for Cloudflare and
+    GoDaddy first.
+13. **One AWS account per cell from the start?** *Recommended:* yes, for cells that serve custom
+    domains. SES identities, SMTP credentials, quotas and reputation are per account and region,
+    so a separate account makes one cell's mistakes or compromise unable to touch another
+    cell's customer domains. The cost is one more account to run per cell.
+14. **Custom domains during the card-free trial?** *Recommended:* add, prove and receive during
+    the trial; sending waits for the first settled payment.
+15. **May members sign in with an address on their own custom domain?** *Recommended:* no, as
+    on suite domains. The domain's administrator controls that mailbox, so it could reset the
+    member's account. Members sign in with an outside address and send from the custom one.
+
+## Owner answers (2 Dec 2026)
+
+The owner answered all 15 questions in section 10. Thirteen are approved exactly as
+recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC):
+
+1. **Domains per plan:** Personal 1, Couple 1, Family 2, Business 5; staff can raise Business
+   on request.
+2. **Who manages domains:** the account holder only, with step-up, in v1. Business org admins
+   later, when the org admin role exists.
+3. **DMARC before sending (changed by the owner):** sending requires a valid DMARC record at
+   `p=quarantine` or `p=reject`. `p=none` is rejected; there is no warning-only path.
+4. **Custom address as primary mailbox address:** not in v1. The `@krotrimail.com` address
+   stays the anchor; a custom address can be the default `From`.
+5. **DKIM:** SES Easy DKIM.
+6. **Receiving after a lapse:** 7 days, then `550`, ending at once if RDAP shows the domain was
+   registered again. Sending stops on the first definitive miss.
+7. **Transfer to another org:** through the reclaim flow. When the old TXT value is gone, the old
+   binding stops at once and ends after 72 h. If both values are present, staff decide.
+8. **Newly registered domains:** under 30 days old (RDAP), sending waits for staff review. With
+   no creation date from the registry, sending waits 7 days after binding or for staff.
+9. **Lookalike domains (changed by the owner):** treated like lookalike addresses under the
+   reserved-names and impersonation rules: **blocked, with a staff override**. This covers
+   platform and third-party brand lookalikes alike; there is no hold-for-staff path.
+10. **Catch-all addresses:** not in v1.
+11. **Subdomains:** each needs its own proof. No other org may bind a subdomain of a bound
+    domain. A proved parent outranks another org's subdomain binding, through a staff case.
+12. **Domain Connect:** after Business opens, Cloudflare and GoDaddy first.
+13. **AWS accounts:** one AWS account per cell that serves custom domains, from the start.
+14. **Card-free trial:** add, prove and receive during the trial. Sending waits for the first
+    settled payment.
+15. **Sign-in on a custom domain:** no, as on suite domains. Members sign in with an outside
+    address and send from the custom one.
