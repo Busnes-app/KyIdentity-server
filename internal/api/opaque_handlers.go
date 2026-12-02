@@ -214,9 +214,9 @@ func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []by
 	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, sealed, time.Now().Add(opaqueLoginTTL))
 }
 
-// finish checks KE3 for a handle of purpose and names the account it proves, and the name
-// the client gave at start. opaque.ErrAuth covers a wrong password, an unknown account and a
-// used, expired or foreign handle alike.
+// finish checks KE3 for a handle of purpose and names the account it was started for (also
+// on a failed proof, for the audit) and the name the client gave. opaque.ErrAuth covers a
+// wrong password, an unknown account and a used, expired or foreign handle alike.
 func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (userID, account string, err error) {
 	row := crypto.HashSHA256(handle)
 	userID, account, sealed, err := p.store.TakeOpaqueLogin(row, purpose, time.Now())
@@ -228,10 +228,10 @@ func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (userID, accou
 	}
 	state, err := crypto.Open(p.key, "opaque_login", row, sealed)
 	if err != nil {
-		return "", account, err
+		return userID, account, err
 	}
 	if _, err := p.op.LoginFinish(state, ke3); err != nil || userID == "" {
-		return "", account, opaque.ErrAuth
+		return userID, account, opaque.ErrAuth
 	}
 	return userID, account, nil
 }

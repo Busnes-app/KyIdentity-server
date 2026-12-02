@@ -47,10 +47,10 @@ function parseLoginStart(value: unknown) {
 }
 
 /** Proves the password over OPAQUE for a step-up: the password never leaves the browser. */
-async function passwordProof(password: string): Promise<{ handle: string; ke3: string }> {
+async function passwordProof(password: string, operation: string): Promise<{ handle: string; ke3: string }> {
   let handle = '';
   const ke3 = await opaqueLogin(password, async (ke1) => {
-    const start = await apiJson('/api/auth/step-up/start', parseLoginStart, { method: 'POST', body: JSON.stringify({ ke1 }) });
+    const start = await apiJson('/api/auth/step-up/start', parseLoginStart, { method: 'POST', body: JSON.stringify({ ke1, operation }) });
     handle = start.handle;
     return start;
   });
@@ -69,7 +69,7 @@ export async function verifyStepUp(
   const check = () => { if (signal.aborted) throw new Error('cancelled'); };
   try {
     const { password, ...rest } = credentials;
-    const proof = password ? await passwordProof(password) : {};
+    const proof = password ? await passwordProof(password, rest.operation) : {};
     check();
     let reply = await apiJson('/api/auth/step-up', parseStepUpReply, {
       method: 'POST', body: JSON.stringify({ ...rest, ...proof }),

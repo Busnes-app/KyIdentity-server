@@ -159,7 +159,8 @@ func legacyPassword(t *testing.T, srv *Server, path string, body any, post func(
 	delete(fields, "password")
 	var refused *httptest.ResponseRecorder
 	ke3, err := testOpaque.Login([]byte(password), func(ke1 []byte) ([]byte, error) {
-		w := post("/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(ke1)})
+		op, _ := fields["operation"].(string)
+		w := post("/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(ke1), "operation": op})
 		if w.Code != http.StatusOK {
 			refused = w
 			return nil, errStopExchange

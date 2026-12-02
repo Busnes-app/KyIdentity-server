@@ -113,16 +113,17 @@ func TestForgotPasswordAuditsWhyNothingWasSent(t *testing.T) {
 	}
 }
 
-// Changing your own password: a malformed request or a new password the policy rejects
-// changes nothing, and the old password keeps working.
+// Changing your own password: a malformed record, or a password in any field (never read),
+// changes nothing and keeps the session.
 func TestChangePasswordRefusals(t *testing.T) {
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	const op = "POST /api/user/password"
-	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass}, f.grant(t, op)), 400, "invalid_request")
-	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass, "newPassword": "short"}, f.grant(t, op)), 400, "password_policy")
-	u := mustUser(t, f.store, f.user.ID)
-	if ok, err := auth.VerifyPassword(f.pass, u.PasswordHash); err != nil || !ok {
+	before := mustUser(t, f.store, f.user.ID)
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{}, f.grant(t, op)), 400, "invalid_request")
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{"registrationRecord": "AAAA"}, f.grant(t, op)), 400, "invalid_request")
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass, "newPassword": "a-long-enough-password"}, f.grant(t, op)), 400, "password_not_accepted")
+	if u := mustUser(t, f.store, f.user.ID); u.CredentialVersion != before.CredentialVersion || u.PasswordHash != before.PasswordHash {
 		t.Fatal("a refused change replaced the password")
 	}
 	if !sessionAlive(t, f.srv, f.cookie.Value) {

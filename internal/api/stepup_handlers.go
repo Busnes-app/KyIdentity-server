@@ -104,7 +104,8 @@ func stepUpPurpose(sessionID string) string { return "step_up:" + sessionID }
 func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opaqueProver) {
 	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
 	var req struct {
-		KE1 string `json:"ke1"`
+		KE1       string `json:"ke1"`
+		Operation string `json:"operation"` // optional: names the target in the audit
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields() // a password field is refused, never read
@@ -113,7 +114,7 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 	if err == nil {
 		ke1, err = opaqueB64.DecodeString(req.KE1)
 	}
-	if err != nil || len(ke1) == 0 {
+	if err != nil || len(ke1) == 0 || (req.Operation != "" && !validStepUpOperation(req.Operation)) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
@@ -130,7 +131,7 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	if locked || attempts == 0 {
-		h.stepUpLocked(w, r, "")
+		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
 		return
 	}
 	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID), ke1)
