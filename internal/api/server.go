@@ -235,7 +235,8 @@ func (s *Server) routes() *http.ServeMux {
 	s.registerKeyring(mux)
 	mux.Handle("POST /api/auth/logout", authM(http.HandlerFunc(authH.Logout)))
 	mux.Handle("GET /api/auth/me", authM(http.HandlerFunc(authH.Me)))
-	mux.Handle("POST /api/auth/step-up/start", authM(s.middleware.RateLimit("step_up", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.StepUpStart(w, r, prover) }))))
+	// Its own bucket: a step-up is two requests, and must not halve the allowance.
+	mux.Handle("POST /api/auth/step-up/start", authM(s.middleware.RateLimit("step_up_start", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.StepUpStart(w, r, prover) }))))
 	mux.Handle("POST /api/auth/step-up", authM(s.middleware.RateLimit("step_up", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.RequestStepUp(w, r, webauthnH, prover) }))))
 	mux.Handle("GET /api/auth/step-up/methods", authM(http.HandlerFunc(authH.StepUpMethods)))
 	mux.Handle("POST /api/auth/step-up/finish", authM(s.middleware.RateLimit("step_up_finish", 120, 2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.FinishStepUp(w, r, webauthnH) }))))
