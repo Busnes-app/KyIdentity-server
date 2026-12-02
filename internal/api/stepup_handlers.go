@@ -187,8 +187,9 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 	if err == nil && !hosted {
 		ke3, ke3Err = opaqueB64.DecodeString(req.KE3)
 	}
+	// A passkey-only step-up never authorizes a password change: that account has none.
 	if err != nil || ke3Err != nil || !validStepUpOperation(req.Operation) ||
-		(hosted && (req.Handle != "" || req.Method != "webauthn")) || (!hosted && (req.Handle == "" || len(ke3) == 0)) {
+		(hosted && (req.Handle != "" || req.Method != "webauthn" || stepUpOperation(req.Operation) == "POST /api/user/password")) || (!hosted && (req.Handle == "" || len(ke3) == 0)) {
 		http.Error(w, `{"error":"invalid_request","error_description":"A password proof and target operation are required"}`, 400)
 		return
 	}

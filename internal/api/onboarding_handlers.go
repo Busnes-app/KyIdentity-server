@@ -271,7 +271,12 @@ func (h *OnboardingHandler) ChangePasswordStart(op *opaque.Server) http.HandlerF
 			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		answer, err := registrationAnswer(op, h.store, h.encryptionKey, GetUserFromContext(r.Context()).ID, blinded)
+		user := GetUserFromContext(r.Context())
+		if !user.HasPassword {
+			writeNoPassword(w)
+			return
+		}
+		answer, err := registrationAnswer(op, h.store, h.encryptionKey, user.ID, blinded)
 		if errors.Is(err, opaque.ErrInput) {
 			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 			return
@@ -307,6 +312,12 @@ func (h *OnboardingHandler) ChangePassword(op *opaque.Server) http.HandlerFunc {
 			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 			return
 		}
+		// Changing replaces a password; it never gives a first one to an account without
+		// (a hosted passkey-only account, one whose legacy hash was wiped). A link does that.
+		if !user.HasPassword {
+			writeNoPassword(w)
+			return
+		}
 		// A constant, not the field: CodeQL treats any "Password…" value reaching the audit log as a secret.
 		details := map[string]any{"required": false}
 		if user.PasswordChangeRequired {
@@ -338,6 +349,9 @@ func passwordChangeRouteAllowed(method, path string) bool {
 }
 func passwordChangeOperationAllowed(operation string) bool {
 	return operation == "POST /api/user/password" || enrollmentOperationAllowed(operation)
+}
+func writeNoPassword(w http.ResponseWriter) {
+	writeAPIError(w, http.StatusConflict, "no_password", "This account has no password to change.")
 }
 func writePasswordChangeRequired(w http.ResponseWriter) {
 	writeAPIError(w, http.StatusForbidden, "password_change_required", "Choose a new password to continue.")
