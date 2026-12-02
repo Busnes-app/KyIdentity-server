@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -632,5 +633,45 @@ func TestConcurrentFirstOpensRecordMultiTenantMode(t *testing.T) {
 		if err := <-results; err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// TestRefusedStartProcess runs main() in the subprocess TestChangedSharedSettingExits starts.
+func TestRefusedStartProcess(t *testing.T) {
+	if os.Getenv("KYIDENTITY_TEST_RUN_MAIN") != "1" {
+		t.Skip("run by TestChangedSharedSettingExits")
+	}
+	os.Args = []string{"kyidentity"}
+	main()
+}
+
+// Run 6a P5: a replica whose shared setting changed by a plain environment edit exits with
+// its own code and one line naming the setting and the command that applies it, never the
+// value. Any other refusal keeps exit 1.
+func TestChangedSharedSettingExits(t *testing.T) {
+	if line, code := startRefusal(errors.New("x")); code != 1 || line != "Refusing to start: x" {
+		t.Fatalf("other refusal: %d %q", code, line)
+	}
+	replicaEnv(t)
+	if _, err := startCheck(t); err != nil {
+		t.Fatal("the first start refused:", err)
+	}
+	t.Setenv("RATE_LIMIT_EXEMPT_CIDRS", "192.0.2.0/24")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRefusedStartProcess$")
+	cmd.Env = append(os.Environ(), "KYIDENTITY_TEST_RUN_MAIN=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != exitReplicaConfig {
+		t.Fatalf("exit: %v\n%s", err, out)
+	}
+	var refusals []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.Contains(l, "Refusing to start") {
+			refusals = append(refusals, l)
+		}
+	}
+	if len(refusals) != 1 || !strings.Contains(refusals[0], "RATE_LIMIT_EXEMPT_CIDRS") ||
+		!strings.Contains(refusals[0], "kyidentity accept-replica-config") || strings.Contains(string(out), "192.0.2.0/24") {
+		t.Fatalf("refusal:\n%s", out)
 	}
 }
