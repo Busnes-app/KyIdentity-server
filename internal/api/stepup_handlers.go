@@ -206,18 +206,17 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		http.Error(w, `{"error":"enrollment_required"}`, 403)
 		return
 	}
-	// A password proof was counted against the lockout at StepUpStart, where its lock
-	// check ran: OPAQUE lets the client learn a guess's result from that answer alone.
-	if hosted {
-		locked, err := h.store.IsAccountLocked(user.ID, h.middleware.rateLimitIP(r))
-		if err != nil {
-			stepUpInternalError(w)
-			return
-		}
-		if locked {
-			h.stepUpLocked(w, r, stepUpOperation(req.Operation))
-			return
-		}
+	// A password proof was counted against the lockout at StepUpStart. The lock is checked
+	// again here, for every step-up: a handle opened before a lockout must not fund a
+	// second-factor guess after it.
+	locked, err := h.store.IsAccountLocked(user.ID, h.middleware.rateLimitIP(r))
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if locked {
+		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
+		return
 	}
 	var valid bool
 	if !hosted {

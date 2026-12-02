@@ -178,3 +178,31 @@ func TestPasswordChangeNeedsAPassword(t *testing.T) {
 		t.Errorf("passkey step-up for another operation refused as malformed: %d %s", w.Code, w.Body)
 	}
 }
+
+// A step-up handle opened before the account locked must not fund a second-factor guess
+// after it: RequestStepUp checks the lockout itself, as it did before OPAQUE.
+func TestStepUpFinishHonoursALaterLockout(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	secret := enrolTOTP(t, f)
+	upgradeFixturePassword(t, f.srv, f.user.Username, f.pass)
+	const op = "DELETE /api/user/passkeys/x"
+	var handle string
+	ke3, err := testOpaque.Login([]byte(f.pass), func(ke1 []byte) ([]byte, error) {
+		w := f.post(t, "/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(ke1), "operation": op}, "")
+		var out struct{ Handle, KE2 string }
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("step-up/start: %d %s", w.Code, w.Body)
+		}
+		handle = out.Handle
+		return opaqueB64.DecodeString(out.KE2)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordFailures(t, f, store.MaxFailedLogins) // wrong second factors lock the account everywhere
+	w := f.post(t, "/api/auth/step-up", map[string]string{"handle": handle, "ke3": opaqueB64.EncodeToString(ke3), "method": "totp", "code": testTOTPCode(t, secret), "operation": op}, "")
+	if w.Code != http.StatusTooManyRequests || bytes.Contains(w.Body.Bytes(), []byte("stepUpToken")) {
+		t.Fatalf("a pre-lock handle after the lockout: %d %s", w.Code, w.Body)
+	}
+}
