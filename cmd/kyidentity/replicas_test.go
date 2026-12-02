@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,8 +256,13 @@ func TestConcurrentRestartsLeaveALiveLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	beforeFirstRunWrite = func() { once.Do(func() { close(held); <-release }) }
+	var calls atomic.Int32 // not sync.Once: its Do would hold the second start too
+	beforeFirstRunWrite = func() {
+		if calls.Add(1) == 1 {
+			close(held)
+			<-release
+		}
+	}
 	t.Cleanup(func() { beforeFirstRunWrite = func() {} })
 	first := make(chan error, 1)
 	go func() { first <- bootstrapOnStart(stores[0], "admin", "", dir, "https://id.example.test", false) }()
