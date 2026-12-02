@@ -354,7 +354,9 @@ while the others wait.
 Every connection requires a writable primary (`target_session_attrs=read-write` unless the
 URL sets another value), connects within 5 s and by default is replaced after 5 min, so the
 pool follows a failover. `/readyz` fails while the database is unreachable or read-only and
-recovers without a restart. Statements wait at most 5 s for a lock, and a transaction left
+recovers without a restart. It checks the database on one connection of its own, so a full
+pool or a long lock wait leaves it ready (busy, not unready). When it recovers after a failure, the server drops
+every idle pooled connection, so requests reconnect to the new primary. Statements wait at most 5 s for a lock, and a transaction left
 idle for 30 s is ended by the server.
 
 For a primary with a standby, name both in the URL (`postgres://user:pw@db1:5432,db2:5432/kyidentity`)
@@ -368,8 +370,10 @@ or use one address that always reaches the primary. Two rules keep a failover sa
   host in the URL, so an old primary that restarts on its own would be used again, with
   stale data. Whatever promotes the standby must also fence or rebuild the old primary.
 
-PostgreSQL can run independent organisations’ write transactions concurrently. Writers for
-one organisation still wait for each other across replicas. Install-wide changes and sweeps
+PostgreSQL can run independent organisations’ write transactions concurrently. Sign-ins
+(sessions, authorization codes, tokens and refresh rotation) of different people in one
+organisation also run side by side; other writers for one organisation still wait for each
+other across replicas. Install-wide changes and sweeps
 still exclude organisation writes; this includes billing lifecycle transitions and changes to
 shared app policy. An older replica also takes the install-wide lock, so a rolling upgrade
 preserves ordering but cannot remove all global contention until every replica is upgraded.
@@ -390,10 +394,12 @@ statement pools. They require a PostgreSQL URL. Leave them unset to keep the def
 | `KYIDENTITY_DB_CONN_MAX_LIFETIME` | Maximum reuse lifetime per connection. Use a Go duration such as `5m`, or `0` for no lifetime limit. | `5m`. |
 | `KYIDENTITY_DB_CONN_MAX_IDLE_TIME` | Maximum time a connection may be kept idle. Use a Go duration such as `1m`, or `0` for no idle-time limit. | `0`. |
 
-If the deployment already connects through **session-mode PgBouncer**, keep **replicas × per-replica open budget ≤ the database
+Each process also opens one more connection, for `/readyz` only, outside this budget.
+
+If the deployment already connects through **session-mode PgBouncer**, keep **replicas × (per-replica open budget + 1) ≤ the database
 pool size**. Count overlapping replicas during rollout, one-off commands, and any other
-clients sharing that pool. For example, three replicas against 15 available slots can set
-`KYIDENTITY_DB_MAX_OPEN_CONNS=5` each (2 writer, 2 read, 1 atomic) only if no fourth replica
+clients sharing that pool. For example, three replicas against 18 available slots can set
+`KYIDENTITY_DB_MAX_OPEN_CONNS=5` each (2 writer, 2 read, 1 atomic, plus readiness) only if no fourth replica
 or other client takes a slot. Otherwise leave headroom or roll without overlap. An idle
 application connection can still occupy a PgBouncer server slot in session mode.
 
@@ -412,7 +418,8 @@ open, in-use and idle connections, pool wait counters and closures for each Post
 pool. With admission enabled it also reports active permits, queued requests and
 rejections that returned `database_busy`. Writer-lock attempt and elapsed-time counters
 (and slow-wait logs) use fixed caller and scope labels. `shared_and_org` includes the
-shared barrier and the org keys in the same SQL call; neither value is a breakdown of
+shared barrier and the org keys in the same SQL call, and `shared_and_user` (caller
+`sign_in`) the barrier, the user's org key in shared mode and the principal keys; neither value is a breakdown of
 server-side lock wait alone. No label contains an org, user, SQL string or credential.
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
 
