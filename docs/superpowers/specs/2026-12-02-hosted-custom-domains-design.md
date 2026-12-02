@@ -1,8 +1,9 @@
 # Hosted custom email domains, design
 
 Date: 2026-12-02. **Status: approved by owner, 2 Dec 2026. Nothing here is built yet.** The
-owner made the product decisions below and approved every recommended answer in
-[Owner answers](#owner-answers-2-dec-2026).
+owner made the product decisions below and answered every open question in
+[Owner answers](#owner-answers-2-dec-2026): 13 as recommended, and Q3 (DMARC) and Q9
+(lookalike domains) changed.
 
 **Owner decisions, 2 Dec:**
 
@@ -107,9 +108,21 @@ U-label to the customer.
 - a subdomain of a domain bound to another org. A parent of another org's bound subdomain
   is not refused: the parent's owner controls the child's DNS, so its proof opens a staff case
   for the child binding (section 1, Reclaim);
-- a skeleton or brand match against the platform list (the reserved-names matcher, UTS #39
-  skeletons, run on each label). Third-party brand matches are a staff hold, not a refusal
-  (section 6).
+- a lookalike: any label that the reserved-names matcher blocks (protected brands anywhere in
+  the label, brand plus role, digit and leet swaps, UTS #39 confusable skeletons), platform and
+  third-party brands alike, and any label that fails the UTS #39 "moderately restrictive"
+  mixed-script profile. Owner decision (Q9): lookalike domains are treated like lookalike
+  addresses, so they are **blocked, with a staff override** (below).
+
+**Staff override for lookalikes.** It works like a reserved-names exception. Stepped-up platform
+staff grant it for one exact A-label and one org, after verifying the legitimate claim, with a
+reason and a case reference. It names the matched rule IDs. It expires after 7 days unless an
+add consumes it, and a consumed override belongs to that binding only: a removal, a new
+binding, a different org or a new rule match needs fresh approval. Grant, use and revoke are in
+the transactional audit. No customer or integration token can grant one. It never overrides
+the platform list above (exact platform domains and their subdomains), a binding held by
+another org, the proof, the plan cap or any other refusal. It covers the domain name only: the
+org's sender labels on that domain still need their own reserved-names exceptions.
 
 The response does not say which rule refused. MX records already show whose mail a domain
 uses, so `domain_unavailable` gives away nothing an outsider cannot learn from DNS. A domain
@@ -191,7 +204,7 @@ status. Everything goes on the customer's own DNS.
 | Receiving | `<domain>` MX | `10 mx.<cell>.krotrimail.com.` | Receiving works only when it points here; not a sending gate |
 | DKIM | `<t1>._domainkey.<domain>` (three) CNAME | `<t1>.dkim.amazonses.com.` | Sending: SES reports DKIM success |
 | Bounce domain (MAIL FROM) | `kbounce.<domain>` MX and TXT | `10 feedback-smtp.<ses-region>.amazonses.com.` and `v=spf1 include:amazonses.com -all` | Recommended; gives aligned SPF |
-| DMARC | `_dmarc.<domain>` TXT | A valid record. Suggested: `v=DMARC1; p=quarantine; adkim=r; aspf=r` | Sending: a valid record must exist |
+| DMARC | `_dmarc.<domain>` TXT | A valid record at `p=quarantine` or `p=reject`, for example `v=DMARC1; p=quarantine; adkim=r; aspf=r` | Sending: required; `p=none` is refused |
 
 **Mail clients.** No discovery records in v1. Clients use the cell's own host name, as the
 tenancy design already says for IMAP and submission. RFC 6186 and RFC 8314 SRV records would
@@ -208,9 +221,12 @@ CNAMEs, so Krotri never holds a customer private key and a rotation needs no cus
 KyPost's own DKIM code stays for self-hosted direct delivery. The token names come from SES
 (section 3) and are not secret.
 
-**DMARC.** Sending needs a parseable record at `_dmarc.<domain>` (or an inherited
-organisational-domain record). `p=none` is accepted with a warning and the suggestion above;
-the owner's choice is question 3. The page never edits it.
+**DMARC.** Owner decision (Q3): sending needs a valid record whose effective policy is
+`p=quarantine` or `p=reject`. `p=none` is refused, with no warning-only path. The effective
+policy is the domain's own `_dmarc` record, or, when it has none, the organisational domain's
+`sp=` (else `p=`). The record must parse, appear exactly once, and have no `pct` below 100.
+The page shows *Policy too weak* for `p=none` and *Missing* or *Invalid* otherwise. It never
+edits the record.
 
 **MX.** `mx.<cell>.krotrimail.com` is a stable per-cell name under Krotri's own zone, so the
 cell can change hosts without a customer edit. An MX set that also lists other hosts is shown
@@ -266,8 +282,9 @@ checked again at dispatch:
    one of KyPost's `KY_CELLS`, and KyPost's own live TXT match is under 5 minutes old
    (section 1);
 2. SES reports the identity verified with DKIM `SUCCESS`;
-3. a valid DMARC record was seen in the last 24 h;
-4. no domain, org, account or cell pause applies, and no staff hold is open (section 6);
+3. a valid DMARC record at `p=quarantine` or `p=reject` was seen in the last 24 h;
+4. no domain, org, account or cell pause applies, and no staff hold is open (newly registered
+   domain, section 6);
 5. the plan allows the domain and the org has a settled payment (sections 6 and 7).
 
 When a condition fails, queued messages wait and retry, as a lapsed self-hosted proof does
@@ -343,8 +360,8 @@ verified domain an org may use role local parts (`support@`, `info@`, `billing@`
 and the platform's brand list does not reserve local parts. The org's own additions still
 apply. Sender **labels** keep the brand and impersonation checks on every domain, so
 `PayPal Support <help@acme.example>` is refused while `Acme Support` is allowed. A domain that
-itself matched a brand went through staff review at add (section 6), and only an exact staff
-exception lets its label use that brand.
+itself matched a brand needed a staff override to be added (section 1). Only a separate exact
+reserved-names exception lets a sender label use that brand.
 
 **Mailbox address and aliases.** The KyIdentity mailbox address (the member's primary
 `@krotrimail.com` address) does not change, and it stays the routing anchor that survives a
@@ -386,16 +403,15 @@ limits are the main control: 20 messages per hour and 100 recipients per day per
 
 | Control | Rule |
 |---|---|
-| Platform lookalikes | Refused at add: a skeleton or brand match to a platform domain or brand, under any TLD (`krotri-mail.com`, `krotrimai1.com`). |
-| Third-party brands | The reserved-names matcher runs on each label. A match (`paypal-billing.example`) is a **staff hold**: receiving works, sending stays off until staff approve with a case reference. |
-| Mixed-script IDN | Labels that fail the UTS #39 "moderately restrictive" profile are held for staff. |
+| Lookalike domains | Blocked at add, with a staff override (section 1): platform and third-party brand lookalikes alike (`krotri-mail.com`, `krotrimai1.com`, `paypal-billing.example`), by the reserved-names matcher on each label. |
+| Mixed-script IDN | Labels that fail the UTS #39 "moderately restrictive" profile are blocked the same way, with the same override. |
 | Newly registered domains | RDAP creation date under 30 days: staff hold on sending. If the registry gives no creation date (some ccTLDs), sending waits 7 days after binding or until staff release it. |
 | Trials | An org in its card-free trial can add and prove a domain and receive on it. Sending waits for the first settled payment. |
 | Plan send limits | Unchanged and per member; no warm-up bypass. |
 | Domain breaker | Section 3. A trip pauses the domain and opens a review. |
-| DMARC | A valid record is required before sending. |
+| DMARC | A valid record at `p=quarantine` or `p=reject` is required before sending; `p=none` is refused. |
 | Counts and rates | A plan cap on bound domains (question 1); 10 pending domains and 5 adds per day per org. |
-| Staff review triggers | Brand or IDN hold, a newly registered domain, a transfer, a breaker trip, an org reaching its domain cap within 24 h of signup, and abuse reports to the platform's abuse mailbox that name a custom domain. Each opens a case in the existing staff queue. |
+| Staff review triggers | A lookalike override request, a newly registered domain, a transfer, a breaker trip, an org reaching its domain cap within 24 h of signup, and abuse reports to the platform's abuse mailbox that name a custom domain. Each opens a case in the existing staff queue. |
 
 Staff actions (hold, release, suspend sending, end a binding) need platform admin with
 step-up, are audited with the actor, org, domain and case reference, and never delete stored
@@ -453,12 +469,12 @@ section.
 
 | # | Repo | PR | Size | Depends on |
 |---|---|---|---|---|
-| I1 | KyIdentity | `org_domains` and `domain_claims` migration (new version), domain normaliser with pinned PSL, platform list, challenge, proof, 24 h scheduler, states, reclaim, refusal of sign-in emails on bound domains, email reset stopped on a binding change, plan cap and trial gate derived from `orgs.plan` (as #367 does), portal and staff APIs, audit, rate limits | L (~1,500 lines with tests) | — |
+| I1 | KyIdentity | `org_domains` and `domain_claims` migration (new version), domain normaliser with pinned PSL, platform list, lookalike block with staff override (reserved-names matcher, audited), challenge, proof, 24 h scheduler, states, reclaim, refusal of sign-in emails on bound domains, email reset stopped on a binding change, plan cap and trial gate derived from `orgs.plan` (as #367 does), portal and staff APIs, audit, rate limits | L (~1,500 lines with tests) | — |
 | I2 | KyIdentity | `GET /api/suite/v1/org-domains` (KyPost only, filtered to the caller's cells, cursor and revision like `/api/suite/orgs`), `PUT /api/suite/v1/org-domains/{id}/mail-status` for SES status, and `native_address` and `sender_label` classification for custom domains | M (~700) | I1 |
 | P1 | KyPost | Feed consumer and per-cell domain registry keyed by binding ID; receiving profile, `RCPT TO` rules (including the feed-lag `451`), recipient resolution, implicit `postmaster@` and `abuse@`, with the C5 refusal tested for every credential type | M (~900) | I2 |
 | P2 | KyPost | SES reconcile loop (SESv2 identity with binding and cell tags, MAIL FROM, default configuration set, tag-checked delete), status report to I2, IAM policy in the cell docs | M (~800) | I2 |
-| P3 | KyPost | Addresses on custom domains through `native_address`, live TXT match, default `From`, sending gate, send-as refusal on bound domains, domain attribution in `ses_messages`, domain breaker and staff lift | M (~900) | P1, P2 |
-| I3 | KyIdentity | Portal page: add, records, live per-record status, remove; staff domain review queue | M (~900 with web tests and screenshots) | I1, I2 |
+| P3 | KyPost | Addresses on custom domains through `native_address`, live TXT match, default `From`, sending gate (DMARC at `p=quarantine` or `p=reject`), send-as refusal on bound domains, domain attribution in `ses_messages`, domain breaker and staff lift | M (~900) | P1, P2 |
+| I3 | KyIdentity | Portal page: add, records, live per-record status (DMARC *Policy too weak*), remove; staff domain review queue and lookalike override grant and revoke | M (~900 with web tests and screenshots) | I1, I2 |
 | C1 | Cell config | `mx.<cell>.krotrimail.com` names, the AWS account per cell (question 13), the reconcile IAM role, SES quota alarms, a validating resolver for KyIdentity | S | — |
 | B1 | Billing | Plan table shows domain counts; no new plan field (KyIdentity derives the cap from `orgs.plan`) | S | I1 |
 | S1 | Site | FAQ change, below | S | Everything above, on release |
@@ -482,9 +498,8 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
 2. **Who manages domains?** *Recommended:* the account holder only, with step-up, for v1.
    Business org admins later, when the org admin role exists.
 3. **What DMARC policy before sending?** *Recommended:* require a valid record, accept
-   `p=none` with a warning and suggest `p=quarantine`. Requiring `quarantine` breaks customers
-   whose other senders are not aligned, and it does not limit abuse, because an abuser controls
-   their own record.
+   `p=none` with a warning and suggest `p=quarantine`. **Owner changed this:** `p=quarantine`
+   or `p=reject` is required; see Owner answers.
 4. **Can a custom address be a member's primary mailbox address?** *Recommended:* not in v1.
    The `@krotrimail.com` address stays the anchor; a custom address can be the default `From`.
 5. **DKIM: SES Easy DKIM, or keys Krotri generates (BYODKIM)?** *Recommended:* Easy DKIM. Krotri
@@ -501,7 +516,8 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
    works but sending waits for staff review. With no creation date from the registry, sending
    waits 7 days after binding or for staff.
 9. **Domains that look like other brands?** *Recommended:* refuse platform lookalikes outright,
-   and hold third-party brand matches for staff review.
+   and hold third-party brand matches for staff review. **Owner changed this:** all lookalikes
+   are blocked, with a staff override; see Owner answers.
 10. **Catch-all addresses?** *Recommended:* not in v1.
 11. **Subdomains?** *Recommended:* each needs its own proof. No other org may bind a subdomain
     of a bound domain. A proved parent outranks another org's subdomain binding, through a
@@ -520,14 +536,15 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
 
 ## Owner answers (2 Dec 2026)
 
-The owner approved all 15 recommendations in section 10, exactly as recommended:
+The owner answered all 15 questions in section 10. Thirteen are approved exactly as
+recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC):
 
 1. **Domains per plan:** Personal 1, Couple 1, Family 2, Business 5; staff can raise Business
    on request.
 2. **Who manages domains:** the account holder only, with step-up, in v1. Business org admins
    later, when the org admin role exists.
-3. **DMARC before sending:** a valid record is required; `p=none` is accepted with a warning,
-   and the page suggests `p=quarantine`.
+3. **DMARC before sending (changed by the owner):** sending requires a valid DMARC record at
+   `p=quarantine` or `p=reject`. `p=none` is rejected; there is no warning-only path.
 4. **Custom address as primary mailbox address:** not in v1. The `@krotrimail.com` address
    stays the anchor; a custom address can be the default `From`.
 5. **DKIM:** SES Easy DKIM.
@@ -537,8 +554,9 @@ The owner approved all 15 recommendations in section 10, exactly as recommended:
    binding stops at once and ends after 72 h. If both values are present, staff decide.
 8. **Newly registered domains:** under 30 days old (RDAP), sending waits for staff review. With
    no creation date from the registry, sending waits 7 days after binding or for staff.
-9. **Brand lookalikes:** platform lookalikes are refused outright; third-party brand matches are
-   held for staff review.
+9. **Lookalike domains (changed by the owner):** treated like lookalike addresses under the
+   reserved-names and impersonation rules: **blocked, with a staff override**. This covers
+   platform and third-party brand lookalikes alike; there is no hold-for-staff path.
 10. **Catch-all addresses:** not in v1.
 11. **Subdomains:** each needs its own proof. No other org may bind a subdomain of a bound
     domain. A proved parent outranks another org's subdomain binding, through a staff case.
