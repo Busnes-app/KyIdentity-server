@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -113,5 +114,67 @@ func TestStepUpProofIsBoundToItsOperation(t *testing.T) {
 	w := f.post(t, "/api/auth/step-up", map[string]string{"handle": handle, "ke3": opaqueB64.EncodeToString(ke3), "operation": "DELETE /api/user/account"}, "")
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("a proof for one operation granted another: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Changing a password replaces one the account holds; it never gives a first password to
+// an account without one, such as a hosted passkey-only account (whose step-up is a passkey
+// alone) or one whose legacy hash was wiped. A link sets a first password.
+func TestPasswordChangeNeedsAPassword(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := newUser(t, db, "user")
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE users SET password_hash='' WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	cookie := newSession(t, db, u, time.Now().Add(time.Hour))
+	var context string
+	record, err := testOpaque.Register([]byte("a-first-password-1"), func(req []byte) ([]byte, error) {
+		w := adminRequestNoStepUp(t, srv, http.MethodPost, "/api/user/password/start", cookie, `{"registrationRequest":"`+opaqueB64.EncodeToString(req)+`"}`)
+		if w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("no_password")) {
+			t.Errorf("password/start without a password: %d %s", w.Code, w.Body)
+		}
+		ctx, err := registrationContext(srv.cfg.EncryptionKey, u.ID, 1)
+		context = ctx
+		if err != nil {
+			return nil, err
+		}
+		return srv.opaque.RegistrationResponse(store.OpaqueCredentialID(u.ID, 1), req)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"registrationRecord": opaqueB64.EncodeToString(record), "registrationContext": context})
+	if w := adminRequest(t, srv, http.MethodPost, "/api/user/password", cookie, string(body)); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("no_password")) {
+		t.Errorf("password change without a password: %d %s", w.Code, w.Body)
+	}
+	// The store refuses it too, whatever a handler decides.
+	sess := &store.Session{ID: "no-password-session", UserID: u.ID, SessionTokenHash: "no-password-hash", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := db.CreateSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Org(u.Org()).ChangePassword(u.ID, sess.ID, 1, 1, record, nil); err != store.ErrNotFound {
+		t.Errorf("store change without a password: %v", err)
+	}
+	if got, _, _ := db.OpaqueRecord(u.ID); got != nil {
+		t.Fatal("an account without a password got one through the change route")
+	}
+	// A hosted passkey-only account's step-up is a passkey alone: never for a password change.
+	if _, err := raw.Exec(`UPDATE users SET hosted_passkey=TRUE WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	stepUp := func(op string) *httptest.ResponseRecorder {
+		return adminRequestNoStepUp(t, srv, http.MethodPost, "/api/auth/step-up", cookie, `{"method":"webauthn","operation":"`+op+`"}`)
+	}
+	if w := stepUp("POST /api/user/password"); w.Code != http.StatusBadRequest || !bytes.Contains(w.Body.Bytes(), []byte("invalid_request")) {
+		t.Errorf("passkey step-up for a password change: %d %s", w.Code, w.Body)
+	}
+	if w := stepUp("POST /api/user/passkeys/register/finish"); bytes.Contains(w.Body.Bytes(), []byte("invalid_request")) {
+		t.Errorf("passkey step-up for another operation refused as malformed: %d %s", w.Code, w.Body)
 	}
 }

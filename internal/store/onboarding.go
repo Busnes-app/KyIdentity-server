@@ -207,7 +207,9 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 	return o.s.auditedTxInOrg("", o.org, audit, func(tx *sql.Tx) error {
 		// The session that proved itself must still be live under the write lock: a request
 		// held open past a reset or revocation must not overwrite the recovered password.
+		// A change replaces a password the account holds; it never adds a first one.
 		res, err := tx.Exec(`UPDATE users SET password_change_required=FALSE, updated_at=? WHERE org_id=? AND id=? AND status='active' AND NOT pending
+ AND (password_hash<>'' OR EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id))
  AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires_at>?)`, now, o.org, userID, keepSessionID, userID, now)
 		if err != nil {
 			return err
