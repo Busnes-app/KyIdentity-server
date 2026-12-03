@@ -526,17 +526,28 @@ func (s *Store) RemoveOrgDomain(ctx context.Context, org, userID, id string, act
 	if err := endBindingTx(tx, org, id, now); err != nil {
 		return err
 	}
+	if err := settleTx(tx, org, id); err != nil {
+		return err
+	}
 	if err := domainAudit(tx, org, id, "custom_domain.removed", actor, map[string]any{"domain": domain}, now); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
+// endBindingTx ends a binding. A release that expires keeps release_at on the row, which
+// is what makes a later claimant meet the released holder's record (bindTx); a staff
+// decision or the holder's own removal settles the domain and clears it (settleTx).
 func endBindingTx(tx *sql.Tx, org, id string, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE org_domains SET state='removed',ended_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id)
+	return err
+}
+
+func settleTx(tx *sql.Tx, org, id string) error {
+	_, err := tx.Exec(`UPDATE org_domains SET release_at=NULL WHERE org_id=? AND id=?`, org, id)
 	return err
 }
 
@@ -1070,7 +1081,8 @@ func (p *PlatformStore) RevokeDomainOverride(ctx context.Context, staff OrgID, i
 }
 
 // EndDomainBinding is staff ending a binding after review (a transfer with evidence, a
-// both-proofs case, abuse). The org's mail and addresses are untouched.
+// both-proofs case, abuse), or settling a domain whose released holder put its record
+// back, so a claimant can bind. The org's mail and addresses are untouched.
 func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, reason, caseRef string, actor *AuditEvent) error {
 	if len(strings.TrimSpace(reason)) == 0 || len(reason) > 512 || len(strings.TrimSpace(caseRef)) == 0 || len(caseRef) > 128 {
 		return InputError("reason and case_reference are required")
@@ -1083,8 +1095,9 @@ func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, r
 	if err := verifyNameStaffTx(tx, staff, actor); err != nil {
 		return err
 	}
-	var org, domain string
-	err = tx.QueryRow(`SELECT org_id,domain FROM org_domains WHERE id=? AND state<>'removed'`, id).Scan(&org, &domain)
+	// A live binding, or one a release ended whose dispute staff now settle.
+	var org, domain, state string
+	err = tx.QueryRow(`SELECT org_id,domain,state FROM org_domains WHERE id=? AND (state<>'removed' OR release_at IS NOT NULL)`, id).Scan(&org, &domain, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -1092,7 +1105,12 @@ func (p *PlatformStore) EndDomainBinding(ctx context.Context, staff OrgID, id, r
 		return err
 	}
 	now := time.Now().UTC()
-	if err := endBindingTx(tx, org, id, now); err != nil {
+	if state != DomainRemoved {
+		if err := endBindingTx(tx, org, id, now); err != nil {
+			return err
+		}
+	}
+	if err := settleTx(tx, org, id); err != nil {
 		return err
 	}
 	for _, o := range []string{staff.id, org} {
