@@ -533,3 +533,68 @@ func TestLegacyLockedStartHandleAfterAReset(t *testing.T) {
 		t.Fatal("the reset record was replaced")
 	}
 }
+
+// A mailed code proves the verified address it went to: once the address changes (and so
+// loses its verification), the pending upgrade commits no credential and no session.
+func TestLegacyCodeEndsWhenTheAddressChanges(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	verifyEmail(t, f.srv, f.user)
+	next := mailedCodes(t, f.srv)
+	openLegacyWindow(t, f.srv)
+	upgrade, w := codeStep(t, f.srv, "198.51.100.1", f.user.Username, f.pass)
+	if upgrade == "" {
+		t.Fatalf("no code step: %d %s", w.Code, w.Body)
+	}
+	code := regexp.MustCompile(`\b\d{8}\b`).FindString(next().body)
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	// The code's audit row is written after the mail, so the raw writer may wait for it.
+	for i := 0; ; i++ {
+		if _, err = raw.Exec(`UPDATE users SET email='moved@stepup.test', email_verified_at=NULL WHERE id=?`, f.user.ID); err == nil || i == 50 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = anonPostFrom(t, f.srv, "198.51.100.1", "/api/auth/opaque/legacy/verify", map[string]string{"upgrade": upgrade, "code": code})
+	if w.Code == http.StatusOK || slices.ContainsFunc(w.Result().Cookies(), func(c *http.Cookie) bool { return c.Name == "kyidentity_session" && c.Value != "" }) {
+		t.Fatalf("a code to the old address upgraded the account: %d %s", w.Code, w.Body)
+	}
+	assertNotUpgraded(t, f.srv, f.user.ID, "after the address changed")
+}
+
+// legacy/finish answers an unknown, replayed or expired start handle as a wrong password.
+func TestLegacyFinishRefusesDeadHandles(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	enrolTOTP(t, f)
+	openLegacyWindow(t, f.srv)
+	handle, _, salt := legacyStart(t, f.srv, "198.51.100.1", f.user.Username, f.pass)
+	if w := legacyFinish(t, f.srv, "198.51.100.1", strings.Repeat("ab", 32), salt, f.pass); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown handle: %d %s", w.Code, w.Body)
+	}
+	if w := legacyFinish(t, f.srv, "198.51.100.1", handle, salt, f.pass); w.Code != http.StatusOK {
+		t.Fatalf("live handle: %d %s", w.Code, w.Body)
+	}
+	if w := legacyFinish(t, f.srv, "198.51.100.1", handle, salt, f.pass); w.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed handle: %d %s", w.Code, w.Body)
+	}
+	expired, _, _ := legacyStart(t, f.srv, "198.51.100.2", f.user.Username, f.pass)
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE opaque_logins SET expires_at=1`); err != nil {
+		t.Fatal(err)
+	}
+	if w := legacyFinish(t, f.srv, "198.51.100.2", expired, salt, f.pass); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expired handle: %d %s", w.Code, w.Body)
+	}
+}

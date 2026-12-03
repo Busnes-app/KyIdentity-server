@@ -94,6 +94,7 @@ type legacyTicket struct {
 	Next     int64  `json:"n"`
 	Record   string `json:"r,omitempty"`
 	Code     string `json:"c,omitempty"`
+	Email    string `json:"m,omitempty"` // the verified address a code went to
 	Expires  int64  `json:"e"`
 }
 
@@ -125,7 +126,7 @@ func (l *legacyUpgrades) pending(sealed, userID string) (*store.LegacyUpgrade, b
 	if err != nil {
 		return nil, false
 	}
-	return &store.LegacyUpgrade{Verifier: t.Verifier, Version: opaque.Version, Next: t.Next, Record: record}, true
+	return &store.LegacyUpgrade{Verifier: t.Verifier, Email: t.Email, Version: opaque.Version, Next: t.Next, Record: record}, true
 }
 
 func legacyClosed(w http.ResponseWriter) {
@@ -364,7 +365,7 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 			stepUpInternalError(w)
 			return
 		}
-		t.Code = crypto.HashSHA256(t.User + ":" + code)
+		t.Code, t.Email = crypto.HashSHA256(t.User+":"+code), user.Email
 		sealed, err := h.legacy.seal(t)
 		if err != nil {
 			stepUpInternalError(w)
@@ -413,7 +414,7 @@ func (h *AuthHandler) LegacyVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, ok := h.legacy.openTicket(req.Upgrade)
-	if !ok || t.Code == "" {
+	if !ok || t.Code == "" || t.Email == "" {
 		legacyTicketInvalid(w)
 		return
 	}
@@ -426,6 +427,12 @@ func (h *AuthHandler) LegacyVerify(w http.ResponseWriter, r *http.Request) {
 	source := h.middleware.rateLimitIP(r)
 	if user == nil || pending == nil {
 		legacyTicketInvalid(w)
+		return
+	}
+	// The code proved the address it went to; a changed or unverified address ends it. The
+	// commit checks again inside its transaction.
+	if user.Email != t.Email || user.EmailVerifiedAt == nil {
+		writeCredentialChanged(w)
 		return
 	}
 	accountLocked, err := h.store.IsAccountLocked(user.ID, "")

@@ -22,6 +22,9 @@ import (
 // LegacyKeyLabel derives K from the encryption key.
 const LegacyKeyLabel = "kyidentity:legacy-verifier:v1"
 
+// adRetiredTag replaces a directory delivery tag that was derived from a password hash.
+const adRetiredTag = "retired"
+
 // LegacySinceSetting is the Unix second the first legacy-aware start keyed the hashes; the
 // window's deadline is measured from it.
 const LegacySinceSetting = "legacy_passwords_since"
@@ -128,6 +131,12 @@ func (s *Store) KeyLegacyPasswords(key []byte, now time.Time) (int, error) {
 				n++
 			}
 		}
+		// Directory delivery tags were SHA-256 of the password hash: unkeyed, so with the salt
+		// they still allow offline guessing. Retire every one derived from a hash (the random
+		// lock tag stays); ADPasswordBehind then reports "behind", the conservative answer.
+		if _, err := tx.Exec(`UPDATE ad_passwords SET password_tag=? WHERE password_tag NOT IN (?, ?)`, adRetiredTag, adLockTag, adRetiredTag); err != nil {
+			return err
+		}
 		_, err = tx.Exec(`INSERT INTO system_settings(key, value, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO NOTHING`, LegacySinceSetting, strconv.FormatInt(now.Unix(), 10))
 		return err
 	})
@@ -184,9 +193,12 @@ func (s *Store) LegacyCredential(userID string) (salt, params, verifier string, 
 // stored only together with the session that proof creates.
 type LegacyUpgrade struct {
 	Verifier string // the verifier the upgrade proved; the upgrade fails if it changed
-	Version  int    // opaque.Version
-	Next     int64  // the credential version the record was registered under
-	Record   []byte
+	// Email, for an upgrade proved by a mailed code, is the verified address the code went
+	// to; the upgrade fails once the address changed or lost its verification.
+	Email   string
+	Version int   // opaque.Version
+	Next    int64 // the credential version the record was registered under
+	Record  []byte
 }
 
 // upgradeLegacyTx stores u's record for userID and drops the verifier it proved, in the
@@ -196,8 +208,12 @@ func upgradeLegacyTx(tx *sql.Tx, userID string, u *LegacyUpgrade, now time.Time)
 	var org string
 	// Only an account that still has the proven verifier and no OPAQUE credential: a reset or
 	// any other registration since the ticket wins.
-	err := tx.QueryRow(`SELECT org_id FROM users WHERE id=? AND legacy_verifier<>'' AND legacy_verifier=?
- AND NOT EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id)`, userID, u.Verifier).Scan(&org)
+	q, args := `SELECT org_id FROM users WHERE id=? AND legacy_verifier<>'' AND legacy_verifier=?
+ AND NOT EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id)`, []any{userID, u.Verifier}
+	if u.Email != "" {
+		q, args = q+` AND email=? AND email_verified_at IS NOT NULL`, append(args, u.Email)
+	}
+	err := tx.QueryRow(q, args...).Scan(&org)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrCredentialChanged
 	}

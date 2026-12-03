@@ -52,3 +52,72 @@ func TestLegacyUpgradeNeverReplacesAnOpaqueRecord(t *testing.T) {
 		t.Fatal("a new OPAQUE credential left the legacy verifier in place")
 	}
 }
+
+// Keying retires every directory delivery tag derived from a password hash, pending or
+// delivered: an unkeyed SHA-256 of the hash would still allow offline guessing.
+func TestKeyingRetiresDirectoryPasswordTags(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	phc := "$argon2id$v=19$m=65536,t=3,p=4$a3lpZGVudGl0eS1zYWx0IQ$kZPlnVd8WYSZ74MIMu4/7By+1k+rQ07BWx3dfBnMp7w"
+	u := &User{ID: "ad-user", Username: "ad-user", DisplayName: "A", Email: "a@x.test", PasswordHash: phc, Role: "user", Status: "active"}
+	if err := s.DefaultOrg().CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ad-1", "ad-2", "ad-3"} {
+		if err := s.CreateADSystem(&PairedSystem{ID: id, Name: id, SystemType: "active_directory", CallbackURL: "ldaps://dc.example.test", HMACSecretEncrypted: "sealed", Status: "active"},
+			&ADConnector{BindDN: "CN=sync,DC=example,DC=test", BaseDN: "DC=example,DC=test", CAPEM: "pem", AgentPublicKey: "x25519:key", AgentKeyMAC: "mac", PasswordTTLMinutes: 60}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	for _, row := range [][3]any{{"ad-1", passwordTag(phc), 0}, {"ad-2", passwordTag(phc), 5}, {"ad-3", adLockTag, 5}} {
+		if _, err := s.db.Exec(`INSERT INTO ad_passwords(system_id,user_id,seq,ciphertext,signature,expires_at,password_tag,delivered_seq) VALUES(?,?,5,'ct','sig',?,?,?)`, row[0], u.ID, now.Add(time.Hour), row[1], row[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.KeyLegacyPasswords(make([]byte, 32), now); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.db.Query(`SELECT system_id, password_tag FROM ad_passwords ORDER BY system_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := map[string]string{"ad-1": adRetiredTag, "ad-2": adRetiredTag, "ad-3": adLockTag}
+	for rows.Next() {
+		var id, tag string
+		if err := rows.Scan(&id, &tag); err != nil {
+			t.Fatal(err)
+		}
+		if tag != want[id] {
+			t.Errorf("%s: tag %q, want %q", id, tag, want[id])
+		}
+	}
+	if behind, err := s.ADPasswordBehind("ad-2", u.ID); err != nil || !behind {
+		t.Fatalf("a retired tag must read as behind: %v %v", behind, err)
+	}
+}
+
+// An upgrade proved by a mailed code commits only while the account still has that address,
+// verified: the check runs inside the credential-and-session transaction.
+func TestLegacyCodeUpgradeNeedsTheSameVerifiedAddress(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := &User{ID: "code-user", Username: "code-user", DisplayName: "C", Email: "old@x.test", Role: "user", Status: "active"}
+	if err := s.DefaultOrg().CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE users SET legacy_verifier='v', email='new@x.test', email_verified_at=CURRENT_TIMESTAMP WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	upgrade := func(email string) error {
+		return s.CreateSession(&Session{ID: "s-" + email, UserID: u.ID, SessionTokenHash: "h-" + email, ExpiresAt: time.Now().Add(time.Hour),
+			AuthenticationEvidence: AuthenticationEvidence{LegacyUpgrade: &LegacyUpgrade{Verifier: "v", Email: email, Version: 1, Next: 1, Record: []byte("r")}}})
+	}
+	if err := upgrade("old@x.test"); !errors.Is(err, ErrCredentialChanged) {
+		t.Fatalf("a code to the old address: %v", err)
+	}
+	if err := upgrade("new@x.test"); err != nil {
+		t.Fatalf("a code to the current verified address: %v", err)
+	}
+}
