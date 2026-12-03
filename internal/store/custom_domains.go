@@ -589,14 +589,14 @@ func (s *Store) VerifyOrgDomain(ctx context.Context, org, userID, id string, loo
 }
 
 type domainRow struct {
-	id, org, domain, state, token string
-	missAt, tempSince, releaseAt  sql.NullInt64
+	id, org, domain, state, token           string
+	missAt, tempSince, releaseAt, reclaimAt sql.NullInt64
 }
 
 func readDomainTx(tx *sql.Tx, org, id string) (*domainRow, error) {
 	r := domainRow{id: id, org: org}
-	err := tx.QueryRow(`SELECT domain,state,token,miss_at,temp_since,release_at FROM org_domains WHERE org_id=? AND id=?`, org, id).
-		Scan(&r.domain, &r.state, &r.token, &r.missAt, &r.tempSince, &r.releaseAt)
+	err := tx.QueryRow(`SELECT domain,state,token,miss_at,temp_since,release_at,reclaim_at FROM org_domains WHERE org_id=? AND id=?`, org, id).
+		Scan(&r.domain, &r.state, &r.token, &r.missAt, &r.tempSince, &r.releaseAt, &r.reclaimAt)
 	return &r, err
 }
 
@@ -619,6 +619,16 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 			return bindTx(tx, r, values, actor, now)
 		}
 		return nil, nil
+	case DomainReleasing:
+		// The holder put its record back during the release: it keeps the domain, and the
+		// claimant's next proof sees both records and goes to staff.
+		if !matched {
+			return nil, nil
+		}
+		if _, err := tx.Exec(`UPDATE org_domains SET state='verified',release_at=NULL,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
+			return nil, err
+		}
+		return nil, domainAudit(tx, org, id, "custom_domain.release_cancelled", nil, map[string]any{"domain": r.domain}, now)
 	case DomainVerified, DomainLapsed:
 	default:
 		return nil, nil
@@ -729,6 +739,19 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		Scan(&otherID, &otherOrg, &otherState, &otherToken)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	// A reclaim completing after the release: if the holder it released has its record
+	// back, staff decide, as when both records were there at the start.
+	if otherID == "" && r.reclaimAt.Valid {
+		var oldToken string
+		err := tx.QueryRow(`SELECT token FROM org_domains WHERE domain=? AND org_id<>? AND state='removed' AND ended_at>=? ORDER BY ended_at DESC LIMIT 1`,
+			r.domain, r.org, r.reclaimAt.Int64).Scan(&oldToken)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if oldToken != "" && slices.Contains(values, domainProofText(oldToken)) {
+			return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "both_proofs_present"}, now)
+		}
 	}
 	if otherID != "" {
 		if otherState == DomainReleasing {
@@ -842,9 +865,10 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 	// binds or expires, so one temporary DNS failure cannot stall the transfer.
 	// Oldest check first, so a backlog over the limit never starves a binding.
 	due, err := domainPairs(tx, `SELECT org_id,id FROM (SELECT org_id,id,checked_at FROM org_domains WHERE state IN ('verified','lapsed') AND (checked_at<=? OR miss_at IS NOT NULL AND checked_at<=?)
+ UNION ALL SELECT org_id,id,checked_at FROM org_domains WHERE state='releasing' AND checked_at<=?
  UNION ALL SELECT org_id,id,checked_at FROM org_domains d WHERE d.state='pending' AND d.reclaim_at IS NOT NULL AND d.checked_at<=?
  AND NOT EXISTS(SELECT 1 FROM org_domains o WHERE o.domain=d.domain AND o.org_id<>d.org_id AND o.state='releasing')) due
- ORDER BY checked_at,id LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
+ ORDER BY checked_at,id LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), now.Add(-domainMissConfirm).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
