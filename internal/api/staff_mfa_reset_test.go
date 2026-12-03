@@ -215,18 +215,23 @@ func TestStaffMFAResetApproverEligibility(t *testing.T) {
 	}
 	defer raw.Close()
 	n := 0
-	// created makes an administrator as the requester does, with a password it sets; the
-	// account must change that password at first sign-in.
+	// created makes an administrator as the requester does, then puts it in the state an
+	// account activated by an administrator-set password is in (which data from before
+	// OPAQUE still holds): active, and the password must change at first sign-in.
 	created := func() *store.User {
 		n++
 		email := fmt.Sprintf("made%d@x.test", n)
-		if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), fmt.Sprintf(`{"username":"made%d","email":%q,"role":"admin","password":"correct-horse-battery-staple"}`, n, email)); rr.Code != http.StatusOK {
+		if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), fmt.Sprintf(`{"username":"made%d","email":%q,"role":"admin"}`, n, email)); rr.Code != http.StatusOK {
 			t.Fatalf("create staff admin: %d %s", rr.Code, rr.Body.String())
 		}
 		u, err := db.GetUserByEmail(email)
-		if err != nil || u == nil || !u.PasswordChangeRequired {
+		if err != nil || u == nil {
 			t.Fatalf("created admin: %+v %v", u, err)
 		}
+		if _, err := raw.Exec(`UPDATE users SET pending=FALSE, status='active', password_change_required=TRUE WHERE id=?`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		u, _ = db.GetUserByEmail(email)
 		return u
 	}
 	ownPassword := func(u *store.User) {

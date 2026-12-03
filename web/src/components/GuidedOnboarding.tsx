@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ApiError, apiJson } from '../api';
 import { AuthFrame } from './AuthFrame';
+import { AccountLinkView } from './AccountLinkView';
 
 export async function checkGuidedSetup(signal?: AbortSignal) {
   try {
@@ -18,21 +19,23 @@ function parseSetup(value: unknown) {
   return value.state;
 }
 
-// The password step is a placeholder for the OPAQUE client (PR 3). Nothing here sends a
-// password, and the server never receives one.
+// The password step registers OPAQUE under the onboarding grant: the password never leaves
+// the browser. Success sets the setup cookie, and the page moves on to the remaining steps.
 export function GuidedOnboarding({ grant }: { grant: string }) {
   const [state, setState] = useState<'checking' | Awaited<ReturnType<typeof checkGuidedSetup>>>('checking');
+  const [registered, setRegistered] = useState(false);
 
   useEffect(() => {
-    if (grant || state !== 'checking') return;
+    if ((grant && !registered) || state !== 'checking') return;
     const request = new AbortController();
     void checkGuidedSetup(request.signal).then((next) => {
       if (!request.signal.aborted) setState(next);
     });
     return () => request.abort();
-  }, [grant, state]);
+  }, [grant, registered, state]);
 
-  const step = grant ? 'password' : state;
+  if (grant && !registered) return <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />;
+  const step = state;
   return (
     <AuthFrame>
       {step === 'checking' && <p role="status">Checking your setup…</p>}
@@ -41,12 +44,6 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
           <h2 role="alert">Could not check your setup</h2>
           <p className="ky-auth-note">Try again in this tab to continue where you left off.</p>
           <button type="button" className="secondary-btn" onClick={() => setState('checking')}>Try again</button>
-        </div>
-      )}
-      {step === 'password' && (
-        <div className="ky-auth-step">
-          <h2>Set your password</h2>
-          <p className="ky-auth-note">Your password never leaves this device. Password setup isn’t available yet, so your trial hasn’t started.</p>
         </div>
       )}
       {step === 'setting_up' && (

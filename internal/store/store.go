@@ -935,7 +935,8 @@ func (o *OrgStore) CreateUserWithSyncEvents(u *User, audit *AuditEvent) error {
 // CreateBootstrapAdmin is for the local startup/CLI only. Its fixed operator labels
 // do not grant an exception to a network caller or to a sign-in address.
 func (o *OrgStore) CreateBootstrapAdmin(u *User, audit *AuditEvent) error {
-	if u.Role != "admin" || u.Status != "active" || u.Pending || u.PasswordHash == "" {
+	// Pending and without a password: its activation link sets one over OPAQUE.
+	if u.Role != "admin" || u.Status != "disabled" || !u.Pending || u.PasswordHash != "" {
 		return ErrStaffOnly
 	}
 	return o.createUserWithSyncEvents(u, audit, true)
@@ -1246,9 +1247,17 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	// A password change, reset or disable that committed after the sign-in read the
 	// account has already ended its sessions; this one must not start after it.
 	// The org must be active, or this be its one export-only exception.
-	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR users.password_hash=?)
+	if sess.LegacyUpgrade != nil {
+		// The second proof passed: the new record and the session commit together, and the
+		// session proves the new credential.
+		if err := upgradeLegacyTx(tx, sess.UserID, sess.LegacyUpgrade, now); err != nil {
+			return err
+		}
+		sess.ProvenCredential = CredentialStamp(sess.LegacyUpgrade.Next)
+	}
+	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR ('v' || CAST(users.credential_version AS TEXT))=?)
  AND (o.status='active' OR ` + exportOnlySQL("users", "o") + `))`
-	args := []any{sess.UserID, sess.ProvenPasswordHash, sess.ProvenPasswordHash}
+	args := []any{sess.UserID, sess.ProvenCredential, sess.ProvenCredential}
 	if sess.ProvenHostedPasskey != "" {
 		eligible += ` AND EXISTS(SELECT 1 FROM users JOIN webauthn_credentials c ON c.user_id=users.id
  WHERE ` + hostedPasskeyLoginUser + ` AND users.id=? AND c.id=?)`
@@ -2217,22 +2226,22 @@ func (s *Store) DeleteExpiredMFAChallenges() error {
 
 // MFA Tokens
 func (s *Store) CreateMFAToken(t *MFAToken) error {
-	query := `INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	t.CreatedAt = time.Now().UTC()
 	var challengeID any
 	if t.ChallengeID != "" {
 		challengeID = t.ChallengeID
 	}
-	if t.ProvenPasswordHash == "" {
-		_, err := s.db.Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash)
+	if t.ProvenCredential == "" {
+		_, err := s.db.Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade)
 		return err
 	}
 	// A password change, reset or disable that committed after the password was checked
 	// (push dispatch sits between the two) has already spent the pending sign-ins; this
 	// one must not be created after it.
-	res, err := s.db.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash)
- SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND password_hash=?)`,
-		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.UserID, t.ProvenPasswordHash)
+	res, err := s.db.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade)
+ SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND ('v' || CAST(credential_version AS TEXT))=?)`,
+		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade, t.UserID, t.ProvenCredential)
 	if err != nil {
 		return err
 	}
@@ -2244,12 +2253,12 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 
 // GetValidMFAToken returns an unused, unexpired token that still has attempts left.
 func (s *Store) GetValidMFAToken(tokenHash string, maxAttempts int) (*MFAToken, error) {
-	query := `SELECT id, user_id, token_hash, challenge_id, attempts, expires_at, used_at, created_at, primary_authenticated_at, interaction_hash
+	query := `SELECT id, user_id, token_hash, challenge_id, attempts, expires_at, used_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade
 	          FROM mfa_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? AND attempts < ?`
 	t := &MFAToken{}
 	var challengeID sql.NullString
 	err := s.db.QueryRow(query, tokenHash, time.Now().UTC(), maxAttempts).
-		Scan(&t.ID, &t.UserID, &t.TokenHash, &challengeID, &t.Attempts, &t.ExpiresAt, &t.UsedAt, &t.CreatedAt, &t.PrimaryAuthenticatedAt, &t.InteractionHash)
+		Scan(&t.ID, &t.UserID, &t.TokenHash, &challengeID, &t.Attempts, &t.ExpiresAt, &t.UsedAt, &t.CreatedAt, &t.PrimaryAuthenticatedAt, &t.InteractionHash, &t.LegacyUpgrade)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -19,7 +19,7 @@ import (
 // perform on its own. Each one either creates or resets an identity, rotates a secret, or
 // exports recovery material.
 var destructiveAdminRoutes = []struct{ method, path, body string }{
-	{"POST", "/api/admin/users", `{"username":"newadmin","email":"n@x.test","password":"CorrectHorseBattery1","role":"admin"}`},
+	{"POST", "/api/admin/users", `{"username":"newadmin","email":"n@x.test","role":"admin"}`},
 	{"PUT", "/api/admin/users/{victim}", `{"status":"disabled"}`},
 	{"POST", "/api/admin/users/{victim}/reset-mfa", ``},
 	{"DELETE", "/api/admin/users/{victim}", ``},

@@ -5,8 +5,8 @@ import { checkGuidedSetup } from './components/GuidedOnboarding';
 const source = readFileSync(new URL('./components/GuidedOnboarding.tsx', import.meta.url), 'utf8')
   .replace(/^\s*\/\/.*$/gm, '');
 
-// OPAQUE: no server ever receives a password. Until the OPAQUE client lands, the guided
-// page must not collect or send one.
+// OPAQUE: no server ever receives a password. The guided page itself collects and sends
+// nothing; its password step is the OPAQUE registration form under the onboarding grant.
 describe('GuidedOnboarding', () => {
   it('has no password input and sends nothing', () => {
     expect(source).not.toMatch(/type=["']password["']/);
@@ -14,8 +14,11 @@ describe('GuidedOnboarding', () => {
     expect(source).not.toMatch(/\bpassword\s*[:,}]/i);
   });
 
-  it('shows the password step as a placeholder', () => {
-    expect(source).toContain('Set your password');
+  it('sets the password through OPAQUE registration under the grant', () => {
+    expect(source).toContain('<AccountLinkView kind="onboarding_grant" token={grant}');
+    const form = readFileSync(new URL('./components/AccountLinkView.tsx', import.meta.url), 'utf8');
+    expect(form).toContain('opaqueRegister(password');
+    expect(form).not.toMatch(/JSON\.stringify\(\{[^}]*\bpassword\b/);
   });
 });
 

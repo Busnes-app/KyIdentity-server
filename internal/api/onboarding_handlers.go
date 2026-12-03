@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -143,65 +143,6 @@ func (h *OnboardingHandler) AdminIssueLink(kind string) http.HandlerFunc {
 	}
 }
 
-// Redeem spends a link and sets the password: POST /api/auth/activate and
-// POST /api/auth/password/reset. Every failure is the same generic answer.
-func (h *OnboardingHandler) Redeem(kind string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Token    string `json:"token"`
-			Password string `json:"password"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Token == "" || req.Password == "" {
-			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
-			return
-		}
-		action := "auth.password_reset"
-		if kind == "activation" {
-			action = "auth.account_activated"
-		}
-		if err := auth.CheckPolicy(req.Password); err != nil {
-			writeInputError(w, "password_policy", err)
-			return
-		}
-		// A dead link is refused before the Argon2id hash, so guessing links costs the
-		// server one indexed read, not a hash slot every tenant shares. Redemption still
-		// checks and spends the link in its own transaction.
-		live, err := h.store.AccountTokenLive(req.Token, kind)
-		if err != nil {
-			log.Printf("redeem %s link: %v", kind, err)
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
-		if !live {
-			h.invalidLink(w, r, action, kind)
-			return
-		}
-		hash, err := auth.HashPasswordContext(r.Context(), req.Password)
-		if argonBusy(w, err) {
-			return
-		}
-		if err != nil {
-			writeInputError(w, "password_policy", err)
-			return
-		}
-		pending := h.audit.Prepare(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind})
-		u, err := h.store.RedeemAccountToken(req.Token, kind, hash, pending.Row)
-		if errors.Is(err, store.ErrNotFound) {
-			h.invalidLink(w, r, action, kind)
-			return
-		}
-		if err != nil {
-			log.Printf("redeem %s link: %v", kind, err)
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
-		pending.Row.ActorID, pending.Row.ActorUsername, pending.Row.TargetID = u.ID, u.Username, u.ID
-		pending.Committed()
-		queueDirectoryPassword(store.NewADKeys(h.encryptionKey), h.store, h.audit, h.middleware, r, u.ID, u.Username, u.ID, hash, req.Password, false)
-		writeGroupJSON(w, map[string]any{"success": true, "username": u.Username})
-	}
-}
-
 func (h *OnboardingHandler) invalidLink(w http.ResponseWriter, r *http.Request, action, kind string) {
 	h.audit.Observe(action, "", "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"kind": kind, "reason": "invalid_link"})
 	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
@@ -311,81 +252,106 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// ChangePassword is the signed-in path: a step-up grant, then every other session and grant
-// ends. POST /api/user/password. Issuing the grant checked the password, so the spent grant is
-// the proof; a current password, when sent, is still checked.
-func (h *OnboardingHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
-	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
-	var req struct {
-		CurrentPassword string `json:"currentPassword"`
-		NewPassword     string `json:"newPassword"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.NewPassword == "" || (req.CurrentPassword == "" && !stepUpSpent(r)) {
-		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
-		return
-	}
-	if req.CurrentPassword != "" {
-		ok, err := auth.VerifyPasswordContext(r.Context(), req.CurrentPassword, user.PasswordHash)
-		if argonBusy(w, err) {
+// ChangePasswordStart answers the OPAQUE registration request for the signed-in account's
+// next credential: POST /api/user/password/start. It spends nothing, and its answer is under
+// a key no stored record uses, so it tells nothing about the current password.
+func (h *OnboardingHandler) ChangePasswordStart(op *opaque.Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Request string `json:"registrationRequest"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields() // a password field is refused, never read
+		err := dec.Decode(&req)
+		var blinded []byte
+		if err == nil {
+			blinded, err = opaqueB64.DecodeString(req.Request)
+		}
+		if err != nil || len(blinded) == 0 {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		if err != nil || !ok {
-			h.audit.Observe("user.password_changed", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "invalid_password"})
-			http.Error(w, `{"error":"invalid_credentials","error_description":"Current password is incorrect"}`, http.StatusUnauthorized)
+		user := GetUserFromContext(r.Context())
+		if !user.HasPassword {
+			writeNoPassword(w)
 			return
 		}
-	}
-	if user.PasswordChangeRequired {
-		reused, err := auth.VerifyPasswordContext(r.Context(), req.NewPassword, user.PasswordHash)
-		if argonBusy(w, err) {
+		answer, err := registrationAnswer(op, h.store, h.encryptionKey, user.ID, blinded)
+		if errors.Is(err, opaque.ErrInput) {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
 		if err != nil {
+			log.Printf("password change start: %v", err)
+			stepUpInternalError(w)
+			return
+		}
+		writeGroupJSON(w, answer)
+	}
+}
+
+// ChangePassword is the signed-in path: a spent step-up grant (which proved the current
+// password over OPAQUE), then the new OPAQUE record, and every other session and grant
+// ends. POST /api/user/password.
+func (h *OnboardingHandler) ChangePassword(op *opaque.Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
+		var req struct {
+			Record  string `json:"registrationRecord"`
+			Context string `json:"registrationContext"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields() // a password field is refused, never read
+		err := dec.Decode(&req)
+		var record []byte
+		if err == nil {
+			record, err = opaqueB64.DecodeString(req.Record)
+		}
+		next, ok := openRegistrationContext(h.encryptionKey, user.ID, req.Context)
+		if err != nil || !ok || !stepUpSpent(r) || op.CheckRecord(record) != nil {
+			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+			return
+		}
+		// Changing replaces a password; it never gives a first one to an account without
+		// (a hosted passkey-only account, one whose legacy hash was wiped). A link does that.
+		if !user.HasPassword {
+			writeNoPassword(w)
+			return
+		}
+		// A constant, not the field: CodeQL treats any "Password…" value reaching the audit log as a secret.
+		details := map[string]any{"required": false}
+		if user.PasswordChangeRequired {
+			details["required"] = true
+		}
+		pending := h.audit.Prepare("user.password_changed", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", details)
+		if err := h.store.Org(user.Org()).ChangePassword(user.ID, sess.ID, opaque.Version, next, record, pending.Row); errors.Is(err, store.ErrNotFound) {
+			// The session was revoked (a reset, a sign-out everywhere) while this request ran.
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		} else if errors.Is(err, store.ErrCredentialChanged) {
+			writeCredentialChanged(w)
+			return
+		} else if err != nil {
 			log.Printf("password change for %s: %v", user.ID, err)
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 			return
 		}
-		if reused {
-			writeAPIError(w, http.StatusBadRequest, "password_reused", "Choose a password different from the one you were given")
-			return
-		}
+		pending.Committed()
+		writeSuccess(w)
 	}
-	hash, err := auth.HashPasswordContext(r.Context(), req.NewPassword)
-	if argonBusy(w, err) {
-		return
-	}
-	if err != nil {
-		writeInputError(w, "password_policy", err)
-		return
-	}
-	// A constant, not the field: CodeQL treats any "Password…" value reaching the audit log as a secret.
-	details := map[string]any{"required": false}
-	if user.PasswordChangeRequired {
-		details["required"] = true
-	}
-	pending := h.audit.Prepare("user.password_changed", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", details)
-	if err := h.store.Org(user.Org()).ChangePassword(user.ID, sess.ID, hash, pending.Row); errors.Is(err, store.ErrNotFound) {
-		// The session was revoked (a reset, a sign-out everywhere) while this request ran.
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-		return
-	} else if err != nil {
-		log.Printf("password change for %s: %v", user.ID, err)
-		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-		return
-	}
-	pending.Committed()
-	queueDirectoryPassword(store.NewADKeys(h.encryptionKey), h.store, h.audit, h.middleware, r, user.ID, user.Username, user.ID, hash, req.NewPassword, false)
-	writeSuccess(w)
 }
 
 // An account that must choose a new password may only read its identity, change the
 // password through its step-up, or leave. Factor enrollment stays open so an account that
 // signed in with a recovery code can replace the lost factor its step-up needs.
 func passwordChangeRouteAllowed(method, path string) bool {
-	return method+" "+path == "POST /api/user/password" || enrollmentRouteAllowed(method, path)
+	return method+" "+path == "POST /api/user/password" || method+" "+path == "POST /api/user/password/start" || enrollmentRouteAllowed(method, path)
 }
 func passwordChangeOperationAllowed(operation string) bool {
 	return operation == "POST /api/user/password" || enrollmentOperationAllowed(operation)
+}
+func writeNoPassword(w http.ResponseWriter) {
+	writeAPIError(w, http.StatusConflict, "no_password", "This account has no password to change.")
 }
 func writePasswordChangeRequired(w http.ResponseWriter) {
 	writeAPIError(w, http.StatusForbidden, "password_change_required", "Choose a new password to continue.")

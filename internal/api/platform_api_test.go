@@ -160,7 +160,7 @@ func TestPlatformCreateOrg(t *testing.T) {
 	if org["status"] != "active" || org["seats_used"] != 1.0 || org["pending_invites"] != 1.0 || org["holder_activated"] != false || org["revision"] != 1.0 || org["pool_bytes"] != 10737418240.0 {
 		t.Fatalf("created org: %v", org)
 	}
-	if rr := anonPost(t, ps.srv, "/api/auth/activate", map[string]string{"token": ps.activationLink("holder@example.test"), "password": "correct-horse-battery"}); rr.Code != 200 {
+	if rr := redeemLink(t, ps.srv, "activation", ps.activationLink("holder@example.test"), "correct-horse-battery"); rr.Code != 200 {
 		t.Fatalf("activate: %d %s", rr.Code, rr.Body.String())
 	}
 	code, got, raw := ps.call(ps.billing, "GET", "/platform/v1/orgs/"+id, "", "")
@@ -176,7 +176,7 @@ func TestPlatformCreateOrg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rr := anonPost(t, ps.srv, "/api/auth/password/reset", map[string]string{"token": raw2, "password": "another-horse-battery"}); rr.Code != 200 {
+	if rr := redeemLink(t, ps.srv, "reset", raw2, "another-horse-battery"); rr.Code != 200 {
 		t.Fatalf("reset: %d %s", rr.Code, rr.Body.String())
 	}
 	code, list, _ := ps.call(ps.billing, "GET", "/platform/v1/orgs?billing_ref=b1", "", "")
@@ -499,7 +499,7 @@ func TestPlatformCallsAreAudited(t *testing.T) {
 func TestPlatformSuspensionSignIn(t *testing.T) {
 	ps := newPlatformSuite(t)
 	id := ps.create("s1", "s1@example.test")["id"].(string)
-	if rr := anonPost(t, ps.srv, "/api/auth/activate", map[string]string{"token": ps.activationLink("s1@example.test"), "password": "correct-horse-battery"}); rr.Code != 200 {
+	if rr := redeemLink(t, ps.srv, "activation", ps.activationLink("s1@example.test"), "correct-horse-battery"); rr.Code != 200 {
 		t.Fatalf("activate: %d %s", rr.Code, rr.Body.String())
 	}
 	u, _ := ps.db.GetUserByEmail("s1@example.test")
@@ -566,7 +566,7 @@ func TestPlatformSuspensionSignIn(t *testing.T) {
 func TestPlatformScheduledHolderCanStepUp(t *testing.T) {
 	ps := newPlatformSuite(t)
 	id := ps.create("x1", "x1@example.test")["id"].(string)
-	if rr := anonPost(t, ps.srv, "/api/auth/activate", map[string]string{"token": ps.activationLink("x1@example.test"), "password": "correct-horse-battery"}); rr.Code != 200 {
+	if rr := redeemLink(t, ps.srv, "activation", ps.activationLink("x1@example.test"), "correct-horse-battery"); rr.Code != 200 {
 		t.Fatalf("activate: %d", rr.Code)
 	}
 	if code, _, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/schedule-deletion", "sd", `{"grace_days":7,"revision":2}`); code != 200 {

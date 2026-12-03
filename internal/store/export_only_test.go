@@ -65,7 +65,7 @@ func TestExportOnlySessions(t *testing.T) {
 	}
 	// An admitted user refused for another reason (the password changed after the sign-in
 	// read it) gets that reason, not org_suspended.
-	stale := &Session{ID: uuid.NewString(), UserID: "billed-holder", SessionTokenHash: uuid.NewString(), ExpiresAt: time.Now().UTC().Add(time.Hour), ProvenPasswordHash: "an-older-hash"}
+	stale := &Session{ID: uuid.NewString(), UserID: "billed-holder", SessionTokenHash: uuid.NewString(), ExpiresAt: time.Now().UTC().Add(time.Hour), ProvenCredential: "an-older-hash"}
 	if err := s.CreateSession(stale); !errors.Is(err, ErrAppAccessDenied) {
 		t.Errorf("export-eligible user with a changed password: %v, want ErrAppAccessDenied", err)
 	}

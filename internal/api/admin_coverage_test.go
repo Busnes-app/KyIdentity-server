@@ -34,77 +34,46 @@ func covRefused(t *testing.T, rr *httptest.ResponseRecorder, status int, code st
 	return body
 }
 
-// Account creation refuses a malformed body and a password the policy rejects, and in
-// either case creates no account and records no successful creation.
+// Account creation refuses a malformed body, and a password in any form (it is never read:
+// an administrator never sets a password), and then creates no account and records no
+// successful creation. Every new account is an invitation.
 func TestAdminCreateUserRefusals(t *testing.T) {
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	covRefused(t, adminRequest(t, srv, "POST", "/api/admin/users", admin, `{"username":`), 400, "invalid_request")
-	body := covRefused(t, adminRequest(t, srv, "POST", "/api/admin/users", admin, `{"username":"newbie","email":"n@x.test","password":"short"}`), 400, "password_policy")
-	if !strings.Contains(body["error_description"], "12 characters") {
-		t.Fatalf("policy refusal does not explain itself: %v", body)
-	}
+	covRefused(t, adminRequest(t, srv, "POST", "/api/admin/users", admin, `{"username":"newbie","email":"n@x.test","password":"long-enough-password"}`), 400, "password_not_accepted")
 	if u, _ := db.GetUserByUsername("newbie"); u != nil {
 		t.Fatal("a refused creation left an account behind")
 	}
 	if n := countAudit(t, db, "admin.user_created"); n != 0 {
 		t.Fatalf("refused creations audited as success %d times", n)
 	}
-
-	// A given password activates the account but must be replaced by its owner.
-	ok := adminRequest(t, srv, "POST", "/api/admin/users", admin, `{"username":"newbie","email":"n@x.test","password":"long-enough-password","role":"superuser","status":"weird"}`)
+	ok := adminRequest(t, srv, "POST", "/api/admin/users", admin, `{"username":"newbie","email":"n@x.test","role":"superuser","status":"active"}`)
 	if ok.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", ok.Code, ok.Body.String())
 	}
 	u, _ := db.GetUserByUsername("newbie")
-	if u == nil || u.Pending || !u.PasswordChangeRequired || u.Role != "user" || u.Status != "active" {
+	if u == nil || !u.Pending || u.HasPassword || u.Role != "user" || u.Status != "disabled" {
 		t.Fatalf("created account: %+v", u)
 	}
 }
 
-// An administrator setting someone else's password unlocks the account, ends its sessions
-// and forces the owner to choose a new password; refused edits change nothing.
-func TestAdminUpdateUserPasswordAndRefusals(t *testing.T) {
-	srv, db, admin, adminUser, cleanup := covAdmin(t)
+// An administrator cannot set a password: the field is refused unread and changes nothing.
+func TestAdminUpdateUserRefusals(t *testing.T) {
+	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	target := newUser(t, db, "user")
 	targetCookie := newSession(t, db, target, time.Now().UTC().Add(time.Hour))
 	path := "/api/admin/users/" + target.ID
-
+	before := mustUser(t, db, target.ID)
 	covRefused(t, adminRequest(t, srv, "PUT", path, admin, `{"displayName":`), 400, "invalid_request")
-	covRefused(t, adminRequest(t, srv, "PUT", path, admin, `{"password":"tiny"}`), 400, "password_policy")
+	covRefused(t, adminRequest(t, srv, "PUT", path, admin, `{"password":"brand-new-password-1"}`), 400, "password_not_accepted")
 	covRefused(t, adminRequest(t, srv, "PUT", "/api/admin/users/no-such-user", admin, `{"displayName":"X"}`), 404, "user_not_found")
 	if !sessionAlive(t, srv, targetCookie) {
 		t.Fatal("a refused edit ended the target's session")
 	}
-
-	for i := 0; i < store.MaxFailedLogins; i++ {
-		if _, err := db.RecordFailedLogin(target.ID, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if locked, _ := db.IsAccountLocked(target.ID, ""); !locked {
-		t.Fatal("setup: account not locked")
-	}
-	if rr := adminRequest(t, srv, "PUT", path, admin, `{"password":"brand-new-password-1"}`); rr.Code != http.StatusOK {
-		t.Fatalf("set password: %d %s", rr.Code, rr.Body.String())
-	}
-	if locked, _ := db.IsAccountLocked(target.ID, ""); locked {
-		t.Fatal("an administrator-set password left the account locked out")
-	}
-	if u := mustUser(t, db, target.ID); !u.PasswordChangeRequired {
-		t.Fatal("an administrator-set password need not be replaced by its owner")
-	}
-	if sessionAlive(t, srv, targetCookie) {
-		t.Fatal("setting the password left the old session alive")
-	}
-
-	// The administrator's own password is theirs: no forced change.
-	if rr := adminRequest(t, srv, "PUT", "/api/admin/users/"+adminUser.ID, admin, `{"password":"admins-own-password"}`); rr.Code != http.StatusOK {
-		t.Fatalf("own password: %d %s", rr.Code, rr.Body.String())
-	}
-	if u := mustUser(t, db, adminUser.ID); u.PasswordChangeRequired {
-		t.Fatal("an administrator's own password was marked for forced change")
+	if after := mustUser(t, db, target.ID); after.CredentialVersion != before.CredentialVersion || after.PasswordHash != before.PasswordHash {
+		t.Fatal("a refused edit changed the credential")
 	}
 }
 

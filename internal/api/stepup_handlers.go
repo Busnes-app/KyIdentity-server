@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/Busnes-app/kyidentity-server/internal/webauthn"
 	"github.com/google/uuid"
@@ -63,7 +63,7 @@ func (h *AuthHandler) stepUpMethods(userID, operation string) ([]string, error) 
 }
 
 func (h *AuthHandler) hostedStepUp(user *store.User) (bool, error) {
-	if user.PasswordHash != "" {
+	if user.HasPassword {
 		return false, nil
 	}
 	return h.store.Org(user.Org()).IsHostedPasskeyOnly(user.ID)
@@ -89,26 +89,46 @@ func (h *AuthHandler) StepUpMethods(w http.ResponseWriter, r *http.Request) {
 }
 
 type stepUpRequest struct {
-	Password  string `json:"password"`
+	// Handle and KE3 finish the OPAQUE proof that StepUpStart began; no password is sent.
+	Handle    string `json:"handle"`
+	KE3       string `json:"ke3"`
 	Code      string `json:"code"`
 	Method    string `json:"method"`
 	Operation string `json:"operation"`
 }
 
-func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *WebAuthnHandler) {
+// stepUpPurpose binds a password proof to its session and the one operation it is for.
+func stepUpPurpose(sessionID, operation string) string {
+	return "step_up:" + sessionID + ":" + stepUpOperation(operation)
+}
+
+// StepUpStart is the first half of a password step-up: the OPAQUE KE1 for the signed-in
+// account, answered with a handle bound to this session for RequestStepUp.
+func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opaqueProver) {
 	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
+	var req struct {
+		KE1       string `json:"ke1"`
+		Operation string `json:"operation"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // a password field is refused, never read
+	err := dec.Decode(&req)
+	var ke1 []byte
+	if err == nil {
+		ke1, err = opaqueB64.DecodeString(req.KE1)
+	}
+	if err != nil || len(ke1) == 0 || !validStepUpOperation(req.Operation) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	// The checks RequestStepUp makes come first, so a refused step-up spends no attempt.
 	hosted, err := h.hostedStepUp(user)
 	if err != nil {
 		stepUpInternalError(w)
 		return
 	}
-	var req stepUpRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !validStepUpOperation(req.Operation) ||
-		(hosted && (req.Password != "" || req.Method != "webauthn")) || (!hosted && req.Password == "") {
-		if argonBusy(w, auth.DummyVerifyContext(r.Context(), req.Password)) {
-			return
-		}
-		http.Error(w, `{"error":"invalid_request","error_description":"Password and target operation are required"}`, 400)
+	if hosted {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "This account has no password; use its passkey.")
 		return
 	}
 	enrollment, err := h.store.SessionEnrollmentStatus(user.ID, sess.ID)
@@ -124,26 +144,96 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		http.Error(w, `{"error":"enrollment_required"}`, 403)
 		return
 	}
+	// Count the attempt now: the answer alone tells the client whether its guess was right.
+	// A proof that finishes hands it back.
+	source := h.middleware.rateLimitIP(r)
+	locked, err := h.store.IsAccountLocked(user.ID, source)
+	attempts := 0
+	if err == nil && !locked {
+		attempts, err = h.store.ReserveFailedLogin(user.ID, source)
+	}
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if locked || attempts == 0 {
+		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
+		return
+	}
+	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID, req.Operation), ke1)
+	if errors.Is(err, opaque.ErrInput) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	writeStepUpJSON(w, map[string]any{"handle": handle, "ke2": opaqueB64.EncodeToString(ke2), "ksf": opaqueKSF()})
+}
+
+func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *WebAuthnHandler, p *opaqueProver) {
+	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
+	hosted, err := h.hostedStepUp(user)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	var req stepUpRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields() // a password field is refused, never read
+	ke3, ke3Err := []byte(nil), error(nil)
+	err = dec.Decode(&req)
+	if err == nil && !hosted {
+		ke3, ke3Err = opaqueB64.DecodeString(req.KE3)
+	}
+	// A passkey-only step-up never authorizes a password change: that account has none.
+	if err != nil || ke3Err != nil || !validStepUpOperation(req.Operation) ||
+		(hosted && (req.Handle != "" || req.Method != "webauthn" || stepUpOperation(req.Operation) == "POST /api/user/password")) || (!hosted && (req.Handle == "" || len(ke3) == 0)) {
+		http.Error(w, `{"error":"invalid_request","error_description":"A password proof and target operation are required"}`, 400)
+		return
+	}
+	enrollment, err := h.store.SessionEnrollmentStatus(user.ID, sess.ID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if user.PasswordChangeRequired && !passwordChangeOperationAllowed(stepUpOperation(req.Operation)) {
+		writePasswordChangeRequired(w)
+		return
+	}
+	if enrollment.Restricted && !enrollmentOperationAllowed(stepUpOperation(req.Operation)) {
+		http.Error(w, `{"error":"enrollment_required"}`, 403)
+		return
+	}
+	var valid bool
+	if !hosted {
+		proof, err := p.finish(req.Handle, stepUpPurpose(sess.ID, req.Operation), ke3)
+		if err != nil && !errors.Is(err, opaque.ErrAuth) {
+			stepUpInternalError(w)
+			return
+		}
+		if err != nil || proof.UserID != user.ID || proof.Credential != user.CredentialVersion {
+			h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "bad_password"})
+			http.Error(w, `{"error":"invalid_credentials","error_description":"Re-authentication failed"}`, 401)
+			return
+		}
+		if err := h.store.ReleaseFailedLogin(user.ID, h.middleware.rateLimitIP(r)); err != nil {
+			stepUpInternalError(w)
+			return
+		}
+	}
+	// The password proof was counted at StepUpStart and is settled above, so this attempt's
+	// own reservation never locks it out. The lock is checked for every step-up: a handle
+	// opened before a lockout must not fund a second-factor guess after it.
 	locked, err := h.store.IsAccountLocked(user.ID, h.middleware.rateLimitIP(r))
 	if err != nil {
 		stepUpInternalError(w)
 		return
 	}
 	if locked {
-		h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "account_locked", "operation": stepUpOperation(req.Operation)})
-		http.Error(w, `{"error":"account_locked"}`, 429)
+		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
 		return
-	}
-	var valid bool
-	if !hosted {
-		valid, err = auth.VerifyPasswordContext(r.Context(), req.Password, user.PasswordHash)
-		if argonBusy(w, err) {
-			return
-		}
-		if err != nil || !valid {
-			h.stepUpFailure(w, r, "bad_password")
-			return
-		}
 	}
 	primaryAt := time.Now().UTC()
 	req.Operation = stepUpOperation(req.Operation)
@@ -294,7 +384,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		http.Error(w, `{"error":"push_denied","error_description":"Approval was denied or expired; restart re-authentication"}`, 400)
 		return
 	case "webauthn":
-		if err := wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, user.PasswordHash == ""); err != nil {
+		if err := wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, !user.HasPassword); err != nil {
 			if err := h.store.FailStepUpChallenge(c.TokenHash); err != nil {
 				stepUpInternalError(w)
 				return
@@ -359,6 +449,12 @@ func (h *AuthHandler) CancelStepUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeStepUpJSON(w, map[string]bool{"success": true})
+}
+
+func (h *AuthHandler) stepUpLocked(w http.ResponseWriter, r *http.Request, operation string) {
+	user := GetUserFromContext(r.Context())
+	h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "account_locked", "operation": operation})
+	http.Error(w, `{"error":"account_locked"}`, 429)
 }
 
 func (h *AuthHandler) stepUpFailure(w http.ResponseWriter, r *http.Request, reason string) {

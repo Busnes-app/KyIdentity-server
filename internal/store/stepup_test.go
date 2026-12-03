@@ -168,7 +168,7 @@ func TestPasswordChangeBurnsPendingStepUpChallenges(t *testing.T) {
 	if err := s.CreateStepUpChallenge(c, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().ChangePassword(user.ID, "session", "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(user.ID, "session", 1, 0, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if saved, err := s.GetStepUpChallenge(c.TokenHash, c.UserID, c.SessionID); err != nil || saved != nil {
@@ -205,7 +205,7 @@ func TestPasswordChangeAndRevocationSpendPendingMFALogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending("before-change")
-	if err := s.DefaultOrg().ChangePassword(user.ID, "session", "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(user.ID, "session", 1, 0, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if live("before-change") {
@@ -228,13 +228,13 @@ func TestMFATokenNotIssuedAfterThePasswordChanged(t *testing.T) {
 	user := createTestUser(t, s)
 	now := time.Now().UTC()
 	issue := func(id string) error {
-		return s.CreateMFAToken(&MFAToken{ID: id, UserID: user.ID, TokenHash: id, ExpiresAt: now.Add(time.Minute), PrimaryAuthenticatedAt: &now, ProvenPasswordHash: "x"})
+		return s.CreateMFAToken(&MFAToken{ID: id, UserID: user.ID, TokenHash: id, ExpiresAt: now.Add(time.Minute), PrimaryAuthenticatedAt: &now, ProvenCredential: "v0"})
 	}
 	if err := issue("current"); err != nil {
 		t.Fatalf("token for the current password: %v", err)
 	}
 	session := seedSession(t, s, user.ID, now.Add(time.Hour), now)
-	if err := s.DefaultOrg().ChangePassword(user.ID, session, "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(user.ID, session, 1, 0, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := issue("stale"); !errors.Is(err, ErrNotFound) {

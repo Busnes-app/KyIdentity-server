@@ -16,7 +16,7 @@ import (
 var (
 	orgOwnedTables = []string{"users", "directory_groups", "group_memberships", "account_sync_events", "audit_events",
 		"scim_user_links", "sync_delivery_attempts", "scim_connectors", "logout_deliveries", "sync_resource_state", "alerts",
-		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "org_domains", "org_domain_overrides"}
+		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides"}
 	derivedTables = map[string]string{
 		"sessions": "users", "login_failures": "users", "native_devices": "users", "device_pairing_tokens": "users",
 		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
@@ -41,7 +41,7 @@ var (
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",
 		"authorization_interactions", "app_roles", "enrollment_policies", "sync_reconcile_jobs", "rate_limits",
 		"push_relay_keys", "proxy_apps", "workstation_apps", "ad_connectors", "orgs", "platform_tokens", "platform_requests", "platform_events",
-		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray"}
+		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins"}
 )
 
 // testCatalogs is the SQLite catalog of a fresh database, and the Postgres one when the
@@ -376,10 +376,12 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 		stamp = "TIMESTAMPTZ"
 	}
 	tenancyExec(t, s, `CREATE TABLE mfa_reset_requests (user_id TEXT PRIMARY KEY, requested_by TEXT NOT NULL, created_at `+stamp+` NOT NULL)`,
-		`ALTER TABLE users ADD COLUMN admin_since `+stamp, `ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at `+stamp)
+		`ALTER TABLE users ADD COLUMN admin_since `+stamp, `ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at `+stamp,
+		`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`, `CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`)
 	copyFixture(t, s)
 	tenancyExec(t, s, `ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
-		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`)
+		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,
+		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE opaque_records`)
 	for _, table := range orgColumnTables {
 		tenancyExec(t, s, `ALTER TABLE `+table+` DROP COLUMN org_id`)
 	}

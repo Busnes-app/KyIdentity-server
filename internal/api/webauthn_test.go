@@ -129,6 +129,9 @@ func anonPost(t *testing.T, srv *Server, path string, body any) *httptest.Respon
 // per-IP rate limits it is not exercising.
 func anonPostFrom(t *testing.T, srv *Server, ip, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	if w, ok := legacyPassword(t, srv, path, body, func(p string, b any) *httptest.ResponseRecorder { return anonPostFrom(t, srv, ip, p, b) }); ok {
+		return w
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("marshal body: %v", err)

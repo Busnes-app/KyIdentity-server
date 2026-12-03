@@ -13,13 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/capsule"
 	"github.com/Busnes-app/ky-primitives/recoverykey"
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/backup"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -53,9 +51,11 @@ func commandInstance(t *testing.T, pinned bool) (*config.Config, recoverykey.Pri
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err := ensureBootstrapAdmin(s, "admin", "", "a-good-first-password", "test"); err != nil {
+	raw, _, err := bootstrapAdmin(s, "admin", "", "test")
+	if err != nil {
 		t.Fatal(err)
 	}
+	activate(t, s, raw)
 	var priv recoverykey.PrivateKey
 	if pinned {
 		if priv, err = recoverykey.Generate(); err != nil {
@@ -284,159 +284,80 @@ func TestBackupLoopStopsOnShutdown(t *testing.T) {
 	}
 }
 
-// bootstrap-admin creates the administrator from the stdin password, and is a no-op
-// that says so when that administrator already exists.
-func TestBootstrapCommandCreatesThenLeavesTheAdmin(t *testing.T) {
+// bootstrap-admin prints a one-time activation link on the operator's terminal, and is a
+// no-op that says so once the administrator is active.
+func TestBootstrapCommandPrintsLinkThenLeavesTheAdmin(t *testing.T) {
 	dir := commandEnv(t)
-	var out string
-	withStdin(t, "a-good-first-password\n", func() {
-		out = captureStdout(t, func() { runBootstrap([]string{"-username", "root", "-email", "root@example.test"}) })
-	})
-	if !strings.Contains(out, "Admin user 'root' bootstrapped successfully.") || strings.Contains(out, "a-good-first-password") {
+	out := captureStdout(t, func() { runBootstrap([]string{"-username", "root", "-email", "root@example.test"}) })
+	_, token, ok := strings.Cut(out, "/activate?token=")
+	if !ok || !strings.Contains(out, "to set the password for 'root'") {
 		t.Fatalf("output: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "first-run-password.txt")); !os.IsNotExist(err) {
-		t.Fatal("a chosen password was written to disk:", err)
+		t.Fatal("the CLI link was also written to disk:", err)
 	}
-	withStdin(t, "another-good-password\n", func() {
-		out = captureStdout(t, func() { runBootstrap([]string{"-username", "root"}) })
-	})
+	s, err := store.NewTest(filepath.Join(dir, "kyidentity.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := activate(t, s, strings.TrimSpace(token)); u.Email != "root@example.test" {
+		t.Fatalf("admin: %+v", u)
+	}
+	_ = s.Close()
+	out = captureStdout(t, func() { runBootstrap([]string{"-username", "root"}) })
 	if !strings.Contains(out, `"root" is already an active administrator; nothing changed.`) {
 		t.Fatalf("second run output: %q", out)
 	}
-	s, err := store.NewTest(filepath.Join(dir, "kyidentity.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	u, err := s.GetUserByUsername("root")
-	if err != nil || u == nil || u.Email != "root@example.test" {
-		t.Fatalf("admin: %+v %v", u, err)
-	}
-	if ok, _ := auth.VerifyPassword("a-good-first-password", u.PasswordHash); !ok {
-		t.Fatal("the second run changed the administrator's password")
-	}
 }
 
-// With an empty stdin the command generates the password and hands it over only in a
-// private file, never on stdout.
-func TestBootstrapCommandGeneratedPasswordGoesToAPrivateFile(t *testing.T) {
-	dir := commandEnv(t)
-	var out string
-	withStdin(t, "", func() { out = captureStdout(t, func() { runBootstrap(nil) }) })
-	path := filepath.Join(dir, "first-run-password.txt")
-	if !strings.Contains(out, "Generated admin password written to "+path) || !strings.Contains(out, "Admin user 'admin' bootstrapped successfully.") {
-		t.Fatalf("output: %q", out)
-	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("password file: %v %v", info, err)
-	}
-	body, _ := os.ReadFile(path)
-	password := strings.TrimPrefix(strings.Split(string(body), "\n")[1], "Password: ")
-	if len(password) < 16 || strings.Contains(out, password) {
-		t.Fatalf("generated password %q too short or printed", password)
-	}
-	s, err := store.NewTest(filepath.Join(dir, "kyidentity.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	u, err := s.GetUserByUsername("admin")
-	if err != nil || u == nil {
-		t.Fatal(err)
-	}
-	if ok, _ := auth.VerifyPassword(password, u.PasswordHash); !ok {
-		t.Fatal("the password in the file does not sign in")
-	}
-}
-
-// Flag mistakes and unreadable stdin are refused before anything is created.
+// Flag mistakes are refused before anything is created.
 func TestParseBootstrapRefusesBadInput(t *testing.T) {
-	cases := []struct {
+	for _, c := range []struct {
 		name string
 		args []string
-		in   *strings.Reader
 		want string
 	}{
-		{"unknown flag", []string{"-nope"}, strings.NewReader("pw\n"), "not defined"},
-		{"blank username", []string{"-username", "   "}, strings.NewReader("pw\n"), "-username must not be empty"},
-	}
-	for _, c := range cases {
-		if _, err := parseBootstrap(c.args, c.in, false); err == nil || !strings.Contains(err.Error(), c.want) {
+		{"unknown flag", []string{"-nope"}, "not defined"},
+		{"blank username", []string{"-username", "   "}, "-username must not be empty"},
+		{"password", []string{"-password", "a-good-first-password"}, "never receives a password"},
+		{"email", []string{"-email", "Root <root@x.test>"}, "not a bare email address"},
+	} {
+		if _, err := parseBootstrap(c.args); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
-	if _, err := parseBootstrap(nil, iotest.ErrReader(os.ErrClosed), false); err == nil || !strings.Contains(err.Error(), "reading the password from stdin") {
-		t.Fatalf("stdin read error: %v", err)
-	}
-	// The prompt goes to stderr; the password still comes from the first stdin line.
-	req, err := parseBootstrap(nil, strings.NewReader("a-good-first-password\r\n"), true)
-	if err != nil || req.password != "a-good-first-password" {
-		t.Fatalf("prompted read: %+v %v", req, err)
-	}
 }
 
-// First start: an existing administrator is left alone even with BOOTSTRAP_ADMIN_PASS set;
-// with none, a configured password creates one without writing a file and a generated one
-// is written privately.
 func TestBootstrapOnStartPaths(t *testing.T) {
 	t.Run("existing admin", func(t *testing.T) {
 		db := testStore(t)
-		if _, err := ensureBootstrapAdmin(db, "admin", "", "a-good-first-password", "test"); err != nil {
+		dir := t.TempDir()
+		if err := bootstrapOnStart(db, "admin", "", dir, "https://id.example.test", false); err != nil {
 			t.Fatal(err)
 		}
-		dir := t.TempDir()
-		if err := bootstrapOnStart(db, "second", "another-good-password", dir, false); err != nil {
+		activate(t, db, linkToken(t, dir))
+		if err := bootstrapOnStart(db, "second", "", t.TempDir(), "https://id.example.test", false); err != nil {
 			t.Fatal(err)
 		}
 		if u, _ := db.GetUserByUsername("second"); u != nil {
-			t.Fatal("a second administrator was created over an existing one")
-		}
-	})
-	t.Run("configured password", func(t *testing.T) {
-		db := testStore(t)
-		dir := t.TempDir()
-		if err := bootstrapOnStart(db, "admin", "a-good-first-password", dir, false); err != nil {
-			t.Fatal(err)
-		}
-		u, _ := db.GetUserByUsername("admin")
-		if u == nil {
-			t.Fatal("no administrator created")
-		}
-		if ok, _ := auth.VerifyPassword("a-good-first-password", u.PasswordHash); !ok {
-			t.Fatal("the configured password does not sign in")
-		}
-		if _, err := os.Stat(filepath.Join(dir, "first-run-password.txt")); !os.IsNotExist(err) {
-			t.Fatal("a configured password was copied to disk:", err)
-		}
-	})
-	t.Run("generated password", func(t *testing.T) {
-		db := testStore(t)
-		dir := t.TempDir()
-		if err := bootstrapOnStart(db, "admin", "", dir, false); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Stat(filepath.Join(dir, "first-run-password.txt"))
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatalf("generated password file: %v %v", info, err)
+			t.Fatal("a second administrator was created over an active one")
 		}
 	})
 	t.Run("unwritable data directory", func(t *testing.T) {
 		db := testStore(t)
-		err := bootstrapOnStart(db, "admin", "", filepath.Join(t.TempDir(), "missing"), false)
+		err := bootstrapOnStart(db, "admin", "", filepath.Join(t.TempDir(), "missing"), "https://id.example.test", false)
 		if err == nil || !strings.Contains(err.Error(), "could not write") {
-			t.Fatalf("lost generated password was not reported: %v", err)
+			t.Fatalf("a lost link was not reported: %v", err)
 		}
 	})
 	t.Run("unreadable database", func(t *testing.T) {
 		db := testStore(t)
 		_ = db.Close()
-		if err := bootstrapOnStart(db, "admin", "", t.TempDir(), false); err == nil || !strings.Contains(err.Error(), "count administrators") {
+		if err := bootstrapOnStart(db, "admin", "", t.TempDir(), "https://id.example.test", false); err == nil || !strings.Contains(err.Error(), "count administrators") {
 			t.Fatalf("a failed admin count was not reported: %v", err)
 		}
-		if _, err := ensureBootstrapAdmin(db, "admin", "", "a-good-first-password", "test"); err == nil {
-			t.Fatal("ensureBootstrapAdmin succeeded against a closed database")
+		if _, _, err := bootstrapAdmin(db, "admin", "", "test"); err == nil {
+			t.Fatal("bootstrapAdmin succeeded against a closed database")
 		}
 	})
 }

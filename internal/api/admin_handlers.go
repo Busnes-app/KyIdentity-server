@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/netguard"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -86,7 +85,6 @@ type CreateUserRequest struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"displayName"`
 	Email       string `json:"email"`
-	Password    string `json:"password"`
 	Role        string `json:"role"`   // "user", "admin"
 	Status      string `json:"status"` // "active", "disabled"
 }
@@ -119,43 +117,21 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		req.Status = "active"
 	}
 
-	if staffCustomerOrg(r) && req.Password != "" {
-		writeCustomerCredentialsProtected(w)
-		return
-	}
-
-	// No password invites the account: it stays pending and disabled until an activation
-	// link sets one, so no usable default credential ever exists.
+	// Every new account is an invitation: it stays pending and disabled until its owner
+	// sets a password through the activation link. An administrator never sets or learns it.
 	user := &store.User{
 		ID:          uuid.New().String(),
 		Username:    req.Username,
 		DisplayName: req.DisplayName,
 		Email:       req.Email,
 		Role:        req.Role,
-		Status:      req.Status,
+		Status:      "disabled",
+		Pending:     true,
 	}
-	if req.Password == "" {
-		user.Pending, user.Status = true, "disabled"
-	} else {
-		passHash, err := auth.HashPasswordContext(r.Context(), req.Password)
-		if argonBusy(w, err) {
-			return
-		}
-		if err != nil {
-			writeInputError(w, "password_policy", err)
-			return
-		}
-		// The administrator knows this password, so the user must replace it.
-		user.PasswordHash, user.PasswordChangeRequired = passHash, true
-	}
-
-	// A given password is exactly a non-pending account here; logged without reading the
-	// "Password…" field, which CodeQL treats as a secret.
 	created := h.audit.Prepare("admin.user_created", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{
-		"username":               user.Username,
-		"role":                   user.Role,
-		"pending":                user.Pending,
-		"passwordChangeRequired": !user.Pending,
+		"username": user.Username,
+		"role":     user.Role,
+		"pending":  user.Pending,
 	})
 	if err := h.syncEngine.CreateUserAndQueueSyncEvents(orgStore(r), user, created.Row); err != nil {
 		if errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse) {
@@ -174,9 +150,6 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created.Committed()
-	if user.PasswordHash != "" {
-		queueDirectoryPassword(h.syncEngine.DirectoryKeys(), h.store, h.audit, h.middleware, r, admin.ID, admin.Username, user.ID, user.PasswordHash, req.Password, user.PasswordChangeRequired)
-	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -198,7 +171,6 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		Email       string `json:"email"`
 		Role        string `json:"role"`
 		Status      string `json:"status"`
-		Password    string `json:"password,omitempty"`
 		// EndsAt schedules the account's end: absent keeps the current schedule, an
 		// empty string clears it, an instant sets it.
 		EndsAt *string `json:"endsAt"`
@@ -210,30 +182,12 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	customer := staffCustomerOrg(r)
-	if customer && req.Password != "" {
-		writeCustomerCredentialsProtected(w)
-		return
-	}
 	req.DisplayName, req.Email = strings.TrimSpace(req.DisplayName), strings.TrimSpace(req.Email)
 	var endsAt *time.Time
 	var endsAtErr error
 	if req.EndsAt != nil {
 		endsAt, endsAtErr = parseInstant(*req.EndsAt)
 	}
-	// Hashing is slow, so it happens before the write lock is taken.
-	var passHash string
-	if req.Password != "" {
-		var err error
-		passHash, err = auth.HashPasswordContext(r.Context(), req.Password)
-		if argonBusy(w, err) {
-			return
-		}
-		if err != nil {
-			writeInputError(w, "password_policy", err)
-			return
-		}
-	}
-
 	// The edit runs on the row as read under the write lock and sets only what this
 	// request names, so a concurrent password reset or role change is never reverted.
 	updated := h.audit.Prepare("admin.user_updated", admin.ID, admin.Username, userID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
@@ -272,13 +226,6 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 				user.ApplySourceState()
 			}
 		}
-		if passHash != "" {
-			user.PasswordHash = passHash
-			// An administrator setting the password is the manual activation path. Someone
-			// else's password must be replaced by its owner at the next sign-in.
-			user.Pending = false
-			user.PasswordChangeRequired = user.ID != admin.ID
-		}
 		if user.Pending && user.Status == "active" {
 			return false, errAccountPending
 		}
@@ -286,7 +233,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		// claim, so a relying party keeps granting administrator access for the life of
 		// that token unless the tokens behind it are revoked along with the row.
 		demoted := wasAdmin && user.Role != "admin"
-		revokeAccess := passHash != "" || (wasActive && user.Status == "disabled") || demoted
+		revokeAccess := (wasActive && user.Status == "disabled") || demoted
 		details, _ := json.Marshal(map[string]any{
 			"username":      user.Username,
 			"role":          user.Role,
@@ -296,7 +243,6 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			"demoted":       demoted,
 			"roleChanged":   user.Role != wasRole,
 			"accessRevoked": revokeAccess,
-			"passwordSet":   passHash != "",
 		})
 		updated.Row.DetailsJSON = string(details)
 		return revokeAccess, nil
@@ -310,7 +256,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errSourceOwned):
 			http.Error(w, `{"error":"source_owned","error_description":"Name and email of this account are managed by its SCIM connector"}`, http.StatusBadRequest)
 		case errors.Is(err, errAccountPending):
-			http.Error(w, `{"error":"account_pending","error_description":"A pending account activates through its link or by setting a password"}`, http.StatusBadRequest)
+			http.Error(w, `{"error":"account_pending","error_description":"A pending account activates through its link"}`, http.StatusBadRequest)
 		case errors.Is(err, store.ErrEnrollmentPolicy):
 			enrollmentError(w, err)
 		case errors.Is(err, store.ErrLastActiveAdmin):
@@ -326,17 +272,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if passHash != "" {
-		if err := h.store.ClearFailedLogins(user.ID, ""); err != nil {
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
-	}
-
 	updated.Committed()
-	if passHash != "" {
-		queueDirectoryPassword(h.syncEngine.DirectoryKeys(), h.store, h.audit, h.middleware, r, admin.ID, admin.Username, user.ID, passHash, req.Password, user.PasswordChangeRequired)
-	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -346,7 +282,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeCustomerCredentialsProtected(w http.ResponseWriter) {
-	writeAPIError(w, http.StatusForbidden, "customer_credentials_protected", "Staff cannot set a customer password or change a customer email address.")
+	writeAPIError(w, http.StatusForbidden, "customer_credentials_protected", "Staff cannot change a customer email address.")
 }
 
 var (

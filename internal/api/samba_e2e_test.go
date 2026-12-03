@@ -192,6 +192,10 @@ func (e *sambaE2E) setStatus(user *store.User, status string) {
 // TestSambaADEndToEnd drives this branch's HTTP server, the built DC agent and a real Samba
 // AD DC. It runs only from scripts/e2e-samba-ad-kyidentity.sh, which starts the DC.
 func TestSambaADEndToEnd(t *testing.T) {
+	// Every step here sets a password on the server and checks it reached AD. The server no
+	// longer receives a password (OPAQUE, spec P11); PR 4 moves the sealing into the client
+	// and brings this end-to-end back with it.
+	t.Skip("server-side directory password sync removed by OPAQUE; client-side sealing is OPAQUE PR 4")
 	e := startSambaE2E(t)
 	env, srv, db, cookie, id, settings, dc, must, agent, dispatch, state := e.env, e.srv, e.db, e.cookie, e.id, e.settings, e.dc, e.must, e.agent, e.dispatch, e.state
 	read := e.read
