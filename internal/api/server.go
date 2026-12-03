@@ -44,10 +44,11 @@ type Server struct {
 	forward        *ForwardHandler
 	// draining turns /readyz to 503 while a stopping replica leaves rotation; work is the
 	// deposits and drills in flight.
-	draining  atomic.Bool
-	work      *backupWork
-	admission *dbAdmission
-	mux       *http.ServeMux
+	draining     atomic.Bool
+	work         *backupWork
+	admission    *dbAdmission
+	powAdmission *dbAdmission
+	mux          *http.ServeMux
 	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
 	pow *auth.PoW
 	// opaque answers OPAQUE registration and sign-in; keys come from the encryption key.
@@ -103,11 +104,16 @@ func NewServer(
 		}
 		srv.pow.SetSprayThreshold(spray)
 	}
+	// A challenge fetch only spends its limiter's atomic statement. Leave one atomic
+	// connection outside that queue for requests that spend proof or consume a handle.
+	if s.Postgres() && cfg.PostgresPools.AtomicOpen > 1 {
+		srv.powAdmission = newDBAdmission(cfg.PostgresPools.AtomicOpen - 1)
+	}
 	mux := srv.routes()
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(limitRequestBody(refusePasswordFields(mm.SecurityHeaders(srv.admission.wrapPublic(mux, mm.CSRFValidate(mux))))), mux, requestDeadline)
+	handler := withDeadline(limitRequestBody(refusePasswordFields(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, mm.CSRFValidate(mux))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),

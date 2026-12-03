@@ -11,7 +11,7 @@ func TestPostgresPoolSettings(t *testing.T) {
 	t.Setenv("KYIDENTITY_DATA_DIR", t.TempDir())
 	t.Setenv("KYIDENTITY_DATABASE_URL_FILE", "")
 	t.Setenv("KYIDENTITY_DATABASE_URL", "postgres://localhost/kyidentity")
-	for _, name := range []string{pgMaxOpen, pgMaxIdle, pgMaxLifetime, pgMaxIdleTime} {
+	for _, name := range []string{pgMaxOpen, pgAtomicOpen, pgMaxIdle, pgMaxLifetime, pgMaxIdleTime} {
 		t.Setenv(name, "")
 	}
 	cfg, err := Load()
@@ -70,6 +70,26 @@ func TestPostgresPoolSplitRespectsBothTotals(t *testing.T) {
 				w.Idle > w.Open || r.Idle > r.Open || a.Idle > a.Open || w.Idle+r.Idle+a.Idle != idle {
 				t.Fatalf("budget %d open/%d idle split as %v %v %v", open, idle, w, r, a)
 			}
+		}
+	}
+}
+
+func TestPostgresAtomicPoolOverrideRespectsConnectionBudget(t *testing.T) {
+	t.Setenv(pgMaxIdle, "7")
+	t.Setenv(pgMaxOpen, "9")
+	t.Setenv(pgAtomicOpen, "4")
+	c, err := loadPostgresPools("postgres://localhost/kyidentity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, r, a := c.Pools()
+	if w.Open != 3 || r.Open != 2 || a.Open != 4 || w.Idle+r.Idle+a.Idle != 7 {
+		t.Fatalf("open/idle split: write %+v, read %+v, atomic %+v", w, r, a)
+	}
+	for _, v := range []string{"", "4", "6"} {
+		t.Setenv(pgMaxOpen, v)
+		if _, err := loadPostgresPools("postgres://localhost/kyidentity"); err == nil || !strings.Contains(err.Error(), pgAtomicOpen) {
+			t.Fatalf("total %q: want rejection naming %s, got %v", v, pgAtomicOpen, err)
 		}
 	}
 }

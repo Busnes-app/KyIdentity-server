@@ -199,6 +199,52 @@ func TestPoWGuardsExpensiveRoutesBeforeTheirWork(t *testing.T) {
 	}
 }
 
+func TestOpaqueHonestLoginsDoNotRaisePoWAcrossReplicas(t *testing.T) {
+	f := newPoWFixture(t, withSpray, func(c *config.Config) { c.Replicated = true })
+	other, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
+	const ip = "192.0.2.17"
+	users := []string{f.user.Username}
+	for i := range 2 {
+		name := fmt.Sprintf("other-pow-%d", i)
+		u := &store.User{ID: uuid.NewString(), Username: name, Email: name + "@pow.test", DisplayName: name, Role: "user", Status: "active", PasswordHash: f.user.PasswordHash}
+		if err := f.store.DefaultOrg().CreateUser(u); err != nil {
+			t.Fatal(err)
+		}
+		users = append(users, name)
+	}
+	for _, name := range users {
+		upgradeFixturePassword(t, f.srv, name, f.pass)
+	}
+	for i := range 24 {
+		name := users[i%len(users)]
+		var handle string
+		ke3, err := testOpaque.Login([]byte(f.pass), func(ke1 []byte) ([]byte, error) {
+			w := powPostFrom(t, f.srv, ip, "/api/auth/opaque/login/start", map[string]string{
+				"username": name, "ke1": opaqueB64.EncodeToString(ke1),
+			}, powProof(t, other, ip, "login", name))
+			var out struct{ Handle, KE2 string }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+				t.Fatalf("start on A using B's proof: %d %s", w.Code, w.Body.String())
+			}
+			handle = out.Handle
+			return opaqueB64.DecodeString(out.KE2)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := powPostFrom(t, other, ip, "/api/auth/opaque/login/finish", map[string]string{
+			"handle": handle, "ke3": opaqueB64.EncodeToString(ke3),
+		}, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("finish on B: %d %s", w.Code, w.Body.String())
+		}
+	}
+	f.srv.refreshSpray(time.Now())
+	if d := challengeFrom(t, f.srv, ip, "login", f.user.Username).MaxNumber; d != f.srv.cfg.PoWBase {
+		t.Fatalf("honest sign-ins raised the price to %d", d)
+	}
+}
+
 // A solution is spent in the shared database: a second replica on the same database
 // refuses it, and so does the first.
 func TestPoWReplayIsRefusedAcrossReplicas(t *testing.T) {
@@ -319,6 +365,7 @@ func TestPoWDifficultyRisesWithFailuresAndStaysCapped(t *testing.T) {
 			t.Fatalf("wrong password %d: %d %s", i, w.Code, w.Body.String())
 		}
 	}
+	f.srv.refreshSpray(time.Now())
 	if got := challengeFrom(t, f.srv, "192.0.2.99", "login", f.user.Username).MaxNumber; got <= base {
 		t.Fatalf("after six failures the account's challenge is %d, not above the base %d", got, base)
 	}
@@ -456,6 +503,7 @@ func TestPoWStockpiledChallengesGoStale(t *testing.T) {
 			t.Fatalf("wrong password %d: %d %s", i, w.Code, w.Body.String())
 		}
 	}
+	f.srv.refreshSpray(time.Now())
 	if w := powPostFrom(t, f.srv, "192.0.2.110", "/api/auth/login", wrong, held); !isPoWRequired(w) {
 		t.Fatalf("a stockpiled base-price proof after 25 failures: %d %s", w.Code, w.Body.String())
 	}

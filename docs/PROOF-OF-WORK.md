@@ -2,10 +2,9 @@
 
 [Product overview](../README.md) · [Security](../SECURITY.md)
 
-KyIdentity asks a client to spend a little CPU before it spends a lot. Every password check
-is an Argon2id hash (64 MiB, t=3, p=4), at most 8 at once per replica. Without a cost on the
-caller's side, a flood that stays under the per-address limits fills those slots and real
-users get `503`. Mail and sign-up routes have a cost of their own, so they are covered too.
+KyIdentity asks a client to spend a little CPU before it can try an OPAQUE password proof,
+redeem a link, or trigger mail. Passwords stay on the client. The server still limits
+requests and reserves lockout attempts before answering a sign-in start.
 
 The server code is `internal/auth/pow.go` (challenge, verification, difficulty, metrics)
 and `internal/api/pow.go` (routes). The browser solver is `web/src/pow.ts` and
@@ -25,8 +24,9 @@ and `internal/api/pow.go` (routes). The browser solver is `web/src/pow.ts` and
 | `POST /api/auth/termination/request` | `termination` | `email` |
 | `POST /api/auth/hosted-passkey/enroll/finish` | `hosted_signup` | none |
 
-The proof check sits inside each route's rate limits and before its handler: rate limit,
-then proof, then Argon2, link lookup or mail.
+The proof check runs before the protected OPAQUE work, link lookup, or mail. The sign-in
+route peeks at the address ceiling before checking the proof and spends its account and
+address allowance before returning the first OPAQUE reply.
 
 These need no proof: passkey sign-in (`/api/auth/mfa/webauthn/*`,
 `/api/auth/hosted-passkey/login/*`), TOTP and push steps after a password, `/oauth/*`
@@ -88,7 +88,7 @@ Screenshots (headless Chrome, `web/e2e/pow-browser.mjs`): [not busy](ui-pow-2026
 
 ## Difficulty
 
-The server sizes each challenge when it issues it, from this replica's view:
+The server sizes each challenge when it issues it, from shared OPAQUE outcomes and local pressure:
 
 - base `KYIDENTITY_POW_BASE` (default 25,000),
 - doubled once each when the Argon2 slots are half busy, all busy, or have as many callers
@@ -107,8 +107,10 @@ challenges fetched cheaply while the server was quiet, possibly for a victim's a
 be solved in advance and spent after failures had raised the price. The page re-solves on its
 own once.
 
-"Recent" decays with a five-minute half-life. Past 50,000 tracked keys, new addresses share
-one overflow counter, so a flood of fresh addresses raises the price for all of them.
+"Recent" decays with a five-minute half-life. OPAQUE outcomes are shared and kept for 30
+minutes; other routes still use local meters. Past 50,000 local keys, new addresses share
+an overflow counter. Listed office networks are exempt from the sign-in address meter,
+not account pricing, spray pricing, shared limits, or lockout.
 
 In V8 the solver runs about 300,000 hashes a second on a desktop i9-10900K (measured) and
 about 260,000 on a Ryzen 7 5700U laptop (ky_server_base's measurement). A mid-range phone
@@ -119,11 +121,12 @@ with the worst case twice that.
 ## Password spraying
 
 Spraying tries one common password against many accounts from many addresses, so each
-account and each address sees one failure and none of the meters above moves. Every
-refused sign-in (`401`, for an existing account or an unknown name alike) also records a
-keyed hash of the name as typed, and the domain after its `@`, in `login_spray`
-(schema version 28), shared by every replica. Every replica reads the counts every five
-seconds:
+account and each address sees one failure and none of the meters above moves. A rejected
+finish records a failure for the typed name (known or unknown) and the start's source.
+An unanswered start becomes a failure when its handle expires (60 seconds): the client
+can evaluate its guess from the first reply without ever sending a finish. While a handle
+is live it adds no proof-of-work or spray pressure. A success spends its own handle, but
+cannot erase earlier failures. Every replica refreshes from the database every five seconds:
 
 - **Install-wide.** When `KYIDENTITY_POW_SPRAY` (default 30) distinct names have failed
   within ten minutes, every sign-in challenge is priced at least at `KYIDENTITY_POW_BUSY`,
@@ -135,12 +138,12 @@ seconds:
   the price says nothing about which accounts exist or which organisation they belong
   to. Names without an `@` have no domain and only count install-wide.
 
-Names are never stored, only an HMAC of the lowercased name under the proof-of-work key.
-The table holds at most 100,000 rows; past that, new names are not added (the signal is
-already far past any threshold) and every replica deletes rows older than ten minutes once
-a minute. The spray response is part of the proof of work: with `KYIDENTITY_POW=off` it is
-off too, while the `login_spray` alert ([Audit and alerts](AUDIT-AND-ALERTS.md#alerts))
-works either way.
+Pressure history (migration 36) stores keyed hashes of names and source networks,
+not raw names or addresses, plus the typed domain and outcome time. The maintenance
+loop purges old rows once a minute. A snapshot reads at most 100,000 events; if more
+are present, the sign-in price goes to the ceiling rather than ignoring pressure.
+With `KYIDENTITY_POW=off`, this pricing is off; the separate audit-based `login_spray`
+alert ([Audit and alerts](AUDIT-AND-ALERTS.md#alerts)) still works.
 
 ## Settings
 

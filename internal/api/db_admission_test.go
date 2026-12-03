@@ -284,3 +284,38 @@ func TestDatabaseAdmissionRetainsPermitForDetachedWork(t *testing.T) {
 		}
 	})
 }
+
+func TestPoWAdmissionDoesNotConsumeTheGeneralQueue(t *testing.T) {
+	if !store.OnPostgresTest() {
+		t.Skip("separate challenge queue is opt-in on PostgreSQL")
+	}
+	f := newPoWFixture(t, func(c *config.Config) {
+		c.Replicated = true
+		c.PostgresPools.MaxOpen, c.PostgresPools.AtomicOpen = 9, 4
+	})
+	srv := f.srv
+	if srv.powAdmission == nil || cap(srv.powAdmission.active) != 3 || cap(srv.powAdmission.waiting) != 3 {
+		t.Fatal("challenge queue must leave an atomic connection for other requests")
+	}
+	fill := func(ch chan struct{}) {
+		for range cap(ch) {
+			ch <- struct{}{}
+		}
+	}
+	fill(srv.admission.active)
+	fill(srv.admission.waiting)
+	challengeFrom(t, srv, "192.0.2.44", "login", f.user.Username)
+	fill(srv.powAdmission.active)
+	fill(srv.powAdmission.waiting)
+	w := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/auth/pow?purpose=login", nil))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"database_busy"`) {
+		t.Fatalf("full challenge queue: %d %s", w.Code, w.Body.String())
+	}
+	<-srv.admission.active
+	w = httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/auth/me", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("full PoW queue denied a general request: %d %s", w.Code, w.Body.String())
+	}
+}

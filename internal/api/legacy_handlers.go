@@ -240,6 +240,7 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 		}
 	}
 	if user == nil {
+		p.failed(r, l)
 		h.audit.Observe("auth.login", "", l.Account, "", "user", ip, ua, "failure", map[string]any{"reason": reason, "legacy": true})
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return

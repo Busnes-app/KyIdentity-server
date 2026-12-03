@@ -91,16 +91,11 @@ func (s *Store) CredentialVersion(userID string) (int64, error) {
 	return v, err
 }
 
-// PutOpaqueLogin keeps a login's sealed server state until finish, single use, and drops
-// states whose finish never came. userID is "" for an unknown or refused account: finish
-// fails it the same way as a wrong password. account is the name the client gave, for the
-// failure's audit and spray signal; credential the version the record proves.
-func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time) error {
-	if _, err := s.atomicDB().Exec(`DELETE FROM opaque_logins WHERE expires_at<=?`, time.Now().Unix()); err != nil {
-		return err
-	}
-	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at) VALUES(?,?,?,?,?,?,?)`,
-		handleHash, userID, account, purpose, credential, sealedState, expires.Unix())
+// PutOpaqueLogin keeps sealed server state until finish. An unknown or refused account has
+// an empty userID, but its handle and pressure metadata are handled like a known account's.
+func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time, p OpaquePressure) error {
+	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at, pow_name, pow_domain, pow_source) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		handleHash, userID, account, purpose, credential, sealedState, expires.Unix(), p.NameHash, p.Domain, p.Source)
 	return err
 }
 
@@ -108,13 +103,14 @@ func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, cred
 type OpaqueLogin struct {
 	UserID, Account, SealedState string
 	Credential                   int64
+	Pressure                     OpaquePressure
 }
 
 // TakeOpaqueLogin spends a live login state. ErrNotFound when it is unknown, used or expired.
 func (s *Store) TakeOpaqueLogin(handleHash, purpose string, now time.Time) (OpaqueLogin, error) {
 	var l OpaqueLogin
-	err := s.atomicDB().QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING user_id, account, credential_version, state`,
-		handleHash, purpose, now.Unix()).Scan(&l.UserID, &l.Account, &l.Credential, &l.SealedState)
+	err := s.atomicDB().QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING user_id, account, credential_version, state, pow_name, pow_domain, pow_source`,
+		handleHash, purpose, now.Unix()).Scan(&l.UserID, &l.Account, &l.Credential, &l.SealedState, &l.Pressure.NameHash, &l.Pressure.Domain, &l.Pressure.Source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l, ErrNotFound
 	}

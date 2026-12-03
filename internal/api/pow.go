@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 // PoWHeader carries a solved challenge (base64url JSON, auth.PoWSolution) on a protected route.
@@ -30,7 +31,7 @@ func (s *Server) powChallenge(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
-	c, err := s.pow.Issue(purpose, account, s.middleware.rateLimitIP(r))
+	c, err := s.pow.Issue(purpose, account, s.middleware.powSource(r, purpose))
 	if err != nil { // only the random source can fail here: the purpose is checked above
 		log.Print("proof of work: could not issue a challenge: random source failed")
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
@@ -65,7 +66,7 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 				}
 				r = r.WithContext(context.WithValue(r.Context(), powAccountKey{}, account))
 			}
-			addr := s.middleware.rateLimitIP(r)
+			addr := s.middleware.powSource(r, purpose)
 			err := s.pow.Verify(r.Context(), r.Header.Get(PoWHeader), purpose, account, addr)
 			if errors.Is(err, auth.ErrPoWUnavailable) {
 				w.Header().Set("Retry-After", "5")
@@ -81,14 +82,7 @@ func (s *Server) requirePoW(purpose, field string) func(http.Handler) http.Handl
 			if rec.status == http.StatusUnauthorized || rec.status == http.StatusBadRequest {
 				s.pow.RecordFailure(account, addr)
 			}
-			// Every refused sign-in name counts, known or not (they answer alike), so the
-			// spray signal and its per-domain pressure cannot tell them apart either.
-			if purpose == "login" && rec.status == http.StatusUnauthorized && account != "" {
-				hash, domain := s.pow.SprayName(account)
-				if err := s.store.RecordLoginSpray(hash, domain, time.Now(), sprayRowLimit); err != nil {
-					log.Printf("proof of work: recording a failed sign-in for the spray signal: %v", err)
-				}
-			}
+
 		})
 	}
 }
@@ -161,34 +155,77 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// sweepPoW drops expired spent salts and spray rows (one replica's delete serves all) and
-// decayed meters.
+// powSource masks office address pressure for sign-in only, not account or spray pressure.
+func (m *MiddlewareManager) powSource(r *http.Request, purpose string) string {
+	if purpose == "login" {
+		if _, _, office := m.officeIP(r); office {
+			return ""
+		}
+	}
+	return m.rateLimitIP(r)
+}
+
+// sweepPoW drops expired spent salts and old pressure rows, and decays local meters.
 func (s *Server) sweepPoW() {
+	now := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.store.SweepOpaqueFailures(ctx, now.Add(-auth.LoginPressureWindow)); err != nil {
+		log.Printf("proof of work: sweeping OPAQUE failure history: %v", err)
+	}
 	if s.pow == nil {
 		return
 	}
 	s.pow.Sweep()
-	if err := s.store.SweepPoW(time.Now()); err != nil {
+	if err := s.store.SweepPoW(now); err != nil {
 		log.Printf("proof of work: sweeping spent challenges: %v", err)
 	}
-	if err := s.store.SweepLoginSpray(time.Now().Add(-auth.SprayWindow)); err != nil {
+	if err := s.store.SweepLoginSpray(now.Add(-auth.SprayWindow)); err != nil {
 		log.Printf("proof of work: sweeping the spray signal: %v", err)
 	}
 }
 
-// sprayRowLimit bounds the spray table: far past any threshold, small enough to count often.
-const sprayRowLimit = 100_000
-
-// refreshSpray reads the shared spray counts into this replica's proof-of-work pricing.
-// On a store error the state is left as it was.
+// refreshSpray settles abandoned handles within a maintenance tick and snapshots the same
+// failures on every replica. It runs even with PoW off to retire sealed login state.
 func (s *Server) refreshSpray(now time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	before, sprayBefore := now.Add(-auth.LoginPressureWindow), now.Add(-auth.SprayWindow)
+	if err := s.store.SweepOpaqueLogins(ctx, now, before); err != nil {
+		log.Printf("proof of work: sweeping OPAQUE login states: %v", err)
+		return
+	}
 	if s.pow == nil {
 		return
 	}
-	names, domains, err := s.store.LoginSprayCounts(now.Add(-auth.SprayWindow), s.pow.SprayDomainMin())
+	accounts, addresses := map[string]float64{}, map[string]float64{}
+	names, domains := map[string]bool{}, map[string]int{}
+	const maxPressureRows = 100_000
+	overflow, err := s.store.ReadLoginPressure(ctx, before, sprayBefore, maxPressureRows, func(p store.OpaquePressure, at time.Time, legacy bool) {
+		if !legacy {
+			weight := auth.FailureWeight(now.Sub(at))
+			accounts[p.NameHash] += weight
+			if p.Source != "" {
+				addresses[p.Source] += weight
+			}
+		}
+		if at.After(sprayBefore) && !names[p.NameHash] {
+			names[p.NameHash] = true
+			if p.Domain != "" {
+				domains[p.Domain]++
+			}
+		}
+	})
 	if err != nil {
-		log.Printf("proof of work: reading the spray signal: %v", err)
+		log.Printf("proof of work: reading the shared sign-in failure signal: %v", err)
 		return
 	}
-	s.pow.UpdateSpray(names, domains)
+	minDomain := s.pow.SprayDomainMin()
+	for domain, n := range domains {
+		if n < minDomain {
+			delete(domains, domain)
+		}
+	}
+	s.pow.UpdateLoginPressure(accounts, addresses, overflow)
+	s.pow.UpdateSpray(len(names), domains)
 }

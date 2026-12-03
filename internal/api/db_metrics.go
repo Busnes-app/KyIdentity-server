@@ -47,7 +47,14 @@ func (s *Server) DBMetrics() http.Handler {
 		if a := s.admission; a != nil {
 			fmt.Fprintf(w, "kyidentity_db_admission_active %d\n", len(a.active))
 			fmt.Fprintf(w, "kyidentity_db_admission_waiting %d\n", len(a.waiting))
-			fmt.Fprintf(w, "kyidentity_db_admission_rejected_total %d\n", a.rejected.Load())
+			rejected := a.rejected.Load()
+			if p := s.powAdmission; p != nil {
+				rejected += p.rejected.Load()
+				fmt.Fprintf(w, "kyidentity_db_pow_admission_active %d\n", len(p.active))
+				fmt.Fprintf(w, "kyidentity_db_pow_admission_waiting %d\n", len(p.waiting))
+				fmt.Fprintf(w, "kyidentity_db_pow_admission_rejected_total %d\n", p.rejected.Load())
+			}
+			fmt.Fprintf(w, "kyidentity_db_admission_rejected_total %d\n", rejected)
 		}
 	})
 	return mux

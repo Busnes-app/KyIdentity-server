@@ -391,6 +391,7 @@ statement pools. They require a PostgreSQL URL. Leave them unset to keep the def
 | Variable | Meaning when set | Default |
 |---|---|---|
 | `KYIDENTITY_DB_MAX_OPEN_CONNS` | Total open connections, including idle ones. Minimum 4: two writer connections for startup migrations, one read and one for atomic statements. | Visible CPUs plus 4 each for writer and read; 8 for atomic statements. |
+| `KYIDENTITY_DB_ATOMIC_OPEN_CONNS` | Atomic share of an explicit open budget, from 1 to the total minus 3. Does not raise the total. | One fifth of an explicit budget, at least 1. |
 | `KYIDENTITY_DB_MAX_IDLE_CONNS` | Total idle connections the pools may retain, from 0 to the effective open limit. 0 closes connections on return. | Up to 4 per pool, not exceeding its open limit. |
 | `KYIDENTITY_DB_CONN_MAX_LIFETIME` | Maximum reuse lifetime per connection. Use a Go duration such as `5m`, or `0` for no lifetime limit. | `5m`. |
 | `KYIDENTITY_DB_CONN_MAX_IDLE_TIME` | Maximum time a connection may be kept idle. Use a Go duration such as `1m`, or `0` for no idle-time limit. | `0`. |
@@ -409,7 +410,16 @@ to the open budget can run and as many again can wait for up to one second. A fu
 or an expired wait returns JSON `503 database_busy` with `Retry-After: 1`, before the
 handler runs. The health probes keep their existing checks outside the queue. A request
 admitted before a timeout may still take effect; the existing request deadlines and retry
-rules still apply.
+rules still apply. With an explicit atomic share greater than one, `GET /api/auth/pow`
+uses its own bounded queue (share minus one active and as many waiting); challenge
+fetches do not consume slots in the general queue. The challenge's shared rate limit
+still applies. Separate `kyidentity_db_pow_admission_*` metrics show that queue; the
+existing rejection total counts both queues.
+
+For a three-replica test against 32 session-mode PgBouncer slots, open budget 9 and
+atomic share 4 give each replica 3 writer, 2 reader, 4 atomic and 1 readiness connection
+(30 total). This leaves no room for a fourth replica during rollout. Do not use that
+split unless the connection budget and rollout policy permit it.
 
 For local diagnostics, set `KYIDENTITY_DB_METRICS_PORT` to an unused port and scrape
 `http://127.0.0.1:<port>/metrics` from the server's own network namespace. The listener

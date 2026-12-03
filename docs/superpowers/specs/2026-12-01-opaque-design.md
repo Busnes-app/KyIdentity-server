@@ -193,8 +193,10 @@ The server library being **unaudited** is the main risk. Mitigations:
 ### 2.4 Messages and routes
 
 Messages are base64url without padding, serenity-kit's wire form. Every route keeps #354's
-proof of work, campion's limits and the existing lockout. A failed `finish` counts as a
-failed sign-in.
+proof of work, campion's limits and the existing lockout. The lockout reserves an attempt
+before KE2. Proof-of-work pricing and spray detection count a failed `finish` or an
+unfinished `start` after its 60-second expiry, shared across replicas; they do not count
+live handles. See [Proof of work](../../PROOF-OF-WORK.md#password-spraying).
 
 | Route | Request | Response |
 |---|---|---|
