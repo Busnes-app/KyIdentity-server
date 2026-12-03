@@ -64,10 +64,9 @@ var replicaShared = map[string]string{
 	"PoWSpray":                   "KYIDENTITY_POW_SPRAY",
 	"LegacyMode":                 "KYIDENTITY_LEGACY_PASSWORDS",
 	"LegacyUntil":                "KYIDENTITY_LEGACY_PASSWORD_UNTIL",
-	"SMSSender":                  "KYIDENTITY_SMS_SENDER",
 }
 
-// Proxy trust, PlatformEventsURL and HostedSMTP are compared only in multi-tenant mode.
+// Proxy trust, PlatformEventsURL, HostedSMTP and SMSSender are compared only in multi-tenant mode.
 // RSAKeyPath, MLDSAKeyPath and VAPIDKeyPath are paths, so per host; the keys they name are
 // compared as RSAPublicKeyField, MLDSAPublicKeyField and VAPIDPublicKeyField. RecoveryKeyID
 // stays per host so the documented rolling recovery-key replacement keeps working. RPID and
@@ -76,7 +75,7 @@ var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
-	"PlatformPortalClientID", "HostedSMTP", "DomainResolver",
+	"PlatformPortalClientID", "HostedSMTP", "DomainResolver", "SMSSender",
 }
 
 // The key files' public halves, reported under the variables that name the files.
@@ -148,7 +147,8 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 			[2]string{"TRUSTED_PROXY_CIDRS", strings.Join(slices.Sorted(slices.Values(c.TrustedProxyCIDRs)), ",")},
 			[2]string{"KYIDENTITY_FORWARDED_HEADER", c.ForwardedHeader},
 			[2]string{"KYIDENTITY_PLATFORM_EVENTS_URL", c.PlatformEventsURL},
-			[2]string{HostedSMTPFileEnv, c.HostedSMTP})
+			[2]string{HostedSMTPFileEnv, c.HostedSMTP},
+			[2]string{"KYIDENTITY_SMS_SENDER", c.SMSSender})
 	}
 	return values, nil
 }
