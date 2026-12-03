@@ -6,12 +6,28 @@ import (
 	"time"
 )
 
+const opaquePressureSchema = `CREATE TABLE IF NOT EXISTS opaque_login_failures (name_hash TEXT NOT NULL, domain TEXT NOT NULL, source TEXT NOT NULL, seen_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_opaque_login_failure_seen ON opaque_login_failures(seen_at);`
+
 func migrateOpaqueLoginPressure(tx *sql.Tx) error {
-	_, err := tx.Exec(`ALTER TABLE opaque_logins ADD COLUMN pow_name TEXT NOT NULL DEFAULT '';
-ALTER TABLE opaque_logins ADD COLUMN pow_domain TEXT NOT NULL DEFAULT '';
-ALTER TABLE opaque_logins ADD COLUMN pow_source TEXT NOT NULL DEFAULT '';
-CREATE TABLE opaque_login_failures (name_hash TEXT NOT NULL, domain TEXT NOT NULL, source TEXT NOT NULL, seen_at BIGINT NOT NULL);
-CREATE INDEX idx_opaque_login_failure_seen ON opaque_login_failures(seen_at);`)
+	for _, col := range []string{"pow_name", "pow_domain", "pow_source"} {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('opaque_logins') WHERE name=?)`, col).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.Exec(`ALTER TABLE opaque_logins ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.Exec(opaquePressureSchema)
+	return err
+}
+
+func migrateOpaqueLoginPressurePostgres(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE opaque_logins ADD COLUMN IF NOT EXISTS pow_name TEXT NOT NULL DEFAULT '',
+		ADD COLUMN IF NOT EXISTS pow_domain TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS pow_source TEXT NOT NULL DEFAULT '';` + opaquePressureSchema)
 	return err
 }
 

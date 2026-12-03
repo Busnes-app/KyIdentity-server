@@ -33,3 +33,21 @@ func TestExpiredOpaqueLoginsAreSwept(t *testing.T) {
 		t.Fatalf("%d login states left, want only the live one", n)
 	}
 }
+
+func TestOpaquePressureMigrationReplayRetainsHistory(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	if err := s.RecordOpaqueFailure(t.Context(), OpaquePressure{NameHash: "hashed"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	upgrade := migrateOpaqueLoginPressure
+	if s.postgres {
+		upgrade = migrateOpaqueLoginPressurePostgres
+	}
+	if err := s.inTx(upgrade); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM opaque_login_failures WHERE name_hash='hashed'`); n != 1 {
+		t.Fatalf("%d failure rows after migration replay, want one", n)
+	}
+}
