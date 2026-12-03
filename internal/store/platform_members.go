@@ -143,9 +143,13 @@ func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	hosted, err := customHostedTx(tx, email)
+	if err != nil {
+		return false, err
+	}
 	var taken bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
-	return !taken && len(matches) == 0, err
+	return !taken && !hosted && len(matches) == 0, err
 }
 
 // AddMember creates a pending member with its activation link. An existing member of this

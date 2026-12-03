@@ -1,0 +1,224 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+// bound adds and proves domain for the org; the fixture's DNS answers with its token.
+func (f *domainFixture) bound(org string, h *User, domain string) *OrgDomain {
+	f.t.Helper()
+	d := f.mustAdd(org, h, domain)
+	f.publish(d)
+	got, err := f.verify(org, h, d)
+	if err != nil || got.State != DomainVerified {
+		f.t.Fatalf("bind %s: %+v %v", domain, got, err)
+	}
+	return got
+}
+
+func (f *domainFixture) policy(org string) namePolicy {
+	f.t.Helper()
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer tx.Rollback()
+	p, err := loadNamePolicy(tx, org)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
+
+// Native addresses on the org's own verified domain are its namespace: roles allowed,
+// the platform brand list not applied, its own additions applied. Any other custom
+// domain stays outside the hosted namespace.
+func TestCustomDomainNativeNamespace(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("ns-a")
+	b, _ := f.org("ns-b")
+	f.bound(a, ah, "acme.com")
+	if _, err := f.s.Platform().EditNameRule(context.Background(), f.staff, a, "", "Secret Project", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+		t.Fatal(err)
+	}
+	pa, pb := f.policy(a), f.policy(b)
+	for _, local := range []string{"support", "postmaster", "billing", "microsoft", "alice+news"} {
+		if ids, op, err := pa.matches(NameClaim{Field: nameNative, Value: local + "@acme.com"}); err != nil || len(ids) != 0 || op {
+			t.Errorf("own domain %s: %v %v %v", local, ids, op, err)
+		}
+	}
+	if ids, _, err := pa.matches(NameClaim{Field: nameNative, Value: "secret.project@acme.com"}); err != nil || len(ids) == 0 {
+		t.Errorf("org addition on own domain: %v %v", ids, err)
+	}
+	if _, _, err := pb.matches(NameClaim{Field: nameNative, Value: "support@acme.com"}); !errors.Is(err, ErrMailboxDomain) {
+		t.Errorf("another org's domain admitted: %v", err)
+	}
+	if _, _, err := pa.matches(NameClaim{Field: nameMailbox, Value: "alice@acme.com"}); !errors.Is(err, ErrMailboxDomain) {
+		t.Errorf("custom domain as mailbox address (owner answer 4): %v", err)
+	}
+	// Sender labels keep the brand checks on every domain.
+	if ids, _, err := pa.matches(NameClaim{Field: nameSender, Value: "PayPal Support", Address: "help@acme.com"}); err != nil || len(ids) == 0 {
+		t.Errorf("brand label on own domain: %v %v", ids, err)
+	}
+}
+
+func TestCustomDomainHostedAddresses(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("host-a")
+	b, bh := f.org("host-b")
+	d := f.bound(a, ah, "acme.com")
+	f.mustAdd(b, bh, "pending-only.com")
+	// A challenge that was never proved and then ended blocks nothing either.
+	never := f.mustAdd(b, bh, "never-proved.com")
+	if err := f.s.RemoveOrgDomain(context.Background(), b, bh.ID, never.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.EmailOnCustomDomain("x@never-proved.com"); err != nil || got {
+		t.Fatalf("an unproved, removed challenge blocked its domain: %v %v", got, err)
+	}
+	for addr, want := range map[string]bool{"x@acme.com": true, "x@eu.acme.com": true, "x@ACME.com": true, "x@other.com": false, "x@pending-only.com": false, "x@acme.com.evil.net": false, "alice@localhost": false} {
+		if got, err := f.s.EmailOnCustomDomain(addr); err != nil || got != want {
+			t.Errorf("%s: got %v %v, want %v", addr, got, err, want)
+		}
+	}
+	// A sign-in email on it is refused like an occupied one, and preflight says unavailable.
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkNamesTx(tx, b, provisionalName("member-create", "bob@acme.com"), nil, NameClaim{Field: nameLogin, Value: "bob@acme.com"})
+	tx.Rollback()
+	if !errors.Is(err, ErrEmailInUse) {
+		t.Fatalf("sign-in email on a bound domain: %v", err)
+	}
+	if ok, err := f.s.Platform().EmailAvailable("bob@acme.com"); err != nil || ok {
+		t.Fatalf("preflight: %v %v", ok, err)
+	}
+	// Removal keeps the address out of reset and sign-in: whoever held the binding hosted it.
+	if err := f.s.RemoveOrgDomain(context.Background(), a, ah.ID, d.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.s.EmailOnCustomDomain("x@acme.com"); !got {
+		t.Fatal("a removed binding freed its addresses for reset")
+	}
+}
+
+func TestCustomDomainSendAsBlocked(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("sendas-a")
+	f.bound(a, ah, "acme.com")
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for addr, want := range map[string]bool{"ceo@acme.com": true, "ceo@mail.acme.com": true, "ceo@outside.example": false, "ceo@localhost": false} {
+		if got, err := sendAsBlockedTx(tx, addr); err != nil || got != want {
+			t.Errorf("%s: got %v %v, want %v", addr, got, err, want)
+		}
+	}
+}
+
+func TestCustomDomainFeedRevisions(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("feed-a")
+	d := f.mustAdd(a, ah, "feed.com")
+	rev := func() int64 {
+		var r int64
+		if err := f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE org_id=? AND id=?`, a, d.ID).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r0 := rev()
+	f.publish(d)
+	f.verify(a, ah, d)
+	r1 := rev()
+	if r1 <= r0 {
+		t.Fatalf("bind did not raise the revision: %d -> %d", r0, r1)
+	}
+	f.backdate(a, d.ID, "checked_at", 0)
+	f.verify(a, ah, d)
+	if rev() != r1 {
+		t.Fatal("an unchanged recheck raised the revision")
+	}
+	if _, err := f.s.Platform().SuiteDomains("kycalendar", "", 0, "", 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another app read the feed: %v", err)
+	}
+	if err := f.s.RemoveOrgDomain(context.Background(), a, ah.ID, d.ID, nil); err != nil || rev() <= r1 {
+		t.Fatalf("removal did not raise the revision: %v", err)
+	}
+	var states []string
+	rows, _ := f.s.db.Query(`SELECT state FROM org_domains WHERE org_id=? ORDER BY revision`, a)
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		states = append(states, s)
+	}
+	rows.Close()
+	if !slices.Equal(states, []string{DomainRemoved}) {
+		t.Fatalf("states %v", states)
+	}
+}
+
+// Revisions come from a counter that outlives deleted rows: erasing the org with the
+// highest revisions never lets a later change reuse one.
+func TestCustomDomainFeedRevisionSurvivesErasure(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("erase-a")
+	b, bh := f.org("erase-b")
+	f.bound(a, ah, "first.com")
+	f.bound(b, bh, "highest.com")
+	var top int64
+	if err := f.s.db.QueryRow(`SELECT MAX(revision) FROM org_domains`).Scan(&top); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`DELETE FROM org_domains WHERE org_id=?`, b); err != nil { // as org erasure does
+		t.Fatal(err)
+	}
+	d := f.mustAdd(a, ah, "after.com")
+	var rev int64
+	if err := f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE id=?`, d.ID).Scan(&rev); err != nil || rev <= top {
+		t.Fatalf("revision %d reused after erasure (top was %d): %v", rev, top, err)
+	}
+}
+
+// Erasing the org that proved a domain keeps its addresses out of reset and sign-in for
+// accounts in every other org.
+func TestCustomDomainProvedSurvivesErasure(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("proved-a")
+	f.bound(a, ah, "acme.com")
+	if _, err := f.s.db.Exec(`DELETE FROM org_domains WHERE org_id=?`, a); err != nil { // as org erasure does
+		t.Fatal(err)
+	}
+	if got, err := f.s.EmailOnCustomDomain("bob@acme.com"); err != nil || !got {
+		t.Fatalf("erasure restored reset eligibility: %v %v", got, err)
+	}
+}
+
+// Cancelling a release is a state change KyPost must see.
+func TestCustomDomainReleaseCancelRaisesRevision(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("cancel-a")
+	b, bh := f.org("cancel-b")
+	da := f.bound(a, ah, "cancel.com")
+	db := f.mustAdd(b, bh, "cancel.com")
+	f.dns.set(db.RecordName, db.RecordText)
+	f.verify(b, bh, db)
+	var before, after int64
+	f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE id=?`, da.ID).Scan(&before)
+	f.dns.set(db.RecordName, db.RecordText, da.RecordText)
+	f.backdate(a, da.ID, "checked_at", 2*time.Hour)
+	if _, err := f.s.RecheckDomains(context.Background(), f.dns.lookup, 10); err != nil || f.state(a, da.ID) != DomainVerified {
+		t.Fatalf("release not cancelled: %s %v", f.state(a, da.ID), err)
+	}
+	f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE id=?`, da.ID).Scan(&after)
+	if after <= before {
+		t.Fatalf("cancelled release did not raise the revision: %d -> %d", before, after)
+	}
+}

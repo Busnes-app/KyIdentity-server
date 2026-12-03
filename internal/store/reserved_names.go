@@ -80,6 +80,9 @@ type namePolicy struct {
 	revision  string
 	domains   []string
 	additions []reservedRule
+	// custom are the org's verified custom domains: its own namespace, where roles are
+	// allowed and only its additions reserve local parts (design section 5).
+	custom []string
 }
 
 func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
@@ -96,6 +99,11 @@ func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
 	p.domains, err = suiteEmailDomains(settingsTx{tx})
 	if err != nil {
 		return p, err
+	}
+	if org != "" {
+		if p.custom, err = scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state='verified' ORDER BY domain LIMIT 64`, org)); err != nil {
+			return p, err
+		}
 	}
 	rows, err := tx.Query(`SELECT id,value FROM reserved_name_rules WHERE shared OR org_id=? LIMIT 257`, org)
 	if err != nil {
@@ -128,19 +136,27 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 		if err != nil {
 			return nil, false, errInvalidName
 		}
-		if !slices.Contains(p.domains, domain) {
+		custom := c.Field == nameNative && slices.Contains(p.custom, domain)
+		if !slices.Contains(p.domains, domain) && !custom {
 			if c.Field == nameNative || c.Field == nameMailbox {
 				return nil, false, ErrMailboxDomain
 			}
 			return nil, false, nil
 		}
 		value, _, _ = strings.Cut(value[:at], "+")
+		if custom {
+			return p.matchRules(value, [][]reservedRule{p.additions}, false)
+		}
 	}
+	return p.matchRules(value, [][]reservedRule{reservedDefaults, p.additions}, isAddress)
+}
+
+func (p namePolicy) matchRules(value string, ruleSets [][]reservedRule, isAddress bool) (ids []string, operatorOnly bool, err error) {
 	keys, err := reservedKeys(value)
 	if err != nil {
 		return nil, false, err
 	}
-	for _, rules := range [][]reservedRule{reservedDefaults, p.additions} {
+	for _, rules := range ruleSets {
 		for _, rule := range rules {
 			if matchReserved(keys, rule) {
 				ids = append(ids, rule.id)
@@ -185,6 +201,14 @@ func checkNamesTx(tx *sql.Tx, org, target string, actor *AuditEvent, claims ...N
 		return err
 	}
 	for _, claim := range claims {
+		// A sign-in email on a bound custom domain is mail its org controls (design section 5).
+		if claim.Field == nameLogin {
+			if hosted, err := customHostedTx(tx, claim.Value); err != nil {
+				return errors.Join(ErrNamePolicy, err)
+			} else if hosted {
+				return ErrEmailInUse
+			}
+		}
 		if err := p.admit(tx, scope, org, target, "", actor, claim); err != nil {
 			if errors.Is(err, ErrReservedName) && claim.Field == nameLogin {
 				return ErrEmailInUse
@@ -303,6 +327,13 @@ func (s *Store) CheckSuiteNames(ctx context.Context, client, org, region, target
 	decision := uuid.NewString()
 	actor := &AuditEvent{ActorID: client}
 	for _, c := range claims {
+		if c.Field == nameSendAs {
+			if bound, err := sendAsBlockedTx(tx, c.Value); err != nil {
+				return "", "", errors.Join(ErrNamePolicy, err)
+			} else if bound {
+				return "", "", ErrReservedName
+			}
+		}
 		if err := p.admit(tx, org, org, target, decision, actor, c); err != nil {
 			return "", "", err
 		}

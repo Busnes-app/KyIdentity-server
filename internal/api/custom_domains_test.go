@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/dnscheck"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
 )
 
 func TestCustomDomainsSingleTenantHasNoRoutes(t *testing.T) {
@@ -141,4 +143,180 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 		t.Fatalf("list after removal: %d %s", rr.Code, rr.Body)
 	}
 	_ = staffOrg
+}
+
+func TestCustomDomainFeedOverHTTP(t *testing.T) {
+	srv, db, orgA, orgB, cleanup := multiSuite(t)
+	defer cleanup()
+	if err := db.SetSetting(store.CustomDomainsSetting, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetClientRegionOrigins("kypost", map[string]string{"local": "https://mail.example.test"}, regionAudit()); err != nil {
+		t.Fatal(err)
+	}
+	records := map[string][]string{}
+	lookup := func(_ context.Context, name string) ([]string, dnscheck.Result) {
+		if v, ok := records[name]; ok {
+			return v, dnscheck.Found
+		}
+		return nil, dnscheck.Absent
+	}
+	bind := func(org store.OrgID, domain string) string {
+		holder := newOrgUser(t, db, org, "user")
+		if err := store.SetAccountHolderForTest(db, org, holder.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetOrgPlanForTest(db, org, "family"); err != nil {
+			t.Fatal(err)
+		}
+		d, err := db.AddOrgDomain(context.Background(), org.String(), holder.ID, domain, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records[d.RecordName] = []string{d.RecordText}
+		if got, _, err := db.VerifyOrgDomain(context.Background(), org.String(), holder.ID, d.ID, lookup, nil); err != nil || got.State != store.DomainVerified {
+			t.Fatalf("bind %s: %v", domain, err)
+		}
+		return d.ID
+	}
+	idA, idB := bind(orgA, "a-only.com"), bind(orgB, "b-post.com")
+	call := func(method, path, client, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.SetBasicAuth(client, map[string]string{"kypost": "post-secret", "kycalendar": "cal-secret"}[client])
+		rr := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rr, req)
+		return rr
+	}
+	if rr := call("GET", "/api/suite/v1/org-domains", "kycalendar", ""); rr.Code != http.StatusNotFound {
+		t.Fatalf("kycalendar read the feed: %d", rr.Code)
+	}
+	rr := call("GET", "/api/suite/v1/org-domains", "kypost", "")
+	var feed struct {
+		Domains []store.SuiteDomain `json:"domains"`
+	}
+	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &feed) != nil || len(feed.Domains) != 1 {
+		t.Fatalf("feed: %d %s", rr.Code, rr.Body)
+	}
+	got := feed.Domains[0]
+	if got.ID != idB || got.Org != orgB.String() || got.State != "verified" || got.HomeRegion != "local" || got.Proof != records["_krotri-domain.b-post.com"][0] {
+		t.Fatalf("feed row %+v", got)
+	}
+	if rr := call("GET", fmt.Sprintf("/api/suite/v1/org-domains?since=%d", got.Revision), "kypost", ""); !strings.Contains(rr.Body.String(), `"domains":[]`) {
+		t.Fatalf("since: %s", rr.Body)
+	}
+	// Org a gets KyPost after the cursor passed its binding: the per-org read finds it.
+	if err := store.EnableOrgAppForTest(db, orgA, suiteAppRecord(t, db, "kypost"), `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if rr := call("GET", fmt.Sprintf("/api/suite/v1/org-domains?since=%d", got.Revision), "kypost", ""); strings.Contains(rr.Body.String(), idA) {
+		t.Fatalf("unexpectedly in the incremental feed: %s", rr.Body)
+	}
+	if rr := call("GET", "/api/suite/v1/org-domains?org_id="+orgA.String(), "kypost", ""); !strings.Contains(rr.Body.String(), idA) || strings.Contains(rr.Body.String(), idB) {
+		t.Fatalf("per-org bootstrap: %s", rr.Body)
+	}
+	if rr := call("GET", "/api/suite/v1/org-domains?org_id=not-a-uuid", "kypost", ""); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad org_id: %d", rr.Code)
+	}
+	status := `{"dkim_tokens":["abc123","def456","ghi789"],"identity":"pending","dkim":"pending","mail_from":"not_started","receiving_ready":true}`
+	if rr := call("PUT", "/api/suite/v1/org-domains/"+idB+"/mail-status", "kypost", `{"dkim_tokens":["../x"],"identity":"pending","dkim":"pending","mail_from":"pending","receiving_ready":false}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad token accepted: %d", rr.Code)
+	}
+	if rr := call("PUT", "/api/suite/v1/org-domains/"+idB+"/mail-status", "kypost", status); rr.Code != http.StatusNoContent {
+		t.Fatalf("report: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call("POST", "/api/suite/v1/org-domains/"+idB+"/miss", "kypost", ""); rr.Code != http.StatusNoContent {
+		t.Fatalf("miss: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call("POST", "/api/suite/v1/org-domains/"+idB+"/miss", "kycalendar", ""); rr.Code != http.StatusNotFound {
+		t.Fatalf("kycalendar reported: %d", rr.Code)
+	}
+	// An org without KyPost is not KyPost's to report on.
+	noPost, err := store.CreateOrgForTest(db, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := call("PUT", "/api/suite/v1/org-domains/"+bind(noPost, "no-post.com")+"/mail-status", "kypost", status); rr.Code != http.StatusNotFound {
+		t.Fatalf("report on an org kypost does not serve: %d", rr.Code)
+	}
+	// An org with KyPost in a cell not registered for it is not KyPost's to report on.
+	far, err := store.CreateOrgInRegionForTest(db, "customer", "far-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnableOrgAppForTest(db, far, suiteAppRecord(t, db, "kypost"), `{}`); err != nil {
+		t.Fatal(err)
+	}
+	idFar := bind(far, "far-away.com")
+	if rr := call("PUT", "/api/suite/v1/org-domains/"+idFar+"/mail-status", "kypost", status); rr.Code != http.StatusNotFound {
+		t.Fatalf("report on an unregistered cell: %d", rr.Code)
+	}
+
+	// The reserved-name check: org b's own domain is its namespace; send-as on any bound
+	// domain is refused, and another org's domain is not a native namespace.
+	check := func(field, value string) int {
+		body, _ := json.Marshal(map[string]any{"org_id": orgB.String(), "home_region": "local", "target": uuid.NewString(),
+			"claims": []store.NameClaim{{Field: field, Value: value}}})
+		req := httptest.NewRequest("POST", nameCheckPath, strings.NewReader(string(body)))
+		req.SetBasicAuth("kypost", "post-secret")
+		rr := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	for _, c := range []struct {
+		field, value string
+		want         int
+	}{
+		{"native_address", "support@b-post.com", http.StatusOK},
+		{"native_address", "postmaster@b-post.com", http.StatusOK},
+		{"native_address", "support@a-only.com", http.StatusBadRequest},
+		{"send_as_address", "ceo@a-only.com", http.StatusConflict},
+		{"send_as_address", "ceo@mail.b-post.com", http.StatusConflict},
+		{"send_as_address", "ceo@outside.example", http.StatusOK},
+	} {
+		if got := check(c.field, c.value); got != c.want {
+			t.Errorf("%s %s: %d, want %d", c.field, c.value, got, c.want)
+		}
+	}
+	// A cache rebuilt from since=0 sees when a binding lapsed.
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE org_domains SET state='lapsed',lapsed_at=1234 WHERE id=?`, idB); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	if rr := call("GET", "/api/suite/v1/org-domains", "kypost", ""); !strings.Contains(rr.Body.String(), `"lapsed_at":1234`) {
+		t.Fatalf("a cache rebuilt from since=0 cannot see when the binding lapsed: %s", rr.Body)
+	}
+}
+
+// A reset never goes to an address on a domain a customer org has bound.
+func TestForgotPasswordSkipsCustomDomainAddress(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := newUser(t, db, "user")
+	verifyEmail(t, srv, u)
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	domain := u.Email[strings.LastIndexByte(u.Email, '@')+1:]
+	// A domain some org proved once; its binding may be long gone.
+	if _, err := raw.Exec(`INSERT INTO proved_domains(domain,first_proved_at) VALUES(?,1)`, domain); err != nil {
+		t.Fatal(err)
+	}
+	if rr := anonPostFrom(t, srv, "198.51.100.40", "/api/auth/password/forgot", map[string]string{"identifier": u.Username}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"success":true`) {
+		t.Fatalf("forgot: %d %s", rr.Code, rr.Body)
+	}
+	found := false
+	for _, e := range auditRows(t, db, "auth.password_reset_requested") {
+		if e.TargetID == u.ID && e.Outcome == "denied" && strings.Contains(e.DetailsJSON, "custom_domain") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("a reset went toward a custom-domain address")
+	}
 }

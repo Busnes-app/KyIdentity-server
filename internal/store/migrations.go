@@ -54,6 +54,7 @@ var migrations = []migration{
 	{version: 32, name: "opaque", up: migrateOpaque, pgUp: migrateOpaquePostgres},
 	{version: 33, name: "legacy_passwords", up: migrateLegacyPasswords, pgUp: migrateLegacyPasswordsPostgres},
 	{version: 34, name: "custom_domains", up: migrateCustomDomains, pgUp: migrateCustomDomainsPostgres},
+	{version: 35, name: "custom_domain_feed", up: migrateCustomDomainFeed, pgUp: migrateCustomDomainFeedPostgres},
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {
