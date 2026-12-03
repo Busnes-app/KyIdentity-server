@@ -778,10 +778,12 @@ func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
 	if got, err := f.verify(c, ch, dc); err != nil || got.State != DomainPending {
 		t.Fatalf("a fresh challenge took the disputed domain: %+v %v", got, err)
 	}
-	// With the released holder's record gone, the claim binds.
-	f.dns.set(dc.RecordName, dc.RecordText)
+	// Staff settle the dispute: the claim then binds even while the old record is published.
+	if err := f.s.Platform().EndDomainBinding(ctx, f.staff, da2.ID, "transfer approved", "case-7", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := f.verify(c, ch, dc); err != nil || got.State != DomainVerified {
-		t.Fatalf("claim after the conflict cleared: %+v %v", got, err)
+		t.Fatalf("claim after staff settled: %+v %v", got, err)
 	}
 }
 
