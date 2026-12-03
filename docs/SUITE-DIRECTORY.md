@@ -259,9 +259,11 @@ any other and on a single-tenant install.
   ```json
   {"domains": [{"id": "…", "org_id": "…", "home_region": "us-east-2", "domain": "acme.example",
     "state": "verified", "proof_name": "_krotri-domain.acme.example",
-    "proof": "krotri-domain-verify=…", "revision": 17}]}
+    "proof": "krotri-domain-verify=…", "revision": 17, "lapsed_at": 1796250000}]}
   ```
-  `revision` rises on every state change, not on a recheck that changes nothing.
+  `revision` rises on every state change, not on a recheck that changes nothing, and is
+  never reused, even after an org is erased. `lapsed_at` and `release_at` (unix seconds)
+  are present once set, so a cache rebuilt from `since=0` can enforce the receiving window.
   - `verified`: receive, and send once SES, DMARC and your other gates pass.
   - `lapsed`: send nothing. Receive for 7 days after the lapse, then refuse.
   - `releasing`: another org proved the domain. Send nothing and receive nothing.
@@ -288,9 +290,10 @@ any other and on a single-tenant install.
   (`mailbox_domain`). `send_as_address` on a bound domain (`verified`, `lapsed` or
   `releasing`), or a subdomain of one, is `409 name_unavailable` for every org.
   `sender_label` keeps the brand checks on every domain.
-- **KyIdentity's side.** A sign-in email on a domain that has ever been bound
-  (`verified`, `lapsed`, `releasing` or `removed`) is refused like an occupied one, billing's
-  preflight answers `available: false`, and forgot-password sends no reset to it.
+- **KyIdentity's side.** A sign-in email on a domain some org has proved (verified at
+  least once, whatever its state now) is refused like an occupied one, billing's preflight
+  answers `available: false`, and forgot-password sends no reset to it. A challenge that
+  was never proved blocks nothing.
 
 ## Multi-tenant installs
 
