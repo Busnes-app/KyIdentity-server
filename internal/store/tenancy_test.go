@@ -41,7 +41,7 @@ var (
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",
 		"authorization_interactions", "app_roles", "enrollment_policies", "sync_reconcile_jobs", "rate_limits",
 		"push_relay_keys", "proxy_apps", "workstation_apps", "ad_connectors", "orgs", "platform_tokens", "platform_requests", "platform_events",
-		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins", "org_domain_feed", "proved_domains"}
+		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins", "org_domain_feed", "proved_domains", "opaque_login_failures"}
 )
 
 // testCatalogs is the SQLite catalog of a fresh database, and the Postgres one when the

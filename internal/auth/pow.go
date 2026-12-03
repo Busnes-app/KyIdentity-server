@@ -86,8 +86,10 @@ type PoW struct {
 	now                 func() time.Time
 	load                func() (inUse, waiting, slots int)
 
-	mu     sync.Mutex
-	meters map[string]*powMeter
+	mu       sync.Mutex
+	meters   map[string]*powMeter
+	shared   map[string]float64
+	overflow bool
 
 	issued, issuedWork, solved map[string]*atomic.Int64
 	failed                     map[string]*atomic.Int64 // purpose|reason
@@ -244,10 +246,8 @@ func lowerHex(s string, n int) bool {
 }
 
 // Difficulty is the puzzle size for a new challenge: the base, doubled once for each sign of
-// pressure, never above the ceiling. Signals are this replica's own (a flood spread over
-// replicas raises each a little less; the Argon2 slots it fills are per replica anyway):
-// Argon2 slots busy or queued, recent failures from the client's address (/64 for IPv6) and
-// against the account, and the recent rate of sign-ups and mail sends on the route.
+// pressure, never above the ceiling. OPAQUE outcomes are shared; Argon2 load, other
+// route failures, and the rate of mail and signup stay local.
 func (p *PoW) Difficulty(purpose, account, addr string) int {
 	steps := 0
 	inUse, waiting, slots := p.load()
@@ -255,9 +255,15 @@ func (p *PoW) Difficulty(purpose, account, addr string) int {
 		load := float64(inUse+waiting) / float64(slots)
 		steps += btoi(load >= 0.5) + btoi(load >= 1) + btoi(waiting >= slots)
 	}
-	steps += powLevel(p.value("addr:"+addr), 5)
+	addressScore, accountScore, overflow := p.loginPressure(account, addr)
+	if addr != "" {
+		steps += powLevel(addressScore+p.value("addr:"+addr), 5)
+	}
 	if b := PoWAccountBinding(account); b != "" {
-		steps += powLevel(p.value("acct:"+b), 5)
+		steps += powLevel(accountScore+p.value("acct:"+b), 5)
+	}
+	if purpose == "login" && overflow {
+		return p.ceiling
 	}
 	if powRatePurposes[purpose] {
 		steps += powLevel(p.value("rate:"+purpose), 60)
@@ -291,7 +297,9 @@ func btoi(b bool) int {
 // RecordFailure counts a failed attempt (wrong password, dead link, wrong recovery code)
 // that carried a valid proof, against the address and, when named, the account.
 func (p *PoW) RecordFailure(account, addr string) {
-	p.add("addr:"+addr, 1)
+	if addr != "" {
+		p.add("addr:"+addr, 1)
+	}
 	if b := PoWAccountBinding(account); b != "" {
 		p.add("acct:"+b, 1)
 	}
@@ -335,14 +343,40 @@ func (p *PoW) add(key string, n float64) {
 	m.v, m.t = max(m.at(now)+n, 0), now
 }
 
-// Forgive takes back one RecordFailure for a sign-in that then proved its password: an
-// OPAQUE sign-in counts as failed from its start, because its answer alone tells the client
-// whether the guess was right.
-func (p *PoW) Forgive(account, addr string) {
-	p.add("addr:"+addr, -1)
-	if b := PoWAccountBinding(account); b != "" {
-		p.add("acct:"+b, -1)
+// LoginPressureWindow keeps six half-lives of shared OPAQUE failure history.
+const LoginPressureWindow = 6 * powHalfLife
+
+func FailureWeight(age time.Duration) float64 {
+	return math.Exp2(-max(0, age.Seconds()) / powHalfLife.Seconds())
+}
+
+// UpdateLoginPressure replaces the previous snapshot. Scores use separate namespaces
+// for hashed names and network addresses, so neither can impersonate the other.
+func (p *PoW) UpdateLoginPressure(accounts, addresses map[string]float64, overflow bool) {
+	scores := make(map[string]float64, len(accounts)+len(addresses))
+	for k, v := range accounts {
+		scores["name:"+k] = v
 	}
+	for k, v := range addresses {
+		scores["addr:"+k] = v
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.shared, p.overflow = scores, overflow
+}
+
+func (p *PoW) loginPressure(account, addr string) (float64, float64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.shared) == 0 {
+		return 0, 0, p.overflow
+	}
+	var accountScore float64
+	if account != "" {
+		hash, _ := p.SprayName(account)
+		accountScore = p.shared["name:"+hash]
+	}
+	return p.shared["addr:"+p.AddressPressureKey(addr)], accountScore, p.overflow
 }
 
 func (p *PoW) value(key string) float64 {
