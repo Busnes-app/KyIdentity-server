@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
@@ -277,6 +278,16 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 			t.Errorf("recovery email %q: %d %s", refused, w.Code, w.Body)
 		}
 	}
+	// A domain proved while its code is in flight: the right code no longer verifies it.
+	b.must("recovery/start", map[string]string{"kind": "email", "contact": "x@later.example.org"})
+	late := sixDigits.FindString(waitMessage(t, ps, sink, "x@later.example.org"))
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO proved_domains(domain,first_proved_at) VALUES('later.example.org',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if w := b.post("recovery/verify", map[string]string{"code": late}); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_contact") {
+		t.Fatalf("contact on a newly hosted domain: %d %s", w.Code, w.Body)
+	}
+	cooldown(t, ps)
 	b.verifyContact(sink, "email", "Alt@Outside.Example.org", "alt@outside.example.org")
 	a := newTestAuthenticator(t, "Z3VpZGVkLWpvdXJuZXk")
 	// A passkey without user verification is no factor.
@@ -381,6 +392,64 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 	}
 	if w := redeemLink(t, ps.srv, "recovery_ticket", passkeyTicket(0x01|0x04), "fourth chosen phrase"); w.Code != http.StatusOK {
 		t.Fatalf("passkey reset: %d %s", w.Code, w.Body)
+	}
+
+	// A password change, or revoked access, ends every outstanding link and ticket.
+	// TestRecoverySendBudgets covers the caps; here the ledger is cleared between sends.
+	pendingLink := func() string {
+		t.Helper()
+		if _, err := rawDB(t, ps).Exec(`DELETE FROM recovery_sends`); err != nil {
+			t.Fatal(err)
+		}
+		start("email", "alt@outside.example.org")
+		for range 3 { // reset notices may be queued first
+			if m := regexp.MustCompile(`/recover#token=([0-9a-f]{64})`).FindStringSubmatch(waitMessage(t, ps, sink, "alt@outside.example.org")); m != nil {
+				return m[1]
+			}
+		}
+		t.Fatal("reset mail carried no link")
+		return ""
+	}
+	for name, end := range map[string]func(){
+		"password change": func() {
+			record, current, err := ps.db.OpaqueRecord(u.ID)
+			if err == nil {
+				err = ps.db.SetOpaqueRecord(u.ID, opaque.Version, current+1, record)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+		"access revocation": func() {
+			if err := ps.db.Org(u.Org()).RevokeUserAccess(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		ticket, token := passkeyTicket(0x01|0x04), pendingLink()
+		end()
+		if w := redeemLink(t, ps.srv, "recovery_ticket", ticket, "fifth chosen phrase"); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: an earlier ticket still resets: %d %s", name, w.Code, w.Body)
+		}
+		if redeem(map[string]string{"token": token}) != "" {
+			t.Fatalf("%s: an earlier link still buys a ticket", name)
+		}
+	}
+
+	// Once the contact's domain is hosted, an earlier link buys nothing and no new one is sent.
+	token := pendingLink()
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO proved_domains(domain,first_proved_at) VALUES('outside.example.org',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if redeem(map[string]string{"token": token}) != "" {
+		t.Fatal("a link to a newly hosted domain bought a ticket")
+	}
+	if _, err := rawDB(t, ps).Exec(`DELETE FROM recovery_sends`); err != nil {
+		t.Fatal(err)
+	}
+	start("email", "alt@outside.example.org")
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND purpose='reset'`, u.ID); n != 0 {
+		t.Fatalf("a newly hosted domain got %d reset proofs", n)
 	}
 }
 

@@ -144,6 +144,8 @@ func guidedStepError(w http.ResponseWriter, err error) bool {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
 	case errors.Is(err, store.ErrProofRejected):
 		writeAPIError(w, http.StatusBadRequest, "proof_rejected", "That did not match. Try again.")
+	case errors.Is(err, store.ErrRecoveryContactRefused):
+		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a US mobile number.")
 	case errors.Is(err, store.ErrRecoveryBudget):
 		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Too many codes were sent. Try again later.")
 	case errors.Is(err, store.ErrGuidedOrder):
@@ -226,7 +228,7 @@ func (g guidedHandler) recoveryVerify(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
-		return store.VerifyGuidedRecoveryTx(tx, now, org, st.UserID, g.s.codeMatches(req.Code))
+		return store.VerifyGuidedRecoveryTx(tx, now, org, st.UserID, g.s.codeMatches(req.Code), g.s.openContact)
 	}, nil)
 }
 

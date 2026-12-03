@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -224,10 +225,32 @@ func checkProofTx(tx *sql.Tx, p *RecoveryProof, check func(RecoveryProof) bool) 
 // VerifyGuidedRecoveryTx checks the code for the holder's pending contact. On success the
 // contact is verified (replacing one of its kind) and the step is recorded. A wrong code
 // is ErrProofRejected; ApplyGuidedSetupStep commits the spent attempt.
-func VerifyGuidedRecoveryTx(tx *sql.Tx, now time.Time, org OrgID, user string, check func(RecoveryProof) bool) error {
+// RecoveryOpener opens a sealed contact; the key stays in the API layer.
+type RecoveryOpener func(id, sealed string) (string, error)
+
+// ErrRecoveryContactRefused is an email contact whose domain the policy now refuses.
+var ErrRecoveryContactRefused = errors.New("recovery contact refused")
+
+func emailAllowedTx(tx *sql.Tx, open RecoveryOpener, id, sealed string) (bool, error) {
+	address, err := open(id, sealed)
+	if err != nil {
+		return false, err
+	}
+	blocked, err := recoveryEmailBlocked(tx, address)
+	return !blocked, err
+}
+
+func VerifyGuidedRecoveryTx(tx *sql.Tx, now time.Time, org OrgID, user string, check func(RecoveryProof) bool, open RecoveryOpener) error {
 	p, err := liveProofTx(tx, now, user, "verify")
 	if err != nil {
 		return err
+	}
+	if p != nil && p.Kind == "email" {
+		if allowed, err := emailAllowedTx(tx, open, p.ID, p.Sealed); err != nil {
+			return err
+		} else if !allowed {
+			return ErrRecoveryContactRefused
+		}
 	}
 	if err := checkProofTx(tx, p, check); err != nil {
 		return err
@@ -308,14 +331,15 @@ func ticketTx(tx *sql.Tx, now time.Time, ticket RecoveryProof) error {
 }
 
 // RedeemRecoveryLink spends an emailed reset link (by its digest) for a ticket.
-func (s *Store) RedeemRecoveryLink(linkDigest string, ticket RecoveryProof) (bool, error) {
+func (s *Store) RedeemRecoveryLink(linkDigest string, open RecoveryOpener, ticket RecoveryProof) (bool, error) {
 	ok := false
 	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
 		var p RecoveryProof
-		err := tx.QueryRow(`SELECT p.id,p.org_id,p.user_id,p.contact_id FROM recovery_proofs p JOIN users u ON u.id=p.user_id
+		var sealed string
+		err := tx.QueryRow(`SELECT p.id,p.org_id,p.user_id,p.contact_id,c.sealed FROM recovery_proofs p JOIN users u ON u.id=p.user_id
  JOIN recovery_contacts c ON c.id=p.contact_id AND c.user_id=p.user_id
  WHERE p.proof=? AND p.purpose='reset' AND p.kind='email' AND p.expires_at>? AND `+recoveryHolderAs("u"), linkDigest, now.Unix()).
-			Scan(&p.ID, &p.Org, &p.User, &p.ContactID)
+			Scan(&p.ID, &p.Org, &p.User, &p.ContactID, &sealed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -323,6 +347,10 @@ func (s *Store) RedeemRecoveryLink(linkDigest string, ticket RecoveryProof) (boo
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE id=?`, p.ID); err != nil {
+			return err
+		}
+		// The domain may have become hosted since the contact was verified: the link is spent.
+		if allowed, err := emailAllowedTx(tx, open, p.ContactID, sealed); err != nil || !allowed {
 			return err
 		}
 		ticket.Org, ticket.User, ticket.Kind, ticket.ContactID = p.Org, p.User, "email", p.ContactID
@@ -426,9 +454,6 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE user_id=?`, user); err != nil {
-			return err
-		}
 		if err := putOpaqueRecordTx(tx, org, user, version, next, record, now); err != nil {
 			return err
 		}
@@ -473,8 +498,9 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 	return user, err
 }
 
-// DueRecoveryMessages leases up to limit due messages for five minutes, so replicas
-// draining at once send each message once. Expired ones are dropped first.
+// DueRecoveryMessages leases up to limit due messages for a minute, so replicas draining
+// at once send each message once, and a failed send is retried well within a 5-minute
+// code's life. Expired ones are dropped first.
 func (s *Store) DueRecoveryMessages(limit int) ([]RecoveryMessage, error) {
 	var out []RecoveryMessage
 	// An idle queue costs one read, never the writer lock.
@@ -504,7 +530,7 @@ func (s *Store) DueRecoveryMessages(limit int) ([]RecoveryMessage, error) {
 			return err
 		}
 		for _, m := range out {
-			if _, err := tx.Exec(`UPDATE recovery_outbox SET next_at=? WHERE id=?`, now.Add(5*time.Minute).Unix(), m.ID); err != nil {
+			if _, err := tx.Exec(`UPDATE recovery_outbox SET next_at=? WHERE id=?`, now.Add(time.Minute).Unix(), m.ID); err != nil {
 				return err
 			}
 		}
@@ -540,11 +566,23 @@ func (s *Store) DeleteExpiredRecoveryRows() error {
 // RecoveryEmailBlocked reports whether address is on, or under, a platform, suite mail or
 // proved custom domain (#347 owner decision 5). A failed lookup is an error: fail closed.
 func (s *Store) RecoveryEmailBlocked(address string) (bool, error) {
+	return recoveryEmailBlocked(s.rdb, address)
+}
+
+// recoveryEmailBlocked reads the policy through q, so a write can recheck it in its own
+// transaction. Any read error blocks.
+func recoveryEmailBlocked(q settingsQuerier, address string) (bool, error) {
 	d := addressDomain(address)
 	if d == "" {
 		return true, nil
 	}
-	suite, err := s.SuiteEmailDomains()
+	suite := []string{}
+	raw, err := getSetting(q, SuiteEmailDomainsSetting)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &suite)
+	} else if errors.Is(err, ErrNotFound) {
+		err = nil
+	}
 	if err != nil {
 		return true, err
 	}
@@ -555,7 +593,7 @@ func (s *Store) RecoveryEmailBlocked(address string) (bool, error) {
 			}
 		}
 	}
-	hosted, err := customHostedTx(s.rdb, address)
+	hosted, err := customHostedTx(q, address)
 	if err != nil {
 		return true, err
 	}

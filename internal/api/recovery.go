@@ -52,6 +52,12 @@ func (s *Server) recoveryCodeMAC(id, code string) string {
 }
 
 // codeMatches compares a six-digit code with a proof's MAC in constant time.
+// openContact opens a sealed recovery contact for the store's domain recheck.
+func (s *Server) openContact(id, sealed string) (string, error) {
+	b, err := crypto.Open(s.cfg.EncryptionKey, "recovery_contact", id, sealed)
+	return string(b), err
+}
+
 func (s *Server) codeMatches(code string) func(store.RecoveryProof) bool {
 	valid := len(code) == 6 && strings.Trim(code, "0123456789") == ""
 	return func(p store.RecoveryProof) bool {
@@ -219,7 +225,11 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 	var ok bool
 	switch req.Kind {
 	case "email":
-		to, ok = canonicalRecoveryEmail(req.Contact)
+		// A contact verified before its domain became hosted gets nothing now.
+		if to, ok = canonicalRecoveryEmail(req.Contact); ok {
+			blocked, err := s.store.RecoveryEmailBlocked(to)
+			ok = err == nil && !blocked
+		}
 	case "sms":
 		to, ok = canonicalUSPhone(req.Contact)
 		ok = ok && s.sms != nil
@@ -277,7 +287,7 @@ func (s *Server) recoveryRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	var ok bool
 	if req.Token != "" {
-		ok, err = s.store.RedeemRecoveryLink(crypto.HashSHA256(req.Token), ticket)
+		ok, err = s.store.RedeemRecoveryLink(crypto.HashSHA256(req.Token), s.openContact, ticket)
 	} else {
 		ok, err = s.store.RedeemRecoveryCode(strings.ToLower(strings.TrimSpace(req.Address)), s.codeMatches(req.Code), ticket)
 	}
