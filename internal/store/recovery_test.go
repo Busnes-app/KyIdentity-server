@@ -80,3 +80,20 @@ func fillRows(n int) string {
 	}
 	return out
 }
+
+// A notice the sender failed to deliver is retried on its first reservation: an outage
+// must not spend the daily SMS budget again on every pass.
+func TestRecoveryNoticeRetryKeepsItsReservation(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	m := RecoveryMessage{ID: "notice-1", Channel: "sms", User: "u1", Dest: "n1", Notice: true}
+	for range 3 {
+		if err := s.ReserveRecoveryNotice(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE notice`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("three passes over one notice reserved %d sends: %v", n, err)
+	}
+}

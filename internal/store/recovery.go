@@ -78,8 +78,9 @@ const (
 // RecoverySend is one outbound message counted against the send budgets. Dest is the
 // destination's keyed digest; Source the trusted client IP and Prefix its IPv6 /64.
 type RecoverySend struct {
-	Channel, User, Dest, Source, Prefix string
-	Notice                              bool
+	// ID is the ledger row; empty mints one. A notice uses its message ID.
+	ID, Channel, User, Dest, Source, Prefix string
+	Notice                                  bool
 }
 
 // RecoveryProof is a pending verification, a reset proof or a reset ticket. Proof is the
@@ -146,12 +147,13 @@ func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 			}
 		}
 	}
-	id, err := crypto.GenerateRandomHex(16)
-	if err != nil {
-		return err
+	if send.ID == "" {
+		if send.ID, err = crypto.GenerateRandomHex(16); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at) VALUES(?,?,?,?,?,?,?,?)`,
-		id, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix())
+		send.ID, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix())
 	return err
 }
 
@@ -170,6 +172,10 @@ func putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, send Recover
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE user_id=? AND purpose=?`, p.User, p.Purpose); err != nil {
+		return err
+	}
+	// The replaced code's message must not go out after this one.
+	if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND NOT notice`, p.User); err != nil {
 		return err
 	}
 	if err := insertRecoveryProofTx(tx, now, p); err != nil {
@@ -543,7 +549,12 @@ func (s *Store) DueRecoveryMessages(limit int) ([]RecoveryMessage, error) {
 // is sent. A spent cap leaves the notice queued for a later pass, never dropped.
 func (s *Store) ReserveRecoveryNotice(m RecoveryMessage) error {
 	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
-		return reserveRecoverySendTx(tx, now, RecoverySend{Channel: m.Channel, User: m.User, Dest: m.Dest, Notice: true})
+		// A retry reuses the reservation it already holds.
+		var held bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_sends WHERE id=?)`, m.ID).Scan(&held); err != nil || held {
+			return err
+		}
+		return reserveRecoverySendTx(tx, now, RecoverySend{ID: m.ID, Channel: m.Channel, User: m.User, Dest: m.Dest, Notice: true})
 	})
 }
 

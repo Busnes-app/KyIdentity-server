@@ -9,11 +9,13 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,6 +88,9 @@ func (b *guidedBrowser) status() *httptest.ResponseRecorder {
 	return w
 }
 
+// guidedMailDown makes the in-memory recovery mail fail, as an SMTP outage would.
+var guidedMailDown atomic.Bool
+
 // newGuidedSuite is a multi-tenant server whose recovery mail and SMS land in memory.
 func newGuidedSuite(t *testing.T) (*platformSuite, *sms.Sink) {
 	ps := newPlatformSuite(t)
@@ -94,6 +99,9 @@ func newGuidedSuite(t *testing.T) (*platformSuite, *sms.Sink) {
 	ps.srv.sms, ps.srv.smsSink = sink, sink
 	ps.srv.recoveryMail = func() (func(to, subject, body string) error, error) {
 		return func(to, subject, body string) error {
+			if guidedMailDown.Load() {
+				return errors.New("mail is down")
+			}
 			ps.mu.Lock()
 			defer ps.mu.Unlock()
 			ps.mail = append(ps.mail, sentMail{to, subject, body})
@@ -277,6 +285,18 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 		if w := b.post("recovery/start", map[string]string{"kind": "email", "contact": refused}); w.Code != http.StatusBadRequest {
 			t.Errorf("recovery email %q: %d %s", refused, w.Code, w.Body)
 		}
+	}
+	// A new code drops the one it replaced, even while mail is down and both would retry.
+	guidedMailDown.Store(true)
+	b.must("recovery/start", map[string]string{"kind": "email", "contact": "first@outside.example.org"})
+	b.must("recovery/start", map[string]string{"kind": "email", "contact": "second@outside.example.org"})
+	ps.srv.deliverRecovery(t.Context())
+	guidedMailDown.Store(false)
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE user_id=?`, u.ID); n != 1 {
+		t.Fatalf("%d code messages queued, want only the newest", n)
+	}
+	if _, err := rawDB(t, ps).Exec(`DELETE FROM recovery_sends`); err != nil {
+		t.Fatal(err)
 	}
 	// A domain proved while its code is in flight: the right code no longer verifies it.
 	b.must("recovery/start", map[string]string{"kind": "email", "contact": "x@later.example.org"})
