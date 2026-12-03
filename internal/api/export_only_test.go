@@ -90,7 +90,7 @@ func TestExportOnlySessionOverHTTP(t *testing.T) {
 	if _, err := raw.Exec(q); err != nil {
 		t.Fatal(err)
 	}
-	rr = adminRequestNoStepUp(t, srv, "POST", "/api/user/password", cookie, `{"newPassword":"another-long-password"}`)
+	rr = adminRequestNoStepUp(t, srv, "POST", "/api/user/password", cookie, `{"registrationRecord":"AAAA"}`)
 	var out map[string]string
 	_ = json.Unmarshal(rr.Body.Bytes(), &out)
 	if rr.Code != http.StatusForbidden || out["error"] != "step_up_required" {

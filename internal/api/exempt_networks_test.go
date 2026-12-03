@@ -29,18 +29,20 @@ func withOffice(c *config.Config) { c.RateLimitExemptCIDRs = officeRange }
 // loginFrom posts a sign-in from peer, with an optional X-Forwarded-For chain.
 func loginFrom(t *testing.T, srv *Server, peer, xff, username, password string) int {
 	t.Helper()
-	raw, _ := json.Marshal(map[string]string{"username": username, "password": password})
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(raw))
-	req.RemoteAddr = peer + ":41000"
-	if xff != "" {
-		req.Header.Set("X-Forwarded-For", xff)
-	}
-	csrf := "test-csrf-" + uuid.New().String()
-	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
-	req.Header.Set("X-CSRF-Token", csrf)
-	w := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(w, req)
-	return w.Code
+	return opaqueSignIn(t, srv, username, password, "", func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.RemoteAddr = peer + ":41000"
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		csrf := "test-csrf-" + uuid.New().String()
+		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+		req.Header.Set("X-CSRF-Token", csrf)
+		w := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(w, req)
+		return w
+	}).Code
 }
 
 // throttledWithin reports whether peer meets a 429 on sign-in within n attempts.
@@ -346,7 +348,7 @@ func TestOfficeBudgetIsSharedThenFallsBackToThePerIPLimit(t *testing.T) {
 	seq := 0
 	attempt := func(peer string) int { // what Login spends once it has the account
 		seq++
-		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/opaque/login/start", nil)
 		req.RemoteAddr = peer + ":41000"
 		if !srv.middleware.allowLogin(req, fmt.Sprint("account-", seq)) {
 			return http.StatusTooManyRequests
@@ -426,6 +428,7 @@ func TestConcurrentOfficeGuessesStayWithinTheAccountLockout(t *testing.T) {
 	defer cleanup()
 	freeze(srv)
 	victim := newUser(t, db, "user")
+	registerFixturePassword(t, srv, victim.ID, "correct-horse-battery")
 	for range 4 { // waves no wider than the Argon2 slots, so none is refused as busy
 		var wg sync.WaitGroup
 		start := make(chan struct{})

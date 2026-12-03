@@ -161,7 +161,7 @@ func TestUpstreamActiveFlagRespectsTheLocalOverride(t *testing.T) {
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
 	u := upstream(t, s, c.ID, "ext-1", "alice")
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -239,7 +239,7 @@ func TestDeletingAConnectorTransfersOrDisablesItsUsers(t *testing.T) {
 	d := upstream(t, s, drop.ID, "d-1", "dropped")
 	for _, u := range []*User{k, d} {
 		raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
-		if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+		if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -297,7 +297,7 @@ func TestLocalOverrideSurvivesAConcurrentUpstreamWrite(t *testing.T) {
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
 	u := upstream(t, s, c.ID, "ext-1", "alice")
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	fromUpstream, _ := s.DefaultOrg().GetUserByID(u.ID)
@@ -348,7 +348,7 @@ func TestUpstreamDeactivationSurvivesAConcurrentLocalEdit(t *testing.T) {
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
 	u := upstream(t, s, c.ID, "ext-1", "alice")
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	fromUpstream, _ := s.DefaultOrg().GetUserByID(u.ID)
@@ -397,7 +397,7 @@ func TestUpstreamProfileSurvivesAConcurrentLocalEdit(t *testing.T) {
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
 	u := upstream(t, s, c.ID, "ext-1", "alice")
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "email", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	fromUpstream, _ := s.DefaultOrg().GetUserByID(u.ID)
@@ -518,11 +518,11 @@ func TestActivationDerivesStatusFromSourceState(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE users SET source_active=FALSE WHERE id=?`, flipped.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.DefaultOrg().GetUserByID(flipped.ID)
-	if got.Pending || got.Status != "disabled" || got.PasswordHash != "hash" {
+	if got.Pending || got.Status != "disabled" || !got.HasPassword {
 		t.Fatalf("activation outranked the upstream's inactive flag: %+v", got)
 	}
 
@@ -532,7 +532,7 @@ func TestActivationDerivesStatusFromSourceState(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE users SET locally_disabled=TRUE WHERE id=?`, held.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = s.DefaultOrg().GetUserByID(held.ID); got.Pending || got.Status != "disabled" || !got.LocallyDisabled {
@@ -573,7 +573,7 @@ func TestDisconnectExpiresLinksOfShutOutInvitees(t *testing.T) {
 		if _, err := s.DefaultOrg().DeleteSCIMConnector(c.ID, disable, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err == nil {
+		if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err == nil {
 			t.Fatalf("disable=%v: a deactivated invitee activated after the disconnect", disable)
 		}
 		if got, _ := s.DefaultOrg().GetUserByID(u.ID); got == nil || got.Status == "active" {

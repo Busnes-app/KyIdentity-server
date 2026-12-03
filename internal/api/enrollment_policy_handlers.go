@@ -148,7 +148,7 @@ func (h *AdminHandler) SetEnrollmentPolicy(w http.ResponseWriter, r *http.Reques
 func enrollmentRouteAllowed(method, path string) bool {
 	switch method + " " + path {
 	case "GET /api/auth/me", "POST /api/auth/logout", "GET /api/user/devices", "GET /api/user/passkeys",
-		"GET /api/auth/step-up/methods", "POST /api/auth/step-up", "POST /api/auth/step-up/finish", "POST /api/auth/step-up/cancel",
+		"GET /api/auth/step-up/methods", "POST /api/auth/step-up/start", "POST /api/auth/step-up", "POST /api/auth/step-up/finish", "POST /api/auth/step-up/cancel",
 		"POST /api/user/devices/pairing-token", "POST /api/user/mfa/totp/setup", "POST /api/user/mfa/totp/enable",
 		"POST /api/user/passkeys/register/begin", "POST /api/user/passkeys/register/finish":
 		return true

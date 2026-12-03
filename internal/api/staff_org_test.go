@@ -382,7 +382,12 @@ func TestStaffCannotSetCustomerCredentials(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := staffCall(t, srv, tc.method, tc.path, admin, customer.String(), tc.body)
-			if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), `"error":"customer_credentials_protected"`) {
+			// No password is ever accepted (OPAQUE); an email change is the staff rule's.
+			want := `"error":"customer_credentials_protected"`
+			if strings.Contains(tc.body, "password") {
+				want = `"error":"password_not_accepted"`
+			}
+			if (rr.Code != http.StatusForbidden && rr.Code != http.StatusBadRequest) || !strings.Contains(rr.Body.String(), want) {
 				t.Fatalf("credential write was not refused: %d", rr.Code)
 			}
 		})

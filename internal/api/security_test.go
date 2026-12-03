@@ -606,16 +606,8 @@ func postLogin(t *testing.T, srv *Server, username, password, ip string) (int, t
 	t.Helper()
 	// Pre-login there is no session to bind to, which is exactly the case the server
 	// issues an unbound token for.
-	csrf := srv.middleware.IssueCSRFToken("")
-	body := `{"username":"` + username + `","password":"` + password + `"}`
-	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-CSRF-Token", csrf)
-	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
-	req.RemoteAddr = ip + ":1"
-	rr := httptest.NewRecorder()
 	start := time.Now()
-	srv.httpServer.Handler.ServeHTTP(rr, req)
+	rr := loginWith(t, srv, ip, username, password, "")
 	return rr.Code, time.Since(start)
 }
 
@@ -624,9 +616,19 @@ func TestLoginDoesNotRevealWhetherAUserExists(t *testing.T) {
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	existing := newUser(t, db, "user")
+	registerFixturePassword(t, srv, existing.ID, "correct-horse-battery")
 
-	realCode, realDur := postLogin(t, srv, existing.Username, "definitely-wrong-password", "198.51.100.10")
-	fakeCode, fakeDur := postLogin(t, srv, "no-such-user-here", "definitely-wrong-password", "198.51.100.11")
+	postLogin(t, srv, "warm-up", "definitely-wrong-password", "198.51.100.9") // first-request setup is not the account's
+	best := func(username, ip string) (int, time.Duration) {
+		code, least := 0, time.Hour
+		for range 5 {
+			c, d := postLogin(t, srv, username, "definitely-wrong-password", ip)
+			code, least = c, min(least, d)
+		}
+		return code, least
+	}
+	realCode, realDur := best(existing.Username, "198.51.100.10")
+	fakeCode, fakeDur := best("no-such-user-here", "198.51.100.11")
 
 	if realCode != http.StatusUnauthorized {
 		t.Fatalf("a wrong password for a real user returned %d, want 401", realCode)
@@ -666,15 +668,7 @@ func TestSessionCookieIsSecureWhenConfigured(t *testing.T) {
 	defer cleanup()
 	u := newUser(t, db, "user")
 
-	csrf := srv.middleware.IssueCSRFToken("")
-	body := `{"username":"` + u.Username + `","password":"correct-horse-battery"}`
-	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-CSRF-Token", csrf)
-	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
-	rr := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(rr, req)
-
+	rr := login(t, srv, u.Username, "correct-horse-battery")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("login returned %d: %s", rr.Code, rr.Body.String())
 	}
@@ -920,6 +914,14 @@ func adminRequestNoStepUp(t *testing.T, srv *Server, method, path, cookie, body 
 
 func adminRequestWithStepUp(t *testing.T, srv *Server, method, path, cookie, body, stepUp string) *httptest.ResponseRecorder {
 	t.Helper()
+	if body != "" && method == http.MethodPost {
+		if w, ok := legacyPassword(t, srv, path, json.RawMessage(body), func(p string, b any) *httptest.ResponseRecorder {
+			raw, _ := json.Marshal(b)
+			return adminRequestWithStepUp(t, srv, method, p, cookie, string(raw), stepUp)
+		}); ok {
+			return w
+		}
+	}
 	csrf := srv.middleware.IssueCSRFToken(cookie)
 	var reader *strings.Reader
 	if body == "" {

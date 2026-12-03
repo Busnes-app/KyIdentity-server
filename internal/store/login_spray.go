@@ -34,6 +34,12 @@ func (s *Store) RecordLoginSpray(nameHash, domain string, now time.Time, limit i
 	return err
 }
 
+// ForgetLoginSpray drops a name whose sign-in proved its password after all.
+func (s *Store) ForgetLoginSpray(nameHash string) error {
+	_, err := s.atomicDB().Exec(`DELETE FROM login_spray WHERE name_hash=?`, nameHash)
+	return err
+}
+
 // LoginSprayCounts is the number of distinct names that failed since since, and the
 // domains with at least domainMin of them (at most 100, busiest first).
 func (s *Store) LoginSprayCounts(since time.Time, domainMin int) (int, map[string]int, error) {

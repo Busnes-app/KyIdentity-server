@@ -190,6 +190,8 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO proved_domains (domain,first_proved_at) VALUES('copy.example.net',1700000050)`, nil},
 		{`INSERT INTO pow_spent (salt,expires_at) VALUES('00112233445566778899aabbccddeeff',?)`, []any{time.Now().Add(time.Minute).Unix()}},
 		{`INSERT INTO login_spray (name_hash,domain,seen_at) VALUES('copy-name','copy.test',?)`, []any{time.Now().Unix()}},
+		{`INSERT INTO opaque_records (org_id,user_id,version,credential_version,record,created_at) VALUES(?,?,1,1,'Y29weS1yZWNvcmQ',?)`, []any{DefaultOrgID, userID, time.Now().Unix()}},
+		{`INSERT INTO opaque_logins (handle_hash,user_id,account,purpose,credential_version,state,expires_at) VALUES('copy-handle',?,'copy-account','login',1,'sealed-state',?)`, []any{userID, time.Now().Add(time.Minute).Unix()}},
 	} {
 		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
 			t.Fatal(err)

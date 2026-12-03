@@ -14,11 +14,6 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
-func login(t *testing.T, srv *Server, username, password string) *httptest.ResponseRecorder {
-	t.Helper()
-	return anonPost(t, srv, "/api/auth/login", map[string]string{"username": username, "password": password})
-}
-
 func tokenFromLink(t *testing.T, body []byte) string {
 	t.Helper()
 	var out struct {
@@ -92,16 +87,13 @@ func TestInvitedAccountActivatesThroughItsLink(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("link GET: %d %s", page.Code, page.Header().Get("Content-Type"))
 	}
-	if got := anonPost(t, srv, "/api/auth/activate", map[string]string{"token": token, "password": "short"}); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "password_policy") {
-		t.Fatalf("weak password: %d %s", got.Code, got.Body.String())
-	}
-	if got := anonPost(t, srv, "/api/auth/password/reset", map[string]string{"token": token, "password": "a-long-enough-password"}); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "invalid_link") {
+	if got := redeemLink(t, srv, "reset", token, "a-long-enough-password"); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "invalid_link") {
 		t.Fatalf("activation token accepted as reset: %d %s", got.Code, got.Body.String())
 	}
-	if got := anonPost(t, srv, "/api/auth/activate", map[string]string{"token": token, "password": "a-long-enough-password"}); got.Code != http.StatusOK {
+	if got := redeemLink(t, srv, "activation", token, "a-long-enough-password"); got.Code != http.StatusOK {
 		t.Fatalf("activate: %d %s", got.Code, got.Body.String())
 	}
-	if got := anonPost(t, srv, "/api/auth/activate", map[string]string{"token": token, "password": "another-long-password"}); got.Code != http.StatusBadRequest {
+	if got := redeemLink(t, srv, "activation", token, "another-long-password"); got.Code != http.StatusBadRequest {
 		t.Fatalf("replayed link: %d", got.Code)
 	}
 	if got := login(t, srv, "newcomer", "a-long-enough-password"); got.Code != http.StatusOK {
@@ -132,12 +124,13 @@ func TestPendingAccountActivatesOnlyByPassword(t *testing.T) {
 	if got := adminRequest(t, srv, "PUT", "/api/admin/users/"+resp.User.ID, admin, `{"status":"active"}`); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "account_pending") {
 		t.Fatalf("status flip on a pending account: %d %s", got.Code, got.Body.String())
 	}
-	if got := adminRequest(t, srv, "PUT", "/api/admin/users/"+resp.User.ID, admin, `{"status":"active","password":"set-by-the-admin-12"}`); got.Code != http.StatusOK {
-		t.Fatalf("manual activation: %d %s", got.Code, got.Body.String())
+	// An administrator cannot activate by setting a password: only the owner's link can.
+	if got := adminRequest(t, srv, "PUT", "/api/admin/users/"+resp.User.ID, admin, `{"status":"active","password":"set-by-the-admin-12"}`); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "password_not_accepted") {
+		t.Fatalf("admin-set password: %d %s", got.Code, got.Body.String())
 	}
 	u, _ := db.DefaultOrg().GetUserByID(resp.User.ID)
-	if u.Pending || u.Status != "active" {
-		t.Fatalf("after manual activation: %+v", u)
+	if !u.Pending || u.Status == "active" || u.HasPassword {
+		t.Fatalf("after a refused admin password: %+v", u)
 	}
 }
 
@@ -162,7 +155,7 @@ func TestForgotIsGenericAndResetSignsOutEverywhere(t *testing.T) {
 		t.Fatalf("reset link: %d %s", issued.Code, issued.Body.String())
 	}
 	token := tokenFromLink(t, issued.Body.Bytes())
-	if got := anonPost(t, srv, "/api/auth/password/reset", map[string]string{"token": token, "password": "brand-new-password-1"}); got.Code != http.StatusOK {
+	if got := redeemLink(t, srv, "reset", token, "brand-new-password-1"); got.Code != http.StatusOK {
 		t.Fatalf("reset: %d %s", got.Code, got.Body.String())
 	}
 	if got := call(t, srv, old, "GET", "/api/auth/me"); got.Code != http.StatusUnauthorized {
@@ -187,12 +180,12 @@ func TestChangePasswordNeedsStepUpAndKeepsOnlyThisSession(t *testing.T) {
 	exp := time.Now().UTC().Add(time.Hour)
 	u := newUser(t, db, "user")
 	mine, other := newSession(t, db, u, exp), newSession(t, db, u, exp)
-	body := `{"currentPassword":"correct-horse-battery","newPassword":"a-new-long-password-9"}`
+	body := changePasswordBody(t, srv, mine, "a-new-long-password-9")
 	if got := adminRequestNoStepUp(t, srv, "POST", "/api/user/password", mine, body); got.Code == http.StatusOK {
 		t.Fatal("password changed without step-up")
 	}
-	if got := adminRequest(t, srv, "POST", "/api/user/password", mine, `{"currentPassword":"wrong-wrong-wrong","newPassword":"a-new-long-password-9"}`); got.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong current password: %d %s", got.Code, got.Body.String())
+	if got := adminRequest(t, srv, "POST", "/api/user/password", mine, `{"currentPassword":"wrong-wrong-wrong","newPassword":"a-new-long-password-9"}`); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "password_not_accepted") {
+		t.Fatalf("a plaintext change body: %d %s", got.Code, got.Body.String())
 	}
 	if got := adminRequest(t, srv, "POST", "/api/user/password", mine, body); got.Code != http.StatusOK {
 		t.Fatalf("change: %d %s", got.Code, got.Body.String())

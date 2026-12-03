@@ -90,7 +90,7 @@ func TestActivationResendOnlyForAPendingHolder(t *testing.T) {
 	if n := links("holder-ra@example.test"); n != 1 {
 		t.Errorf("an activated holder: %d links", n)
 	}
-	if rr := anonPost(t, ps.srv, "/api/auth/activate", map[string]string{"token": oldLink, "password": "correct-horse-battery"}); rr.Code != http.StatusBadRequest {
+	if rr := redeemLink(t, ps.srv, "activation", oldLink, "correct-horse-battery"); rr.Code != http.StatusBadRequest {
 		t.Errorf("the old link still works: %d", rr.Code)
 	}
 	var audited int

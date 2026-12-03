@@ -41,15 +41,17 @@ Nobody can log in as an administrator.
 1. Stop the server. A second administrator being created while the first is being reset
    is how two half-configured accounts appear.
 2. `kyidentity bootstrap-admin -username <new name> -email <address>` against the same
-   data directory, with the password on stdin (an empty line generates and prints one;
-   `-password` is refused). It creates a new administrator with an `admin.user_created`
-   audit row. It never resets a password, promotes or re-enables an account: a name that
-   already exists and is not an active administrator is an error, so pick an unused one.
-3. Start the server and sign in. The new administrator chooses a new password first. If
-   mail is configured, use it to send the locked-out one a password reset link.
+   data directory. It creates a pending administrator with an `admin.user_created` audit
+   row and prints a one-time activation link (24 hours; run it again for a fresh one). No
+   password is read or accepted: `-password` is refused. It never resets a password,
+   promotes or re-enables an account: a name that exists and is not an administrator is an
+   error, so pick an unused one.
+3. Open the one-time link `bootstrap-admin` printed and choose the new administrator's
+   password in the browser. If mail is configured, use it to send the locked-out one a
+   password reset link.
 
-If the first-run password was never used, it is at `<data>/first-run-password.txt`,
-mode 0600, and the server deletes it once that account has a password of its own.
+If the first-run link was never used, it is at `<data>/first-run-password.txt`, mode 0600,
+and the server deletes it once that account has signed in.
 Enrollment policy still applies: an administrator who owes a second factor is restricted
 to enrolling one until they do, which is deliberate and not a lockout.
 

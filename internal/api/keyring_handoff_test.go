@@ -299,13 +299,7 @@ func TestKeyringHandoffRequiresCSRFAndEnforcesAccessRevocation(t *testing.T) {
 	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
 
 	// Start signed-in handoff while capturing raw cookies so we can test missing CSRF.
-	loginReq := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"`+u.Username+`","password":"correct-horse-battery"}`))
-	csrfAnon := srv.middleware.IssueCSRFToken("")
-	loginReq.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrfAnon})
-	loginReq.Header.Set("X-CSRF-Token", csrfAnon)
-	loginReq.Header.Set("Content-Type", "application/json")
-	lr := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(lr, loginReq)
+	lr := login(t, srv, u.Username, "correct-horse-battery")
 	if lr.Code != http.StatusOK {
 		t.Fatalf("login: %d %s", lr.Code, lr.Body.String())
 	}

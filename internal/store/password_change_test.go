@@ -133,18 +133,18 @@ func TestChoosingAPasswordClearsTheFlag(t *testing.T) {
 				t.Fatal(err)
 			}
 			event := &AuditEvent{ID: uuid.NewString(), Action: "auth.password_reset", TargetType: "user", Outcome: "success"}
-			if _, err := s.RedeemAccountToken(raw, "reset", "new", event); err != nil {
+			if _, err := s.RedeemAccountToken(raw, "reset", 1, 0, []byte("fixture-record"), event); err != nil {
 				t.Fatal(err)
 			}
 			var target string
 			if err := s.db.QueryRow(`SELECT target_id FROM audit_events WHERE id=?`, event.ID).Scan(&target); err != nil || target != u.ID {
 				t.Fatalf("reset audit row names %q, want %q (%v)", target, u.ID, err)
 			}
-		} else if err := s.DefaultOrg().ChangePassword(u.ID, seedSession(t, s, u.ID, time.Now().UTC().Add(time.Hour), time.Now().UTC()), "new", nil); err != nil {
+		} else if err := s.DefaultOrg().ChangePassword(u.ID, seedSession(t, s, u.ID, time.Now().UTC().Add(time.Hour), time.Now().UTC()), 1, 0, []byte("new"), nil); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := s.DefaultOrg().GetUserByID(u.ID)
-		if got.PasswordChangeRequired || got.PasswordHash != "new" {
+		if got.PasswordChangeRequired || got.PasswordHash != "" || !got.HasPassword {
 			t.Fatalf("viaLink=%v: flag=%v hash=%q", viaLink, got.PasswordChangeRequired, got.PasswordHash)
 		}
 	}

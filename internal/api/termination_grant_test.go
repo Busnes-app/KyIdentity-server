@@ -155,9 +155,9 @@ func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
 			t.Errorf("grant as sign-in on %s: %d", path, rr.Code)
 		}
 	}
-	for _, path := range []string{"/api/auth/activate", "/api/auth/password/reset"} {
-		if rr := anonPost(t, ps.srv, path, map[string]string{"token": grant, "password": "correct-horse-battery"}); rr.Code != 400 {
-			t.Errorf("grant on account link %s: %d", path, rr.Code)
+	for _, kind := range []string{"activation", "reset"} {
+		if rr := redeemLink(t, ps.srv, kind, grant, "correct-horse-battery"); rr.Code != 400 {
+			t.Errorf("grant as %s link: %d", kind, rr.Code)
 		}
 	}
 	if code, out, _ := ps.callHolder(ps.billing, "POST", "/platform/v1/orgs/"+other+"/terminate", "wrong-org", "", grant); code != 403 || out["error"] != "holder_token_invalid" {

@@ -7,7 +7,7 @@
 // chromium-browser on PATH. Two servers: one at the default sizes (the check stays invisible)
 // and one whose every challenge is busy (the visible check holds the button).
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -34,7 +34,7 @@ async function startServer(name, env) {
   const data = join(dir, name);
   const server = spawn(binary, [], {
     env: { PATH: process.env.PATH, HOME: data, KYIDENTITY_DATA_DIR: join(data, 'data'), KYIDENTITY_PORT: String(port),
-      KYIDENTITY_LISTEN_HOST: '127.0.0.1', KYIDENTITY_ISSUER_URL: origin, BOOTSTRAP_ADMIN_PASS: password,
+      KYIDENTITY_LISTEN_HOST: '127.0.0.1', KYIDENTITY_ISSUER_URL: origin,
       PUSH_RELAY_URL: '', APNS_RELAY_URL: '', ...env },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
@@ -44,6 +44,22 @@ async function startServer(name, env) {
     if (i > 200) throw new Error(name + ' server never became ready');
     await sleep(100);
   }
+  // No password is configured anywhere: the first start writes a one-time activation link,
+  // and the administrator sets the password in the browser over OPAQUE.
+  const file = readFileSync(join(data, 'data', 'first-run-password.txt'), 'utf8');
+  // Only the 64-hex token is taken from the file; the page is always this server's own.
+  const token = /\/activate\?token=([0-9a-f]{64})\s/.exec(file)?.[1];
+  if (!token || !/^[0-9a-f]{64}$/.test(token) || file.includes(password)) throw new Error(name + ': no activation link in the first-run file');
+  const p = await openPage(origin, { path: '/activate?token=' + token });
+  await p.waitFor(`!!document.querySelector('#new-password')`, 'the activation form');
+  await p.type('#new-password', password);
+  await p.type('#confirm-password', password);
+  await p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the activation check', 120_000);
+  await p.evaluate(`document.querySelector('form button[type=submit]').click()`);
+  await p.waitFor(`/Your account is ready/.test(document.body.innerText)`, 'the activation', 60_000);
+  check(`${name}: the activation link set the password in the browser (OPAQUE), and no request carried it`,
+    p.all().some((r) => r.url.endsWith('/api/auth/opaque/register/finish') && r.status === 200) && !p.leaked(password));
+  await p.close();
   return { origin, password };
 }
 
@@ -85,7 +101,7 @@ const send = (method, params = {}, sessionId) => new Promise((resolve, reject) =
 });
 
 /** A fresh tab recording its requests; rewrite(url, body) may change challenge responses. */
-async function openPage(origin, { rewrite, media, scripts = true } = {}) {
+async function openPage(origin, { rewrite, media, scripts = true, path = '/' } = {}) {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
@@ -96,7 +112,7 @@ async function openPage(origin, { rewrite, media, scripts = true } = {}) {
     if (msg.method === 'Network.requestWillBeSent') {
       const { requestId, request } = msg.params;
       if (/\/assets\/pow\.worker-[^/]+\.js$/.test(request.url)) workers++;
-      requests.set(requestId, { url: request.url, method: request.method, headers: request.headers, at: Date.now() });
+      requests.set(requestId, { url: request.url, method: request.method, headers: request.headers, body: request.postData ?? '', at: Date.now() });
     } else if (msg.method === 'Network.requestWillBeSentExtraInfo') {
       const r = requests.get(msg.params.requestId);
       if (r) r.headers = { ...r.headers, ...msg.params.headers };
@@ -117,7 +133,7 @@ async function openPage(origin, { rewrite, media, scripts = true } = {}) {
   if (rewrite) await page('Fetch.enable', { patterns: [{ urlPattern: '*/api/auth/pow?*', requestStage: 'Response' }] });
   if (media) await page('Emulation.setEmulatedMedia', { features: media });
   if (!scripts) await page('Emulation.setScriptExecutionDisabled', { value: true });
-  await page('Page.navigate', { url: origin + '/' });
+  await page('Page.navigate', { url: origin + path });
   const evaluate = async (expression) => {
     const r = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
@@ -135,7 +151,10 @@ async function openPage(origin, { rewrite, media, scripts = true } = {}) {
   };
   const all = () => [...requests.values()];
   const challenges = () => all().filter((r) => r.url.startsWith(origin + '/api/auth/pow?'));
-  const logins = () => all().filter((r) => r.method === 'POST' && r.url === origin + '/api/auth/login');
+  // A sign-in is two requests: start carries the proof of work, finish the result.
+  const logins = () => all().filter((r) => r.method === 'POST' && r.url === origin + '/api/auth/opaque/login/start');
+  const finishes = () => all().filter((r) => r.method === 'POST' && r.url === origin + '/api/auth/opaque/login/finish');
+  const leaked = (password) => all().some((r) => r.body.includes(password) || r.url.includes(encodeURIComponent(password)));
   const screenshot = async (name) => {
     if (!shots) return;
     mkdirSync(shots, { recursive: true });
@@ -143,7 +162,7 @@ async function openPage(origin, { rewrite, media, scripts = true } = {}) {
     writeFileSync(join(shots, name), Buffer.from(data, 'base64'));
   };
   const close = () => send('Target.closeTarget', { targetId });
-  return { evaluate, waitFor, type, challenges, logins, screenshot, close, workers: () => workers };
+  return { evaluate, waitFor, type, challenges, logins, finishes, leaked, all, screenshot, close, workers: () => workers };
 }
 
 const proofHeader = (r) => r && Object.entries(r.headers).find(([k]) => k.toLowerCase() === 'kyidentity-pow');
@@ -199,19 +218,23 @@ const recorder = `(() => {
   await p.type('#password', password);
   await p.type('#username', 'admin');
   await p.evaluate(`document.querySelector('form button[type=submit]').click()`);
-  for (let i = 0; i < 300 && !p.logins().some((l) => l.status); i++) await sleep(50);
-  const signIn = p.logins().find((l) => l.status);
+  for (let i = 0; i < 600 && !p.finishes().some((l) => l.status); i++) await sleep(50);
+  const signIn = p.finishes().find((l) => l.status);
   const log = await p.evaluate(`JSON.parse(sessionStorage.getItem('pow-log') || '[]')`);
-  check('invisible: a submit before the solve waits for it, then signs in (200 with a proof)', signIn?.status === 200 && proofHeader(signIn));
+  check('invisible: a submit before the solve waits for it, then signs in (200, start with a proof)', signIn?.status === 200 && proofHeader(p.logins()[0]));
+  check('OPAQUE: no sign-in request carried the password', !p.leaked(password));
   check('invisible: no visible check and the button is never held', log.every((s) => !s.check && !s.held));
   // The server stays authoritative: no proof, no sign-in.
   const bare = await p.evaluate(`(async () => {
     const t = (await (await fetch('/api/auth/csrf')).json()).csrfToken;
-    const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': t },
-      body: JSON.stringify({ username: 'admin', password: ${JSON.stringify(password)} }) });
-    return { status: r.status, body: await r.json() };
+    const r = await fetch('/api/auth/opaque/login/start', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': t },
+      body: JSON.stringify({ username: 'admin', ke1: 'AAAA' }) });
+    const old = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': t },
+      body: JSON.stringify({ username: 'admin', password: 'any-password-at-all' }) });
+    return { status: r.status, body: await r.json(), old: old.status, oldBody: await old.json().catch(() => ({})) };
   })()`);
-  check('server: the right password without a proof is refused 428 pow_required', bare.status === 428 && bare.body.error === 'pow_required');
+  check('server: a sign-in start without a proof is refused 428 pow_required', bare.status === 428 && bare.body.error === 'pow_required');
+  check('server: a password sent to the old route is refused unread (400 password_not_accepted)', bare.old === 400 && bare.oldBody.error === 'password_not_accepted');
   await p.close();
 
   // With JavaScript off the page says it is needed, instead of a dead button.
@@ -255,9 +278,9 @@ const recorder = `(() => {
   check('expiry: a fresh challenge replaced the first before it expired', p.challenges().length >= 2 && rewritten >= 2);
   await p.screenshot('pow-busy-done.png');
   await p.evaluate(`document.querySelector('form button[type=submit]').click()`);
-  for (let i = 0; i < 300 && !p.logins().some((l) => l.status); i++) await sleep(50);
-  const signIn = p.logins().find((l) => l.status);
-  check('busy: after the check the sign-in succeeds (200 with a proof)', signIn?.status === 200 && proofHeader(signIn));
+  for (let i = 0; i < 600 && !p.finishes().some((l) => l.status); i++) await sleep(50);
+  const signIn = p.finishes().find((l) => l.status);
+  check('busy: after the check the sign-in succeeds (200, start with a proof)', signIn?.status === 200 && proofHeader(p.logins()[0]));
   await p.close();
 }
 
