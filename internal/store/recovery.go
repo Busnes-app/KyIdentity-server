@@ -477,6 +477,11 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 // draining at once send each message once. Expired ones are dropped first.
 func (s *Store) DueRecoveryMessages(limit int) ([]RecoveryMessage, error) {
 	var out []RecoveryMessage
+	// An idle queue costs one read, never the writer lock.
+	var queued bool
+	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_outbox)`).Scan(&queued); err != nil || !queued {
+		return nil, err
+	}
 	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
 		if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE expires_at<=?`, now.Unix()); err != nil {
 			return err
