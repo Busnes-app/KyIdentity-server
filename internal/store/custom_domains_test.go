@@ -321,9 +321,15 @@ func TestCustomDomainBindAndReclaim(t *testing.T) {
 	}
 	// a's record is gone: a stops at once and ends after 72 hours; b binds then.
 	f.dns.set(db.RecordName, db.RecordText)
-	got, notices, err := f.s.VerifyOrgDomain(ctx, b, bh.ID, db.ID, f.dns.lookup, nil)
+	got, notices, err := f.s.VerifyOrgDomain(ctx, b, bh.ID, db.ID, f.dns.lookup, &AuditEvent{ActorID: bh.ID, ActorUsername: "claimant", IPAddress: "203.0.113.7", UserAgent: "ua"})
 	if err != nil || got.State != DomainPending || f.state(a, da.ID) != DomainReleasing || len(notices) != 1 || notices[0].Email != ah.Email {
 		t.Fatalf("reclaim start: %+v %v %v", got, notices, err)
+	}
+	// The previous holder's log does not say who at the claiming org took the domain.
+	var actorID, actorName, ip, agent string
+	if err := f.s.db.QueryRow(`SELECT actor_id,actor_username,ip_address,user_agent FROM audit_events WHERE org_id=? AND action='custom_domain.releasing'`, a).
+		Scan(&actorID, &actorName, &ip, &agent); err != nil || actorID+actorName+ip+agent != "" {
+		t.Fatalf("claimant identity in the previous holder's log: %q %q %q %q %v", actorID, actorName, ip, agent, err)
 	}
 	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil || f.state(b, db.ID) != DomainPending {
 		t.Fatalf("released early: %v", err)
