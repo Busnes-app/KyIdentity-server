@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/google/uuid"
+
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
 	"github.com/Busnes-app/kyidentity-server/internal/dnscheck"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
@@ -254,7 +256,8 @@ func (h *CustomDomainHandler) StaffEnd(w http.ResponseWriter, r *http.Request) {
 }
 
 // SuiteDomains is KyPost's custom-domain feed, GET /api/suite/v1/org-domains, paged like
-// /api/suite/orgs (since, cursor, limit, next). Only the kypost client; multi-tenant only.
+// /api/suite/orgs (since, cursor, limit, next), optionally for one org_id. Only the kypost
+// client; multi-tenant only.
 func (h *SuiteHandler) SuiteDomains(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
 	if !h.multiTenant || caller.ID != "kypost" {
 		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -265,7 +268,14 @@ func (h *SuiteHandler) SuiteDomains(w http.ResponseWriter, r *http.Request, call
 		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
-	domains, err := h.store.Platform().SuiteDomains(caller.ID, after, afterID, limit)
+	org := r.URL.Query().Get("org_id")
+	if org != "" {
+		if id, err := uuid.Parse(org); err != nil || id.String() != org {
+			suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+			return
+		}
+	}
+	domains, err := h.store.Platform().SuiteDomains(caller.ID, org, after, afterID, limit)
 	if err != nil {
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return

@@ -145,7 +145,7 @@ func TestCustomDomainFeedRevisions(t *testing.T) {
 	if rev() != r1 {
 		t.Fatal("an unchanged recheck raised the revision")
 	}
-	if _, err := f.s.Platform().SuiteDomains("kycalendar", 0, "", 10); !errors.Is(err, ErrNotFound) {
+	if _, err := f.s.Platform().SuiteDomains("kycalendar", "", 0, "", 10); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("another app read the feed: %v", err)
 	}
 	if err := f.s.RemoveOrgDomain(context.Background(), a, ah.ID, d.ID, nil); err != nil || rev() <= r1 {

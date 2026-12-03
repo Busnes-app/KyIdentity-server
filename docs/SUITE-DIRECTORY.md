@@ -264,6 +264,9 @@ any other and on a single-tenant install.
   `revision` rises on every state change, not on a recheck that changes nothing, and is
   never reused, even after an org is erased. `lapsed_at` and `release_at` (unix seconds)
   are present once set, so a cache rebuilt from `since=0` can enforce the receiving window.
+  `org_id=<id>` limits the list to one org. Read it from `since=0` when `/api/suite/orgs`
+  first shows an org enabled for KyPost: bindings made before then carry revisions your
+  cursor has already passed.
   - `verified`: receive, and send once SES, DMARC and your other gates pass.
   - `lapsed`: send nothing. Receive for 7 days after the lapse, then refuse.
   - `releasing`: another org proved the domain. Send nothing and receive nothing.

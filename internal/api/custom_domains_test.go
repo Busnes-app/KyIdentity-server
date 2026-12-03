@@ -204,10 +204,20 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 	if rr := call("GET", fmt.Sprintf("/api/suite/v1/org-domains?since=%d", got.Revision), "kypost", ""); !strings.Contains(rr.Body.String(), `"domains":[]`) {
 		t.Fatalf("since: %s", rr.Body)
 	}
-	status := `{"dkim_tokens":["abc123","def456","ghi789"],"identity":"pending","dkim":"pending","mail_from":"not_started","receiving_ready":true}`
-	if rr := call("PUT", "/api/suite/v1/org-domains/"+idA+"/mail-status", "kypost", status); rr.Code != http.StatusNotFound {
-		t.Fatalf("report on an org kypost does not serve: %d", rr.Code)
+	// Org a gets KyPost after the cursor passed its binding: the per-org read finds it.
+	if err := store.EnableOrgAppForTest(db, orgA, suiteAppRecord(t, db, "kypost"), `{}`); err != nil {
+		t.Fatal(err)
 	}
+	if rr := call("GET", fmt.Sprintf("/api/suite/v1/org-domains?since=%d", got.Revision), "kypost", ""); strings.Contains(rr.Body.String(), idA) {
+		t.Fatalf("unexpectedly in the incremental feed: %s", rr.Body)
+	}
+	if rr := call("GET", "/api/suite/v1/org-domains?org_id="+orgA.String(), "kypost", ""); !strings.Contains(rr.Body.String(), idA) || strings.Contains(rr.Body.String(), idB) {
+		t.Fatalf("per-org bootstrap: %s", rr.Body)
+	}
+	if rr := call("GET", "/api/suite/v1/org-domains?org_id=not-a-uuid", "kypost", ""); rr.Code != http.StatusBadRequest {
+		t.Fatalf("bad org_id: %d", rr.Code)
+	}
+	status := `{"dkim_tokens":["abc123","def456","ghi789"],"identity":"pending","dkim":"pending","mail_from":"not_started","receiving_ready":true}`
 	if rr := call("PUT", "/api/suite/v1/org-domains/"+idB+"/mail-status", "kypost", `{"dkim_tokens":["../x"],"identity":"pending","dkim":"pending","mail_from":"pending","receiving_ready":false}`); rr.Code != http.StatusBadRequest {
 		t.Fatalf("bad token accepted: %d", rr.Code)
 	}
@@ -219,6 +229,14 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 	}
 	if rr := call("POST", "/api/suite/v1/org-domains/"+idB+"/miss", "kycalendar", ""); rr.Code != http.StatusNotFound {
 		t.Fatalf("kycalendar reported: %d", rr.Code)
+	}
+	// An org without KyPost is not KyPost's to report on.
+	noPost, err := store.CreateOrgForTest(db, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := call("PUT", "/api/suite/v1/org-domains/"+bind(noPost, "no-post.com")+"/mail-status", "kypost", status); rr.Code != http.StatusNotFound {
+		t.Fatalf("report on an org kypost does not serve: %d", rr.Code)
 	}
 	// An org with KyPost in a cell not registered for it is not KyPost's to report on.
 	far, err := store.CreateOrgInRegionForTest(db, "customer", "far-1")

@@ -72,7 +72,11 @@ type SuiteDomain struct {
 // SuiteDomains lists bindings of the orgs KyPost is told about (as SuiteOrgs), every state
 // included, ordered by (revision, id) after the cursor. Only the kypost client is answered;
 // an erased org's rows are gone and its org.deleted tombstone in /api/suite/orgs ends them.
-func (p *PlatformStore) SuiteDomains(clientID string, afterRevision int64, afterID string, limit int) ([]SuiteDomain, error) {
+//
+// org, when set, limits the list to one org: KyPost reads it from since=0 when
+// /api/suite/orgs first shows that org enabled for it, since bindings made before then
+// carry revisions its cursor has already passed.
+func (p *PlatformStore) SuiteDomains(clientID, org string, afterRevision int64, afterID string, limit int) ([]SuiteDomain, error) {
 	if clientID != "kypost" {
 		return nil, ErrNotFound
 	}
@@ -82,8 +86,8 @@ func (p *PlatformStore) SuiteDomains(clientID string, afterRevision int64, after
 	}
 	rows, err := p.s.rdb.Query(`SELECT d.id,d.org_id,o.home_region,d.domain,d.state,d.token,d.revision,COALESCE(d.lapsed_at,0),COALESCE(d.release_at,0)
  FROM org_domains d JOIN orgs o ON o.id=d.org_id
- WHERE `+suiteOrgVisibleSQL+` AND (d.revision,d.id)>(?,?) AND (?<>'' OR d.revision>?)
- ORDER BY d.revision,d.id LIMIT ?`, app, afterRevision, afterID, afterID, afterRevision, limit)
+ WHERE `+suiteOrgVisibleSQL+` AND (?='' OR d.org_id=?) AND (d.revision,d.id)>(?,?) AND (?<>'' OR d.revision>?)
+ ORDER BY d.revision,d.id LIMIT ?`, app, org, org, afterRevision, afterID, afterID, afterRevision, limit)
 	if err != nil {
 		return nil, err
 	}
