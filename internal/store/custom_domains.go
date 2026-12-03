@@ -628,6 +628,13 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		} else if err != nil {
 			return nil, err
 		}
+		// After a downgrade, bindings past the plan's cap (newest first) lapse and end
+		// after the usual 30 days; a proof cannot keep or restore them.
+		if over, err := overPlanCapTx(tx, r); err != nil {
+			return nil, err
+		} else if over {
+			return refuseBindingTx(tx, r, actor, now)
+		}
 		if _, err := tx.Exec(`UPDATE org_domains SET state='verified',miss_at=NULL,temp_since=NULL,lapsed_at=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
 			return nil, err
 		}
@@ -664,6 +671,20 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		"We could no longer find the Krotri verification record for "+r.domain+" in its DNS. Sending from it is paused. Put the record back to resume, or remove the domain.")
 }
 
+// overPlanCapTx reports whether r falls outside its org's plan cap: verified bindings
+// count in the order they were verified, and a lapsed one would come after all of them.
+func overPlanCapTx(tx *sql.Tx, r *domainRow) (bool, error) {
+	var plan string
+	if err := tx.QueryRow(`SELECT plan FROM orgs WHERE id=?`, r.org).Scan(&plan); err != nil {
+		return false, err
+	}
+	var ahead int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM org_domains o WHERE o.org_id=? AND o.state='verified' AND o.id<>?
+ AND (?<>'verified' OR (o.verified_at,o.id)<((SELECT verified_at FROM org_domains WHERE org_id=? AND id=?),?))`,
+		r.org, r.id, r.state, r.org, r.id, r.id).Scan(&ahead)
+	return ahead >= domainPlanCap(plan), err
+}
+
 // refuseBindingTx lapses a verified binding that no longer passes admission, at once, and
 // keeps a lapsed one lapsed; the 30-day end follows as for any lapse.
 func refuseBindingTx(tx *sql.Tx, r *domainRow, actor *AuditEvent, now time.Time) ([]DomainNotice, error) {
@@ -679,8 +700,25 @@ func refuseBindingTx(tx *sql.Tx, r *domainRow, actor *AuditEvent, now time.Time)
 // bindTx binds a pending row whose proof matched, or starts the reclaim flow when another
 // org holds the same name.
 func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now time.Time) ([]DomainNotice, error) {
+	// The claimant must be eligible (plan cap, current admission) before anything,
+	// including another org's binding, changes.
+	var plan string
+	if err := tx.QueryRow(`SELECT plan FROM orgs WHERE id=?`, r.org).Scan(&plan); err != nil {
+		return nil, err
+	}
+	bound, err := boundCountTx(tx, r.org)
+	if err != nil {
+		return nil, err
+	}
+	if bound >= domainPlanCap(plan) {
+		return nil, ErrDomainLimit
+	}
+	// A rule added since the challenge, or an override revoked, needs fresh approval.
+	if _, err := admitNameTx(tx, r.org, r.domain, r.id, now); err != nil {
+		return nil, err
+	}
 	var otherID, otherOrg, otherState, otherToken string
-	err := tx.QueryRow(`SELECT id,org_id,state,token FROM org_domains WHERE domain=? AND org_id<>? AND state IN ('verified','lapsed','releasing')`, r.domain, r.org).
+	err = tx.QueryRow(`SELECT id,org_id,state,token FROM org_domains WHERE domain=? AND org_id<>? AND state IN ('verified','lapsed','releasing')`, r.domain, r.org).
 		Scan(&otherID, &otherOrg, &otherState, &otherToken)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -713,21 +751,6 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 			return nil, err
 		}
 		return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "subdomain_held"}, now)
-	}
-	var plan string
-	if err := tx.QueryRow(`SELECT plan FROM orgs WHERE id=?`, r.org).Scan(&plan); err != nil {
-		return nil, err
-	}
-	bound, err := boundCountTx(tx, r.org)
-	if err != nil {
-		return nil, err
-	}
-	if bound >= domainPlanCap(plan) {
-		return nil, ErrDomainLimit
-	}
-	// A rule added since the challenge, or an override revoked, needs fresh approval.
-	if _, err := admitNameTx(tx, r.org, r.domain, r.id, now); err != nil {
-		return nil, err
 	}
 	if _, err := tx.Exec(`UPDATE org_domains SET state='verified',verified_at=?,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 		return nil, err
@@ -808,9 +831,9 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 	// binds or expires, so one temporary DNS failure cannot stall the transfer.
 	// Oldest check first, so a backlog over the limit never starves a binding.
 	due, err := domainPairs(tx, `SELECT org_id,id FROM (SELECT org_id,id,checked_at FROM org_domains WHERE state IN ('verified','lapsed') AND (checked_at<=? OR miss_at IS NOT NULL AND checked_at<=?)
- UNION ALL SELECT org_id,id,checked_at FROM org_domains d WHERE d.state='pending' AND d.reclaim_at IS NOT NULL
+ UNION ALL SELECT org_id,id,checked_at FROM org_domains d WHERE d.state='pending' AND d.reclaim_at IS NOT NULL AND d.checked_at<=?
  AND NOT EXISTS(SELECT 1 FROM org_domains o WHERE o.domain=d.domain AND o.org_id<>d.org_id AND o.state='releasing')) due
- ORDER BY checked_at,id LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
+ ORDER BY checked_at,id LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -856,10 +879,14 @@ func (s *Store) recheckOne(ctx context.Context, org, id string, look TXTLookup) 
 		return nil, err
 	}
 	defer tx.Rollback()
-	notices, err := applyProofTx(tx, org, id, values, result, nil, time.Now().UTC())
+	now := time.Now().UTC()
+	notices, err := applyProofTx(tx, org, id, values, result, nil, now)
 	if errors.Is(err, ErrDomainLimit) || errors.Is(err, ErrDomainUnavailable) {
-		// A reclaim the plan or policy refuses stays pending for its holder to see.
-		return nil, nil
+		// A reclaim the plan or policy refuses stays pending for its holder to see; its
+		// check time still advances, so it waits its turn behind other bindings.
+		_ = tx.Rollback()
+		_, err := s.db.ExecContext(ctx, `UPDATE org_domains SET checked_at=? WHERE org_id=? AND id=? AND state='pending'`, now.Unix(), org, id)
+		return nil, err
 	}
 	if err != nil {
 		return nil, err

@@ -340,6 +340,7 @@ func TestCustomDomainBindAndReclaim(t *testing.T) {
 		t.Fatalf("after release with DNS down: a %s, b %s", f.state(a, da.ID), f.state(b, db.ID))
 	}
 	f.dns.set(db.RecordName, db.RecordText)
+	f.backdate(b, db.ID, "checked_at", 2*time.Hour) // retried hourly
 	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil {
 		t.Fatal(err)
 	}
@@ -598,5 +599,121 @@ func TestCustomDomainRecheckOldestFirst(t *testing.T) {
 	var checked int64
 	if err := f.s.db.QueryRow(`SELECT checked_at FROM org_domains WHERE id=?`, ds[2].ID).Scan(&checked); err != nil || time.Since(time.Unix(checked, 0)) > time.Minute {
 		t.Fatalf("oldest binding not checked first: %v %v", checked, err)
+	}
+}
+
+// A claimant that is no longer eligible (its override revoked) never moves the
+// incumbent's binding.
+func TestCustomDomainIneligibleReclaimLeavesIncumbent(t *testing.T) {
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	p := f.s.Platform()
+	actor := &AuditEvent{ActorID: f.admin.ID}
+	a, ah := f.org("incumbent")
+	b, bh := f.org("claimant")
+	for _, o := range []string{a, b} {
+		if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: o, Domain: "paypal-billing.com", Reason: "Trading name", Case: "case-4"}, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	da := f.mustAdd(a, ah, "paypal-billing.com")
+	f.publish(da)
+	f.verify(a, ah, da)
+	db := f.mustAdd(b, bh, "paypal-billing.com")
+	var grant string
+	if err := f.s.db.QueryRow(`SELECT id FROM org_domain_overrides WHERE org_id=?`, b).Scan(&grant); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RevokeDomainOverride(ctx, f.staff, grant, actor); err != nil {
+		t.Fatal(err)
+	}
+	f.dns.set(db.RecordName, db.RecordText) // a's record gone, b's present
+	if _, err := f.verify(b, bh, db); !errors.Is(err, ErrDomainUnavailable) {
+		t.Fatalf("ineligible claimant: %v", err)
+	}
+	var release *int64
+	if err := f.s.db.QueryRow(`SELECT release_at FROM org_domains WHERE id=?`, da.ID).Scan(&release); err != nil || release != nil || f.state(a, da.ID) != DomainVerified {
+		t.Fatalf("incumbent moved: %s %v %v", f.state(a, da.ID), release, err)
+	}
+}
+
+// After a downgrade, the newest bindings past the cap lapse on their next proof, and a
+// proof never restores them; the 30-day end then follows.
+func TestCustomDomainDowngradeLapsesExcess(t *testing.T) {
+	f := newDomainFixture(t)
+	org, h := f.org("downgrade")
+	if _, err := f.s.db.Exec(`UPDATE orgs SET plan='business' WHERE id=?`, org); err != nil {
+		t.Fatal(err)
+	}
+	var ds []*OrgDomain
+	for i, name := range []string{"first.com", "second.com", "third.com"} {
+		d := f.mustAdd(org, h, name)
+		f.publish(d)
+		f.verify(org, h, d)
+		if _, err := f.s.db.Exec(`UPDATE org_domains SET verified_at=? WHERE id=?`, 1000+i, d.ID); err != nil {
+			t.Fatal(err)
+		}
+		ds = append(ds, d)
+	}
+	if _, err := f.s.db.Exec(`UPDATE orgs SET plan='personal' WHERE id=?`, org); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range ds {
+		f.verify(org, h, d)
+	}
+	if got := []string{f.state(org, ds[0].ID), f.state(org, ds[1].ID), f.state(org, ds[2].ID)}; !slices.Equal(got, []string{DomainVerified, DomainLapsed, DomainLapsed}) {
+		t.Fatalf("after downgrade: %v", got)
+	}
+	for _, d := range ds[1:] {
+		if got, _ := f.verify(org, h, d); got.State != DomainLapsed {
+			t.Fatalf("a proof restored an excess binding: %s", got.Domain)
+		}
+	}
+	f.backdate(org, ds[1].ID, "lapsed_at", 31*24*time.Hour)
+	if _, err := f.s.RecheckDomains(context.Background(), f.dns.lookup, 10); err != nil || f.state(org, ds[1].ID) != DomainRemoved {
+		t.Fatalf("excess binding not ended: %s %v", f.state(org, ds[1].ID), err)
+	}
+}
+
+// A reclaim refused by the claimant's plan still advances, so it cannot hold a pass of
+// one in place ahead of another org's due binding.
+func TestCustomDomainRefusedReclaimYields(t *testing.T) {
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	a, ah := f.org("yield-a")
+	b, bh := f.org("yield-b")
+	c, ch := f.org("yield-c")
+	da := f.mustAdd(a, ah, "contested.com")
+	f.publish(da)
+	f.verify(a, ah, da)
+	// b starts a reclaim, then fills its plan with two other domains.
+	db := f.mustAdd(b, bh, "contested.com")
+	f.dns.set(db.RecordName, db.RecordText)
+	f.verify(b, bh, db)
+	for _, name := range []string{"b-one.com", "b-two.com"} {
+		d := f.mustAdd(b, bh, name)
+		f.publish(d)
+		f.verify(b, bh, d)
+	}
+	if _, err := f.s.db.Exec(`UPDATE org_domains SET release_at=? WHERE id=?`, time.Now().Add(-time.Second).Unix(), da.ID); err != nil {
+		t.Fatal(err)
+	}
+	dc := f.mustAdd(c, ch, "other-due.com")
+	f.publish(dc)
+	f.verify(c, ch, dc)
+	// b-one and b-two were checked a moment ago; make the reclaim the oldest and c next.
+	f.backdate(b, db.ID, "checked_at", 50*time.Hour)
+	f.backdate(c, dc.ID, "checked_at", 40*time.Hour)
+	for i := 0; i < 2; i++ {
+		if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var checked int64
+	if err := f.s.db.QueryRow(`SELECT checked_at FROM org_domains WHERE id=?`, dc.ID).Scan(&checked); err != nil || time.Since(time.Unix(checked, 0)) > time.Minute {
+		t.Fatalf("a refused reclaim starved another org's binding: %v %v", checked, err)
+	}
+	if f.state(b, db.ID) != DomainPending {
+		t.Fatalf("refused reclaim is %s", f.state(b, db.ID))
 	}
 }
