@@ -225,6 +225,18 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/kyidentity" ./cmd/kyidentity
           CHROME="$(command -v google-chrome || command -v chromium)" node web/e2e/pow-browser.mjs "$RUNNER_TEMP/kyidentity"
+      # Guided onboarding end to end: a virtual WebAuthn authenticator, Ky and Krotri copy,
+      # screenshots of every step at desktop and phone width.
+      - name: guided onboarding in a headless browser
+        working-directory: .
+        run: CHROME="$(command -v google-chrome || command -v chromium)" node web/e2e/guided-browser.mjs "$RUNNER_TEMP/guided-shots"
+      - name: guided onboarding screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guided-onboarding-screenshots
+          path: ${{ runner.temp }}/guided-shots
+          if-no-files-found: ignore
 
   relay:
     if: github.event.pull_request.draft != true

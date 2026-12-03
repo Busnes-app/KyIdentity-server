@@ -1,0 +1,111 @@
+import { ApiError, isRecord } from './api';
+import { importKeyringSecret, parseRecoveryKey, unwrapRoot, wrapRoot } from './keyringCrypto';
+import type { RingContext } from './keyringCrypto';
+import { parseBeginLogin, parseBeginRegistration } from './parsers';
+import type { FinishAssertion, FinishRegistration } from './webauthn';
+
+// Guided steps carry their own CSRF token, bound to the setup cookie; every answer brings
+// the next one, since each step rotates the cookie.
+let csrf = '';
+
+async function send(path: string, body?: object): Promise<unknown> {
+  const res = await fetch('/api/onboarding/' + path, {
+    method: body ? 'POST' : 'GET',
+    credentials: 'same-origin',
+    headers: body ? { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data: unknown = {};
+  try { data = JSON.parse(await res.text()); } catch { /* not JSON */ }
+  if (isRecord(data) && typeof data.csrfToken === 'string') csrf = data.csrfToken;
+  if (!res.ok) throw new ApiError(res.status, data);
+  return data;
+}
+
+export type Setup = {
+  address: string;
+  recovery: boolean;
+  factor: boolean;
+  sms: boolean;
+  ring: Omit<RingContext, 'keyring_version'>;
+};
+
+function str(o: Record<string, unknown>, key: string) {
+  if (typeof o[key] !== 'string' || !o[key]) throw new Error('The setup response could not be read.');
+  return o[key];
+}
+
+export function parseSetup(value: unknown): Setup {
+  if (!isRecord(value) || value.state !== 'setting_up' || !isRecord(value.steps)) throw new Error('The setup response could not be read.');
+  const s = value.steps;
+  return {
+    address: str(s, 'address'), recovery: s.recovery === true, factor: s.factor === true, sms: value.sms === true,
+    ring: { issuer: str(value, 'issuer'), org_id: str(s, 'org_id'), user_id: str(s, 'user_id') },
+  };
+}
+
+export async function checkGuidedSetup(): Promise<Setup | 'expired' | 'unavailable'> {
+  try {
+    return parseSetup(await send('status'));
+  } catch (err) {
+    return err instanceof ApiError && err.status === 401 && err.code === 'invalid_setup' ? 'expired' : 'unavailable';
+  }
+}
+
+export async function hostedBrand(): Promise<boolean> {
+  try {
+    const v = await send('brand');
+    return isRecord(v) && v.hosted === true;
+  } catch {
+    return false;
+  }
+}
+
+/** One step; true once it completed onboarding. */
+async function step(path: string, body: object) {
+  const v = await send(path, body);
+  return isRecord(v) && v.completed === true;
+}
+
+export const guided = {
+  sendCode: (kind: 'email' | 'sms', contact: string) => step('recovery/start', { kind, contact }),
+  verifyCode: (code: string) => step('recovery/verify', { code }),
+  passkeyBegin: async () => parseBeginRegistration(await send('passkey/begin', {})),
+  passkeyFinish: (r: FinishRegistration) => step('passkey/finish', r),
+  assertBegin: async () => parseBeginLogin(await send('passkey/assert/begin', {})),
+  // The server binds the assertion to the setup holder, so the handle is not sent.
+  assertFinish: ({ userHandle: _, ...a }: FinishAssertion) => step('passkey/assert/finish', a),
+  kyauthPair: async () => {
+    const v = await send('kyauth/pair', {});
+    if (!isRecord(v) || typeof v.qrPayload !== 'string' || typeof v.pinCode !== 'string') throw new Error('The pairing response could not be read.');
+    return { qr: v.qrPayload, pin: v.pinCode };
+  },
+  kyauthChallenge: async () => {
+    const v = await send('kyauth/challenge', {});
+    if (!isRecord(v) || typeof v.challengeId !== 'string' || typeof v.matchDigits !== 'string') throw new Error('The approval request could not be read.');
+    return { id: v.challengeId, digits: v.matchDigits };
+  },
+  kyauthFinish: (challengeId: string) => step('kyauth/finish', { challengeId }),
+  keyring: (body: object) => step('keyring', body),
+};
+
+/**
+ * The Emergency Kit check: seals the keyring root under the kit's key, then reopens the
+ * wrapper with the key the holder typed back. Nothing is stored unless that works.
+ */
+export async function sealCheckedRecovery(context: RingContext, kit: string, typed: string, root: Uint8Array<ArrayBuffer>) {
+  const id = crypto.randomUUID();
+  const binding = { context, id, kind: 'recovery' } as const;
+  const key = parseRecoveryKey(kit);
+  const sealed = await wrapRoot(binding, await importKeyringSecret(key).finally(() => key.fill(0)), root);
+  const back = parseRecoveryKey(typed);
+  let opened: Uint8Array;
+  try {
+    opened = await unwrapRoot(binding, await importKeyringSecret(back).finally(() => back.fill(0)), sealed);
+  } catch {
+    throw new Error('That key does not match your Emergency Kit.');
+  }
+  if (opened.length !== root.length || opened.some((b, i) => b !== root[i])) throw new Error('That key does not match your Emergency Kit.');
+  opened.fill(0);
+  return { id, kind: 'recovery', sealed };
+}

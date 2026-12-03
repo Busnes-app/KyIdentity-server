@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
@@ -92,8 +93,8 @@ func (b *guidedBrowser) status() *httptest.ResponseRecorder {
 var guidedMailDown atomic.Bool
 
 // newGuidedSuite is a multi-tenant server whose recovery mail and SMS land in memory.
-func newGuidedSuite(t *testing.T) (*platformSuite, *sms.Sink) {
-	ps := newPlatformSuite(t)
+func newGuidedSuite(t *testing.T, opts ...func(*config.Config)) (*platformSuite, *sms.Sink) {
+	ps := newPlatformSuiteWithMail(t, "", opts...)
 	ps.noMail = true
 	sink := &sms.Sink{}
 	ps.srv.sms, ps.srv.smsSink = sink, sink
@@ -114,17 +115,7 @@ func newGuidedSuite(t *testing.T) (*platformSuite, *sms.Sink) {
 // startGuided reserves a guided org and sets its password over OPAQUE.
 func startGuided(t *testing.T, ps *platformSuite, name string) *guidedBrowser {
 	t.Helper()
-	address := name + "@mail.example.test"
-	grant, err := crypto.GenerateRandomHex(32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := orgBody(name, address, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"onboarding_grant_hash":%q,"onboarding_deadline":%d`,
-		address, crypto.HashSHA256(grant), time.Now().Add(25*time.Minute).Unix()))
-	status, org, out := ps.call(ps.billing, http.MethodPost, "/platform/v1/orgs/onboarding", "create-"+name, body)
-	if status != http.StatusCreated {
-		t.Fatalf("create guided: %d %s", status, out)
-	}
+	address, grant, org := createGuided(t, ps, name)
 	w := redeemLink(t, ps.srv, "onboarding_grant", grant, "first chosen phrase for "+name)
 	b := &guidedBrowser{t: t, ps: ps, address: address, org: org}
 	for _, c := range w.Result().Cookies() {
@@ -139,6 +130,23 @@ func startGuided(t *testing.T, ps *platformSuite, name string) *guidedBrowser {
 		t.Fatalf("status: %d %s", w.Code, w.Body)
 	}
 	return b
+}
+
+// createGuided reserves a guided org as billing does and returns its onboarding grant.
+func createGuided(t *testing.T, ps *platformSuite, name string) (address, grant string, org map[string]any) {
+	t.Helper()
+	address = name + "@mail.example.test"
+	grant, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := orgBody(name, address, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"onboarding_grant_hash":%q,"onboarding_deadline":%d`,
+		address, crypto.HashSHA256(grant), time.Now().Add(25*time.Minute).Unix()))
+	status, org, out := ps.call(ps.billing, http.MethodPost, "/platform/v1/orgs/onboarding", "create-"+name, body)
+	if status != http.StatusCreated {
+		t.Fatalf("create guided: %d %s", status, out)
+	}
+	return address, grant, org
 }
 
 // smsSeen counts the sink messages a test already read, per sink and number.
@@ -580,5 +588,15 @@ func cooldown(t *testing.T, ps *platformSuite) {
 	t.Helper()
 	if _, err := rawDB(t, ps).Exec(`UPDATE recovery_sends SET at=at-120`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The guided page shows Krotri copy only in the hosted build.
+func TestGuidedBrandFollowsBuild(t *testing.T) {
+	ps, _ := newGuidedSuite(t)
+	w := httptest.NewRecorder()
+	ps.srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/onboarding/brand", nil))
+	if want := fmt.Sprintf(`{"hosted":%t}`, config.HostedBuild); strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("brand: %d %s, want %s", w.Code, w.Body, want)
 	}
 }

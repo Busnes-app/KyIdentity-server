@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { createContext, useContext } from 'react';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import { useBranding, type Branding } from '../branding';
 
@@ -13,14 +13,25 @@ export const AuthBrand: React.FC<{ branding: Branding }> = ({ branding }) => (
   </div>
 );
 
+/** A fixed heading in place of the organisation's: the hosted guided signup shows Krotri. */
+export type AuthHeading = { wordmark: string; tagline: string; footer: string };
+export const AuthHeadingContext = createContext<AuthHeading | null>(null);
+
 /** The suite sign-in frame (ky-ui shell): every screen before the dashboard renders inside it. */
-export const AuthFrame: React.FC<{ children: React.ReactNode; after?: React.ReactNode }> = ({ children, after }) => (
-  <main className="ky-auth">
-    <div className="ky-auth-theme"><ThemeSwitcher /></div>
-    <div className="ky-auth-body">
-      <AuthBrand branding={useBranding()} />
-      <div className="ky-auth-card">{children}</div>
-    </div>
-    {after}
-  </main>
-);
+export const AuthFrame: React.FC<{ children: React.ReactNode; after?: React.ReactNode }> = ({ children, after }) => {
+  const heading = useContext(AuthHeadingContext);
+  const branding = useBranding();
+  return (
+    <main className="ky-auth">
+      <div className="ky-auth-theme"><ThemeSwitcher /></div>
+      <div className="ky-auth-body">
+        {heading
+          ? <div className="ky-auth-brand"><h1>{heading.wordmark}</h1><p>{heading.tagline}</p></div>
+          : <AuthBrand branding={branding} />}
+        <div className="ky-auth-card">{children}</div>
+        {heading && <p className="ky-auth-note ky-auth-footer">{heading.footer}</p>}
+      </div>
+      {after}
+    </main>
+  );
+};
