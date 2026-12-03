@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin the push Workers' transitive ws dependency to 8.23.1 to resolve GHSA-37g9-w4hg-h9qr in the local Wrangler/Miniflare toolchain. Prepare application version 0.6.2; no account, key, database or configuration migration is required.
+
 ### Changes
 
 - **KyPost can read custom-domain bindings (hosted; multi-tenant only).** I2 of the hosted custom domains design.

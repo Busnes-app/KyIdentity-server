@@ -291,6 +291,8 @@ Non-trivial logic must include one runnable check (unit test or minimal self-che
 
 ## Verification
 
+- Both push Worker packages override `ws` to 8.23.1 for GHSA-37g9-w4hg-h9qr while Miniflare pins an affected version. Keep the override until the upstream pin is patched.
+
 - `TestSuiteConditionalPolls` checks authenticated empty incremental [suite polls](docs/SUITE-DIRECTORY.md#conditional-incremental-polls), including changes and restore resets. PostgreSQL worker probes skip the writer only on a negative due check; `TestPostgresIdleWorkersSkipWriterLock` checks all six claim paths.
 
 - Merge gate `go` requires every application CI job in `.github/workflows/ci.yml` to succeed on pull requests and merge-queue candidates.
