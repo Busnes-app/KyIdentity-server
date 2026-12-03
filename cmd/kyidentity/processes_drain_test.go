@@ -79,7 +79,8 @@ func TestStoppingAReplicaDrainsBeforeItCloses(t *testing.T) {
 	live = []*process{a, b}
 	liveMu.Unlock()
 	admin := newBrowser(t, "198.51.100.20")
-	admin.signIn(a.url, b.url, firstPassword)
+	c.bootstrap(a, admin, a.url)
+	admin.signIn(a.url, b.url)
 	cookies := sessionCookies(t, admin, c.issuer)
 
 	signalled := time.Now()
@@ -311,7 +312,8 @@ func TestReplicasSurviveAFrozenDatabase(t *testing.T) {
 	live = []*process{a, b}
 	liveMu.Unlock()
 	admin := newBrowser(t, "198.51.100.30")
-	admin.signIn(a.url, b.url, firstPassword)
+	c.bootstrap(a, admin, a.url)
+	admin.signIn(a.url, b.url)
 	cookies := sessionCookies(t, admin, c.issuer)
 	for _, p := range []*process{a, b} {
 		if status, _, err := probe(p.url, "/api/auth/me", cookies...); err != nil || status != 200 {

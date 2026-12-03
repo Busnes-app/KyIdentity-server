@@ -19,7 +19,7 @@ func TestHostedIPv6PasswordBudgetIsShared(t *testing.T) {
 	now := time.Now()
 	srv.middleware.now = func() time.Time { return now }
 	other.middleware.now = srv.middleware.now
-	paths := []string{"/api/auth/login", "/api/auth/activate", "/api/auth/password/reset"}
+	paths := []string{"/api/auth/opaque/login/start", "/api/auth/opaque/login/finish", "/api/auth/opaque/register/start"}
 	invalid := json.RawMessage(`[]`)
 	for i := range preAuthIPv6Burst {
 		ip := fmt.Sprintf("[2001:db8:42:%x::1]", i)

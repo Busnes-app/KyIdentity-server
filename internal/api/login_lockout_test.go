@@ -4,12 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -228,35 +226,6 @@ func TestRecoveryCodesUseTheirOwnRateLimit(t *testing.T) {
 	if rec := anonPost(t, srv, "/api/auth/mfa/recovery/verify", body); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("recovery verify after draining the totp bucket: %d %s", rec.Code, rec.Body.String())
 	}
-}
-
-// A saturated Argon2 pool is load, not a wrong password: 503 with Retry-After, and no
-// failure is recorded, on the login, unknown-user and step-up paths alike.
-func TestArgonBusyIsNotAFailedLogin(t *testing.T) {
-	f, cleanup := newStepUpFixture(t)
-	defer cleanup()
-	recordFailures(t, f, store.MaxFailedLogins-1)
-
-	release := sync.OnceFunc(auth.Saturate())
-	defer release()
-	for name, send := range map[string]func() *httptest.ResponseRecorder{
-		"login": func() *httptest.ResponseRecorder {
-			return anonPost(t, f.srv, "/api/auth/login", map[string]string{"username": f.user.Username, "password": "wrong-password-123"})
-		},
-		"unknown_user": func() *httptest.ResponseRecorder {
-			return anonPost(t, f.srv, "/api/auth/login", map[string]string{"username": "nobody", "password": "wrong-password-123"})
-		},
-		"step_up": func() *httptest.ResponseRecorder {
-			return f.post(t, "/api/auth/step-up", map[string]string{"password": "wrong-password-123", "operation": "POST /api/user/recovery-codes"}, "")
-		},
-	} {
-		rec := send()
-		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), `"error":"temporarily_unavailable"`) {
-			t.Fatalf("%s while busy: %d %q %s", name, rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
-		}
-	}
-	release()
-	assertLocked(t, f, false)
 }
 
 // Legacy unsalted recovery codes keep working, and /api/auth/me tells the user to regenerate.

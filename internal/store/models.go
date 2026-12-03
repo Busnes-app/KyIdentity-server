@@ -12,8 +12,13 @@ type User struct {
 	DisplayName  string `json:"displayName"`
 	Email        string `json:"email"`
 	PasswordHash string `json:"-"`
-	Role         string `json:"role"`   // "user", "admin"
-	Status       string `json:"status"` // "active", "disabled"
+	// CredentialVersion moves on with every password registration or reset; a token proven
+	// against an older one is refused (spec §4.6).
+	CredentialVersion int64 `json:"-"`
+	// HasPassword: an OPAQUE record, or a legacy hash until the upgrade window closes.
+	HasPassword bool   `json:"-"`
+	Role        string `json:"role"`   // "user", "admin"
+	Status      string `json:"status"` // "active", "disabled"
 	// Pending accounts were invited but have no password yet; they stay disabled until
 	// an activation link sets one.
 	Pending bool `json:"pending"`
@@ -49,6 +54,9 @@ type AuthenticationEvidence struct {
 	PrimaryAuthenticatedAt *time.Time `json:"-"`
 	FactorAuthenticatedAt  *time.Time `json:"-"`
 	FactorMethod           string     `json:"-"` // "", "totp", "push", "webauthn", "recovery"
+	// LegacyUpgrade, when set, is a legacy account's new record; creating the session
+	// stores it in the same transaction (legacy upgrade, second proof passed). Not persisted.
+	LegacyUpgrade *LegacyUpgrade `json:"-"`
 }
 
 type Session struct {
@@ -64,9 +72,9 @@ type Session struct {
 	// WorkstationClientID names the workstation app of a workstation session; empty for a browser.
 	WorkstationClientID string `json:"workstationClientId,omitempty"`
 	WorkstationApp      string `json:"workstationApp,omitempty"`
-	// ProvenPasswordHash, when set, creates the session only while the account still has
-	// the password the sign-in proved. Not persisted.
-	ProvenPasswordHash string `json:"-"`
+	// ProvenCredential (CredentialStamp), when set, creates the session only while the
+	// account still has the credential the sign-in proved. Not persisted.
+	ProvenCredential string `json:"-"`
 	// ProvenHostedPasskey must still belong to a passwordless account when a session starts.
 	ProvenHostedPasskey string `json:"-"`
 }
@@ -181,9 +189,9 @@ type MFAChallenge struct {
 // MFAToken is a single-use, server-side bearer token issued after primary password
 // verification and redeemed by exactly one second-factor completion.
 type MFAToken struct {
-	// ProvenPasswordHash, when set, stores the token only while the account is active and
-	// still has the password the sign-in proved. Not persisted.
-	ProvenPasswordHash     string     `json:"-"`
+	// ProvenCredential (CredentialStamp), when set, stores the token only while the account
+	// is active and still has the credential the sign-in proved. Not persisted.
+	ProvenCredential       string     `json:"-"`
 	InteractionHash        string     `json:"-"`
 	PrimaryAuthenticatedAt *time.Time `json:"-"`
 	ID                     string     `json:"id"`
@@ -194,6 +202,8 @@ type MFAToken struct {
 	ExpiresAt              time.Time  `json:"expiresAt"`
 	UsedAt                 *time.Time `json:"usedAt,omitempty"`
 	CreatedAt              time.Time  `json:"createdAt"`
+	// LegacyUpgrade is the sealed pending legacy upgrade this second factor completes, or "".
+	LegacyUpgrade string `json:"-"`
 }
 
 type RecoveryCode struct {

@@ -48,19 +48,30 @@ func TestGuidedHostedSetup(t *testing.T) {
 	}
 	probeGuidedPasswordRoutes(t, ps.srv, grant)
 
-	if _, err := completeFixtureGuidedCredential(ps.db, crypto.HashSHA256(grant)); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("wrong grant: %v", err)
+	// The credential step is OPAQUE register/start and finish under the onboarding grant.
+	const chosen = "guided holder chose this"
+	if w := redeemLink(t, ps.srv, "onboarding_grant", crypto.HashSHA256(grant), chosen); w.Code != http.StatusBadRequest || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("wrong grant: %d %s", w.Code, w.Body)
 	}
-	setup, err := completeFixtureGuidedCredential(ps.db, grant)
-	if err != nil {
-		t.Fatal(err)
+	w := redeemLink(t, ps.srv, "onboarding_grant", grant, chosen)
+	var setup string
+	for _, c := range w.Result().Cookies() {
+		if c.Name == guidedCookie && c.Secure && c.HttpOnly && c.SameSite == http.SameSiteStrictMode {
+			setup = c.Value
+		}
 	}
-	if _, err := completeFixtureGuidedCredential(ps.db, grant); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("grant replay: %v", err)
+	if w.Code != http.StatusOK || setup == "" {
+		t.Fatalf("guided register/finish: %d %s %v", w.Code, w.Body, w.Result().Cookies())
+	}
+	if w := redeemLink(t, ps.srv, "onboarding_grant", grant, chosen); w.Code != http.StatusBadRequest {
+		t.Fatalf("grant replay: %d %s", w.Code, w.Body)
 	}
 	u, err := ps.db.GetUserByEmail(address)
 	if err != nil || u == nil || !u.Pending || u.Status == "active" || u.PasswordHash != "" {
 		t.Fatalf("credential step did not keep a pending, password-free identity: %v", err)
+	}
+	if record, version, err := ps.db.OpaqueRecord(u.ID); err != nil || record == nil || version != 1 {
+		t.Fatalf("the grant registered no OPAQUE record: %d %v", version, err)
 	}
 	if _, err := ps.db.Org(u.Org()).IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("guided holder can obtain a legacy link: %v", err)
@@ -109,7 +120,9 @@ func probeGuidedPasswordRoutes(t *testing.T, srv *Server, grant string) {
 		r.Header.Set("X-CSRF-Token", "csrf-fixture")
 		w := httptest.NewRecorder()
 		srv.httpServer.Handler.ServeHTTP(w, r)
-		if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		// No such route, or the global gate refuses the password field before routing (OPAQUE).
+		refused := w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "password_not_accepted")
+		if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed && !refused {
 			t.Errorf("POST /api/onboarding/%s took a password body: %d", path, w.Code)
 		}
 		if len(w.Result().Cookies()) != 0 {

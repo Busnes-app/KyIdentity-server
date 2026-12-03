@@ -105,7 +105,7 @@ export async function apiRequest(path: string, options: ApiOptions = {}): Promis
 
   // invalid_credentials is a wrong password (sign-in, step-up, current password), never an
   // ended session: the form that sent it shows the error.
-  if (res.status === 401 && !path.startsWith('/api/auth/login') &&
+  if (res.status === 401 && !path.startsWith('/api/auth/opaque/login') &&
       !(isRecord(data) && data.error === 'invalid_credentials')) {
     window.dispatchEvent(new CustomEvent('kyidentity:unauthorized'));
   }

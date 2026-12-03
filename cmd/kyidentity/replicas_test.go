@@ -6,13 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/backup"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -50,63 +49,45 @@ func allAtOnce(stores []*store.Store, fn func(i int, s *store.Store) error) []er
 }
 
 // Two first starts on one database both find no administrator. Neither may die for it,
-// one account results, and the password handed over is the one that signs in.
+// one account results, and the link handed over is the one that activates it.
 func TestConcurrentFirstStartsCreateOneAdministrator(t *testing.T) {
-	for _, configured := range []string{"a-good-first-password", ""} {
-		name := "configured password"
-		if configured == "" {
-			name = "generated password"
+	dir := t.TempDir()
+	stores := handles(t, filepath.Join(dir, "test.db"), 6)
+	for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error {
+		return bootstrapOnStart(s, "admin", "", dir, "https://id.example.test", false)
+	}) {
+		if err != nil {
+			t.Fatalf("start %d failed: %v", i, err)
 		}
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			stores := handles(t, filepath.Join(dir, "test.db"), 6)
-			for i, err := range allAtOnce(stores, func(_ int, s *store.Store) error {
-				return bootstrapOnStart(s, "admin", configured, dir, false)
-			}) {
-				if err != nil {
-					t.Fatalf("start %d failed: %v", i, err)
-				}
-			}
-			if n, err := stores[0].Platform().CountAdmins(); err != nil || n != 1 {
-				t.Fatalf("administrators = %d (%v), want 1", n, err)
-			}
-			password := configured
-			if configured == "" {
-				raw, err := os.ReadFile(filepath.Join(dir, "first-run-password.txt"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, password, _ = strings.Cut(strings.TrimSpace(string(raw)), "Password: ")
-			}
-			u, err := stores[0].GetUserByUsername("admin")
-			if err != nil || u == nil {
-				t.Fatal(u, err)
-			}
-			if ok, _ := auth.VerifyPassword(password, u.PasswordHash); !ok {
-				t.Fatal("the password handed over does not sign in: a losing start overwrote the winner's file")
-			}
-		})
+	}
+	u := activate(t, stores[0], linkToken(t, dir))
+	if u.Username != "admin" {
+		t.Fatalf("activated %q", u.Username)
+	}
+	if n, err := stores[0].Platform().CountAdmins(); err != nil || n != 1 {
+		t.Fatalf("administrators = %d (%v), want 1", n, err)
 	}
 }
 
-// A replica cannot hand a generated password to anyone: it fails instead of writing one
-// into its own pod.
-func TestReplicaRefusesToGenerateTheFirstPassword(t *testing.T) {
+// A replica cannot hand a link to anyone: it writes none into its own pod and leaves the
+// first administrator to bootstrap-admin.
+func TestReplicaRefusesToWriteTheFirstLink(t *testing.T) {
 	db, dir := testStore(t), t.TempDir()
-	err := bootstrapOnStart(db, "admin", "", dir, true)
-	if err == nil || !strings.Contains(err.Error(), "BOOTSTRAP_ADMIN_PASS") {
+	if err := bootstrapOnStart(db, "admin", "", dir, "https://id.example.test", true); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if n, _ := db.Platform().CountAdmins(); n != 0 {
+	if u, _ := db.GetUserByUsername("admin"); u != nil {
 		t.Fatal("an administrator was created anyway")
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Fatalf("files written: %v", left)
 	}
-	if err := bootstrapOnStart(db, "admin", "a-good-first-password", dir, true); err != nil {
-		t.Fatal("a configured password must still bootstrap a replica:", err)
+	raw, _, err := bootstrapAdmin(db, "admin", "", "kyidentity-cli")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := bootstrapOnStart(db, "admin", "", dir, true); err != nil {
+	activate(t, db, raw)
+	if err := bootstrapOnStart(db, "admin", "", dir, "https://id.example.test", true); err != nil {
 		t.Fatal("an existing administrator must satisfy a replica:", err)
 	}
 }
@@ -263,4 +244,45 @@ func TestHousekeepingPurgesOnEveryReplicaAtOnce(t *testing.T) {
 	if !slices.Equal(left, want) {
 		t.Fatalf("sessions after overlapping purges: %v, want the live ones %v", left, want)
 	}
+}
+
+// A restart that has issued its link but not yet written it, while another restart issues
+// (retiring the first) and writes: without the lock the first then overwrites the live link
+// with its retired one. The lock makes the second wait, so the file holds the live link.
+func TestConcurrentRestartsLeaveALiveLink(t *testing.T) {
+	dir := t.TempDir()
+	stores := handles(t, filepath.Join(dir, "test.db"), 2)
+	if err := bootstrapOnStart(stores[0], "admin", "", dir, "https://id.example.test", false); err != nil {
+		t.Fatal(err)
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32 // not sync.Once: its Do would hold the second start too
+	beforeFirstRunWrite = func() {
+		if calls.Add(1) == 1 {
+			close(held)
+			<-release
+		}
+	}
+	t.Cleanup(func() { beforeFirstRunWrite = func() {} })
+	first := make(chan error, 1)
+	go func() { first <- bootstrapOnStart(stores[0], "admin", "", dir, "https://id.example.test", false) }()
+	<-held
+	second := make(chan error, 1)
+	go func() { second <- bootstrapOnStart(stores[1], "admin", "", dir, "https://id.example.test", false) }()
+	select { // without the lock the second finishes while the first is held
+	case err := <-second:
+		close(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		if err := <-second; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	activate(t, stores[0], linkToken(t, dir))
 }

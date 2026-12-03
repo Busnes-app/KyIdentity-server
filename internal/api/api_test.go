@@ -166,17 +166,17 @@ func TestLoginAndCSRFAuthenticationFlow(t *testing.T) {
 	csrfCookie := rec.Result().Cookies()[0]
 
 	// 2. Login with password and CSRF token
-	loginBody, _ := json.Marshal(map[string]string{
-		"username": "alice",
-		"password": "valid-secret-password-123",
+	_ = csrfCookie
+	loginRec := opaqueSignIn(t, server, "alice", "valid-secret-password-123", "", func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrfResp.CSRFToken)
+		req.AddCookie(csrfCookie)
+		rec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rec, req)
+		return rec
 	})
-	loginReq := httptest.NewRequest("POST", "/api/auth/login", bytes.NewReader(loginBody))
-	loginReq.Header.Set("Content-Type", "application/json")
-	loginReq.Header.Set("X-CSRF-Token", csrfResp.CSRFToken)
-	loginReq.AddCookie(csrfCookie)
-	loginRec := httptest.NewRecorder()
-
-	server.httpServer.Handler.ServeHTTP(loginRec, loginReq)
 
 	if loginRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 from login, got %d: %s", loginRec.Code, loginRec.Body.String())

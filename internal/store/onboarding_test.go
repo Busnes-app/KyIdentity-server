@@ -31,24 +31,24 @@ func TestPendingUserActivatesThroughASingleUseLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(first, "activation", "hash-1", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(first, "activation", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("superseded link redeemed: %v", err)
 	}
-	if _, err := s.RedeemAccountToken(second, "reset", "hash-1", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(second, "reset", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("activation link accepted as a reset: %v", err)
 	}
 	if _, err := s.DefaultOrg().IssueAccountToken(u.ID, "reset", "manual", time.Hour, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reset link issued for a pending account: %v", err)
 	}
-	got, err := s.RedeemAccountToken(second, "activation", "hash-1", nil)
+	got, err := s.RedeemAccountToken(second, "activation", 1, 0, []byte("fixture-record"), nil)
 	if err != nil || got == nil || got.ID != u.ID {
 		t.Fatalf("redeem: %+v %v", got, err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
-	if stored.Pending || stored.Status != "active" || stored.PasswordHash != "hash-1" || stored.EmailVerifiedAt != nil {
+	if stored.Pending || stored.Status != "active" || !stored.HasPassword || stored.CredentialVersion != 1 || stored.PasswordHash != "" || stored.EmailVerifiedAt != nil {
 		t.Fatalf("after activation: %+v", stored)
 	}
-	if _, err := s.RedeemAccountToken(second, "activation", "hash-2", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(second, "activation", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("link replayed: %v", err)
 	}
 	if _, err := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil); !errors.Is(err, ErrNotFound) {
@@ -58,10 +58,10 @@ func TestPendingUserActivatesThroughASingleUseLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(expired, "reset", "hash-3", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(expired, "reset", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expired link redeemed: %v", err)
 	}
-	if _, err := s.RedeemAccountToken("not-a-token", "reset", "hash-3", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken("not-a-token", "reset", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown link redeemed: %v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestEmailDeliveredActivationVerifiesTheAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
@@ -98,7 +98,7 @@ func TestPendingUsersAreNotProvisionedUntilActivation(t *testing.T) {
 		t.Fatalf("pending account provisioned: %+v", got)
 	}
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := pendingFor(t, s, "target", u.ID); len(got) != 1 || got[0].Type != "user.created" {
@@ -124,11 +124,11 @@ func TestResetLinkReplacesPasswordAndRevokesEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "reset", "new-hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "reset", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
-	if stored.PasswordHash != "new-hash" || stored.Status != "active" {
+	if !stored.HasPassword || stored.PasswordHash != "" || stored.CredentialVersion == 0 || stored.Status != "active" {
 		t.Fatalf("after reset: %+v", stored)
 	}
 	if left, _ := s.DefaultOrg().ListUserSessions(u.ID, time.Hour); len(left) != 0 {
@@ -161,7 +161,7 @@ func TestChangePasswordKeepsTheCurrentSessionAndRevokesTheRest(t *testing.T) {
 	jti, _, _ := seedGrants(t, s, u.ID, other, "app")
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "reset", "manual", time.Hour, nil)
 
-	if err := s.DefaultOrg().ChangePassword(u.ID, keep, "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(u.ID, keep, 1, 0, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	left, _ := s.DefaultOrg().ListUserSessions(u.ID, time.Hour)
@@ -171,14 +171,14 @@ func TestChangePasswordKeepsTheCurrentSessionAndRevokesTheRest(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM issued_tokens WHERE jti=? AND revoked_at IS NULL`, jti); n != 0 {
 		t.Fatal("token survived a password change")
 	}
-	if _, err := s.RedeemAccountToken(raw, "reset", "x", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(raw, "reset", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reset link survived a password change: %v", err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
-	if stored.PasswordHash != "changed" {
+	if !stored.HasPassword || stored.CredentialVersion == 0 {
 		t.Fatal("password not changed")
 	}
-	if err := s.DefaultOrg().ChangePassword(uuid.NewString(), keep, "x", nil); !errors.Is(err, ErrNotFound) {
+	if err := s.DefaultOrg().ChangePassword(uuid.NewString(), keep, 1, 0, []byte("x"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown user: %v", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestChangePasswordNeedsTheLiveSessionAndEndsPairingTokens(t *testing.T) {
 	if err := s.CreateDevicePairingToken(&DevicePairingToken{ID: "pair", UserID: u.ID, TokenHash: "pair-hash", PINHash: "pin", ExpiresAt: now.Add(90 * time.Second)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().ChangePassword(u.ID, keep, "changed", nil); err != nil {
+	if err := s.DefaultOrg().ChangePassword(u.ID, keep, 1, 0, []byte("changed"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM device_pairing_tokens WHERE id='pair' AND expires_at>?`, time.Now().UTC()); n != 0 {
@@ -204,11 +204,11 @@ func TestChangePasswordNeedsTheLiveSessionAndEndsPairingTokens(t *testing.T) {
 	if err := s.DefaultOrg().RevokeUserAccess(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().ChangePassword(u.ID, keep, "attacker", nil); !errors.Is(err, ErrNotFound) {
+	if err := s.DefaultOrg().ChangePassword(u.ID, keep, 1, 0, []byte("attacker"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("change from a revoked session: %v", err)
 	}
-	if stored, _ := s.DefaultOrg().GetUserByID(u.ID); stored.PasswordHash != "changed" {
-		t.Fatalf("revoked session overwrote the password: %q", stored.PasswordHash)
+	if stored, _ := s.DefaultOrg().GetUserByID(u.ID); stored.CredentialVersion != 1 {
+		t.Fatalf("revoked session overwrote the password: version %d", stored.CredentialVersion)
 	}
 }
 
@@ -218,7 +218,7 @@ func TestEmailChangeClearsVerificationAndOutstandingLinks(t *testing.T) {
 	defer cleanup()
 	u := pendingUser(t, s)
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "email", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatal(err)
 	}
 	reset, _ := s.DefaultOrg().IssueAccountToken(u.ID, "reset", "email", time.Hour, nil)
@@ -231,7 +231,7 @@ func TestEmailChangeClearsVerificationAndOutstandingLinks(t *testing.T) {
 	if after.EmailVerifiedAt != nil {
 		t.Fatal("verification survived an address change")
 	}
-	if _, err := s.RedeemAccountToken(reset, "reset", "x", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(reset, "reset", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reset link survived an address change: %v", err)
 	}
 	// An unrelated profile edit keeps both.
@@ -240,7 +240,7 @@ func TestEmailChangeClearsVerificationAndOutstandingLinks(t *testing.T) {
 	if err := s.UpdateUserWithSyncEvents(after, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(again, "reset", "y", nil); err != nil {
+	if _, err := s.RedeemAccountToken(again, "reset", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatalf("reset link lost on a profile edit: %v", err)
 	}
 }
@@ -249,14 +249,14 @@ func TestRedeemRollsBackWhenTheAuditRowCannotBeWritten(t *testing.T) {
 	s, _ := newStoreWithUser(t, "user")
 	u := pendingUser(t, s)
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", poisonedAudit(t, s, "auth.account_activated", u.ID)); err == nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), poisonedAudit(t, s, "auth.account_activated", u.ID)); err == nil {
 		t.Fatal("activation succeeded without its audit row")
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
 	if !stored.Pending || stored.PasswordHash != "" {
 		t.Fatalf("activation applied despite rollback: %+v", stored)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); err != nil {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); err != nil {
 		t.Fatalf("link consumed despite rollback: %v", err)
 	}
 }
@@ -287,7 +287,7 @@ func TestLinksDieWithAccessRevocationAndStateChanges(t *testing.T) {
 	if err := s.DefaultOrg().RevokeUserAccess(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("link survived access revocation: %v", err)
 	}
 	stored, _ := s.DefaultOrg().GetUserByID(u.ID)
@@ -301,7 +301,7 @@ func TestLinksDieWithAccessRevocationAndStateChanges(t *testing.T) {
 	if err := s.UpdateUserWithSyncEvents(stored, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "link-set", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("activation link overwrote an admin-set password: %v", err)
 	}
 	if after, _ := s.DefaultOrg().GetUserByID(u.ID); after.PasswordHash != "admin-set" {
@@ -314,7 +314,7 @@ func TestLinksDieWithAccessRevocationAndStateChanges(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE users SET status='disabled' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(reset, "reset", "x", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(reset, "reset", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reset redeemed on a disabled account: %v", err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM account_tokens WHERE user_id=? AND used_at IS NOT NULL`, u.ID); n != 0 {
@@ -335,7 +335,7 @@ func TestPromotionAndDelegationEndOutstandingLinks(t *testing.T) {
 	if _, err := s.DefaultOrg().EditUser(promoted.ID, nil, func(next *User) (bool, error) { next.Role = "admin"; return true, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("activation link survived promotion: %v", err)
 	}
 
@@ -346,7 +346,7 @@ func TestPromotionAndDelegationEndOutstandingLinks(t *testing.T) {
 	if err := s.DefaultOrg().SetDelegations(delegated.ID, Delegations{Helpdesk: true}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemAccountToken(raw, "activation", "hash", nil); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RedeemAccountToken(raw, "activation", 1, 0, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("activation link survived a delegation: %v", err)
 	}
 }

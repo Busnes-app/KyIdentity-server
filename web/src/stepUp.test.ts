@@ -1,4 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// OPAQUE runs in a Worker, which tests replace: the protocol has its own interop test.
+vi.mock('./opaque', () => ({
+  parseKSF: (v: unknown) => v,
+  opaqueLogin: async (_password: string, start: (ke1: string) => Promise<unknown>) => { await start('KE1'); return 'KE3'; },
+}));
 import { fetchCSRF } from './api';
 import { parseStepUpMethods, parseStepUpReply, verifyStepUp } from './stepUp';
 
@@ -11,7 +17,7 @@ function deferred<T>() {
 function response(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
-const credentials = { password: 'test password', code: '', method: 'push' as const, operation: 'POST /api/admin/users' };
+const credentials = { password: '', code: '', method: 'push' as const, operation: 'POST /api/admin/users' };
 const challenge = {
   kind: 'challenge', method: 'push', challengeToken: 'opaque',
   expiresAt: new Date(Date.now() + 300_000).toISOString(), matchDigits: '42',
@@ -69,5 +75,22 @@ describe('step-up response boundary', () => {
     expect(() => parseStepUpReply({ ...challenge, matchDigits: 42 })).toThrow();
     expect(() => parseStepUpReply({ ...challenge, method: 'webauthn' })).toThrow();
     expect(parseStepUpMethods({ methods: ['totp', 'push', 'webauthn', 'recovery'] })).toHaveLength(4);
+  });
+});
+
+describe('password step-up', () => {
+  it('sends an OPAQUE proof bound to the operation, never the password', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response({ csrfToken: 'csrf' }))
+      .mockResolvedValueOnce(response({ handle: 'h1', ke2: 'KE2', ksf: { memoryKiB: 8, time: 1, threads: 1 } }))
+      .mockResolvedValueOnce(response({ kind: 'grant', stepUpToken: 'grant', expiresAt: challenge.expiresAt }));
+    vi.stubGlobal('fetch', fetch);
+    await fetchCSRF(true);
+    const grant = await verifyStepUp({ ...credentials, password: 'secret-pass-123', method: '' }, new AbortController().signal, vi.fn());
+    expect(grant).toBe('grant');
+    expect(fetch.mock.calls[1][0]).toBe('/api/auth/step-up/start');
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ ke1: 'KE1', operation: 'POST /api/admin/users' });
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ handle: 'h1', ke3: 'KE3', operation: 'POST /api/admin/users' });
+    expect(fetch.mock.calls.some(([, init]) => String(init?.body ?? '').includes('secret-pass-123'))).toBe(false);
   });
 });

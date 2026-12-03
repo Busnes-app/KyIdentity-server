@@ -56,7 +56,6 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [role, setRole] = useState<'user' | 'admin'>('user');
   const [status, setStatus] = useState<'active' | 'disabled'>('active');
   const [endsAt, setEndsAt] = useState('');
@@ -120,10 +119,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
     try {
       const grant = await requestGrant(
         `Creating '${username || 'a new account'}' adds an account to this directory` +
-          (role === 'admin' ? ', with administrator rights.' : '.') + (password ? '' : ' It stays pending until its activation link sets a password.'), 'POST /api/admin/users');
+          (role === 'admin' ? ', with administrator rights.' : '.') + ' It stays pending until its owner sets a password through the activation link.', 'POST /api/admin/users');
       const created = await apiJson('/api/admin/users', (v) => parseUsers({ users: [(v as { user: unknown }).user] })[0]!, {
         method: 'POST',
-        body: JSON.stringify({ username, displayName, email, password, role, status }),
+        body: JSON.stringify({ username, displayName, email, role, status }),
         stepUpToken: grant,
       });
       setShowCreateModal(false);
@@ -146,10 +145,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
 
     try {
       const grant = await requestGrant(
-        `Changing '${selectedUser.username}' can alter their password, role, or access.`, `PUT /api/admin/users/${selectedUser.id}`);
+        `Changing '${selectedUser.username}' can alter their role or access.`, `PUT /api/admin/users/${selectedUser.id}`);
       await apiRequest(`/api/admin/users/${selectedUser.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ displayName, email, role, status, password: password || undefined, endsAt: instantFromLocal(endsAt) ?? '' }),
+        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '' }),
         stepUpToken: grant,
       });
       setShowEditModal(false);
@@ -167,7 +166,6 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
     setUsername('');
     setDisplayName('');
     setEmail('');
-    setPassword('');
     setRole('user');
     setStatus('active');
     setSelectedUser(null);
@@ -179,7 +177,6 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
     setUsername(u.username);
     setDisplayName(u.displayName || u.username);
     setEmail(u.email);
-    setPassword('');
     setRole(u.role);
     setStatus(u.status || 'active');
     setEndsAt(localInputValue(u.endsAt));
@@ -481,18 +478,6 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               />
             </div>
 
-            <div className="form-group">
-              <label className="form-label">Initial password (min 12 chars; leave blank to invite with an activation link)</label>
-              <input
-                type="password"
-                className="form-input"
-                placeholder="Blank: the user chooses one through a link"
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </div>
-
             <div className="form-row">
               <div className="form-group flex-1">
                 <label className="form-label">Role</label>
@@ -581,17 +566,6 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                 onChange={(e) => setEmail(e.target.value)}
                 readOnly={Boolean(selectedUser.sourceConnectorId)}
                 required
-              />
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">Reset password (leave blank to keep current)</label>
-              <input
-                type="password"
-                className="form-input"
-                placeholder="New password (optional)"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
               />
             </div>
 

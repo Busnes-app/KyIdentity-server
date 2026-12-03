@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,10 +30,8 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/appversion"
 	"github.com/Busnes-app/kyidentity-server/internal/attest"
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/backup"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
-	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	kymail "github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/netguard"
@@ -281,8 +278,12 @@ func main() {
 	oauthEngine.SetUserCodeKey(cfg.SecretKey)
 	oauthEngine.SetMultiTenant(cfg.Tenancy == "multi")
 
-	if err := bootstrapOnStart(dbStore, cfg.BootstrapUser, cfg.BootstrapPass, cfg.DataDir, cfg.Replicated); err != nil {
+	if err := bootstrapOnStart(dbStore, cfg.BootstrapUser, cfg.BootstrapPass, cfg.DataDir, cfg.IssuerURL, cfg.Replicated); err != nil {
 		log.Fatalf("Bootstrap failed: %v", err)
+	}
+	legacyUntil, err := startLegacyPasswords(dbStore, cfg, time.Now())
+	if err != nil {
+		log.Fatalf("Legacy passwords: %v", err)
 	}
 
 	// ctx ends when draining starts: no worker starts anything new. work ends at the cancel
@@ -362,6 +363,7 @@ func main() {
 		auditLogger,
 		staticFS,
 	)
+	server.SetLegacyWindow(legacyUntil)
 
 	go func() {
 		log.Printf("KyIdentity Server listening on %s (Issuer: %s)", net.JoinHostPort(cfg.ListenHost, cfg.Port), cfg.IssuerURL)
@@ -501,81 +503,99 @@ func startSyncWorker(ctx context.Context, e *sync.Engine) (wait func(context.Con
 	}
 }
 
-// bootstrapOnStart creates the first administrator when none exists, from
-// BOOTSTRAP_ADMIN_PASS or a generated password written to first-run-password.txt.
-func bootstrapOnStart(dbStore *store.Store, username, password, dataDir string, replicated bool) error {
+// bootstrapLinkTTL is how long the bootstrap administrator's activation link lives.
+const bootstrapLinkTTL = 24 * time.Hour
+
+// bootstrapOnStart creates the first administrator when none is active, pending and with no
+// password, and writes a one-time activation link to first-run-password.txt (0600). The
+// administrator sets the password in a browser over OPAQUE: no server or file ever holds it.
+// BOOTSTRAP_ADMIN_PASS is refused.
+func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerURL string, replicated bool) error {
+	if password != "" {
+		return errors.New("BOOTSTRAP_ADMIN_PASS is no longer accepted: KyIdentity never receives a password. Unset it; the first start writes a one-time activation link to first-run-password.txt, or run `kyidentity bootstrap-admin`")
+	}
 	adminCount, err := dbStore.Platform().CountAdmins()
 	if err != nil {
 		return fmt.Errorf("failed to count administrators: %w", err)
 	}
 	if adminCount > 0 {
-		if password != "" {
-			log.Println("BOOTSTRAP_ADMIN_PASS is set but an administrator already exists; ignoring it. " +
-				"Use the admin UI to change a password.")
-		}
 		return nil
 	}
-	generated := password == ""
-	if generated && replicated {
-		// The file would land in one pod's own directory, where nobody looks for it.
-		return errors.New("KYIDENTITY_REPLICATED is set, no administrator exists and BOOTSTRAP_ADMIN_PASS is empty: a generated password cannot be handed over from a replica; set BOOTSTRAP_ADMIN_PASS from a Secret or run bootstrap-admin")
+	if replicated {
+		// A link file would land in one pod's own directory, where nobody looks for it, and a
+		// link in the log is a credential in collected output. Serve, and say what to do.
+		log.Println("No administrator yet: run `kyidentity bootstrap-admin` once, with this replica's configuration, and open the link it prints.")
+		return nil
 	}
-	if generated {
-		if password, err = crypto.GenerateRandomAlphanumeric(16); err != nil {
-			return fmt.Errorf("failed to generate first-run admin password: %w", err)
-		}
-	}
-	created, orgID, err := bootstrapAdmin(dbStore, username, "", password, "kyidentity-startup")
-	if err != nil || !created {
+	// Issuing a link retires the one before it, so issuing and writing the file happen under
+	// one lock: concurrent starts on this data directory never leave a retired link behind.
+	unlock, err := lockFirstRun(dataDir)
+	if err != nil {
 		return err
 	}
-	if !generated {
-		if orgID.String() != store.DefaultOrgID {
-			log.Printf("Bootstrap administrator %q created from BOOTSTRAP_ADMIN_PASS (staff org %s).", username, orgID)
-		} else {
-			log.Printf("Bootstrap administrator %q created from BOOTSTRAP_ADMIN_PASS.", username)
-		}
-		return nil
+	defer unlock()
+	raw, orgID, err := bootstrapAdmin(dbStore, username, "", "kyidentity-startup")
+	if err != nil || raw == "" {
+		return err
 	}
-	passFile, err := writeFirstRunPassword(dataDir, username, password)
+	beforeFirstRunWrite()
+	linkFile, err := writeFirstRunLink(dataDir, username, activationLink(issuerURL, raw))
 	if err != nil {
 		return err
 	}
 	if orgID.String() != store.DefaultOrgID {
-		log.Printf("Bootstrap admin created in staff org %s. Credentials written to %s (removed automatically after first sign-in).", orgID, passFile)
+		log.Printf("Bootstrap admin created in staff org %s. A one-time activation link is in %s (removed after first sign-in).", orgID, linkFile)
 	} else {
-		log.Printf("Bootstrap admin created. Credentials written to %s (removed automatically after first sign-in).", passFile)
+		log.Printf("Bootstrap admin created. A one-time activation link is in %s (removed after first sign-in).", linkFile)
 	}
 	return nil
 }
 
-// writeFirstRunPassword hands a generated password over in a private file, never on
-// stdout or in a log: container output is routinely collected.
-func writeFirstRunPassword(dataDir, username, password string) (string, error) {
-	passFile := filepath.Join(dataDir, "first-run-password.txt")
-	if err := os.WriteFile(passFile, []byte(fmt.Sprintf("User: %s\nPassword: %s\n", username, password)), 0600); err != nil {
-		return "", fmt.Errorf("created the bootstrap admin but could not write %s: %w", passFile, err)
+// beforeFirstRunWrite runs between issuing the first-run link and writing it; a test holds a
+// start there to check the lock.
+var beforeFirstRunWrite = func() {}
+
+// lockFirstRun holds an exclusive lock on the data directory's first-run lock file.
+func lockFirstRun(dataDir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dataDir, ".first-run.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("could not write the first-run lock in %s: %w", dataDir, err)
 	}
-	return passFile, nil
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("could not lock %s: %w", f.Name(), err)
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
 
-type bootstrapRequest struct {
-	username, email, password string
-	generated                 bool
+func activationLink(issuerURL, raw string) string {
+	return strings.TrimRight(issuerURL, "/") + "/activate?token=" + raw
 }
 
-// parseBootstrap reads the bootstrap-admin flags and the password, which comes from the
-// first line of stdin and never from argv: argv is world-readable and lands in shell history.
-func parseBootstrap(args []string, stdin io.Reader, prompt bool) (bootstrapRequest, error) {
+// writeFirstRunLink hands the activation link over in a private file, never on stdout or in
+// a log: container output is routinely collected.
+func writeFirstRunLink(dataDir, username, link string) (string, error) {
+	file := filepath.Join(dataDir, "first-run-password.txt")
+	if err := os.WriteFile(file, []byte(fmt.Sprintf("User: %s\nActivation link (sets the password; valid %s): %s\n", username, bootstrapLinkTTL, link)), 0600); err != nil {
+		return "", fmt.Errorf("created the bootstrap admin but could not write %s: %w", file, err)
+	}
+	return file, nil
+}
+
+type bootstrapRequest struct{ username, email string }
+
+// parseBootstrap reads the bootstrap-admin flags. A password is refused in every form: the
+// administrator sets it through the activation link.
+func parseBootstrap(args []string) (bootstrapRequest, error) {
 	fs := flag.NewFlagSet("bootstrap-admin", flag.ContinueOnError)
 	username := fs.String("username", "admin", "Admin username")
 	email := fs.String("email", "", "Admin email (default <username>@local.kysecurity)")
-	argvPass := fs.String("password", "", "refused: the password is read from stdin")
+	argvPass := fs.String("password", "", "refused: the password is set through the activation link")
 	if err := fs.Parse(args); err != nil {
 		return bootstrapRequest{}, err
 	}
 	if *argvPass != "" {
-		return bootstrapRequest{}, errors.New("refusing -password: argv is world-readable and lands in shell history; pipe the password on stdin")
+		return bootstrapRequest{}, errors.New("refusing -password: KyIdentity never receives a password; open the activation link this command prints")
 	}
 	req := bootstrapRequest{username: strings.TrimSpace(*username), email: strings.TrimSpace(*email)}
 	if req.username == "" {
@@ -586,25 +606,11 @@ func parseBootstrap(args []string, stdin io.Reader, prompt bool) (bootstrapReque
 			return bootstrapRequest{}, fmt.Errorf("-email %q is not a bare email address", req.email)
 		}
 	}
-	if prompt {
-		fmt.Fprintln(os.Stderr, "Admin password (min 12 characters; empty generates one), then Enter:")
-	}
-	line, err := bufio.NewReader(io.LimitReader(stdin, 4<<10)).ReadString('\n')
-	if err != nil && err != io.EOF {
-		return bootstrapRequest{}, fmt.Errorf("reading the password from stdin: %w", err)
-	}
-	req.password = strings.TrimRight(line, "\r\n")
-	if req.password == "" {
-		if req.password, err = crypto.GenerateRandomAlphanumeric(16); err != nil {
-			return bootstrapRequest{}, fmt.Errorf("failed to generate admin password: %w", err)
-		}
-		req.generated = true
-	}
 	return req, nil
 }
 
 func runBootstrap(args []string) {
-	req, err := parseBootstrap(args, os.Stdin, stdinIsTerminal())
+	req, err := parseBootstrap(args)
 	if err != nil {
 		log.Fatalf("bootstrap-admin: %v", err)
 	}
@@ -618,108 +624,93 @@ func runBootstrap(args []string) {
 	}
 	defer dbStore.Close()
 
-	created, orgID, err := bootstrapAdmin(dbStore, req.username, req.email, req.password, "kyidentity-cli")
+	raw, orgID, err := bootstrapAdmin(dbStore, req.username, req.email, "kyidentity-cli")
 	if err != nil {
 		log.Fatalf("Bootstrap failed: %v", err)
 	}
-	if !created {
+	if raw == "" {
 		fmt.Printf("%q is already an active administrator; nothing changed.\n", req.username)
 		return
 	}
-	if req.generated {
-		passFile, err := writeFirstRunPassword(cfg.DataDir, req.username, req.password)
-		if err != nil {
-			log.Fatalf("Bootstrap failed: %v", err)
-		}
-		fmt.Printf("Generated admin password written to %s (removed automatically after first sign-in).\n", passFile)
-	}
-	fmt.Printf("Admin user '%s' bootstrapped successfully.\n", req.username)
+	// The operator's own terminal: the link sets the password in a browser, once.
+	fmt.Printf("Open this one-time link within %s to set the password for '%s':\n%s\n", bootstrapLinkTTL, req.username, activationLink(cfg.IssuerURL, raw))
 	if orgID.String() != store.DefaultOrgID {
 		fmt.Printf("Staff org: %s\n", orgID)
 	}
 }
 
-// ensureBootstrapAdmin creates an administrator and its admin.user_created audit row in one
-// transaction, and reports whether it did. It deliberately does NOT touch an existing
-// account: BOOTSTRAP_ADMIN_PASS usually lives in an .env file that stays set, and
-// re-applying it on every restart would silently revert any password rotation the admin
-// performed. An existing account that is not an active administrator is an error, never a
-// silent success: bootstrap neither promotes nor re-enables anyone.
-func ensureBootstrapAdmin(dbStore *store.Store, username, email, password, via string) (bool, error) {
-	created, _, err := bootstrapAdmin(dbStore, username, email, password, via)
-	return created, err
-}
-
-func bootstrapAdmin(dbStore *store.Store, username, email, password, via string) (bool, store.OrgID, error) {
+// bootstrapAdmin creates a pending administrator, or finds the pending one an earlier
+// bootstrap created, and issues it a fresh activation link (raw). An active administrator
+// of that name is left alone and raw is "". An existing account that is not an
+// administrator is an error: bootstrap neither promotes nor re-enables anyone.
+func bootstrapAdmin(dbStore *store.Store, username, email, via string) (string, store.OrgID, error) {
 	mode, err := dbStore.GetSetting(store.TenancySetting)
 	if err != nil {
-		return false, store.OrgID{}, fmt.Errorf("failed to read tenancy mode: %w", err)
+		return "", store.OrgID{}, fmt.Errorf("failed to read tenancy mode: %w", err)
 	}
 	if mode != "single" && mode != "multi" {
-		return false, store.OrgID{}, fmt.Errorf("unknown tenancy mode %q", mode)
+		return "", store.OrgID{}, fmt.Errorf("unknown tenancy mode %q", mode)
 	}
 	multi := mode == "multi"
 
 	existing, err := dbStore.GetUserByUsername(username)
 	if err != nil {
-		return false, store.OrgID{}, fmt.Errorf("failed to check for an existing %q account: %w", username, err)
+		return "", store.OrgID{}, fmt.Errorf("failed to check for an existing %q account: %w", username, err)
 	}
-	if existing != nil {
-		if existing.Role == "admin" && existing.Status == "active" {
-			if multi {
-				staff, err := dbStore.IsStaffOrg(existing.Org())
-				if err != nil {
-					return false, store.OrgID{}, fmt.Errorf("failed to check staff org for %q: %w", username, err)
-				}
-				if !staff {
-					return false, store.OrgID{}, fmt.Errorf("account %q exists outside the staff org; bootstrap will not move it", username)
-				}
-			}
-			return false, existing.Org(), nil
+	if existing != nil && multi && existing.Role == "admin" {
+		staff, err := dbStore.IsStaffOrg(existing.Org())
+		if err != nil {
+			return "", store.OrgID{}, fmt.Errorf("failed to check staff org for %q: %w", username, err)
 		}
-		return false, store.OrgID{}, fmt.Errorf("account %q exists but is not an active administrator; bootstrap will not promote or re-enable it", username)
+		if !staff {
+			return "", store.OrgID{}, fmt.Errorf("account %q exists outside the staff org; bootstrap will not move it", username)
+		}
 	}
-
-	passHash, err := auth.HashPassword(password)
-	if err != nil {
-		return false, store.OrgID{}, fmt.Errorf("bootstrap password rejected: %w", err)
+	switch {
+	case existing != nil && existing.Role == "admin" && existing.Status == "active" && !existing.Pending:
+		return "", existing.Org(), nil
+	case existing != nil && existing.Role == "admin" && existing.Pending:
+		return issueBootstrapLink(dbStore, existing, via)
+	case existing != nil:
+		return "", store.OrgID{}, fmt.Errorf("account %q exists but is not an active administrator; bootstrap will not promote or re-enable it", username)
 	}
 	if email == "" {
 		email = username + "@local.kysecurity"
 	}
-
 	targetOrg := dbStore.DefaultOrg()
 	if multi {
 		staffOrgID, err := dbStore.EnsureStaffOrg()
 		if err != nil {
-			return false, store.OrgID{}, fmt.Errorf("failed to ensure the staff org: %w", err)
+			return "", store.OrgID{}, fmt.Errorf("failed to ensure the staff org: %w", err)
 		}
 		targetOrg = dbStore.Org(staffOrgID)
 	}
-
-	admin := &store.User{
-		ID:           uuid.New().String(),
-		Username:     username,
-		DisplayName:  "Administrator",
-		Email:        email,
-		PasswordHash: passHash,
-		Role:         "admin",
-		Status:       "active",
-		// A bootstrap password sits in a file, an .env or shell history: replace it first.
-		PasswordChangeRequired: true,
-	}
+	admin := &store.User{ID: uuid.New().String(), Username: username, DisplayName: "Administrator", Email: email,
+		Role: "admin", Status: "disabled", Pending: true}
 	event := audit.NewLogger(dbStore).Prepare("admin.user_created", "", "bootstrap", admin.ID, "user", "", via, "success",
-		map[string]any{"username": admin.Username, "role": admin.Role, "pending": false, "passwordChangeRequired": true})
+		map[string]any{"username": admin.Username, "role": admin.Role, "pending": true})
 	if err := targetOrg.CreateBootstrapAdmin(admin, event.Row); err != nil {
 		// Two first starts on one database both see no administrator; the name is unique,
-		// so one insert fails, and its account is the one the other just created.
-		if won, rerr := dbStore.GetUserByUsername(username); rerr == nil && won != nil && won.Role == "admin" && won.Status == "active" && won.Org() == targetOrg.ID() {
-			return false, won.Org(), nil
+		// so one insert fails. Only the winner issues and writes a link: a second link
+		// would retire the first while the winner's file still names it.
+		if won, rerr := dbStore.GetUserByUsername(username); rerr == nil && won != nil && won.Role == "admin" && won.Org() == targetOrg.ID() {
+			return "", won.Org(), nil
 		}
-		return false, store.OrgID{}, fmt.Errorf("failed to create the bootstrap administrator: %w", err)
+		return "", store.OrgID{}, fmt.Errorf("failed to create the bootstrap administrator: %w", err)
 	}
 	event.Committed()
-	return true, targetOrg.ID(), nil
+	return issueBootstrapLink(dbStore, admin, via)
+}
+
+func issueBootstrapLink(dbStore *store.Store, admin *store.User, via string) (string, store.OrgID, error) {
+	event := audit.NewLogger(dbStore).Prepare("admin.account_link_issued", "", "bootstrap", admin.ID, "user", "", via, "success",
+		map[string]any{"kind": "activation", "delivery": "manual"})
+	raw, err := dbStore.Org(admin.Org()).IssueAccountToken(admin.ID, "activation", "manual", bootstrapLinkTTL, event.Row)
+	if err != nil {
+		return "", store.OrgID{}, fmt.Errorf("failed to issue the bootstrap activation link: %w", err)
+	}
+	event.Committed()
+	return raw, admin.Org(), nil
 }
 
 func adminSessionExpiry() time.Time {

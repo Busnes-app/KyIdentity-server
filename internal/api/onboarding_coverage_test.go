@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -113,16 +112,18 @@ func TestForgotPasswordAuditsWhyNothingWasSent(t *testing.T) {
 	}
 }
 
-// Changing your own password: a malformed request or a new password the policy rejects
-// changes nothing, and the old password keeps working.
+// Changing your own password: a malformed record, or a password in any field (never read),
+// changes nothing and keeps the session.
 func TestChangePasswordRefusals(t *testing.T) {
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	const op = "POST /api/user/password"
-	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass}, f.grant(t, op)), 400, "invalid_request")
-	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass, "newPassword": "short"}, f.grant(t, op)), 400, "password_policy")
-	u := mustUser(t, f.store, f.user.ID)
-	if ok, err := auth.VerifyPassword(f.pass, u.PasswordHash); err != nil || !ok {
+	grants := []string{f.grant(t, op), f.grant(t, op), f.grant(t, op)}
+	before := mustUser(t, f.store, f.user.ID)
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{}, grants[0]), 400, "invalid_request")
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{"registrationRecord": "AAAA"}, grants[1]), 400, "invalid_request")
+	covRefused(t, f.post(t, "/api/user/password", map[string]string{"currentPassword": f.pass, "newPassword": "a-long-enough-password"}, grants[2]), 400, "password_not_accepted")
+	if u := mustUser(t, f.store, f.user.ID); u.CredentialVersion != before.CredentialVersion || u.PasswordHash != before.PasswordHash {
 		t.Fatal("a refused change replaced the password")
 	}
 	if !sessionAlive(t, f.srv, f.cookie.Value) {
@@ -130,11 +131,12 @@ func TestChangePasswordRefusals(t *testing.T) {
 	}
 }
 
-// Redeeming a link refuses malformed requests and weak passwords before spending the link.
+// Redeeming a link refuses malformed requests before spending the link. Password quality
+// is the client's check: the server never sees the password.
 func TestRedeemLinkRefusals(t *testing.T) {
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
-	covRefused(t, anonPost(t, srv, "/api/auth/password/reset", map[string]string{"token": "t"}), 400, "invalid_request")
-	covRefused(t, anonPost(t, srv, "/api/auth/activate", map[string]string{"token": "t", "password": "short"}), 400, "password_policy")
-	covRefused(t, anonPost(t, srv, "/api/auth/activate", map[string]string{"token": "never-issued", "password": "long-enough-password"}), 400, "invalid_link")
+	covRefused(t, anonPost(t, srv, "/api/auth/opaque/register/finish", map[string]any{"authority": map[string]string{"kind": "reset", "token": "t"}}), 400, "invalid_request")
+	covRefused(t, anonPost(t, srv, "/api/auth/opaque/register/start", map[string]any{"authority": map[string]string{"kind": "nonsense", "token": "t"}, "registrationRequest": "AA"}), 400, "invalid_request")
+	covRefused(t, redeemLink(t, srv, "activation", "never-issued", "long-enough-password"), 400, "invalid_link")
 }

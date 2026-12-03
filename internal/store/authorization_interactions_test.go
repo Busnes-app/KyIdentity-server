@@ -33,7 +33,7 @@ func TestAuthorizationInteractionAtomicity(t *testing.T) {
 	}
 	// A failed session write rolls back the interaction's satisfied marker.
 	stale := session("stale")
-	stale.ProvenPasswordHash = "a password the account no longer has"
+	stale.ProvenCredential = "a password the account no longer has"
 	if err := s.CreateSessionForInteraction(stale, "login", "browser"); !errors.Is(err, ErrAppAccessDenied) {
 		t.Fatal("session for a changed password accepted", err)
 	}

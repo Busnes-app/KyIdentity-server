@@ -61,6 +61,9 @@ func newStepUpFixture(t *testing.T) (*stepUpFixture, func()) {
 
 func (f *stepUpFixture) post(t *testing.T, path string, body any, stepUp string) *httptest.ResponseRecorder {
 	t.Helper()
+	if w, ok := legacyPassword(t, f.srv, path, body, func(p string, b any) *httptest.ResponseRecorder { return f.post(t, p, b, stepUp) }); ok {
+		return w
+	}
 	var reader *bytes.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)

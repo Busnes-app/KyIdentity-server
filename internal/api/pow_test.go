@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -83,6 +85,9 @@ func powProof(t *testing.T, srv *Server, ip, purpose, account string) string {
 // powPostFrom is anonPostFrom with an optional KyIdentity-PoW header.
 func powPostFrom(t *testing.T, srv *Server, ip, path string, body any, proof string) *httptest.ResponseRecorder {
 	t.Helper()
+	if m, ok := body.(map[string]string); ok && path == "/api/auth/login" && m["password"] != "" {
+		return powSignIn(t, srv, ip, m, proof)
+	}
 	raw, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 	req.RemoteAddr = ip + ":1234"
@@ -98,24 +103,70 @@ func powPostFrom(t *testing.T, srv *Server, ip, path string, body any, proof str
 	return w
 }
 
+// powSignIn is an OPAQUE sign-in for a {username, password} body: the proof goes with
+// login/start (the account key keeps its spelling), and finish needs none.
+func powSignIn(t *testing.T, srv *Server, ip string, body map[string]string, proof string) *httptest.ResponseRecorder {
+	t.Helper()
+	start := map[string]string{}
+	username := ""
+	for k, v := range body {
+		if k == "password" {
+			continue
+		}
+		if strings.EqualFold(k, "username") {
+			username = v
+		}
+		start[k] = v
+	}
+	upgradeFixturePassword(t, srv, username, body["password"])
+	var refused *httptest.ResponseRecorder
+	var handle string
+	ke3, err := testOpaque.Login([]byte(body["password"]), func(ke1 []byte) ([]byte, error) {
+		start["ke1"] = opaqueB64.EncodeToString(ke1)
+		w := powPostFrom(t, srv, ip, "/api/auth/opaque/login/start", start, proof)
+		if w.Code != http.StatusOK {
+			refused = w
+			return nil, errStopExchange
+		}
+		var out struct{ Handle, KE2 string }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		handle = out.Handle
+		return opaqueB64.DecodeString(out.KE2)
+	})
+	if refused != nil {
+		return refused
+	}
+	if errors.Is(err, opaque.ErrAuth) {
+		ke3 = make([]byte, 64)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return powPostFrom(t, srv, ip, "/api/auth/opaque/login/finish", map[string]string{"handle": handle, "ke3": opaqueB64.EncodeToString(ke3)}, "")
+}
+
 func isPoWRequired(w *httptest.ResponseRecorder) bool {
 	return w.Code == http.StatusPreconditionRequired && strings.Contains(w.Body.String(), `"pow_required"`)
 }
 
-// Every protected route refuses a request without a valid proof before its own work: with
-// every Argon2 slot taken, a password route would wait 3 s and answer 503; refused at the
-// proof it answers 428 at once, and nothing behind it ran.
+// Every protected route refuses a request without a valid proof before its own work, at
+// once: refused at the proof it answers 428, and nothing behind it ran. No password route
+// waits for Argon2 any more (OPAQUE): with every slot taken, a valid proof still answers.
 func TestPoWGuardsExpensiveRoutesBeforeTheirWork(t *testing.T) {
 	for _, tenancy := range []string{"single", "multi"} {
 		t.Run(tenancy, func(t *testing.T) {
 			f := newPoWFixture(t, func(c *config.Config) { c.Tenancy = tenancy })
+			link := func(kind string) map[string]any {
+				return map[string]any{"authority": map[string]string{"kind": kind, "token": "x"}, "registrationRecord": "AAAA"}
+			}
 			routes := []struct {
 				path string
-				body map[string]string
+				body any
 			}{
-				{"/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass}},
-				{"/api/auth/activate", map[string]string{"token": "x", "password": "a-long-enough-password"}},
-				{"/api/auth/password/reset", map[string]string{"token": "x", "password": "a-long-enough-password"}},
+				{"/api/auth/opaque/login/start", map[string]string{"username": f.user.Username, "ke1": "AAAA"}},
+				{"/api/auth/opaque/register/finish", link("activation")},
+				{"/api/auth/opaque/register/finish", link("reset")},
 				{"/api/auth/password/forgot", map[string]string{"identifier": f.user.Username}},
 				{"/api/auth/activation/resend", map[string]string{"email": f.user.Email}},
 				{"/api/auth/termination/request", map[string]string{"email": f.user.Email}},
@@ -124,9 +175,10 @@ func TestPoWGuardsExpensiveRoutesBeforeTheirWork(t *testing.T) {
 			if tenancy == "multi" {
 				routes = append(routes, struct {
 					path string
-					body map[string]string
+					body any
 				}{"/api/auth/hosted-passkey/enroll/finish", map[string]string{"grant": "x"}})
 			}
+			registerFixturePassword(t, f.srv, f.user.ID, f.pass)
 			release := auth.Saturate()
 			defer release()
 			for i, r := range routes {
@@ -136,11 +188,12 @@ func TestPoWGuardsExpensiveRoutesBeforeTheirWork(t *testing.T) {
 					t.Errorf("%s without a proof: %d %s after %v", r.path, w.Code, w.Body.String(), time.Since(start))
 				}
 			}
-			// The contrast: with a valid proof the sign-in reaches Argon2 and waits for a slot.
+			// The contrast: with a valid proof the sign-in goes through, Argon2 saturated or not.
 			proof := powProof(t, f.srv, "203.0.113.1", "login", f.user.Username)
+			start := time.Now()
 			w := powPostFrom(t, f.srv, "203.0.113.1", "/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass}, proof)
-			if w.Code != http.StatusServiceUnavailable {
-				t.Fatalf("a sign-in with a valid proof did not reach the hash: %d %s", w.Code, w.Body.String())
+			if w.Code != http.StatusOK || time.Since(start) > 2*time.Second {
+				t.Fatalf("a sign-in with a valid proof: %d %s after %v", w.Code, w.Body.String(), time.Since(start))
 			}
 		})
 	}
@@ -352,8 +405,8 @@ func TestPoWAccountBindingFollowsTheHandlersFieldMatching(t *testing.T) {
 	f := newPoWFixture(t)
 	decoy := powProof(t, f.srv, "192.0.2.90", "login", "decoy")
 	// Raw, so the victim's key comes last and would win in the handler's decode.
-	body := json.RawMessage(fmt.Sprintf(`{"username":"decoy","password":%q,"USERNAME":%q}`, f.pass, f.user.Username))
-	w := powPostFrom(t, f.srv, "192.0.2.90", "/api/auth/login", body, decoy)
+	body := json.RawMessage(fmt.Sprintf(`{"username":"decoy","ke1":"AAAA","USERNAME":%q}`, f.user.Username))
+	w := powPostFrom(t, f.srv, "192.0.2.90", "/api/auth/opaque/login/start", body, decoy)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("two cased account keys with a decoy's proof: %d %s", w.Code, w.Body.String())
 	}
@@ -364,14 +417,14 @@ func TestPoWAccountBindingFollowsTheHandlersFieldMatching(t *testing.T) {
 	// The handler reads the first JSON value and ignores what follows; so does the binding.
 	// A proof bound to no account does not buy a guess at one behind trailing bytes.
 	unbound := powProof(t, f.srv, "192.0.2.92", "login", "")
-	trailing := []byte(fmt.Sprintf(`{"username":%q,"password":%q} trailing`, f.user.Username, f.pass))
-	if w := powPostRaw(t, f.srv, "192.0.2.92", "/api/auth/login", trailing, unbound); !isPoWRequired(w) {
+	trailing := []byte(fmt.Sprintf(`{"username":%q,"ke1":"AAAA"} trailing`, f.user.Username))
+	if w := powPostRaw(t, f.srv, "192.0.2.92", "/api/auth/opaque/login/start", trailing, unbound); !isPoWRequired(w) {
 		t.Fatalf("trailing bytes after the body with an unbound proof: %d %s", w.Code, w.Body.String())
 	}
 	// Identical account keys with mixed-type values: map decoding kept the null and bound
 	// no account while the typed decoder kept the victim. Refused before the handler runs.
-	mixed := []byte(fmt.Sprintf(`{"username":%q,"password":%q,"username":null}`, f.user.Username, f.pass))
-	if w := powPostRaw(t, f.srv, "192.0.2.93", "/api/auth/login", mixed, powProof(t, f.srv, "192.0.2.93", "login", "")); w.Code != http.StatusBadRequest {
+	mixed := []byte(fmt.Sprintf(`{"username":%q,"ke1":"AAAA","username":null}`, f.user.Username))
+	if w := powPostRaw(t, f.srv, "192.0.2.93", "/api/auth/opaque/login/start", mixed, powProof(t, f.srv, "192.0.2.93", "login", "")); w.Code != http.StatusBadRequest {
 		t.Fatalf("duplicate account keys with mixed types and an unbound proof: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
+	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/Busnes-app/kyidentity-server/internal/sync"
 )
@@ -49,6 +50,10 @@ type Server struct {
 	mux       *http.ServeMux
 	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
 	pow *auth.PoW
+	// opaque answers OPAQUE registration and sign-in; keys come from the encryption key.
+	opaque *opaque.Server
+	// legacy is the self-hosted legacy upgrade (legacy_handlers.go).
+	legacy *legacyUpgrades
 }
 
 func NewServer(
@@ -81,6 +86,12 @@ func NewServer(
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 	}
 
+	srv.legacy = newLegacyUpgrades(cfg.EncryptionKey, srv.mailSource)
+	op, err := opaque.NewServer(cfg.EncryptionKey)
+	if err != nil {
+		panic(err) // config refuses a short encryption key before this runs
+	}
+	srv.opaque = op
 	if cfg.PoWEnabled {
 		// Its own key, derived like the other purpose keys, so every replica holds it.
 		srv.pow = auth.NewPoW(crypto.DeriveKey(cfg.EncryptionKey, "kyidentity:pow/1"), cfg.PoWBase, cfg.PoWCeiling, cfg.PoWBusy, s.SpendPoW)
@@ -94,7 +105,7 @@ func NewServer(
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(mux, mm.CSRFValidate(mux)))), mux, requestDeadline)
+	handler := withDeadline(limitRequestBody(refusePasswordFields(mm.SecurityHeaders(srv.admission.wrapPublic(mux, mm.CSRFValidate(mux))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -130,6 +141,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	authH := NewAuthHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.SecureCookies)
+	authH.legacy = s.legacy
 	devH := NewDeviceHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.IssuerURL)
 	devH.multiTenant = s.cfg.Tenancy == "multi"
 	adminH := NewAdminHandler(s.store, s.syncEngine, s.audit, s.middleware, s.cfg.IssuerURL)
@@ -181,9 +193,16 @@ func (s *Server) routes() *http.ServeMux {
 	// handler: rate limit, then proof, then Argon2, link lookup or mail.
 	mux.Handle("GET /api/auth/pow", s.middleware.RateLimit("pow", 60, 1)(http.HandlerFunc(s.powChallenge)))
 	pow := s.requirePoW
-	mux.Handle("POST /api/auth/login", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(authH.Login)))))
-	mux.Handle("POST /api/auth/activate", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("activate", "")(onboardH.Redeem("activation")))))
-	mux.Handle("POST /api/auth/password/reset", s.middleware.RateLimit("account_link", 10, 0.2)(preAuth(pow("reset", "")(onboardH.Redeem("reset")))))
+	// OPAQUE sign-in: the password never reaches the server (no /api/auth/login).
+	prover := s.prover()
+	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) })))))
+	// Its own bucket, sized for an office's 9 am: a finish spends a handle only start mints.
+	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
+	// The self-hosted legacy upgrade (design §4.3): 404 unless the window is open.
+	mux.Handle("POST /api/auth/opaque/legacy/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyFinish(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/legacy/upgrade", s.middleware.RateLimit("legacy_upgrade", 10, 0.2)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyUpgrade(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/legacy/verify", s.middleware.RateLimit("legacy_verify", 10, 0.2)(preAuth(http.HandlerFunc(authH.LegacyVerify))))
+	s.addOpaqueRegisterRoutes(mux, preAuth, s.opaqueAuthorities(onboardH))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
 	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(http.HandlerFunc(onboardH.Forgot))))
@@ -225,7 +244,9 @@ func (s *Server) routes() *http.ServeMux {
 	s.registerKeyring(mux)
 	mux.Handle("POST /api/auth/logout", authM(http.HandlerFunc(authH.Logout)))
 	mux.Handle("GET /api/auth/me", authM(http.HandlerFunc(authH.Me)))
-	mux.Handle("POST /api/auth/step-up", authM(s.middleware.RateLimit("step_up", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.RequestStepUp(w, r, webauthnH) }))))
+	// Its own bucket: a step-up is two requests, and must not halve the allowance.
+	mux.Handle("POST /api/auth/step-up/start", authM(s.middleware.RateLimit("step_up_start", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.StepUpStart(w, r, prover) }))))
+	mux.Handle("POST /api/auth/step-up", authM(s.middleware.RateLimit("step_up", 10, 0.2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.RequestStepUp(w, r, webauthnH, prover) }))))
 	mux.Handle("GET /api/auth/step-up/methods", authM(http.HandlerFunc(authH.StepUpMethods)))
 	mux.Handle("POST /api/auth/step-up/finish", authM(s.middleware.RateLimit("step_up_finish", 120, 2)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.FinishStepUp(w, r, webauthnH) }))))
 	mux.Handle("POST /api/auth/step-up/cancel", authM(http.HandlerFunc(authH.CancelStepUp)))
@@ -239,7 +260,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/user/mfa/totp/setup", authM(http.HandlerFunc(devH.SetupTOTP)))
 	mux.Handle("POST /api/user/mfa/totp/enable", authM(http.HandlerFunc(devH.EnableTOTP)))
 	mux.Handle("POST /api/user/recovery-codes", authM(http.HandlerFunc(devH.GenerateRecoveryCodes)))
-	mux.Handle("POST /api/user/password", authM(s.requireStepUp(http.HandlerFunc(onboardH.ChangePassword))))
+	mux.Handle("POST /api/user/password/start", authM(http.HandlerFunc(onboardH.ChangePasswordStart(s.opaque))))
+	mux.Handle("POST /api/user/password", authM(s.requireStepUp(onboardH.ChangePassword(s.opaque))))
 	mux.Handle("GET /api/user/applications", authM(http.HandlerFunc(devH.ListApplications)))
 	mux.Handle("PUT /api/user/launcher-preferences", authM(http.HandlerFunc(devH.PutLauncherPrefs)))
 	mux.Handle("DELETE /api/user/launcher-preferences", authM(http.HandlerFunc(devH.DeleteLauncherPrefs)))

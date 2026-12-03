@@ -86,6 +86,9 @@ func createADConnector(t *testing.T, srv *Server, cookie, name, publicKey string
 }
 
 func TestActiveDirectoryPasswordQueueEndToEnd(t *testing.T) {
+	// The server no longer holds a plaintext password to seal (OPAQUE, spec P11). PR 4
+	// moves sealing into the client; this end-to-end returns with it.
+	t.Skip("server-side directory password sealing removed; client-side sealing is OPAQUE PR 4")
 	for _, legacy := range []bool{false, true} {
 		name := "xwing-hybridsig"
 		if legacy {

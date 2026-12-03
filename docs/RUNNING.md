@@ -35,9 +35,9 @@ TRUSTED_PROXY_CIDRS=<proxy-ip>/32
 # Optional: office networks that skip the per-address sign-in limit (SECURITY.md).
 # RATE_LIMIT_EXEMPT_CIDRS=203.0.113.0/24
 
-# Optional: Pre-seed administrator credentials
+# Name of the first administrator (it sets its password through a one-time link; there is
+# no BOOTSTRAP_ADMIN_PASS: KyIdentity never receives a password)
 BOOTSTRAP_ADMIN_USER=admin
-# BOOTSTRAP_ADMIN_PASS=<a privately generated unique password; never use this placeholder>
 
 # Optional: native-push relays for KyAuth on Android (FCM) and iOS (APNs). Unset uses
 # the Busnes.app relays below; an empty value turns one off, and then push MFA on that
@@ -95,15 +95,16 @@ A digest-pinned install (`KYIDENTITY_IMAGE` in `.env`) gets nothing from `pull`:
 `docker-compose.yml` with the commit sha you want first, or delete that line to follow `:latest` again.
 
 ### 3. Retrieve Credentials & Log In
-If you did not define `BOOTSTRAP_ADMIN_PASS` in `.env`, KyIdentity generates a one-time bootstrap password on first start:
+On first start KyIdentity writes a one-time activation link for `admin` (valid 24 hours):
 
 ```bash
 docker compose cp kyidentity-server:/data/first-run-password.txt - | tar -xO
 ```
 
-Open your `KYIDENTITY_ISSUER_URL` (for example `https://<id.example.com>`) through your TLS
-proxy and sign in with `admin` and the retrieved password. You'll be asked to choose a new
-password before anything else opens, the same when `BOOTSTRAP_ADMIN_PASS` set it. With the default
+Open it through your TLS proxy (it points at `KYIDENTITY_ISSUER_URL`) and choose the
+password in your browser; it never leaves the browser (OPAQUE). `docker compose exec
+kyidentity-server kyidentity bootstrap-admin` prints a fresh link. `BOOTSTRAP_ADMIN_PASS`
+is refused at startup. With the default
 `KYIDENTITY_BIND`, port 5867 is published on `127.0.0.1` only: for a proxy on the same host
 and the health checks below, not for browsers on other machines.
 
@@ -257,7 +258,7 @@ Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing
 `KYIDENTITY_BACKUP_DEPOSIT_INTERVAL`, `KYIDENTITY_BACKUP_ALLOW_PRIVATE_RECOVERY`,
 `KYIDENTITY_ATTESTATION_STATUS_URL`, the content of `KYIDENTITY_ATTESTATION_EXTRA_ROOTS`,
 `KYIDENTITY_KYAUTH_CERT_SHA256`, `KYIDENTITY_APPATTEST_APP_IDS` and `_ALLOW_DEVELOPMENT`,
-`KYIDENTITY_TENANCY`, `KYIDENTITY_POW`, `KYIDENTITY_POW_BASE`, `KYIDENTITY_POW_CEILING`, `KYIDENTITY_POW_BUSY` and `KYIDENTITY_POW_SPRAY`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
+`KYIDENTITY_TENANCY`, `KYIDENTITY_POW`, `KYIDENTITY_POW_BASE`, `KYIDENTITY_POW_CEILING`, `KYIDENTITY_POW_BUSY`, `KYIDENTITY_POW_SPRAY`, `KYIDENTITY_LEGACY_PASSWORDS` and `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
 order), `KYIDENTITY_FORWARDED_HEADER` and `KYIDENTITY_PLATFORM_EVENTS_URL`.
 
 Per host, free to differ: port and listen host, data directory and SQLite path, the
@@ -507,9 +508,9 @@ With the flag set the server also:
 - keeps rate-limit buckets in the database as well as in memory, so a limit of five an hour
   is five an hour across all replicas, not five per replica. A limiter that cannot reach
   the database refuses the request;
-- refuses to start when no administrator exists and `BOOTSTRAP_ADMIN_PASS` is empty. A
-  generated password would be written inside one pod, where nobody looks for it. Supply
-  `BOOTSTRAP_ADMIN_PASS` from a Secret or run `bootstrap-admin`.
+- creates no administrator on its own: a link written inside one pod is one nobody finds,
+  and a link in the log is a credential. Run `kyidentity bootstrap-admin` once with the
+  replica's configuration and open the link it prints.
 
 These hold with or without the flag, because they cost a single instance nothing:
 

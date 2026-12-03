@@ -144,7 +144,10 @@ func TestKyNotesNativeDirectorySender(t *testing.T) {
 	mux.Handle("GET /oauth/authorize", mm.OptionalAuth(http.HandlerFunc(oh.Authorize)))
 	mux.HandleFunc("POST /oauth/token", oh.Token)
 	mux.HandleFunc("GET /api/auth/csrf", ah.GetCSRFToken)
-	mux.HandleFunc("POST /api/auth/login", ah.Login)
+	// OPAQUE sign-in: the KyNotes harness must speak OPAQUE (spec §12, PR 5).
+	if err := api.MountOpaqueLogin(mux, s, key, ah); err != nil {
+		t.Fatal(err)
+	}
 	issuer.Config.Handler = mm.SecurityHeaders(mm.CSRFValidate(mux))
 	issuer.StartTLS()
 	defer issuer.Close()

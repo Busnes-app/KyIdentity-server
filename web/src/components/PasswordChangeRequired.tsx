@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
-import { apiRequest, errorMessage } from '../api';
+import { apiJson, apiRequest, errorMessage } from '../api';
+import { opaqueRegister } from '../opaque';
+import { passwordProblem } from '../passwordPolicy';
+import { parseRegistration } from './AccountLinkView';
 import { User } from '../types';
 import { AuthFrame } from './AuthFrame';
 import { DeviceSettings } from './DeviceSettings';
@@ -11,8 +14,13 @@ import { AlertCircle } from 'lucide-react';
  * it, so the form does not ask for it a second time (issue #136).
  */
 export async function changeGivenPassword(newPassword: string, requestGrant: (reason: string, operation: string) => Promise<string>): Promise<void> {
+  const problem = passwordProblem(newPassword);
+  if (problem) throw new Error(problem);
   const stepUpToken = await requestGrant('Enter the password you were given to confirm it is you.', 'POST /api/user/password');
-  await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify({ newPassword }) });
+  // OPAQUE: the new password never leaves this browser.
+  const registration = await opaqueRegister(newPassword, (registrationRequest) =>
+    apiJson('/api/user/password/start', parseRegistration, { method: 'POST', body: JSON.stringify({ registrationRequest }) }));
+  await apiRequest('/api/user/password', { method: 'POST', stepUpToken, body: JSON.stringify(registration) });
 }
 
 /**
