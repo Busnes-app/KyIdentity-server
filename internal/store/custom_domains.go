@@ -733,7 +733,8 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		if _, err := tx.Exec(`UPDATE org_domains SET state='releasing',release_at=? WHERE org_id=? AND id=?`, now.Add(domainReleaseDelay).Unix(), otherOrg, otherID); err != nil {
 			return nil, err
 		}
-		if err := domainAudit(tx, otherOrg, otherID, "custom_domain.releasing", actor, map[string]any{"domain": r.domain}, now); err != nil {
+		// The previous holder's log names no one from the claiming org: no actor, IP or agent.
+		if err := domainAudit(tx, otherOrg, otherID, "custom_domain.releasing", nil, map[string]any{"domain": r.domain}, now); err != nil {
 			return nil, err
 		}
 		if err := domainAudit(tx, r.org, r.id, "custom_domain.reclaim_started", actor, map[string]any{"domain": r.domain}, now); err != nil {
