@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS org_domains (
  state TEXT NOT NULL CHECK (state IN ('pending','verified','lapsed','releasing','removed')),
  token TEXT NOT NULL UNIQUE, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL,
  checked_at BIGINT NOT NULL DEFAULT 0, verified_at BIGINT, miss_at BIGINT, temp_since BIGINT,
- lapsed_at BIGINT, release_at BIGINT, ended_at BIGINT, reclaim_at BIGINT
+ lapsed_at BIGINT, release_at BIGINT, ended_at BIGINT, reclaim_at BIGINT, verified_seq BIGINT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS org_domains_bound ON org_domains(domain) WHERE state IN ('verified','lapsed','releasing');
 CREATE UNIQUE INDEX IF NOT EXISTS org_domains_open ON org_domains(org_id,domain) WHERE state IN ('pending','verified','lapsed','releasing');
@@ -536,7 +536,7 @@ func (s *Store) RemoveOrgDomain(ctx context.Context, org, userID, id string, act
 }
 
 func endBindingTx(tx *sql.Tx, org, id string, now time.Time) error {
-	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='removed',ended_at=?,release_at=NULL WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
+	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='removed',ended_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id)
@@ -705,7 +705,8 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 }
 
 // overPlanCapTx reports whether r falls outside its org's plan cap: verified bindings
-// count in the order they were verified, and a lapsed one would come after all of them.
+// count in the order they were verified (verified_seq, unique and rising, so bindings
+// verified in the same second still have an order), and a lapsed one comes after them.
 func overPlanCapTx(tx *sql.Tx, r *domainRow) (bool, error) {
 	var plan string
 	if err := tx.QueryRow(`SELECT plan FROM orgs WHERE id=?`, r.org).Scan(&plan); err != nil {
@@ -713,8 +714,8 @@ func overPlanCapTx(tx *sql.Tx, r *domainRow) (bool, error) {
 	}
 	var ahead int
 	err := tx.QueryRow(`SELECT COUNT(*) FROM org_domains o WHERE o.org_id=? AND o.state='verified' AND o.id<>?
- AND (?<>'verified' OR (o.verified_at,o.id)<((SELECT verified_at FROM org_domains WHERE org_id=? AND id=?),?))`,
-		r.org, r.id, r.state, r.org, r.id, r.id).Scan(&ahead)
+ AND (?<>'verified' OR o.verified_seq<(SELECT verified_seq FROM org_domains WHERE org_id=? AND id=?))`,
+		r.org, r.id, r.state, r.org, r.id).Scan(&ahead)
 	return ahead >= domainPlanCap(plan), err
 }
 
@@ -756,12 +757,13 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	// A reclaim completing after the release: if the holder it released has its record
-	// back, staff decide, as when both records were there at the start.
-	if otherID == "" && r.reclaimAt.Valid {
+	// After a release, any claimant (the reclaim or a fresh challenge): if the holder that
+	// was released has its record back, staff decide, as when both records were there at
+	// the start. A removed row keeps release_at only when a release ended it.
+	if otherID == "" {
 		var oldToken string
-		err := tx.QueryRow(`SELECT token FROM org_domains WHERE domain=? AND org_id<>? AND state='removed' AND ended_at>=? ORDER BY ended_at DESC LIMIT 1`,
-			r.domain, r.org, r.reclaimAt.Int64).Scan(&oldToken)
+		err := tx.QueryRow(`SELECT token FROM org_domains WHERE domain=? AND org_id<>? AND state='removed' AND release_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1`,
+			r.domain, r.org).Scan(&oldToken)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -799,7 +801,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		}
 		return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "subdomain_held"}, now)
 	}
-	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='verified',verified_at=?,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
+	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='verified',verified_at=?,verified_seq=(SELECT COALESCE(MAX(verified_seq),0)+1 FROM org_domains),miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 		return nil, err
 	}
 	if err := recordProvedTx(tx, r.domain, now); err != nil {
