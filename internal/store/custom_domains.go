@@ -622,6 +622,15 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		if !matched {
 			return nil, nil
 		}
+		// Only a binding that still passes admission and fits the plan comes back.
+		if _, err := admitNameTx(tx, org, r.domain, id, now); errors.Is(err, ErrDomainUnavailable) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if over, err := overPlanCapTx(tx, r); err != nil || over {
+			return nil, err
+		}
 		if _, err := tx.Exec(`UPDATE org_domains SET state='verified',release_at=NULL,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
 			return nil, err
 		}
@@ -818,7 +827,8 @@ func holderNotice(tx *sql.Tx, org, subject, body string) ([]DomainNotice, error)
 
 // RecheckDomains is the scheduler's pass (design section 1): close expired challenges,
 // end lapsed and releasing bindings that are due, then recheck up to limit bound domains
-// whose last check is a day old, or an hour old after a miss. DNS reads happen outside
+// whose last check is a day old, or an hour old after a miss. With look nil (no resolver
+// configured) only the deadlines run. DNS reads happen outside
 // any transaction; each binding is applied in its own.
 func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) ([]DomainNotice, error) {
 	now := time.Now().UTC()
@@ -866,6 +876,9 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 		return nil, err
 	}
 	var notices []DomainNotice
+	if look == nil {
+		return nil, nil // no resolver: deadlines only, no DNS rechecks
+	}
 	for _, p := range due {
 		n, err := s.recheckOne(ctx, p[0], p[1], look)
 		if err != nil {

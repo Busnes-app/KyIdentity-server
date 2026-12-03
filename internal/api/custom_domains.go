@@ -24,6 +24,9 @@ type CustomDomainHandler struct {
 	lookup     store.TXTLookup
 	mail       mail.Source
 	multi      bool
+	// resolver is false without KYIDENTITY_DOMAIN_RESOLVER: the scheduler then keeps
+	// deadlines but makes no DNS rechecks.
+	resolver bool
 }
 
 const domainUnavailableText = "This domain can’t be added. Check the name, or contact support."
@@ -31,7 +34,7 @@ const domainUnavailableText = "This domain can’t be added. Check the name, or 
 func newCustomDomainHandler(s *Server) *CustomDomainHandler {
 	resolver := dnscheck.Resolver{Addr: s.cfg.DomainResolver}
 	return &CustomDomainHandler{store: s.store, audit: s.audit, middleware: s.middleware, lookup: resolver.TXT, mail: s.mailSource,
-		multi: s.cfg.Tenancy == "multi"}
+		multi: s.cfg.Tenancy == "multi", resolver: s.cfg.DomainResolver != ""}
 }
 
 // only answers 404 on a single-tenant install, before any step-up grant is spent.
@@ -147,7 +150,11 @@ func (h *CustomDomainHandler) send(notices []store.DomainNotice) {
 
 // Recheck is the scheduler's pass.
 func (h *CustomDomainHandler) Recheck(ctx context.Context) {
-	notices, err := h.store.RecheckDomains(ctx, h.lookup, 200)
+	look := h.lookup
+	if !h.resolver {
+		look = nil
+	}
+	notices, err := h.store.RecheckDomains(ctx, look, 200)
 	if err != nil {
 		log.Printf("custom domains: recheck: %v", err)
 	}

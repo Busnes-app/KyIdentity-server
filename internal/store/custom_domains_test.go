@@ -763,3 +763,60 @@ func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
 		t.Fatalf("no staff case: %d %v", n, err)
 	}
 }
+
+// Without a resolver the scheduler still keeps every deadline that needs no DNS.
+func TestCustomDomainDeadlinesWithoutResolver(t *testing.T) {
+	f := newDomainFixture(t)
+	org, h := f.org("no-resolver")
+	pending := f.mustAdd(org, h, "pending.com")
+	lapsed := f.mustAdd(org, h, "lapsed.com")
+	f.publish(lapsed)
+	f.verify(org, h, lapsed)
+	if _, err := f.s.db.Exec(`UPDATE org_domains SET state='lapsed',lapsed_at=? WHERE id=?`, time.Now().Add(-31*24*time.Hour).Unix(), lapsed.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.backdate(org, pending.ID, "expires_at", time.Second)
+	if _, err := f.s.RecheckDomains(context.Background(), nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if f.state(org, pending.ID) != DomainRemoved || f.state(org, lapsed.ID) != DomainRemoved {
+		t.Fatalf("deadlines kept without a resolver: %s %s", f.state(org, pending.ID), f.state(org, lapsed.ID))
+	}
+}
+
+// A releasing binding whose override was revoked cannot come back by restoring its record.
+func TestCustomDomainRestoreNeedsAdmission(t *testing.T) {
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	p := f.s.Platform()
+	actor := &AuditEvent{ActorID: f.admin.ID}
+	a, ah := f.org("restore-a")
+	b, bh := f.org("restore-b")
+	grant, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: a, Domain: "paypal-shop.com", Reason: "Trading name", Case: "case-5"}, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: b, Domain: "paypal-shop.com", Reason: "Trading name", Case: "case-6"}, actor); err != nil {
+		t.Fatal(err)
+	}
+	da := f.mustAdd(a, ah, "paypal-shop.com")
+	f.publish(da)
+	f.verify(a, ah, da)
+	db := f.mustAdd(b, bh, "paypal-shop.com")
+	f.dns.set(db.RecordName, db.RecordText)
+	f.verify(b, bh, db)
+	if f.state(a, da.ID) != DomainReleasing {
+		t.Fatal("reclaim did not start")
+	}
+	if err := p.RevokeDomainOverride(ctx, f.staff, grant, actor); err != nil {
+		t.Fatal(err)
+	}
+	f.dns.set(db.RecordName, db.RecordText, da.RecordText)
+	f.backdate(a, da.ID, "checked_at", 2*time.Hour)
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil || f.state(a, da.ID) != DomainReleasing {
+		t.Fatalf("scheduled restore without admission: %s %v", f.state(a, da.ID), err)
+	}
+	if _, _, err := f.s.VerifyOrgDomain(ctx, a, ah.ID, da.ID, f.dns.lookup, nil); err != nil || f.state(a, da.ID) != DomainReleasing {
+		t.Fatalf("manual restore without admission: %s %v", f.state(a, da.ID), err)
+	}
+}
