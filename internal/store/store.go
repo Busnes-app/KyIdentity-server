@@ -987,13 +987,13 @@ func (o *OrgStore) GetUserByID(id string) (*User, error) {
 // code, a refresh family, an MFA or step-up token, a device sign-on or a verified token's
 // sub. Never call it with an ID from a request: that is OrgStore.GetUserByID.
 func (s *Store) PrincipalByID(id string) (*User, error) {
-	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+	return scanUser(s.rdb.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id))
 }
 
 // GetUserByUsername and GetUserByEmail are the pre-org lookups of sign-in, forgot-password
 // and the operator commands: username and email are unique across orgs (D5).
 func (s *Store) GetUserByUsername(username string) (*User, error) {
-	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE username = ?`, username))
+	return scanUser(s.rdb.QueryRow(`SELECT `+userColumns+` FROM users WHERE username = ?`, username))
 }
 
 func (s *Store) GetUserByEmail(email string) (*User, error) {
@@ -1305,7 +1305,7 @@ func (s *Store) GetSessionByTokenHash(tokenHash string, idleTTL time.Duration) (
 	now := time.Now().UTC()
 	query := `SELECT id, user_id, session_token_hash, ip_address, user_agent, expires_at, created_at, last_active_at, primary_authenticated_at, factor_authenticated_at, factor_method FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND ` + sessionOrgSQL("sessions")
 	sess := &Session{}
-	err := s.db.QueryRow(query, tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL())).Scan(&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt, &sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod)
+	err := s.rdb.QueryRow(query, tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL())).Scan(&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt, &sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1402,7 +1402,7 @@ func (s *Store) ReleaseFailedLogin(userID, source string) error {
 // that address, or its second-factor failures, have reached the limit inside the window.
 func (s *Store) IsAccountLocked(userID, source string) (bool, error) {
 	var locked bool
-	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_failures WHERE user_id = ? AND source IN (?, '') AND failures >= ? AND last_failure_at > ?)`,
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_failures WHERE user_id = ? AND source IN (?, '') AND failures >= ? AND last_failure_at > ?)`,
 		userID, source, MaxFailedLogins, time.Now().UTC().Add(-LockoutDuration)).Scan(&locked)
 	return locked, err
 }
@@ -2128,7 +2128,7 @@ func (s *Store) GetMFAMethod(userID, methodType string) (*MFAMethod, error) {
 
 func (s *Store) ListUserMFAMethods(userID string) ([]MFAMethod, error) {
 	query := `SELECT id, user_id, method_type, encrypted_secret, is_primary, created_at FROM mfa_methods WHERE user_id = ?`
-	rows, err := s.db.Query(query, userID)
+	rows, err := s.rdb.Query(query, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -2383,7 +2383,7 @@ func scanWebAuthnCredential(scan func(dest ...any) error) (*WebAuthnCredential, 
 const webAuthnCredentialColumns = `id, user_id, credential_id, public_key_spki, sign_count, name, backup_eligible, backup_state, last_used_at, created_at`
 
 func (s *Store) ListUserWebAuthnCredentials(userID string) ([]WebAuthnCredential, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rdb.Query(
 		`SELECT `+webAuthnCredentialColumns+` FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, err
@@ -2551,7 +2551,7 @@ var errNoRecoveryCode = errors.New("no unused recovery code matched")
 // user should regenerate.
 func (s *Store) HasLegacyRecoveryCodes(userID string) (bool, error) {
 	var legacy bool
-	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM recovery_codes WHERE user_id = ? AND used_at IS NULL AND code_hash NOT LIKE 'hmac:%')`, userID).Scan(&legacy)
+	err := s.rdb.QueryRow(`SELECT EXISTS (SELECT 1 FROM recovery_codes WHERE user_id = ? AND used_at IS NULL AND code_hash NOT LIKE 'hmac:%')`, userID).Scan(&legacy)
 	return legacy, err
 }
 

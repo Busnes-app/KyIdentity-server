@@ -36,6 +36,7 @@ func (s *Server) DBMetrics() http.Handler {
 			fmt.Fprintf(w, "kyidentity_db_pool_closed_total{pool=%q,reason=\"lifetime\"} %d\n", pool, p.MaxLifetimeClosed)
 		}
 		if len(stats) != 0 {
+			fmt.Fprintf(w, "kyidentity_db_writer_uses_total %d\n", pgdialect.WriterUses())
 			for _, lock := range pgdialect.LockWaitStats() {
 				fmt.Fprintf(w, "kyidentity_db_writer_lock_attempts_total{caller=%q,scope=%q} %d\n", lock.Caller, lock.Scope, lock.Attempts)
 				fmt.Fprintf(w, "kyidentity_db_writer_lock_seconds_total{caller=%q,scope=%q} %g\n", lock.Caller, lock.Scope, lock.Seconds)

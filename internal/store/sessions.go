@@ -74,9 +74,15 @@ func (o *OrgStore) ListUserAppGrants(userID string) ([]AppGrant, error) {
 }
 
 // RevokeSession removes one of userID's sessions with everything it minted. A session that
-// does not exist or belongs to someone else is ErrNotFound and writes nothing.
+// does not exist or belongs to someone else is ErrNotFound and writes nothing. It touches
+// only userID's rows, so it takes the sign-in scope: other users' sign-ins in the org run
+// on, while userID's own sign-in writes and every org and global writer still exclude it.
 func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) error {
-	return o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
+	tx, err := o.s.beginNarrowWrite(o.org, "user:"+userID)
+	if err != nil {
+		return err
+	}
+	return commitAuditedWrite(tx, o.org, audit, func(tx *sql.Tx) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}

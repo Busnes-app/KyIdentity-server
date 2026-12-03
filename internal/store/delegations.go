@@ -37,7 +37,7 @@ func (s *Store) migrateDelegations() error {
 // Delegations reads one user's delegated permissions; another org's user has none.
 func (o *OrgStore) Delegations(userID string) (Delegations, error) {
 	d := Delegations{AppOwner: []string{}}
-	rows, err := o.s.db.Query(`SELECT d.kind, COALESCE(d.app_id,'') FROM admin_delegations d JOIN users u ON u.id=d.user_id WHERE u.org_id=? AND d.user_id=? ORDER BY d.kind, d.app_id`, o.org, userID)
+	rows, err := o.s.rdb.Query(`SELECT d.kind, COALESCE(d.app_id,'') FROM admin_delegations d JOIN users u ON u.id=d.user_id WHERE u.org_id=? AND d.user_id=? ORDER BY d.kind, d.app_id`, o.org, userID)
 	if err != nil {
 		return d, err
 	}
