@@ -74,6 +74,7 @@ func (g guidedHandler) status(w http.ResponseWriter, r *http.Request) {
 	}
 	writePlatformJSON(w, http.StatusOK, map[string]any{
 		"state": "setting_up", "csrfToken": g.csrf(cookie.Value), "steps": st, "sms": g.s.sms != nil,
+		"issuer": g.s.cfg.IssuerURL,
 	})
 }
 
@@ -183,7 +184,7 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 		ok = ok && g.s.sms != nil
 	}
 	if !ok {
-		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address outside Zentri, or a US mobile number.")
+		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a US mobile number.")
 		return
 	}
 	code, err := crypto.GenerateRandomPIN(6)

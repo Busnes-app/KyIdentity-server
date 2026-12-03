@@ -256,7 +256,8 @@ func rotateGuidedSessionTx(tx *sql.Tx, now time.Time, userID string, deadline ti
 
 // GuidedState is what the setup page needs to resume: which steps are done.
 type GuidedState struct {
-	UserID   string `json:"-"`
+	UserID   string `json:"user_id"`
+	Org      string `json:"org_id"`
 	Address  string `json:"address"`
 	Recovery bool   `json:"recovery"`
 	Factor   bool   `json:"factor"`
@@ -270,9 +271,9 @@ func (s *Store) GuidedSetupState(ctx context.Context, raw string) (*GuidedState,
 	}
 	now := rowTime()
 	var st GuidedState
-	err := s.rdb.QueryRowContext(ctx, `SELECT id,username,COALESCE(guided_recovery_verified_at,0)>0,guided_factor_id IS NOT NULL,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)
+	err := s.rdb.QueryRowContext(ctx, `SELECT id,org_id,username,COALESCE(guided_recovery_verified_at,0)>0,guided_factor_id IS NOT NULL,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)
  FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
-		crypto.HashSHA256(raw), guidedSessionPurpose, now, now.Unix()).Scan(&st.UserID, &st.Address, &st.Recovery, &st.Factor, &st.Deadline)
+		crypto.HashSHA256(raw), guidedSessionPurpose, now, now.Unix()).Scan(&st.UserID, &st.Org, &st.Address, &st.Recovery, &st.Factor, &st.Deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

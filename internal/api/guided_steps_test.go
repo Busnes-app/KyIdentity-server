@@ -44,7 +44,6 @@ func (b *guidedBrowser) post(path string, body any) *httptest.ResponseRecorder {
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", b.ps.srv.cfg.Origin)
 	r.Header.Set("X-CSRF-Token", b.csrf)
-	r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: b.csrf})
 	r.AddCookie(&http.Cookie{Name: guidedCookie, Value: b.setup})
 	w := httptest.NewRecorder()
 	b.ps.srv.httpServer.Handler.ServeHTTP(w, r)
@@ -241,20 +240,29 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 			r.Header.Set("X-CSRF-Token", "s.forged")
 			r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: "s.forged"})
 		},
+		"no csrf": func(r *http.Request) { r.Header.Del("X-CSRF-Token") },
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/api/onboarding/passkey/begin", strings.NewReader(`{}`))
 		r.Header.Set("Origin", ps.srv.cfg.Origin)
 		r.Header.Set("X-CSRF-Token", b.csrf)
 		r.AddCookie(&http.Cookie{Name: guidedCookie, Value: b.setup})
 		mutate(r)
-		if r.Header.Get("X-CSRF-Token") == b.csrf {
-			r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: b.csrf})
-		}
 		w := httptest.NewRecorder()
 		ps.srv.httpServer.Handler.ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
+	}
+	// Status names the holder's own keyring scope, which the browser binds its wrappers to.
+	var st struct {
+		Issuer string `json:"issuer"`
+		Steps  struct {
+			User string `json:"user_id"`
+			Org  string `json:"org_id"`
+		} `json:"steps"`
+	}
+	if w := b.status(); json.Unmarshal(w.Body.Bytes(), &st) != nil || st.Issuer != ps.srv.cfg.IssuerURL || st.Steps.User != u.ID || st.Steps.Org != org {
+		t.Fatalf("status keyring scope: %s", w.Body)
 	}
 	// The keyring is the last step: never before the contact and factor.
 	if w := b.post("keyring", keyringBody(u.ID, org)); w.Code != http.StatusConflict {
