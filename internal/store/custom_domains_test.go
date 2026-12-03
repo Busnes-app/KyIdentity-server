@@ -663,9 +663,11 @@ func TestCustomDomainDowngradeLapsesExcess(t *testing.T) {
 		d := f.mustAdd(org, h, name)
 		f.publish(d)
 		f.verify(org, h, d)
-		if _, err := f.s.db.Exec(`UPDATE org_domains SET verified_at=? WHERE id=?`, 1000+i, d.ID); err != nil {
+		// The same second for all three: their verification order alone decides.
+		if _, err := f.s.db.Exec(`UPDATE org_domains SET verified_at=1000 WHERE id=?`, d.ID); err != nil {
 			t.Fatal(err)
 		}
+		_ = i
 		ds = append(ds, d)
 	}
 	if _, err := f.s.db.Exec(`UPDATE orgs SET plan='personal' WHERE id=?`, org); err != nil {
@@ -768,6 +770,18 @@ func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
 	var n int
 	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='custom_domain.review_needed' AND details_json LIKE '%restored-late.com%'`, b).Scan(&n); err != nil || n == 0 {
 		t.Fatalf("no staff case: %d %v", n, err)
+	}
+	// A replacement challenge from a third org meets the same conflict.
+	c, ch := f.org("restored-c")
+	dc := f.mustAdd(c, ch, "restored-late.com")
+	f.dns.set(dc.RecordName, dc.RecordText, da2.RecordText)
+	if got, err := f.verify(c, ch, dc); err != nil || got.State != DomainPending {
+		t.Fatalf("a fresh challenge took the disputed domain: %+v %v", got, err)
+	}
+	// With the released holder's record gone, the claim binds.
+	f.dns.set(dc.RecordName, dc.RecordText)
+	if got, err := f.verify(c, ch, dc); err != nil || got.State != DomainVerified {
+		t.Fatalf("claim after the conflict cleared: %+v %v", got, err)
 	}
 }
 
