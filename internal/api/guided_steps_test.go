@@ -532,7 +532,8 @@ func TestGuidedSMSAndKyAuth(t *testing.T) {
 
 func rawDB(t *testing.T, ps *platformSuite) *sql.DB {
 	t.Helper()
-	db, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	// The server may be writing in the background (deliverRecoverySoon): wait for the lock.
+	db, err := store.OpenRawForTest(ps.srv.cfg.DBPath + "?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
