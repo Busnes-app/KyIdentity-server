@@ -723,3 +723,43 @@ func TestCustomDomainRefusedReclaimYields(t *testing.T) {
 		t.Fatalf("refused reclaim is %s", f.state(b, db.ID))
 	}
 }
+
+// A holder that puts its record back during a release keeps the domain, and a reclaim that
+// completes with the released holder's record present goes to staff instead of binding.
+func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	a, ah := f.org("restored-a")
+	b, bh := f.org("restored-b")
+	start := func(domain string) (*OrgDomain, *OrgDomain) {
+		da := f.mustAdd(a, ah, domain)
+		f.publish(da)
+		f.verify(a, ah, da)
+		db := f.mustAdd(b, bh, domain)
+		f.dns.set(db.RecordName, db.RecordText)
+		if got, _ := f.verify(b, bh, db); got.State != DomainPending || f.state(a, da.ID) != DomainReleasing {
+			t.Fatalf("%s: reclaim did not start", domain)
+		}
+		f.dns.set(db.RecordName, db.RecordText, da.RecordText) // the holder puts its record back
+		return da, db
+	}
+	// Noticed during the release: the release is cancelled.
+	da, db := start("restored.com")
+	f.backdate(a, da.ID, "checked_at", 2*time.Hour)
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil || f.state(a, da.ID) != DomainVerified || f.state(b, db.ID) != DomainPending {
+		t.Fatalf("restored record: a %s, b %s, %v", f.state(a, da.ID), f.state(b, db.ID), err)
+	}
+	// Not noticed before the release ended: the completing claim goes to staff.
+	da2, db2 := start("restored-late.com")
+	if _, err := f.s.db.Exec(`UPDATE org_domains SET release_at=? WHERE id=?`, time.Now().Add(-time.Second).Unix(), da2.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.backdate(b, db2.ID, "checked_at", 2*time.Hour)
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil || f.state(b, db2.ID) != DomainPending {
+		t.Fatalf("claim bound with the released holder's record present: %s %v", f.state(b, db2.ID), err)
+	}
+	var n int
+	if err := f.s.db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='custom_domain.review_needed' AND details_json LIKE '%restored-late.com%'`, b).Scan(&n); err != nil || n == 0 {
+		t.Fatalf("no staff case: %d %v", n, err)
+	}
+}
