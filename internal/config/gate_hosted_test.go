@@ -81,7 +81,7 @@ func TestMultiTenantGateIssuer(t *testing.T) {
 }
 
 // The hosted build refuses the SMS sink even for a .test issuer.
-func TestHostedRefusesSMSSink(t *testing.T) {
+func TestMultiTenantGateRefusesSMSSink(t *testing.T) {
 	t.Setenv("KYIDENTITY_SMS_SENDER", "sink")
 	u, _ := url.Parse("https://id.e2e.test")
 	if _, err := loadSMSSender(u); err == nil {
