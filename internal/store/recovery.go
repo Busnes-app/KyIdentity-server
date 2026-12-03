@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS recovery_proofs (
  purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset','ticket')),
  kind TEXT NOT NULL CHECK (kind IN ('email','sms','passkey')),
  contact_id TEXT NOT NULL DEFAULT '', sealed TEXT NOT NULL DEFAULT '', digest TEXT NOT NULL DEFAULT '',
- proof TEXT NOT NULL UNIQUE, attempts INTEGER NOT NULL DEFAULT 0,
+ proof TEXT NOT NULL UNIQUE, attempts BIGINT NOT NULL DEFAULT 0,
  expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL,
  FOREIGN KEY (org_id, user_id) REFERENCES users(org_id, id) ON DELETE CASCADE
 );
