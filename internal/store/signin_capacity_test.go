@@ -301,3 +301,69 @@ func TestPostgresSignInsInOneOrgDoNotSerialise(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestPostgresSignOutRunsBesideOtherSignIns: ending one session (sign-out, or revoking one
+// from the session list) takes only its user's key, so another user's sign-in in the org
+// does not hold it up. The same user's sign-in writes, org writers and global writers still
+// exclude it, so a revocation of that user or org cannot interleave with it.
+func TestPostgresSignOutRunsBesideOtherSignIns(t *testing.T) {
+	if !OnPostgresTest() {
+		t.Skip("PostgreSQL writer locks")
+	}
+	s, users := signInFixture(t, 2)
+	other := replicasOf(t, s, 2)[1]
+	n := 0
+	session := func() string {
+		n++
+		now := time.Now().UTC()
+		sess := &Session{ID: fmt.Sprintf("out-%d", n), UserID: users[0].ID, SessionTokenHash: fmt.Sprintf("out-%d", n), ExpiresAt: now.Add(time.Hour), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &now}}
+		if err := s.CreateSession(sess); err != nil {
+			t.Fatal(err)
+		}
+		return sess.ID
+	}
+	signOut := func(id string) chan error {
+		done := make(chan error, 1)
+		go func() { done <- other.DefaultOrg().RevokeSession(users[0].ID, id, nil) }()
+		return done
+	}
+
+	hold, err := s.beginSignInWrite(users[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-signOut(session()):
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a sign-out waited for another user's sign-in in the same org")
+	}
+	_ = hold.Rollback()
+
+	for _, tc := range []struct {
+		name  string
+		begin func() (*sql.Tx, error)
+	}{
+		{"same user's sign-in", func() (*sql.Tx, error) { return s.beginSignInWrite(users[0].ID) }},
+		{"org writer", func() (*sql.Tx, error) { return s.DefaultOrg().beginWrite() }},
+		{"global writer", func() (*sql.Tx, error) { return s.db.Begin() }},
+	} {
+		id := session()
+		hold, err := tc.begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := signOut(id)
+		select {
+		case err := <-done:
+			t.Fatalf("a sign-out did not wait for a held %s: %v", tc.name, err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		_ = hold.Rollback()
+		if err := <-done; err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+	}
+}

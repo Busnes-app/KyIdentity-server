@@ -38,7 +38,7 @@ func TestDBMetricsReportsAdmissionAndPools(t *testing.T) {
 	body := w.Body.String()
 	want := []string{"kyidentity_db_admission_active 1", "kyidentity_db_admission_waiting 1", "kyidentity_db_admission_rejected_total 1"}
 	if store.OnPostgresTest() {
-		want = append(want, `kyidentity_db_pool_wait_total{pool="read"}`, `kyidentity_db_pool_wait_total{pool="write"}`, `kyidentity_db_pool_wait_total{pool="atomic"}`)
+		want = append(want, `kyidentity_db_pool_wait_total{pool="read"}`, `kyidentity_db_pool_wait_total{pool="write"}`, `kyidentity_db_pool_wait_total{pool="atomic"}`, "kyidentity_db_writer_uses_total ")
 	}
 	for _, line := range want {
 		if !strings.Contains(body, line) {

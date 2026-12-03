@@ -421,6 +421,15 @@ atomic share 4 give each replica 3 writer, 2 reader, 4 atomic and 1 readiness co
 (30 total). This leaves no room for a fourth replica during rollout. Do not use that
 split unless the connection budget and rollout policy permit it.
 
+Since sign-in reads moved to the read pool, the writer pool carries only writes: about
+two writer connections per sign-in with its `/me` and sign-out. Atomic share 2 in the
+same budget (`KYIDENTITY_DB_ATOMIC_OPEN_CONNS=2`: 4 writer, 3 reader, 2 atomic) is not
+a fix for builds before that change: in a three-replica test with a 2 ms database round
+trip it broke at the same rate as share 4. On current builds both splits ran 60 sign-ins
+a second with no pool waits in that test; keep share 4 unless the atomic pool's own
+waits say otherwise. `kyidentity_db_writer_uses_total` divided by sign-ins gives the
+writer uses per sign-in.
+
 For local diagnostics, set `KYIDENTITY_DB_METRICS_PORT` to an unused port and scrape
 `http://127.0.0.1:<port>/metrics` from the server's own network namespace. The listener
 is off when unset, accepts the literal loopback Host only, and is not on either API

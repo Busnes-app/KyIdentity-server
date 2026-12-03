@@ -78,7 +78,7 @@ var enrollmentStatusSQL = `SELECT r.required,r.allowed_mask,r.due_at,EXISTS(SELE
  COALESCE((SELECT ` + exportOnlyNowSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE) FROM enrollment_requirements r WHERE r.user_id=?`
 
 func (s *Store) SessionEnrollmentStatus(userID, sessionID string) (EnrollmentStatus, error) {
-	return enrollmentStatus(s.db.QueryRow(enrollmentStatusSQL, sessionID, sessionID, userID))
+	return enrollmentStatus(s.rdb.QueryRow(enrollmentStatusSQL, sessionID, sessionID, userID))
 }
 func (s *Store) ListEnrollmentPolicies() ([]EnrollmentPolicy, error) {
 	rows, err := s.db.Query(`SELECT scope,required,allowed_mask,grace_seconds,revision FROM enrollment_policies WHERE scope IN ('organization','administrators') ORDER BY scope`)

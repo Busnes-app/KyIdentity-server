@@ -293,6 +293,18 @@ func (c *conn) lock(ctx context.Context) error {
 	return err
 }
 
+var writerUses atomic.Uint64
+
+// WriterUses counts what took a writer-pool connection in this process: each read-write
+// transaction, and each statement outside one. Reads belong on Store.rdb.
+func WriterUses() uint64 { return writerUses.Load() }
+
+func (c *conn) used() {
+	if !c.readOnly && !c.unlocked {
+		writerUses.Add(1)
+	}
+}
+
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
 	return &stmt{c: c, query: query}, nil
 }
@@ -321,6 +333,7 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, err
 	}
 	if !opts.ReadOnly && !c.unlocked {
+		c.used()
 		if err := c.lock(ctx); err != nil {
 			_ = tx.Rollback()
 			return nil, err
@@ -352,6 +365,9 @@ func (c *conn) autoWrap(query string) bool {
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if !c.inTx && !c.autoWrap(query) {
+		c.used()
+	}
 	run := func() (driver.Result, error) { return c.inner.ExecContext(ctx, Translate(query), args) }
 	if stmts, params := Split(query); len(args) > 0 && len(stmts) > 1 {
 		run = func() (driver.Result, error) {
@@ -386,6 +402,9 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 }
 
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if !c.inTx && !c.autoWrap(query) {
+		c.used()
+	}
 	query = Translate(query)
 	if !c.autoWrap(query) {
 		return c.inner.QueryContext(ctx, query, args)
