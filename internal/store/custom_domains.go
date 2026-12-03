@@ -478,7 +478,7 @@ func (s *Store) AddOrgDomain(ctx context.Context, org, userID, raw string, actor
 		return nil, err
 	}
 	id := uuid.NewString()
-	if _, err := tx.Exec(`INSERT INTO org_domains(id,org_id,domain,state,token,created_at,expires_at,revision) VALUES(?,?,?,'pending',?,?,?,`+nextDomainRevisionSQL+`)`,
+	if _, err := domainExec(tx, `INSERT INTO org_domains(id,org_id,domain,state,token,created_at,expires_at,revision) VALUES(?,?,?,'pending',?,?,?,`+nextDomainRevisionSQL+`)`,
 		id, org, domain, token, now.Unix(), now.Add(domainPendingTTL).Unix()); err != nil {
 		return nil, err
 	}
@@ -529,7 +529,7 @@ func (s *Store) RemoveOrgDomain(ctx context.Context, org, userID, id string, act
 }
 
 func endBindingTx(tx *sql.Tx, org, id string, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='removed',ended_at=?,release_at=NULL WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
+	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='removed',ended_at=?,release_at=NULL WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id)
@@ -642,7 +642,7 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		if r.state == DomainLapsed {
 			bump = "revision=" + nextDomainRevisionSQL + ","
 		}
-		if _, err := tx.Exec(`UPDATE org_domains SET `+bump+`state='verified',miss_at=NULL,temp_since=NULL,lapsed_at=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
+		if _, err := domainExec(tx, `UPDATE org_domains SET `+bump+`state='verified',miss_at=NULL,temp_since=NULL,lapsed_at=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
 			return nil, err
 		}
 		if r.state == DomainLapsed {
@@ -668,7 +668,7 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 	if r.state != DomainVerified || now.Sub(time.Unix(r.missAt.Int64, 0)) < domainMissConfirm {
 		return nil, nil
 	}
-	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
+	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return nil, err
 	}
 	if err := domainAudit(tx, org, id, "custom_domain.lapsed", actor, map[string]any{"domain": r.domain}, now); err != nil {
@@ -698,7 +698,7 @@ func refuseBindingTx(tx *sql.Tx, r *domainRow, actor *AuditEvent, now time.Time)
 	if r.state != DomainVerified {
 		return nil, nil
 	}
-	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
+	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 		return nil, err
 	}
 	return nil, domainAudit(tx, r.org, r.id, "custom_domain.refused", actor, map[string]any{"domain": r.domain}, now)
@@ -737,7 +737,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		if slices.Contains(values, domainProofText(otherToken)) {
 			return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "both_proofs_present"}, now)
 		}
-		if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='releasing',release_at=? WHERE org_id=? AND id=?`, now.Add(domainReleaseDelay).Unix(), otherOrg, otherID); err != nil {
+		if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='releasing',release_at=? WHERE org_id=? AND id=?`, now.Add(domainReleaseDelay).Unix(), otherOrg, otherID); err != nil {
 			return nil, err
 		}
 		if err := domainAudit(tx, otherOrg, otherID, "custom_domain.releasing", actor, map[string]any{"domain": r.domain}, now); err != nil {
@@ -759,7 +759,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		}
 		return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "subdomain_held"}, now)
 	}
-	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='verified',verified_at=?,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
+	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='verified',verified_at=?,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 		return nil, err
 	}
 	// Other orgs' challenges for the name close; each audit stays in its own org.

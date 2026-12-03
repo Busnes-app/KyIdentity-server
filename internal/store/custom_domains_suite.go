@@ -15,9 +15,19 @@ import (
 // domain policy other writers consult: a bound domain is the custom namespace of its org
 // and never a sign-in email, recovery contact or another org's send-as address.
 
-// nextDomainRevisionSQL is the install-wide feed revision. Every domain write holds the
-// global writer lock, so MAX+1 is unique and rises.
-const nextDomainRevisionSQL = `(SELECT COALESCE(MAX(revision),0)+1 FROM org_domains)`
+// nextDomainRevisionSQL is the install-wide feed revision, from a counter that outlives
+// erased orgs' rows, so a revision is never handed out twice. domainExec advances it
+// before any statement that takes it; every domain write holds the global writer lock.
+const nextDomainRevisionSQL = `(SELECT revision FROM org_domain_feed WHERE id=1)`
+
+func domainExec(tx *sql.Tx, query string, args ...any) (sql.Result, error) {
+	if strings.Contains(query, nextDomainRevisionSQL) {
+		if _, err := tx.Exec(`UPDATE org_domain_feed SET revision=revision+1 WHERE id=1`); err != nil {
+			return nil, err
+		}
+	}
+	return tx.Exec(query, args...)
+}
 
 func migrateCustomDomainFeed(tx *sql.Tx) error {
 	var n int
@@ -36,7 +46,9 @@ ALTER TABLE org_domains ADD COLUMN IF NOT EXISTS mail_status TEXT NOT NULL DEFAU
 func customDomainFeedDDL(tx *sql.Tx, columns string) error {
 	_, err := tx.Exec(columns + `
 CREATE INDEX IF NOT EXISTS org_domains_revision ON org_domains(revision,id);
-UPDATE org_domains SET revision=(SELECT COUNT(*) FROM org_domains d WHERE d.created_at<org_domains.created_at OR d.created_at=org_domains.created_at AND d.id<=org_domains.id);`)
+UPDATE org_domains SET revision=(SELECT COUNT(*) FROM org_domains d WHERE d.created_at<org_domains.created_at OR d.created_at=org_domains.created_at AND d.id<=org_domains.id);
+CREATE TABLE IF NOT EXISTS org_domain_feed (id BIGINT NOT NULL PRIMARY KEY CHECK (id=1), revision BIGINT NOT NULL);
+INSERT INTO org_domain_feed(id,revision) SELECT 1,COALESCE(MAX(revision),0) FROM org_domains WHERE TRUE ON CONFLICT (id) DO NOTHING;`)
 	return err
 }
 
@@ -51,6 +63,10 @@ type SuiteDomain struct {
 	ProofName  string `json:"proof_name"`
 	Proof      string `json:"proof"`
 	Revision   int64  `json:"revision"`
+	// LapsedAt and ReleaseAt (unix seconds) let a cache rebuilt from since=0 enforce the
+	// 7-day receiving window and the release; absent when not set.
+	LapsedAt  int64 `json:"lapsed_at,omitempty"`
+	ReleaseAt int64 `json:"release_at,omitempty"`
 }
 
 // SuiteDomains lists bindings of the orgs KyPost is told about (as SuiteOrgs), every state
@@ -64,7 +80,7 @@ func (p *PlatformStore) SuiteDomains(clientID string, afterRevision int64, after
 	if err != nil || app == "" {
 		return []SuiteDomain{}, err
 	}
-	rows, err := p.s.rdb.Query(`SELECT d.id,d.org_id,o.home_region,d.domain,d.state,d.token,d.revision
+	rows, err := p.s.rdb.Query(`SELECT d.id,d.org_id,o.home_region,d.domain,d.state,d.token,d.revision,COALESCE(d.lapsed_at,0),COALESCE(d.release_at,0)
  FROM org_domains d JOIN orgs o ON o.id=d.org_id
  WHERE `+suiteOrgVisibleSQL+` AND (d.revision,d.id)>(?,?) AND (?<>'' OR d.revision>?)
  ORDER BY d.revision,d.id LIMIT ?`, app, afterRevision, afterID, afterID, afterRevision, limit)
@@ -76,7 +92,7 @@ func (p *PlatformStore) SuiteDomains(clientID string, afterRevision int64, after
 	for rows.Next() {
 		var d SuiteDomain
 		var token string
-		if err := rows.Scan(&d.ID, &d.Org, &d.HomeRegion, &d.Domain, &d.State, &token, &d.Revision); err != nil {
+		if err := rows.Scan(&d.ID, &d.Org, &d.HomeRegion, &d.Domain, &d.State, &token, &d.Revision, &d.LapsedAt, &d.ReleaseAt); err != nil {
 			return nil, err
 		}
 		d.ProofName, d.Proof = domainProofName(d.Domain), domainProofText(token)
@@ -201,9 +217,10 @@ func boundDomainOrgTx(tx *sql.Tx, domain string) (string, error) {
 	return org, err
 }
 
-// customHostedTx reports whether address is on, or under, a domain that has been bound to
-// any org (any state but pending): Krotri hosts or hosted that mail, so whoever controls
-// the binding controls the mailbox. Such an address is never a new sign-in email or a
+// customHostedTx reports whether address is on, or under, a domain some org has proved
+// (verified at least once, whatever its state now): Krotri hosts or hosted that mail, so
+// whoever controlled the binding controlled the mailbox. A challenge that was never
+// proved blocks nothing. Such an address is never a new sign-in email or a
 // recovery contact, and no reset mail goes to it.
 func customHostedTx(q interface {
 	QueryRow(string, ...any) *sql.Row
@@ -214,7 +231,7 @@ func customHostedTx(q interface {
 	}
 	parents := domainParents(d)
 	var hosted bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM org_domains WHERE org_id<>'' AND state<>'pending' AND domain IN (?`+strings.Repeat(",?", len(parents)-1)+`))`, parents...).Scan(&hosted)
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM org_domains WHERE org_id<>'' AND verified_at IS NOT NULL AND domain IN (?`+strings.Repeat(",?", len(parents)-1)+`))`, parents...).Scan(&hosted)
 	return hosted, err
 }
 

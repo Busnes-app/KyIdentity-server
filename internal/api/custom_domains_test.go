@@ -259,6 +259,18 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 			t.Errorf("%s %s: %d, want %d", c.field, c.value, got, c.want)
 		}
 	}
+	// A cache rebuilt from since=0 sees when a binding lapsed.
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE org_domains SET state='lapsed',lapsed_at=1234 WHERE id=?`, idB); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	if rr := call("GET", "/api/suite/v1/org-domains", "kypost", ""); !strings.Contains(rr.Body.String(), `"lapsed_at":1234`) {
+		t.Fatalf("a cache rebuilt from since=0 cannot see when the binding lapsed: %s", rr.Body)
+	}
 }
 
 // A reset never goes to an address on a domain a customer org has bound.
@@ -273,7 +285,8 @@ func TestForgotPasswordSkipsCustomDomainAddress(t *testing.T) {
 	}
 	defer raw.Close()
 	domain := u.Email[strings.LastIndexByte(u.Email, '@')+1:]
-	if _, err := raw.Exec(`INSERT INTO org_domains(id,org_id,domain,state,token,created_at,expires_at) VALUES('bound',?,?,'removed','t',1,1)`, store.DefaultOrgID, domain); err != nil {
+	// A binding that was proved once and has since been removed.
+	if _, err := raw.Exec(`INSERT INTO org_domains(id,org_id,domain,state,token,created_at,expires_at,verified_at) VALUES('bound',?,?,'removed','t',1,1,1)`, store.DefaultOrgID, domain); err != nil {
 		t.Fatal(err)
 	}
 	if rr := anonPostFrom(t, srv, "198.51.100.40", "/api/auth/password/forgot", map[string]string{"identifier": u.Username}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"success":true`) {

@@ -71,6 +71,14 @@ func TestCustomDomainHostedAddresses(t *testing.T) {
 	b, bh := f.org("host-b")
 	d := f.bound(a, ah, "acme.com")
 	f.mustAdd(b, bh, "pending-only.com")
+	// A challenge that was never proved and then ended blocks nothing either.
+	never := f.mustAdd(b, bh, "never-proved.com")
+	if err := f.s.RemoveOrgDomain(context.Background(), b, bh.ID, never.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.EmailOnCustomDomain("x@never-proved.com"); err != nil || got {
+		t.Fatalf("an unproved, removed challenge blocked its domain: %v %v", got, err)
+	}
 	for addr, want := range map[string]bool{"x@acme.com": true, "x@eu.acme.com": true, "x@ACME.com": true, "x@other.com": false, "x@pending-only.com": false, "x@acme.com.evil.net": false} {
 		if got, err := f.s.EmailOnCustomDomain(addr); err != nil || got != want {
 			t.Errorf("%s: got %v %v, want %v", addr, got, err, want)
@@ -153,5 +161,27 @@ func TestCustomDomainFeedRevisions(t *testing.T) {
 	rows.Close()
 	if !slices.Equal(states, []string{DomainRemoved}) {
 		t.Fatalf("states %v", states)
+	}
+}
+
+// Revisions come from a counter that outlives deleted rows: erasing the org with the
+// highest revisions never lets a later change reuse one.
+func TestCustomDomainFeedRevisionSurvivesErasure(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("erase-a")
+	b, bh := f.org("erase-b")
+	f.bound(a, ah, "first.com")
+	f.bound(b, bh, "highest.com")
+	var top int64
+	if err := f.s.db.QueryRow(`SELECT MAX(revision) FROM org_domains`).Scan(&top); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`DELETE FROM org_domains WHERE org_id=?`, b); err != nil { // as org erasure does
+		t.Fatal(err)
+	}
+	d := f.mustAdd(a, ah, "after.com")
+	var rev int64
+	if err := f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE id=?`, d.ID).Scan(&rev); err != nil || rev <= top {
+		t.Fatalf("revision %d reused after erasure (top was %d): %v", rev, top, err)
 	}
 }
