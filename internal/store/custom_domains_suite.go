@@ -193,7 +193,8 @@ func (s *Store) ReportDomainMiss(ctx context.Context, clientID, id string) error
 func domainParents(domain string) []any {
 	labels := strings.Split(domain, ".")
 	out := []any{}
-	for i := 0; i < len(labels)-1; i++ {
+	// Never empty: a single-label domain (localhost) is its own only entry.
+	for i := 0; i < max(len(labels)-1, 1); i++ {
 		out = append(out, strings.Join(labels[i:], "."))
 	}
 	return out

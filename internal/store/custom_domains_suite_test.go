@@ -79,7 +79,7 @@ func TestCustomDomainHostedAddresses(t *testing.T) {
 	if got, err := f.s.EmailOnCustomDomain("x@never-proved.com"); err != nil || got {
 		t.Fatalf("an unproved, removed challenge blocked its domain: %v %v", got, err)
 	}
-	for addr, want := range map[string]bool{"x@acme.com": true, "x@eu.acme.com": true, "x@ACME.com": true, "x@other.com": false, "x@pending-only.com": false, "x@acme.com.evil.net": false} {
+	for addr, want := range map[string]bool{"x@acme.com": true, "x@eu.acme.com": true, "x@ACME.com": true, "x@other.com": false, "x@pending-only.com": false, "x@acme.com.evil.net": false, "alice@localhost": false} {
 		if got, err := f.s.EmailOnCustomDomain(addr); err != nil || got != want {
 			t.Errorf("%s: got %v %v, want %v", addr, got, err, want)
 		}
@@ -115,7 +115,7 @@ func TestCustomDomainSendAsBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	for addr, want := range map[string]bool{"ceo@acme.com": true, "ceo@mail.acme.com": true, "ceo@outside.example": false} {
+	for addr, want := range map[string]bool{"ceo@acme.com": true, "ceo@mail.acme.com": true, "ceo@outside.example": false, "ceo@localhost": false} {
 		if got, err := sendAsBlockedTx(tx, addr); err != nil || got != want {
 			t.Errorf("%s: got %v %v, want %v", addr, got, err, want)
 		}
