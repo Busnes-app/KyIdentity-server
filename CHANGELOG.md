@@ -6,6 +6,8 @@
 
 ### Changes
 
+- **The hosted build serves Krotri (`-tags kyhosted` only).** It now starts only with the issuer `https://id.krotri.app` (production) or `https://id.staging.krotri.app` (staging), and refuses the Zentri issuers it took before, `id.zentri.me` and `id.staging.zentri.me`. `krotri.app` and its subdomains join the platform domains no org can bind as a custom domain, with no staff override. Release and `kye2e` builds are unchanged. No migration; a hosted deployment must set `KYIDENTITY_ISSUER_URL` to a Krotri issuer before it upgrades.
+
 - **Sign-in takes a writer connection only to write (PostgreSQL).** The Run 14 load test broke at 25 sign-ins a second on the writer pool: a sign-in with its `/me` and sign-out took a writer connection 20 times, and only 2 of those were writes. The session lookup, user, enrollment status, lockout, factor, passkey, recovery-code and delegation reads on that path now use the read pool, which reads the same primary. Sign-out of one session now takes a lock on the person instead of the whole organisation, so it no longer waits for, or holds up, other people's sign-ins in the organisation. Organisation-wide and install-wide writers, and the same person's sign-in writes, still exclude it. The loopback metrics add `kyidentity_db_writer_uses_total`. No migration, no setting change; SQLite is unchanged.
 
 - **KyPost can read custom-domain bindings (hosted; multi-tenant only).** I2 of the hosted custom domains design.

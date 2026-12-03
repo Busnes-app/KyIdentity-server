@@ -231,8 +231,10 @@ func TestCustomDomainOverride(t *testing.T) {
 	if _, err := grant(org, "acme.com"); !isInput(err) {
 		t.Fatalf("override for a non-lookalike: %v", err)
 	}
-	if _, err := grant(org, "mail.krotrimail.com"); !isInput(err) {
-		t.Fatalf("override for a platform domain: %v", err)
+	for _, d := range []string{"mail.krotrimail.com", "krotri.app", "mail.staging.krotri.app"} {
+		if _, err := grant(org, d); !isInput(err) {
+			t.Fatalf("override for platform domain %s: %v", d, err)
+		}
 	}
 	if _, err := p.GrantDomainOverride(ctx, OrgID{org}, DomainOverride{Org: org, Domain: "paypal-billing.com", Reason: "x", Case: "y"}, &AuditEvent{ActorID: h.ID}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("customer granted an override: %v", err)
