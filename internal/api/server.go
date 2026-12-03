@@ -54,6 +54,8 @@ type Server struct {
 	opaque *opaque.Server
 	// legacy is the self-hosted legacy upgrade (legacy_handlers.go).
 	legacy *legacyUpgrades
+	// domains is hosted custom-domain binding; its routes answer 404 outside multi-tenant mode.
+	domains *CustomDomainHandler
 }
 
 func NewServer(
@@ -277,6 +279,11 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("GET /api/user/org-export", authM(s.middleware.RateLimit("org_export", 5, 0.1)(http.HandlerFunc(eraseH.ExportOrg))))
 	mux.Handle("GET /api/user/erase", authM(http.HandlerFunc(eraseH.Options)))
 	mux.Handle("POST /api/user/erase", authM(s.middleware.RateLimit("erase", 5, 0.05)(http.HandlerFunc(eraseH.Erase))))
+	s.domains = newCustomDomainHandler(s)
+	mux.Handle("GET /api/user/org-domains", authM(s.domains.only(http.HandlerFunc(s.domains.List))))
+	mux.Handle("POST /api/user/org-domains", authM(s.domains.only(s.middleware.RateLimit("org_domain_add", 10, 0.05)(s.requireStepUp(http.HandlerFunc(s.domains.Add))))))
+	mux.Handle("POST /api/user/org-domains/{id}/verify", authM(s.domains.only(http.HandlerFunc(s.domains.Verify))))
+	mux.Handle("DELETE /api/user/org-domains/{id}", authM(s.domains.only(s.requireStepUp(http.HandlerFunc(s.domains.Remove)))))
 
 	mux.Handle("POST /api/user/passkeys/register/begin", authM(s.middleware.RateLimit("passkey_enrol", 10, 0.2)(http.HandlerFunc(webauthnH.BeginRegistration))))
 	mux.Handle("POST /api/user/passkeys/register/finish", authM(s.middleware.RateLimit("passkey_enrol", 10, 0.2)(http.HandlerFunc(webauthnH.FinishRegistration))))
@@ -487,6 +494,11 @@ func (s *Server) routes() *http.ServeMux {
 			adminRoute{"DELETE", "/api/admin/reserved-names/exceptions/{id}", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameException)},
 			adminRoute{"POST", "/api/admin/reserved-names/rules", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameRule)},
 			adminRoute{"DELETE", "/api/admin/reserved-names/rules/{id}", permAdmin, platformRoute, true, http.HandlerFunc(adminH.nameRule)},
+			adminRoute{"GET", "/api/admin/custom-domains", permAdmin, platformRoute, false, http.HandlerFunc(s.domains.StaffList)},
+			adminRoute{"PUT", "/api/admin/custom-domains/settings", permAdmin, platformRoute, true, http.HandlerFunc(s.domains.StaffSwitch)},
+			adminRoute{"POST", "/api/admin/custom-domains/overrides", permAdmin, platformRoute, true, http.HandlerFunc(s.domains.StaffOverride)},
+			adminRoute{"DELETE", "/api/admin/custom-domains/overrides/{id}", permAdmin, platformRoute, true, http.HandlerFunc(s.domains.StaffOverride)},
+			adminRoute{"POST", "/api/admin/custom-domains/{id}/end", permAdmin, platformRoute, true, http.HandlerFunc(s.domains.StaffEnd)},
 		)
 	}
 	for _, rt := range s.adminRoutes {
