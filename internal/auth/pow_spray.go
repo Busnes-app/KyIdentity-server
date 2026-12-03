@@ -55,6 +55,16 @@ func (p *PoW) SprayName(account string) (hash, domain string) {
 	return hex.EncodeToString(m.Sum(nil)[:16]), sprayDomain(a)
 }
 
+// AddressPressureKey hashes the normalized address without storing it in failure history.
+func (p *PoW) AddressPressureKey(addr string) string {
+	if addr == "" {
+		return ""
+	}
+	m := hmac.New(sha256.New, p.key)
+	fmt.Fprintf(m, "kyidentity-login-source/1\n%s", addr)
+	return hex.EncodeToString(m.Sum(nil)[:16])
+}
+
 func sprayDomain(account string) string {
 	a := strings.ToLower(strings.TrimSpace(account))
 	if at := strings.LastIndexByte(a, '@'); at >= 0 {

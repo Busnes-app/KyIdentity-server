@@ -23,11 +23,15 @@ func newDBAdmission(maxOpen int) *dbAdmission {
 	return &dbAdmission{active: make(chan struct{}, maxOpen), waiting: make(chan struct{}, maxOpen)}
 }
 
-func (a *dbAdmission) wrapPublic(mux *http.ServeMux, next http.Handler) http.Handler {
+func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {
 	if a == nil {
 		return next
 	}
 	limited := a.wrap(next)
+	powLimited := limited
+	if pow != nil {
+		powLimited = pow.wrap(next)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Match the registered route, not a path prefix: a more specific handler can use the DB.
 		_, pattern := mux.Handler(r)
@@ -36,6 +40,8 @@ func (a *dbAdmission) wrapPublic(mux *http.ServeMux, next http.Handler) http.Han
 			"GET /.well-known/openid-configuration", "GET /.well-known/jwks.json", "GET /api/auth/csrf",
 			"GET /", "GET /css/", "GET /fonts/", "GET /favicon.svg", "GET /favicon.ico":
 			next.ServeHTTP(w, r)
+		case "GET /api/auth/pow":
+			powLimited.ServeHTTP(w, r)
 		default:
 			limited.ServeHTTP(w, r)
 		}

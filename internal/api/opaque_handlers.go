@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -248,38 +249,36 @@ type opaqueProver struct {
 	store *store.Store
 	op    *opaque.Server
 	key   []byte
-	// attempted counts a sign-in as failed from its start, for the proof of work's
-	// difficulty and the spray signal: from KE2 alone the client learns whether its guess
-	// was right, so an attacker never needs to finish. proved takes it back.
-	attempted, proved func(r *http.Request, account string)
+	pow   *auth.PoW
 }
 
 func (s *Server) prover() *opaqueProver {
-	none := func(*http.Request, string) {}
-	p := &opaqueProver{store: s.store, op: s.opaque, key: s.cfg.EncryptionKey, attempted: none, proved: none}
-	if s.pow != nil {
-		p.attempted = func(r *http.Request, account string) {
-			s.pow.RecordFailure(account, s.middleware.rateLimitIP(r))
-			hash, domain := s.pow.SprayName(account)
-			if err := s.store.RecordLoginSpray(hash, domain, time.Now(), sprayRowLimit); err != nil {
-				log.Printf("proof of work: recording a sign-in for the spray signal: %v", err)
-			}
-		}
-		p.proved = func(r *http.Request, account string) {
-			s.pow.Forgive(account, s.middleware.rateLimitIP(r))
-			hash, _ := s.pow.SprayName(account)
-			if err := s.store.ForgetLoginSpray(hash); err != nil {
-				log.Printf("proof of work: clearing a proven sign-in from the spray signal: %v", err)
-			}
-		}
+	return &opaqueProver{store: s.store, op: s.opaque, key: s.cfg.EncryptionKey, pow: s.pow}
+}
+
+func (p *opaqueProver) pressure(account, source string) store.OpaquePressure {
+	if p.pow == nil {
+		return store.OpaquePressure{}
 	}
-	return p
+	hash, domain := p.pow.SprayName(account)
+	return store.OpaquePressure{NameHash: hash, Domain: domain, Source: p.pow.AddressPressureKey(source)}
+}
+
+func (p *opaqueProver) failed(r *http.Request, l store.OpaqueLogin) {
+	if l.Pressure.NameHash == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+	defer cancel()
+	if err := p.store.RecordOpaqueFailure(ctx, l.Pressure, time.Now()); err != nil {
+		log.Printf("proof of work: recording a failed OPAQUE sign-in: %v", err)
+	}
 }
 
 // start answers KE1 for user, bound to purpose. A nil user (unknown, refused or locked)
 // gets the install's fake record under account's fake identifier, an answer of the same
 // shape, and fails at finish exactly as a wrong password does.
-func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []byte) (handle string, ke2 []byte, err error) {
+func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []byte, pressure store.OpaquePressure) (handle string, ke2 []byte, err error) {
 	credID, userID, credential := p.op.FakeCredentialID(account), "", int64(-1)
 	var record []byte
 	if user != nil {
@@ -303,7 +302,7 @@ func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []by
 	if err != nil {
 		return "", nil, err
 	}
-	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, credential, sealed, time.Now().Add(opaqueLoginTTL))
+	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, credential, sealed, time.Now().Add(opaqueLoginTTL), pressure)
 }
 
 // finish checks KE3 for a handle of purpose. It names the account the handle was started for
@@ -391,8 +390,7 @@ func MountOpaqueLogin(mux *http.ServeMux, s *store.Store, encKey []byte, ah *Aut
 	if err != nil {
 		return err
 	}
-	none := func(*http.Request, string) {}
-	p := &opaqueProver{store: s, op: op, key: encKey, attempted: none, proved: none}
+	p := &opaqueProver{store: s, op: op, key: encKey}
 	mux.HandleFunc("POST /api/auth/opaque/login/start", func(w http.ResponseWriter, r *http.Request) { ah.LoginStart(w, r, p) })
 	mux.HandleFunc("POST /api/auth/opaque/login/finish", func(w http.ResponseWriter, r *http.Request) { ah.LoginFinish(w, r, p) })
 	return nil

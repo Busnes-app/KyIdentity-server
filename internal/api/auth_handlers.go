@@ -80,7 +80,7 @@ type LoginResponse struct {
 // Unknown, refused and locked accounts get an answer of the same shape from the install's
 // fake record and fail at finish exactly as a wrong password does. The attempt is counted
 // here, not at finish: from this answer alone the client learns whether its guess opened
-// the envelope. A finish that proves the password hands the attempt back.
+// the envelope. A finish that proves the password hands the lockout reservation back.
 func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaqueProver) {
 	var req struct {
 		Username string `json:"username"`
@@ -133,8 +133,8 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		}
 		proving = nil
 	}
-	p.attempted(r, req.Username)
-	handle, ke2, err := p.start(proving, req.Username, "login", ke1)
+	powSource := h.middleware.powSource(r, "login")
+	handle, ke2, err := p.start(proving, req.Username, "login", ke1, p.pressure(req.Username, powSource))
 	if errors.Is(err, opaque.ErrInput) {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
@@ -194,6 +194,7 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		}
 	}
 	if user == nil {
+		p.failed(r, proof)
 		h.audit.Observe("auth.login", userID, account, userID, "user", ip, ua, "failure", map[string]any{"reason": reason})
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
@@ -201,7 +202,6 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 	if rerr := h.store.ReleaseFailedLogin(user.ID, h.middleware.rateLimitIP(r)); rerr != nil {
 		log.Printf("releasing a sign-in attempt for %s: %v", user.ID, rerr)
 	}
-	p.proved(r, account)
 	h.afterPrimary(w, r, user, req.Interaction, "")
 }
 

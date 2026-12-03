@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -137,5 +138,58 @@ func TestSprayDomainPressureTreatsExistingAndUnknownAlike(t *testing.T) {
 	uc, ub := wrong("nobody@PRESSED.test", unknown, "192.0.2.211")
 	if ec != http.StatusUnauthorized || ec != uc || eb != ub {
 		t.Fatalf("refusals differ: existing %d %s, unknown %d %s", ec, eb, uc, ub)
+	}
+}
+
+func TestOpaqueAbandonedLoginsRaiseOnlySharedOutcomePressure(t *testing.T) {
+	f := newPoWFixture(t, withSpray, func(c *config.Config) {
+		c.Replicated = true
+		c.RateLimitExemptCIDRs = "192.0.2.18/32"
+	})
+	other, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
+	const ordinary, office, newIP = "192.0.2.17", "192.0.2.18", "192.0.2.19"
+	for i := range 12 {
+		ip := ordinary
+		if i >= 6 {
+			ip = office
+		}
+		name := fmt.Sprintf("pending-%d@pressed.test", i)
+		srv := f.srv
+		if i%2 == 1 {
+			srv = other
+		}
+		_, err := testOpaque.Login([]byte(f.pass), func(ke1 []byte) ([]byte, error) {
+			w := powPostFrom(t, srv, ip, "/api/auth/opaque/login/start", map[string]string{
+				"username": name, "ke1": opaqueB64.EncodeToString(ke1),
+			}, powProof(t, srv, ip, "login", name))
+			if w.Code != http.StatusOK {
+				t.Fatalf("pending start %d: %d %s", i, w.Code, w.Body.String())
+			}
+			return nil, errStopExchange
+		})
+		if !errors.Is(err, errStopExchange) {
+			t.Fatalf("abandoning exchange: %v", err)
+		}
+	}
+	for _, srv := range []*Server{f.srv, other} {
+		srv.refreshSpray(time.Now())
+		if c := challengeFrom(t, srv, ordinary, "login", "new@pressed.test"); c.MaxNumber != f.srv.cfg.PoWBase || c.Busy {
+			t.Fatalf("pending logins raised pressure: %+v", c)
+		}
+	}
+	afterExpiry := time.Now().Add(opaqueLoginTTL + time.Second)
+	for _, srv := range []*Server{other, f.srv} {
+		srv.refreshSpray(afterExpiry)
+		if c := challengeFrom(t, srv, newIP, "login", "new@pressed.test"); !c.Busy {
+			t.Fatalf("abandoned names didn't raise shared spray pressure: %+v", c)
+		}
+		// Address pricing can be observed independently of the install-wide spray floor.
+		srv.pow.SetSprayThreshold(0)
+		if c := challengeFrom(t, srv, ordinary, "login", "new@other.test"); c.MaxNumber != f.srv.cfg.PoWBase*2 {
+			t.Fatalf("ordinary address wasn't charged for expired starts: %+v", c)
+		}
+		if d := srv.pow.Difficulty("login", "new@other.test", office); d != f.srv.cfg.PoWBase {
+			t.Fatalf("office address was recorded as pressure: %d", d)
+		}
 	}
 }

@@ -160,7 +160,7 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
 		return
 	}
-	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID, req.Operation), ke1)
+	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID, req.Operation), ke1, store.OpaquePressure{})
 	if errors.Is(err, opaque.ErrInput) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
