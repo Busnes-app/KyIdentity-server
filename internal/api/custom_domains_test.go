@@ -303,8 +303,8 @@ func TestForgotPasswordSkipsCustomDomainAddress(t *testing.T) {
 	}
 	defer raw.Close()
 	domain := u.Email[strings.LastIndexByte(u.Email, '@')+1:]
-	// A binding that was proved once and has since been removed.
-	if _, err := raw.Exec(`INSERT INTO org_domains(id,org_id,domain,state,token,created_at,expires_at,verified_at) VALUES('bound',?,?,'removed','t',1,1,1)`, store.DefaultOrgID, domain); err != nil {
+	// A domain some org proved once; its binding may be long gone.
+	if _, err := raw.Exec(`INSERT INTO proved_domains(domain,first_proved_at) VALUES(?,1)`, domain); err != nil {
 		t.Fatal(err)
 	}
 	if rr := anonPostFrom(t, srv, "198.51.100.40", "/api/auth/password/forgot", map[string]string{"identifier": u.Username}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"success":true`) {

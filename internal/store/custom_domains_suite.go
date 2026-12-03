@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/net/idna"
 )
@@ -48,6 +49,8 @@ func customDomainFeedDDL(tx *sql.Tx, columns string) error {
 CREATE INDEX IF NOT EXISTS org_domains_revision ON org_domains(revision,id);
 UPDATE org_domains SET revision=(SELECT COUNT(*) FROM org_domains d WHERE d.created_at<org_domains.created_at OR d.created_at=org_domains.created_at AND d.id<=org_domains.id);
 CREATE TABLE IF NOT EXISTS org_domain_feed (id BIGINT NOT NULL PRIMARY KEY CHECK (id=1), revision BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS proved_domains (domain TEXT PRIMARY KEY, first_proved_at BIGINT NOT NULL);
+INSERT INTO proved_domains(domain,first_proved_at) SELECT domain,MIN(verified_at) FROM org_domains WHERE verified_at IS NOT NULL GROUP BY domain ON CONFLICT (domain) DO NOTHING;
 INSERT INTO org_domain_feed(id,revision) SELECT 1,COALESCE(MAX(revision),0) FROM org_domains WHERE TRUE ON CONFLICT (id) DO NOTHING;`)
 	return err
 }
@@ -222,10 +225,18 @@ func boundDomainOrgTx(tx *sql.Tx, domain string) (string, error) {
 	return org, err
 }
 
+// recordProvedTx remembers that some org proved domain. proved_domains is platform data:
+// org erasure deletes the binding, never this, so the reset and sign-in refusals outlive
+// the org that held the domain.
+func recordProvedTx(tx *sql.Tx, domain string, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO proved_domains(domain,first_proved_at) VALUES(?,?) ON CONFLICT (domain) DO NOTHING`, domain, now.Unix())
+	return err
+}
+
 // customHostedTx reports whether address is on, or under, a domain some org has proved
-// (verified at least once, whatever its state now): Krotri hosts or hosted that mail, so
-// whoever controlled the binding controlled the mailbox. A challenge that was never
-// proved blocks nothing. Such an address is never a new sign-in email or a
+// (verified at least once, whatever became of the binding or its org): Krotri hosts or
+// hosted that mail, so whoever controlled the binding controlled the mailbox. A challenge
+// that was never proved blocks nothing. Such an address is never a new sign-in email or a
 // recovery contact, and no reset mail goes to it.
 func customHostedTx(q interface {
 	QueryRow(string, ...any) *sql.Row
@@ -236,7 +247,7 @@ func customHostedTx(q interface {
 	}
 	parents := domainParents(d)
 	var hosted bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM org_domains WHERE org_id<>'' AND verified_at IS NOT NULL AND domain IN (?`+strings.Repeat(",?", len(parents)-1)+`))`, parents...).Scan(&hosted)
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM proved_domains WHERE domain IN (?`+strings.Repeat(",?", len(parents)-1)+`))`, parents...).Scan(&hosted)
 	return hosted, err
 }
 

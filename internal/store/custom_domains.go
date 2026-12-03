@@ -762,6 +762,9 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='verified',verified_at=?,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 		return nil, err
 	}
+	if err := recordProvedTx(tx, r.domain, now); err != nil {
+		return nil, err
+	}
 	// Other orgs' challenges for the name close; each audit stays in its own org.
 	rows, err := tx.Query(`SELECT org_id,id FROM org_domains WHERE domain=? AND state='pending' AND org_id<>?`, r.domain, r.org)
 	if err != nil {

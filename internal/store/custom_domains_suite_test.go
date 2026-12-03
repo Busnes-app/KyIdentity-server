@@ -185,3 +185,17 @@ func TestCustomDomainFeedRevisionSurvivesErasure(t *testing.T) {
 		t.Fatalf("revision %d reused after erasure (top was %d): %v", rev, top, err)
 	}
 }
+
+// Erasing the org that proved a domain keeps its addresses out of reset and sign-in for
+// accounts in every other org.
+func TestCustomDomainProvedSurvivesErasure(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("proved-a")
+	f.bound(a, ah, "acme.com")
+	if _, err := f.s.db.Exec(`DELETE FROM org_domains WHERE org_id=?`, a); err != nil { // as org erasure does
+		t.Fatal(err)
+	}
+	if got, err := f.s.EmailOnCustomDomain("bob@acme.com"); err != nil || !got {
+		t.Fatalf("erasure restored reset eligibility: %v %v", got, err)
+	}
+}
