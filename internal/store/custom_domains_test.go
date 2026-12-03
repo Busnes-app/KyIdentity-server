@@ -561,6 +561,13 @@ func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
 	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil || f.state(org, d.ID) != DomainLapsed {
 		t.Fatalf("scheduled proof restored it: %s %v", f.state(org, d.ID), err)
 	}
+	// A fresh grant attaches to the existing binding at its next proof.
+	if _, err := p.GrantDomainOverride(ctx, f.staff, DomainOverride{Org: org, Domain: "paypal-billing.com", Reason: "Re-verified", Case: "case-2b"}, actor); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.verify(org, h, d); err != nil || got.State != DomainVerified {
+		t.Fatalf("a fresh override did not restore the binding: %+v %v", got, err)
+	}
 	// The same holds when the override row goes some other way: a verified binding whose
 	// admission fails at its next proof lapses then.
 	other, oh := f.org("revoked-other")

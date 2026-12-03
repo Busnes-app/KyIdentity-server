@@ -371,14 +371,16 @@ func otherOrgHoldsChildTx(tx *sql.Tx, org, domain string) (bool, error) {
 }
 
 // overrideRulesTx is the staff override that admits domain for org: unspent and current
-// when binding is "", else the one spent on that binding.
+// when binding is "", else the one spent on that binding or an unspent one to attach.
 func overrideRulesTx(tx *sql.Tx, org, domain, binding string, now time.Time) (string, string, error) {
 	var id, rules string
 	var err error
 	if binding == "" {
 		err = tx.QueryRow(`SELECT id,rules FROM org_domain_overrides WHERE org_id=? AND domain=? AND binding_id IS NULL AND expires_at>?`, org, domain, now.Unix()).Scan(&id, &rules)
 	} else {
-		err = tx.QueryRow(`SELECT id,rules FROM org_domain_overrides WHERE org_id=? AND domain=? AND binding_id=?`, org, domain, binding).Scan(&id, &rules)
+		// The override spent on this binding, or a fresh one staff granted after a revoke.
+		err = tx.QueryRow(`SELECT id,rules FROM org_domain_overrides WHERE org_id=? AND domain=? AND (binding_id=? OR binding_id IS NULL AND expires_at>?)
+ ORDER BY binding_id IS NULL LIMIT 1`, org, domain, binding, now.Unix()).Scan(&id, &rules)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
@@ -403,6 +405,11 @@ func admitNameTx(tx *sql.Tx, org, domain, binding string, now time.Time) (string
 	id, rules, err := overrideRulesTx(tx, org, domain, binding, now)
 	if err != nil || id == "" || rules != strings.Join(ids, ",") {
 		return "", errors.Join(err, ErrDomainUnavailable)
+	}
+	if binding != "" {
+		if _, err := tx.Exec(`UPDATE org_domain_overrides SET binding_id=? WHERE org_id=? AND id=? AND binding_id IS NULL`, binding, org, id); err != nil {
+			return "", err
+		}
 	}
 	return id, nil
 }
