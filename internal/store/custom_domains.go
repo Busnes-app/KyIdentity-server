@@ -97,6 +97,8 @@ type OrgDomain struct {
 	CheckedAt  int64  `json:"checked_at,omitempty"`
 	LapsedAt   int64  `json:"lapsed_at,omitempty"`
 	ReleaseAt  int64  `json:"release_at,omitempty"`
+	// Mail is KyPost's latest report: SES identity, DKIM tokens, bounce domain, MX.
+	Mail *DomainMailStatus `json:"mail,omitempty"`
 }
 
 // DomainNotice is mail to an org's account holder, sent by the caller after commit.
@@ -298,14 +300,15 @@ func holderOrgTx(tx *sql.Tx, org, userID string) (plan string, err error) {
 	return plan, err
 }
 
-const orgDomainColumns = `id,domain,state,token,created_at,expires_at,checked_at,COALESCE(verified_at,0),COALESCE(lapsed_at,0),COALESCE(release_at,0)`
+const orgDomainColumns = `id,domain,state,token,created_at,expires_at,checked_at,COALESCE(verified_at,0),COALESCE(lapsed_at,0),COALESCE(release_at,0),mail_status`
 
 func scanOrgDomain(row interface{ Scan(...any) error }) (*OrgDomain, string, error) {
 	var d OrgDomain
-	var token string
-	if err := row.Scan(&d.ID, &d.Domain, &d.State, &token, &d.CreatedAt, &d.ExpiresAt, &d.CheckedAt, &d.VerifiedAt, &d.LapsedAt, &d.ReleaseAt); err != nil {
+	var token, mail string
+	if err := row.Scan(&d.ID, &d.Domain, &d.State, &token, &d.CreatedAt, &d.ExpiresAt, &d.CheckedAt, &d.VerifiedAt, &d.LapsedAt, &d.ReleaseAt, &mail); err != nil {
 		return nil, "", err
 	}
+	d.withMailStatus(mail)
 	d.Display, _ = idna.Lookup.ToUnicode(d.Domain)
 	d.RecordName, d.RecordText = domainProofName(d.Domain), domainProofText(token)
 	if d.State != DomainPending {
@@ -475,7 +478,7 @@ func (s *Store) AddOrgDomain(ctx context.Context, org, userID, raw string, actor
 		return nil, err
 	}
 	id := uuid.NewString()
-	if _, err := tx.Exec(`INSERT INTO org_domains(id,org_id,domain,state,token,created_at,expires_at) VALUES(?,?,?,'pending',?,?,?)`,
+	if _, err := tx.Exec(`INSERT INTO org_domains(id,org_id,domain,state,token,created_at,expires_at,revision) VALUES(?,?,?,'pending',?,?,?,`+nextDomainRevisionSQL+`)`,
 		id, org, domain, token, now.Unix(), now.Add(domainPendingTTL).Unix()); err != nil {
 		return nil, err
 	}
@@ -526,7 +529,7 @@ func (s *Store) RemoveOrgDomain(ctx context.Context, org, userID, id string, act
 }
 
 func endBindingTx(tx *sql.Tx, org, id string, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE org_domains SET state='removed',ended_at=?,release_at=NULL WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
+	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='removed',ended_at=?,release_at=NULL WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id)
@@ -635,7 +638,11 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		} else if over {
 			return refuseBindingTx(tx, r, actor, now)
 		}
-		if _, err := tx.Exec(`UPDATE org_domains SET state='verified',miss_at=NULL,temp_since=NULL,lapsed_at=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
+		bump := ""
+		if r.state == DomainLapsed {
+			bump = "revision=" + nextDomainRevisionSQL + ","
+		}
+		if _, err := tx.Exec(`UPDATE org_domains SET `+bump+`state='verified',miss_at=NULL,temp_since=NULL,lapsed_at=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
 			return nil, err
 		}
 		if r.state == DomainLapsed {
@@ -661,7 +668,7 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 	if r.state != DomainVerified || now.Sub(time.Unix(r.missAt.Int64, 0)) < domainMissConfirm {
 		return nil, nil
 	}
-	if _, err := tx.Exec(`UPDATE org_domains SET state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
+	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return nil, err
 	}
 	if err := domainAudit(tx, org, id, "custom_domain.lapsed", actor, map[string]any{"domain": r.domain}, now); err != nil {
@@ -691,7 +698,7 @@ func refuseBindingTx(tx *sql.Tx, r *domainRow, actor *AuditEvent, now time.Time)
 	if r.state != DomainVerified {
 		return nil, nil
 	}
-	if _, err := tx.Exec(`UPDATE org_domains SET state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
+	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='lapsed',lapsed_at=? WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 		return nil, err
 	}
 	return nil, domainAudit(tx, r.org, r.id, "custom_domain.refused", actor, map[string]any{"domain": r.domain}, now)
@@ -730,7 +737,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		if slices.Contains(values, domainProofText(otherToken)) {
 			return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "both_proofs_present"}, now)
 		}
-		if _, err := tx.Exec(`UPDATE org_domains SET state='releasing',release_at=? WHERE org_id=? AND id=?`, now.Add(domainReleaseDelay).Unix(), otherOrg, otherID); err != nil {
+		if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='releasing',release_at=? WHERE org_id=? AND id=?`, now.Add(domainReleaseDelay).Unix(), otherOrg, otherID); err != nil {
 			return nil, err
 		}
 		if err := domainAudit(tx, otherOrg, otherID, "custom_domain.releasing", actor, map[string]any{"domain": r.domain}, now); err != nil {
@@ -752,7 +759,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		}
 		return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "subdomain_held"}, now)
 	}
-	if _, err := tx.Exec(`UPDATE org_domains SET state='verified',verified_at=?,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
+	if _, err := tx.Exec(`UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='verified',verified_at=?,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, now.Unix(), r.org, r.id); err != nil {
 		return nil, err
 	}
 	// Other orgs' challenges for the name close; each audit stays in its own org.

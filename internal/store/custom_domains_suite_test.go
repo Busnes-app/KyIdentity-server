@@ -1,0 +1,157 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+)
+
+// bound adds and proves domain for the org; the fixture's DNS answers with its token.
+func (f *domainFixture) bound(org string, h *User, domain string) *OrgDomain {
+	f.t.Helper()
+	d := f.mustAdd(org, h, domain)
+	f.publish(d)
+	got, err := f.verify(org, h, d)
+	if err != nil || got.State != DomainVerified {
+		f.t.Fatalf("bind %s: %+v %v", domain, got, err)
+	}
+	return got
+}
+
+func (f *domainFixture) policy(org string) namePolicy {
+	f.t.Helper()
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer tx.Rollback()
+	p, err := loadNamePolicy(tx, org)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
+
+// Native addresses on the org's own verified domain are its namespace: roles allowed,
+// the platform brand list not applied, its own additions applied. Any other custom
+// domain stays outside the hosted namespace.
+func TestCustomDomainNativeNamespace(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("ns-a")
+	b, _ := f.org("ns-b")
+	f.bound(a, ah, "acme.com")
+	if _, err := f.s.Platform().EditNameRule(context.Background(), f.staff, a, "", "Secret Project", &AuditEvent{ActorID: f.admin.ID}); err != nil {
+		t.Fatal(err)
+	}
+	pa, pb := f.policy(a), f.policy(b)
+	for _, local := range []string{"support", "postmaster", "billing", "microsoft", "alice+news"} {
+		if ids, op, err := pa.matches(NameClaim{Field: nameNative, Value: local + "@acme.com"}); err != nil || len(ids) != 0 || op {
+			t.Errorf("own domain %s: %v %v %v", local, ids, op, err)
+		}
+	}
+	if ids, _, err := pa.matches(NameClaim{Field: nameNative, Value: "secret.project@acme.com"}); err != nil || len(ids) == 0 {
+		t.Errorf("org addition on own domain: %v %v", ids, err)
+	}
+	if _, _, err := pb.matches(NameClaim{Field: nameNative, Value: "support@acme.com"}); !errors.Is(err, ErrMailboxDomain) {
+		t.Errorf("another org's domain admitted: %v", err)
+	}
+	if _, _, err := pa.matches(NameClaim{Field: nameMailbox, Value: "alice@acme.com"}); !errors.Is(err, ErrMailboxDomain) {
+		t.Errorf("custom domain as mailbox address (owner answer 4): %v", err)
+	}
+	// Sender labels keep the brand checks on every domain.
+	if ids, _, err := pa.matches(NameClaim{Field: nameSender, Value: "PayPal Support", Address: "help@acme.com"}); err != nil || len(ids) == 0 {
+		t.Errorf("brand label on own domain: %v %v", ids, err)
+	}
+}
+
+func TestCustomDomainHostedAddresses(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("host-a")
+	b, bh := f.org("host-b")
+	d := f.bound(a, ah, "acme.com")
+	f.mustAdd(b, bh, "pending-only.com")
+	for addr, want := range map[string]bool{"x@acme.com": true, "x@eu.acme.com": true, "x@ACME.com": true, "x@other.com": false, "x@pending-only.com": false, "x@acme.com.evil.net": false} {
+		if got, err := f.s.EmailOnCustomDomain(addr); err != nil || got != want {
+			t.Errorf("%s: got %v %v, want %v", addr, got, err, want)
+		}
+	}
+	// A sign-in email on it is refused like an occupied one, and preflight says unavailable.
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkNamesTx(tx, b, provisionalName("member-create", "bob@acme.com"), nil, NameClaim{Field: nameLogin, Value: "bob@acme.com"})
+	tx.Rollback()
+	if !errors.Is(err, ErrEmailInUse) {
+		t.Fatalf("sign-in email on a bound domain: %v", err)
+	}
+	if ok, err := f.s.Platform().EmailAvailable("bob@acme.com"); err != nil || ok {
+		t.Fatalf("preflight: %v %v", ok, err)
+	}
+	// Removal keeps the address out of reset and sign-in: whoever held the binding hosted it.
+	if err := f.s.RemoveOrgDomain(context.Background(), a, ah.ID, d.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.s.EmailOnCustomDomain("x@acme.com"); !got {
+		t.Fatal("a removed binding freed its addresses for reset")
+	}
+}
+
+func TestCustomDomainSendAsBlocked(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("sendas-a")
+	f.bound(a, ah, "acme.com")
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for addr, want := range map[string]bool{"ceo@acme.com": true, "ceo@mail.acme.com": true, "ceo@outside.example": false} {
+		if got, err := sendAsBlockedTx(tx, addr); err != nil || got != want {
+			t.Errorf("%s: got %v %v, want %v", addr, got, err, want)
+		}
+	}
+}
+
+func TestCustomDomainFeedRevisions(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("feed-a")
+	d := f.mustAdd(a, ah, "feed.com")
+	rev := func() int64 {
+		var r int64
+		if err := f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE org_id=? AND id=?`, a, d.ID).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r0 := rev()
+	f.publish(d)
+	f.verify(a, ah, d)
+	r1 := rev()
+	if r1 <= r0 {
+		t.Fatalf("bind did not raise the revision: %d -> %d", r0, r1)
+	}
+	f.backdate(a, d.ID, "checked_at", 0)
+	f.verify(a, ah, d)
+	if rev() != r1 {
+		t.Fatal("an unchanged recheck raised the revision")
+	}
+	if _, err := f.s.Platform().SuiteDomains("kycalendar", 0, "", 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another app read the feed: %v", err)
+	}
+	if err := f.s.RemoveOrgDomain(context.Background(), a, ah.ID, d.ID, nil); err != nil || rev() <= r1 {
+		t.Fatalf("removal did not raise the revision: %v", err)
+	}
+	var states []string
+	rows, _ := f.s.db.Query(`SELECT state FROM org_domains WHERE org_id=? ORDER BY revision`, a)
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		states = append(states, s)
+	}
+	rows.Close()
+	if !slices.Equal(states, []string{DomainRemoved}) {
+		t.Fatalf("states %v", states)
+	}
+}

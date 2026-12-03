@@ -244,6 +244,13 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		generic()
 		return
 	}
+	// An address on a domain a customer org has bound is mail Krotri hosts or hosted: whoever
+	// holds that binding can read it, so it never receives a reset.
+	if hosted, err := h.store.EmailOnCustomDomain(u.Email); err != nil || hosted {
+		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "custom_domain"})
+		generic()
+		return
+	}
 	settings, err := h.mailSource()
 	if err != nil || settings == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "mail_not_configured"})

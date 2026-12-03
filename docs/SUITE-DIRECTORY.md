@@ -221,8 +221,8 @@ Do not roll out enforcement cell-wide until every native mail claim, send-as pro
 ## Custom email domains (hosted only)
 
 Design: `docs/superpowers/specs/2026-12-02-hosted-custom-domains-design.md`. KyIdentity
-owns which org a customer domain belongs to. This build step (I1) has no suite endpoint
-yet; KyPost's feed comes next (I2). Off until staff turn on `custom_domains_enabled`.
+owns which org a customer domain belongs to; KyPost owns the mail. Off until staff turn on
+`custom_domains_enabled`.
 
 - **Holder.** The active account holder of an active customer org, signed in to
   KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
@@ -247,6 +247,50 @@ yet; KyPost's feed comes next (I2). Off until staff turn on `custom_domains_enab
   audited in the org's log and, for staff actions, the staff org's. Cases for staff
   (both proofs present, a parent over another org's subdomain) are
   `custom_domain.review_needed` audit rows.
+
+### KyPost contract
+
+Confidential-client Basic authentication, `no-store`; only the `kypost` client, `404` for
+any other and on a single-tenant install.
+
+- **`GET /api/suite/v1/org-domains`** pages bindings like `/api/suite/orgs` (`since`,
+  `cursor`, `limit` 1 to 500, `next`), ordered by `revision` then `id`. It lists every
+  state for every org KyPost is told about; filter by your `KY_CELLS` on `home_region`.
+  ```json
+  {"domains": [{"id": "…", "org_id": "…", "home_region": "us-east-2", "domain": "acme.example",
+    "state": "verified", "proof_name": "_krotri-domain.acme.example",
+    "proof": "krotri-domain-verify=…", "revision": 17}]}
+  ```
+  `revision` rises on every state change, not on a recheck that changes nothing.
+  - `verified`: receive, and send once SES, DMARC and your other gates pass.
+  - `lapsed`: send nothing. Receive for 7 days after the lapse, then refuse.
+  - `releasing`: another org proved the domain. Send nothing and receive nothing.
+  - `removed`: refuse at `RCPT TO` with `550 5.7.1`, and disable the domain's addresses
+    without deleting them.
+  - `pending`: defer `RCPT TO` with `451 4.7.0` for an org you serve.
+  - An org erased from `/api/suite/orgs` (`deleted`) loses its rows here. End its domains
+    from the org tombstone.
+- **Before every allocation and send,** match `proof` at `proof_name` yourself, with the
+  existing 5-minute evidence window of `NativeDomainStore`. On a definitive miss
+  (NXDOMAIN, no data, other values only, or DNSSEC-bogus), stop sending and call
+  **`POST /api/suite/v1/org-domains/{id}/miss`** (`204`). KyIdentity then rechecks on its
+  next hourly pass.
+- **`PUT /api/suite/v1/org-domains/{id}/mail-status`** stores your report for the holder's
+  page: `{"dkim_tokens": [≤3 lowercase alphanumeric], "identity", "dkim", "mail_from"}`.
+  Each status is one of `not_started`, `pending`, `success`, `failed` or
+  `temporary_failure`; add `"receiving_ready": bool`. The answer is `204`, `400` for a bad
+  body, and `404` for an org you are not told about, a cell not registered for KyPost, or
+  a removed binding.
+- **Addresses.** `native_address` in the reserved-name check
+  (`POST /api/suite/v1/reserved-names/check`) admits a local part on a domain `verified`
+  for **the same org** as that org's namespace: role names are allowed, and only the
+  org's own and install-wide additions apply. Any other custom domain is refused
+  (`mailbox_domain`). `send_as_address` on a bound domain (`verified`, `lapsed` or
+  `releasing`), or a subdomain of one, is `409 name_unavailable` for every org.
+  `sender_label` keeps the brand checks on every domain.
+- **KyIdentity's side.** A sign-in email on a domain that has ever been bound
+  (`verified`, `lapsed`, `releasing` or `removed`) is refused like an occupied one, billing's
+  preflight answers `available: false`, and forgot-password sends no reset to it.
 
 ## Multi-tenant installs
 

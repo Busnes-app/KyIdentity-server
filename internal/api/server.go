@@ -292,6 +292,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("GET /api/suite/people", suiteH.Authenticate(suiteH.People))
 	mux.Handle("GET /api/suite/groups", suiteH.Authenticate(suiteH.Groups))
 	mux.Handle("GET /api/suite/orgs", suiteH.Authenticate(suiteH.Orgs))
+	mux.Handle("GET /api/suite/v1/org-domains", suiteH.Authenticate(suiteH.SuiteDomains))
+	mux.Handle("PUT /api/suite/v1/org-domains/{id}/mail-status", suiteH.Authenticate(suiteH.SuiteDomainReport))
+	mux.Handle("POST /api/suite/v1/org-domains/{id}/miss", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("GET /api/suite/erased", suiteH.Authenticate(suiteH.Erased))
 	mux.Handle("POST /api/suite/storage", suiteH.Authenticate(suiteH.Storage))
 
