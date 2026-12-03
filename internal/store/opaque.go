@@ -132,7 +132,9 @@ func putOpaqueRecordTx(tx *sql.Tx, org, userID string, version int, next int64, 
 			return errors.Join(ErrNotFound, err)
 		}
 	}
-	res, err := tx.Exec(`UPDATE users SET password_hash='', credential_version=?, updated_at=? WHERE org_id=? AND id=? AND credential_version=?`, next, now, org, userID, next-1)
+	// Any OPAQUE credential retires the legacy verifier in the same statement (registration,
+	// reset, change, guided onboarding, legacy upgrade); the salt stays for uniform answers.
+	res, err := tx.Exec(`UPDATE users SET password_hash='', legacy_verifier='', credential_version=?, updated_at=? WHERE org_id=? AND id=? AND credential_version=?`, next, now, org, userID, next-1)
 	if err := keyringAffected(res, err, ErrCredentialChanged); err != nil {
 		return err
 	}

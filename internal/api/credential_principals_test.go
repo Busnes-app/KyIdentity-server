@@ -17,6 +17,7 @@ import (
 var credentialPrincipalCallers = map[string]string{
 	"api.loginRefusal":    "user lookup, password and lockout of interactive sign-in",
 	"api.resolveMFAToken": "the second-factor step of interactive sign-in",
+	"api.LegacyUpgrade":   "the legacy upgrade of interactive sign-in, before its second proof",
 }
 
 // A new caller fails here until it is listed with a reason.

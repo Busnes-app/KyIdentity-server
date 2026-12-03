@@ -281,6 +281,10 @@ func main() {
 	if err := bootstrapOnStart(dbStore, cfg.BootstrapUser, cfg.BootstrapPass, cfg.DataDir, cfg.IssuerURL, cfg.Replicated); err != nil {
 		log.Fatalf("Bootstrap failed: %v", err)
 	}
+	legacyUntil, err := startLegacyPasswords(dbStore, cfg, time.Now())
+	if err != nil {
+		log.Fatalf("Legacy passwords: %v", err)
+	}
 
 	// ctx ends when draining starts: no worker starts anything new. work ends at the cancel
 	// phase: a backup run still going then is abandoned and records its failure.
@@ -359,6 +363,7 @@ func main() {
 		auditLogger,
 		staticFS,
 	)
+	server.SetLegacyWindow(legacyUntil)
 
 	go func() {
 		log.Printf("KyIdentity Server listening on %s (Issuer: %s)", net.JoinHostPort(cfg.ListenHost, cfg.Port), cfg.IssuerURL)

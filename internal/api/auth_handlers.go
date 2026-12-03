@@ -26,6 +26,7 @@ type AuthHandler struct {
 	audit         *audit.Logger
 	middleware    *MiddlewareManager
 	secureCookies bool
+	legacy        *legacyUpgrades // the legacy upgrade window; nil in handler-only tests
 }
 
 func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, mm *MiddlewareManager, secureCookies bool) *AuthHandler {
@@ -142,7 +143,16 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	writeStepUpJSON(w, map[string]any{"handle": handle, "ke2": opaqueB64.EncodeToString(ke2), "ksf": opaqueKSF()})
+	out := map[string]any{"handle": handle, "ke2": opaqueB64.EncodeToString(ke2), "ksf": opaqueKSF()}
+	// While the legacy window is open every name gets a salt too (real, kept or fake), so
+	// the answer never tells legacy, upgraded and unknown accounts apart.
+	if h.legacy.open() {
+		if out["legacy"], err = h.legacy.salt(h.store, user, req.Username); err != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
+	}
+	writeStepUpJSON(w, out)
 }
 
 // LoginFinish completes an OPAQUE sign-in: POST /api/auth/opaque/login/finish. A wrong
@@ -192,38 +202,45 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		log.Printf("releasing a sign-in attempt for %s: %v", user.ID, rerr)
 	}
 	p.proved(r, account)
-	h.afterPrimary(w, r, user, req.Interaction)
+	h.afterPrimary(w, r, user, req.Interaction, "")
+}
+
+// recordPrimary checks the authorization interaction a sign-in continues and records that it
+// saw the password step. Checked only after the password, so it cannot tell an existing
+// account from an unknown one. ok is false once it has answered.
+func (h *AuthHandler) recordPrimary(w http.ResponseWriter, r *http.Request, user *store.User, interactionRaw string, primaryAt time.Time) (string, *store.AuthorizationInteraction, bool) {
+	if interactionRaw == "" {
+		return "", nil, true
+	}
+	interactionHash := crypto.HashSHA256(interactionRaw)
+	i, err := h.store.GetAuthorizationInteraction(interactionHash, h.middleware.authorizationBrowserHash(r))
+	if err != nil || i.SessionID != "" || (i.UserID != "" && i.UserID != user.ID) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_interaction", "Restart authorization with the original account and browser")
+		return "", nil, false
+	}
+	// A require-password workstation app accepts only an interaction that saw this step.
+	if err := h.store.RecordInteractionPassword(interactionHash, h.middleware.authorizationBrowserHash(r), user.ID, primaryAt); errors.Is(err, store.ErrAuthorizationInteraction) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_interaction", "Restart authorization with the original account and browser")
+		return "", nil, false
+	} else if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
+		return "", nil, false
+	}
+	return interactionHash, i, true
 }
 
 // afterPrimary continues a sign-in whose password was proven: the authorization
-// interaction, then a second factor or the session.
-func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user *store.User, interactionRaw string) {
+// interaction, then a second factor or the session. upgrade, when set, is a sealed pending
+// legacy upgrade: a factor the policies allow is then required (never a session without
+// one), and its token carries the upgrade.
+func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user *store.User, interactionRaw, upgrade string) {
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	// Checked only after the password, so it cannot tell an existing account from an unknown one.
-	interactionHash := ""
-	var interaction *store.AuthorizationInteraction
-	if interactionRaw != "" {
-		interactionHash = crypto.HashSHA256(interactionRaw)
-		i, err := h.store.GetAuthorizationInteraction(interactionHash, h.middleware.authorizationBrowserHash(r))
-		if err != nil || i.SessionID != "" || (i.UserID != "" && i.UserID != user.ID) {
-			writeAPIError(w, http.StatusBadRequest, "invalid_interaction", "Restart authorization with the original account and browser")
-			return
-		}
-		interaction = i
-	}
-
 	// Failures clear only when the whole login succeeds (createSessionAndRespond); clearing
 	// here would reset the lockout before every second-factor guess.
 	primaryAt := time.Now().UTC()
-	// A require-password workstation app accepts only an interaction that saw this step.
-	if interaction != nil {
-		if err := h.store.RecordInteractionPassword(interactionHash, h.middleware.authorizationBrowserHash(r), user.ID, primaryAt); errors.Is(err, store.ErrAuthorizationInteraction) {
-			writeAPIError(w, http.StatusBadRequest, "invalid_interaction", "Restart authorization with the original account and browser")
-			return
-		} else if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
-			return
-		}
+	interactionHash, interaction, ok := h.recordPrimary(w, r, user, interactionRaw, primaryAt)
+	if !ok {
+		return
 	}
 
 	// Check if user has enrolled MFA methods
@@ -295,7 +312,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		}
 		if len(methodTypes) == 0 && (policy.Factor != "password" || requirements.ACR == oauth.MFAACR) {
 			// A disallowed factor is still an enrolled credential; it must not be bypassed.
-			if enrollment.Required && len(mfaMethods) == 0 && len(passkeys) == 0 && enrollment.Deadline <= time.Now().Unix() {
+			if upgrade == "" && enrollment.Required && len(mfaMethods) == 0 && len(passkeys) == 0 && enrollment.Deadline <= time.Now().Unix() {
 				h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: &primaryAt}, interactionHash)
 				return
 			}
@@ -328,7 +345,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 
 		// The token is persisted and bound to this user and challenge. The user identity is
 		// read back from that record on completion; it is never parsed from client input.
-		mfaToken, err := h.mfaEngine.IssueMFATokenForInteraction(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user.CredentialVersion))
+		mfaToken, err := h.mfaEngine.IssueUpgradeMFAToken(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user.CredentialVersion), upgrade)
 		if errors.Is(err, store.ErrNotFound) {
 			h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "failure", map[string]any{"reason": "credentials_changed"})
 			http.Error(w, invalidCredentials, http.StatusUnauthorized)
@@ -346,6 +363,10 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 
+	if upgrade != "" { // the factor went meanwhile: the upgrade has no second proof
+		writeAPIError(w, http.StatusForbidden, "reset_required", "Your password needs to be set again. Ask your administrator for a reset link.")
+		return
+	}
 	// No MFA enrolled, issue session directly
 	h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: &primaryAt}, interactionHash)
 }
@@ -418,9 +439,16 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
 	}
+	if errors.Is(err, store.ErrCredentialChanged) { // a legacy upgrade already completed or was wiped
+		writeCredentialChanged(w)
+		return
+	}
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
+	}
+	if evidence.LegacyUpgrade != nil {
+		h.legacyUpgraded(r, user)
 	}
 	if err := h.store.ClearFailedLogins(user.ID, h.middleware.rateLimitIP(r)); err != nil {
 		log.Printf("clearing failed logins for %s: %v", user.ID, err)
@@ -657,7 +685,7 @@ func (h *AuthHandler) VerifyTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: &factorAt, FactorMethod: "totp"}, token.InteractionHash)
+	h.sessionAfterFactor(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: &factorAt, FactorMethod: "totp"}, token)
 }
 
 // VerifyRecoveryCode verifies a one-time recovery code and finishes login.
@@ -698,7 +726,7 @@ func (h *AuthHandler) VerifyRecoveryCode(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: &factorAt, FactorMethod: "recovery"}, token.InteractionHash)
+	h.sessionAfterFactor(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: &factorAt, FactorMethod: "recovery"}, token)
 }
 
 type PushPollRequest struct {
@@ -774,7 +802,7 @@ func (h *AuthHandler) FinishPushLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.audit.Observe("auth.mfa_push_approved", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: challenge.VerifiedAt, FactorMethod: "push"}, token.InteractionHash)
+	h.sessionAfterFactor(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: token.PrimaryAuthenticatedAt, FactorAuthenticatedAt: challenge.VerifiedAt, FactorMethod: "push"}, token)
 }
 
 type PushRespondRequest struct {

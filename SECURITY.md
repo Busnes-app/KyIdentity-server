@@ -228,7 +228,7 @@ Sealed with AES-256-GCM under a per-purpose key derived from `encryption.key`:
 - Mail (SMTP) settings
 - The KyRecovery API token
 
-Never held: passwords. Stored instead: OPAQUE registration records (`opaque_records`), which allow no offline guessing without the server's key. Hashed, not stored: session tokens (SHA-256), recovery codes (keyed HMAC). Accounts not yet upgraded may still hold a legacy Argon2id hash until the legacy upgrade path removes it.
+Never held: passwords. Stored instead: OPAQUE registration records (`opaque_records`), which allow no offline guessing without the server's key. Hashed, not stored: session tokens (SHA-256), recovery codes (keyed HMAC). Accounts from before OPAQUE that have not upgraded hold only a keyed verifier, `HMAC(K, H)` of their old Argon2id hash with K derived from the encryption key, until they upgrade or the window closes (`KYIDENTITY_LEGACY_PASSWORDS`, docs/UPGRADES-AND-RECOVERY.md#opaque-sign-in). Presenting `H` alone never signs in or upgrades an account: a second live proof (the account's factor, or a code mailed to its verified address) must pass, and the new record is stored with that session. This is the design's bounded exception (§4.2): during the window the server receives `H`, a value it already stored. Database copies made before the upgrade still hold unkeyed hashes and allow offline cracking until they expire.
 
 Not encrypted: account metadata (usernames, names, email addresses, roles, groups, status), client registrations, app assignments and the audit log. Anyone who can read the database file can read these.
 

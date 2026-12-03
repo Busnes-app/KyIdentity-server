@@ -52,6 +52,8 @@ type Server struct {
 	pow *auth.PoW
 	// opaque answers OPAQUE registration and sign-in; keys come from the encryption key.
 	opaque *opaque.Server
+	// legacy is the self-hosted legacy upgrade (legacy_handlers.go).
+	legacy *legacyUpgrades
 }
 
 func NewServer(
@@ -84,6 +86,7 @@ func NewServer(
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 	}
 
+	srv.legacy = newLegacyUpgrades(cfg.EncryptionKey, srv.mailSource)
 	op, err := opaque.NewServer(cfg.EncryptionKey)
 	if err != nil {
 		panic(err) // config refuses a short encryption key before this runs
@@ -138,6 +141,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	authH := NewAuthHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.SecureCookies)
+	authH.legacy = s.legacy
 	devH := NewDeviceHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.IssuerURL)
 	devH.multiTenant = s.cfg.Tenancy == "multi"
 	adminH := NewAdminHandler(s.store, s.syncEngine, s.audit, s.middleware, s.cfg.IssuerURL)
@@ -194,6 +198,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) })))))
 	// Its own bucket, sized for an office's 9 am: a finish spends a handle only start mints.
 	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
+	// The self-hosted legacy upgrade (design §4.3): 404 unless the window is open.
+	mux.Handle("POST /api/auth/opaque/legacy/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyFinish(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/legacy/upgrade", s.middleware.RateLimit("legacy_upgrade", 10, 0.2)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyUpgrade(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/legacy/verify", s.middleware.RateLimit("legacy_verify", 10, 0.2)(preAuth(http.HandlerFunc(authH.LegacyVerify))))
 	s.addOpaqueRegisterRoutes(mux, preAuth, s.opaqueAuthorities(onboardH))
 	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
 	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))

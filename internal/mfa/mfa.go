@@ -810,6 +810,12 @@ func (e *Engine) IssueMFAToken(userID, challengeID string, primaryAt time.Time) 
 // non-empty provenCredential (store.CredentialStamp) refuses the token (store.ErrNotFound)
 // once the account has another credential or is no longer active.
 func (e *Engine) IssueMFATokenForInteraction(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential string) (string, error) {
+	return e.IssueUpgradeMFAToken(userID, challengeID, primaryAt, interactionHash, provenCredential, "")
+}
+
+// IssueUpgradeMFAToken is IssueMFATokenForInteraction carrying a sealed pending legacy
+// upgrade (upgrade, "" for none): the second factor it funds completes that upgrade.
+func (e *Engine) IssueUpgradeMFAToken(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential, upgrade string) (string, error) {
 	raw, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		return "", err
@@ -824,6 +830,7 @@ func (e *Engine) IssueMFATokenForInteraction(userID, challengeID string, primary
 		TokenHash:              crypto.HashSHA256(raw),
 		ChallengeID:            challengeID,
 		ExpiresAt:              time.Now().UTC().Add(MFATokenTTL),
+		LegacyUpgrade:          upgrade,
 	}
 	if err := e.store.CreateMFAToken(token); err != nil {
 		return "", err
