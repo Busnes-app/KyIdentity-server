@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { AlertCircle } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
@@ -137,10 +137,9 @@ function FactorStep({ onDone }: { onDone: (completed: boolean) => void }) {
   const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
   const [digits, setDigits] = useState('');
   const enrolled = useRef(false);
-  const canvas = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    if (pairing && canvas.current) void QRCode.toCanvas(canvas.current, pairing.qr, { width: 200, margin: 1 });
+  // Drawn on every mount: the canvas comes back after a failed approval.
+  const drawQR = useCallback((el: HTMLCanvasElement | null) => {
+    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 200, margin: 1 });
   }, [pairing]);
 
   // Registration, then a fresh user-verified assertion: only the second makes it the factor.
@@ -183,7 +182,7 @@ function FactorStep({ onDone }: { onDone: (completed: boolean) => void }) {
       ) : pairing ? (
         <>
           <p className="ky-auth-note">In KyAuth, scan this code or enter PIN <strong>{pairing.pin}</strong>.</p>
-          <canvas ref={canvas} aria-label="KyAuth pairing code" />
+          <canvas ref={drawQR} aria-label="KyAuth pairing code" />
           <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void approve()}>I’ve paired KyAuth</button>
           <button type="button" className="secondary-btn" disabled={busy} onClick={() => setPairing(undefined)}>Back</button>
         </>

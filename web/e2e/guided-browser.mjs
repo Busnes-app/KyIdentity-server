@@ -171,6 +171,11 @@ for (const hosted of [false, true]) {
   // 3. Passkey: registered, then a fresh user-verified assertion.
   await p.waitFor(p.text('Add a second factor'), 'the factor step');
   await p.capture(`${brand}-4-factor`);
+  // KyAuth pairing shows a drawn QR code and its PIN; Back returns to the choice.
+  await p.click('Use KyAuth');
+  await p.waitFor(`(() => { const c = document.querySelector('canvas'); return !!c && c.width > 0 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v < 128); })()`, 'the pairing QR code');
+  await p.capture(`${brand}-4-kyauth`);
+  await p.click('Back');
   await p.click('Use a passkey');
 
   // 4. Emergency Kit: a wrong key is refused in the browser and nothing is posted.
