@@ -91,7 +91,10 @@ func (s *Server) opaqueAuthorities(onboardH *OnboardingHandler) map[string]opaqu
 	return map[string]opaqueAuthority{"activation": link("activation", "activate"), "reset": link("reset", "reset"),
 		// Guided hosted signup (#363): the browser's onboarding grant sets the holder's first
 		// password; the holder stays pending until the remaining setup steps commit.
-		"onboarding_grant": {powPurpose: "activate", user: s.store.GuidedGrantUser, finish: s.finishGuidedRegistration}}
+		"onboarding_grant": {powPurpose: "activate", user: s.store.GuidedGrantUser, finish: s.finishGuidedRegistration},
+		// A guided holder's forgotten password (#347): only a reset ticket, from a verified
+		// recovery contact or a fresh passkey assertion, sets a new one.
+		"recovery_ticket": {powPurpose: "reset", user: s.store.RecoveryTicketUser, finish: s.finishRecoveryReset}}
 }
 
 // finishGuidedRegistration stores the holder's record and spends the grant in one

@@ -1,0 +1,82 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+// TestRecoverySendBudgets checks the owner's SMS caps (#347 decision 4): one a minute and
+// three a day per number, three a day per account, ten a day per source IP and IPv6 /64,
+// and 100 a UTC day overall, of which unauthenticated requests may use only 90.
+func TestRecoverySendBudgets(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	at := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	send := func(m RecoverySend) error {
+		t.Helper()
+		if m.Channel == "" {
+			m.Channel = "sms"
+		}
+		return s.recoveryWrite(func(tx *sql.Tx, _ time.Time) error { return reserveRecoverySendTx(tx, at, m) })
+	}
+	refused := func(name string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrRecoveryBudget) {
+			t.Fatalf("%s: %v, want the budget refusal", name, err)
+		}
+	}
+	ok := func(name string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	number := RecoverySend{User: "u1", Dest: "n1", Source: "s1"}
+	ok("first", send(number))
+	refused("same number within a minute", send(number))
+	for i := range 2 {
+		at = at.Add(2 * time.Minute)
+		ok(fmt.Sprint("number send ", i+2), send(RecoverySend{User: fmt.Sprint("other", i), Dest: "n1", Source: fmt.Sprint("src", i)}))
+	}
+	at = at.Add(2 * time.Minute)
+	refused("fourth to one number in a day", send(RecoverySend{User: "u9", Dest: "n1", Source: "s9"}))
+	ok("first for account", send(RecoverySend{User: "acct", Dest: "a1", Source: "s2"}))
+	ok("second for account", send(RecoverySend{User: "acct", Dest: "a2", Source: "s3"}))
+	ok("third for account", send(RecoverySend{User: "acct", Dest: "a3", Source: "s4"}))
+	refused("fourth for one account", send(RecoverySend{User: "acct", Dest: "a4", Source: "s5"}))
+	for i := range 10 {
+		ok("source", send(RecoverySend{User: fmt.Sprint("src-user", i), Dest: fmt.Sprint("src-dest", i), Source: "busy"}))
+	}
+	refused("eleventh from one source", send(RecoverySend{User: "x", Dest: "x", Source: "busy"}))
+	for i := range 10 {
+		ok("prefix", send(RecoverySend{User: fmt.Sprint("p-user", i), Dest: fmt.Sprint("p-dest", i), Source: fmt.Sprint("2001:db8::", i), Prefix: "2001:db8::/64"}))
+	}
+	refused("eleventh from one /64", send(RecoverySend{User: "y", Dest: "y", Source: "2001:db8::ff", Prefix: "2001:db8::/64"}))
+	// Email has its own global bound: SMS sends do not spend it.
+	ok("email", send(RecoverySend{Channel: "email", User: "e", Dest: "e", Source: "e"}))
+
+	// The UTC day so far holds 26 SMS rows; fill requests to 90.
+	if _, err := s.db.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at)
+ SELECT 'fill-'||n, 'sms', 'fill-'||n, 'fill-'||n, 'fill-'||n, '', FALSE, ? FROM (SELECT 1 AS n`+fillRows(62)+`) f`, at.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	ok("90th request", send(RecoverySend{User: "last", Dest: "last", Source: "last"}))
+	refused("91st request", send(RecoverySend{User: "late", Dest: "late", Source: "late"}))
+	for i := range 10 {
+		ok("notice", send(RecoverySend{User: fmt.Sprint("notice", i), Dest: fmt.Sprint("notice", i), Notice: true}))
+	}
+	refused("101st message", send(RecoverySend{User: "n", Dest: "n", Notice: true}))
+	at = at.Add(24 * time.Hour)
+	ok("next UTC day", send(RecoverySend{User: "late", Dest: "late", Source: "late"}))
+}
+
+func fillRows(n int) string {
+	out := ""
+	for i := 2; i <= n+1; i++ {
+		out += fmt.Sprintf(" UNION ALL SELECT %d", i)
+	}
+	return out
+}

@@ -193,6 +193,7 @@ func (s *Server) Serve(ln net.Listener) error {
 				return
 			case <-t.C:
 				s.sweepPoW()
+				s.deliverRecovery(ctx)
 			case now := <-spray.C:
 				s.refreshSpray(now)
 			}

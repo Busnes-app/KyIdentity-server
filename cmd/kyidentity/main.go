@@ -1298,6 +1298,7 @@ func purgeExpired(s *store.Store, now time.Time) error {
 		{"issued tokens", s.DeleteExpiredIssuedTokens},
 		{"device pairing tokens", s.DeleteExpiredDevicePairingTokens},
 		{"account tokens", s.DeleteExpiredAccountTokens},
+		{"recovery proofs and send budgets", s.DeleteExpiredRecoveryRows},
 		{"MFA challenges", s.DeleteExpiredMFAChallenges},
 		{"WebAuthn challenges", s.DeleteExpiredWebAuthnChallenges},
 		{"step-up tokens", s.DeleteExpiredStepUpTokens},

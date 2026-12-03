@@ -64,6 +64,7 @@ var replicaShared = map[string]string{
 	"PoWSpray":                   "KYIDENTITY_POW_SPRAY",
 	"LegacyMode":                 "KYIDENTITY_LEGACY_PASSWORDS",
 	"LegacyUntil":                "KYIDENTITY_LEGACY_PASSWORD_UNTIL",
+	"SMSSender":                  "KYIDENTITY_SMS_SENDER",
 }
 
 // Proxy trust, PlatformEventsURL and HostedSMTP are compared only in multi-tenant mode.

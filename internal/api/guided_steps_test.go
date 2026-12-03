@@ -1,0 +1,486 @@
+package api
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/sms"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
+)
+
+// guidedBrowser is the onboarding page: it holds the setup cookie and CSRF token and
+// adopts each rotated credential.
+type guidedBrowser struct {
+	t           *testing.T
+	ps          *platformSuite
+	setup, csrf string
+	address     string
+	org         map[string]any
+}
+
+func (b *guidedBrowser) post(path string, body any) *httptest.ResponseRecorder {
+	b.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/onboarding/"+path, bytes.NewReader(raw))
+	r.RemoteAddr = "192.0.2.50:1234"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", b.ps.srv.cfg.Origin)
+	r.Header.Set("X-CSRF-Token", b.csrf)
+	r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: b.csrf})
+	r.AddCookie(&http.Cookie{Name: guidedCookie, Value: b.setup})
+	w := httptest.NewRecorder()
+	b.ps.srv.httpServer.Handler.ServeHTTP(w, r)
+	for _, c := range w.Result().Cookies() {
+		if c.Name == guidedCookie {
+			b.setup = c.Value
+		}
+	}
+	var out struct {
+		CSRF string `json:"csrfToken"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &out) == nil && out.CSRF != "" {
+		b.csrf = out.CSRF
+	}
+	return w
+}
+
+func (b *guidedBrowser) must(path string, body any) map[string]any {
+	b.t.Helper()
+	w := b.post(path, body)
+	var out map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+		b.t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+	}
+	return out
+}
+
+func (b *guidedBrowser) status() *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/api/onboarding/status", nil)
+	r.AddCookie(&http.Cookie{Name: guidedCookie, Value: b.setup})
+	w := httptest.NewRecorder()
+	b.ps.srv.httpServer.Handler.ServeHTTP(w, r)
+	var out struct {
+		CSRF string `json:"csrfToken"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &out) == nil && out.CSRF != "" {
+		b.csrf = out.CSRF
+	}
+	return w
+}
+
+// newGuidedSuite is a multi-tenant server whose recovery mail and SMS land in memory.
+func newGuidedSuite(t *testing.T) (*platformSuite, *sms.Sink) {
+	ps := newPlatformSuite(t)
+	ps.noMail = true
+	sink := &sms.Sink{}
+	ps.srv.sms, ps.srv.smsSink = sink, sink
+	ps.srv.recoveryMail = func() (func(to, subject, body string) error, error) {
+		return func(to, subject, body string) error {
+			ps.mu.Lock()
+			defer ps.mu.Unlock()
+			ps.mail = append(ps.mail, sentMail{to, subject, body})
+			return nil
+		}, nil
+	}
+	return ps, sink
+}
+
+// startGuided reserves a guided org and sets its password over OPAQUE.
+func startGuided(t *testing.T, ps *platformSuite, name string) *guidedBrowser {
+	t.Helper()
+	address := name + "@mail.example.test"
+	grant, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := orgBody(name, address, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"onboarding_grant_hash":%q,"onboarding_deadline":%d`,
+		address, crypto.HashSHA256(grant), time.Now().Add(25*time.Minute).Unix()))
+	status, org, out := ps.call(ps.billing, http.MethodPost, "/platform/v1/orgs/onboarding", "create-"+name, body)
+	if status != http.StatusCreated {
+		t.Fatalf("create guided: %d %s", status, out)
+	}
+	w := redeemLink(t, ps.srv, "onboarding_grant", grant, "first chosen phrase for "+name)
+	b := &guidedBrowser{t: t, ps: ps, address: address, org: org}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == guidedCookie {
+			b.setup = c.Value
+		}
+	}
+	if w.Code != http.StatusOK || b.setup == "" {
+		t.Fatalf("register/finish: %d %s", w.Code, w.Body)
+	}
+	if w := b.status(); w.Code != http.StatusOK {
+		t.Fatalf("status: %d %s", w.Code, w.Body)
+	}
+	return b
+}
+
+// smsSeen counts the sink messages a test already read, per sink and number.
+var smsSeen = map[string]int{}
+
+var sixDigits = regexp.MustCompile(`\b\d{6}\b`)
+
+// waitMessage drains the queue until a message to `to` arrives and returns its body.
+func waitMessage(t *testing.T, ps *platformSuite, sink *sms.Sink, to string) string {
+	t.Helper()
+	for range 50 {
+		ps.srv.deliverRecovery(t.Context())
+		ps.mu.Lock()
+		for i := len(ps.mail) - 1; i >= 0; i-- {
+			if ps.mail[i].to == to {
+				body := ps.mail[i].body
+				ps.mail = append(ps.mail[:i], ps.mail[i+1:]...)
+				ps.mu.Unlock()
+				return body
+			}
+		}
+		ps.mu.Unlock()
+		if msgs, key := sink.Messages(to), fmt.Sprintf("%p %s", sink, to); len(msgs) > smsSeen[key] {
+			smsSeen[key] = len(msgs)
+			return msgs[len(msgs)-1].Body
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no message to %s", to)
+	return ""
+}
+
+func (b *guidedBrowser) verifyContact(sink *sms.Sink, kind, contact, to string) {
+	b.t.Helper()
+	b.must("recovery/start", map[string]string{"kind": kind, "contact": contact})
+	code := sixDigits.FindString(waitMessage(b.t, b.ps, sink, to))
+	wrong := fmt.Sprintf("%06d", (atoi(code)+1)%1000000)
+	if w := b.post("recovery/verify", map[string]string{"code": wrong}); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "proof_rejected") {
+		b.t.Fatalf("wrong code: %d %s", w.Code, w.Body)
+	}
+	b.must("recovery/verify", map[string]string{"code": code})
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, c := range s {
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+// enrolPasskey registers a passkey through the guided routes, then proves it with a fresh
+// user-verified assertion.
+func (b *guidedBrowser) enrolPasskey(a *testAuthenticator) {
+	b.t.Helper()
+	var reg beginRegistrationResponse
+	raw, _ := json.Marshal(b.must("passkey/begin", map[string]any{}))
+	_ = json.Unmarshal(raw, &reg)
+	b.must("passkey/finish", map[string]string{"credentialId": a.credID, "attestationObject": a.attestationObject(b.t, reg.RPID, 0x41|0x04),
+		"clientDataJSON": b64(a.clientData(b.t, "webauthn.create", reg.Challenge, b.ps.srv.cfg.Origin))})
+	b.assert(a, 0x01|0x04, http.StatusOK)
+}
+
+func (b *guidedBrowser) assert(a *testAuthenticator, flags byte, want int) {
+	b.t.Helper()
+	var login beginLoginResponse
+	raw, _ := json.Marshal(b.must("passkey/assert/begin", map[string]any{}))
+	_ = json.Unmarshal(raw, &login)
+	a.signCount++
+	data := a.authData(login.RPID, flags)
+	client := a.clientData(b.t, "webauthn.get", login.Challenge, b.ps.srv.cfg.Origin)
+	if w := b.post("passkey/assert/finish", map[string]string{"credentialId": a.credID, "authenticatorData": b64(data),
+		"clientDataJSON": b64(client), "signature": a.sign(b.t, data, client)}); w.Code != want {
+		b.t.Fatalf("assertion: %d %s", w.Code, w.Body)
+	}
+}
+
+func keyringBody(user, org string) map[string]any {
+	sealed := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 60))
+	return map[string]any{"keyring_version": uuid.NewString(), "org_id": org, "user_id": user,
+		"device":   map[string]string{"id": uuid.NewString(), "kind": "device", "sealed": sealed, "device_hash": strings.Repeat("ab", 32)},
+		"recovery": map[string]string{"id": uuid.NewString(), "kind": "recovery", "sealed": sealed}}
+}
+
+func (b *guidedBrowser) holder() *store.User {
+	b.t.Helper()
+	u, err := b.ps.db.GetUserByEmail(b.address)
+	if err != nil || u == nil {
+		b.t.Fatal("holder missing", err)
+	}
+	return u
+}
+
+// TestGuidedOnboardingEndToEnd drives every build B step over HTTP: password (OPAQUE),
+// verified recovery email, passkey with a fresh assertion, keyring and Emergency Kit
+// wrappers. Completion fires org.onboarding_completed, which a billing stand-in receives
+// signed. Then both reset routes set a new password through a reset ticket.
+func TestGuidedOnboardingEndToEnd(t *testing.T) {
+	ps, sink := newGuidedSuite(t)
+	b := startGuided(t, ps, "journey")
+	u := b.holder()
+	org := b.org["id"].(string)
+
+	// Every step needs this origin and the CSRF token bound to the current setup credential.
+	for name, mutate := range map[string]func(*http.Request){
+		"foreign origin": func(r *http.Request) { r.Header.Set("Origin", "https://billing.example.test") },
+		"unbound csrf": func(r *http.Request) {
+			r.Header.Set("X-CSRF-Token", "s.forged")
+			r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: "s.forged"})
+		},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/api/onboarding/passkey/begin", strings.NewReader(`{}`))
+		r.Header.Set("Origin", ps.srv.cfg.Origin)
+		r.Header.Set("X-CSRF-Token", b.csrf)
+		r.AddCookie(&http.Cookie{Name: guidedCookie, Value: b.setup})
+		mutate(r)
+		if r.Header.Get("X-CSRF-Token") == b.csrf {
+			r.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: b.csrf})
+		}
+		w := httptest.NewRecorder()
+		ps.srv.httpServer.Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	// The keyring is the last step: never before the contact and factor.
+	if w := b.post("keyring", keyringBody(u.ID, org)); w.Code != http.StatusConflict {
+		t.Fatalf("keyring first: %d %s", w.Code, w.Body)
+	}
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO proved_domains(domain,first_proved_at) VALUES('hosted-customer.example.org',1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []string{"x@zentri.me", "x@krotrimail.com", "x@mail.krotri.com", "x@Zentrimail.com", "x@mail.example.test",
+		"x@team.hosted-customer.example.org", "not an address", "Name <x@outside.example.org>"} {
+		if w := b.post("recovery/start", map[string]string{"kind": "email", "contact": refused}); w.Code != http.StatusBadRequest {
+			t.Errorf("recovery email %q: %d %s", refused, w.Code, w.Body)
+		}
+	}
+	b.verifyContact(sink, "email", "Alt@Outside.Example.org", "alt@outside.example.org")
+	a := newTestAuthenticator(t, "Z3VpZGVkLWpvdXJuZXk")
+	// A passkey without user verification is no factor.
+	var reg beginRegistrationResponse
+	raw, _ := json.Marshal(b.must("passkey/begin", map[string]any{}))
+	_ = json.Unmarshal(raw, &reg)
+	if w := b.post("passkey/finish", map[string]string{"credentialId": a.credID, "attestationObject": a.attestationObject(t, reg.RPID, 0x41),
+		"clientDataJSON": b64(a.clientData(t, "webauthn.create", reg.Challenge, ps.srv.cfg.Origin))}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unverified passkey: %d %s", w.Code, w.Body)
+	}
+	b.enrolPasskey(a)
+	b.assert(a, 0x01, http.StatusUnauthorized) // no user verification, no proof
+	if got := count(t, ps, `SELECT COUNT(*) FROM users WHERE id=? AND guided_factor_bit=4 AND pending`, u.ID); got != 1 {
+		t.Fatal("passkey not recorded as the factor")
+	}
+	_, before, _ := ps.call(ps.billing, http.MethodGet, "/platform/v1/orgs/"+org, "", "")
+	if before["onboarding_completed_at"] != nil {
+		t.Fatal("completed before the keyring")
+	}
+	done := b.must("keyring", keyringBody(u.ID, org))
+	if done["completed"] != true {
+		t.Fatalf("keyring did not complete onboarding: %v", done)
+	}
+	if w := b.status(); w.Code != http.StatusUnauthorized {
+		t.Fatalf("setup credential outlived completion: %d", w.Code)
+	}
+	_, completed, _ := ps.call(ps.billing, http.MethodGet, "/platform/v1/orgs/"+org, "", "")
+	verifyGuidedEvent(t, ps, completed)
+	if h := b.holder(); h.Pending || h.Status != "active" {
+		t.Fatalf("holder not active after completion: %+v", h)
+	}
+
+	// Forgotten password by the verified email: an unknown contact gets the same answer
+	// and no message; the right one gets a link, which buys a ticket, which OPAQUE spends.
+	start := func(kind, contact string) {
+		t.Helper()
+		w := anonPostFrom(t, ps.srv, "192.0.2.60", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": kind, "contact": contact})
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "If those details match") {
+			t.Fatalf("recovery start: %d %s", w.Code, w.Body)
+		}
+	}
+	start("email", "someone@outside.example.org")
+	start("sms", "+1 202 555 0143")
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND purpose='reset'`, u.ID); n != 0 {
+		t.Fatalf("an unverified contact got %d reset proofs", n)
+	}
+	cooldown(t, ps)
+	start("email", "ALT@outside.example.org")
+	link := regexp.MustCompile(`/recover#token=([0-9a-f]{64})`).FindStringSubmatch(waitMessage(t, ps, sink, "alt@outside.example.org"))
+	if link == nil {
+		t.Fatal("reset mail carried no link")
+	}
+	redeem := func(body map[string]string) string {
+		t.Helper()
+		w := anonPostFrom(t, ps.srv, "192.0.2.61", "/api/auth/recovery/redeem", body)
+		var out struct{ Ticket string }
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.Ticket
+	}
+	ticket := redeem(map[string]string{"token": link[1]})
+	if ticket == "" || redeem(map[string]string{"token": link[1]}) != "" {
+		t.Fatal("reset link did not buy exactly one ticket")
+	}
+	wrappers := count(t, ps, `SELECT COUNT(*) FROM keyring_wrappers WHERE user_id=?`, u.ID)
+	session := newSessionFor(t, ps.db, b.holder())
+	if w := redeemLink(t, ps.srv, "recovery_ticket", ticket, "second chosen phrase"); w.Code != http.StatusOK {
+		t.Fatalf("reset register: %d %s", w.Code, w.Body)
+	}
+	if w := redeemLink(t, ps.srv, "recovery_ticket", ticket, "third chosen phrase"); w.Code != http.StatusBadRequest {
+		t.Fatalf("ticket replay: %d %s", w.Code, w.Body)
+	}
+	if _, version, err := ps.db.OpaqueRecord(u.ID); err != nil || version != 2 {
+		t.Fatalf("reset record version %d: %v", version, err)
+	}
+	if s, _ := ps.db.GetSessionByTokenHash(crypto.HashSHA256(session), time.Hour); s != nil {
+		t.Fatal("reset left a session alive")
+	}
+	if count(t, ps, `SELECT COUNT(*) FROM keyring_wrappers WHERE user_id=?`, u.ID) != wrappers || count(t, ps, `SELECT COUNT(*) FROM webauthn_credentials WHERE user_id=?`, u.ID) != 1 {
+		t.Fatal("reset touched factors or wrappers")
+	}
+	if notice := waitMessage(t, ps, sink, "alt@outside.example.org"); !strings.Contains(notice, "was just reset") || strings.Contains(notice, "token") {
+		t.Fatalf("reset notice: %q", notice)
+	}
+
+	// A passkey and a fresh, user-verified assertion buy a ticket; without verification, none.
+	passkeyTicket := func(flags byte) string {
+		t.Helper()
+		var login beginLoginResponse
+		w := anonPostFrom(t, ps.srv, "192.0.2.62", "/api/auth/recovery/passkey/begin", map[string]string{"address": b.address})
+		_ = json.Unmarshal(w.Body.Bytes(), &login)
+		a.signCount++
+		data := a.authData(login.RPID, flags)
+		client := a.clientData(t, "webauthn.get", login.Challenge, ps.srv.cfg.Origin)
+		w = anonPostFrom(t, ps.srv, "192.0.2.62", "/api/auth/recovery/passkey/finish", map[string]string{"address": b.address, "credentialId": a.credID,
+			"authenticatorData": b64(data), "clientDataJSON": b64(client), "signature": a.sign(t, data, client), "userHandle": b64([]byte(u.ID))})
+		var out struct{ Ticket string }
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.Ticket
+	}
+	if passkeyTicket(0x01) != "" {
+		t.Fatal("an assertion without user verification bought a ticket")
+	}
+	if w := redeemLink(t, ps.srv, "recovery_ticket", passkeyTicket(0x01|0x04), "fourth chosen phrase"); w.Code != http.StatusOK {
+		t.Fatalf("passkey reset: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestGuidedSMSAndKyAuth: a US mobile verified by an SMS code through the sink, KyAuth as
+// the factor through number matching, and KyAuth alone cannot reset the password.
+func TestGuidedSMSAndKyAuth(t *testing.T) {
+	ps, sink := newGuidedSuite(t)
+	b := startGuided(t, ps, "kyauth")
+	u := b.holder()
+	for _, refused := range []string{"+44 20 7946 0018", "416 555 0100", "+1 800 555 0100", "202 155 0100", "12025550100x"} {
+		if w := b.post("recovery/start", map[string]string{"kind": "sms", "contact": refused}); w.Code != http.StatusBadRequest {
+			t.Errorf("sms %q: %d %s", refused, w.Code, w.Body)
+		}
+	}
+	// Five wrong codes spend the proof: the right one no longer verifies.
+	b.must("recovery/start", map[string]string{"kind": "sms", "contact": "2025550143"})
+	code := sixDigits.FindString(waitMessage(t, ps, sink, "+12025550143"))
+	for range store.RecoveryMaxAttempts {
+		b.post("recovery/verify", map[string]string{"code": fmt.Sprintf("%06d", (atoi(code)+1)%1000000)})
+	}
+	if w := b.post("recovery/verify", map[string]string{"code": code}); w.Code != http.StatusBadRequest {
+		t.Fatalf("right code after five wrong ones: %d %s", w.Code, w.Body)
+	}
+	cooldown(t, ps)
+	b.verifyContact(sink, "sms", "(202) 555-0143", "+12025550143")
+
+	pair := b.must("kyauth/pair", map[string]any{})
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	w := anonPost(t, ps.srv, "/api/notifications/native/register", map[string]string{"pairingToken": pair["pairingToken"].(string),
+		"deviceName": "phone", "deviceIdentifier": "phone-1", "platform": "android", "publicKey": base64.StdEncoding.EncodeToString(der), "pushToken": "fcm-token"})
+	var reg struct{ DeviceID string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reg) != nil {
+		t.Fatalf("pair: %d %s", w.Code, w.Body)
+	}
+	ch := b.must("kyauth/challenge", map[string]any{})
+	id := ch["challengeId"].(string)
+	if w := b.post("kyauth/finish", map[string]string{"challengeId": id}); w.Code != http.StatusBadRequest {
+		t.Fatalf("unanswered push accepted: %d %s", w.Code, w.Body)
+	}
+	pc, err := ps.db.GetMFAChallenge(id)
+	if err != nil || pc == nil {
+		t.Fatal(err)
+	}
+	approval := map[string]any{"challengeId": id, "deviceId": reg.DeviceID, "selectedDigits": ch["matchDigits"], "approve": true,
+		"signature": signPush(t, key, reg.DeviceID, pc, ps.srv.cfg.Origin, true, ch["matchDigits"].(string))}
+	if w := anonPost(t, ps.srv, "/api/mfa/push/respond", approval); w.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", w.Code, w.Body)
+	}
+	b.must("kyauth/finish", map[string]string{"challengeId": id})
+	if w := b.post("kyauth/finish", map[string]string{"challengeId": id}); w.Code != http.StatusBadRequest {
+		t.Fatalf("push approval replayed: %d %s", w.Code, w.Body)
+	}
+	if done := b.must("keyring", keyringBody(u.ID, b.org["id"].(string))); done["completed"] != true {
+		t.Fatalf("KyAuth onboarding did not complete: %v", done)
+	}
+	// KyAuth is no reset credential: no passkey, so the passkey route issues nothing.
+	w = anonPostFrom(t, ps.srv, "192.0.2.70", "/api/auth/recovery/passkey/begin", map[string]string{"address": b.address})
+	var login beginLoginResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &login)
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND purpose='ticket'`, u.ID); n != 0 {
+		t.Fatal("KyAuth holder holds a reset ticket")
+	}
+	// The SMS route resets with a code to the verified number.
+	cooldown(t, ps)
+	anonPostFrom(t, ps.srv, "192.0.2.71", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": "202-555-0143"})
+	code = sixDigits.FindString(waitMessage(t, ps, sink, "+12025550143"))
+	w = anonPostFrom(t, ps.srv, "192.0.2.71", "/api/auth/recovery/redeem", map[string]string{"address": b.address, "code": code})
+	var out struct{ Ticket string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Ticket == "" {
+		t.Fatalf("sms redeem: %d %s", w.Code, w.Body)
+	}
+	if w := redeemLink(t, ps.srv, "recovery_ticket", out.Ticket, "kyauth holder new phrase"); w.Code != http.StatusOK {
+		t.Fatalf("sms reset: %d %s", w.Code, w.Body)
+	}
+}
+
+func rawDB(t *testing.T, ps *platformSuite) *sql.DB {
+	t.Helper()
+	db, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func count(t *testing.T, ps *platformSuite, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := rawDB(t, ps).QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func newSessionFor(t *testing.T, db *store.Store, u *store.User) string {
+	t.Helper()
+	return newSession(t, db, u, time.Now().UTC().Add(time.Hour))
+}
+
+// cooldown ages the send ledger past the per-number one-minute cooldown.
+func cooldown(t *testing.T, ps *platformSuite) {
+	t.Helper()
+	if _, err := rawDB(t, ps).Exec(`UPDATE recovery_sends SET at=at-120`); err != nil {
+		t.Fatal(err)
+	}
+}

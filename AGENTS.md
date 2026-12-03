@@ -276,6 +276,18 @@ kit facts commit with the outbox event. `TestGuidedHostedSetup` and
 the hook, and `TestGuidedCompletionRequiresEveryStep` the later proofs with test-only
 fixtures. Keep admission closed; the legacy activation and expiry clock belongs only to the
 passkey-first lane.
+Build B (`internal/api/guided_onboarding.go`, `internal/api/recovery.go`, `internal/store/recovery.go`,
+migration 37) adds the later steps. Each goes through `Store.ApplyGuidedSetupStep`, which
+checks the step, tries completion and rotates the setup credential in one write. A step
+returning `ErrProofRejected` commits the spent attempt. The order is contact, then factor,
+then keyring, and the keyring step completes onboarding (`ErrGuidedOrder` refuses it
+earlier). The store never sees a contact, code or link: callers pass sealed values, keyed
+digests (`recoveryDigest`) and code MACs. Send budgets (`reserveRecoverySendTx`) run under
+the global writer lock. A reset ticket is the only `recovery_ticket` authority; it comes
+from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
+`KYIDENTITY_SMS_SENDER=sink` is test-only (`loadSMSSender`). `TestGuidedOnboardingEndToEnd`
+and `TestGuidedSMSAndKyAuth` drive every step and both resets over HTTP, and
+`TestRecoverySendBudgets` checks the owner's caps.
 
 # Ponytail, lazy senior dev mode
 

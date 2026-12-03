@@ -134,7 +134,7 @@ func writeGuidedRefusal(w http.ResponseWriter, err error) {
 }
 
 func completeFixtureGuidedSetup(ctx context.Context, db *store.Store, setup string) error {
-	complete, err := db.ApplyGuidedSetupStep(ctx, setup, func(tx *sql.Tx, now time.Time, org store.OrgID, user string) error {
+	complete, _, err := db.ApplyGuidedSetupStep(ctx, setup, func(tx *sql.Tx, now time.Time, org store.OrgID, user string) error {
 		q := []struct {
 			sql  string
 			args []any
