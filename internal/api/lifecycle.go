@@ -169,7 +169,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go s.middleware.sweepLimitersEvery(ctx, time.Minute)
-	if s.domains.multi && s.cfg.DomainResolver != "" {
+	if s.domains.multi {
 		go func() {
 			t := time.NewTicker(time.Hour)
 			defer t.Stop()
