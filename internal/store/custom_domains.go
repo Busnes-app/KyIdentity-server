@@ -625,7 +625,7 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 		if !matched {
 			return nil, nil
 		}
-		if _, err := tx.Exec(`UPDATE org_domains SET state='verified',release_at=NULL,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
+		if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='verified',release_at=NULL,miss_at=NULL,temp_since=NULL WHERE org_id=? AND id=?`, org, id); err != nil {
 			return nil, err
 		}
 		return nil, domainAudit(tx, org, id, "custom_domain.release_cancelled", nil, map[string]any{"domain": r.domain}, now)

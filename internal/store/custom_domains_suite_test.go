@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 )
 
 // bound adds and proves domain for the org; the fixture's DNS answers with its token.
@@ -197,5 +198,27 @@ func TestCustomDomainProvedSurvivesErasure(t *testing.T) {
 	}
 	if got, err := f.s.EmailOnCustomDomain("bob@acme.com"); err != nil || !got {
 		t.Fatalf("erasure restored reset eligibility: %v %v", got, err)
+	}
+}
+
+// Cancelling a release is a state change KyPost must see.
+func TestCustomDomainReleaseCancelRaisesRevision(t *testing.T) {
+	f := newDomainFixture(t)
+	a, ah := f.org("cancel-a")
+	b, bh := f.org("cancel-b")
+	da := f.bound(a, ah, "cancel.com")
+	db := f.mustAdd(b, bh, "cancel.com")
+	f.dns.set(db.RecordName, db.RecordText)
+	f.verify(b, bh, db)
+	var before, after int64
+	f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE id=?`, da.ID).Scan(&before)
+	f.dns.set(db.RecordName, db.RecordText, da.RecordText)
+	f.backdate(a, da.ID, "checked_at", 2*time.Hour)
+	if _, err := f.s.RecheckDomains(context.Background(), f.dns.lookup, 10); err != nil || f.state(a, da.ID) != DomainVerified {
+		t.Fatalf("release not cancelled: %s %v", f.state(a, da.ID), err)
+	}
+	f.s.db.QueryRow(`SELECT revision FROM org_domains WHERE id=?`, da.ID).Scan(&after)
+	if after <= before {
+		t.Fatalf("cancelled release did not raise the revision: %d -> %d", before, after)
 	}
 }
