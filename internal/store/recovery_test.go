@@ -73,6 +73,74 @@ func TestRecoverySendBudgets(t *testing.T) {
 	ok("next UTC day", send(RecoverySend{User: "late", Dest: "late", Source: "late"}))
 }
 
+func TestPostgresRecoveryDeliverySkipsGlobalLock(t *testing.T) {
+	requirePostgres(t)
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	m := RecoveryMessage{ID: "queued", Channel: "email", User: u.ID, Dest: "d", Sealed: "s", Expires: time.Now().Add(time.Hour)}
+	if err := s.inTx(func(tx *sql.Tx) error { return queueRecoveryMessageTx(tx, time.Now(), m) }); err != nil {
+		t.Fatal(err)
+	}
+	before := lockAttempts()
+	msgs, err := s.DueRecoveryMessages("email", 1)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("claim: %v, %v", msgs, err)
+	}
+	if err := s.RecoveryMessageSent(m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := lockAttempts()["global"] - before["global"]; n != 0 {
+		t.Fatalf("delivery took %d global writer locks", n)
+	}
+	before = lockAttempts()
+	if _, err := s.DueRecoveryMessages("email", 1); err != nil {
+		t.Fatal(err)
+	}
+	for scope, n := range lockAttempts() {
+		if n != before[scope] {
+			t.Fatalf("idle delivery took a %s writer lock", scope)
+		}
+	}
+	before = lockAttempts()
+	if err := s.ReserveRecoveryNotice(RecoveryMessage{ID: "notice", Channel: "sms", User: u.ID, Dest: "d", Notice: true}); err != nil {
+		t.Fatal(err)
+	}
+	if lockAttempts()["global"] == before["global"] {
+		t.Fatal("send budget lost its global writer lock")
+	}
+}
+
+func TestRecoveryClaimsAcrossReplicas(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	for i := range 20 {
+		m := RecoveryMessage{ID: fmt.Sprint(i), Channel: "email", User: u.ID, Dest: "d", Sealed: "s", Expires: time.Now().Add(time.Hour)}
+		if err := s.inTx(func(tx *sql.Tx) error { return queueRecoveryMessageTx(tx, time.Now(), m) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	for _, msgs := range race(replicasOf(t, s, 3), 10, func(_ int, h *Store) []RecoveryMessage {
+		msgs, err := h.DueRecoveryMessages("email", 1)
+		if err != nil {
+			t.Error(err)
+		}
+		return msgs
+	}) {
+		for _, m := range msgs {
+			if seen[m.ID] {
+				t.Fatalf("message %s claimed twice", m.ID)
+			}
+			seen[m.ID] = true
+		}
+	}
+	if len(seen) != 20 {
+		t.Fatalf("claimed %d of 20 messages", len(seen))
+	}
+}
+
 func fillRows(n int) string {
 	out := ""
 	for i := 2; i <= n+1; i++ {
@@ -103,7 +171,11 @@ func TestRecoveryNoticeRetryKeepsItsReservation(t *testing.T) {
 func TestEndingRecoveryDropsUnsentMessages(t *testing.T) {
 	for name, end := range map[string]func(*sql.Tx, *User) error{
 		"password change": func(tx *sql.Tx, u *User) error {
-			return putOpaqueRecordTx(tx, DefaultOrgID, u.ID, 1, 0, []byte("record"), time.Now().UTC())
+			var next int64
+			if err := tx.QueryRow(`SELECT credential_version+1 FROM users WHERE org_id=? AND id=?`, DefaultOrgID, u.ID).Scan(&next); err != nil {
+				return err
+			}
+			return putOpaqueRecordTx(tx, DefaultOrgID, u.ID, 1, next, []byte("record"), time.Now().UTC())
 		},
 		"revoked access": func(tx *sql.Tx, u *User) error { return revokeUserAccessTx(tx, u.ID, time.Now().UTC()) },
 	} {

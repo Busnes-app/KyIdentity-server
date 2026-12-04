@@ -254,15 +254,21 @@ func (s *Store) EvaluateAlerts(now time.Time) error {
 // a whole window, so retention can reclaim them and a later burst opens a fresh alert.
 // Resolution is not mailed: a quiet attacker is not news.
 func (s *Store) resolveQuietLoginAlerts(now time.Time, settings AlertSettings) error {
+	if live, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule='login_failures' AND status<>'resolved')`); err != nil || !live {
+		return err
+	}
 	since := now.Add(-time.Duration(settings.LoginFailureWindowSeconds) * time.Second)
-	_, err := s.db.Exec(`UPDATE alerts SET status='resolved', resolved_at=?, last_seen=? WHERE rule='login_failures' AND status<>'resolved'
+	_, err := s.db.ExecContext(alertScope, `UPDATE alerts SET status='resolved', resolved_at=?, last_seen=? WHERE rule='login_failures' AND status<>'resolved'
  AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.action='auth.login' AND e.outcome<>'success' AND e.created_at>?
  AND (alerts.key='many-sources' OR e.target_id=alerts.key OR e.ip_address=alerts.key))`, now, now, since)
 	return err
 }
 
 func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error) {
-	tx, err := s.db.Begin()
+	if queued, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alert_queue)`); err != nil || !queued {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(alertScope, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -290,6 +296,7 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	done := make([]any, 0, len(events))
 	for _, e := range events {
 		spec, err := classifyTx(tx, e, settings, now)
 		if err != nil {
@@ -314,13 +321,14 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 				return 0, err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM alert_queue WHERE event_id=?`, e.id); err != nil {
+		done = append(done, e.id)
+	}
+	// One delete for the batch. A queue row whose event retention trimmed goes with it:
+	// both backends enforce the foreign key's cascade.
+	if len(done) > 0 {
+		if _, err := tx.Exec(`DELETE FROM alert_queue WHERE event_id IN (?`+strings.Repeat(",?", len(done)-1)+`)`, done...); err != nil {
 			return 0, err
 		}
-	}
-	// Queue rows whose event was trimmed by retention have nothing left to evaluate.
-	if _, err := tx.Exec(`DELETE FROM alert_queue WHERE event_id NOT IN (SELECT id FROM audit_events)`); err != nil {
-		return 0, err
 	}
 	return len(events), tx.Commit()
 }
@@ -515,7 +523,17 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 // when the connector delivers again, and opens a fresh one if it fails later, so an
 // acknowledged outage never hides a new one.
 func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
-	tx, err := s.db.Begin()
+	// A paired system s in outage; it takes SyncAttemptBudget and now.
+	const outageSQL = `status<>'disabled' AND (status='failing'
+ OR EXISTS (SELECT 1 FROM account_sync_events e WHERE e.system_id=s.id AND (e.status='failed' OR (e.status='pending' AND e.attempts>=?)))
+ OR EXISTS (SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=s.id AND a.recover_after<=?))`
+	// No outage and none open: nothing to write. The transaction below decides.
+	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage') AND status<>'resolved')
+ OR EXISTS(SELECT 1 FROM logout_deliveries WHERE status='failed')
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`)`, SyncAttemptBudget, now); err != nil || !work {
+		return err
+	}
+	tx, err := s.db.BeginTx(alertScope, nil)
 	if err != nil {
 		return err
 	}
@@ -524,9 +542,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	var live []outage
 	// Failing, or holding work that needs attention: given up, a removal retrying past the
 	// attempt budget, or an attempt held past its recovery time with its outcome unknown.
-	rows, err := tx.Query(`SELECT id, name FROM paired_systems s WHERE status<>'disabled' AND (status='failing'
- OR EXISTS (SELECT 1 FROM account_sync_events e WHERE e.system_id=s.id AND (e.status='failed' OR (e.status='pending' AND e.attempts>=?)))
- OR EXISTS (SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=s.id AND a.recover_after<=?))`, SyncAttemptBudget, now)
+	rows, err := tx.Query(`SELECT id, name FROM paired_systems s WHERE `+outageSQL, SyncAttemptBudget, now)
 	if err != nil {
 		return err
 	}
@@ -712,7 +728,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alert_deliveries WHERE `+claimable+`)`, now, nowMS); err != nil || !ready {
 		return 0, err
 	}
-	claimed, err := s.db.Query(`UPDATE alert_deliveries SET lease_until_ms=?
+	claimed, err := s.db.QueryContext(alertScope, `UPDATE alert_deliveries SET lease_until_ms=?
  WHERE id IN (SELECT id FROM alert_deliveries WHERE `+claimable+` ORDER BY id LIMIT 50)
  AND status='pending' AND lease_until_ms<=? RETURNING id`, nowMS+alertDeliveryLease.Milliseconds(), now, nowMS, nowMS)
 	if err != nil {
@@ -736,14 +752,14 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	unreached := map[int64]bool{}
 	defer func() {
 		for id := range unreached {
-			_, _ = s.db.Exec(`UPDATE alert_deliveries SET lease_until_ms=0 WHERE id=? AND status='pending'`, id)
+			_, _ = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET lease_until_ms=0 WHERE id=? AND status='pending'`, id)
 		}
 	}()
 	var batch []due
 	for _, id := range ids {
 		unreached[id] = true
 		d := due{id: id}
-		if err := s.db.QueryRow(`SELECT d.user_id, d.kind, d.attempts, a.title, a.summary, a.severity, a.status, a.count, a.first_seen, a.last_seen
+		if err := s.rdb.QueryRow(`SELECT d.user_id, d.kind, d.attempts, a.title, a.summary, a.severity, a.status, a.count, a.first_seen, a.last_seen
  FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id WHERE d.id=?`, id).Scan(&d.userID, &d.kind, &d.attempts, &d.title, &d.summary, &d.sev, &d.state, &d.count, &d.first, &d.last); err != nil {
 			return 0, err
 		}
@@ -751,7 +767,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 	}
 	sent := 0
 	for _, d := range batch {
-		tx, err := s.db.Begin()
+		tx, err := s.db.BeginTx(alertScope, nil)
 		if err != nil {
 			return sent, err
 		}
@@ -789,11 +805,11 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		attempts := d.attempts + 1
 		switch {
 		case sendErr == nil:
-			_, err = s.db.Exec(`UPDATE alert_deliveries SET status='delivered', attempts=?, last_error='', delivered_at=?, updated_at=? WHERE id=?`, attempts, now, now, d.id)
+			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='delivered', attempts=?, last_error='', delivered_at=?, updated_at=? WHERE id=?`, attempts, now, now, d.id)
 		case attempts >= alertDeliveryAttempts:
-			_, err = s.db.Exec(`UPDATE alert_deliveries SET status='failed', attempts=?, last_error=?, updated_at=? WHERE id=?`, attempts, alertText(sendErr.Error()), now, d.id)
+			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET status='failed', attempts=?, last_error=?, updated_at=? WHERE id=?`, attempts, alertText(sendErr.Error()), now, d.id)
 		default:
-			_, err = s.db.Exec(`UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(alertBackoff(attempts)), now, d.id)
+			_, err = s.db.ExecContext(alertScope, `UPDATE alert_deliveries SET attempts=?, last_error=?, next_attempt_at=?, updated_at=?, lease_until_ms=0 WHERE id=?`, attempts, alertText(sendErr.Error()), now.Add(alertBackoff(attempts)), now, d.id)
 		}
 		if err != nil {
 			return sent, err

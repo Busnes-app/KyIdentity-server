@@ -450,7 +450,9 @@ rejections that returned `database_busy`. Writer-lock attempt and elapsed-time c
 (and slow-wait logs) use fixed caller and scope labels. `shared_and_org` includes the
 shared barrier and the org keys in the same SQL call, and `shared_and_user` (caller
 `sign_in`) the barrier, the user's org key in shared mode and the principal keys; neither value is a breakdown of
-server-side lock wait alone. No label contains an org, user, SQL string or credential.
+server-side lock wait alone. Background workers report as `alerts` and `logout_delivery`
+under `shared_and_user`: the barrier and one key of their own. A `global` count that
+rises steadily under `other` is a writer that still drains every sign-in. No label contains an org, user, SQL string or credential.
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
 
 ### Backups on Postgres

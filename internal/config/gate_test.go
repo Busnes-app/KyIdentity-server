@@ -29,7 +29,7 @@ func multiEnv(t *testing.T) map[string]string {
 
 // loadIssuers loads a single-tenant configuration on each issuer outside .test.
 func loadIssuers(t *testing.T, check func(t *testing.T, err error)) {
-	for _, issuer := range []string{"https://id.example.com", "https://id.test.example.com", "https://test", "http://localhost:5867"} {
+	for _, issuer := range []string{"https://id.example.com", "https://id.krotri.app", "https://id.test.example.com", "https://test", "http://localhost:5867"} {
 		t.Run(issuer, func(t *testing.T) {
 			env := multiEnv(t)
 			env["KYIDENTITY_TENANCY"] = "single"

@@ -63,7 +63,7 @@ var (
 
 // Platform domains are never bindable and no override applies to them or their
 // subdomains. The suite mail domains (SuiteEmailDomainsSetting) are added at run time.
-var platformDomains = []string{"krotri.com", "krotrimail.com", "busnes.app", "zentrimail.com", "zentri.me"}
+var platformDomains = []string{"krotri.com", "krotri.app", "krotrimail.com", "kpamail.com", "busnes.app", "zentrimail.com", "zentri.me"}
 
 // specialUse are RFC 6761/6762/7686/9476 names and the RFC 2606 second-level examples.
 var specialUse = []string{"localhost", "local", "internal", "arpa", "test", "example", "invalid", "onion", "alt",
