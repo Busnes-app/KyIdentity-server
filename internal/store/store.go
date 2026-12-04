@@ -3223,7 +3223,7 @@ func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
 		return err
 	}
 	// Revoked access also ends every reset link, code and ticket.
-	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE user_id=?`, userID); err != nil {
+	if err := endRecoveryTx(tx, userID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(

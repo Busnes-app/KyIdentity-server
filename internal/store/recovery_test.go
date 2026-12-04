@@ -97,3 +97,40 @@ func TestRecoveryNoticeRetryKeepsItsReservation(t *testing.T) {
 		t.Fatalf("three passes over one notice reserved %d sends: %v", n, err)
 	}
 }
+
+// A password change or revoked access ends the user's reset proofs and drops their unsent
+// code and link messages; queued notices still go out.
+func TestEndingRecoveryDropsUnsentMessages(t *testing.T) {
+	for name, end := range map[string]func(*sql.Tx, *User) error{
+		"password change": func(tx *sql.Tx, u *User) error {
+			return putOpaqueRecordTx(tx, DefaultOrgID, u.ID, 1, 0, []byte("record"), time.Now().UTC())
+		},
+		"revoked access": func(tx *sql.Tx, u *User) error { return revokeUserAccessTx(tx, u.ID, time.Now().UTC()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			u := createTestUser(t, s)
+			soon := time.Now().Add(time.Hour).Unix()
+			mustExec(t, s, `INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,proof,expires_at,created_at) VALUES('p1',?,?,'reset','email','proof',?,0)`, DefaultOrgID, u.ID, soon)
+			for _, m := range []struct {
+				id     string
+				notice bool
+			}{{"code", false}, {"notice", true}} {
+				mustExec(t, s, `INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES(?,'email',?,'d',?,'s',?,0)`, m.id, u.ID, m.notice, soon)
+			}
+			if err := s.inTx(func(tx *sql.Tx) error { return end(tx, u) }); err != nil {
+				t.Fatal(err)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=?`, u.ID); n != 0 {
+				t.Errorf("%d proofs survived", n)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM recovery_outbox WHERE id='code'`); n != 0 {
+				t.Error("the unsent code message survived")
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM recovery_outbox WHERE id='notice'`); n != 1 {
+				t.Error("the queued notice was dropped")
+			}
+		})
+	}
+}
