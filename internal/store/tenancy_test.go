@@ -380,11 +380,11 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 	tenancyExec(t, s, `CREATE TABLE mfa_reset_requests (user_id TEXT PRIMARY KEY, requested_by TEXT NOT NULL, created_at `+stamp+` NOT NULL)`,
 		`ALTER TABLE users ADD COLUMN admin_since `+stamp, `ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at `+stamp,
 		`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`, `CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`,
-		`CREATE TABLE recovery_proofs (org_id TEXT, user_id TEXT)`)
+		`CREATE TABLE recovery_proofs (org_id TEXT, user_id TEXT)`, `CREATE TABLE recovery_outbox (user_id TEXT, notice BOOLEAN)`)
 	copyFixture(t, s)
 	tenancyExec(t, s, `ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
 		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,
-		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`)
+		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`, `DROP TABLE recovery_outbox`)
 	for _, table := range orgColumnTables {
 		tenancyExec(t, s, `ALTER TABLE `+table+` DROP COLUMN org_id`)
 	}
