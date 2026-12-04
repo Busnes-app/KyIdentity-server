@@ -287,7 +287,9 @@ the global writer lock. A reset ticket is the only `recovery_ticket` authority; 
 from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
 `KYIDENTITY_SMS_SENDER=sink` is test-only (`loadSMSSender`). `TestGuidedOnboardingEndToEnd`
 and `TestGuidedSMSAndKyAuth` drive every step and both resets over HTTP, and
-`TestRecoverySendBudgets` checks the owner's caps.
+`TestRecoverySendBudgets` checks the owner's caps. `restoredCleared` includes `recovery_proofs` and
+`recovery_outbox` (`TestRestoreClearsRecoveryState`). Contacts are long-lived and send budgets only refuse, so
+both are kept.
 
 # Ponytail, lazy senior dev mode
 
