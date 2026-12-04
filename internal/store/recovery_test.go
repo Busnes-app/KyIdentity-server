@@ -171,7 +171,11 @@ func TestRecoveryNoticeRetryKeepsItsReservation(t *testing.T) {
 func TestEndingRecoveryDropsUnsentMessages(t *testing.T) {
 	for name, end := range map[string]func(*sql.Tx, *User) error{
 		"password change": func(tx *sql.Tx, u *User) error {
-			return putOpaqueRecordTx(tx, DefaultOrgID, u.ID, 1, 0, []byte("record"), time.Now().UTC())
+			var next int64
+			if err := tx.QueryRow(`SELECT credential_version+1 FROM users WHERE org_id=? AND id=?`, DefaultOrgID, u.ID).Scan(&next); err != nil {
+				return err
+			}
+			return putOpaqueRecordTx(tx, DefaultOrgID, u.ID, 1, next, []byte("record"), time.Now().UTC())
 		},
 		"revoked access": func(tx *sql.Tx, u *User) error { return revokeUserAccessTx(tx, u.ID, time.Now().UTC()) },
 	} {
