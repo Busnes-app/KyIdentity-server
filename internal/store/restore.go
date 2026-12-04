@@ -28,6 +28,7 @@ const restoredRevision = -1
 // and nothing would re-derive them. Spent device assertion IDs (device_signon_jtis) are
 // absent because they only ever refuse: emptying them would let an assertion spent
 // before the capsule was taken be replayed within its lifetime, so only expired ones go.
+// Recovery send budgets (recovery_sends) are absent for the same reason: they only refuse.
 var restoredCleared = []string{
 	"keyring_transfers",
 	"forward_codes",
@@ -50,6 +51,8 @@ var restoredCleared = []string{
 	"login_failures",
 	"mfa_reset_requests",
 	"sync_delivery_attempts",
+	"recovery_proofs",
+	"recovery_outbox",
 }
 
 const restoredReason = "superseded by a restore; reconcile the connector to re-derive the work"

@@ -170,6 +170,9 @@ var orgSQLAllowlist = map[string]string{
 	"migrateLegacyPasswordsPostgres": "migration: adds the legacy columns for every org",
 	"Store.GuidedGrantUser":          "pre-org: the indexed grant identifies exactly its own pending holder",
 	"Store.GuidedSetupLive":          "pre-org: the indexed setup credential identifies exactly its own pending holder",
+	"Store.RecoveryTicketUser":       "pre-org reset: the indexed ticket identifies exactly its own holder",
+	"Store.RecoveryPasskeyHolder":    "pre-org recovery: lookup by unique hosted address before the passkey assertion",
+	"Store.RedeemRecoveryCode":       "pre-org recovery: lookup by unique hosted address; the code is bound to that holder",
 
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",

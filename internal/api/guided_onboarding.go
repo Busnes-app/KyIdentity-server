@@ -1,31 +1,386 @@
 package api
 
-import "net/http"
+import (
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/Busnes-app/kyidentity-server/internal/webauthn"
+	"github.com/google/uuid"
+)
 
 const guidedCookie = "__Host-kyidentity_onboarding"
 
 // Guided routes never take a password. The credential step completes only through
-// store.CompleteGuidedCredential, called by OPAQUE register/finish.
-func (s *Server) addGuidedRoutes(mux *http.ServeMux) {
-	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(s.guidedStatus)))
+// store.CompleteGuidedCredential, called by OPAQUE register/finish. Each later step runs
+// through store.ApplyGuidedSetupStep: same origin, the setup credential and its bound
+// CSRF token, then the step and the completion check in one write. A step that does not
+// complete onboarding rotates the setup credential.
+type guidedHandler struct {
+	s  *Server
+	wh *WebAuthnHandler
 }
 
-func (s *Server) guidedStatus(w http.ResponseWriter, r *http.Request) {
+const (
+	guidedRegistration = "guided_register"
+	guidedAssertion    = "guided_assert"
+)
+
+func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
+	g := guidedHandler{s: s, wh: wh}
+	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(g.status)))
+	step := s.middleware.RateLimit("guided_step", 30, 0.5)
+	for path, fn := range map[string]func(http.ResponseWriter, *http.Request, string, *store.GuidedState){
+		"recovery/start":        g.recoveryStart,
+		"recovery/verify":       g.recoveryVerify,
+		"passkey/begin":         g.passkeyBegin,
+		"passkey/finish":        g.passkeyFinish,
+		"passkey/assert/begin":  g.assertBegin,
+		"passkey/assert/finish": g.assertFinish,
+		"kyauth/pair":           g.kyauthPair,
+		"kyauth/challenge":      g.kyauthChallenge,
+		"kyauth/finish":         g.kyauthFinish,
+		"keyring":               g.keyring,
+	} {
+		mux.Handle("POST /api/onboarding/"+path, step(g.setup(fn)))
+	}
+}
+
+func (g guidedHandler) csrf(setup string) string {
+	return g.s.middleware.IssueCSRFToken("guided:" + setup)
+}
+
+func (g guidedHandler) status(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	cookie, err := r.Cookie(guidedCookie)
 	if err != nil {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
 		return
 	}
-	live, err := s.store.GuidedSetupLive(r.Context(), cookie.Value)
+	st, err := g.s.store.GuidedSetupState(r.Context(), cookie.Value)
 	if err != nil {
 		stepUpInternalError(w)
 		return
 	}
-	if !live {
+	if st == nil {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
 		return
 	}
-	writePlatformJSON(w, http.StatusOK, map[string]string{
-		"state": "setting_up", "csrfToken": s.middleware.IssueCSRFToken("guided:" + cookie.Value),
+	writePlatformJSON(w, http.StatusOK, map[string]any{
+		"state": "setting_up", "csrfToken": g.csrf(cookie.Value), "steps": st, "sms": g.s.sms != nil,
+		"issuer": g.s.cfg.IssuerURL,
 	})
+}
+
+// setup admits a step: same origin, a live setup credential and its bound CSRF token.
+func (g guidedHandler) setup(fn func(http.ResponseWriter, *http.Request, string, *store.GuidedState)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		cookie, err := r.Cookie(guidedCookie)
+		if err != nil || r.Header.Get("Origin") != g.s.cfg.Origin ||
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(g.csrf(cookie.Value))) != 1 {
+			writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
+			return
+		}
+		st, err := g.s.store.GuidedSetupState(r.Context(), cookie.Value)
+		if err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		if st == nil {
+			writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
+			return
+		}
+		fn(w, r, cookie.Value, st)
+	})
+}
+
+func guidedJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dest); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return false
+	}
+	return true
+}
+
+// apply runs one step for st's holder and answers. extra is merged into the answer.
+func (g guidedHandler) apply(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState, step func(*sql.Tx, time.Time, store.OrgID) error, extra map[string]any) {
+	completed, next, err := g.s.store.ApplyGuidedSetupStep(r.Context(), setup, func(tx *sql.Tx, now time.Time, org store.OrgID, user string) error {
+		if user != st.UserID {
+			return store.ErrNotFound
+		}
+		return step(tx, now, org)
+	})
+	if !guidedStepError(w, err) {
+		return
+	}
+	out := map[string]any{"completed": completed}
+	for k, v := range extra {
+		out[k] = v
+	}
+	if completed {
+		http.SetCookie(w, &http.Cookie{Name: guidedCookie, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	} else {
+		http.SetCookie(w, &http.Cookie{Name: guidedCookie, Value: next, Path: "/", MaxAge: int(store.GuidedSessionTTL.Seconds()),
+			Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		out["csrfToken"] = g.csrf(next)
+	}
+	writePlatformJSON(w, http.StatusOK, out)
+}
+
+func guidedStepError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotFound):
+		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
+	case errors.Is(err, store.ErrProofRejected):
+		writeAPIError(w, http.StatusBadRequest, "proof_rejected", "That did not match. Try again.")
+	case errors.Is(err, store.ErrRecoveryContactRefused):
+		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a US mobile number.")
+	case errors.Is(err, store.ErrRecoveryBudget):
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Too many codes were sent. Try again later.")
+	case errors.Is(err, store.ErrGuidedOrder):
+		writeAPIError(w, http.StatusConflict, "step_order", "Finish the earlier steps first.")
+	case errors.Is(err, store.ErrKeyringConflict):
+		writeAPIError(w, http.StatusConflict, "keyring_conflict", "")
+	default:
+		log.Print("guided step: store error")
+		stepUpInternalError(w)
+	}
+	return false
+}
+
+// recoveryStart sends a code to a pending alternate email or US mobile number. Zentri,
+// Krotri and every proved custom mail domain are refused (#347 owner decision 5).
+func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+	var req struct {
+		Kind    string `json:"kind"`
+		Contact string `json:"contact"`
+	}
+	if !guidedJSON(w, r, &req) {
+		return
+	}
+	var to string
+	var ok bool
+	switch req.Kind {
+	case "email":
+		if to, ok = canonicalRecoveryEmail(req.Contact); ok {
+			blocked, err := g.s.store.RecoveryEmailBlocked(to)
+			if err != nil {
+				stepUpInternalError(w)
+				return
+			}
+			ok = !blocked
+		}
+	case "sms":
+		to, ok = canonicalUSPhone(req.Contact)
+		ok = ok && g.s.sms != nil
+	}
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a US mobile number.")
+		return
+	}
+	code, err := crypto.GenerateRandomPIN(6)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	id := uuid.NewString()
+	ttl := recoveryEmailCodeTTL
+	if req.Kind == "sms" {
+		ttl = recoverySMSCodeTTL
+	}
+	sealed, err := crypto.Seal(g.s.cfg.EncryptionKey, "recovery_contact", id, []byte(to))
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	expires := time.Now().UTC().Add(ttl)
+	m, err := g.s.recoveryMessage(req.Kind, to, "Your verification code",
+		"Your verification code is "+code+". It expires in "+map[bool]string{true: "5", false: "15"}[req.Kind == "sms"]+" minutes. Never share it.", expires)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	ip, prefix := g.s.recoverySource(r)
+	p := store.RecoveryProof{ID: id, Kind: req.Kind, Sealed: sealed, Digest: m.Dest, Proof: g.s.recoveryCodeMAC(id, code), Expires: expires}
+	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
+		p.Org, p.User = org.String(), st.UserID
+		return store.StartGuidedRecoveryTx(tx, now, p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: ip, Prefix: prefix}, m)
+	}, map[string]any{"sent": true})
+	g.s.deliverRecoverySoon(r)
+}
+
+func (g guidedHandler) recoveryVerify(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if !guidedJSON(w, r, &req) {
+		return
+	}
+	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
+		return store.VerifyGuidedRecoveryTx(tx, now, org, st.UserID, g.s.codeMatches(req.Code), g.s.openContact)
+	}, nil)
+}
+
+func (g guidedHandler) passkeyBegin(w http.ResponseWriter, _ *http.Request, _ string, st *store.GuidedState) {
+	challenge, err := g.wh.issueChallenge(st.UserID, guidedRegistration)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	writePlatformJSON(w, http.StatusOK, beginRegistrationResponse{
+		Challenge: challenge, RPID: g.wh.rpID, RPName: "KyIdentity", Username: st.Address,
+		UserHandle: passkeyB64.EncodeToString([]byte(st.UserID)), Exclude: []string{}, SignIn: true,
+	})
+}
+
+// passkeyFinish stores a user-verified passkey. It becomes the factor only after a fresh
+// assertion with it (passkey/assert).
+func (g guidedHandler) passkeyFinish(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+	var req finishRegistrationRequest
+	if !guidedJSON(w, r, &req) {
+		return
+	}
+	clientData, challenge, ok := hostedClientData(req.ClientDataJSON)
+	attestation, attestErr := passkeyB64.DecodeString(req.AttestationObject)
+	id, idErr := passkeyB64.DecodeString(req.CredentialID)
+	if !ok || attestErr != nil || idErr != nil || len(id) == 0 || len(id) > 1023 {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	if !g.wh.spendHostedChallenge(w, challenge, guidedRegistration, st.UserID) {
+		return
+	}
+	reg, err := webauthn.VerifyRegistration(webauthn.RegistrationInput{
+		CredentialID: id, AttestationObject: attestation, ClientDataJSON: clientData,
+		UserHandle: []byte(st.UserID), Challenge: challenge, Origin: g.wh.origin, RPID: g.wh.rpID,
+	})
+	if err != nil || !reg.UserVerified() {
+		writeAPIError(w, http.StatusUnauthorized, "invalid_credential", "Use a passkey with device verification")
+		return
+	}
+	cred := &store.WebAuthnCredential{ID: uuid.NewString(), CredentialID: passkeyB64.EncodeToString(id),
+		PublicKeySPKI: passkeyB64.EncodeToString(reg.PublicKeySPKI), SignCount: reg.SignCount,
+		Name: "Passkey", BackupEligible: reg.BackupEligible(), BackupState: reg.BackupState()}
+	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
+		return store.GuidedPasskeyRegisteredTx(tx, now, org, st.UserID, cred)
+	}, nil)
+}
+
+func (g guidedHandler) assertBegin(w http.ResponseWriter, _ *http.Request, _ string, st *store.GuidedState) {
+	creds, err := g.s.store.ListUserWebAuthnCredentials(st.UserID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	allow := []string{}
+	for _, c := range creds {
+		allow = append(allow, c.CredentialID)
+	}
+	challenge, err := g.wh.issueChallenge(st.UserID, guidedAssertion)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	writePlatformJSON(w, http.StatusOK, beginLoginResponse{Challenge: challenge, RPID: g.wh.rpID, AllowCredentials: allow})
+}
+
+func (g guidedHandler) assertFinish(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+	var req finishLoginRequest
+	if !guidedJSON(w, r, &req) {
+		return
+	}
+	cred, ok := g.wh.verifyUserAssertion(w, st.UserID, guidedAssertion, req, "")
+	if !ok {
+		return
+	}
+	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
+		return store.GuidedPasskeyProvedTx(tx, now, org, st.UserID, cred.ID, cred.SignCount, cred.BackupState)
+	}, nil)
+}
+
+// kyauthPair mints a 90-second pairing code for a new KyAuth, as the signed-in route does.
+func (g guidedHandler) kyauthPair(w http.ResponseWriter, r *http.Request, _ string, st *store.GuidedState) {
+	generated := g.s.audit.Prepare("device.pairing_token_generated", st.UserID, st.Address, st.UserID, "user", g.s.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"source": "guided_onboarding"})
+	token, pin, expiresAt, err := g.s.mfaEngine.GenerateDevicePairingToken(st.UserID, false, generated.Row)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	generated.Committed()
+	qr, _ := json.Marshal(map[string]any{"type": "kyidentity_device_pairing", "serverUrl": g.s.cfg.IssuerURL, "pairingToken": token,
+		"pinCode": pin, "userId": st.UserID, "username": st.Address, "expiresAt": expiresAt.Unix()})
+	writePlatformJSON(w, http.StatusOK, map[string]any{"pairingToken": token, "pinCode": pin, "expiresAt": expiresAt, "qrPayload": string(qr)})
+}
+
+// kyauthChallenge sends a number-matching push to the holder's paired KyAuth.
+func (g guidedHandler) kyauthChallenge(w http.ResponseWriter, _ *http.Request, _ string, st *store.GuidedState) {
+	devices, err := g.s.store.ListUserNativeDevices(st.UserID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	paired := false
+	for _, d := range devices {
+		paired = paired || (d.IsMFAApprover && d.PublicKey != "")
+	}
+	if !paired {
+		writeAPIError(w, http.StatusConflict, "not_paired", "Pair KyAuth first.")
+		return
+	}
+	challenge, err := g.s.mfaEngine.CreatePushChallenge(st.UserID, "step_up")
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	writePlatformJSON(w, http.StatusOK, map[string]any{"challengeId": challenge.ID, "matchDigits": challenge.MatchDigits, "expiresAt": challenge.ExpiresAt})
+}
+
+// kyauthFinish records an approved, number-matched push as the factor. Until the phone
+// answers it reads as proof_rejected, so the page can call it again.
+func (g guidedHandler) kyauthFinish(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+	var req struct {
+		ChallengeID string `json:"challengeId"`
+	}
+	if !guidedJSON(w, r, &req) {
+		return
+	}
+	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
+		return store.GuidedKyAuthProvedTx(tx, now, org, st.UserID, req.ChallengeID)
+	}, nil)
+}
+
+// keyring is the last step: the browser posts the device and recovery wrappers after the
+// holder saved the Emergency Kit and reopened its recovery wrapper locally (KEYRING.md).
+func (g guidedHandler) keyring(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+	var body struct {
+		Version  string              `json:"keyring_version"`
+		Org      string              `json:"org_id"`
+		User     string              `json:"user_id"`
+		Device   keyringWrapperInput `json:"device"`
+		Recovery keyringWrapperInput `json:"recovery"`
+	}
+	if !guidedJSON(w, r, &body) {
+		return
+	}
+	if body.User != st.UserID || !keyringID(body.Version) || body.Device.Kind != "device" || !body.Device.valid() || body.Recovery.Kind != "recovery" || !body.Recovery.valid() {
+		keyringInvalid(w)
+		return
+	}
+	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
+		if body.Org != org.String() {
+			return store.ErrNotFound
+		}
+		return store.GuidedKeyringTx(tx, now, org, st.UserID, body.Version, body.Device.value(), body.Recovery.value())
+	}, nil)
 }

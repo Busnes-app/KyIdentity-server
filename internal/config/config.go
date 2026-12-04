@@ -157,6 +157,10 @@ type Config struct {
 	// (multi-tenant only). Empty refuses every member write.
 	PlatformPortalClientID string
 	HostedSMTP             string
+	// SMSSender is KYIDENTITY_SMS_SENDER, the recovery SMS adapter: "" (none) or "sink",
+	// which records codes for the test harness and is allowed only for a .test issuer
+	// outside the hosted build. The AWS adapter is a stub and cannot be enabled yet.
+	SMSSender string
 	// DomainResolver is KYIDENTITY_DOMAIN_RESOLVER, the host:port of the validating DNS
 	// resolver custom-domain proofs use (multi-tenant only). Empty means no proof can pass.
 	DomainResolver string
@@ -291,6 +295,10 @@ func Load() (*Config, error) {
 	}
 	if HostedBuild && !hostedIssuer(issuer) {
 		return nil, errors.New("this is a hosted build: KYIDENTITY_ISSUER_URL must be https://" + strings.Join(hostedIssuerHosts, " or https://"))
+	}
+	smsSender, err := loadSMSSender(issuer)
+	if err != nil {
+		return nil, err
 	}
 	rpID, rpOrigin, err := webauthn.RPIDFromIssuer(issuerURL)
 	if err != nil {
@@ -523,6 +531,7 @@ func Load() (*Config, error) {
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
 		HostedSMTP:                 hostedSMTP,
+		SMSSender:                  smsSender,
 		DomainResolver:             domainResolver,
 	}, nil
 }
@@ -897,4 +906,22 @@ func loadPoW() (enabled bool, base, ceiling, busy, spray int, err error) {
 		return false, 0, 0, 0, 0, fmt.Errorf("KYIDENTITY_POW_SPRAY must be from 5 to 100000")
 	}
 	return enabled, base, ceiling, busy, spray, nil
+}
+
+// loadSMSSender reads KYIDENTITY_SMS_SENDER. The sink never runs in the hosted build or
+// for a real issuer: it would hand every code to whoever reads the test endpoint.
+func loadSMSSender(issuer *url.URL) (string, error) {
+	switch v := os.Getenv("KYIDENTITY_SMS_SENDER"); v {
+	case "":
+		return "", nil
+	case "sink":
+		if HostedBuild || !strings.HasSuffix(strings.ToLower(issuer.Hostname()), ".test") {
+			return "", errors.New("KYIDENTITY_SMS_SENDER=sink is for test builds with a .test issuer only")
+		}
+		return v, nil
+	case "aws":
+		return "", errors.New("KYIDENTITY_SMS_SENDER=aws is not available yet: the AWS adapter is a disabled stub")
+	default:
+		return "", errors.New(`KYIDENTITY_SMS_SENDER must be empty or "sink"`)
+	}
 }

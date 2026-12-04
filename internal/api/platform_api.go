@@ -17,6 +17,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
+	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
@@ -38,6 +39,8 @@ type PlatformHandler struct {
 	portalClient string
 	// mailer returns the platform mail sender, nil when mail is not configured.
 	mailer func() (func(to, subject, body string) error, error)
+	// smsSink is the test SMS sink, when configured (KYIDENTITY_SMS_SENDER=sink).
+	smsSink *sms.Sink
 }
 
 type platformTokenKey struct{}
@@ -61,7 +64,7 @@ func newPlatformHandler(s *Server) http.Handler { return newPlatformAPI(s).route
 func newPlatformAPI(s *Server) *PlatformHandler {
 	key := s.cfg.EncryptionKey
 	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key,
-		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID, admission: s.admission}
+		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID, admission: s.admission, smsSink: s.smsSink}
 	h.mailer = func() (func(to, subject, body string) error, error) {
 		settings, err := s.mailSource()
 		if err != nil || settings == nil {
@@ -78,6 +81,9 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("POST /platform/v1/orgs", store.ScopeOrgsWrite, h.nameWrite(h.createOrg(false)))
 	route("POST /platform/v1/orgs/passkey", store.ScopeOrgsWrite, h.nameWrite(h.createOrg(true)))
 	route("POST /platform/v1/orgs/onboarding", store.ScopeOrgsWrite, h.nameWrite(h.createGuidedOrg))
+	if h.smsSink != nil {
+		route("GET /platform/v1/test/sms/{number}", store.ScopeOrgsRead, h.smsSinkMessages)
+	}
 	route("GET /platform/v1/orgs", store.ScopeOrgsRead, h.listOrgs)
 	route("GET /platform/v1/orgs/{id}", store.ScopeOrgsRead, h.getOrg)
 	route("PATCH /platform/v1/orgs/{id}", store.ScopeOrgsWrite, h.nameWrite(h.patchOrg))

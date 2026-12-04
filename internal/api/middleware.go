@@ -519,6 +519,7 @@ func (m *MiddlewareManager) CSRFValidate(next http.Handler) http.Handler {
 			path == "/api/notifications/native/register" ||
 			(strings.HasPrefix(path, "/api/notifications/native/devices/") && strings.HasSuffix(path, "/push-token")) ||
 			path == "/api/mfa/push/respond" ||
+			strings.HasPrefix(path, "/api/onboarding/") || // guidedHandler.setup checks Origin and a token bound to the setup cookie.
 			path == "/oauth/token" ||
 			path == "/oauth/device_authorization" || // Public-client machine request; no cookie is read.
 			path == "/oauth/revoke" ||

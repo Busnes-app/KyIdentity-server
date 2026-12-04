@@ -488,7 +488,7 @@ hosted 100-recipient per-message cap and 1,000-recipient daily org ceiling. The
 operator's `cell/kypost.env` change is separate from publishing these entitlements;
 Identity exposes no customer or staff API that raises an IP ceiling.
 
-Migration 37 adds the nullable timestamp without guessing which existing orgs paid,
+Migration 38 adds the nullable timestamp without guessing which existing orgs paid,
 and replays KyPost-visible orgs once above every previous checkpoint. Upgrade every
 serving Identity replica before a fresh KyPost snapshot and before billing sends the
 new field; an old replica can otherwise return a new revision with the old shape or

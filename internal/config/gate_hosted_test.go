@@ -3,6 +3,7 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -84,5 +85,14 @@ func TestMultiTenantGateIssuer(t *testing.T) {
 				t.Fatalf("err = %v, want an issuer refusal", err)
 			}
 		})
+	}
+}
+
+// The hosted build refuses the SMS sink even for a .test issuer.
+func TestMultiTenantGateRefusesSMSSink(t *testing.T) {
+	t.Setenv("KYIDENTITY_SMS_SENDER", "sink")
+	u, _ := url.Parse("https://id.e2e.test")
+	if _, err := loadSMSSender(u); err == nil {
+		t.Fatal("the hosted build accepted the SMS sink")
 	}
 }

@@ -325,6 +325,16 @@ to that relay at the cell network boundary. Stop all old multi-tenant replicas b
 them: an old replica still uses the database relay. Restart to load the Secret. Use the
 [shared configuration procedure](#shared-configuration) when changing the file contents.
 
+### Recovery SMS
+
+Guided hosted signup and password reset can send codes by SMS (#347). `KYIDENTITY_SMS_SENDER`
+is unset by default, and SMS is then offered nowhere. `sink` records texts in memory for the
+end-to-end harness, which reads them at `GET /platform/v1/test/sms/{number}` on the platform
+listener (`orgs:read`). The sink is refused in the hosted build and for any issuer outside
+`.test`, and it holds texts per replica. The AWS End User Messaging adapter is a disabled
+stub until the owner approves its registration; `aws` is refused at startup. Every
+replica must use the same value.
+
 ### The shared database
 
 Replicas cannot share a SQLite file, so `KYIDENTITY_REPLICATED=true` is refused at startup
