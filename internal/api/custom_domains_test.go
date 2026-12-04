@@ -89,6 +89,12 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 	if platform["error"] != "domain_unavailable" || fmt.Sprint(platform) != fmt.Sprint(lookalike) {
 		t.Fatalf("refusals differ: %v %v", platform, lookalike)
 	}
+	// The app host and the Krotri Private Address alias domain are platform domains too.
+	for _, own := range []string{"drive.krotri.app", "kpamail.com"} {
+		if _, out := add(hc, own, true); fmt.Sprint(out) != fmt.Sprint(lookalike) {
+			t.Fatalf("%s was not refused like a lookalike: %v", own, out)
+		}
+	}
 
 	id := d["id"].(string)
 	verify := "/api/user/org-domains/" + id + "/verify"
