@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // nextOrgRevisionSQL is the revision every org write takes (tenancy build plan PR 4 and 6):
@@ -33,8 +34,10 @@ type SuiteOrg struct {
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
 	// Only KyPost receives these. Unlike Quotas, they are derived from the billing plan.
-	MemberSendPerHour      int `json:"memberSendPerHour,omitempty"`
-	MemberRecipientsPerDay int `json:"memberRecipientsPerDay,omitempty"`
+	MemberSendPerHour      int    `json:"memberSendPerHour,omitempty"`
+	MemberRecipientsPerDay int    `json:"memberRecipientsPerDay,omitempty"`
+	ExternalSend           string `json:"external_send,omitempty"`
+	ExternalSendSince      *int64 `json:"external_send_since,omitempty"`
 }
 
 // SuiteStorage is the org's pool and when its usage passed it (unix seconds, null while
@@ -57,13 +60,17 @@ func (s *Store) suiteAppID(clientID string) (string, error) {
 // SuiteOrgs lists the orgs the client's app is told about, ordered by (revision, id) after
 // the cursor (afterRevision, afterID), or with afterID "" after revision afterRevision (since). At most limit rows.
 func (p *PlatformStore) SuiteOrgs(clientID string, afterRevision int64, afterID string, limit int) ([]SuiteOrg, error) {
+	return p.suiteOrgsAt(clientID, afterRevision, afterID, limit, time.Now())
+}
+
+func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterID string, limit int, now time.Time) ([]SuiteOrg, error) {
 	app, err := p.s.suiteAppID(clientID)
 	if err != nil || app == "" {
 		return []SuiteOrg{}, err
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
  (o.status<>'deleted' AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),
- o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan
+ o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
  AND (o.revision,o.id)>(?,?) AND (?<>'' OR o.revision>?)
@@ -77,12 +84,13 @@ func (p *PlatformStore) SuiteOrgs(clientID string, afterRevision int64, afterID 
 		var o SuiteOrg
 		var quotas, kind, plan string
 		var storage, perSeat, seats int64
-		var over sql.NullInt64
-		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &kind, &storage, &perSeat, &seats, &over, &plan); err != nil {
+		var over, paid sql.NullInt64
+		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &kind, &storage, &perSeat, &seats, &over, &plan, &paid); err != nil {
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)
 		if clientID == "kypost" {
+			o.ExternalSend, o.ExternalSendSince = externalSendState(paid, now)
 			o.MemberSendPerHour, o.MemberRecipientsPerDay = 20, 100
 			if plan == "business" {
 				o.MemberSendPerHour, o.MemberRecipientsPerDay = 60, 1000

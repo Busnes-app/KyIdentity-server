@@ -450,6 +450,41 @@ new revision with unchanged content. If old and new Identity replicas overlap, K
 must take a fresh snapshot after every serving replica publishes the fields, since an
 old replica can return the new revision with the old response shape.
 
+#### External mail after first payment (hosted only)
+
+KyPost entries additionally carry `external_send` (`none`, `ramp`, or `plan`) and,
+when paid, `external_send_since` (the Unix second of the first completed payment).
+These are top-level authority, never values from editable `quotas`, token claims or
+client input. Other apps receive neither field. An unpaid or unknown hosted org is
+`none`, regardless of its plan or a card on file. Self-hosted installations have no
+org feed and retain their existing sending behavior.
+
+Billing reports `first_payment_completed_at` on the existing private, authenticated
+`POST /platform/v1/orgs` or `PATCH /platform/v1/orgs/{id}` (`orgs:write`). It must verify
+Paddle's completed transaction; an active subscription or `transaction.paid` is not
+sufficient. Identity accepts a positive Unix second no later than now, persists the
+first value only, and commits the audit and globally ordered revision with it.
+Omitted or null values preserve it; subsequent payments never change it. The optional
+create field is omitted from the create hash when absent, preserving old retries.
+The platform org read returns the stored timestamp when present.
+
+For seven days from that timestamp, Identity computes `ramp`, then `plan`, at read
+time. There is no expiry timer and the passage of time alone creates no revision.
+**KyPost must also derive the seven-day boundary from the timestamp on each send**:
+an incremental poll may legitimately return no changed org. While in ramp, outside
+mail is limited to 10 messages per hour and 50 recipients per day per member, alongside
+the existing member and org ceilings; afterwards the plan ceilings apply. An absent,
+unknown, inconsistent, future or stale hosted grant refuses outside sending.
+Krotri recipients remain eligible, mixed lists identify each refused outside recipient,
+and payment state never restricts receiving. The send server, not compose, enforces it.
+
+Migration 37 adds the nullable timestamp without guessing which existing orgs paid,
+and replays KyPost-visible orgs once above every previous checkpoint. Upgrade every
+serving Identity replica before a fresh KyPost snapshot and before billing sends the
+new field; an old replica can otherwise return a new revision with the old shape or
+refuse the new write field. Existing paid orgs stay locked until billing supplies
+verified payment evidence. No live backfill or rollout is performed by this migration.
+
 `status` is `active`, `suspended`, `deletion_scheduled` or `deleted`. Apps poll about every
 60 s. Remember the highest `revision` seen once a pass ends without `next`, and start the
 next poll from it. An error changes nothing.

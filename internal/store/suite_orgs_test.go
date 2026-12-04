@@ -37,6 +37,26 @@ func TestKyPostSendEntitlementsReplayOnUpgrade(t *testing.T) {
 	}
 	feed := func(app string, since int64) []SuiteOrg {
 		t.Helper()
+		if len(migrations) < len(saved) {
+			rows, err := s.db.Query(`SELECT o.id,o.revision FROM orgs o JOIN org_apps oa ON oa.org_id=o.id
+ JOIN app_registry a ON a.id=oa.app_id WHERE a.client_id=? AND o.revision>? ORDER BY o.revision,o.id`, app, since)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			out := []SuiteOrg{}
+			for rows.Next() {
+				var o SuiteOrg
+				if err := rows.Scan(&o.ID, &o.Revision); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, o)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
 		got, err := s.Platform().SuiteOrgs(app, since, "", 10)
 		if err != nil {
 			t.Fatal(err)
