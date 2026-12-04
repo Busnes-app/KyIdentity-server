@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
 
@@ -21,6 +22,10 @@ type LogoutDelivery struct {
 }
 
 const logoutDeliveryAttempts = 5
+
+// logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
+// administrators retry them under their own locks; the row predicates keep both safe.
+var logoutScope = workerScope(pgdialect.LockLogoutDelivery, "logout-delivery")
 
 func (s *Store) migrateLogoutDeliveries() error {
 	var count int
@@ -69,7 +74,8 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 // or returns nil, so one unresponsive receiver never holds more than one worker. A lapsed
 // lease is claimable again; a delivery out of attempts is marked failed rather than retried.
 // The UPDATE's own WHERE repeats the subquery's test, so a row is only taken while it is
-// still claimable, whatever serialises the writers.
+// still claimable, whatever serialises the writers. Claims take turns on logoutScope, so
+// two replicas never lease two rows of one client; queueing and retries run beside them.
 func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDelivery, error) {
 	s := p.s
 	now := time.Now().UTC()
@@ -78,7 +84,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
  AND (lease_until<=? OR (lease_until IS NULL AND next_attempt_at<=?)))`, now, now); err != nil || !ready {
 		return nil, err
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(logoutScope, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +132,7 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 		}
 		next = now.Add(logoutRetryDelay(d.Attempts))
 	}
-	res, err := s.db.Exec(`UPDATE logout_deliveries SET status=?, last_error=?, next_attempt_at=?, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
+	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=?, last_error=?, next_attempt_at=?, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
 		status, message, next, now, d.ID, d.ClaimToken)
 	if err != nil {
 		return err
