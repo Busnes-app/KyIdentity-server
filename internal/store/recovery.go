@@ -506,7 +506,8 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 
 // DueRecoveryMessages leases up to limit due messages for a minute, so replicas draining
 // at once send each message once, and a failed send is retried well within a 5-minute
-// code's life. Expired ones are dropped first.
+// code's life. Expired ones are dropped first. The lease covers one send, so the
+// delivery loop claims one message at a time.
 func (s *Store) DueRecoveryMessages(limit int) ([]RecoveryMessage, error) {
 	var out []RecoveryMessage
 	// An idle queue costs one read, never the writer lock.
