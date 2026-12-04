@@ -6,6 +6,8 @@
 
 ### Changes
 
+- **Background workers no longer stop sign-in (PostgreSQL).** Run 15 held sign-in near 20 a second: the alert pass took the install-wide writer lock four times every 3 seconds on each replica, whether or not it had work, and each time every sign-in in flight had to finish and new ones waited. Alert evaluation, alert mail and back-channel logout claims now share that lock with sign-in and take turns on a lock of their own, so replicas still never evaluate an event twice or lease two logouts of one app. A pass with nothing to do takes no writer connection. The loopback metrics label these callers `alerts` and `logout_delivery`. No migration, no setting change; SQLite is unchanged.
+
 - **Sign-in takes a writer connection only to write (PostgreSQL).** The Run 14 load test broke at 25 sign-ins a second on the writer pool: a sign-in with its `/me` and sign-out took a writer connection 20 times, and only 2 of those were writes. The session lookup, user, enrollment status, lockout, factor, passkey, recovery-code and delegation reads on that path now use the read pool, which reads the same primary. Sign-out of one session now takes a lock on the person instead of the whole organisation, so it no longer waits for, or holds up, other people's sign-ins in the organisation. Organisation-wide and install-wide writers, and the same person's sign-in writes, still exclude it. The loopback metrics add `kyidentity_db_writer_uses_total`. No migration, no setting change; SQLite is unchanged.
 
 - **KyPost can read custom-domain bindings (hosted; multi-tenant only).** I2 of the hosted custom domains design.

@@ -79,11 +79,16 @@ func (s *Store) SweepLoginSpray(before time.Time) error {
 func (s *Store) evaluateSpray(now time.Time, settings AlertSettings) error {
 	since := now.Add(-time.Duration(settings.LoginSprayWindowSeconds) * time.Second)
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE action='auth.login' AND outcome<>'success' AND created_at>?
+	if err := s.rdb.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE action='auth.login' AND outcome<>'success' AND created_at>?
  GROUP BY COALESCE(NULLIF(target_id,''), 'name:' || LOWER(COALESCE(actor_username,''))) HAVING COUNT(*)<?) few`, since, settings.LoginFailureThreshold).Scan(&n); err != nil {
 		return err
 	}
-	tx, err := s.db.Begin()
+	if n < settings.LoginSprayAccounts {
+		if live, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule='login_spray' AND status<>'resolved')`); err != nil || !live {
+			return err
+		}
+	}
+	tx, err := s.db.BeginTx(alertScope, nil)
 	if err != nil {
 		return err
 	}
