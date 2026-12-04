@@ -10,7 +10,7 @@ import (
 
 func hostedEnv(t *testing.T) map[string]string {
 	env := multiEnv(t)
-	env["KYIDENTITY_ISSUER_URL"] = "https://id.zentri.me"
+	env["KYIDENTITY_ISSUER_URL"] = "https://id.krotri.app"
 	return env
 }
 
@@ -45,23 +45,31 @@ func TestMultiTenantGateHostedMode(t *testing.T) {
 // The hosted build serves exactly the compiled-in issuer hosts, nothing near them.
 func TestMultiTenantGateIssuer(t *testing.T) {
 	for issuer, ok := range map[string]bool{
-		"https://id.zentri.me":             true,
-		"https://id.zentri.me/":            true,
-		"https://ID.Zentri.ME":             true,
-		"https://id.staging.zentri.me":     true,
-		"https://id.e2e.test":              false,
-		"https://id.example.com":           false,
-		"https://zentri.me":                false,
-		"https://evil.id.zentri.me":        false,
-		"https://id.zentri.me.example.com": false,
-		"https://id.zentri.me:8443":        false,
-		"https://id.zentri.me:443":         false,
-		"http://id.zentri.me":              false,
-		"https://user@id.zentri.me":        false,
-		"https://id.zentri.me/realm":       false,
-		"https://id.zentri.me?x=1":         false,
-		"https://id.zentri.me#x":           false,
-		"http://localhost:5867":            false,
+		"https://id.krotri.app":                  true,
+		"https://id.krotri.app/":                 true,
+		"https://ID.Krotri.APP":                  true,
+		"https://id.staging.krotri.app":          true,
+		"https://id.staging.krotri.app/":         true,
+		"https://id.zentri.me":                   false, // lapsed: never served again
+		"https://id.staging.zentri.me":           false,
+		"https://id.e2e.test":                    false,
+		"https://id.example.com":                 false,
+		"https://krotri.app":                     false,
+		"https://staging.krotri.app":             false,
+		"https://mail.krotri.app":                false,
+		"https://id.krotri.com":                  false,
+		"https://evil.id.krotri.app":             false,
+		"https://id.dev.krotri.app":              false,
+		"https://id.staging.krotri.app.evil.app": false,
+		"https://id.krotri.app.example.com":      false,
+		"https://id.krotri.app:8443":             false,
+		"https://id.krotri.app:443":              false,
+		"http://id.krotri.app":                   false,
+		"https://user@id.krotri.app":             false,
+		"https://id.krotri.app/realm":            false,
+		"https://id.krotri.app?x=1":              false,
+		"https://id.krotri.app#x":                false,
+		"http://localhost:5867":                  false,
 	} {
 		t.Run(issuer, func(t *testing.T) {
 			env := hostedEnv(t)
