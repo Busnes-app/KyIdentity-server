@@ -143,47 +143,64 @@ func (s *Server) recoveryMessage(channel, to, subject, body string, expires time
 	return store.RecoveryMessage{ID: id, Channel: channel, Dest: s.recoveryDigest(channel, to), Sealed: sealed, Expires: expires}, err
 }
 
-// deliverRecovery drains the recovery queue once. A message that cannot go now (no
-// sender, a spent notice budget, a failed send) stays queued for a later pass. Failures
-// are logged without contacts, codes or links.
+// deliverRecovery drains up to 20 messages from the recovery queue. Each is leased just
+// before its send, and one send (mail: 40s at most; SMS: sendTimeout) ends within the
+// one-minute lease, so another replica never takes a message that is still being sent.
+// A message that cannot go now (no sender, a spent notice budget, a failed send) stays
+// queued for a later pass. Failures are logged without contacts, codes or links.
 func (s *Server) deliverRecovery(ctx context.Context) {
-	msgs, err := s.store.DueRecoveryMessages(20)
-	if err != nil {
-		log.Print("recovery delivery: cannot read the queue")
+	for range 20 {
+		if ctx.Err() != nil {
+			return
+		}
+		msgs, err := s.store.DueRecoveryMessages(1)
+		if err != nil {
+			log.Print("recovery delivery: cannot read the queue")
+			return
+		}
+		if len(msgs) == 0 {
+			return
+		}
+		s.sendRecovery(ctx, msgs[0])
+	}
+}
+
+// recoverySMSTimeout bounds one SMS send well inside the queue's one-minute lease.
+const recoverySMSTimeout = 30 * time.Second
+
+func (s *Server) sendRecovery(ctx context.Context, m store.RecoveryMessage) {
+	raw, err := crypto.Open(s.cfg.EncryptionKey, "recovery_message", m.ID, m.Sealed)
+	var env recoveryEnvelope
+	if err != nil || json.Unmarshal(raw, &env) != nil {
+		log.Print("recovery delivery: unreadable message")
 		return
 	}
-	for _, m := range msgs {
-		raw, err := crypto.Open(s.cfg.EncryptionKey, "recovery_message", m.ID, m.Sealed)
-		var env recoveryEnvelope
-		if err != nil || json.Unmarshal(raw, &env) != nil {
-			log.Print("recovery delivery: unreadable message")
-			continue
+	switch m.Channel {
+	case "sms":
+		if s.sms == nil {
+			return
 		}
-		switch m.Channel {
-		case "sms":
-			if s.sms == nil {
-				continue
+		if m.Notice {
+			if err := s.store.ReserveRecoveryNotice(m); err != nil {
+				return
 			}
-			if m.Notice {
-				if err := s.store.ReserveRecoveryNotice(m); err != nil {
-					continue
-				}
-			}
-			err = s.sms.Send(ctx, env.To, env.Body)
-		default:
-			send, mailErr := s.recoveryMail()
-			if mailErr != nil || send == nil {
-				continue
-			}
-			err = send(env.To, env.Subject, env.Body)
 		}
-		if err != nil {
-			log.Printf("recovery delivery: %s send failed", m.Channel)
-			continue
+		sctx, cancel := context.WithTimeout(ctx, recoverySMSTimeout)
+		err = s.sms.Send(sctx, env.To, env.Body)
+		cancel()
+	default:
+		send, mailErr := s.recoveryMail()
+		if mailErr != nil || send == nil {
+			return
 		}
-		if err := s.store.RecoveryMessageSent(m.ID); err != nil {
-			log.Print("recovery delivery: cannot clear a sent message")
-		}
+		err = send(env.To, env.Subject, env.Body)
+	}
+	if err != nil {
+		log.Printf("recovery delivery: %s send failed", m.Channel)
+		return
+	}
+	if err := s.store.RecoveryMessageSent(m.ID); err != nil {
+		log.Print("recovery delivery: cannot clear a sent message")
 	}
 }
 
