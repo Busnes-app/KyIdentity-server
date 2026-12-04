@@ -16,9 +16,11 @@ Sections labelled **Revised 4 Dec** contain the delta to the approved design:
 
 - Invariant 4, inventory, ownership and section 1: Krotri now holds signing keys; the
   ASCII address policy remains but no longer rests on an SES limitation.
-- Section 2: choose customer-published **TXT public keys**, not delegated CNAME selectors.
-  Remove Easy DKIM's three tokens, AWS bounce MX and SPF include. Rotation needs a customer
-  DNS edit; in return there is no new Krotri DNS-publishing service or standing delegation.
+- **Owner delta, 4 Dec: TXT → CNAME delegation.** Section 2 replaces the earlier proposed
+  customer-published TXT public keys with three selector CNAMEs, added once per binding.
+  Krotri publishes and rotates the keys under binding-scoped, unguessable targets in
+  `dkim.krotrimail.com`; routine rotation needs no customer DNS edit. AWS bounce MX and
+  SPF include remain removed. This direction is owner-approved; final spec review remains.
 - Section 3: replace SESv2/IAM reconcile with binding-scoped generation, sealed custody,
   whole-cell recovery, overlapping rotation and direct-delivery readiness. Replace the
   three-token status contract with versioned public selector records. Preserve feedback and
@@ -245,15 +247,16 @@ Sign-in emails on a domain that changes hands are covered in section 5, Sign-in 
 
 ## 2. The records shown to the customer
 
-**Revised 4 Dec:** TXT selector public keys replace delegated Easy DKIM CNAMEs; there is
-no customer bounce subdomain. The page lists each record with its purpose, exact name and
-value, a copy button and a live status. Everything goes on the customer's own DNS.
+**Revised 4 Dec, owner-approved direction:** the customer adds three selector CNAMEs once
+per binding; Krotri publishes the TXT public keys at their delegated targets. There is no
+customer bounce subdomain. The page lists each customer record with its purpose, exact name
+and value, a copy button and a live status. The customer keeps their existing DNS provider.
 
 | Record | Name | Value | Gate |
 |---|---|---|---|
 | Ownership | `_krotri-domain.<domain>` TXT | `krotri-domain-verify=<token>` | Binding (section 1), unchanged |
 | Receiving | `<domain>` MX | `10 mx.<cell>.krotrimail.com.` | Receiving works only when it points here; not a sending gate |
-| DKIM | `<selector>._domainkey.<domain>` TXT | `v=DKIM1; k=rsa; p=<base64 public key>` | Sending: active selector's exact key verified live; initially one record, two during rotation |
+| DKIM (three records) | `k1._domainkey.<domain>`, `k2._domainkey.<domain>`, `k3._domainkey.<domain>` CNAME | Respectively `k1.<binding-label>.dkim.krotrimail.com.`, `k2.<binding-label>.dkim.krotrimail.com.`, `k3.<binding-label>.dkim.krotrimail.com.` | Sending: each CNAME must match its exact assigned target; the active target's public key must match sealed custody |
 | SPF | `<domain>` TXT | Merge `ip4:<approved cell egress IPv4>` and, only if used, `ip6:<approved cell egress IPv6>` into the existing single SPF policy; for Krotri-only senders, `v=spf1 ip4:<IPv4> -all` | Recommended aligned SPF; exact deployment-owned IPs shown, never these placeholders |
 | DMARC | `_dmarc.<domain>` TXT | A valid record at `p=quarantine` or `p=reject`, for example `v=DMARC1; p=quarantine; adkim=r; aspf=r` | Sending: required; `p=none` is refused |
 
@@ -272,20 +275,41 @@ sender's mechanisms. IP literals add no DNS lookups; the existing policy still h
 and suffices for DMARC even with strict alignment. Krotri must qualify direct SMTP outcome
 and later DSN handling; this design does not invent a bounce service.
 
-**DKIM publication (Revised 4 Dec).** Choose **TXT public keys**, RSA-2048 / rsa-sha256,
-using KyPost's existing generator and signer. The selector is `kypost-<8 hex>`; allocate
-it under the binding lock, checking against all retained selectors for that domain,
-including prior bindings, and retry a collision. Never reuse a removed selector. The public
-value is the generator's RFC 6376 record; split long TXT values into quoted character strings
-within **one** resource record, not multiple TXT records.
+**DKIM publication (Revised 4 Dec).** Use **CNAME delegation**, RSA-2048 / rsa-sha256,
+with KyPost's existing generator and signer. Allocate one immutable `binding-label` from
+32 CSPRNG bytes (lowercase unpadded base32) under the binding fence, unique to the full
+issuer/cell/org/domain-binding tuple. It is not a hash of a domain, an org ID or a shared
+per-org label. Targets are public once installed, but unguessable before publication.
+Persist the label before publication; never reuse it, even after same-org removal/re-add.
+A replacement binding gets a fresh label and keys, and needs its own three CNAMEs: an old
+CNAME is never adopted as proof or pointed at the new binding's key.
 
-This reuses the existing public-record/rotation flow and needs no Krotri authoritative-DNS
-writer or delegated selector zone. The cost is explicit: the holder must publish a new TXT
-record for each rotation and remove the old one only after the shown date. CNAME delegation
-could avoid repeat edits but would add standing signing delegation and a new DNS publication
-and recovery boundary. It is not supported in hosted v1; a CNAME at the selector is reported
-as *Wrong value*, not silently followed into a different publishing contract. Only public
-keys and selector names reach the page; private keys stay sealed in KyPost (section 3).
+The customer installs `k1`, `k2` and `k3` CNAMEs once. Each points directly to its exact
+assigned target under `dkim.krotrimail.com`, with no alternate target, further CNAME chain,
+wildcard or TXT at the customer selector. Only Krotri publishes TXT at those targets, using
+the generator's RFC 6376 public record (long character strings within **one** TXT resource
+record). Idle targets may have no TXT until a key is staged. The three stable slots allow an
+active key, a staged next key and a retiring key; a slot may be recycled only after the old
+key's overlap and cache-drain obligations finish (section 3), never while it is still needed.
+
+A deployment-owned publisher uses the owner's Cloudflare zone for `krotrimail.com`.
+Keep its credentials out of customer APIs, Identity reports, signing rows and backups; use
+least-privilege DNS access. KyPost supplies only durably committed public records for its
+current authoritative binding, never a customer-supplied zone/name/value. The publisher
+validates the exact binding/label/slot and generation, fences delayed writes against durable
+revocations, and reconciles idempotently. Serialize DNS writes per label through completion;
+an uncertain in-flight publication must be settled before deletion is acknowledged complete,
+so a late provider write cannot recreate a target after its deletion receipt. It may touch only assigned targets under
+`dkim.krotrimail.com`, never customer DNS or other zone records. Publication failures cannot
+make a key ready. Revocation/removal deletes every TXT target for the binding and retains
+label tombstones so a retry, reconcile or restore cannot republish it. No wildcard or fallback
+key may make an abandoned CNAME useful. DNS caches can still retain an old public key for
+its TTL; private-key revocation and dispatch fencing take effect without waiting for DNS.
+
+Only CNAMEs, public keys and selector metadata reach the page; private keys stay sealed in
+KyPost (section 3). Routine scheduled rotation changes Krotri's TXT records, not the
+customer's CNAMEs. The standing DNS delegation and its limits are explicit in the
+[Trust boundary](#trust-boundary) and [Residual risks](#residual-risks).
 
 **DMARC.** Owner decision (Q3): sending needs a valid record whose effective policy is
 `p=quarantine` or `p=reject`. `p=none` is refused, with no warning-only path. The effective
@@ -301,17 +325,23 @@ as a warning: mail that lands elsewhere never reaches Krotri.
 **Live status (Revised 4 Dec).** Each record shows *OK*, *Missing*, *Wrong value* (with
 bounded, escaped public text), *Conflict* (multiple selector TXT keys, two SPF/DMARC records,
 or another MX at the same or better preference), or *Couldn't check* (temporary DNS error).
-DNSSEC-bogus is *Invalid*, not a temporary error. A DKIM record is OK only if exactly one
-non-test (`t=y` refused), non-revoked RSA-2048 key matches the stored public key and verifies
-a local test signature; it is not proved by the presence of any `p=` value. No check sends
-mail. Initial key creation shows *Preparing key*; a missing/unsealable key shows *Key
-unavailable — sending paused*, not *Waiting for AWS*.
+DNSSEC-bogus is *Invalid*, not a temporary error. Verify **each** customer selector's CNAME
+against its exact expected target (canonical DNS names, case-insensitive, trailing dot
+normalised), not just any name under Krotri's zone. At each published target, require exactly
+one non-test (`t=y` refused), non-revoked RSA-2048 key matching that slot's sealed custody
+and verifying a local test signature; an idle target is explicitly *Standby*, not key-ready.
+A stale CNAME to a previous binding, another binding's target, direct customer TXT, extra
+CNAME hop or mismatched target key fails validation. No check sends mail. Initial key
+creation shows *Preparing key*; a missing/unsealable key shows *Key unavailable — sending
+paused*, not *Waiting for AWS*.
 
 The domain summary stays *Not verified*, *Receiving only* or *Receiving and sending*, with
 all blocking reasons: proof, active DKIM, DMARC, plan/payment, review/breaker, restore hold or
-cell delivery qualification. Rotation additionally shows *Publish next key*, *Ready to
-switch*, *Keep old record until <date>* and *Old record can be removed*. A wrong next record
-never disables a still-good active key; loss of the active record pauses sending.
+cell delivery qualification. Rotation additionally shows *Publishing next key*, *Waiting
+for DNS caches*, *Ready to switch* and *Keeping old key until <date>*. No routine customer
+DNS action is requested. All three delegations must stay valid; a missing or wrong CNAME
+pauses sending. A next-target publication/key failure leaves a still-good active key usable
+when all CNAMEs remain correct; loss or mismatch of the active target key pauses sending.
 
 Identity checks DNS with the same validating resolver and rate limits as the proof. KyPost
 reports only public key metadata, signer/rotation/receiving state and check evidence (section
@@ -332,8 +362,11 @@ reconciles Identity's authoritative domains feed (section 9, I2). It generates o
 owned by the immutable tuple `(issuer, cell, org_id, binding_id, A-label domain, selector)`.
 Every read, transition and dispatch compares the whole tuple against current trusted tenant
 and binding state. A request domain, `From` header, old profile or DNS key is never authority.
-A different binding for the same name gets new keys and selectors; even same-org address
-relinking via `predecessor_binding_id` (section 7) does not relink signing keys.
+A different binding for the same name gets new keys and a new delegation label, even
+though the customer selector names remain `k1`–`k3`; stale CNAMEs do not match its targets.
+Same-org address relinking via `predecessor_binding_id` (section 7) relinks neither signing
+keys nor delegation authority. Bind the immutable delegation label into sealed custody too;
+every slot generation is distinct even when a selector is recycled within a live binding.
 
 **Generation and sealed custody.** Reuse `mailmsg`'s CSPRNG RSA-2048/PKCS#8 generation,
 rsa-sha256 signing and public-record encoding, not a new crypto library. The hosted registry
@@ -346,12 +379,14 @@ A new versioned format/migration is required; do not reinterpret a legacy unscop
 hosted key. Neither Identity nor a customer/staff API ever receives private key bytes.
 
 Serialize creation/rotation/removal under the binding fence and shared-store compare-and-swap.
-Generate at most one initial active key and one next key; persist the sealed record durably
-before reporting its public record or signing. A losing replica re-reads the winner. A
+Generate at most one initial active key and one next key, with at most one retiring key
+across the three slots; defer a rotation rather than evict a needed retiring key. Persist
+the sealed record durably before publishing/reporting its public record or signing. A losing replica re-reads the winner. A
 `lapsed` binding retains its sealed keys for re-proof but cannot sign. Missing, corrupt or
 unsealable existing state pauses sending and alerts staff; restart never silently generates
 a replacement key or wrapping secret. Initial `active` names the selected signer, not DNS
-readiness: no initial send occurs until its TXT key passes the gate below.
+readiness: no initial send occurs until all CNAMEs, its delegated TXT key and the cache wait
+pass the gate below.
 
 The wrapping key is deployment-owned, protected like `native-relay.key`, shared only by
 replicas serving that cell and absent from customer exports, images, logs and Identity's
@@ -363,7 +398,9 @@ sign for its domains; it must not expose other cells' wrapping keys. This is ser
 mail authentication, not end-to-end encryption.
 
 **Recovery.** Extend KyPost's existing whole-cell capsule/drill to collect the hosted sealed
-registry, matching wrapping key, selectors, generations, revocations and rotation timestamps.
+registry, matching wrapping key, delegation labels, slot generations, revocations, publisher
+receipts and TTL/rotation timestamps. DNS-provider credentials are re-provisioned by the
+operator, never collected in mail recovery capsules.
 The existing self-hosted relay capsule already carries ciphertext and its key, sealed to
 recovery custodians; hosted coverage and tuple checks are new build gates. A drill must open
 the actual collected bytes and verify public/private agreement for every live key, including
@@ -371,8 +408,10 @@ mid-rotation state, without publishing keys or sending mail. No per-org key impo
 copy into another org is offered.
 
 Restore stays held before listeners/workers may send. Reconcile the live Identity generation,
-org lifecycle, exact binding tuple and TXT proof, then current public keys/DMARC and external
-revocation/incident records before a stepped-up, audited operator release. Preserve holds,
+org lifecycle, exact binding tuple/label and TXT proof, then all exact CNAMEs, current
+delegated public keys/DMARC and external revocation/incident records before a stepped-up,
+audited operator release. A restored publisher starts held too: reconcile live tombstones
+before any DNS write, and never replay a capsule's publication list as current authority. Preserve holds,
 queued delivery generations and uncertain-acceptance evidence. A capsule cannot prove that
 its old active key was not revoked after the snapshot. If later rotation/revocation history
 cannot be established, keep sending held and stage a fresh selector through the emergency
@@ -381,41 +420,53 @@ lost, preserve the failed state for investigation and use the same replacement p
 fresh binding checks. DNS public keys cannot recover private keys. Never restore an erased
 org, removed binding or compromised key merely because it appears in a capsule.
 
-**Rotation with overlap.** Reuse `active → retiring → removable` and `next → active`
-from KyPost's manual rotation flow. Recommend rotation at 180 days; the hosted holder starts
-and confirms it with operation-bound step-up through Identity, and KyPost rechecks the exact
-binding/operation before each transition. Staff emergency actions also need step-up and an
-audited case. No customer access to self-hosted administrator APIs is added.
+**Scheduled rotation with overlap.** Reuse `active → retiring → removable` and
+`next → active` from KyPost's rotation flow, with a hosted scheduler rotating at 180 days.
+No holder confirmation or DNS edit is needed for routine rotation. Each automated transition
+rechecks the current binding/label and key generation under the shared fence. Manual holder
+requests through Identity require operation-bound step-up; staff emergency actions require
+step-up and an audited case. No customer access to self-hosted administrator APIs is added.
 
-1. Prepare one new sealed `next` key and selector idempotently. Show its TXT record while the
-   old active key keeps signing. Never overwrite a selector's public key in place.
-2. Confirm only after a fresh validating lookup (at most 5 minutes old) sees the exact next
-   key, verifies a local test signature and refuses test/revoked/conflicting records. Recheck
-   that the same next generation and authoritative binding still hold under the fence before
-   switching. Start a cache wait only after the first successful public-key check, never
-   from a holder-supplied publication time. Wait at least the authoritative zone's negative
-   cache TTL (or 24 hours if it cannot be determined); authoritative visibility alone does
-   not evict a receiver's cached NXDOMAIN. The UI shows this wait. Apply the same wait to
-   initial and emergency selectors. A failed check leaves the old key active in normal rotation.
+1. Prepare one new sealed `next` key in an idle slot idempotently. Publish its public TXT at
+   that slot's assigned Krotri target while the old active slot keeps signing. Never overwrite
+   an active/retiring public key. All three customer CNAMEs stay unchanged.
+2. Confirm only after fresh validating lookups (at most 5 minutes old) see all exact CNAMEs
+   and the exact next target key, verify a local test signature and refuse test/revoked/
+   conflicting records. Start the cache wait only after successful public observation, never
+   from a holder assertion or the DNS write request. Wait the maximum of the customer CNAME
+   TTLs, target's prior positive TTL (including a recycled slot's old key), new TXT TTL, and
+   authoritative negative-cache TTL; use 24 hours for an unknown negative TTL, and hold if
+   the prior positive TTL history cannot be established. Persist the highest relevant TTL
+   before changing/deleting a target; lowering a TTL does not shorten an existing wait.
+   Recheck the same next generation, current binding and live DNS before switching. Apply
+   this wait to initial and emergency keys too. A normal next-key failure leaves the old
+   active key usable if its own gates still pass.
 3. Atomically make next active and old retiring. Only the new key signs subsequent dispatch
    attempts. Already-submitting old-key attempts are fenced/drained before recording the last
    possible old signature time. Keep the old public record for at least **7 days after that
    time**, and longer if any already-signed deliverable queue artifact can still use it.
    Preserve the existing rule that normal rotation does not change the transport generation
    or cause an uncertain message to be resent. Queued unsigned content is signed on dispatch.
-4. At the deadline, discard the retiring private key, keep its public record/removal date
-   independently, and show `removable` for 30 days. The customer then removes that TXT record;
-   its absence is not an active-key failure. Retain a selector tombstone so it is never reused.
-   Keep at most four retiring/removable display entries, without dropping a still-needed key.
+4. At the deadline, discard the retiring private key and delete its target TXT, retaining
+   generation/TTL tombstones. The customer leaves that slot's CNAME installed. Only after
+   the old positive TTL has drained may the idle slot be staged again, then it must pass
+   step 2 with its new key. Never reuse a delegation label for another binding or lose a
+   still-needed public key to make room. Publisher failure defers retirement/reuse and alerts
+   staff; it cannot shorten the overlap or turn missing publication into readiness.
 
-**Emergency loss/compromise** is not normal overlap: fence all affected dispatches, revoke
-old/next private-key use durably and tell the holder to delete compromised public TXT records
-at once. Stage a fresh key and selector, but keep sending paused until its DNS is verified
-and the cache wait above has passed; do not reuse self-hosted `RotateNow`'s immediate-signing
-behavior. Old mail may fail DKIM; public DNS caches and existing backups mean revocation is
-not instantaneous or retroactive. Never fail open to unsigned mail, the retired key, a
-platform-domain signature or a relay. Audit transitions with IDs/selectors and reasons, not
-key material. A removed/reclaimed binding cannot sign even while its old TXT remains.
+**Emergency loss/compromise** is not normal overlap: fence affected dispatches, durably revoke
+old/next private-key use and delete their target TXT records through the publisher. Stage a
+fresh key in a safe slot, but keep sending paused until exact delegation/key checks and the
+cache wait pass; do not reuse self-hosted `RotateNow`'s immediate-signing behavior. If no slot
+is safe, remain paused until one is; never overwrite a still-needed key to regain availability.
+The holder need not edit DNS for a signing-key-only incident. If the delegation label or DNS
+control plane is compromised, keep the binding held; recovery requires trusted zone control,
+a fresh label and three replacement CNAMEs, not routine automated rotation. Old mail may fail
+DKIM; public DNS caches and existing backups mean revocation is not instantaneous or
+retroactive. Never fail open to unsigned mail, the retired key, a platform-domain signature
+or a relay. Audit transitions with IDs/selectors and reasons, not key material. A removed/
+reclaimed binding cannot sign; delete all its targets so stale CNAMEs resolve to no key after
+cache expiry, and never repoint them to another org or replacement binding.
 
 **Public status contract.** Replace, do not repurpose, the landed `dkim_tokens`/`identity`/
 `dkim`/`mail_from` report. A coordinated I2 follow-up adds a strictly validated version-2
@@ -425,15 +476,22 @@ body to `PUT /api/suite/v1/org-domains/{id}/mail-status` and the holder's read m
   durable per-binding `report_seq`, `key_generation`, `checked_at` (UTC);
 - `signing: preparing|awaiting_dns|ready|key_unavailable|held`, and
   `receiving_ready: boolean`;
-- `records`: at most six public entries (one active, one next, four old), each with
-  `selector`, `state: active|next|retiring|removable`, `record_name`, `record_type: TXT`,
-  `record_value` (public key only), `check: not_checked|ok|missing|wrong|conflict|invalid|temporary_failure`,
-  `checked_at`, `created_at`, and applicable `activated_at`, `keep_published_until`,
-  `switch_not_before`. Keep the public value after private-key destruction for display.
+- `records`: exactly three public slot entries (`k1`, `k2`, `k3`), each with `selector`,
+  `state: active|next|retiring|removable`, per-slot `key_generation`, `record_name`,
+  `record_type: CNAME`, `record_value` (the exact delegated target), nullable `public_key`
+  (the published TXT value; null for an idle slot), separate `delegation_check` and `key_check`
+  (`not_checked|ok|missing|wrong|conflict|invalid|temporary_failure`; key check also permits
+  `standby` for an idle slot), `checked_at`, `created_at`, and applicable `activated_at`,
+  `keep_published_until`, `switch_not_before`. Idle slots use `removable` with `standby`:
+  the publisher may remove their TXT, never the customer's CNAME. Private-key destruction
+  does not remove the public generation/TTL history needed for safe reuse.
 
-Validate bounded field lengths, exact `<selector>._domainkey.<bound domain>` names and the
-allowed public RSA record; reject unknown versions/fields, duplicate selectors, foreign
-binding/cell, stale binding revisions and non-increasing sequence (exact retries are no-ops).
+Validate bounded field lengths, exact `k1`–`k3` customer names and binding-assigned targets,
+plus the allowed public RSA record against custody. The label assignment must reach Identity
+through the coordinated authenticated cell publication contract, bound to the current binding,
+never inferred from arbitrary DNS or changed by an ordinary status report. Reject unknown
+versions/fields, duplicate selectors, foreign binding/cell/label, stale binding revisions and
+non-increasing sequence (exact retries are no-ops).
 The authenticated `kypost` suite client can report only for orgs/cells it serves, as today;
 it cannot mutate binding ownership. Portal staleness is measured from check time, never
 renewed by replay: after 5 minutes show unknown signer/DKIM readiness and after 10 minutes
@@ -449,9 +507,11 @@ checked again at dispatch:
 1. KyIdentity reports the domain `verified` for the sending address's org, the org's cell is
    one of KyPost's `KY_CELLS`, and KyPost's own live TXT match is under 5 minutes old
    (section 1);
-2. **Revised 4 Dec:** the exact binding's active private key opens and signs correctly, and
-   its exact non-test public TXT record was validated within 5 minutes; the key is neither
-   revoked nor restore-held and the cell's direct-delivery path is qualified;
+2. **Revised 4 Dec:** the exact binding's active private key opens and signs correctly,
+   all three CNAMEs point at their exact binding-assigned targets and the active target's
+   non-test public TXT key matches custody, all validated within 5 minutes; the cache wait
+   has passed, the key is neither revoked nor restore-held, and the cell's direct-delivery
+   path is qualified;
 3. a valid DMARC record at `p=quarantine` or `p=reject` was seen in the last 24 h;
 4. no domain, org, account or cell pause applies, and no staff hold is open (newly registered
    domain, section 6);
@@ -624,12 +684,15 @@ disabled.
 | **Org erased** | — | — | Erased with the org | Erased with the org |
 
 **Revised 4 Dec (key lifecycle).** On every transition to `removed`, including erasure,
-fence/drain signing work and destroy that binding's live private keys; keep only public
-selector tombstones and the minimum non-secret audit/revocation evidence. Receiving grace
+fence/drain signing work, destroy that binding's live private keys and delete all its
+published target TXT records. Persist publisher revocations before deletion attempts; retry
+failed deletions with staff alerts and never admit a delayed write to the revoked label.
+Keep only label/slot-generation tombstones and minimum non-secret audit/revocation evidence. Receiving grace
 on a merely `lapsed` binding stays **7 days**, with the existing early end rules unchanged;
 its keys stay sealed but may not sign. A replacement binding, same org included, generates
-fresh keys after proof, even if address rows may be relinked under the 90-day rule above.
-Another org binds only with its own proof and never receives old keys, addresses or mail.
+fresh keys and a new delegation label after proof, even if address rows may be relinked
+under the 90-day rule above. New CNAMEs must match that new binding before sending. Another
+org binds only with its own proof and never receives old keys, targets, addresses or mail.
 
 Deletion of live keys does not erase already sealed recovery capsules: retain them under
 the existing recovery retention policy, restrict custodian access, and ensure restore checks
@@ -674,16 +737,17 @@ section.
 | I1 | KyIdentity | `org_domains` and `domain_claims` migration (new version), domain normaliser with pinned PSL, platform list, lookalike block with staff override (reserved-names matcher, audited), challenge, proof, 24 h scheduler, states, reclaim, refusal of sign-in emails on bound domains, email reset stopped on a binding change, plan cap and trial gate derived from `orgs.plan` (as #367 does), portal and staff APIs, audit, rate limits | L (~1,500 lines with tests) | — |
 | I2 | KyIdentity | Landed feed/namespace contract plus a new follow-up for version-2 public selector/status records and stepped-up holder rotation requests; preserve cell/report authorization and refuse old-shape readiness | M | I1 |
 | P1 | KyPost | Feed consumer and per-cell domain registry keyed by binding ID; receiving profile, `RCPT TO` rules (including the feed-lag `451`), recipient resolution, implicit `postmaster@` and `abuse@`, with the C5 refusal tested for every credential type | M (~900) | I2 |
-| P2 | KyPost | Binding-scoped sealed key registry using existing DKIM primitives; generation/rotation/revocation, capsule/drill and held recovery; version-2 public status and holder-operation consumer, no SESv2/IAM | L | I2 follow-up |
+| P2 | KyPost | Binding-scoped sealed key registry using existing DKIM primitives; immutable delegation labels and fenced public-DNS publisher; scheduled three-slot rotation/revocation, capsule/drill and held recovery; version-2 public status and holder-operation consumer, no SESv2/IAM | L | I2 follow-up |
 | P3 | KyPost | Addresses through `native_address`, live TXT/DKIM, default `From`, unchanged DMARC/payment/review gates, dispatch-bound key selection and send-as refusal; durable internal attribution, feedback independent of SES, domain breaker and staff lift | L | P1, P2 |
 | I3 | KyIdentity | Portal page: add, records, live per-record status (DMARC *Policy too weak*), remove; staff domain review queue and lookalike override grant and revoke | M (~900 with web tests and screenshots) | I1, I2 |
-| C1 | Cell config | Cell MX names, protected wrapping-key mounts/capsule custody, approved port-25 egress and stable PTR/forward DNS/EHLO/IPs, capacity/feedback alarms and validating resolver; direct-delivery/abuse qualification before enablement | M | — |
+| C1 | Cell config | Cell MX names, protected wrapping-key mounts/capsule custody, least-privilege Cloudflare publisher credentials and `dkim.krotrimail.com` target lifecycle/TTL monitoring, approved port-25 egress and stable PTR/forward DNS/EHLO/IPs, capacity/feedback alarms and validating resolver; direct-delivery/abuse qualification before enablement | M | — |
 | B1 | Billing | Plan table shows domain counts; no new plan field (KyIdentity derives the cap from `orgs.plan`) | S | I1 |
 | S1 | Site | FAQ change, below | S | Everything above, on release |
 
 **Order.** I1, then I2. P1 and P2 in parallel, then P3. I3 can start against I2's API.
-C1 runs alongside. **Revised 4 Dec:** before enablement, qualify proof, TXT publication,
-DKIM/DMARC validation, direct send/receive, rotation, held recovery, lapse, removal, breaker
+C1 runs alongside. **Revised 4 Dec:** before enablement, qualify proof, exact CNAME delegation
+and target TXT publication, DKIM/DMARC validation, direct send/receive, scheduled rotation,
+held recovery, lapse, removal, breaker
 and cross-org transfer in a staging cell with a real controlled domain. Keep the switch off
 until all gates pass, before Business plans open for sale; no live action is authorized by
 this spec revision.
@@ -696,8 +760,9 @@ makes each relevant safety test fail without its guard:
 |---|---|
 | Key authority | A/B orgs with the same domain before/after reclaim; cross-cell credentials; swapped sealed rows; same-org remove/re-add with predecessor addresses. Foreign/old keys must never sign; only the current full tuple succeeds. |
 | Atomic custody | Concurrent replica creation/confirm/removal, lost writes and restart. One durable initial/next key wins; corrupt/missing wrapping key refuses without replacement. No private bytes in status/export/logs. |
-| DNS/readiness | Wrong key, duplicate TXT, CNAME, `t=y`, revoked/empty `p=`, DNSSEC-bogus, timeout, stale evidence and negative-cache wait. Unready first/emergency keys never reach transport. |
-| Rotation | Fake clock covers prepare/confirm/cache wait, last old signature and 7-day overlap, private-key destruction/public record retention. Concurrent/uncertain old dispatch cannot shorten retention or cause duplicate sends. Verify real message signatures with both public selectors during overlap. |
+| DNS/readiness | Each of three CNAMEs: absent, direct TXT, wrong/cross-binding/previous-binding target, extra hop; target wrong key, duplicate TXT, `t=y`, revoked/empty `p=`, DNSSEC-bogus, timeout, stale evidence, positive/negative-cache wait. Unready first/emergency keys never reach transport. |
+| Delegation lifecycle | Same domain across A/B orgs and same-org rebind gets distinct unguessable labels. Revoke/remove, leave stale CNAMEs, then deliver delayed publisher writes and restore an old capsule: targets stay absent, never expose a new binding's key, and old keys never sign. Publisher accepts no foreign zone/name or private key. |
+| Rotation | Fake clock covers automatic schedule, publication/confirm/cache wait including recycled-slot old positive TTL, last old signature and 7-day overlap, private-key destruction/target deletion and safe reuse. Customer CNAMEs remain byte-identical through two complete cycles. Concurrent/uncertain old dispatch cannot shorten retention or cause duplicate sends. Verify real signatures with both public selectors during overlap; publisher failure cannot switch early. |
 | Recovery | Drill actual ciphertext through a mid-rotation capsule; wrong/missing key and tuple substitution fail. Restore stays held on later erasure/reclaim/revocation or unknown history and can recover only through verified fresh authority. |
 | Report compatibility | Old three-token/unknown-version reports, foreign binding/cell, stale revision, replayed sequence/future time and oversized/malformed public records cannot yield readiness or change ownership. |
 | Policy/feedback | Unsetting SES variables must not bypass suppressions or any pause for interactive/background/queued sends. Forged/cross-org DSN/ARF cannot pause another binding. DMARC `p=none`, trials/unsettled payment, new-domain hold and send-as bypass all remain refused. |
@@ -714,6 +779,43 @@ real-world deliverability.
 > we check them for you. Once they pass, you can receive and send as `you@yourdomain.com`.
 > Krotri doesn't sell domains or host DNS.
 
+## Trust boundary
+
+Agent-written design boundary, not a human review statement: trust Identity's authenticated
+current org/cell/binding authority, KyPost's protected cell custody and dispatch fences,
+validating DNS evidence, and the owner-controlled `krotrimail.com` zone at Cloudflare.
+Delegation makes that zone, its publisher credentials and the owner's account part of each
+customer's DKIM trust. Krotri already holds the signing keys: delegation adds the ability to
+publish keys, not new signing power for Krotri. Compromise of the DNS control plane alone
+can nevertheless substitute an attacker's public key; an attacker with its matching private
+key could then impersonate a delegated domain. Exact-key checks stop Krotri signing against
+a substituted key, not an outside attacker using it.
+
+Never permit a domain/From header, stale CNAME, arbitrary status report or restored snapshot
+to select another binding's key or republish a revoked target. Labels are binding-scoped,
+never reassigned; removal destroys signing authority and deletes targets even if customer
+CNAMEs remain. Only current public key material may reach the DNS publisher; no private key,
+wrapping key or DNS credential reaches the portal. The required **Key authority**,
+**DNS/readiness**, **Delegation lifecycle**, **Rotation**, **Recovery** and **Report compatibility**
+mutations above must fail if these boundaries break. They are future implementation gates,
+not proofs supplied by this spec revision.
+
+## Residual risks
+
+- Cloudflare, the zone/registrar and the owner's account are a shared DKIM trust and
+  availability dependency. Limit publisher privileges, protect account recovery/MFA, audit
+  changes and monitor exact target keys/deletions; least privilege does not remove zone-owner
+  power. Customer DNS compromise also remains out of scope for Krotri's custody protections.
+- Revocation cannot evict public DNS caches or retract signatures already made. A former
+  binding's targets resolve to no key after deletion and cache expiry, but a stolen old
+  private key may remain useful against cached public keys until then. Deletion outages
+  alert staff and leave sending held; no instantaneous global revocation is claimed.
+- Routine rotation needs no customer edits; rebind or delegation-control-plane compromise
+  intentionally needs fresh CNAMEs. No automatic recovery may reuse an old binding label.
+- The sender host and recovery custodians remain trusted with private signing material.
+  Publication/rotation/recovery code, DNS outage drills and real delivery are not implemented
+  or qualified here. The hosted feature stays off until every build and acceptance gate passes.
+
 ## 10. Open questions for the owner
 
 1. **How many domains per plan?** *Recommended:* Personal 1, Couple 1, Family 2, Business 5,
@@ -726,9 +828,10 @@ real-world deliverability.
 4. **Can a custom address be a member's primary mailbox address?** *Recommended:* not in v1.
    The `@krotrimail.com` address stays the anchor; a custom address can be the default `From`.
 5. **DKIM (Revised 4 Dec):** the original Easy DKIM recommendation/approval is superseded
-   by the owner's direct-to-MX decision. Proposed replacement: Krotri-held binding-scoped
-   keys, customer TXT public records and explicit rotation/recovery (sections 2–3), pending
-   owner review of this revision. This is not SES BYODKIM.
+   by the owner's direct-to-MX decision. **Owner-approved direction, 4 Dec:** Krotri-held
+   binding-scoped keys with three once-installed CNAMEs and scheduled rotation under
+   `dkim.krotrimail.com` (sections 2–3). The full custody/rotation/recovery spec awaits final
+   owner review. This is not SES BYODKIM.
 6. **How long does receiving continue after a lapse?** *Recommended:* 7 days, then `550`, and
    at once if RDAP shows the domain was registered again. During the grace, a new registrant
    who leaves the MX pointing here would have their mail land in the old org, so keep it short.
@@ -772,8 +875,9 @@ recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC):
 4. **Custom address as primary mailbox address:** not in v1. The `@krotrimail.com` address
    stays the anchor; a custom address can be the default `From`.
 5. **DKIM:** SES Easy DKIM was approved on 2 Dec. **Revised 4 Dec:** superseded by the owner's
-   decision to use Krotri's direct-to-MX sender. The TXT/custody/rotation/recovery replacement
-   in sections 2–3 awaits owner review; the historical approval is not approval of those details.
+   decision to use Krotri's direct-to-MX sender, then **CNAME delegation rather than customer
+   TXT keys**, with no routine customer DNS edits. Sections 2–3 record that approved direction;
+   their full custody/rotation/recovery details await final owner review.
 6. **Receiving after a lapse:** 7 days, then `550`, ending at once if RDAP shows the domain was
    registered again. Sending stops on the first definitive miss.
 7. **Transfer to another org:** through the reclaim flow. When the old TXT value is gone, the old
