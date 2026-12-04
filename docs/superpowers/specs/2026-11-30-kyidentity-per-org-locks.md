@@ -46,6 +46,7 @@ The table records the lock at the outer transaction or statement boundary. Helpe
 | `forward_auth.go`, `workstation.go`, `store.go` app/launcher methods, `launcher.go` | **Global:** proxy app setup/edit/rotation and forward issuance, redemption, session end and sweep; workstation app settings and device issuance, approval, poll, redemption, replay and sweep; OAuth client and launcher app/icon create, edit, delete and orphan cleanup. App policies and revocations span orgs, and device grants can start before their user is bound. |
 | `ad.go`, `hr.go`, `scim.go`, `scim_inbound*.go`, `provisioning.go`, `reconcile.go`, `sync_delivery.go`, `store.go` paired-system/sync methods | **Global:** connector configure/create/delete and credentials, import/claim/finish and retry/expiry, SCIM links/fences, `ClaimDueSyncEvents`, `UpdateSyncEventStatus`, `ReleaseSyncEventLease`, `DeleteDeliveredSyncEvents`, delivery start/finish/resume, full reconcile/resync/repair. Keeps connector leases, outbox supersession and cross-org desired state consistent. |
 | `platform_events.go`, `logout_deliveries.go`, `alerts.go`, `login_spray.go`, `erasure.go` | **Org:** `RetryLogoutDeliveryNow`. **Worker:** alert evaluation (quiet-login resolution, the queue batch, spray, outages) and alert-delivery claim/finish (`alertScope`); logout claim/finish (`logoutScope`). **Global:** platform secret and events claim/finish/retention, logout retention, alert settings/acknowledgment/retention, org erasure/finalization/notice writes, and install-wide tombstone revisions. |
+| `recovery.go` | **Worker:** `DueRecoveryMessages`, `RecoveryMessageSent`. **Global:** proof/contact/reset writes, send-budget reservations, expiry cleanup. |
 | `shared_state.go`, `rate_limit_exempt.go`, `store.go` settings/audit methods | **Global/default pool:** `takeLease`, renew/release, `SetRelayKey`, `RecordSetting`, `SwapSetting`, setting edits, rate-limit exemptions and audit retention. Lease ownership, compare-and-swap and audit delete predicates still apply. |
 | `migrations.go`, `postgres.go`, `pgcopy.go`, `store.go` startup/schema methods, `restore*.go`, `sealed.go`, `installer_*.go`, `recovery_evidence.go`, `org_export.go` | **Global:** schema and startup reconciliation, import/cutover, restore state, connector release, sealing and installer receipts/resources, recovery evidence and directory export audits. `exportToSQLite` copies into a private SQLite destination under its own single writer. The snapshot source and `PostgresRowCounts` are read-only. |
 | `Store.free` callers | **Atomic:** rate bucket spend/cleanup, login-failure reserve/increment/release/reset/cleanup, session activity touch, standalone audit/staff read/platform audit, platform token's last-used stamp and `ConsumeAuthorizationCode`. Single-row spends and upserts have their own predicates; sweeps delete rows using the statement predicate. No grant-producing read/check/write is moved here. |
@@ -139,6 +140,14 @@ replica still run one at a time; sign-in, org and principal writers run beside t
   first (`pollHasWork`), as the claim paths already did. The batch drains its queue rows in
   one statement; retention cascades a trimmed event's queue row, so the per-batch
   `NOT IN (SELECT id FROM audit_events)` sweep is gone.
+
+Recovery delivery uses `worker:recovery-delivery` (`recovery_delivery`) for atomic
+outbox claims and acknowledgments. Recovery issuance and notice budget reservations keep
+the global key because their counters span orgs. Separate email and SMS loops each lease
+one message immediately before sending it. `TestPostgresRecoveryDeliverySkipsGlobalLock`
+checks busy/idle claims and the retained budget lock; `TestRecoveryClaimsAcrossReplicas`
+checks single leasing, and `TestRecoverySMSDoesNotWaitForMail` holds mail blocked while
+SMS is delivered.
 
 `TestPostgresBackgroundWritersSkipTheGlobalLock` fails on any global acquisition from a
 busy pass and on any writer lock from an idle one. `TestPostgresSignInLoad` now runs both

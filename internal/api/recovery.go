@@ -11,6 +11,7 @@ import (
 	netmail "net/mail"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -143,17 +144,22 @@ func (s *Server) recoveryMessage(channel, to, subject, body string, expires time
 	return store.RecoveryMessage{ID: id, Channel: channel, Dest: s.recoveryDigest(channel, to), Sealed: sealed, Expires: expires}, err
 }
 
-// deliverRecovery drains up to 20 messages from the recovery queue. Each is leased just
-// before its send, and one send (mail: 40s at most; SMS: sendTimeout) ends within the
-// one-minute lease, so another replica never takes a message that is still being sent.
-// A message that cannot go now (no sender, a spent notice budget, a failed send) stays
-// queued for a later pass. Failures are logged without contacts, codes or links.
 func (s *Server) deliverRecovery(ctx context.Context) {
+	var sends sync.WaitGroup
+	for _, channel := range []string{"email", "sms"} {
+		sends.Go(func() { s.deliverRecoveryChannel(ctx, channel) })
+	}
+	sends.Wait()
+}
+
+// Each message is leased just before its bounded send. Failures stay queued and
+// logs contain no contacts, codes or links. The channels never wait for each other.
+func (s *Server) deliverRecoveryChannel(ctx context.Context, channel string) {
 	for range 20 {
 		if ctx.Err() != nil {
 			return
 		}
-		msgs, err := s.store.DueRecoveryMessages(1)
+		msgs, err := s.store.DueRecoveryMessages(channel, 1)
 		if err != nil {
 			log.Print("recovery delivery: cannot read the queue")
 			return

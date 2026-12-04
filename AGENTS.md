@@ -283,7 +283,9 @@ returning `ErrProofRejected` commits the spent attempt. The order is contact, th
 then keyring, and the keyring step completes onboarding (`ErrGuidedOrder` refuses it
 earlier). The store never sees a contact, code or link: callers pass sealed values, keyed
 digests (`recoveryDigest`) and code MACs. Send budgets (`reserveRecoverySendTx`) run under
-the global writer lock. A reset ticket is the only `recovery_ticket` authority; it comes
+the global writer lock. Delivery claims and acknowledgments use `recoveryDeliveryScope`;
+keep the atomic claim and separate email/SMS loops (`TestPostgresRecoveryDeliverySkipsGlobalLock`,
+`TestRecoveryClaimsAcrossReplicas`, `TestRecoverySMSDoesNotWaitForMail`). A reset ticket is the only `recovery_ticket` authority; it comes
 from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
 `KYIDENTITY_SMS_SENDER=sink` is test-only (`loadSMSSender`). `TestGuidedOnboardingEndToEnd`
 and `TestGuidedSMSAndKyAuth` drive every step and both resets over HTTP, and

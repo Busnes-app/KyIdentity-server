@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
 
 // Verified recovery contacts, recovery proofs, send budgets and the delivery queue for the
@@ -514,46 +515,47 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 	return user, err
 }
 
-// DueRecoveryMessages leases up to limit due messages for a minute, so replicas draining
-// at once send each message once, and a failed send is retried well within a 5-minute
-// code's life. Expired ones are dropped first. The lease covers one send, so the
-// delivery loop claims one message at a time.
-func (s *Store) DueRecoveryMessages(limit int) ([]RecoveryMessage, error) {
-	var out []RecoveryMessage
-	// An idle queue costs one read, never the writer lock.
+var recoveryDeliveryScope = workerScope(pgdialect.LockRecoveryDelivery, "recovery-delivery")
+
+// DueRecoveryMessages leases one channel's due messages for a minute. The worker key
+// serializes claims across replicas; global proof/revocation writers still exclude it.
+// The delivery loop claims one message immediately before its send.
+func (s *Store) DueRecoveryMessages(channel string, limit int) ([]RecoveryMessage, error) {
 	var queued bool
-	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_outbox)`).Scan(&queued); err != nil || !queued {
+	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_outbox WHERE channel=? AND (next_at<=? OR expires_at<=?))`,
+		channel, time.Now().Unix(), time.Now().Unix()).Scan(&queued); err != nil || !queued {
 		return nil, err
 	}
-	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
-		if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE expires_at<=?`, now.Unix()); err != nil {
-			return err
+	tx, err := s.db.BeginTx(recoveryDeliveryScope, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now := rowTime()
+	if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE expires_at<=?`, now.Unix()); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`UPDATE recovery_outbox SET next_at=? WHERE id IN (
+ SELECT id FROM recovery_outbox WHERE channel=? AND next_at<=? ORDER BY next_at,id LIMIT ?)
+ RETURNING id,channel,user_id,dest,notice,sealed,expires_at`, now.Add(time.Minute).Unix(), channel, now.Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	var out []RecoveryMessage
+	for rows.Next() {
+		var m RecoveryMessage
+		var expires int64
+		if err := rows.Scan(&m.ID, &m.Channel, &m.User, &m.Dest, &m.Notice, &m.Sealed, &expires); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		rows, err := tx.Query(`SELECT id,channel,user_id,dest,notice,sealed,expires_at FROM recovery_outbox WHERE next_at<=? ORDER BY next_at,id LIMIT ?`, now.Unix(), limit)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var m RecoveryMessage
-			var expires int64
-			if err := rows.Scan(&m.ID, &m.Channel, &m.User, &m.Dest, &m.Notice, &m.Sealed, &expires); err != nil {
-				rows.Close()
-				return err
-			}
-			m.Expires = time.Unix(expires, 0).UTC()
-			out = append(out, m)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		for _, m := range out {
-			if _, err := tx.Exec(`UPDATE recovery_outbox SET next_at=? WHERE id=?`, now.Add(time.Minute).Unix(), m.ID); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return out, err
+		m.Expires = time.Unix(expires, 0).UTC()
+		out = append(out, m)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return out, tx.Commit()
 }
 
 // ReserveRecoveryNotice counts a queued SMS notice against the daily cap just before it
@@ -571,7 +573,7 @@ func (s *Store) ReserveRecoveryNotice(m RecoveryMessage) error {
 
 // RecoveryMessageSent removes a delivered message and its sealed text.
 func (s *Store) RecoveryMessageSent(id string) error {
-	_, err := s.db.Exec(`DELETE FROM recovery_outbox WHERE id=?`, id)
+	_, err := s.db.ExecContext(recoveryDeliveryScope, `DELETE FROM recovery_outbox WHERE id=?`, id)
 	return err
 }
 
