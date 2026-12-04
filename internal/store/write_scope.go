@@ -107,3 +107,15 @@ func (s *Store) pollHasWork(query string, args ...any) (bool, error) {
 	err := s.rdb.QueryRow(query, args...).Scan(&ready)
 	return ready, err
 }
+
+// workerScope scopes a background worker's writes to its own tables: the writer key in
+// shared mode, so sign-ins and org writers run beside it, and one exclusive key per worker
+// (in the principal key space), so its passes on every replica still run one at a time.
+// Global writers still exclude it. Use it with Store.db; SQLite ignores it.
+func workerScope(caller pgdialect.LockCaller, worker string) context.Context {
+	return pgdialect.WithWriteUser(pgdialect.WithLockCaller(context.Background(), caller), "", "worker:"+worker)
+}
+
+// alertScope covers every writer of alerts, alert_queue and alert_deliveries except the
+// global ones (settings, acknowledgment, erasure, retention, restore), which exclude it.
+var alertScope = workerScope(pgdialect.LockAlerts, "alerts")
