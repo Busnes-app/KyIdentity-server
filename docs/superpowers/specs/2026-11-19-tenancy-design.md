@@ -1503,7 +1503,11 @@ KyIdentity stores `max_seats` on `orgs`, and per-app enablement and opaque quota
 - *Amended 2026-12-04 (owner):* **Hosted outside mail needs the org's first completed
   payment.** Every member shares that unlock; before it, Krotri-to-Krotri mail only.
   Receiving outside mail is unaffected. The first seven paid days have a per-member
-  outside-only 10-message/hour, 50-recipient/day ramp, then the existing plan limits.
+  outside-only 10-message/hour, 50-recipient/day ramp, then outside ceilings of 10/50
+  for Personal/Couple/Family or 30/200 per Business seat. Krotri-to-Krotri ceilings
+  stay 20/100 or 60/1,000. The outside ceilings are top-level feed fields, separate
+  from editable quotas; KyPost also owns the 1,000/day org cap, shared sending-IP
+  500/day queueing ceiling, and hosted per-message cap of 100.
   Billing supplies the verified completion timestamp through its authenticated org
   write. Identity stores it once and publishes KyPost-only top-level `external_send`
   and `external_send_since`; absence is no grant in hosted mode. A timestamp-derived

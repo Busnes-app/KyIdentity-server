@@ -33,11 +33,13 @@ type SuiteOrg struct {
 	Quotas     json.RawMessage `json:"quotas"`
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
-	// Only KyPost receives these. Unlike Quotas, they are derived from the billing plan.
-	MemberSendPerHour      int    `json:"memberSendPerHour,omitempty"`
-	MemberRecipientsPerDay int    `json:"memberRecipientsPerDay,omitempty"`
-	ExternalSend           string `json:"external_send,omitempty"`
-	ExternalSendSince      *int64 `json:"external_send_since,omitempty"`
+	// Only KyPost receives these. Billing, never editable Quotas, owns their authority.
+	MemberSendPerHour        int    `json:"memberSendPerHour,omitempty"`
+	MemberRecipientsPerDay   int    `json:"memberRecipientsPerDay,omitempty"`
+	ExternalSend             string `json:"external_send,omitempty"`
+	ExternalSendSince        *int64 `json:"external_send_since,omitempty"`
+	ExternalSendPerHour      int    `json:"externalSendPerHour,omitempty"`
+	ExternalRecipientsPerDay int    `json:"externalRecipientsPerDay,omitempty"`
 }
 
 // SuiteStorage is the org's pool and when its usage passed it (unix seconds, null while
@@ -92,8 +94,10 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		if clientID == "kypost" {
 			o.ExternalSend, o.ExternalSendSince = externalSendState(paid, now)
 			o.MemberSendPerHour, o.MemberRecipientsPerDay = 20, 100
+			o.ExternalSendPerHour, o.ExternalRecipientsPerDay = 10, 50
 			if plan == "business" {
 				o.MemberSendPerHour, o.MemberRecipientsPerDay = 60, 1000
+				o.ExternalSendPerHour, o.ExternalRecipientsPerDay = 30, 200
 			}
 		}
 		if kind == customerKind {

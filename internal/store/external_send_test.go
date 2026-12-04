@@ -44,6 +44,9 @@ func TestExternalSendPayment(t *testing.T) {
 		if len(rows) != 1 || rows[0].ExternalSend != state {
 			t.Fatalf("at %s: %+v, want %s", now, rows, state)
 		}
+		if rows[0].ExternalSendPerHour != 10 || rows[0].ExternalRecipientsPerDay != 50 {
+			t.Fatalf("wrong outside limits: %+v", rows[0])
+		}
 		if state == "none" && rows[0].ExternalSendSince != nil || state != "none" && (rows[0].ExternalSendSince == nil || *rows[0].ExternalSendSince != at) {
 			t.Fatalf("wrong first payment: %+v", rows[0])
 		}
@@ -84,7 +87,7 @@ func TestExternalSendPayment(t *testing.T) {
 	}
 	check(paid, "ramp")
 	calendar := feed("kycalendar", paid, 0)
-	if len(calendar) != 1 || calendar[0].ExternalSend != "" || calendar[0].ExternalSendSince != nil {
+	if len(calendar) != 1 || calendar[0].ExternalSend != "" || calendar[0].ExternalSendSince != nil || calendar[0].ExternalSendPerHour != 0 || calendar[0].ExternalRecipientsPerDay != 0 {
 		t.Fatalf("payment leaked to another app: %+v", calendar)
 	}
 	raw, err := json.Marshal(calendar[0])
@@ -92,7 +95,7 @@ func TestExternalSendPayment(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields["external_send"] != nil || fields["external_send_since"] != nil {
+	if json.Unmarshal(raw, &fields) != nil || fields["external_send"] != nil || fields["external_send_since"] != nil || fields["externalSendPerHour"] != nil || fields["externalRecipientsPerDay"] != nil {
 		t.Fatalf("payment fields on another app: %s", raw)
 	}
 }

@@ -473,10 +473,20 @@ time. There is no expiry timer and the passage of time alone creates no revision
 **KyPost must also derive the seven-day boundary from the timestamp on each send**:
 an incremental poll may legitimately return no changed org. While in ramp, outside
 mail is limited to 10 messages per hour and 50 recipients per day per member, alongside
-the existing member and org ceilings; afterwards the plan ceilings apply. An absent,
-unknown, inconsistent, future or stale hosted grant refuses outside sending.
+the existing member and org ceilings. The KyPost-only top-level integers
+`externalSendPerHour` and `externalRecipientsPerDay` give the plan's outside ceilings:
+10/50 for Personal, Couple, Family and unknown plans; 30/200 per Business seat. KyPost
+clamps Business to 10/50 during the ramp. These values never come from `quotas` and
+never change Krotri-to-Krotri ceilings (20/100, or 60/1,000 for Business). Missing
+outside ceilings use the hosted 10/50 fallback, never an unlimited grant. An absent,
+unknown, inconsistent, future or stale hosted payment grant refuses outside sending.
 Krotri recipients remain eligible, mixed lists identify each refused outside recipient,
 and payment state never restricts receiving. The send server, not compose, enforces it.
+KyPost additionally owns the operator-only sending-IP ceiling (initially 500 outside
+recipients a day, shared across the cell's replicas, with excess mail queued), the
+hosted 100-recipient per-message cap and 1,000-recipient daily org ceiling. The
+operator's `cell/kypost.env` change is separate from publishing these entitlements;
+Identity exposes no customer or staff API that raises an IP ceiling.
 
 Migration 37 adds the nullable timestamp without guessing which existing orgs paid,
 and replays KyPost-visible orgs once above every previous checkpoint. Upgrade every

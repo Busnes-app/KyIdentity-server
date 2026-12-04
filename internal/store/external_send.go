@@ -8,7 +8,20 @@ import (
 const externalSendRamp = 7 * 24 * time.Hour
 
 func migrateExternalSendPayment(tx *sql.Tx) error {
-	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN first_payment_completed_at BIGINT CHECK (first_payment_completed_at IS NULL OR first_payment_completed_at > 0)`); err != nil {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('orgs') WHERE name='first_payment_completed_at')`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN first_payment_completed_at BIGINT CHECK (first_payment_completed_at IS NULL OR first_payment_completed_at > 0)`); err != nil {
+			return err
+		}
+	}
+	return migrateKyPostSendEntitlements(tx)
+}
+
+func migrateExternalSendPaymentPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS first_payment_completed_at BIGINT CHECK (first_payment_completed_at IS NULL OR first_payment_completed_at > 0)`); err != nil {
 		return err
 	}
 	return migrateKyPostSendEntitlements(tx)

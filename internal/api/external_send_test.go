@@ -48,6 +48,13 @@ func TestExternalSendBillingAuthority(t *testing.T) {
 	assertState := func(org, state string, since *int64) {
 		t.Helper()
 		o := feed("kypost", org)
+		hourly, daily := "10", "50"
+		if string(o["memberSendPerHour"]) == "60" {
+			hourly, daily = "30", "200"
+		}
+		if string(o["externalSendPerHour"]) != hourly || string(o["externalRecipientsPerDay"]) != daily {
+			t.Fatalf("outside limits: %+v, want %s/%s", o, hourly, daily)
+		}
 		if string(o["external_send"]) != fmt.Sprintf("%q", state) {
 			t.Fatalf("state: %+v, want %s", o, state)
 		}
@@ -59,7 +66,7 @@ func TestExternalSendBillingAuthority(t *testing.T) {
 	assertState(paid, "ramp", &at)
 	for _, org := range []string{unpaid, paid} {
 		o := feed("kycalendar", org)
-		if o["external_send"] != nil || o["external_send_since"] != nil || o["first_payment_completed_at"] != nil {
+		if o["external_send"] != nil || o["external_send_since"] != nil || o["first_payment_completed_at"] != nil || o["externalSendPerHour"] != nil || o["externalRecipientsPerDay"] != nil {
 			t.Fatal("payment state disclosed to unrelated app", o)
 		}
 	}
@@ -74,7 +81,7 @@ func TestExternalSendBillingAuthority(t *testing.T) {
 	patch(ps.billing, "invalid", `{"revision":2,"first_payment_completed_at":0}`, http.StatusBadRequest)
 	patch(ps.billing, "future", fmt.Sprintf(`{"revision":2,"first_payment_completed_at":%d}`, time.Now().Add(time.Hour).Unix()), http.StatusBadRequest)
 	patch(ps.billing, "state-forgery", `{"revision":2,"external_send":"plan"}`, http.StatusBadRequest)
-	patch(ps.billing, "quota-forgery", `{"revision":2,"apps":{"kypost":{"enabled":true,"quotas":{"external_send":"plan","external_send_since":1}}}}`, http.StatusOK)
+	patch(ps.billing, "quota-forgery", `{"revision":2,"apps":{"kypost":{"enabled":true,"quotas":{"external_send":"plan","external_send_since":1,"externalSendPerHour":9999,"externalRecipientsPerDay":9999}}}}`, http.StatusOK)
 	assertState(unpaid, "none", nil)
 	patch(ps.billing, "pay", fmt.Sprintf(`{"revision":3,"first_payment_completed_at":%d}`, at), http.StatusOK)
 	assertState(unpaid, "ramp", &at)
