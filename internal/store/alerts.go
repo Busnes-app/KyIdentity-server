@@ -519,15 +519,14 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 	return nil
 }
 
-// outageSQL selects a paired system s in outage; it takes SyncAttemptBudget and now.
-const outageSQL = `status<>'disabled' AND (status='failing'
- OR EXISTS (SELECT 1 FROM account_sync_events e WHERE e.system_id=s.id AND (e.status='failed' OR (e.status='pending' AND e.attempts>=?)))
- OR EXISTS (SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=s.id AND a.recover_after<=?))`
-
 // evaluateOutages keeps one alert per connector that is failing right now, resolves it
 // when the connector delivers again, and opens a fresh one if it fails later, so an
 // acknowledged outage never hides a new one.
 func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
+	// A paired system s in outage; it takes SyncAttemptBudget and now.
+	const outageSQL = `status<>'disabled' AND (status='failing'
+ OR EXISTS (SELECT 1 FROM account_sync_events e WHERE e.system_id=s.id AND (e.status='failed' OR (e.status='pending' AND e.attempts>=?)))
+ OR EXISTS (SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=s.id AND a.recover_after<=?))`
 	// No outage and none open: nothing to write. The transaction below decides.
 	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage') AND status<>'resolved')
  OR EXISTS(SELECT 1 FROM logout_deliveries WHERE status='failed')
