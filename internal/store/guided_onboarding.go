@@ -197,34 +197,168 @@ func (s *Store) GuidedSetupLive(ctx context.Context, raw string) (bool, error) {
 
 // ApplyGuidedSetupStep runs trusted proof handling for the live setup credential's holder.
 // The handler must check same origin and session-bound CSRF before calling this method.
-func (s *Store) ApplyGuidedSetupStep(ctx context.Context, raw string, apply func(*sql.Tx, time.Time, OrgID, string) error) (bool, error) {
+// apply's ErrProofRejected commits (a spent attempt) and is returned. A step that does not
+// complete onboarding rotates the setup credential and returns the new one.
+func (s *Store) ApplyGuidedSetupStep(ctx context.Context, raw string, apply func(*sql.Tx, time.Time, OrgID, string) error) (completed bool, setup string, err error) {
 	if !validPasskeyGrant(raw) {
-		return false, ErrNotFound
+		return false, "", ErrNotFound
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer tx.Rollback()
 	now := rowTime()
 	hash := crypto.HashSHA256(raw)
 	var userID, org string
-	err = tx.QueryRow(`SELECT id,org_id FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
-		hash, guidedSessionPurpose, now, now.Unix()).Scan(&userID, &org)
+	var deadline int64
+	err = tx.QueryRow(`SELECT id,org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id) FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
+		hash, guidedSessionPurpose, now, now.Unix()).Scan(&userID, &org, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNotFound
+		return false, "", ErrNotFound
 	}
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	if err := apply(tx, now, OrgID{id: org}, userID); err != nil {
-		return false, err
+	if err := apply(tx, now, OrgID{id: org}, userID); errors.Is(err, ErrProofRejected) {
+		return false, "", errors.Join(tx.Commit(), err)
+	} else if err != nil {
+		return false, "", err
 	}
-	completed, err := tryCompleteGuidedTx(tx, now, org, userID, hash)
+	completed, err = tryCompleteGuidedTx(tx, now, org, userID, hash)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	return completed, tx.Commit()
+	if !completed {
+		if setup, err = rotateGuidedSessionTx(tx, now, userID, time.Unix(deadline, 0).UTC()); err != nil {
+			return false, "", err
+		}
+	}
+	return completed, setup, tx.Commit()
+}
+
+// rotateGuidedSessionTx replaces the setup credential after each step (#347 section 1),
+// with a fresh lifetime that never outlives the onboarding deadline.
+func rotateGuidedSessionTx(tx *sql.Tx, now time.Time, userID string, deadline time.Time) (string, error) {
+	setup, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		return "", err
+	}
+	if err := clearGuidedSession(tx, userID); err != nil {
+		return "", err
+	}
+	expiry := now.Add(GuidedSessionTTL)
+	if deadline.Before(expiry) {
+		expiry = deadline
+	}
+	return setup, putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedSessionPurpose, now, expiry)
+}
+
+// GuidedState is what the setup page needs to resume: which steps are done.
+type GuidedState struct {
+	UserID   string `json:"user_id"`
+	Org      string `json:"org_id"`
+	Address  string `json:"address"`
+	Recovery bool   `json:"recovery"`
+	Factor   bool   `json:"factor"`
+	Deadline int64  `json:"deadline"`
+}
+
+// GuidedSetupState reads the live setup credential's holder, or nil.
+func (s *Store) GuidedSetupState(ctx context.Context, raw string) (*GuidedState, error) {
+	if !validPasskeyGrant(raw) {
+		return nil, nil
+	}
+	now := rowTime()
+	var st GuidedState
+	err := s.rdb.QueryRowContext(ctx, `SELECT id,org_id,username,COALESCE(guided_recovery_verified_at,0)>0,guided_factor_id IS NOT NULL,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)
+ FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
+		crypto.HashSHA256(raw), guidedSessionPurpose, now, now.Unix()).Scan(&st.UserID, &st.Org, &st.Address, &st.Recovery, &st.Factor, &st.Deadline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &st, err
+}
+
+func guidedStepAudit(tx *sql.Tx, now time.Time, org OrgID, user, action string, details map[string]any) error {
+	return orgAuditTx(tx, org.id, &AuditEvent{ActorID: user, TargetID: user, TargetType: "user", Action: action, Outcome: "success"}, details, now)
+}
+
+// GuidedPasskeyRegisteredTx stores a passkey from a verified, user-verified registration.
+// It is not the factor until GuidedPasskeyProvedTx records a fresh assertion with it.
+// Credentials are scoped through user_id; webauthn_credentials has no org_id column.
+func GuidedPasskeyRegisteredTx(tx *sql.Tx, now time.Time, org OrgID, user string, c *WebAuthnCredential) error {
+	if _, err := tx.Exec(`INSERT INTO webauthn_credentials
+ (id,user_id,credential_id,public_key_spki,sign_count,name,backup_eligible,backup_state,created_at,self_enrolled)
+ VALUES (?,?,?,?,?,?,?,?,?,TRUE)`, c.ID, user, c.CredentialID, c.PublicKeySPKI, c.SignCount, c.Name, c.BackupEligible, c.BackupState, now); err != nil {
+		return err
+	}
+	return guidedStepAudit(tx, now, org, user, "mfa.passkey_enrol", map[string]any{"source": "guided_onboarding"})
+}
+
+// GuidedPasskeyProvedTx records a fresh, user-verified assertion with the holder's passkey
+// id and makes it the onboarding factor.
+func GuidedPasskeyProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, id string, signCount uint32, backupState bool) error {
+	res, err := tx.Exec(`UPDATE webauthn_credentials SET sign_count=?,backup_state=?,last_used_at=?,signed_in_at=COALESCE(signed_in_at,?) WHERE id=? AND user_id=?`,
+		signCount, backupState, now, now, id, user)
+	if err := keyringAffected(res, err, ErrNotFound); err != nil {
+		return err
+	}
+	return setGuidedFactorTx(tx, now, org, user, id, 4)
+}
+
+// GuidedKyAuthProvedTx spends a push challenge the holder's paired KyAuth approved with
+// number matching in the last five minutes, and makes that authenticator the factor.
+func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeID string) error {
+	res, err := tx.Exec(`UPDATE mfa_challenges SET status='expired' WHERE id=? AND user_id=? AND purpose='step_up' AND method_type='push' AND status='approved' AND verified_at>? AND expires_at>?`,
+		challengeID, user, now.Add(-5*time.Minute), now)
+	if err := keyringAffected(res, err, ErrProofRejected); err != nil {
+		return err
+	}
+	var device string
+	err = tx.QueryRow(`SELECT id FROM native_devices WHERE user_id=? AND is_mfa_approver AND COALESCE(public_key,'')<>'' ORDER BY created_at DESC, id LIMIT 1`, user).Scan(&device)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrProofRejected
+	}
+	if err != nil {
+		return err
+	}
+	return setGuidedFactorTx(tx, now, org, user, device, 2)
+}
+
+func setGuidedFactorTx(tx *sql.Tx, now time.Time, org OrgID, user, id string, bit int) error {
+	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,updated_at=? WHERE org_id=? AND id=?`, id, bit, now, org.id, user)
+	if err := keyringAffected(res, err, ErrNotFound); err != nil {
+		return err
+	}
+	return guidedStepAudit(tx, now, org, user, "onboarding.factor_proved", map[string]any{"factor": map[int]string{2: "kyauth", 4: "passkey"}[bit]})
+}
+
+// ErrGuidedOrder is a keyring step before the contact and factor steps.
+var ErrGuidedOrder = errors.New("guided step out of order")
+
+// GuidedKeyringTx is the one keyring initialization the setup credential may make, after
+// the contact and factor are proved. A retry finds the keyring and fails: no regeneration.
+func GuidedKeyringTx(tx *sql.Tx, now time.Time, org OrgID, user, version string, device, recovery KeyringWrapper) error {
+	var ready bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE org_id=? AND id=? AND guided_recovery_verified_at>0 AND guided_factor_id IS NOT NULL)`, org.id, user).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return ErrGuidedOrder
+	}
+	o := &OrgStore{org: org.id}
+	res, err := tx.Exec(`INSERT INTO keyrings(org_id,user_id,version) VALUES(?,?,?) ON CONFLICT DO NOTHING`, org.id, user, version)
+	if err := keyringAffected(res, err, ErrKeyringConflict); err != nil {
+		return err
+	}
+	if err := o.insertKeyringWrapper(tx, user, device); err != nil {
+		return err
+	}
+	if err := o.insertKeyringWrapper(tx, user, recovery); err != nil {
+		return err
+	}
+	return guidedStepAudit(tx, now, org, user, "keyring.initialized", map[string]any{"source": "guided_onboarding"})
 }
 
 const guidedCompletionFacts = `guided_credential_at>0 AND guided_recovery_verified_at>0 AND EXISTS(

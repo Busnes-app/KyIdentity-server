@@ -22,6 +22,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
+	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/Busnes-app/kyidentity-server/internal/sync"
 )
@@ -57,6 +58,12 @@ type Server struct {
 	legacy *legacyUpgrades
 	// domains is hosted custom-domain binding; its routes answer 404 outside multi-tenant mode.
 	domains *CustomDomainHandler
+	// sms sends recovery texts; nil when KYIDENTITY_SMS_SENDER is unset. smsSink is the
+	// same sender when it is the test sink.
+	sms     sms.Sender
+	smsSink *sms.Sink
+	// recoveryMail is the recovery queue's mail sender; nil when mail is not configured.
+	recoveryMail func() (func(to, subject, body string) error, error)
 }
 
 func NewServer(
@@ -89,6 +96,17 @@ func NewServer(
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 	}
 
+	srv.recoveryMail = func() (func(to, subject, body string) error, error) {
+		settings, err := srv.mailSource()
+		if err != nil || settings == nil {
+			return nil, err
+		}
+		return settings.Send, nil
+	}
+	if cfg.SMSSender == "sink" {
+		srv.smsSink = &sms.Sink{}
+		srv.sms = srv.smsSink
+	}
 	srv.legacy = newLegacyUpgrades(cfg.EncryptionKey, srv.mailSource)
 	op, err := opaque.NewServer(cfg.EncryptionKey)
 	if err != nil {
@@ -227,7 +245,8 @@ func (s *Server) routes() *http.ServeMux {
 	})))
 
 	if s.cfg.Tenancy == "multi" {
-		s.addGuidedRoutes(mux)
+		s.addGuidedRoutes(mux, webauthnH)
+		s.addRecoveryRoutes(mux, preAuth, webauthnH)
 		mux.HandleFunc("GET /api/auth/hosted-passkey/enabled", func(w http.ResponseWriter, _ *http.Request) {
 			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true})
 		})

@@ -3222,6 +3222,10 @@ func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
 	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
 		return err
 	}
+	// Revoked access also ends every reset link, code and ticket.
+	if err := endRecoveryTx(tx, userID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(
 		`UPDATE device_pairing_tokens SET expires_at = ? WHERE user_id = ? AND used_at IS NULL`,
 		now, userID); err != nil {

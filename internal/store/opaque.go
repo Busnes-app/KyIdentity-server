@@ -137,6 +137,10 @@ func putOpaqueRecordTx(tx *sql.Tx, org, userID string, version int, next int64, 
 	if _, err := tx.Exec(`DELETE FROM opaque_records WHERE org_id=? AND user_id=?`, org, userID); err != nil {
 		return err
 	}
+	// A new password ends every outstanding reset link, code and ticket.
+	if err := endRecoveryTx(tx, userID); err != nil {
+		return err
+	}
 	_, err = tx.Exec(`INSERT INTO opaque_records(org_id, user_id, version, credential_version, record, created_at) VALUES(?,?,?,?,?,?)`,
 		org, userID, version, next, base64.RawURLEncoding.EncodeToString(record), now.Unix())
 	return err

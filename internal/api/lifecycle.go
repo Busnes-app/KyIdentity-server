@@ -183,6 +183,20 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 		}()
 	}
+	for _, channel := range []string{"email", "sms"} {
+		go func() {
+			t := time.NewTicker(time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					s.deliverRecoveryChannel(ctx, channel)
+				}
+			}
+		}()
+	}
 	go func() {
 		t, spray := time.NewTicker(time.Minute), time.NewTicker(5*time.Second)
 		defer t.Stop()
