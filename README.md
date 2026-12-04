@@ -28,6 +28,8 @@ before upgrading.
 5. **Application Launcher**: Search and arrange the applications you can access, with saved groups, ordering and custom icons. The embedded React frontend follows system light/dark appearance with Busnes themes; older named presets remain available.
 6. **Suite keyring**: Uses trusted browsers, compatible passkeys and a printable Emergency Kit to unlock the user’s suite keys locally. KyIdentity holds the encrypted envelopes; see the [Keyring contract](docs/KEYRING.md).
 
+**Planned hosted recovery, not enabled:** the [provider contract](docs/superpowers/specs/2026-11-30-hosted-onboarding-recovery-design.md#delivery-and-limits) selects Mailgun EU system email and Twilio Verify SMS for US plus configured EU destinations; Twilio processes EU numbers and verification traffic in **US1**, not an EU-only region. See the [privacy and enablement limits](SECURITY.md#planned-hosted-recovery-providers-not-enabled). Self-hosted behavior is unchanged.
+
 ---
 
 ## License & Security

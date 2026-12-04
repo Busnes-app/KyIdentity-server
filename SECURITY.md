@@ -38,6 +38,31 @@ We acknowledge security researchers and community members who help us improve. I
 
 Read these before deploying or relying on specific features.
 
+### Planned hosted recovery providers (not enabled)
+
+The [hosted recovery contract](docs/superpowers/specs/2026-11-30-hosted-onboarding-recovery-design.md#delivery-and-limits)
+selects Mailgun EU SMTP for system email and Twilio Verify SMS for the US plus a
+configured, individually qualified EU-country allowlist. **Twilio processes EU
+phone numbers and verification traffic in US1; SMS is not EU-only processing.**
+The customer must see this before choosing SMS. Twilio sees the number and code;
+Mailgun sees email recipients and contents. Neither provider's region label
+promises EU confinement of all account/support/billing records.
+
+The proposed Verify `customCode` adapter leaves five-minute expiry, five attempts,
+purpose/contact-version binding and atomic consumption in KyIdentity. Provider
+`approved` or delivery callbacks cannot authorize a reset, verify a contact or
+remove MFA. Intercepted/provider-disclosed codes and SIM swaps remain risks;
+local budgets and Fraud Guard Max are not guarantees of delivery or zero fraud.
+Mailgun webhook authentication, replay protection and exact local attribution
+must precede any delivery-policy effect; its timestamp/token signature does not
+independently cover event-body fields.
+
+These are design requirements, not implemented-adapter or live-delivery claims.
+Verify cannot deliver arbitrary security notices: SMS enablement remains held
+until the mandatory reset/contact-change notice route or an explicit replacement
+policy is approved and qualified. No self-hosted defaults or hosted startup gates
+change here.
+
 ### Sessions
 
 - Browser sessions are stored server-side; the cookie carries a random token and the database keeps only its SHA-256. The cookie is `HttpOnly` and `SameSite=Lax`.
