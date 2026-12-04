@@ -184,6 +184,16 @@ func putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, send Recover
 	return queueRecoveryMessageTx(tx, now, m)
 }
 
+// endRecoveryTx ends every reset link, code and ticket of userID and drops their unsent
+// messages. Notices stay queued.
+func endRecoveryTx(tx *sql.Tx, userID string) error {
+	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND NOT notice`, userID)
+	return err
+}
+
 func insertRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof) error {
 	_, err := tx.Exec(`INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,contact_id,sealed,digest,proof,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.Org, p.User, p.Purpose, p.Kind, p.ContactID, p.Sealed, p.Digest, p.Proof, p.Expires.Unix(), now.Unix())
