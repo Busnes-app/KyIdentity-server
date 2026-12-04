@@ -286,6 +286,7 @@ func guidedStepAudit(tx *sql.Tx, now time.Time, org OrgID, user, action string, 
 
 // GuidedPasskeyRegisteredTx stores a passkey from a verified, user-verified registration.
 // It is not the factor until GuidedPasskeyProvedTx records a fresh assertion with it.
+// Credentials are scoped through user_id; webauthn_credentials has no org_id column.
 func GuidedPasskeyRegisteredTx(tx *sql.Tx, now time.Time, org OrgID, user string, c *WebAuthnCredential) error {
 	if _, err := tx.Exec(`INSERT INTO webauthn_credentials
  (id,user_id,credential_id,public_key_spki,sign_count,name,backup_eligible,backup_state,created_at,self_enrolled)
