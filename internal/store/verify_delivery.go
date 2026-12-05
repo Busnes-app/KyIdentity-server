@@ -128,3 +128,43 @@ func (s *Store) VerifyReceipt(proofID string) (string, error) {
 	}
 	return sid, err
 }
+
+// BeginEmailAttempt fences a leased email before its one submission: once attempted, no
+// lease returns it. Its send reservation, when it has one, reads uncertain until finished.
+func (s *Store) BeginEmailAttempt(id string) error {
+	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		res, err := tx.Exec(`UPDATE recovery_outbox SET attempted=TRUE,attempts=attempts+1,attempt_id=id WHERE id=? AND channel='email' AND NOT attempted AND expires_at>?`, id, now.Unix())
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, ErrNotFound)
+		}
+		_, err = tx.Exec(`UPDATE recovery_sends SET outcome='uncertain' WHERE id=?`, id)
+		return err
+	})
+}
+
+// FinishEmailAttempt records the outcome: an operation ID clears the message and is kept
+// for polling, a refusal requeues it, and anything else leaves it held.
+func (s *Store) FinishEmailAttempt(id, operation string, refused bool) error {
+	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		outcome := "uncertain"
+		if refused {
+			outcome = "refused"
+		} else if operation != "" {
+			outcome = "accepted"
+		}
+		if _, err := tx.Exec(`UPDATE recovery_sends SET provider_sid=?,outcome=? WHERE id=? AND outcome='uncertain'`, operation, outcome, id); err != nil {
+			return err
+		}
+		var err error
+		switch outcome {
+		case "accepted":
+			_, err = tx.Exec(`DELETE FROM recovery_outbox WHERE id=? AND attempted`, id)
+		case "refused":
+			_, err = tx.Exec(`UPDATE recovery_outbox SET attempted=FALSE,next_at=? WHERE id=? AND attempted`, now.Add(time.Minute).Unix(), id)
+		}
+		return err
+	})
+}

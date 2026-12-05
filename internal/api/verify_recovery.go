@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -29,6 +30,21 @@ func (s *Server) recoveryPhoneAllowed(id, sealed string) bool {
 	}
 	_, ok := s.recoveryPhone(string(raw))
 	return ok
+}
+
+// sendEmail submits a queued email once, fenced first. Only a refusal requeues it; an
+// uncertain one stays held, where the recovery outage alert shows it.
+func (s *Server) sendEmail(ctx context.Context, m store.RecoveryMessage, env recoveryEnvelope) {
+	if err := s.store.BeginEmailAttempt(m.ID); err != nil {
+		return
+	}
+	sub, err := s.email.Submit(ctx, mail.Delivery{ID: m.ID, To: env.To, Subject: env.Subject, Body: env.Body})
+	if finishErr := s.store.FinishEmailAttempt(m.ID, sub.OperationID, errors.Is(err, mail.ErrEmailRefused)); finishErr != nil {
+		log.Print("recovery delivery: cannot record an email outcome")
+	}
+	if err != nil {
+		log.Printf("recovery delivery: email %s: %v", m.ID, err)
+	}
 }
 
 func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env recoveryEnvelope) {

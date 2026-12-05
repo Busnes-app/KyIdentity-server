@@ -1,12 +1,15 @@
 package mail
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -121,5 +124,48 @@ func TestTwilioEmailAmbiguousAndRefusedSubmissionsNeverRetry(t *testing.T) {
 				t.Fatal("POST was retried")
 			}
 		})
+	}
+}
+
+// A deployment's Twilio Email serves every runtime message, whatever the stored or hosted
+// SMTP settings say. Each Send is one POST; the log names no contact.
+func TestRuntimeSourceSendsThroughTwilioEmail(t *testing.T) {
+	var status, posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(int(status.Load()))
+		fmt.Fprintf(w, `{"operationId":%q}`, operationForTest)
+	}))
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", emailTestTransport{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	smtp := `{"host":"127.0.0.1","port":1,"from":"smtp@example.test","security":"tls"}`
+	settings, err := RuntimeSource(nil, nil, true, smtp, sender)()
+	if err != nil || settings == nil || settings.Host != "" {
+		t.Fatalf("settings %+v, err %v: want the Twilio sender, not SMTP", settings, err)
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{{http.StatusAccepted, nil}, {http.StatusInternalServerError, ErrEmailUncertain}, {http.StatusBadRequest, ErrEmailRefused}} {
+		status.Store(int32(tc.status))
+		if err := settings.Send("contact@elsewhere.test", "subject", "body"); !errors.Is(err, tc.want) {
+			t.Errorf("status %d: err %v, want %v", tc.status, err, tc.want)
+		}
+	}
+	if posts.Load() != 3 {
+		t.Fatalf("posts = %d, want one per Send", posts.Load())
+	}
+	if strings.Contains(logged.String(), "contact@") || !strings.Contains(logged.String(), operationForTest) {
+		t.Fatalf("log %q: want operation IDs and no contact", logged.String())
+	}
+	if s, _ := RuntimeSource(nil, nil, true, smtp, nil)(); s == nil || s.Host != "127.0.0.1" {
+		t.Fatal("without Twilio Email the hosted SMTP file must still apply")
 	}
 }
