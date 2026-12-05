@@ -3,29 +3,49 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
 
+var verifyDeliveryColumns = [][3]string{
+	{"recovery_outbox", "queued_at", "BIGINT NOT NULL DEFAULT 0"},
+	{"recovery_outbox", "proof_id", "TEXT NOT NULL DEFAULT ''"},
+	{"recovery_outbox", "voice", "BOOLEAN NOT NULL DEFAULT FALSE"},
+	{"recovery_outbox", "attempted", "BOOLEAN NOT NULL DEFAULT FALSE"},
+	{"recovery_outbox", "attempts", "BIGINT NOT NULL DEFAULT 0"},
+	{"recovery_outbox", "attempt_id", "TEXT NOT NULL DEFAULT ''"},
+	{"recovery_sends", "voice", "BOOLEAN NOT NULL DEFAULT FALSE"},
+	{"recovery_sends", "proof_id", "TEXT NOT NULL DEFAULT ''"},
+	{"recovery_sends", "provider_sid", "TEXT NOT NULL DEFAULT ''"},
+	{"recovery_sends", "outcome", "TEXT NOT NULL DEFAULT ''"},
+}
+
+// migrateVerifyDelivery is idempotent: a replayed upgrade finds the columns already there.
 func migrateVerifyDelivery(tx *sql.Tx) error {
-	for _, q := range []string{
-		`ALTER TABLE recovery_outbox ADD COLUMN queued_at BIGINT NOT NULL DEFAULT 0`,
-		`ALTER TABLE recovery_outbox ADD COLUMN proof_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE recovery_outbox ADD COLUMN voice BOOLEAN NOT NULL DEFAULT FALSE`,
-		`ALTER TABLE recovery_outbox ADD COLUMN attempted BOOLEAN NOT NULL DEFAULT FALSE`,
-		`ALTER TABLE recovery_outbox ADD COLUMN attempts BIGINT NOT NULL DEFAULT 0`,
-		`ALTER TABLE recovery_outbox ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE recovery_sends ADD COLUMN voice BOOLEAN NOT NULL DEFAULT FALSE`,
-		`ALTER TABLE recovery_sends ADD COLUMN proof_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE recovery_sends ADD COLUMN provider_sid TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE recovery_sends ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`,
-		`CREATE INDEX recovery_sends_proof ON recovery_sends(proof_id)`,
-	} {
-		if _, err := tx.Exec(q); err != nil {
+	for _, c := range verifyDeliveryColumns {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)`, c[0], c[1]).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` ` + c[2]); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS recovery_sends_proof ON recovery_sends(proof_id)`)
+	return err
+}
+
+func migrateVerifyDeliveryPostgres(tx *sql.Tx) error {
+	for _, c := range verifyDeliveryColumns {
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN IF NOT EXISTS ` + c[1] + ` ` + c[2]); err != nil {
 			return err
 		}
 	}
-	return nil
+	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS recovery_sends_proof ON recovery_sends(proof_id)`)
+	return err
 }
 
 // BeginVerifyAttempt fences the row before network I/O. A crash or unknown result never
