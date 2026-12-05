@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	kysync "github.com/Busnes-app/kyidentity-server/internal/sync"
+	"github.com/Busnes-app/kyidentity-server/web"
 )
 
 // TestGuidedBillingFixture runs only on request, with a fresh test database and loopback
@@ -156,4 +158,85 @@ func completeFixtureGuidedSetup(ctx context.Context, db *store.Store, setup stri
 		return fmt.Errorf("fixture did not complete onboarding")
 	}
 	return err
+}
+
+// TestGuidedBrowserFixture serves the built page for web/e2e/guided-browser.mjs, on demand
+// only. The origin is http://localhost, which Chrome treats as secure for WebAuthn and
+// __Host- cookies. Control routes, behind a random token, hand the harness the recovery
+// code that real mail would carry and report completion.
+func TestGuidedBrowserFixture(t *testing.T) {
+	if os.Getenv("KY_TEST_GUIDED_BROWSER") == "" {
+		t.Skip("set KY_TEST_GUIDED_BROWSER=1 to serve the guided page to the browser harness")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := fmt.Sprintf("http://localhost:%d", ln.Addr().(*net.TCPAddr).Port)
+	ps, sink := newGuidedSuite(t, func(c *config.Config) { c.IssuerURL, c.Origin, c.RPID = origin, origin, "localhost" })
+	ps.srv.hosted = os.Getenv("KY_TEST_GUIDED_HOSTED") != ""
+	if ps.srv.staticFS, err = web.FS(); err != nil {
+		t.Fatal(err)
+	}
+	address, grant, org := createGuided(t, ps, "browser")
+	control, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{}, 1)
+	mux := http.NewServeMux()
+	fixture := func(fn http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+control {
+				http.NotFound(w, r)
+				return
+			}
+			fn(w, r)
+		}
+	}
+	mux.HandleFunc("GET /__fixture/code", fixture(func(w http.ResponseWriter, r *http.Request) {
+		ps.srv.deliverRecovery(r.Context())
+		to := r.URL.Query().Get("to")
+		ps.mu.Lock()
+		code := ""
+		for _, m := range ps.mail {
+			if m.to == to {
+				code = sixDigits.FindString(m.body)
+			}
+		}
+		ps.mu.Unlock()
+		if msgs := sink.Messages(to); len(msgs) > 0 {
+			code = sixDigits.FindString(msgs[len(msgs)-1].Body)
+		}
+		writePlatformJSON(w, http.StatusOK, map[string]string{"code": code})
+	}))
+	db := rawDB(t, ps)
+	mux.HandleFunc("GET /__fixture/done", fixture(func(w http.ResponseWriter, _ *http.Request) {
+		var completed, wrappers int
+		err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM orgs WHERE id=? AND onboarding_completed_at IS NOT NULL),
+ (SELECT COUNT(*) FROM keyring_wrappers WHERE org_id=?)`, org["id"], org["id"]).Scan(&completed, &wrappers)
+		if err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		writePlatformJSON(w, http.StatusOK, map[string]any{"completed": completed == 1, "wrappers": wrappers})
+	}))
+	mux.HandleFunc("POST /__fixture/stop", fixture(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}))
+	mux.Handle("/", ps.srv.httpServer.Handler)
+	web := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = web.Serve(ln) }()
+	defer web.Close()
+	fmt.Printf("GUIDED_BROWSER origin=%s grant=%s address=%s control=%s\n", origin, grant, address, control)
+	select {
+	case <-done:
+	case <-t.Context().Done():
+	case <-time.After(10 * time.Minute):
+		t.Fatal("guided browser fixture timed out")
+	}
 }

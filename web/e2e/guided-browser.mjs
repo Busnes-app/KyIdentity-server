@@ -1,0 +1,209 @@
+// Guided hosted onboarding end to end in headless Chrome: the real page (embedded web/dist),
+// a virtual WebAuthn authenticator, and TestGuidedBrowserFixture for the server.
+//
+//   node web/e2e/guided-browser.mjs [screenshot directory]
+//
+// Run from the repository root after building web/dist. Chrome comes from $CHROME, else
+// google-chrome or chromium on PATH. It runs twice: the Ky build, then Krotri copy as the
+// hosted build shows it. Each step is captured at desktop and phone width.
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+
+const [shots] = process.argv.slice(2);
+const dir = mkdtempSync(join(tmpdir(), 'kyguided-'));
+const children = [];
+process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+setTimeout(() => { console.error('FAIL: timed out'); process.exit(1); }, 600_000).unref();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = false;
+const check = (name, ok, detail = '') => { failed ||= !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !detail ? '' : ': ' + detail}`); };
+
+function findChrome() {
+  if (process.env.CHROME) return process.env.CHROME;
+  for (const name of ['google-chrome', 'chromium', 'chromium-browser']) {
+    try { return execFileSync('which', [name]).toString().trim(); } catch { /* next */ }
+  }
+  throw new Error('no Chrome found; set CHROME');
+}
+
+/** Starts the Go fixture and resolves with what it prints. */
+function startFixture(hosted) {
+  const go = spawn('go', ['test', '-count=1', '-run', '^TestGuidedBrowserFixture$', '-v', './internal/api/'], {
+    env: { ...process.env, KY_TEST_GUIDED_BROWSER: '1', KY_TEST_GUIDED_HOSTED: hosted ? '1' : '' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  children.push(go);
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    go.stdout.on('data', (d) => {
+      buf += d;
+      const m = /GUIDED_BROWSER origin=(\S+) grant=([0-9a-f]{64}) address=(\S+) control=([0-9a-f]{64})/.exec(buf);
+      if (m) resolve({ origin: m[1], grant: m[2], address: m[3], control: m[4], go });
+    });
+    go.on('exit', (code) => reject(new Error('fixture exited ' + code + ':\n' + buf)));
+  });
+}
+
+const chrome = spawn(findChrome(), ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'chrome')}`,
+  '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--no-sandbox', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+children.push(chrome);
+const wsURL = await new Promise((resolve, reject) => {
+  let buf = '';
+  chrome.stderr.on('data', (d) => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) resolve(m[1]); });
+  chrome.on('exit', (code) => reject(new Error('chrome exited ' + code + ': ' + buf)));
+});
+const ws = new WebSocket(wsURL);
+await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+let nextId = 1;
+const pending = new Map();
+const listeners = [];
+ws.addEventListener('message', (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.id && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    msg.error ? reject(new Error(JSON.stringify(msg.error))) : resolve(msg.result);
+  } else if (msg.method) for (const l of listeners) l(msg);
+});
+const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+  const id = nextId++;
+  pending.set(id, { resolve, reject });
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+});
+
+async function openPage(url) {
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const page = (method, params) => send(method, params, sessionId);
+  const requests = new Map();
+  listeners.push((msg) => {
+    if (msg.sessionId !== sessionId) return;
+    if (msg.method === 'Network.requestWillBeSent') {
+      const { requestId, request } = msg.params;
+      requests.set(requestId, { url: request.url, method: request.method, body: request.postData ?? '' });
+    } else if (msg.method === 'Network.responseReceived') {
+      const r = requests.get(msg.params.requestId);
+      if (r) r.status = msg.params.response.status;
+    }
+  });
+  await page('Network.enable');
+  await page('Runtime.enable');
+  // A platform authenticator that verifies the user, as a phone or laptop with a PIN does.
+  await page('WebAuthn.enable');
+  await page('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal',
+    hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await page('Page.navigate', { url });
+  const evaluate = async (expression) => {
+    const r = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  };
+  const waitFor = async (expression, what, ms = 30_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) {
+      if (await evaluate(expression).catch(() => false)) return;
+    }
+    throw new Error('timed out waiting for ' + what + '; page: ' + await evaluate('document.body.innerText').catch(() => '?'));
+  };
+  const text = (t) => `document.body.innerText.includes(${JSON.stringify(t)})`;
+  const type = async (selector, value) => {
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).select()`);
+    await page('Input.insertText', { text: value });
+  };
+  const click = (label) => evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
+  // Desktop, then phone width; the page stays at desktop width between captures.
+  const capture = async (name) => {
+    if (!shots) return;
+    mkdirSync(shots, { recursive: true });
+    for (const [width, height, mobile, tag] of [[1280, 900, false, 'desktop'], [390, 844, true, 'phone']]) {
+      await page('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+      await sleep(150);
+      const { data } = await page('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+      writeFileSync(join(shots, `${name}-${tag}.png`), Buffer.from(data, 'base64'));
+    }
+    await page('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  };
+  const all = () => [...requests.values()];
+  return { evaluate, waitFor, text, type, click, capture, all, close: () => send('Target.closeTarget', { targetId }) };
+}
+
+for (const hosted of [false, true]) {
+  const brand = hosted ? 'krotri' : 'ky';
+  const fx = await startFixture(hosted);
+  const control = (path) => fetch(fx.origin + '/__fixture/' + path, { headers: { Authorization: 'Bearer ' + fx.control } });
+  const password = 'guided-e2e-' + randomBytes(12).toString('hex') + '-Aa1';
+  const contact = `recovery-${brand}@example.net`;
+  const p = await openPage(`${fx.origin}/onboarding#grant=${fx.grant}`);
+
+  // 1. Password, over OPAQUE.
+  await p.waitFor(`!!document.querySelector('#new-password')`, 'the password form');
+  // The brand answer arrives after the form; Ky copy must never turn into Krotri.
+  const heading = `document.querySelector('.ky-auth-brand h1').textContent === ${JSON.stringify(hosted ? 'Krotri' : 'KyIdentity')}
+    && document.body.innerText.includes('Krotri is operated by busnes.app LLC') === ${hosted}`;
+  await p.waitFor(heading, 'the heading').catch(() => {});
+  await sleep(500);
+  check(`${brand}: the heading follows the build`, await p.evaluate(heading));
+  check(`${brand}: the setup link left the address bar`, await p.evaluate('location.hash') === '');
+  await p.type('#new-password', password);
+  await p.type('#confirm-password', password);
+  await p.capture(`${brand}-1-password`);
+  await p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the proof of work', 120_000);
+  await p.evaluate(`document.querySelector('form button[type=submit]').click()`);
+
+  // 2. Recovery contact and code; a wrong code is refused first.
+  await p.waitFor(`!!document.querySelector('#guided-contact')`, 'the recovery step', 60_000);
+  await p.type('#guided-contact', contact);
+  await p.capture(`${brand}-2-recovery`);
+  await p.click('Send code');
+  await p.waitFor(`!!document.querySelector('#guided-code')`, 'the code form');
+  let code = '';
+  for (let i = 0; i < 100 && !code; i++, await sleep(100)) code = (await (await control('code?to=' + encodeURIComponent(contact))).json()).code;
+  check(`${brand}: the code reached the recovery contact`, /^\d{6}$/.test(code));
+  await p.type('#guided-code', String((Number(code) + 1) % 1e6).padStart(6, '0'));
+  await p.click('Verify');
+  await p.waitFor(p.text('That did not match'), 'the wrong-code alert');
+  await p.capture(`${brand}-3-code-wrong`);
+  await p.type('#guided-code', code);
+  await p.click('Verify');
+
+  // 3. Passkey: registered, then a fresh user-verified assertion.
+  await p.waitFor(p.text('Add a second factor'), 'the factor step');
+  await p.capture(`${brand}-4-factor`);
+  // KyAuth pairing shows a drawn QR code and its PIN; Back returns to the choice.
+  await p.click('Use KyAuth');
+  await p.waitFor(`(() => { const c = document.querySelector('canvas'); return !!c && c.width > 0 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v < 128); })()`, 'the pairing QR code');
+  await p.capture(`${brand}-4-kyauth`);
+  await p.click('Back');
+  await p.click('Use a passkey');
+
+  // 4. Emergency Kit: a wrong key is refused in the browser and nothing is posted.
+  await p.waitFor(`!!document.querySelector('#guided-kit')`, 'the kit step');
+  const kit = await p.evaluate(`document.querySelector('.keyring-code').textContent.match(/KYR1(?:-[0-9A-F]{8}){8}/)[0]`);
+  await p.capture(`${brand}-5-kit`);
+  await p.type('#guided-kit', kit.slice(0, -1) + (kit.endsWith('0') ? '1' : '0'));
+  await p.click('Confirm and finish');
+  await p.waitFor(p.text('does not match your Emergency Kit'), 'the kit mismatch');
+  check(`${brand}: a wrong kit key posts no keyring`, !p.all().some((r) => r.url.endsWith('/api/onboarding/keyring')));
+  await p.type('#guided-kit', kit);
+  await p.click('Confirm and finish');
+
+  // 5. Done.
+  await p.waitFor(p.text('You’re all set'), 'completion');
+  await p.capture(`${brand}-6-done`);
+  const done = await (await control('done')).json();
+  check(`${brand}: onboarding completed with the device and recovery wrappers`, done.completed === true && done.wrappers === 2, JSON.stringify(done));
+  const guidedPosts = p.all().filter((r) => r.method === 'POST' && r.url.includes('/api/onboarding/'));
+  check(`${brand}: every guided step was sent once it was right`, ['recovery/start', 'recovery/verify', 'passkey/begin', 'passkey/finish', 'passkey/assert/begin', 'passkey/assert/finish', 'keyring']
+    .every((s) => guidedPosts.some((r) => r.url.endsWith('/api/onboarding/' + s) && r.status === 200)));
+  check(`${brand}: no request carried the password or the kit`, !p.all().some((r) => r.body.includes(password) || r.body.includes(kit) || r.url.includes(encodeURIComponent(password))));
+  const status = await p.evaluate(`fetch('/api/onboarding/status').then((r) => r.status)`);
+  check(`${brand}: the setup credential ended with onboarding`, status === 401, String(status));
+  await p.close();
+  await fetch(fx.origin + '/__fixture/stop', { method: 'POST', headers: { Authorization: 'Bearer ' + fx.control } });
+  await new Promise((r) => fx.go.on('exit', r));
+}
+
+console.log(failed ? 'FAIL' : 'PASS');
+process.exit(failed ? 1 : 0);

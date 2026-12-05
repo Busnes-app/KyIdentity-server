@@ -1,63 +1,244 @@
-import { useEffect, useState } from 'react';
-import { ApiError, apiJson } from '../api';
-import { AuthFrame } from './AuthFrame';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
+import { AlertCircle } from 'lucide-react';
+import { ApiError, errorMessage } from '../api';
+import { checkGuidedSetup, guided, hostedBrand, sealCheckedRecovery } from '../guidedAPI';
+import type { Setup } from '../guidedAPI';
+import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
+import { createKeyringDevice } from '../keyringDevice';
+import { createPasskey, getPasskeyAssertion, isPasskeySupported } from '../webauthn';
+import { AuthFrame, AuthHeadingContext } from './AuthFrame';
 import { AccountLinkView } from './AccountLinkView';
+import { downloadKit } from './Keyring';
 
-export async function checkGuidedSetup(signal?: AbortSignal) {
-  try {
-    return await apiJson('/api/onboarding/status', parseSetup, { signal });
-  } catch (err) {
-    return err instanceof ApiError && err.status === 401 && err.code === 'invalid_setup'
-      ? 'expired' : 'unavailable';
-  }
-}
+const KROTRI = { wordmark: 'Krotri', tagline: 'Set up your Krotri Account.', footer: 'Krotri is operated by busnes.app LLC. Built on Ky Technologies.' };
 
-function parseSetup(value: unknown) {
-  if (typeof value !== 'object' || value === null || !('state' in value) || value.state !== 'setting_up') {
-    throw new Error('The setup response could not be read.');
-  }
-  return value.state;
-}
+type View = 'checking' | 'expired' | 'unavailable' | 'done' | Setup;
 
 // The password step registers OPAQUE under the onboarding grant: the password never leaves
-// the browser. Success sets the setup cookie, and the page moves on to the remaining steps.
+// the browser. Success sets the setup cookie; each later step reads its state from the server.
 export function GuidedOnboarding({ grant }: { grant: string }) {
-  const [state, setState] = useState<'checking' | Awaited<ReturnType<typeof checkGuidedSetup>>>('checking');
+  const [hosted, setHosted] = useState(false);
   const [registered, setRegistered] = useState(false);
+  const [view, setView] = useState<View>('checking');
 
+  useEffect(() => { void hostedBrand().then(setHosted); }, []);
   useEffect(() => {
-    if ((grant && !registered) || state !== 'checking') return;
-    const request = new AbortController();
-    void checkGuidedSetup(request.signal).then((next) => {
-      if (!request.signal.aborted) setState(next);
-    });
-    return () => request.abort();
-  }, [grant, registered, state]);
+    if ((grant && !registered) || view !== 'checking') return;
+    let live = true;
+    void checkGuidedSetup().then((next) => { if (live) setView(next); });
+    return () => { live = false; };
+  }, [grant, registered, view]);
 
-  if (grant && !registered) return <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />;
-  const step = state;
+  const next = (completed: boolean) => setView(completed ? 'done' : 'checking');
   return (
-    <AuthFrame>
-      {step === 'checking' && <p role="status">Checking your setup…</p>}
-      {step === 'unavailable' && (
-        <div className="ky-auth-step">
-          <h2 role="alert">Could not check your setup</h2>
-          <p className="ky-auth-note">Try again in this tab to continue where you left off.</p>
-          <button type="button" className="secondary-btn" onClick={() => setState('checking')}>Try again</button>
+    <AuthHeadingContext.Provider value={hosted ? KROTRI : null}>
+      {grant && !registered
+        ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />
+        : <AuthFrame>
+          {view === 'checking' && <p role="status">Checking your setup…</p>}
+          {view === 'unavailable' && (
+            <div className="ky-auth-step">
+              <h2 role="alert">Could not check your setup</h2>
+              <p className="ky-auth-note">Try again in this tab to continue where you left off.</p>
+              <button type="button" className="secondary-btn" onClick={() => setView('checking')}>Try again</button>
+            </div>
+          )}
+          {view === 'expired' && (
+            <div className="ky-auth-step">
+              <h2>Setup link expired</h2>
+              <p className="ky-auth-note">Return to signup to start again.</p>
+            </div>
+          )}
+          {view === 'done' && (
+            <div className="ky-auth-step" role="status">
+              <h2>You’re all set</h2>
+              <p className="ky-auth-note">Your trial has started. Sign in with your new address and password.</p>
+              <a className="ky-auth-submit" href="/">Sign in</a>
+            </div>
+          )}
+          {typeof view === 'object' && (
+            !view.recovery ? <RecoveryStep setup={view} onDone={next} />
+              : !view.factor ? <FactorStep onDone={next} />
+                : <KitStep setup={view} product={hosted ? 'Krotri Account' : 'KyIdentity'} onDone={next} />
+          )}
+        </AuthFrame>}
+    </AuthHeadingContext.Provider>
+  );
+}
+
+function useRun() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const run = async (fn: () => Promise<void>, fallback: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+    } catch (err) {
+      setError(errorMessage(err, fallback));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const alert = error ? <div className="alert-box error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>{error}</span></div> : null;
+  return { busy, run, alert };
+}
+
+const Progress = ({ n, label }: { n: number; label: string }) => <p className="ky-auth-note">Step {n} of 4 · {label}</p>;
+
+function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
+  const { busy, run, alert } = useRun();
+  const [kind, setKind] = useState<'email' | 'sms'>('email');
+  const [contact, setContact] = useState('');
+  const [sent, setSent] = useState(false);
+  const [code, setCode] = useState('');
+
+  if (sent) {
+    return (
+      <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void run(async () => onDone(await guided.verifyCode(code.trim())), 'Could not check the code.'); }}>
+        <Progress n={2} label="Recovery contact" />
+        <h2>Enter your code</h2>
+        <p className="ky-auth-note">We sent a 6-digit code to {contact}.</p>
+        {alert}
+        <div className="ky-auth-field">
+          <label htmlFor="guided-code">Code</label>
+          <input id="guided-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus required />
         </div>
+        <button type="submit" className="ky-auth-submit" disabled={busy}>Verify</button>
+        <button type="button" className="secondary-btn" onClick={() => { setSent(false); setCode(''); }}>Use a different contact</button>
+      </form>
+    );
+  }
+  return (
+    <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void run(async () => { await guided.sendCode(kind, contact.trim()); setSent(true); }, 'Could not send the code.'); }}>
+      <Progress n={2} label="Recovery contact" />
+      <h2>Add a recovery contact</h2>
+      <p className="ky-auth-note">We’ll send reset instructions here if you ever lose access. Use an address outside {setup.address.split('@')[1]}.</p>
+      {alert}
+      {setup.sms && (
+        <fieldset className="ky-auth-field">
+          <legend>Send codes by</legend>
+          <label><input type="radio" name="guided-kind" checked={kind === 'email'} onChange={() => setKind('email')} /> Email</label>
+          <label><input type="radio" name="guided-kind" checked={kind === 'sms'} onChange={() => setKind('sms')} /> Text message (US)</label>
+        </fieldset>
       )}
-      {step === 'setting_up' && (
-        <div className="ky-auth-step" role="status">
-          <h2>Password saved</h2>
-          <p className="ky-auth-note">Your trial hasn’t started. Before it can begin, verify a recovery contact, set up a passkey or KyAuth, and save your Emergency Kit.</p>
-        </div>
+      <div className="ky-auth-field">
+        <label htmlFor="guided-contact">{kind === 'email' ? 'Recovery email' : 'US mobile number'}</label>
+        <input id="guided-contact" type={kind === 'email' ? 'email' : 'tel'} autoComplete={kind === 'email' ? 'email' : 'tel'} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={254} autoFocus required />
+      </div>
+      <button type="submit" className="ky-auth-submit" disabled={busy}>Send code</button>
+    </form>
+  );
+}
+
+function FactorStep({ onDone }: { onDone: (completed: boolean) => void }) {
+  const { busy, run, alert } = useRun();
+  const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
+  const [digits, setDigits] = useState('');
+  const enrolled = useRef(false);
+  // Drawn on every mount: the canvas comes back after a failed approval.
+  const drawQR = useCallback((el: HTMLCanvasElement | null) => {
+    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 200, margin: 1 });
+  }, [pairing]);
+
+  // Registration, then a fresh user-verified assertion: only the second makes it the factor.
+  const passkey = () => run(async () => {
+    if (!enrolled.current) {
+      await guided.passkeyFinish(await createPasskey(await guided.passkeyBegin()));
+      enrolled.current = true;
+    }
+    onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));
+  }, 'Could not set up the passkey.');
+
+  // Until the phone answers, finish reads proof_rejected; it is asked again every 2 seconds.
+  const approve = () => run(async () => {
+    const challenge = await guided.kyauthChallenge();
+    setDigits(challenge.digits);
+    try {
+      for (let i = 0; i < 45; i++) {
+        try {
+          onDone(await guided.kyauthFinish(challenge.id));
+          return;
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'proof_rejected')) throw err;
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      throw new Error('No approval arrived. Try again.');
+    } finally {
+      setDigits('');
+    }
+  }, 'Could not confirm KyAuth.');
+
+  return (
+    <div className="ky-auth-step" aria-busy={busy}>
+      <Progress n={3} label="Second factor" />
+      <h2>Add a second factor</h2>
+      <p className="ky-auth-note">Sign-ins and password resets need a passkey or the KyAuth app.</p>
+      {alert}
+      {digits ? (
+        <p role="status" className="ky-auth-note">Approve the request in KyAuth and choose <strong>{digits}</strong>.</p>
+      ) : pairing ? (
+        <>
+          <p className="ky-auth-note">In KyAuth, scan this code or enter PIN <strong>{pairing.pin}</strong>.</p>
+          <canvas ref={drawQR} aria-label="KyAuth pairing code" />
+          <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void approve()}>I’ve paired KyAuth</button>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => setPairing(undefined)}>Back</button>
+        </>
+      ) : (
+        <>
+          {isPasskeySupported() && <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void passkey()}>Use a passkey</button>}
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => void run(async () => setPairing(await guided.kyauthPair()), 'Could not start pairing.')}>Use KyAuth</button>
+        </>
       )}
-      {step === 'expired' && (
-        <div className="ky-auth-step">
-          <h2>Setup link expired</h2>
-          <p className="ky-auth-note">Return to Zentri signup to start again.</p>
-        </div>
-      )}
-    </AuthFrame>
+    </div>
+  );
+}
+
+function KitStep({ setup, product, onDone }: { setup: Setup; product: string; onDone: (completed: boolean) => void }) {
+  const { busy, run, alert } = useRun();
+  const [kit] = useState(() => {
+    const secret = newKeyringSecret();
+    const code = formatRecoveryKey(secret);
+    secret.fill(0);
+    return code;
+  });
+  const [typed, setTyped] = useState('');
+  const text = [
+    'Suite Emergency Kit', setup.ring.issuer, 'Account: ' + setup.address, '', kit, '',
+    `Keep this somewhere safe. To regain access, sign in to ${product} and open Settings → Suite keyring.`,
+    'Anyone with this kit and access to your account can unlock your suite keys.', '',
+  ].join('\n');
+
+  const save = () => run(async () => {
+    const context = { ...setup.ring, keyring_version: crypto.randomUUID() };
+    const root = newKeyringSecret();
+    try {
+      const recovery = await sealCheckedRecovery(context, kit, typed, root);
+      const { wrapper: device } = await createKeyringDevice(context, root);
+      onDone(await guided.keyring({ keyring_version: context.keyring_version, org_id: context.org_id, user_id: context.user_id, device, recovery }));
+    } finally {
+      root.fill(0);
+    }
+  }, 'Could not save your keyring.');
+
+  return (
+    <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <Progress n={4} label="Emergency Kit" />
+      <h2>Save your Emergency Kit</h2>
+      <p className="ky-auth-note">It unlocks your encrypted data if you lose every trusted browser. We can’t recover it for you.</p>
+      <div className="keyring-print"><pre className="keyring-code">{text}</pre></div>
+      <div className="form-row keyring-actions">
+        <button type="button" className="secondary-btn" onClick={() => downloadKit(text)}>Download kit</button>
+        <button type="button" className="secondary-btn" onClick={() => window.print()}>Print kit</button>
+      </div>
+      {alert}
+      <div className="ky-auth-field">
+        <label htmlFor="guided-kit">Type the recovery key from your saved kit</label>
+        <input id="guided-kit" autoComplete="off" spellCheck={false} maxLength={100} value={typed} onChange={(e) => setTyped(e.target.value)} required />
+      </div>
+      <button type="submit" className="ky-auth-submit" disabled={busy || !typed}>Confirm and finish</button>
+    </form>
   );
 }

@@ -20,7 +20,7 @@ function noKeyringItem(err: unknown) {
   return err instanceof ApiError && err.status === 404;
 }
 
-function downloadKit(text: string) {
+export function downloadKit(text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
   const link = document.createElement('a');
   link.href = url;
