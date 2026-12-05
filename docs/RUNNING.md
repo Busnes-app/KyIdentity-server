@@ -332,9 +332,10 @@ notices, security and erasure notices) through Twilio Email, never SMTP. Mount t
 Secret files and name them in `KYIDENTITY_EMAIL_KEY_SID_FILE` (the `SK…` API key SID),
 `KYIDENTITY_EMAIL_KEY_SECRET_FILE` (its secret) and `KYIDENTITY_EMAIL_FROM_FILE` (a sender
 with a display name, such as `Krotri <no-reply@krotri.app>`). Each file is `0400` or `0440`,
-at most 512 bytes. Set all three or none; they are multi-tenant only. Use a separate Email API
-key: a key SID or secret equal to the Verify key's is refused. A hosted build refuses to start
-without the three files, and refuses `KYIDENTITY_HOSTED_SMTP_FILE` beside them. Other
+at most 512 bytes. Set all three or none; they are multi-tenant only. Use the restricted,
+send-only Email API key shared with billing (owner, 5 Dec): a key SID or secret equal to the
+Verify key's is refused. A hosted build refuses to start without the three files, and
+refuses `KYIDENTITY_HOSTED_SMTP_FILE` beside them. Other
 multi-tenant builds take either, never both. Use the same files on
 every replica; they are part of the [shared configuration](#shared-configuration).
 
