@@ -6,10 +6,11 @@ import { DeviceSettings } from './DeviceSettings';
 import { Appearance } from './Appearance';
 import { Keyring } from './Keyring';
 import { EraseAccount } from './EraseAccount';
+import { names } from '../brand';
 
 const INTRO: Record<SettingsSection, React.ReactNode> = {
   account: <>Your password, passkeys and codes, and where you are signed in. Phones that approve sign-ins are under <a href="#/settings/devices">Phones &amp; apps</a>.</>,
-  devices: 'Pair KyAuth on a phone to approve sign-ins with a tap. A phone you allow can also sign you in to suite apps.',
+  devices: `Pair ${names.auth} on a phone to approve sign-ins with a tap. A phone you allow can also sign you in to suite apps.`,
   keyring: 'Manage the browsers, passkeys and Emergency Kit that unlock your suite keys.',
   appearance: 'Pick a palette and how it handles light and dark. Match system switches with your device’s setting; Light or Dark keeps one. Your choice applies straight away and is saved in this browser only.',
 };
@@ -20,7 +21,7 @@ export const Settings: React.FC<{ section: SettingsSection; user: User; onUserUp
   const label = SETTINGS_SECTIONS.find(([id]) => id === section)![1];
   return (
     <>
-      <PageHead title="Settings" lede="Your account, the phones that approve your sign-ins, and how KyIdentity looks." />
+      <PageHead title="Settings" lede={`Your account, the phones that approve your sign-ins, and how ${names.account} looks.`} />
       <nav className="ky-settings-tabs settings-tabs-wrap" aria-label="Settings sections">
         {SETTINGS_SECTIONS.filter(([id]) => id !== 'keyring' || user.role === 'user').map(([id, name]) => (
           <a key={id} className="ky-nav-item" href={`#/settings/${id}`} aria-current={id === section ? 'page' : undefined}>{name}</a>

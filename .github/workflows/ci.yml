@@ -212,7 +212,17 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=low
       - run: npm run build
-      - run: git diff --exit-code -- dist
+      - run: git diff --exit-code -- dist hosted/dist
+      # Ky (web/dist, public binaries) and Krotri (web/hosted/dist, the hosted binary only) each show
+      # only their own names (ky-ui check-brand; brand-allow.txt keeps protocol identifiers).
+      # scripts/check-test-gate.sh proves which build each binary embeds.
+      - name: each build names its own brand
+        working-directory: .
+        run: |
+          node web/src/ky-ui/check-brand.mjs web
+          KY_BRAND=krotri node web/src/ky-ui/check-brand.mjs web
+          node web/src/ky-ui/check-brand.mjs --built web/dist/index.html
+          KY_BRAND=krotri node web/src/ky-ui/check-brand.mjs --built web/hosted/dist/index.html
       - run: npm test
       # The browser OPAQUE library (opaque-ke via @serenity-kit/opaque) against the Go server.
       - run: go test -count=1 -run '^TestInteropSerenityKit$' -v ./internal/opaque/

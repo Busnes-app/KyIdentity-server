@@ -17,6 +17,7 @@ import type { KeyringHandoffCompletion, KeyringHandoffDetails, WrapperInfo } fro
 import type { User } from '../types';
 import { AuthFrame } from './AuthFrame';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { names } from '../brand';
 
 type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'redirecting' | 'retry' | 'restart' | 'fatal';
 
@@ -52,7 +53,7 @@ export function HandoffRecovery({ stage, busy, restart, onRetry, onCancel }: {
       <button type="button" className="secondary-btn" disabled={busy} onClick={onCancel}>Cancel sign-in</button>
     </> : <>
       {restart && <button type="button" className="primary-btn" onClick={() => window.location.replace(restart)}>Restart sign-in</button>}
-      <a className="secondary-btn" href="/">Back to KyIdentity</a>
+      <a className="secondary-btn" href="/">Back to {names.account}</a>
     </>}
   </div>;
 }
@@ -507,14 +508,14 @@ export function KeyringHandoff({ user }: { user: User }) {
         ) : (
           <form onSubmit={completeKeyringSetup}>
             <p>
-              Save your <strong>Emergency Kit</strong> before continuing. KyIdentity never stores this key and cannot
+              Save your <strong>Emergency Kit</strong> before continuing. {names.account} never stores this key and cannot
               recover it if you lose access to all trusted browsers.
             </p>
             <div className="alert-box" style={{ wordBreak: 'break-all' }}>
               <code className="font-mono">{setupCode}</code>
             </div>
             <div className="action-row" style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
-              <button type="button" className="secondary-btn" onClick={() => downloadKit(`KyIdentity Suite Emergency Kit\nAccount: ${user.username}\n\n${setupCode}\n`)}>
+              <button type="button" className="secondary-btn" onClick={() => downloadKit(`${names.account} Suite Emergency Kit\nAccount: ${user.username}\n\n${setupCode}\n`)}>
                 Download kit
               </button>
               <button type="button" className="secondary-btn" onClick={() => window.print()}>

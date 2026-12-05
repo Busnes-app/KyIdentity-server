@@ -19,7 +19,7 @@ COPY web/ ./
 # TypeScript checks the cross-language fixture imported by the frontend tests too.
 COPY internal/api/testdata/keyring_xwing.json /app/internal/api/testdata/keyring_xwing.json
 COPY --from=pq-builder /app/web/.pq ./.pq
-RUN node src/ky-ui/check-vendor.mjs && npx tsc -b && npx vite build
+RUN node src/ky-ui/check-vendor.mjs && npx tsc -b && KY_BRAND=ky npx vite build && KY_BRAND=krotri npx vite build
 
 # Stage 2: Build Go Binary with Embedded Frontend
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS backend-builder
@@ -30,6 +30,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend-builder /app/web/dist ./web/dist
+COPY --from=frontend-builder /app/web/hosted/dist ./web/hosted/dist
 # Release builds pass the tag's version (X.Y.Z or X.Y.Z.N); other builds report internal/appversion/VERSION.
 # -trimpath keeps the build directory out of the binary, so the same commit, Go version and
 # VERSION give the same bytes wherever it is built (docs/VERIFYING-RELEASES.md).

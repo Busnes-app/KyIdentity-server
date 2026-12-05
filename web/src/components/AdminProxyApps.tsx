@@ -4,6 +4,7 @@ import { parseEdgeSecret, parseProxyApps } from '../parsers';
 import type { ProxyApp } from '../types';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { names } from '../brand';
 
 interface Draft { id?: string; name: string; host: string; loginHeader: string; bypass: string; hours: number }
 const empty: Draft = { name: '', host: '', loginHeader: 'X-Ky-User', bypass: '', hours: 12 };
@@ -39,7 +40,7 @@ export function AdminProxyApps({ onClose }: { onClose: () => void }) {
         const stepUpToken = await requestGrant(`Change the edge settings for ${d.host}. A new host signs everyone out of it.`, `PUT ${path}`);
         await apiRequest(path, { method: 'PUT', stepUpToken, body });
       } else {
-        const stepUpToken = await requestGrant(`Protect ${d.host} with KyIdentity. Its edge secret is shown once.`, 'POST /api/admin/proxy-apps');
+        const stepUpToken = await requestGrant(`Protect ${d.host} with ${names.account}. Its edge secret is shown once.`, 'POST /api/admin/proxy-apps');
         const value = await apiJson('/api/admin/proxy-apps', parseEdgeSecret, { method: 'POST', stepUpToken, body });
         setSecret({ host: d.host.trim(), value });
       }
@@ -62,14 +63,14 @@ export function AdminProxyApps({ onClose }: { onClose: () => void }) {
       <div className="action-buttons-wrap"><button className="secondary-btn" disabled={busy} onClick={onClose}>Back to app connections</button>
         <button className="primary-btn" disabled={busy} onClick={() => setDraft({ ...empty })}>Add proxy app</button></div></div>
     <div className="page-intro">
-      <p>Protect a web app behind the edge proxy, including one with no single sign-on of its own. The edge asks KyIdentity on every request; each app host gets its own cookie, so no cookie is shared between apps.</p>
+      <p>Protect a web app behind the edge proxy, including one with no single sign-on of its own. The edge asks {names.account} on every request; each app host gets its own cookie, so no cookie is shared between apps.</p>
       <p className="text-muted">Assign users and groups, and choose the MFA policy, with Manage access and Authentication on App connections. New proxy apps require MFA and assigned users. Edge setup: docs/FORWARD-AUTH.md.</p>
     </div>
     <details className="settings-section"><summary>How the app takes the sign-in</summary>
       <ul>
         <li><strong>Header login.</strong> The app trusts a header the edge sets, such as <code>X-WEBAUTH-USER</code> or <code>Remote-User</code>. Set it as the login header below. Only safe when the app cannot be reached except through the edge.</li>
         <li><strong>OIDC.</strong> If the app supports OpenID Connect, register an OAuth client for it instead. Do not use a proxy app for it.</li>
-        <li><strong>Gate only.</strong> KyIdentity decides who reaches the app, and the user still signs in to the app itself.</li>
+        <li><strong>Gate only.</strong> {names.account} decides who reaches the app, and the user still signs in to the app itself.</li>
       </ul>
     </details>
     {error && <div className="alert-box error" role="alert">{error}</div>}
@@ -97,7 +98,7 @@ export function AdminProxyApps({ onClose }: { onClose: () => void }) {
           <div className="alert-box warn sm" role="note">The app must be reachable only through the edge proxy. Anyone who can reach it directly can send this header and be signed in as anyone.</div></div>
         <div className="form-group"><label className="form-label" htmlFor="proxy-bypass">Bypass path prefixes (one per line)</label>
           <textarea id="proxy-bypass" className="form-input font-mono" rows={3} placeholder="/api/health" value={draft.bypass} disabled={busy} onChange={e => set({ bypass: e.target.value })} />
-          <div className="alert-box warn sm" role="note">KyIdentity does not check these paths. Anyone can open them, signed in or not, and they carry no user headers.</div></div>
+          <div className="alert-box warn sm" role="note">{names.account} does not check these paths. Anyone can open them, signed in or not, and they carry no user headers.</div></div>
         <div className="form-group"><label className="form-label" htmlFor="proxy-hours">Session length (hours)</label>
           <input id="proxy-hours" className="form-input" type="number" min={0.25} max={168} step={0.25} required value={draft.hours} disabled={busy} onChange={e => set({ hours: e.target.valueAsNumber })} /></div>
       <div className="modal-footer"><button type="button" className="secondary-btn" disabled={busy} onClick={() => setDraft(null)}>Cancel</button><button type="submit" className="primary-btn" disabled={busy}>{draft.id ? 'Save' : 'Add proxy app'}</button></div></form>

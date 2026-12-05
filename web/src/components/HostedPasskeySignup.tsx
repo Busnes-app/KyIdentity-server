@@ -1,3 +1,4 @@
+import { suite } from '../brand';
 import { useEffect, useState } from 'react';
 import { apiJson, errorMessage } from '../api';
 import { hostedPasskeyLogin } from '../hostedPasskey';
@@ -36,7 +37,7 @@ export function HostedPasskeySignup() {
       setGrant('');
       setAddress(options.username);
     } catch (err) {
-      setError(errorMessage(err, 'Could not create your passkey. Return to Zentri signup if your setup link has expired.'));
+      setError(errorMessage(err, `Could not create your passkey. Return to ${suite} signup if your setup link has expired.`));
     } finally {
       setBusy(false);
     }
@@ -59,7 +60,7 @@ export function HostedPasskeySignup() {
   return (
     <AuthFrame>
       <div className="ky-auth-step">
-        <h2>{address ? 'Your passkey is ready' : 'Create your Zentri passkey'}</h2>
+        <h2>{address ? 'Your passkey is ready' : `Create your ${suite} passkey`}</h2>
         {error && <p role="alert">{error}</p>}
         {address ? (
           <>
@@ -77,7 +78,7 @@ export function HostedPasskeySignup() {
             </button>
           </>
         ) : (
-          <p role="status">{grant ? 'Open Zentri signup in a browser that supports passkeys.' : 'Return to Zentri signup to open your passkey setup link.'}</p>
+          <p role="status">{grant ? `Open ${suite} signup in a browser that supports passkeys.` : `Return to ${suite} signup to open your passkey setup link.`}</p>
         )}
       </div>
     </AuthFrame>

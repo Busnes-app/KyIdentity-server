@@ -141,7 +141,7 @@ for (const hosted of [false, true]) {
   await p.waitFor(`!!document.querySelector('#new-password')`, 'the password form');
   // The brand answer arrives after the form; Ky copy must never turn into Krotri.
   const heading = `document.querySelector('.ky-auth-brand h1').textContent === ${JSON.stringify(hosted ? 'Krotri' : 'KyIdentity')}
-    && document.body.innerText.includes('Krotri is operated by busnes.app LLC') === ${hosted}`;
+    && document.body.innerText.replace(/\u00a0/g, ' ').includes('Krotri is operated by busnes.app LLC') === ${hosted}`;
   await p.waitFor(heading, 'the heading').catch(() => {});
   await sleep(500);
   check(`${brand}: the heading follows the build`, await p.evaluate(heading));
@@ -188,7 +188,7 @@ for (const hosted of [false, true]) {
   await p.waitFor(p.text('Add a second factor'), 'the factor step');
   await p.capture(`${brand}-4-factor`);
   // KyAuth pairing shows a drawn QR code and its PIN; Back returns to the choice.
-  await p.click('Use KyAuth');
+  await p.click(hosted ? 'Use Krotri Auth' : 'Use KyAuth');
   await p.waitFor(`(() => { const c = document.querySelector('canvas'); return !!c && c.width > 0 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v < 128); })()`, 'the pairing QR code');
   await p.capture(`${brand}-4-kyauth`);
   await p.click('Back');

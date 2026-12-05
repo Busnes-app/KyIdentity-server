@@ -3,6 +3,7 @@ import { Modal } from './Modal';
 import { Lock } from 'lucide-react';
 import { apiJson, errorMessage, isRecord } from '../api';
 import { cancelStepUp, methodLabels, parseStepUpMethods, verifyStepUp, type StepUpMethod } from '../stepUp';
+import { names } from '../brand';
 
 interface Pending {
   reason: string;
@@ -135,7 +136,7 @@ export function useStepUp() {
                 onChange={e => setCode(e.target.value)} />
             </div>
           )}
-          {digits && <p role="status">Open KyAuth on your phone and type in <strong>{digits}</strong> to approve.</p>}
+          {digits && <p role="status">Open {names.auth} on your phone and type in <strong>{digits}</strong> to approve.</p>}
           {error && <div className="alert-box error" role="alert">{error}</div>}
         </div>
         <div className="modal-footer">

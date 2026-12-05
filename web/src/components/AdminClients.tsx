@@ -13,6 +13,7 @@ import { parseCreatedClientSecret, parseOAuthClients, parseOIDCIssuer } from '..
 import { Plus, Trash2, CheckCircle, AlertTriangle, KeyRound, MoreHorizontal, LayoutGrid, Settings } from 'lucide-react';
 import { PageHead } from './PageHead';
 import { UrlCell } from './UrlCell';
+import { names } from '../brand';
 
 export const AdminClients: React.FC = () => {
   const [clients, setClients] = useState<OAuthClient[] | null>(null);
@@ -201,7 +202,7 @@ export const AdminClients: React.FC = () => {
       {clients?.length === 0 ? (
         <div className="list-empty">
           <h2>No OAuth clients yet</h2>
-          <p>Register a client for each app that should sign people in through KyIdentity.</p>
+          <p>Register a client for each app that should sign people in through {names.account}.</p>
         </div>
       ) : (
         <div className="table-card">
@@ -266,7 +267,7 @@ export const AdminClients: React.FC = () => {
                 ['Resource URL', `${issuer}/oauth/userinfo`],
                 ['Logout URL', `${issuer}/oauth/logout`],
                 ['Redirect URIs', detailsClient.redirectUris],
-                ['Post-logout redirect URIs', detailsClient.postLogoutRedirectUris, 'None registered; sign-out ends on the KySignOn page'],
+                ['Post-logout redirect URIs', detailsClient.postLogoutRedirectUris, `None registered; sign-out ends on the ${names.account} page`],
                 ['Back-channel logout URI', detailsClient.backchannelLogoutUri, 'None; this app is not told when a login ends'],
                 ['User identifier', 'username'],
                 ['Scope', detailsClient.allowedScopes.join(' ')],
@@ -302,9 +303,9 @@ export const AdminClients: React.FC = () => {
                   <button
                     type="button"
                     className="secondary-btn sm"
-                    onClick={() => applyPreset('kypost', 'KyPost Mail Server', '/api/auth/oidc/callback', '/api/auth/oidc/login')}
+                    onClick={() => applyPreset('kypost', `${names.mail}`, '/api/auth/oidc/callback', '/api/auth/oidc/login')}
                   >
-                    + KyPost
+                    + {names.mail}
                   </button>
                   <button
                     type="button"
@@ -323,9 +324,9 @@ export const AdminClients: React.FC = () => {
                   <button
                     type="button"
                     className="secondary-btn sm"
-                    onClick={() => applyPreset('kynotes', 'KyNotes', '/api/auth/oidc/callback', '/api/auth/oidc/login')}
+                    onClick={() => applyPreset('kynotes', names.notes, '/api/auth/oidc/callback', '/api/auth/oidc/login')}
                   >
-                    + KyNotes
+                    + {names.notes}
                   </button>
                 </div>
               </div>
@@ -411,7 +412,7 @@ export const AdminClients: React.FC = () => {
                   onChange={(e) => setPostLogoutUris(e.target.value)}
                 />
                 <span className="muted" style={{ fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-                  Where the app may send the browser after it asks KySignOn to sign the user out. Exact match only.
+                  Where the app may send the browser after it asks {names.account} to sign the user out. Exact match only.
                 </span>
               </div>
 
@@ -425,7 +426,7 @@ export const AdminClients: React.FC = () => {
                   onChange={(e) => setBackchannelUri(e.target.value)}
                 />
                 <span className="muted" style={{ fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-                  KySignOn POSTs a signed logout token here when a login ends. Public HTTPS only; without it the app is never told.
+                  {names.account} POSTs a signed logout token here when a login ends. Public HTTPS only; without it the app is never told.
                 </span>
               </div>
 
@@ -439,7 +440,7 @@ export const AdminClients: React.FC = () => {
                   onChange={(e) => setLaunchUrl(e.target.value)}
                 />
                 <span className="muted" style={{ fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-                  If provided, clicking the app tile in the KyIdentity launcher will open this exact auto-login URL.
+                  If provided, clicking the app tile in the {names.account} launcher will open this exact auto-login URL.
                 </span>
               </div>
 
@@ -526,7 +527,7 @@ type Audience = 'everyone' | 'admins';
 
 const AUDIENCES: [Audience, string, string][] = [
   ['everyone', 'Everyone with access', 'Anyone who may open the app.'],
-  ['admins', "This app's administrators", "Holders of the app's administrator role, or KyIdentity administrators when it has none."],
+  ['admins', "This app's administrators", `Holders of the app's administrator role, or ${names.account} administrators when it has none.`],
 ];
 
 /** The launcher fields to send: only those the admin changed, so an untouched unset value stays unset. */

@@ -25,13 +25,14 @@ import {
   Users,
   PlugZap,
 } from 'lucide-react';
+import { names } from '../brand';
 
 const PRESET_METADATA: Record<
   string,
   { defaultName: string; defaultUrl: string; defaultDesc?: string; defaultIcon?: string }
 > = {
   kypost: {
-    defaultName: 'KyPost Mail Server',
+    defaultName: `${names.mail}`,
     defaultUrl: 'https://mail.example.com/scim/v2',
   },
   kypasswords: {
@@ -43,7 +44,7 @@ const PRESET_METADATA: Record<
     defaultUrl: 'https://bookmarks.example.com/api/sync/events',
   },
   kynotes: {
-    defaultName: 'KyNotes',
+    defaultName: names.notes,
     defaultUrl: 'https://notes.example.com/scim/v2',
   },
   scim: {
@@ -199,7 +200,7 @@ export const AdminSystems: React.FC = () => {
   };
 
   const handleDeleteSystem = async (s: PairedSystem) => {
-    if (!confirm(`Disconnect and remove '${s.name}' from KyIdentity Suite sync?`)) return;
+    if (!confirm(`Disconnect and remove '${s.name}' from ${names.account} Suite sync?`)) return;
 
     try {
       const grant = await requestGrant(`Disconnecting '${s.name}' stops all account replication to it.`, `DELETE /api/admin/systems/${s.id}`);
@@ -361,7 +362,7 @@ export const AdminSystems: React.FC = () => {
                   </button>
                 </div>
                 <span className="muted" style={{ fontSize: '0.75rem', marginTop: '0.35rem', display: 'block' }}>
-                  Configure this secret in the downstream suite webhook verifier. KyIdentity signs requests and never sends the secret in Authorization.
+                  Configure this secret in the downstream suite webhook verifier. {names.account} signs requests and never sends the secret in Authorization.
                 </span>
               </div>
               <div className="modal-footer mt-4">
@@ -385,10 +386,10 @@ export const AdminSystems: React.FC = () => {
                 >
                   {editing && <option value="">Select the protocol used by this service</option>}
                   {!editing && <>
-                  <option value="kypost">KyPost (IMAP Mail & Security)</option>
+                  <option value="kypost">{names.mail} (IMAP Mail & Security)</option>
                   <option value="kypasswords">KyPasswords (Password Vault)</option>
                   <option value="kybookmarks">KyBookmarks (Encrypted Bookmarks)</option>
-                  <option value="kynotes">KyNotes (Encrypted Notes)</option>
+                  <option value="kynotes">{names.notes} (Encrypted Notes)</option>
                   </>}
                   <option value="scim">Generic SCIM 2.0 (Nextcloud, OwnCloud, etc.)</option>
                   <option value="suite_webhook">Custom signed suite webhook</option>
@@ -401,7 +402,7 @@ export const AdminSystems: React.FC = () => {
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="e.g. KyPost Mail Server"
+                  placeholder={`e.g. ${names.mail}`}
                   disabled={editing !== null}
                   value={targetName}
                   onChange={(e) => setTargetName(e.target.value)}
@@ -469,7 +470,7 @@ export const AdminSystems: React.FC = () => {
               </div>}
               <div className="alert-box info sm" style={{ marginBottom: '1.25rem' }}>
                 <Key size={14} />
-                <span>{systemType === 'active_directory' ? 'After connecting, issue an agent token for the DC agent from this connector’s settings.' : systemType === 'scim' ? 'Use an HTTPS SCIM base URL and the service’s provisioning token.' : editing ? 'The existing webhook signing secret will be retained.' : 'KyIdentity generates a signing secret shown once after connection.'}</span>
+                <span>{systemType === 'active_directory' ? 'After connecting, issue an agent token for the DC agent from this connector’s settings.' : systemType === 'scim' ? 'Use an HTTPS SCIM base URL and the service’s provisioning token.' : editing ? 'The existing webhook signing secret will be retained.' : `${names.account} generates a signing secret shown once after connection.`}</span>
               </div>
 
               <div className="modal-footer">

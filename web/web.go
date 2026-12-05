@@ -1,14 +1,8 @@
 package web
 
-import (
-	"embed"
-	"io/fs"
-)
+import "io/fs"
 
-//go:embed dist/*
-var distFS embed.FS
-
-// FS returns the sub-filesystem pointing to dist.
+// FS returns the embedded web app: Ky in a public build, Krotri in the hosted one.
 func FS() (fs.FS, error) {
-	return fs.Sub(distFS, "dist")
+	return fs.Sub(distFS, distDir)
 }

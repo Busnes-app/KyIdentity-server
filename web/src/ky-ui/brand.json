@@ -1,25 +1,26 @@
 {
   "schema": 1,
-  "brand": "zentri",
-  "suite": "Zentri",
-  "operator": "busnes.app LLC",
+  "brand": "ky",
+  "suite": "Ky",
+  "defaultTheme": "system",
+  "operator": "",
   "technology": "Ky Technologies",
-  "site": "https://zentri.me",
+  "site": "",
   "strings": {
-    "operatorLine": "Operated by busnes.app LLC and built on Ky Technologies.",
+    "operatorLine": "Built on Ky Technologies.",
     "technologyLine": "Built on Ky Technologies.",
-    "encryptedMailSubject": "[Encrypted] Email sent by Zentri Mail"
+    "encryptedMailSubject": "[Encrypted] Email Sent by KyPost"
   },
   "products": {
-    "kypost": { "name": "Zentri Mail", "short": "Mail", "legacy": ["KyPost"] },
-    "kydrive": { "name": "Zentri Drive", "short": "Drive", "legacy": ["KyDrive"] },
-    "kycalendar": { "name": "Zentri Calendar", "short": "Calendar", "legacy": ["KyCalendar"] },
-    "kynotes": { "name": "Zentri Notes", "short": "Notes", "legacy": ["KyNotes"] },
-    "kymessage": { "name": "Zentri Chat", "short": "Chat", "legacy": ["KyMessages", "KyMessage"] },
-    "kyvault": { "name": "Zentri Vault", "short": "Vault", "legacy": ["KyVault", "Vaultwarden", "Bitwarden"] },
-    "kyidentity": { "name": "Zentri Account", "short": "Account", "legacy": ["KyIdentity", "KySignOn"] },
-    "kyverify": { "name": "Zentri Verify", "short": "Verify", "legacy": ["KyVerify", "Zentri Guard"] },
-    "kyauth": { "name": "Zentri Auth", "short": "Auth", "legacy": ["KyAuth"] },
-    "kyvault-extension": { "name": "Zentri Vault extension", "short": "Zentri Vault", "legacy": ["KyVault"] }
+    "kypost": { "name": "KyPost", "short": "KyPost", "launcherLabel": "KyPost", "legacy": [] },
+    "kydrive": { "name": "KyDrive", "short": "KyDrive", "launcherLabel": "KyDrive", "legacy": [] },
+    "kycalendar": { "name": "KyCalendar", "short": "KyCalendar", "launcherLabel": "KyCalendar", "legacy": [] },
+    "kynotes": { "name": "KyNotes", "short": "KyNotes", "launcherLabel": "KyNotes", "legacy": [] },
+    "kymessage": { "name": "KyMessages", "short": "KyMessages", "launcherLabel": "KyMessages", "legacy": ["KyMessage"] },
+    "kyvault": { "name": "KyVault", "short": "KyVault", "launcherLabel": "KyVault", "legacy": ["Vaultwarden", "Bitwarden"] },
+    "kyidentity": { "name": "KyIdentity", "short": "KyIdentity", "launcherLabel": "KyIdentity", "legacy": ["KySignOn"] },
+    "kyverify": { "name": "KyVerify", "short": "KyVerify", "launcherLabel": "KyVerify", "legacy": ["Zentri Guard"] },
+    "kyauth": { "name": "KyAuth", "short": "KyAuth", "launcherLabel": "KyAuth", "legacy": [] },
+    "kyvault-extension": { "name": "KyVault", "short": "KyVault", "launcherLabel": "KyVault", "legacy": [] }
   }
 }

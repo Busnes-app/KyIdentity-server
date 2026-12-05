@@ -31,6 +31,7 @@ function parseLegacyStep(value: unknown) {
   return { codeRequired: false as const, step: parseAuthStep(value) };
 }
 import { PoWCheck, heldButton } from './PoWCheck';
+import { names, suite } from '../brand';
 
 interface LoginViewProps {
   onLoginSuccess: (user: User) => void;
@@ -311,7 +312,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
   const signInWithHostedPasskey = async () => {
     if (!username.trim()) {
-      setError('Enter your Zentri address to continue with a passkey.');
+      setError(`Enter your ${suite} address to continue with a passkey.`);
       return;
     }
     setLoading(true);
@@ -489,10 +490,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       {mfaRequired && mfaMode === 'push' && (
         <div className="ky-auth-step">
           <h2>Check your phone</h2>
-          <p className="ky-auth-note">Open KyAuth on your phone and type in this number.</p>
+          <p className="ky-auth-note">Open {names.auth} on your phone and type in this number.</p>
           <div className="match" aria-live="polite">
             <b>{matchDigits}</b>
-            <span>Type it into KyAuth to approve this sign-in.</span>
+            <span>Type it into {names.auth} to approve this sign-in.</span>
           </div>
           <div className="wait"><i />Waiting for approval.</div>
           <div className="mfa-alt-links">

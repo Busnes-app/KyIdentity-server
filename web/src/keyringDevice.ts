@@ -1,6 +1,7 @@
 import { newDeviceCapability, newKeyringSecret, importKeyringSecret, keyringScope, wrapRoot } from './keyringCrypto';
 import type { RingContext } from './keyringCrypto';
 import { keepStorage } from './persist';
+import { names } from './brand';
 
 type Device = { id: string; scope: string; secret: CryptoKey; capability: string };
 
@@ -9,7 +10,7 @@ function openDevices(): Promise<IDBDatabase> {
     const request = indexedDB.open('kyidentity-keyring', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('devices', { keyPath: 'id' });
     request.onsuccess = () => resolve(request.result);
-    request.onblocked = () => reject(new Error('Close other KyIdentity tabs and try again.'));
+    request.onblocked = () => reject(new Error(`Close other ${names.account} tabs and try again.`));
     request.onerror = () => reject(new Error('This browser could not open its keyring storage.'));
   });
 }

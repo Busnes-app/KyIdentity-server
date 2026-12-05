@@ -78,10 +78,10 @@ func TestSuiteSettingsRoundTrip(t *testing.T) {
 	if _, err := s.SetSuiteDefaultTheme("sky", ev("x")); err == nil {
 		t.Fatal("removed theme ID stored")
 	}
-	if _, err := s.SetSuiteDefaultTheme("ocean-pair", ev("admin.suite_default_theme_changed")); err != nil {
+	if _, err := s.SetSuiteDefaultTheme("keystone-pair", ev("admin.suite_default_theme_changed")); err != nil {
 		t.Fatal(err)
 	}
-	if th, _ := s.SuiteDefaultTheme(); th != "ocean-pair" {
+	if th, _ := s.SuiteDefaultTheme(); th != "keystone-pair" {
 		t.Fatalf("theme = %q", th)
 	}
 	rows, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Action: "admin.suite_", Limit: 10})

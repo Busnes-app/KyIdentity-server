@@ -2,14 +2,15 @@ import { useEffect, useState } from 'react';
 import { apiRequest, errorMessage } from '../api';
 import { parseSuiteGroupSettings } from '../parsers';
 import type { DirectoryGroup, SuiteGroupSettings } from '../types';
+import { names } from '../brand';
 
 type Mutate = (reason: string, method: 'PUT', path: string, body: object) => Promise<boolean>;
 
 export const suiteGroupAppLabels: Record<string, string> = {
-  kydrive: 'KyDrive workspace',
-  kycalendar: 'KyCalendar group calendar',
-  kymessage: 'KyMessages room',
-  kypost: 'KyPost distribution list',
+  kydrive: `${names.drive} workspace`,
+  kycalendar: `${names.calendar} group calendar`,
+  kymessage: `${names.chat} room`,
+  kypost: `${names.mail} distribution list`,
 };
 
 /** The form: one switch for the group, one per app while it is on. */

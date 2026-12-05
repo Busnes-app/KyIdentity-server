@@ -4,6 +4,7 @@ import { findTheme } from '../ky-ui/themes';
 import { THEME_CHOICES, setSuiteDefaultTheme } from '../theme';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { names } from '../brand';
 
 /** Platform-wide values every suite app reads (docs/SUITE-DIRECTORY.md). */
 export interface SuiteSettings {
@@ -80,7 +81,7 @@ export function AdminSuiteSettings() {
 
   return (
     <div className="admin-page">
-      <PageHead title="Suite settings" lede="Values every suite app reads from KyIdentity, the same for the whole install." />
+      <PageHead title="Suite settings" lede={`Values every suite app reads from ${names.account}, the same for the whole install.`} />
       {error && <div className="alert-box error" role="alert">{error}</div>}
       {notice && <div className="alert-box" role="status">{notice}</div>}
       {saved && <>
@@ -99,7 +100,7 @@ export function AdminSuiteSettings() {
             <label className="form-label" htmlFor="suite-domains">Mail domains</label>
             <textarea id="suite-domains" className="form-input" rows={4} spellCheck={false} autoCapitalize="none" placeholder="example.com" value={domains} disabled={busy} onChange={e => setDomains(e.target.value)} />
           </div>
-          <p className="form-hint">The domains people's addresses use, one per line, at most 50. KyPost and the other apps read this list instead of keeping their own. It does not restrict which addresses accounts may have.</p>
+          <p className="form-hint">The domains people's addresses use, one per line, at most 50. {names.mail} and the other apps read this list instead of keeping their own. It does not restrict which addresses accounts may have.</p>
           <div className="form-row">
             <button type="submit" className="primary-btn" disabled={busy || splitDomains(domains).join('\n') === saved.emailDomains.join('\n')}>Save domains</button>
           </div>
