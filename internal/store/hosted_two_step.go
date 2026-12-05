@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"errors"
+	"log"
 	"strings"
 )
 
@@ -84,7 +86,21 @@ func migrateHostedTwoStep(tx *sql.Tx) error {
 		return err
 	}
 	for _, org := range orgs {
-		if _, err := requireTwoStepTx(tx, org); err != nil {
+		// An org whose policies would leave a member no permitted factor is left as it was
+		// and logged: one org must not stop every tenant's server from starting.
+		if _, err := tx.Exec(`SAVEPOINT hosted_two_step`); err != nil {
+			return err
+		}
+		_, err := requireTwoStepTx(tx, org)
+		if errors.Is(err, ErrEnrollmentPolicy) {
+			log.Printf("migration hosted_two_step: org %s left unchanged: its enrollment policies share no factor", org)
+			if _, err := tx.Exec(`ROLLBACK TO SAVEPOINT hosted_two_step`); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`RELEASE SAVEPOINT hosted_two_step`); err != nil {
 			return err
 		}
 	}

@@ -182,6 +182,31 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		set("couple-chosen-on", "couple", true, 3600, 5)
 		set("couple-chosen-off", "couple", false, 0, 3)
 		set("unknown", "", false, 0, 1)
+		// A Business org whose TOTP-only policy conflicts with a passkey-only group policy
+		// one of its members falls under: left as it is, and the server still starts.
+		conflict, err := CreateOrgForTest(s, customerKind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orgs["conflict"] = conflict
+		set("conflict", "business", false, 0, 3)
+		c := conflict.String()[:8]
+		grouped := &User{ID: "grouped-" + c, Username: "grouped-" + c, DisplayName: "G", Email: "g-" + c + "@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}
+		if err := s.Org(conflict).CreateUser(grouped); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Org(conflict).CreateGroup(&Group{ID: "keys-" + c, Name: "keys-" + c}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Org(conflict).SetGroupMembershipForSession("keys-"+c, grouped.ID, true, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE enrollment_policies SET allowed_mask=1 WHERE scope=?`, "org:"+conflict.String()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE enrollment_policies SET required=TRUE,allowed_mask=4 WHERE scope=?`, "group:keys-"+c); err != nil {
+			t.Fatal(err)
+		}
 		member := &User{ID: "member-" + orgs["business"].String()[:8], Username: "member-" + orgs["business"].String()[:8], DisplayName: "M",
 			Email: "m-" + orgs["business"].String()[:8] + "@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}
 		if err := s.Org(orgs["business"]).CreateUser(member); err != nil {
@@ -218,7 +243,7 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		for name, want := range map[string]struct {
 			required bool
 			grace    int64
-		}{"business": {true, 0}, "family-default": {false, 14 * 86400}, "personal-guided": {false, 0}, "couple-chosen-on": {true, 3600}, "couple-chosen-off": {false, 0}, "unknown": {true, 0}} {
+		}{"conflict": {false, 0}, "business": {true, 0}, "family-default": {false, 14 * 86400}, "personal-guided": {false, 0}, "couple-chosen-on": {true, 3600}, "couple-chosen-off": {false, 0}, "unknown": {true, 0}} {
 			if g := got[name]; g.Required != want.required || g.GraceSeconds != want.grace {
 				t.Fatalf("%s: %+v", name, g)
 			}
