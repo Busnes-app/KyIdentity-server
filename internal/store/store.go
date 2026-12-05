@@ -1351,6 +1351,39 @@ const (
 	LockoutDuration = 15 * time.Minute
 )
 
+// Every password attempt also counts under AccountWideSource, from any address. That
+// counter never locks (IsAccountLocked ignores it), so a stranger cannot lock the owner
+// out. Once it reaches AccountWideFailures with no LockoutDuration gap, it sticks: a
+// spray may have found the password (login/start tells the client), so a proven password
+// alone no longer signs in until a reset or administrator set clears every counter.
+const (
+	AccountWideSource   = "*"
+	AccountWideFailures = 50
+)
+
+// RecordAccountWideFailure counts a password attempt for userID from any address. Below
+// AccountWideFailures a quiet LockoutDuration starts a new count, as RecordFailedLogin;
+// at or above it the count never restarts.
+func (s *Store) RecordAccountWideFailure(userID string) error {
+	now := time.Now().UTC()
+	_, err := s.atomicDB().Exec(`
+		INSERT INTO login_failures (user_id, source, failures, last_failure_at)
+		VALUES (?, ?, 1, ?)
+		ON CONFLICT(user_id, source) DO UPDATE SET
+			failures = CASE WHEN login_failures.failures < ? AND login_failures.last_failure_at <= ? THEN 1 ELSE login_failures.failures + 1 END,
+			last_failure_at = excluded.last_failure_at`, userID, AccountWideSource, now, AccountWideFailures, now.Add(-LockoutDuration))
+	return err
+}
+
+// PasswordUnderAttack reports whether userID's account-wide password failures have
+// reached AccountWideFailures. It does not lapse with time.
+func (s *Store) PasswordUnderAttack(userID string) (bool, error) {
+	var hit bool
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_failures WHERE user_id = ? AND source = ? AND failures >= ?)`,
+		userID, AccountWideSource, AccountWideFailures).Scan(&hit)
+	return hit, err
+}
+
 // RecordFailedLogin counts a failure for userID from source ("" for a second factor) and
 // returns the count in the current window. A failure after a quiet LockoutDuration starts
 // a new window.
@@ -1407,10 +1440,12 @@ func (s *Store) IsAccountLocked(userID, source string) (bool, error) {
 	return locked, err
 }
 
-// DeleteExpiredLoginFailures drops counters whose window has passed; with one row per
-// account and address, nothing else bounds the table.
+// DeleteExpiredLoginFailures drops counters whose window has passed, except a stuck
+// account-wide one (at most one per account); with one row per account and address,
+// nothing else bounds the table.
 func (s *Store) DeleteExpiredLoginFailures() error {
-	_, err := s.atomicDB().Exec(`DELETE FROM login_failures WHERE last_failure_at <= ?`, time.Now().UTC().Add(-LockoutDuration))
+	_, err := s.atomicDB().Exec(`DELETE FROM login_failures WHERE last_failure_at <= ? AND NOT (source = ? AND failures >= ?)`,
+		time.Now().UTC().Add(-LockoutDuration), AccountWideSource, AccountWideFailures)
 	return err
 }
 
