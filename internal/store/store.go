@@ -1351,6 +1351,23 @@ const (
 	LockoutDuration = 15 * time.Minute
 )
 
+// Every password attempt also counts under AccountWideSource, from any address. That
+// counter never locks (IsAccountLocked ignores it), so a stranger cannot lock the owner
+// out; past AccountWideFailures in a window a proven password alone no longer signs in.
+const (
+	AccountWideSource   = "*"
+	AccountWideFailures = 50
+)
+
+// PasswordUnderAttack reports whether userID's account-wide password failures have
+// reached AccountWideFailures inside the window.
+func (s *Store) PasswordUnderAttack(userID string) (bool, error) {
+	var hit bool
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM login_failures WHERE user_id = ? AND source = ? AND failures >= ? AND last_failure_at > ?)`,
+		userID, AccountWideSource, AccountWideFailures, time.Now().UTC().Add(-LockoutDuration)).Scan(&hit)
+	return hit, err
+}
+
 // RecordFailedLogin counts a failure for userID from source ("" for a second factor) and
 // returns the count in the current window. A failure after a quiet LockoutDuration starts
 // a new window.

@@ -122,6 +122,9 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		}
 		if attempts == 0 {
 			reason = "account_locked"
+		} else if _, err := h.store.RecordFailedLogin(user.ID, store.AccountWideSource); err != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
 		}
 	}
 	proving := user
@@ -199,10 +202,36 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
 	}
-	if rerr := h.store.ReleaseFailedLogin(user.ID, h.middleware.rateLimitIP(r)); rerr != nil {
-		log.Printf("releasing a sign-in attempt for %s: %v", user.ID, rerr)
-	}
+	h.releasePasswordAttempt(r, user.ID)
 	h.afterPrimary(w, r, user, req.Interaction, "")
+}
+
+// releasePasswordAttempt hands back what login/start reserved for a proven password: the
+// address's attempt and the account-wide one.
+func (h *AuthHandler) releasePasswordAttempt(r *http.Request, userID string) {
+	for _, source := range []string{h.middleware.rateLimitIP(r), store.AccountWideSource} {
+		if err := h.store.ReleaseFailedLogin(userID, source); err != nil {
+			log.Printf("releasing a sign-in attempt for %s: %v", userID, err)
+		}
+	}
+}
+
+// passwordAlone reports whether a proven password may sign in without a second factor. It
+// answers and returns false while the account is under a password attack from many
+// addresses (store.AccountWideFailures): the owner then needs a second factor, a passkey
+// sign-in or account recovery, never just the password. It never locks the account.
+func (h *AuthHandler) passwordAlone(w http.ResponseWriter, r *http.Request, user *store.User) bool {
+	hit, err := h.store.PasswordUnderAttack(user.ID)
+	if err != nil {
+		stepUpInternalError(w)
+		return false
+	}
+	if hit {
+		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "second_factor_required"})
+		writeAPIError(w, http.StatusForbidden, "second_factor_required", "Too many wrong passwords were tried on this account from other places. Sign in with a passkey, or reset your password, to continue.")
+		return false
+	}
+	return true
 }
 
 // recordPrimary checks the authorization interaction a sign-in continues and records that it
@@ -313,6 +342,9 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		if len(methodTypes) == 0 && (policy.Factor != "password" || requirements.ACR == oauth.MFAACR) {
 			// A disallowed factor is still an enrolled credential; it must not be bypassed.
 			if upgrade == "" && enrollment.Required && len(mfaMethods) == 0 && len(passkeys) == 0 && enrollment.Deadline <= time.Now().Unix() {
+				if !h.passwordAlone(w, r, user) {
+					return
+				}
 				h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: &primaryAt}, interactionHash)
 				return
 			}
@@ -368,6 +400,9 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 	// No MFA enrolled, issue session directly
+	if !h.passwordAlone(w, r, user) {
+		return
+	}
 	h.createSessionAndRespond(w, r, user, store.AuthenticationEvidence{PrimaryAuthenticatedAt: &primaryAt}, interactionHash)
 }
 

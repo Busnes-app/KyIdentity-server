@@ -232,6 +232,10 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 			stepUpInternalError(w)
 			return
 		}
+		if err := h.store.ReleaseFailedLogin(user.ID, store.AccountWideSource); err != nil {
+			stepUpInternalError(w)
+			return
+		}
 		if why, err := h.loginRefusal(user, source); err != nil {
 			stepUpInternalError(w)
 			return
