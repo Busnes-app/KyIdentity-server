@@ -103,7 +103,9 @@ func TestExternalSendPayment(t *testing.T) {
 func TestExternalSendReplayOnUpgrade(t *testing.T) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
-	migrations = migrations[:len(migrations)-1]
+	for len(migrations) > 0 && migrations[len(migrations)-1].version >= 38 {
+		migrations = migrations[:len(migrations)-1]
+	}
 	path := filepath.Join(t.TempDir(), "payment.db")
 	s, err := New(path)
 	if err != nil {

@@ -62,6 +62,15 @@ func (s *Server) openContact(id, sealed string) (string, error) {
 func (s *Server) codeMatches(code string) func(store.RecoveryProof) bool {
 	valid := len(code) == 6 && strings.Trim(code, "0123456789") == ""
 	return func(p store.RecoveryProof) bool {
+		if p.Kind == "sms" {
+			id := p.ID
+			if p.Purpose == "reset" {
+				id = p.ContactID
+			}
+			if !s.recoveryPhoneAllowed(id, p.Sealed) {
+				return false
+			}
+		}
 		return valid && subtle.ConstantTimeCompare([]byte(s.recoveryCodeMAC(p.ID, code)), []byte(p.Proof)) == 1
 	}
 }
@@ -131,17 +140,23 @@ type recoveryEnvelope struct {
 	To      string `json:"to"`
 	Subject string `json:"subject,omitempty"`
 	Body    string `json:"body"`
+	Code    string `json:"code,omitempty"`
+	ProofID string `json:"proofId,omitempty"`
 }
 
 // recoveryMessage seals one message for the delivery queue.
 func (s *Server) recoveryMessage(channel, to, subject, body string, expires time.Time) (store.RecoveryMessage, error) {
+	return s.sealRecoveryMessage(channel, recoveryEnvelope{To: to, Subject: subject, Body: body}, expires)
+}
+
+func (s *Server) sealRecoveryMessage(channel string, env recoveryEnvelope, expires time.Time) (store.RecoveryMessage, error) {
 	id := uuid.NewString()
-	raw, err := json.Marshal(recoveryEnvelope{To: to, Subject: subject, Body: body})
+	raw, err := json.Marshal(env)
 	if err != nil {
 		return store.RecoveryMessage{}, err
 	}
 	sealed, err := crypto.Seal(s.cfg.EncryptionKey, "recovery_message", id, raw)
-	return store.RecoveryMessage{ID: id, Channel: channel, Dest: s.recoveryDigest(channel, to), Sealed: sealed, Expires: expires}, err
+	return store.RecoveryMessage{ID: id, Channel: channel, Dest: s.recoveryDigest(channel, env.To), Sealed: sealed, Expires: expires}, err
 }
 
 func (s *Server) deliverRecovery(ctx context.Context) {
@@ -183,6 +198,10 @@ func (s *Server) sendRecovery(ctx context.Context, m store.RecoveryMessage) {
 	}
 	switch m.Channel {
 	case "sms":
+		if s.verify != nil {
+			s.sendVerify(ctx, m, env)
+			return
+		}
 		if s.sms == nil {
 			return
 		}
@@ -238,7 +257,7 @@ func (s *Server) addRecoveryRoutes(mux *http.ServeMux, preAuth func(http.Handler
 // recoveryStart is step 1 of a forgotten password: every outcome reads the same, and a
 // message is queued only for a completed holder with that verified contact.
 func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Address, Kind, Contact string }
+	var req struct{ Address, Kind, Contact, Delivery string }
 	if !readHostedCeremony(w, r, &req) {
 		return
 	}
@@ -254,15 +273,15 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 			ok = err == nil && !blocked
 		}
 	case "sms":
-		to, ok = canonicalUSPhone(req.Contact)
-		ok = ok && s.sms != nil
+		to, ok = s.recoveryPhone(req.Contact)
+		ok = ok && s.recoverySMSAvailable() && validRecoveryDelivery(req.Delivery)
 	}
 	if !ok || address == "" {
 		return
 	}
 	now := time.Now().UTC()
 	p := store.RecoveryProof{ID: uuid.NewString(), Kind: req.Kind}
-	var subject, body string
+	var subject, body, code string
 	if req.Kind == "email" {
 		link, err := crypto.GenerateRandomHex(32)
 		if err != nil {
@@ -273,14 +292,16 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 		body = "A password reset was requested for " + address + ". Open this link within 15 minutes to choose a new password:\r\n\r\n" +
 			s.cfg.IssuerURL + "/recover#token=" + link + "\r\n\r\n" + recoveryDataCopy + "\r\n\r\nIf you did not ask for this, ignore this message; your password is unchanged.\r\n"
 	} else {
-		code, err := crypto.GenerateRandomPIN(6)
+		var err error
+		code, err = crypto.GenerateRandomPIN(6)
 		if err != nil {
 			return
 		}
 		p.Proof, p.Expires = s.recoveryCodeMAC(p.ID, code), now.Add(recoverySMSCodeTTL)
 		body = "Your password reset code is " + code + ". It expires in 5 minutes. Never share it."
 	}
-	m, err := s.recoveryMessage(req.Kind, to, subject, body, p.Expires)
+	m, err := s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: subject, Body: body, Code: code, ProofID: p.ID}, p.Expires)
+	m.Voice = req.Kind == "sms" && req.Delivery == "call"
 	if err != nil {
 		return
 	}
@@ -309,10 +330,18 @@ func (s *Server) recoveryRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ok bool
+	var proved store.RecoveryProof
 	if req.Token != "" {
 		ok, err = s.store.RedeemRecoveryLink(crypto.HashSHA256(req.Token), s.openContact, ticket)
 	} else {
-		ok, err = s.store.RedeemRecoveryCode(strings.ToLower(strings.TrimSpace(req.Address)), s.codeMatches(req.Code), ticket)
+		check := s.codeMatches(req.Code)
+		ok, err = s.store.RedeemRecoveryCode(strings.ToLower(strings.TrimSpace(req.Address)), func(p store.RecoveryProof) bool {
+			if check(p) {
+				proved = p
+				return true
+			}
+			return false
+		}, ticket)
 	}
 	if err != nil {
 		stepUpInternalError(w)
@@ -322,6 +351,7 @@ func (s *Server) recoveryRedeem(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_proof", "That code or link is not valid. Ask for a new one.")
 		return
 	}
+	goDB(r.Context(), func() { s.reportVerifiedCode(context.Background(), proved, req.Code) })
 	writeGroupJSON(w, map[string]any{"ticket": raw, "notice": recoveryDataCopy})
 }
 
@@ -426,27 +456,30 @@ func (h *WebAuthnHandler) verifyUserAssertion(w http.ResponseWriter, userID, pur
 	return cred, true
 }
 
+func (s *Server) recoveryResetNotices(contacts []store.RecoveryContact) ([]store.RecoveryMessage, error) {
+	var out []store.RecoveryMessage
+	for _, c := range contacts {
+		if c.Kind != "email" {
+			continue
+		}
+		to, err := s.openContact(c.ID, c.Sealed)
+		if err != nil {
+			return nil, err
+		}
+		m, err := s.recoveryMessage("email", to, "Your password was reset",
+			"The password for your account was just reset and every device was signed out. If this was not you, contact support now.", time.Now().UTC().Add(recoveryNoticeTTL))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
 // finishRecoveryReset is OPAQUE register/finish under authority recovery_ticket.
 func (s *Server) finishRecoveryReset(w http.ResponseWriter, r *http.Request, _, token string, record []byte, next int64) {
 	pending := s.audit.Prepare("auth.password_reset", "", "", "", "user", s.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	notices := func(contacts []store.RecoveryContact) ([]store.RecoveryMessage, error) {
-		var out []store.RecoveryMessage
-		for _, c := range contacts {
-			to, err := crypto.Open(s.cfg.EncryptionKey, "recovery_contact", c.ID, c.Sealed)
-			if err != nil {
-				return nil, err
-			}
-			m, err := s.recoveryMessage(c.Kind, string(to), "Your password was reset",
-				"The password for your account was just reset and every device was signed out. If this was not you, contact support now.",
-				time.Now().UTC().Add(recoveryNoticeTTL))
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, m)
-		}
-		return out, nil
-	}
-	_, err := s.store.RedeemRecoveryTicket(token, opaque.Version, next, record, notices, pending.Row)
+	_, err := s.store.RedeemRecoveryTicket(token, opaque.Version, next, record, s.recoveryPhoneAllowed, s.recoveryResetNotices, pending.Row)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeInvalidLink(w)

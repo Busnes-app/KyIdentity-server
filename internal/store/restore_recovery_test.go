@@ -97,7 +97,7 @@ func TestRestoreClearsRecoveryState(t *testing.T) {
 	if got := ticketUser(); got != "" {
 		t.Fatalf("a ticket issued before the restore is live for %q after the org resumed", got)
 	}
-	if _, err := s.RedeemRecoveryTicket(raw, 1, 1, []byte("record"), func([]RecoveryContact) ([]RecoveryMessage, error) { return nil, nil }, nil); err == nil {
+	if _, err := s.RedeemRecoveryTicket(raw, 1, 1, []byte("record"), nil, func([]RecoveryContact) ([]RecoveryMessage, error) { return nil, nil }, nil); err == nil {
 		t.Fatal("a ticket issued before the restore was redeemed")
 	}
 }

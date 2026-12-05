@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -76,7 +77,7 @@ func (g guidedHandler) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writePlatformJSON(w, http.StatusOK, map[string]any{
-		"state": "setting_up", "csrfToken": g.csrf(cookie.Value), "steps": st, "sms": g.s.sms != nil,
+		"state": "setting_up", "csrfToken": g.csrf(cookie.Value), "steps": st, "sms": g.s.recoverySMSAvailable(), "voice": g.s.verify != nil,
 		"issuer": g.s.cfg.IssuerURL,
 	})
 }
@@ -115,7 +116,7 @@ func guidedJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
 }
 
 // apply runs one step for st's holder and answers. extra is merged into the answer.
-func (g guidedHandler) apply(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState, step func(*sql.Tx, time.Time, store.OrgID) error, extra map[string]any) {
+func (g guidedHandler) apply(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState, step func(*sql.Tx, time.Time, store.OrgID) error, extra map[string]any) bool {
 	completed, next, err := g.s.store.ApplyGuidedSetupStep(r.Context(), setup, func(tx *sql.Tx, now time.Time, org store.OrgID, user string) error {
 		if user != st.UserID {
 			return store.ErrNotFound
@@ -123,7 +124,7 @@ func (g guidedHandler) apply(w http.ResponseWriter, r *http.Request, setup strin
 		return step(tx, now, org)
 	})
 	if !guidedStepError(w, err) {
-		return
+		return false
 	}
 	out := map[string]any{"completed": completed}
 	for k, v := range extra {
@@ -137,6 +138,7 @@ func (g guidedHandler) apply(w http.ResponseWriter, r *http.Request, setup strin
 		out["csrfToken"] = g.csrf(next)
 	}
 	writePlatformJSON(w, http.StatusOK, out)
+	return true
 }
 
 func guidedStepError(w http.ResponseWriter, err error) bool {
@@ -148,7 +150,7 @@ func guidedStepError(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, store.ErrProofRejected):
 		writeAPIError(w, http.StatusBadRequest, "proof_rejected", "That did not match. Try again.")
 	case errors.Is(err, store.ErrRecoveryContactRefused):
-		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a US mobile number.")
+		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a mobile number in an enabled country.")
 	case errors.Is(err, store.ErrRecoveryBudget):
 		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Too many codes were sent. Try again later.")
 	case errors.Is(err, store.ErrGuidedOrder):
@@ -166,8 +168,9 @@ func guidedStepError(w http.ResponseWriter, err error) bool {
 // Krotri and every proved custom mail domain are refused (#347 owner decision 5).
 func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
 	var req struct {
-		Kind    string `json:"kind"`
-		Contact string `json:"contact"`
+		Kind     string `json:"kind"`
+		Contact  string `json:"contact"`
+		Delivery string `json:"delivery,omitempty"`
 	}
 	if !guidedJSON(w, r, &req) {
 		return
@@ -185,11 +188,11 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 			ok = !blocked
 		}
 	case "sms":
-		to, ok = canonicalUSPhone(req.Contact)
-		ok = ok && g.s.sms != nil
+		to, ok = g.s.recoveryPhone(req.Contact)
+		ok = ok && g.s.recoverySMSAvailable() && validRecoveryDelivery(req.Delivery)
 	}
 	if !ok {
-		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a US mobile number.")
+		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a mobile number in an enabled country.")
 		return
 	}
 	code, err := crypto.GenerateRandomPIN(6)
@@ -208,8 +211,9 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 		return
 	}
 	expires := time.Now().UTC().Add(ttl)
-	m, err := g.s.recoveryMessage(req.Kind, to, "Your verification code",
-		"Your verification code is "+code+". It expires in "+map[bool]string{true: "5", false: "15"}[req.Kind == "sms"]+" minutes. Never share it.", expires)
+	m, err := g.s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: "Your verification code", Code: code, ProofID: id,
+		Body: "Your verification code is " + code + ". It expires in " + map[bool]string{true: "5", false: "15"}[req.Kind == "sms"] + " minutes. Never share it."}, expires)
+	m.Voice = req.Kind == "sms" && req.Delivery == "call"
 	if err != nil {
 		stepUpInternalError(w)
 		return
@@ -230,9 +234,20 @@ func (g guidedHandler) recoveryVerify(w http.ResponseWriter, r *http.Request, se
 	if !guidedJSON(w, r, &req) {
 		return
 	}
-	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
-		return store.VerifyGuidedRecoveryTx(tx, now, org, st.UserID, g.s.codeMatches(req.Code), g.s.openContact)
+	var proved store.RecoveryProof
+	check := g.s.codeMatches(req.Code)
+	ok := g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
+		return store.VerifyGuidedRecoveryTx(tx, now, org, st.UserID, func(p store.RecoveryProof) bool {
+			if check(p) {
+				proved = p
+				return true
+			}
+			return false
+		}, g.s.openContact)
 	}, nil)
+	if ok {
+		goDB(r.Context(), func() { g.s.reportVerifiedCode(context.Background(), proved, req.Code) })
+	}
 }
 
 func (g guidedHandler) passkeyBegin(w http.ResponseWriter, _ *http.Request, _ string, st *store.GuidedState) {

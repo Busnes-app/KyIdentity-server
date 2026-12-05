@@ -87,8 +87,14 @@ factor is a recovery-code sign-in or an administrator MFA reset, not a password 
 **Lockout.** Ten failures, with no 15-minute gap between them, lock an account for 15
 minutes. Wrong passwords (at sign-in and step-up) count per client address (an IPv6 /64),
 so a stranger's guesses lock out only the stranger's address, never the owner signing in
-from elsewhere; a spray across many addresses raises the repeated-login-failures alert
-instead. Wrong second factors (at sign-in and step-up) count for the account from every
+from elsewhere; a spray across many addresses raises the repeated-login-failures alert.
+Every password attempt also counts for the account from every address. Fifty wrong ones
+with no 15-minute gap between them never lock the account, but from then on the right
+password alone no longer signs in, because the spray may have found it. An enrolled second
+factor is asked for as usual. An account without one gets `403 second_factor_required`
+until the password is reset (by recovery or an administrator), which clears the count; a
+passkey sign-in still works meanwhile. The sign-in puzzle for that name goes to the
+proof-of-work ceiling. Wrong second factors (at sign-in and step-up) count for the account from every
 address, since only someone holding the password can make them. A quiet 15 minutes
 starts a new count; a full sign-in clears that address's count and the second-factor
 count, so a known password does not buy fresh TOTP guesses.

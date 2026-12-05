@@ -553,8 +553,20 @@ func TestGuidedSMSAndKyAuth(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Ticket == "" {
 		t.Fatalf("sms redeem: %d %s", w.Code, w.Body)
 	}
+	// A country removed after the code was proved also refuses the ticket, without spending it.
+	ps.srv.cfg.Verify = &sms.Config{Countries: mustCountries(t, "DE")}
+	if w := redeemLink(t, ps.srv, "recovery_ticket", out.Ticket, "kyauth holder new phrase"); w.Code == http.StatusOK {
+		t.Fatal("a ticket for a removed country reset the password")
+	}
+	ps.srv.cfg.Verify = nil
 	if w := redeemLink(t, ps.srv, "recovery_ticket", out.Ticket, "kyauth holder new phrase"); w.Code != http.StatusOK {
 		t.Fatalf("sms reset: %d %s", w.Code, w.Body)
+	}
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE notice AND channel='sms'`); n != 0 {
+		t.Fatal("phone-only reset queued an SMS security notice")
+	}
+	if notice, err := ps.db.Org(u.Org()).RecoveryNotice(u.ID); err != nil || !strings.Contains(notice, "Your password was reset") {
+		t.Fatalf("account notice: %q %v", notice, err)
 	}
 }
 

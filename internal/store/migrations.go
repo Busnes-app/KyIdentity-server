@@ -58,6 +58,7 @@ var migrations = []migration{
 	{version: 36, name: "opaque_login_pressure", up: migrateOpaqueLoginPressure, pgUp: migrateOpaqueLoginPressurePostgres},
 	{version: 37, name: "recovery", up: migrateRecovery},
 	{version: 38, name: "external_send_payment", up: migrateExternalSendPayment, pgUp: migrateExternalSendPaymentPostgres},
+	{version: 39, name: "verify_delivery", up: migrateVerifyDelivery, pgUp: migrateVerifyDeliveryPostgres},
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {

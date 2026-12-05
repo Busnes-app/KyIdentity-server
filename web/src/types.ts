@@ -38,6 +38,7 @@ export interface User {
   mailboxAddress?: string;
   /** Server release, sent only by /api/auth/me. */
   version?: string;
+  securityNotice?: string;
 }
 
 export interface PairedSystem {

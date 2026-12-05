@@ -99,6 +99,8 @@ The server sizes each challenge when it issues it, from shared OPAQUE outcomes a
 - on mail and sign-up routes, doubled once for every fourfold of recent successful requests
   on that route from 60, up to 3 times,
 - on sign-in, at least the busy size while a password spray is under way (below),
+- on sign-in, straight to the ceiling once the named account's shared failure score reaches
+  20 (about the pace of 50 failures in 15 minutes, spread over any addresses),
 - never above `KYIDENTITY_POW_CEILING` (default 300,000).
 
 A proof is priced again when it is spent. If the size the server would issue that client for

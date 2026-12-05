@@ -17,6 +17,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/netallow"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/webauthn"
 )
 
@@ -157,10 +158,9 @@ type Config struct {
 	// (multi-tenant only). Empty refuses every member write.
 	PlatformPortalClientID string
 	HostedSMTP             string
-	// SMSSender is KYIDENTITY_SMS_SENDER, the recovery SMS adapter: "" (none) or "sink",
-	// which records codes for the test harness and is allowed only for a .test issuer
-	// outside the hosted build. The AWS adapter is a stub and cannot be enabled yet.
+	// SMSSender selects no sender, the .test-only sink, or deployment-configured Twilio Verify.
 	SMSSender string
+	Verify    *sms.Config
 	// DomainResolver is KYIDENTITY_DOMAIN_RESOLVER, the host:port of the validating DNS
 	// resolver custom-domain proofs use (multi-tenant only). Empty means no proof can pass.
 	DomainResolver string
@@ -447,6 +447,18 @@ func Load() (*Config, error) {
 			return nil, errors.New("KYIDENTITY_PLATFORM_EVENTS_URL is for multi-tenant mode only")
 		}
 	}
+	var verify *sms.Config
+	if path := os.Getenv("KYIDENTITY_VERIFY_FILE"); path != "" {
+		if tenancy != "multi" || smsSender != "twilio" {
+			return nil, errors.New("KYIDENTITY_VERIFY_FILE requires multi-tenant mode and KYIDENTITY_SMS_SENDER=twilio")
+		}
+		verify, err = sms.LoadConfig(path)
+		if err != nil {
+			return nil, err
+		}
+	} else if smsSender == "twilio" {
+		return nil, errors.New("KYIDENTITY_SMS_SENDER=twilio requires KYIDENTITY_VERIFY_FILE")
+	}
 	hostedSMTP, err := loadHostedSMTP(tenancy)
 	if err != nil {
 		return nil, err
@@ -532,6 +544,7 @@ func Load() (*Config, error) {
 		PlatformPortalClientID:     platformPortalClient,
 		HostedSMTP:                 hostedSMTP,
 		SMSSender:                  smsSender,
+		Verify:                     verify,
 		DomainResolver:             domainResolver,
 	}, nil
 }
@@ -919,9 +932,11 @@ func loadSMSSender(issuer *url.URL) (string, error) {
 			return "", errors.New("KYIDENTITY_SMS_SENDER=sink is for test builds with a .test issuer only")
 		}
 		return v, nil
+	case "twilio":
+		return v, nil
 	case "aws":
-		return "", errors.New("KYIDENTITY_SMS_SENDER=aws is not available yet: the AWS adapter is a disabled stub")
+		return "", errors.New("KYIDENTITY_SMS_SENDER=aws is not available: use the qualified Verify configuration")
 	default:
-		return "", errors.New(`KYIDENTITY_SMS_SENDER must be empty or "sink"`)
+		return "", errors.New(`KYIDENTITY_SMS_SENDER must be empty, "sink" or "twilio"`)
 	}
 }
