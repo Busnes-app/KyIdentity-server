@@ -910,7 +910,12 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	notice, err := h.store.Org(user.Org()).RecoveryNotice(user.ID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	response := map[string]any{
 		"access":                        access,
 		"enrollment":                    enrollment,
 		"recoveryCodesNeedRegeneration": legacyRecovery,
@@ -924,5 +929,9 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"mfaMethods":                    methodTypes,
 		"createdAt":                     user.CreatedAt,
 		"version":                       appversion.String(),
-	})
+	}
+	if notice != "" {
+		response["securityNotice"] = notice
+	}
+	_ = json.NewEncoder(w).Encode(response)
 }

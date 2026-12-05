@@ -75,7 +75,7 @@ var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
-	"PlatformPortalClientID", "HostedSMTP", "DomainResolver", "SMSSender",
+	"PlatformPortalClientID", "HostedSMTP", "DomainResolver", "SMSSender", "Verify",
 }
 
 // The key files' public halves, reported under the variables that name the files.
@@ -149,6 +149,11 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 			[2]string{"KYIDENTITY_PLATFORM_EVENTS_URL", c.PlatformEventsURL},
 			[2]string{HostedSMTPFileEnv, c.HostedSMTP},
 			[2]string{"KYIDENTITY_SMS_SENDER", c.SMSSender})
+		verify := ""
+		if c.Verify != nil {
+			verify = c.Verify.FingerprintValue()
+		}
+		values = append(values, [2]string{"KYIDENTITY_VERIFY_FILE", verify})
 	}
 	return values, nil
 }

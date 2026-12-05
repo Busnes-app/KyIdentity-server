@@ -138,6 +138,7 @@ export function parseUser(value: unknown): User {
     recoveryCodesNeedRegeneration: o.recoveryCodesNeedRegeneration === true,
     passwordChangeRequired: o.passwordChangeRequired === true,
     mailboxAddress: optStr(o, 'mailboxAddress'),
+    securityNotice: optStr(o, 'securityNotice'),
   };
 }
 

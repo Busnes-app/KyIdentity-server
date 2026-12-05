@@ -331,9 +331,11 @@ Guided hosted signup and password reset can send codes by SMS (#347). `KYIDENTIT
 is unset by default, and SMS is then offered nowhere. `sink` records texts in memory for the
 end-to-end harness, which reads them at `GET /platform/v1/test/sms/{number}` on the platform
 listener (`orgs:read`). The sink is refused in the hosted build and for any issuer outside
-`.test`, and it holds texts per replica. The AWS End User Messaging adapter is a disabled
-stub until the owner approves its registration; `aws` is refused at startup. Every
-replica must use the same value.
+`.test`, and it holds texts per replica. Opt-in `twilio` requires the protected
+`KYIDENTITY_VERIFY_FILE` in multi-tenant mode and supports SMS plus a tightly limited Voice
+fallback. Every replica must agree on the loaded service, credentials and country policy.
+Read [Verify recovery configuration and qualification](VERIFY-RECOVERY.md) before enabling
+it: EU numbers are processed in US1 and live delivery remains unproven. `aws` is refused.
 
 ### The shared database
 

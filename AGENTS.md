@@ -287,6 +287,10 @@ the global writer lock. Delivery claims and acknowledgments use `recoveryDeliver
 keep the atomic claim and separate email/SMS loops (`TestPostgresRecoveryDeliverySkipsGlobalLock`,
 `TestRecoveryClaimsAcrossReplicas`, `TestRecoverySMSDoesNotWaitForMail`). A reset ticket is the only `recovery_ticket` authority; it comes
 from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
+For Verify configuration, country policy, attempt fences or security notices, read
+[VERIFY-RECOVERY.md](docs/VERIFY-RECOVERY.md). `internal/sms/verify.go` supplies typed
+SMS/Voice custom codes; provider Check is post-commit reconciliation, never local authority.
+`TestVerify*`, `TestCountryPolicy`, `TestVoice*` and the guided browser fixture cover this boundary.
 `KYIDENTITY_SMS_SENDER=sink` is test-only (`loadSMSSender`). `TestGuidedOnboardingEndToEnd`
 and `TestGuidedSMSAndKyAuth` drive every step and both resets over HTTP, and
 `TestRecoverySendBudgets` checks the owner's caps. `restoredCleared` includes `recovery_proofs` and

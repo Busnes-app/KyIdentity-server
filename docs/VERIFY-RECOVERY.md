@@ -1,0 +1,175 @@
+# Hosted recovery delivery
+
+This is the implementation and qualification guide for guided hosted recovery. It does
+not enable hosted mode or change self-hosted SMTP, sign-in factors, org placement or keys.
+No live provider delivery has been qualified by the build work.
+
+## Verify configuration
+
+The default has no live SMS sender. The existing `sink` remains a no-network test adapter,
+refused in hosted builds and outside `.test` issuers. Production Verify is an explicit
+multi-tenant deployment setting:
+
+```text
+KYIDENTITY_SMS_SENDER=twilio
+KYIDENTITY_VERIFY_FILE=/run/secrets/verify.json
+```
+
+The protected JSON file contains deployment metadata and a reference to a separate secret:
+
+```json
+{
+  "serviceSid": "VA00000000000000000000000000000000",
+  "keySid": "SK00000000000000000000000000000000",
+  "secretFile": "/run/secrets/verify-key-secret",
+  "countries": ["US", "DE", "AT", "NL", "IE", "FR"]
+}
+```
+
+Those SIDs are placeholders, not usable credentials. Files must be regular, readable only
+by their owner or group and writable only by their owner; `0400` or `0440` suits mounted
+Secrets. Settings are bounded to 8 KiB. The key secret is opaque, never a browser setting
+or log field. All replicas compare the loaded service, key, secret and canonical country
+list through the existing keyed configuration fingerprint. Reconfigure through
+[the shared configuration procedure](RUNNING.md#shared-configuration).
+
+The selectable country set is US, Germany, Austria, the Netherlands, Ireland and France
+(owner clarification, 5 December 2026). France is allowed for hosted services. An empty
+list means US only; duplicate, unknown or other country codes refuse configuration.
+Pinned `nyaruka/phonenumbers/v2` numbering metadata validates the range and country;
+`+1` alone does not mean US. Premium, toll-free, non-mobile and unselected ranges are
+refused locally. Pattern validation is not proof that a number is active or SMS-capable.
+Review numbering metadata when updating dependencies.
+
+Local country checks apply to onboarding contact entry and verification, reset initiation,
+code redemption, ticket consumption and immediately before provider start/check. Removing
+a country can remove an existing recovery route. Qualify another route or support process
+before changing the list; a configuration edit does not migrate a contact.
+
+## Codes, Voice and local authority
+
+The worker submits a typed six-digit local `CustomCode` to the pinned Verify Service,
+using `Channel=sms` or `Channel=call`. Enable six-digit custom codes on that service before
+qualification. SMS explicitly supplies `RiskCheck=enable`; enable Fraud Guard **Max** and
+the same country policy in Twilio. Neither requests nor browser state can select a service,
+host, credential, Safe List or fraud bypass. Fraud Guard protects SMS, **not Voice**; its
+conditional credits are not a spending limit.
+
+Both channels use the same recovery mobile number. The guided code page offers a call
+fallback after explaining the minute cooldown and separate daily limit. The reset API
+accepts `delivery: "call"` alongside `kind: "sms"`; this selects delivery, not a different
+contact kind or factor. No Twilio passkeys, TOTP, Push or WhatsApp are enabled.
+
+Only the local five-minute challenge, five-attempt ceiling, keyed code MAC, purpose and
+contact-version binding can verify a contact or issue a reset ticket. Those checks and
+consumption are atomic across replicas. The reset transaction separately consumes its
+one-use ticket and rechecks the current phone policy. Factors and encrypted data remain
+unchanged; a normal sign-in is required after the reset.
+
+A successful **local** proof may trigger a SID-bound Verify Check outside the transaction,
+for provider reconciliation. Its answer grants nothing locally, cannot revive an older
+proof and cannot undo local consumption. Local success is not proof of Twilio billing
+success. Custom-code repeats, cross-purpose traffic, service behavior and billing still
+need an owner-authorized live qualification window.
+
+## Spend, failures and operator visibility
+
+SMS and Voice share the existing replica-wide limits: one reservation per number per
+minute, three per number and account per rolling day, ten per trusted source and IPv6
+prefix per rolling day, and at most 90 request reservations per UTC day. The legacy
+100-message absolute ceiling is retained; the former ten-message SMS-notice reserve is
+not repurposed by this change. Voice additionally permits **one attempt per number and
+one per account per rolling day**, including incomplete or refused calls.
+
+Reservations happen before queueing and before every additional actual attempt. An initial
+reservation crossing a UTC day must reserve in the new day too. Reservations are never
+refunded. Separate cells must partition the launch-wide ceiling before enablement; these
+fixed limits are not a cross-database global quota service.
+
+Before network I/O a transaction binds and durably fences the exact message/proof attempt.
+Transport errors, HTTP 408, server errors, redirects, malformed replies and lost responses
+remain uncertain and are **not automatically resent**, even after a lease expires or a
+replica restarts. Explicit 4xx refusals, including 429, allow a later attempt only after
+backoff and another reservation. Attempt-specific completion prevents a duplicate or late
+result from releasing a newer attempt. Expired, retired and spent proofs are not sent.
+
+The `recovery_outage` platform alert opens for recent refused/uncertain sends, a delivery
+backlog older than five minutes, or 80 SMS/Voice reservations in the UTC day. It contains
+no number or code. Inspect the provider's billing and delivery state; do not clear a fence
+or resubmit an uncertain delivery merely because no receipt arrived. There is no automatic
+operator fence-clear endpoint. Ledger retention is two days; code authority expires earlier.
+
+## Security notices
+
+Owner policy, 5 December 2026: reset and recovery-contact-change notices go to every
+verified **email** contact and appear in the account. A verified recovery email is not
+required. Phone-only contacts receive **no SMS or Voice security notice**. Verify is a
+code-delivery service, not a free-text notification transport.
+
+The reset commits its audit and email notice queue atomically. Settings → Account displays
+the account's last committed guided reset notice, bounded by the configured audit retention.
+A failed email notice remains queued within its seven-day delivery lifetime and a prolonged
+backlog alerts operators. After that deadline it is held, not sent or silently deleted;
+its encrypted payload and failure alert remain for operator reconciliation or account erasure. No password or reset token is included. The current build has no
+post-onboarding recovery-contact editor; this policy does not claim that future editor or
+its step-up/replacement workflow is implemented.
+
+## Native Twilio Email: transport boundary, not rollout approval
+
+The owner chose native Twilio Email, not SendGrid. The separate `DeliverySender` boundary
+has TLS SMTP and native REST adapters. Native `Submit` posts JSON to
+`https://comms.twilio.com/v1/Emails`; `202` returns an operation ID. `Poll` reads only the
+pinned `/v1/Emails/Operations/{operationId}` endpoint. It never follows a returned URL or
+resubmits while polling. `COMPLETED` does **not** mean delivered. Templates are fixed;
+message content is supplied separately as recipient variables, with HTML text escaped.
+
+The native adapter is **not wired to runtime mail configuration in this build**. Existing
+SMTP remains unchanged; this is not an automatic SMTP fallback or a SendGrid-only design.
+Runtime integration must supply caller-stable delivery IDs, persist a submission fence
+before POST, and persist operation IDs for later polling. An operation ID cannot deduplicate
+a POST whose response was lost; that state must remain held rather than be resubmitted.
+The adapter's fixed errors contain no provider body or credentials.
+
+Twilio's current settings documentation describes bounce and spam-report forwarding
+**by email**, not an authenticated HTTP event webhook. Its suppression guide documents
+Console views/exports, but establishes no supported suppression API endpoint. Authenticated
+operation/email polling can track known submissions and delivery failures; it does not
+establish an authenticated complaint feed. Forwarded email is not accepted as authority to
+suppress another contact, and no privileged feedback callback is introduced. Obtain a
+supported authenticated suppression/complaint API contract, or an explicit owner decision
+on operator-handled reports, before production email readiness is claimed. If a later
+supported webhook is selected, validate Twilio's standard request signature before effects.
+
+Use a **separate Email API key**, never the Verify key. The reviewed restricted-key
+permission documentation does not establish an Email-only permission name. The owner must
+confirm the available scope with Twilio/Console before provisioning; this guide invents no
+scope and does not authorize an account-wide replacement key.
+
+## Network and qualification
+
+KyIdentity needs outbound TCP 443, DNS and validated TLS to `verify.twilio.com` and
+`comms.twilio.com`. The existing SMTP-465-only cell egress rule does not qualify REST.
+The ky-kubernetes owner must implement and verify that change separately; no arbitrary
+hosts, HTTP port 80, redirects or TLS downgrades are needed.
+
+Before live enablement, qualify country delivery, custom codes, Voice, Fraud Guard Max,
+provider billing, notices, recovery alternatives, egress and the authenticated email
+feedback contract. Twilio sees the number, code and verification metadata in **US1,
+including EU destinations**; this is not EU-only processing. SIM swaps, interception,
+provider compromise, outages and fraud false positives remain risks. Native Email receives
+system-email recipients and content; no EU-only residency claim is made. Tests use local
+fake providers and establish no live delivery, billing or residency result.
+
+Primary documentation:
+
+- [Verify Verification](https://www.twilio.com/docs/verify/api/verification)
+- [Verify Check](https://www.twilio.com/docs/verify/api/verification-check)
+- [Verify Service](https://www.twilio.com/docs/verify/api/service)
+- [Fraud Guard](https://www.twilio.com/docs/verify/preventing-toll-fraud/sms-fraud-guard)
+- [Twilio Email](https://www.twilio.com/docs/email)
+- [Email API overview](https://www.twilio.com/docs/email/api/overview)
+- [Email resource](https://www.twilio.com/docs/email/api/reference/mail-send-resource)
+- [Email Operation](https://www.twilio.com/docs/email/api/reference/email-operation-resource)
+- [Bounce and spam notification settings](https://www.twilio.com/docs/email/settings)
+- [Suppressions](https://www.twilio.com/docs/email/suppressions)
+- [Restricted API keys](https://www.twilio.com/docs/iam/api-keys/restricted-api-keys)
