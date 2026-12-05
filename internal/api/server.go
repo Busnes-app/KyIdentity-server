@@ -29,6 +29,7 @@ import (
 
 type Server struct {
 	adminRoutes []adminRoute
+	onboarding  *OnboardingHandler
 	cfg         *config.Config
 	store       *store.Store
 	keyManager  *crypto.JWTKeyManager
@@ -178,6 +179,7 @@ func (s *Server) routes() *http.ServeMux {
 	adminH.multiTenant = s.cfg.Tenancy == "multi"
 	onboardH := NewOnboardingHandler(s.store, s.audit, s.middleware, s.cfg.IssuerURL, s.cfg.EncryptionKey)
 	onboardH.mailSource, onboardH.multiTenant = s.mailSource, s.cfg.Tenancy == "multi"
+	s.onboarding = onboardH
 	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.mailSource)
 	alertH := NewAlertHandler(s.store, s.audit, s.middleware)
 	attestationH := NewAttestationHandler(s.store, s.audit, s.middleware)

@@ -316,6 +316,7 @@ func TestForgotPasswordSkipsCustomDomainAddress(t *testing.T) {
 	if rr := anonPostFrom(t, srv, "198.51.100.40", "/api/auth/password/forgot", map[string]string{"identifier": u.Username}); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"success":true`) {
 		t.Fatalf("forgot: %d %s", rr.Code, rr.Body)
 	}
+	srv.onboarding.background.Wait()
 	found := false
 	for _, e := range auditRows(t, db, "auth.password_reset_requested") {
 		if e.TargetID == u.ID && e.Outcome == "denied" && strings.Contains(e.DetailsJSON, "custom_domain") {

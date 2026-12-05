@@ -84,6 +84,7 @@ func TestForgotPasswordAuditsWhyNothingWasSent(t *testing.T) {
 			t.Fatalf("forgot %d: %d %s", i, rr.Code, rr.Body.String())
 		}
 	}
+	srv.onboarding.background.Wait()
 	reasons := map[string]int{}
 	for _, e := range auditRows(t, db, "auth.password_reset_requested") {
 		for _, r := range []string{"email_unverified", "rate_limited", "mail_not_configured"} {
@@ -101,6 +102,7 @@ func TestForgotPasswordAuditsWhyNothingWasSent(t *testing.T) {
 	if rr := anonPostFrom(t, srv, "198.51.100.30", "/api/auth/password/forgot", map[string]string{"identifier": verified.Username}); rr.Code != http.StatusOK {
 		t.Fatalf("forgot verified: %d", rr.Code)
 	}
+	srv.onboarding.background.Wait()
 	found := false
 	for _, e := range auditRows(t, db, "auth.password_reset_requested") {
 		if e.TargetID == verified.ID && e.Outcome == "failure" && strings.Contains(e.DetailsJSON, "mail_not_configured") {

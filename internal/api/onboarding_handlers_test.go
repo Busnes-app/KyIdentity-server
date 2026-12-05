@@ -149,6 +149,7 @@ func TestForgotIsGenericAndResetSignsOutEverywhere(t *testing.T) {
 	if unknown.Code != http.StatusOK || known.Code != http.StatusOK || unknown.Body.String() != known.Body.String() {
 		t.Fatalf("forgot answers differ: %d %s vs %d %s", unknown.Code, unknown.Body.String(), known.Code, known.Body.String())
 	}
+	srv.onboarding.background.Wait()
 
 	issued := adminRequest(t, srv, "POST", "/api/admin/users/"+u.ID+"/reset-link", admin, "{}")
 	if issued.Code != http.StatusOK {
@@ -280,6 +281,7 @@ func TestForgotAnswersBeforeTalkingToTheRelay(t *testing.T) {
 	if known > time.Second || unknown > time.Second {
 		t.Fatalf("forgot waited on the relay: known %v unknown %v", known, unknown)
 	}
+	srv.onboarding.background.Wait()
 	if n := countAudit(t, db, "auth.password_reset_requested"); n != 1 {
 		t.Fatalf("reset link not issued for the known account: %d audit rows", n)
 	}
@@ -337,6 +339,7 @@ func TestForgotSkipsAnUnverifiedAddress(t *testing.T) {
 	}
 
 	rec := anonPost(t, srv, "/api/auth/password/forgot", map[string]string{"identifier": u.Username})
+	srv.onboarding.background.Wait()
 	if rec.Code != http.StatusOK || issued() != 0 {
 		t.Fatalf("reset issued to an unverified address: %d", rec.Code)
 	}
@@ -345,7 +348,9 @@ func TestForgotSkipsAnUnverifiedAddress(t *testing.T) {
 	}
 
 	verifyEmail(t, srv, u)
-	if rec := anonPost(t, srv, "/api/auth/password/forgot", map[string]string{"identifier": u.Username}); rec.Code != http.StatusOK || issued() != 1 {
+	rec = anonPost(t, srv, "/api/auth/password/forgot", map[string]string{"identifier": u.Username})
+	srv.onboarding.background.Wait()
+	if rec.Code != http.StatusOK || issued() != 1 {
 		t.Fatalf("reset not issued to a verified address: %d", rec.Code)
 	}
 }
