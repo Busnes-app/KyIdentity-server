@@ -49,7 +49,8 @@ or Voice. Phone-only recovery remains allowed. Undelivered notices that reach th
 stay held for operator reconciliation rather than being silently dropped. Read
 [the delivery and qualification guide](docs/VERIFY-RECOVERY.md) before enabling a provider.
 The native Email REST adapter is not runtime-wired or production-qualified; no authenticated
-complaint feed or Email-only key scope is claimed from the current documentation.
+complaint feed is claimed from the current documentation. The Email key is a restricted,
+send-only key shared with billing (owner, 5 Dec).
 
 ### Sessions
 
