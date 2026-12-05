@@ -143,11 +143,35 @@ Twilio's current settings documentation describes bounce and spam-report forward
 **by email**, not an authenticated HTTP event webhook. Its suppression guide documents
 Console views/exports, but establishes no supported suppression API endpoint. Authenticated
 operation/email polling can track known submissions and delivery failures; it does not
-establish an authenticated complaint feed. Forwarded email is not accepted as authority to
-suppress another contact, and no privileged feedback callback is introduced. Obtain a
-supported authenticated suppression/complaint API contract, or an explicit owner decision
-on operator-handled reports, before production email readiness is claimed. If a later
-supported webhook is selected, validate Twilio's standard request signature before effects.
+establish an authenticated complaint feed.
+
+**Owner decision (5 Dec 2026): bounces and complaints are handled by an operator.** Krotri
+sends only system mail that the user triggers (verification, recovery, security notices,
+receipts), so few reports are expected. Production email readiness no longer waits on this.
+
+- Twilio forwards bounce and spam reports by email to `abuse@krotri.com`. Anyone can mail
+  that address, so a forwarded report is only a pointer to where to look.
+- A person reads that mailbox once a day. For a hard bounce or a complaint, they first find
+  the same event in Twilio's Console: the same address, a mail Krotri actually sent, and a
+  matching time. Only then do they add the address to Twilio's suppression list. A report
+  with no matching Console record is ignored.
+- Before suppressing a user's verified email contact, a second person checks the Console
+  record too, because a suppressed contact silently stops getting verification, recovery and
+  security notices. Each suppression is noted with its Console record, so a wrong one can be
+  found and removed.
+- If a report looks like abuse, the operator checks the account in KyIdentity's own records,
+  never from the mail's content. Any change to the account goes through the normal
+  identity-checked support process.
+- KyIdentity and billing act on nothing automatically: no webhook, no polling of reports.
+  Forwarded mail alone is never authority, for systems or people, to suppress a contact or
+  change an account; Twilio's Console record is. No privileged feedback callback is
+  introduced.
+
+Owner steps: set `abuse@krotri.com` as the bounce and spam-report forwarding address in the
+Twilio Console, and make sure that mailbox exists and is read.
+
+If a supported webhook is selected later, validate Twilio's standard request signature
+before effects.
 
 Use a **separate Email API key**, never the Verify key. The reviewed restricted-key
 permission documentation does not establish an Email-only permission name. The owner must
@@ -162,8 +186,8 @@ The ky-kubernetes owner must implement and verify that change separately; no arb
 hosts, HTTP port 80, redirects or TLS downgrades are needed.
 
 Before live enablement, qualify country delivery, custom codes, Voice, Fraud Guard Max,
-provider billing, notices, recovery alternatives, egress and the authenticated email
-feedback contract. Twilio sees the number, code and verification metadata in **US1,
+provider billing, notices, recovery alternatives, egress and the `abuse@krotri.com`
+report mailbox. Twilio sees the number, code and verification metadata in **US1,
 including EU destinations**; this is not EU-only processing. SIM swaps, interception,
 provider compromise, outages and fraud false positives remain risks. Native Email receives
 system-email recipients and content; no EU-only residency claim is made. Tests use local
