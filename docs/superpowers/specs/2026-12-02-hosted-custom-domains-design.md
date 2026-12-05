@@ -1,9 +1,41 @@
 # Hosted custom email domains, design
 
-Date: 2026-12-02. **Status: approved by owner, 2 Dec 2026. Nothing here is built yet.** The
-owner made the product decisions below and answered every open question in
-[Owner answers](#owner-answers-2-dec-2026): 13 as recommended, and Q3 (DMARC) and Q9
-(lookalike domains) changed.
+Date: 2026-12-02. **Status: 2 Dec design approved; 4 Dec DKIM revision pending owner
+review.** Identity's binding and feed pieces have since landed; the complete feature stays
+off. The owner made the product decisions below and answered every open question in
+[Owner answers](#owner-answers-2-dec-2026). The 4 Dec decision replaces the sending provider,
+not those product gates.
+
+## Revision delta for owner review (4 Dec 2026)
+
+AWS denied SES production access, finally. **Owner decision, 4 Dec:** Krotri sends users'
+mail itself through KyPost's existing direct-to-MX sender and DKIM implementation. No AWS
+account/region workaround or transactional-mail provider is part of this revision.
+
+Sections labelled **Revised 4 Dec** contain the delta to the approved design:
+
+- Invariant 4, inventory, ownership and section 1: Krotri now holds signing keys; the
+  ASCII address policy remains but no longer rests on an SES limitation.
+- **Owner delta, 4 Dec: TXT → CNAME delegation.** Section 2 replaces the earlier proposed
+  customer-published TXT public keys with three selector CNAMEs, added once per binding.
+  Krotri publishes and rotates the keys under binding-scoped, unguessable targets in
+  `dkim.krotrimail.com`; routine rotation needs no customer DNS edit. AWS bounce MX and
+  SPF include remain removed. This direction is owner-approved; final spec review remains.
+- Section 3: replace SESv2/IAM reconcile with binding-scoped generation, sealed custody,
+  whole-cell recovery, overlapping rotation and direct-delivery readiness. Replace the
+  three-token status contract with versioned public selector records. Preserve feedback and
+  breakers independently of the old SES enable bit.
+- Sections 5–9: keep send-as isolation, specify key destruction on removal, remove AWS cell
+  plumbing and replace the remaining build/qualification obligations. No key follows a
+  domain to another org, or even to a replacement binding in the same org.
+- Questions/answers 5 and 13: retain the historical approval but explicitly supersede Easy
+  DKIM and the mail-specific AWS-account requirement. Other answers are unchanged.
+
+**Unchanged gates:** per-org live TXT proof; DMARC quarantine or reject at 100%; lookalike
+blocking with the existing scoped staff override; newly registered domains held for review;
+Personal 1 / Couple 1 / Family 2 / Business 5 domains (staff can raise Business); settled
+payment before sending; and the 7-day receive grace, including its existing early end rules.
+No code, schema, DNS, deployment or feature-switch change is made by this revision.
 
 **Owner decisions, 2 Dec:**
 
@@ -24,16 +56,33 @@ owner made the product decisions below and answered every open question in
    bound to the address's org and that org's cell serves it.
 3. A lapsed proof, a breaker trip, a removal or a downgrade stops new use (sending first).
    It never deletes stored mail, and it never hands an address to another org.
-4. Krotri never holds a DKIM private key for a customer domain, and no secret goes into DNS,
-   logs, URLs or metrics labels.
+4. **Revised 4 Dec:** Krotri holds one independent DKIM key set per authoritative domain
+   binding in its org's cell. No key is adopted by domain name alone or copied between orgs.
+   No private key or sealing secret goes into DNS, APIs, logs, URLs or metrics labels.
 
 Single-tenant installs, dedicated Enterprise installs and the self-hosted `Server → Mail
 domain` flow are unchanged.
 
 ## What exists today
 
-Read from KyIdentity `origin/master` (`ca89b57`) and KyPost `origin/main` (`d0489b8f`), plus
-the open PRs named below. This is a source and document reading, not a live test.
+**Revised 4 Dec (inventory addendum).** The original inventory below read KyIdentity
+`ca89b57` and KyPost `d0489b8f`. This revision checked fetched KyIdentity `origin/master`
+`62ed92515129c8caf9879776ba1f8bc9ae906370` and KyPost `origin/main`
+`cd0ec3238975559173f8e2add5c6cdaf55413c9f`. This is source reading, not live qualification.
+
+Identity I1/I2 have landed (`internal/store/custom_domains*.go`,
+`docs/SUITE-DIRECTORY.md`, Custom email domains): binding, feed, namespace and mail-status
+storage exist, with the staff switch off. The stored report still uses `dkim_tokens` (at
+most three), `identity`, `dkim`, `mail_from` and `receiving_ready`. That is **not** the new
+contract below; it needs a follow-up migration/API change, not fabricated tokens.
+
+KyPost's direct sender already signs RSA-2048 with `mailmsg/dkim.go`, stages and confirms
+manual rotations in `dkim_rotation.go`, and preserves active/next/retiring keys in its
+sealed relay profile and recovery capsules (`internal/backup/domain_relay_test.go`). Those
+primitives are reusable, but today's domain-name-only profile is not an org-bound hosted
+key store. There is no implemented SESv2 identity reconciler to replace. Hosted readiness
+still needs the binding-scoped changes below, direct egress qualification and independent
+feedback enforcement. The earlier SES operational premise in the inventory is superseded.
 
 - **KyPost self-hosted domains.** `GET|POST /api/admin/mail-domains`,
   `POST /api/admin/mail-domains/{domain}/verify` and `DELETE /api/admin/mail-domains/{domain}`
@@ -51,14 +100,14 @@ the open PRs named below. This is a source and document reading, not a live test
 - **KyPost DKIM** (`mailmsg/dkim.go`, `dkim_rotation.go`) is RSA-2048 per domain with selector
   `kypost-<8 hex>`, encrypted in `native-relay.json`, and is used only for direct delivery.
   Relay mode, which hosted uses, never signs.
-- **KyPost SES** (spec `2026-11-28-ses-feedback-design.md`, PRs #778 and #779). Hosted mail
-  leaves through the SES SMTP interface in `eu-central-1`. Each cell sets
-  `KYPOST_SES_CONFIGURATION_SET` and `KYPOST_SES_SNS_TOPIC_ARN`, and the relay stamps
-  `X-SES-CONFIGURATION-SET`. Signed SNS notices reach `POST /api/ses/sns` and land in
-  `ses_messages`, `ses_events`, `ses_suppressions` and `ses_pauses`. The breakers work over 30
-  rolling days: account and org at 50 recipients minimum, 2 % hard bounces or 0.1 % complaints
-  from at least 2 recipients; cell at 1,000 recipients, 4 % or 0.3 %. A pause refuses sending
-  (`ErrSendPaused`), never receiving. **KyPost creates no AWS resource today.**
+- **KyPost feedback (Revised 4 Dec).** The SES/SNS adapter remains in source, with
+  `ses_messages`, `ses_events`, `ses_suppressions` and `ses_pauses`. It is not the approved
+  users' mail transport now. The reusable breakers work over 30 rolling days: account and
+  org at 50 recipients minimum, 2 % hard bounces or 0.1 % complaints from at least 2
+  recipients; cell at 1,000 recipients, 4 % or 0.3 %. A pause refuses sending
+  (`ErrSendPaused`), never receiving. Today `Admitter.SES`, `sesOff` and sender wiring depend
+  on the SES verifier: merely unsetting SES configuration bypasses suppression/pause checks
+  and management APIs. Section 3 requires decoupling them before hosted direct sending.
 - **Send limits.** KyPost holds hosted members to 20 messages per hour and 100 recipients per
   day (`HostedSendQuota`), with an org ceiling. KyIdentity PR #367 publishes plan-derived
   ceilings: 60 per hour and 1,000 per day for Business seats, 20 and 100 for every other plan.
@@ -81,10 +130,12 @@ the open PRs named below. This is a source and document reading, not a live test
 
 ## Who owns what
 
+**Revised 4 Dec:** signing custody and direct transport replace the provider identity.
+
 | Concern | Owner | Why |
 |---|---|---|
 | Domain binding, challenge, proof, re-verification, transfer, plan gate | **KyIdentity** | It is the only install-wide store. Cells have separate KyPost databases, so uniqueness across cells can live only here. It already owns orgs, `home_region`, plan entitlements and reserved names. |
-| SES identity, DKIM, MAIL FROM, mail readiness, routing, receiving, sending, breakers | **KyPost** in the org's cell | It already owns the relay, the SES configuration set and feedback, the address ledger, edge seal and send admission. |
+| DKIM generation, sealed custody, rotation/recovery, direct envelope, mail readiness, routing, receiving, sending, breakers | **KyPost** in the org's cell | It already owns direct-to-MX signing, the address ledger, edge seal and send admission. Its hosted key registry must bind each key to Identity's binding. |
 | The customer page (records, live status, add and remove) | **KyIdentity** portal (Krotri Account) | The holder already manages the org there; KyPost reports mail status back to it. |
 | Selling the feature | **Billing** | It owns `orgs.plan`; KyIdentity derives the domain count from it, as #367 does for send limits. |
 
@@ -98,8 +149,9 @@ two labels, a trailing dot, an IP literal, or a special-use name (`localhost`, `
 `internal`, `arpa`, `test`, `example`, `invalid`, `onion`, `alt`). Refuse a public suffix itself
 (pinned Public Suffix List, ICANN and private sections), so `co.uk` or `github.io` can never be
 bound. Store and compare only the A-label, and use it in the SMTP envelope and the `From`
-header: SES does not offer SMTPUTF8, so local parts on custom domains are ASCII. Show the
-U-label to the customer.
+header. **Revised 4 Dec:** local parts on custom domains remain ASCII in v1, matching the
+existing address policy; this is not a provider limitation or an SMTPUTF8 expansion. Show
+the U-label to the customer.
 
 **Refused at add**, with the neutral `409 domain_unavailable`:
 
@@ -195,15 +247,17 @@ Sign-in emails on a domain that changes hands are covered in section 5, Sign-in 
 
 ## 2. The records shown to the customer
 
-The page lists each record with its purpose, exact name and value, a copy button and a live
-status. Everything goes on the customer's own DNS.
+**Revised 4 Dec, owner-approved direction:** the customer adds three selector CNAMEs once
+per binding; Krotri publishes the TXT public keys at their delegated targets. There is no
+customer bounce subdomain. The page lists each customer record with its purpose, exact name
+and value, a copy button and a live status. The customer keeps their existing DNS provider.
 
 | Record | Name | Value | Gate |
 |---|---|---|---|
-| Ownership | `_krotri-domain.<domain>` TXT | `krotri-domain-verify=<token>` | Binding (section 1) |
+| Ownership | `_krotri-domain.<domain>` TXT | `krotri-domain-verify=<token>` | Binding (section 1), unchanged |
 | Receiving | `<domain>` MX | `10 mx.<cell>.krotrimail.com.` | Receiving works only when it points here; not a sending gate |
-| DKIM | `<t1>._domainkey.<domain>` (three) CNAME | `<t1>.dkim.amazonses.com.` | Sending: SES reports DKIM success |
-| Bounce domain (MAIL FROM) | `kbounce.<domain>` MX and TXT | `10 feedback-smtp.<ses-region>.amazonses.com.` and `v=spf1 include:amazonses.com -all` | Recommended; gives aligned SPF |
+| DKIM (three records) | `k1._domainkey.<domain>`, `k2._domainkey.<domain>`, `k3._domainkey.<domain>` CNAME | Respectively `k1.<binding-label>.dkim.krotrimail.com.`, `k2.<binding-label>.dkim.krotrimail.com.`, `k3.<binding-label>.dkim.krotrimail.com.` | Sending: each CNAME must match its exact assigned target; the active target's public key must match sealed custody |
+| SPF | `<domain>` TXT | Merge `ip4:<approved cell egress IPv4>` and, only if used, `ip6:<approved cell egress IPv6>` into the existing single SPF policy; for Krotri-only senders, `v=spf1 ip4:<IPv4> -all` | Recommended aligned SPF; exact deployment-owned IPs shown, never these placeholders |
 | DMARC | `_dmarc.<domain>` TXT | A valid record at `p=quarantine` or `p=reject`, for example `v=DMARC1; p=quarantine; adkim=r; aspf=r` | Sending: required; `p=none` is refused |
 
 **Mail clients.** No discovery records in v1. Clients use the cell's own host name, as the
@@ -212,14 +266,50 @@ point at a host whose certificate does not name the customer's domain (RFC 7817)
 `autoconfig.<domain>` CNAME would need a certificate for that name. Both come later, with
 Outlook Autodiscover.
 
-**SPF.** The bounce domain carries the SPF include, so the customer's apex SPF does not change
-and Krotri does not spend their 10-lookup budget. Sending with the bounce domain unset still
-passes DMARC through aligned DKIM; the page marks it as recommended.
+**SPF and envelope (Revised 4 Dec).** Reuse the direct sender's envelope: the admitted
+native `From` address is the MAIL FROM, with the same exact A-label domain as the signed
+header. No `kbounce` MX, AWS SPF include or fallback provider envelope is used. Show an
+SPF merge instruction, never a second `v=spf1` record or an instruction to discard another
+sender's mechanisms. IP literals add no DNS lookups; the existing policy still has its
+10-lookup limit. SPF is recommended, not a new sending gate: aligned DKIM is mandatory
+and suffices for DMARC even with strict alignment. Krotri must qualify direct SMTP outcome
+and later DSN handling; this design does not invent a bounce service.
 
-**DKIM.** SES Easy DKIM, 2048-bit. SES generates, stores and rotates the keys behind the three
-CNAMEs, so Krotri never holds a customer private key and a rotation needs no customer change.
-KyPost's own DKIM code stays for self-hosted direct delivery. The token names come from SES
-(section 3) and are not secret.
+**DKIM publication (Revised 4 Dec).** Use **CNAME delegation**, RSA-2048 / rsa-sha256,
+with KyPost's existing generator and signer. Allocate one immutable `binding-label` from
+32 CSPRNG bytes (lowercase unpadded base32) under the binding fence, unique to the full
+issuer/cell/org/domain-binding tuple. It is not a hash of a domain, an org ID or a shared
+per-org label. Targets are public once installed, but unguessable before publication.
+Persist the label before publication; never reuse it, even after same-org removal/re-add.
+A replacement binding gets a fresh label and keys, and needs its own three CNAMEs: an old
+CNAME is never adopted as proof or pointed at the new binding's key.
+
+The customer installs `k1`, `k2` and `k3` CNAMEs once. Each points directly to its exact
+assigned target under `dkim.krotrimail.com`, with no alternate target, further CNAME chain,
+wildcard or TXT at the customer selector. Only Krotri publishes TXT at those targets, using
+the generator's RFC 6376 public record (long character strings within **one** TXT resource
+record). Idle targets may have no TXT until a key is staged. The three stable slots allow an
+active key, a staged next key and a retiring key; a slot may be recycled only after the old
+key's overlap and cache-drain obligations finish (section 3), never while it is still needed.
+
+A deployment-owned publisher uses the owner's Cloudflare zone for `krotrimail.com`.
+Keep its credentials out of customer APIs, Identity reports, signing rows and backups; use
+least-privilege DNS access. KyPost supplies only durably committed public records for its
+current authoritative binding, never a customer-supplied zone/name/value. The publisher
+validates the exact binding/label/slot and generation, fences delayed writes against durable
+revocations, and reconciles idempotently. Serialize DNS writes per label through completion;
+an uncertain in-flight publication must be settled before deletion is acknowledged complete,
+so a late provider write cannot recreate a target after its deletion receipt. It may touch only assigned targets under
+`dkim.krotrimail.com`, never customer DNS or other zone records. Publication failures cannot
+make a key ready. Revocation/removal deletes every TXT target for the binding and retains
+label tombstones so a retry, reconcile or restore cannot republish it. No wildcard or fallback
+key may make an abandoned CNAME useful. DNS caches can still retain an old public key for
+its TTL; private-key revocation and dispatch fencing take effect without waiting for DNS.
+
+Only CNAMEs, public keys and selector metadata reach the page; private keys stay sealed in
+KyPost (section 3). Routine scheduled rotation changes Krotri's TXT records, not the
+customer's CNAMEs. The standing DNS delegation and its limits are explicit in the
+[Trust boundary](#trust-boundary) and [Residual risks](#residual-risks).
 
 **DMARC.** Owner decision (Q3): sending needs a valid record whose effective policy is
 `p=quarantine` or `p=reject`. `p=none` is refused, with no warning-only path. The effective
@@ -232,13 +322,31 @@ edits the record.
 cell can change hosts without a customer edit. An MX set that also lists other hosts is shown
 as a warning: mail that lands elsewhere never reaches Krotri.
 
-**Live status.** Each record shows one of: *OK*; *Missing*; *Wrong value* (with the value
-found); *Conflict* (two SPF records at the bounce name, two DMARC records, another MX at the
-same or better preference); *Waiting for AWS* (DKIM CNAMEs right, SES not yet verified);
-*Couldn't check* (temporary DNS error, retried). The domain shows a summary: *Not verified*,
-*Receiving only* or *Receiving and sending*, and why sending is off when it is. Checks run in
-KyIdentity's DNS checker with the same validating resolver and rate limits as the proof. Only
-the SES fields come from KyPost.
+**Live status (Revised 4 Dec).** Each record shows *OK*, *Missing*, *Wrong value* (with
+bounded, escaped public text), *Conflict* (multiple selector TXT keys, two SPF/DMARC records,
+or another MX at the same or better preference), or *Couldn't check* (temporary DNS error).
+DNSSEC-bogus is *Invalid*, not a temporary error. Verify **each** customer selector's CNAME
+against its exact expected target (canonical DNS names, case-insensitive, trailing dot
+normalised), not just any name under Krotri's zone. At each published target, require exactly
+one non-test (`t=y` refused), non-revoked RSA-2048 key matching that slot's sealed custody
+and verifying a local test signature; an idle target is explicitly *Standby*, not key-ready.
+A stale CNAME to a previous binding, another binding's target, direct customer TXT, extra
+CNAME hop or mismatched target key fails validation. No check sends mail. Initial key
+creation shows *Preparing key*; a missing/unsealable key shows *Key unavailable — sending
+paused*, not *Waiting for AWS*.
+
+The domain summary stays *Not verified*, *Receiving only* or *Receiving and sending*, with
+all blocking reasons: proof, active DKIM, DMARC, plan/payment, review/breaker, restore hold or
+cell delivery qualification. Rotation additionally shows *Publishing next key*, *Waiting
+for DNS caches*, *Ready to switch* and *Keeping old key until <date>*. No routine customer
+DNS action is requested. All three delegations must stay valid; a missing or wrong CNAME
+pauses sending. A next-target publication/key failure leaves a still-good active key usable
+when all CNAMEs remain correct; loss or mismatch of the active target key pauses sending.
+
+Identity checks DNS with the same validating resolver and rate limits as the proof. KyPost
+reports only public key metadata, signer/rotation/receiving state and check evidence (section
+3). Reports are informational, never permission to send. Stale or incompatible reports show
+*Couldn't check* and never a green summary; KyPost alone enforces live send admission.
 
 **The resolver** is a dedicated validating resolver for these checks. It refuses to query
 nameservers on private, loopback, link-local or Krotri's own addresses (Unbound
@@ -248,32 +356,150 @@ logged with the token.
 
 ## 3. Sending
 
-**SES identity per domain.** KyPost in the org's cell runs one reconcile loop over the
-domains feed (section 9, I2). For each `verified` domain of an org it serves, it ensures an
-SESv2 email identity in the cell's SES region: `CreateEmailIdentity` with Easy DKIM 2048,
-`PutEmailIdentityMailFromAttributes` (`kbounce.<domain>`, `UseDefaultValue` on MX failure),
-and `PutEmailIdentityConfigurationSetAttributes` with the cell's configuration set as default.
-For a `removed` domain it deletes the identity. Each identity is created with the tags
-`krotri:binding=<binding id>` and `krotri:cell=<cell>`. KyPost adopts, changes or deletes an
-identity only when both tags match its own binding and cell (read, compare, then act). While an
-identity for the domain still carries another binding's tags, as after a transfer between two
-cells that share an AWS account, the new binding shows *Waiting for AWS* and staff are told.
-It reports to KyIdentity the DKIM tokens, the
-DKIM and verification status, and the MAIL FROM status. The loop is idempotent, backs off on
-SES throttling, and changes nothing on an error. A `lapsed` domain keeps its identity so that
-re-verifying it needs no new DNS.
+**Revised 4 Dec: binding-scoped keys, not provider identities.** KyPost in the org's cell
+reconciles Identity's authoritative domains feed (section 9, I2). It generates only for a
+`verified` binding whose org it serves, never for an unproved pending claim. A key record is
+owned by the immutable tuple `(issuer, cell, org_id, binding_id, A-label domain, selector)`.
+Every read, transition and dispatch compares the whole tuple against current trusted tenant
+and binding state. A request domain, `From` header, old profile or DNS key is never authority.
+A different binding for the same name gets new keys and a new delegation label, even
+though the customer selector names remain `k1`–`k3`; stale CNAMEs do not match its targets.
+Same-org address relinking via `predecessor_binding_id` (section 7) relinks neither signing
+keys nor delegation authority. Bind the immutable delegation label into sealed custody too;
+every slot generation is distinct even when a selector is recycled within a live binding.
 
-**Credentials.** The reconcile loop uses a per-cell IAM role limited to those identity
-actions. An explicit `Deny` covers the platform's own identities (`krotrimail.com` and the
-other suite domains), and tag conditions (`aws:RequestTag` on create, `aws:ResourceTag` on
-change and delete) limit the role to its cell's identities. Check which SESv2 actions honour
-those conditions when building, and record the result in the cell docs. The SMTP sending
-credential is separate. One SMTP credential can send as any identity verified in its account
-and region, so within a cell **KyPost's `From` check is the barrier between orgs**: keep it the
-single admission point (section 5) and test cross-org `From` refusal at the send boundary.
-Narrow the SMTP credential to the cell's identities with IAM conditions where SES supports
-them. Question 13 asks whether each cell gets its own AWS account from the start, which turns
-this into a hard boundary between cells.
+**Generation and sealed custody.** Reuse `mailmsg`'s CSPRNG RSA-2048/PKCS#8 generation,
+rsa-sha256 signing and public-record encoding, not a new crypto library. The hosted registry
+is cell-scoped shared state, not a separate database/schema per org and not today's unscoped
+self-hosted `native-relay.json` domain lookup. Seal each hosted record with the existing
+KyPost authenticated-envelope primitive under the cell's protected wrapping key; the
+immutable ownership tuple, key generation and lifecycle metadata are inside the ciphertext
+and checked against the selected row on open, so swapping ciphertext between rows fails.
+A new versioned format/migration is required; do not reinterpret a legacy unscoped key as a
+hosted key. Neither Identity nor a customer/staff API ever receives private key bytes.
+
+Serialize creation/rotation/removal under the binding fence and shared-store compare-and-swap.
+Generate at most one initial active key and one next key, with at most one retiring key
+across the three slots; defer a rotation rather than evict a needed retiring key. Persist
+the sealed record durably before publishing/reporting its public record or signing. A losing replica re-reads the winner. A
+`lapsed` binding retains its sealed keys for re-proof but cannot sign. Missing, corrupt or
+unsealable existing state pauses sending and alerts staff; restart never silently generates
+a replacement key or wrapping secret. Initial `active` names the selected signer, not DNS
+readiness: no initial send occurs until all CNAMEs, its delegated TXT key and the cache wait
+pass the gate below.
+
+The wrapping key is deployment-owned, protected like `native-relay.key`, shared only by
+replicas serving that cell and absent from customer exports, images, logs and Identity's
+status/feed. No API accepts a caller-supplied private key or cell key. Reuse the protected
+volume/Secret loading and recovery-capsule paths, with hosted startup refusing missing key
+material. The running KyPost process and the recovery custodians are trusted with signing
+material: sealing protects storage, not a compromised sender host. A compromised cell can
+sign for its domains; it must not expose other cells' wrapping keys. This is server-held
+mail authentication, not end-to-end encryption.
+
+**Recovery.** Extend KyPost's existing whole-cell capsule/drill to collect the hosted sealed
+registry, matching wrapping key, delegation labels, slot generations, revocations, publisher
+receipts and TTL/rotation timestamps. DNS-provider credentials are re-provisioned by the
+operator, never collected in mail recovery capsules.
+The existing self-hosted relay capsule already carries ciphertext and its key, sealed to
+recovery custodians; hosted coverage and tuple checks are new build gates. A drill must open
+the actual collected bytes and verify public/private agreement for every live key, including
+mid-rotation state, without publishing keys or sending mail. No per-org key import/export or
+copy into another org is offered.
+
+Restore stays held before listeners/workers may send. Reconcile the live Identity generation,
+org lifecycle, exact binding tuple/label and TXT proof, then all exact CNAMEs, current
+delegated public keys/DMARC and external revocation/incident records before a stepped-up,
+audited operator release. A restored publisher starts held too: reconcile live tombstones
+before any DNS write, and never replay a capsule's publication list as current authority. Preserve holds,
+queued delivery generations and uncertain-acceptance evidence. A capsule cannot prove that
+its old active key was not revoked after the snapshot. If later rotation/revocation history
+cannot be established, keep sending held and stage a fresh selector through the emergency
+path below; never resurrect the snapshot's signer. If ciphertext or its wrapping key is
+lost, preserve the failed state for investigation and use the same replacement path after
+fresh binding checks. DNS public keys cannot recover private keys. Never restore an erased
+org, removed binding or compromised key merely because it appears in a capsule.
+
+**Scheduled rotation with overlap.** Reuse `active → retiring → removable` and
+`next → active` from KyPost's rotation flow, with a hosted scheduler rotating at 180 days.
+No holder confirmation or DNS edit is needed for routine rotation. Each automated transition
+rechecks the current binding/label and key generation under the shared fence. Manual holder
+requests through Identity require operation-bound step-up; staff emergency actions require
+step-up and an audited case. No customer access to self-hosted administrator APIs is added.
+
+1. Prepare one new sealed `next` key in an idle slot idempotently. Publish its public TXT at
+   that slot's assigned Krotri target while the old active slot keeps signing. Never overwrite
+   an active/retiring public key. All three customer CNAMEs stay unchanged.
+2. Confirm only after fresh validating lookups (at most 5 minutes old) see all exact CNAMEs
+   and the exact next target key, verify a local test signature and refuse test/revoked/
+   conflicting records. Start the cache wait only after successful public observation, never
+   from a holder assertion or the DNS write request. Wait the maximum of the customer CNAME
+   TTLs, target's prior positive TTL (including a recycled slot's old key), new TXT TTL, and
+   authoritative negative-cache TTL; use 24 hours for an unknown negative TTL, and hold if
+   the prior positive TTL history cannot be established. Persist the highest relevant TTL
+   before changing/deleting a target; lowering a TTL does not shorten an existing wait.
+   Recheck the same next generation, current binding and live DNS before switching. Apply
+   this wait to initial and emergency keys too. A normal next-key failure leaves the old
+   active key usable if its own gates still pass.
+3. Atomically make next active and old retiring. Only the new key signs subsequent dispatch
+   attempts. Already-submitting old-key attempts are fenced/drained before recording the last
+   possible old signature time. Keep the old public record for at least **7 days after that
+   time**, and longer if any already-signed deliverable queue artifact can still use it.
+   Preserve the existing rule that normal rotation does not change the transport generation
+   or cause an uncertain message to be resent. Queued unsigned content is signed on dispatch.
+4. At the deadline, discard the retiring private key and delete its target TXT, retaining
+   generation/TTL tombstones. The customer leaves that slot's CNAME installed. Only after
+   the old positive TTL has drained may the idle slot be staged again, then it must pass
+   step 2 with its new key. Never reuse a delegation label for another binding or lose a
+   still-needed public key to make room. Publisher failure defers retirement/reuse and alerts
+   staff; it cannot shorten the overlap or turn missing publication into readiness.
+
+**Emergency loss/compromise** is not normal overlap: fence affected dispatches, durably revoke
+old/next private-key use and delete their target TXT records through the publisher. Stage a
+fresh key in a safe slot, but keep sending paused until exact delegation/key checks and the
+cache wait pass; do not reuse self-hosted `RotateNow`'s immediate-signing behavior. If no slot
+is safe, remain paused until one is; never overwrite a still-needed key to regain availability.
+The holder need not edit DNS for a signing-key-only incident. If the delegation label or DNS
+control plane is compromised, keep the binding held; recovery requires trusted zone control,
+a fresh label and three replacement CNAMEs, not routine automated rotation. Old mail may fail
+DKIM; public DNS caches and existing backups mean revocation is not instantaneous or
+retroactive. Never fail open to unsigned mail, the retired key, a platform-domain signature
+or a relay. Audit transitions with IDs/selectors and reasons, not key material. A removed/
+reclaimed binding cannot sign; delete all its targets so stale CNAMEs resolve to no key after
+cache expiry, and never repoint them to another org or replacement binding.
+
+**Public status contract.** Replace, do not repurpose, the landed `dkim_tokens`/`identity`/
+`dkim`/`mail_from` report. A coordinated I2 follow-up adds a strictly validated version-2
+body to `PUT /api/suite/v1/org-domains/{id}/mail-status` and the holder's read model:
+
+- `version: 2`, `binding_revision` (the exact current Identity feed revision), monotonic
+  durable per-binding `report_seq`, `key_generation`, `checked_at` (UTC);
+- `signing: preparing|awaiting_dns|ready|key_unavailable|held`, and
+  `receiving_ready: boolean`;
+- `records`: exactly three public slot entries (`k1`, `k2`, `k3`), each with `selector`,
+  `state: active|next|retiring|removable`, per-slot `key_generation`, `record_name`,
+  `record_type: CNAME`, `record_value` (the exact delegated target), nullable `public_key`
+  (the published TXT value; null for an idle slot), separate `delegation_check` and `key_check`
+  (`not_checked|ok|missing|wrong|conflict|invalid|temporary_failure`; key check also permits
+  `standby` for an idle slot), `checked_at`, `created_at`, and applicable `activated_at`,
+  `keep_published_until`, `switch_not_before`. Idle slots use `removable` with `standby`:
+  the publisher may remove their TXT, never the customer's CNAME. Private-key destruction
+  does not remove the public generation/TTL history needed for safe reuse.
+
+Validate bounded field lengths, exact `k1`–`k3` customer names and binding-assigned targets,
+plus the allowed public RSA record against custody. The label assignment must reach Identity
+through the coordinated authenticated cell publication contract, bound to the current binding,
+never inferred from arbitrary DNS or changed by an ordinary status report. Reject unknown
+versions/fields, duplicate selectors, foreign binding/cell/label, stale binding revisions and
+non-increasing sequence (exact retries are no-ops).
+The authenticated `kypost` suite client can report only for orgs/cells it serves, as today;
+it cannot mutate binding ownership. Portal staleness is measured from check time, never
+renewed by replay: after 5 minutes show unknown signer/DKIM readiness and after 10 minutes
+unknown receiving readiness. Future timestamps are rejected; status is never a send grant.
+During upgrade old version-1 reports may be retained as historical diagnostics but **never**
+translated into `ready`; clear obsolete readiness and keep the feature off until both apps
+support version 2. Update `docs/SUITE-DIRECTORY.md` and both clients together in code PRs;
+this spec-only revision deliberately leaves the currently implemented API unchanged.
 
 **Sending is enabled** for a domain only when all of these hold, in KyPost's send admission and
 checked again at dispatch:
@@ -281,7 +507,11 @@ checked again at dispatch:
 1. KyIdentity reports the domain `verified` for the sending address's org, the org's cell is
    one of KyPost's `KY_CELLS`, and KyPost's own live TXT match is under 5 minutes old
    (section 1);
-2. SES reports the identity verified with DKIM `SUCCESS`;
+2. **Revised 4 Dec:** the exact binding's active private key opens and signs correctly,
+   all three CNAMEs point at their exact binding-assigned targets and the active target's
+   non-test public TXT key matches custody, all validated within 5 minutes; the cache wait
+   has passed, the key is neither revoked nor restore-held, and the cell's direct-delivery
+   path is qualified;
 3. a valid DMARC record at `p=quarantine` or `p=reject` was seen in the last 24 h;
 4. no domain, org, account or cell pause applies, and no staff hold is open (newly registered
    domain, section 6);
@@ -290,22 +520,35 @@ checked again at dispatch:
 When a condition fails, queued messages wait and retry, as a lapsed self-hosted proof does
 today. A message still waiting after 5 days fails back to the sender with a clear reason.
 
-**Quotas and limits.** SES limits verified identities per account and region (10,000 at the
-time of writing), and sets one sending quota and rate for each account and region, shared by
-every cell there. Check the current figures in the AWS console when building. Alarm at 70 % of
-identities and of the daily quota. Beyond that, open the next cell in a new AWS account rather
-than asking for a larger shared one, which also limits how far one cell's reputation reaches.
-Per-member send limits stay as they are: 20 messages per hour and 100 recipients per day, and
-60 and 1,000 for Business seats. A custom domain grants no extra volume.
+**Quotas and direct-delivery qualification (Revised 4 Dec).** No provider identity quota,
+SES region, SMTP credential or IAM reconciler remains. Per-member limits stay 20 messages
+per hour and 100 recipients per day, and 60 and 1,000 for Business seats; a custom domain
+grants no extra volume. Require cell capacity/queue alarms and stable, approved egress IPs,
+port-25 permission, matching PTR/forward DNS/EHLO, and controlled external delivery checks.
+Keep KyPost's existing strict STARTTLS/certificate policy, bounded definite-refusal retries,
+per-recipient outcomes and uncertain-acceptance fences; do not silently add plaintext
+fallback or claim MTA-STS/DANE support. Port 587 is not arbitrary recipient-MX delivery.
+Sending remains held until these operational and feedback gates are qualified; correct
+DKIM/DMARC DNS alone is not deliverability evidence.
 
-**Feedback attribution.** KyPost already maps the SES message ID to account and org in
-`ses_messages`. Add the `From` domain's binding ID there when the message is admitted, from
-KyPost's own record, not from the notice. SES's `ses:from-domain` tag is a cross-check only.
-Add a **domain breaker** next to the account, org and cell ones: the org rule (50 recipients,
-2 % hard bounces, 0.1 % complaints from at least 2 recipients, 30 rolling days), kept as
-`ses_pauses` row `domain:<binding id>`. A trip pauses sending from every address on the domain
-and opens a staff review. Receiving is unaffected. Lifting needs platform admin with step-up,
-as org and cell pauses do now. Suppressions stay per account.
+**Feedback attribution (Revised 4 Dec).** Persist a durable internal delivery ID with the
+account, org, cell and admitted `From` binding before submission. Direct mode returns no
+provider message ID, so neither a parsed SES-shaped SMTP response nor a sender-written
+header can supply authority. Retain the existing SES-named historical tables if useful;
+a table rename is not a prerequisite. Decouple suppression/pause checks, management and
+retention from the SES verifier and configuration variables for interactive sends, background
+replies and every dispatch path. Missing feedback-policy configuration must refuse hosted
+sending, not bypass enforcement.
+
+Use trusted local SMTP per-recipient outcomes and authenticated, correlated DSN/ARF feedback;
+reject forged, replayed, uncorrelated or cross-binding events. Qualify Microsoft/Yahoo
+feedback enrollment and processing. Gmail aggregate monitoring is not a recipient complaint
+webhook and must not fabricate recipient events. Add the **domain breaker** next to the
+account, org and cell ones: the unchanged org rule (50 recipients, 2 % hard bounces, 0.1 %
+complaints from at least 2 recipients, 30 rolling days), keyed `domain:<binding id>`. A trip
+pauses every address on that binding and opens staff review. Receiving is unaffected. Lift
+requires platform admin with step-up, as org/cell pauses do now; suppressions stay per
+account. A new owner never inherits another binding's feedback or pause history.
 
 ## 4. Receiving
 
@@ -376,8 +619,10 @@ the sending mailbox, on a domain whose sending is enabled (section 3), through t
 (`resolveMailFrom` in `server_mail_send.go`) needs a new refusal in multi-tenant mode: a send-as
 address whose domain is a platform domain, a bound custom domain or a subdomain of one is
 refused at create, at confirm and at every send. When a domain is bound, existing send-as
-records on it in other orgs are disabled. Otherwise SES would sign another org's mail with the
-domain owner's DKIM, and it would pass DMARC.
+records on it in other orgs are disabled. **Revised 4 Dec:** otherwise the direct signer
+could sign another org's mail with the domain owner's key and pass DMARC. Select a key only
+after `nativeFrom` has admitted the exact current org/binding/address, then recheck at dispatch;
+no unscoped domain-to-key lookup or alternate send-as path may bypass that boundary.
 
 **Sign-in email.** A sign-in email may not be on a bound custom domain, as it may not be on a
 suite domain. A Krotri-hosted address is controlled by whoever administers that domain's
@@ -417,9 +662,10 @@ Staff actions (hold, release, suspend sending, end a binding) need platform admi
 step-up, are audited with the actor, org, domain and case reference, and never delete stored
 mail.
 
-**Later:** domain blocklist lookups (Spamhaus DBL needs a commercial licence), outbound content
-scoring, per-domain warm-up curves, RDAP expiry warnings, SES tenant isolation, BIMI, MTA-STS
+**Later (Revised 4 Dec):** domain blocklist lookups (Spamhaus DBL needs a commercial licence),
+outbound content scoring, per-domain warm-up curves, RDAP expiry warnings, BIMI, MTA-STS
 and TLS-RPT for customer domains, WKD for custom domains, catch-all, and Domain Connect.
+Provider-specific tenant isolation is removed, not a replacement for org/binding isolation.
 
 ## 7. Lifecycle
 
@@ -437,29 +683,48 @@ disabled.
 | **Org deletion scheduled** (export window) | Stops | Follows the existing rule for the org's suite addresses | Unchanged until erasure | Exportable |
 | **Org erased** | — | — | Erased with the org | Erased with the org |
 
-At erasure the binding becomes `removed` and the SES identity is deleted; another org can then
-bind the domain with its own proof. The old org's rows are keyed by its binding ID, so nothing
-crosses over. The holder gets a notice by mail at lapse, at the end of the grace period, and
-before a removal takes effect. Every state change is in the org's audit log.
+**Revised 4 Dec (key lifecycle).** On every transition to `removed`, including erasure,
+fence/drain signing work, destroy that binding's live private keys and delete all its
+published target TXT records. Persist publisher revocations before deletion attempts; retry
+failed deletions with staff alerts and never admit a delayed write to the revoked label.
+Keep only label/slot-generation tombstones and minimum non-secret audit/revocation evidence. Receiving grace
+on a merely `lapsed` binding stays **7 days**, with the existing early end rules unchanged;
+its keys stay sealed but may not sign. A replacement binding, same org included, generates
+fresh keys and a new delegation label after proof, even if address rows may be relinked
+under the 90-day rule above. New CNAMEs must match that new binding before sending. Another
+org binds only with its own proof and never receives old keys, targets, addresses or mail.
+
+Deletion of live keys does not erase already sealed recovery capsules: retain them under
+the existing recovery retention policy, restrict custodian access, and ensure restore checks
+live erasure/revocation evidence before use (section 3). No claim of immediate erasure from
+all backups is made. The holder gets notices at lapse, end of grace and before removal;
+every state change is in the org's audit log.
 
 ## 8. Cross-cell and region
 
 - An org's domains live in its `home_region` cell, and only that cell's KyPost reconciles,
   receives and sends for them. The feed shows each cell only the domains of the orgs it serves
   (C5), and every way into KyPost refuses an org from another cell, custom domains included.
-- The SES identity is created in the SES region that serves the cell: `eu-central-1` for the
-  current EU cells. Hillsboro is the first US cell; its SES region is a build-time choice,
-  `us-west-2` (Oregon) being the nearest. The identity, configuration set and feedback topic all
-  belong to the cell.
+- **Revised 4 Dec:** each cell owns its protected wrapping key, binding-scoped signing
+  registry, approved direct egress identity/IPs and feedback processing. No mail-specific
+  AWS account, region, identity, configuration set or topic is required. Shared deployments
+  still separate keys and object-storage prefixes by cell; another cell cannot open/use
+  a key just because the domain name matches.
 - The MX target is the cell's own name, `mx.<cell>.krotrimail.com`.
-- **Moving an org between cells** is the later audited move flow (H2, C4). For a custom domain
-  it must create the SES identity in the new region before switching, and the customer must
-  replace the three DKIM CNAMEs (Easy DKIM tokens are per region). The MX name changes to the
-  new cell. Until that flow exists, orgs with custom domains do not move.
+- **Moving an org between cells (Revised 4 Dec)** remains the later audited move flow
+  (H2, C4), not an operation this revision authorizes. That design must qualify new
+  cell-bound keys, overlapping public selectors and SPF/MX edits without cross-org key
+  copying or concurrent old-cell sending. Until it exists, orgs with custom domains do not
+  move; no implicit key transfer/resealing is implemented by reconcile.
 - **Cross-cell sign-in** (after launch) changes nothing here: a domain still follows its org's
   cell.
 
 ## 9. Build plan
+
+**Revised 4 Dec:** I1/I2's binding/feed are landed, but the version-2 status, hosted signer
+and qualification below are still build obligations. This table is the revised scope, not
+a claim of implementation or a requirement to reopen frozen green PRs. Independent
+follow-ups start from current defaults; keep stacks to at most two layers.
 
 Every piece stays off in hosted builds until the last one is qualified. A platform setting
 `custom_domains_enabled` (staff, step-up, default off) gates the portal page, the add route
@@ -470,19 +735,42 @@ section.
 | # | Repo | PR | Size | Depends on |
 |---|---|---|---|---|
 | I1 | KyIdentity | `org_domains` and `domain_claims` migration (new version), domain normaliser with pinned PSL, platform list, lookalike block with staff override (reserved-names matcher, audited), challenge, proof, 24 h scheduler, states, reclaim, refusal of sign-in emails on bound domains, email reset stopped on a binding change, plan cap and trial gate derived from `orgs.plan` (as #367 does), portal and staff APIs, audit, rate limits | L (~1,500 lines with tests) | — |
-| I2 | KyIdentity | `GET /api/suite/v1/org-domains` (KyPost only, filtered to the caller's cells, cursor and revision like `/api/suite/orgs`), `PUT /api/suite/v1/org-domains/{id}/mail-status` for SES status, and `native_address` and `sender_label` classification for custom domains | M (~700) | I1 |
+| I2 | KyIdentity | Landed feed/namespace contract plus a new follow-up for version-2 public selector/status records and stepped-up holder rotation requests; preserve cell/report authorization and refuse old-shape readiness | M | I1 |
 | P1 | KyPost | Feed consumer and per-cell domain registry keyed by binding ID; receiving profile, `RCPT TO` rules (including the feed-lag `451`), recipient resolution, implicit `postmaster@` and `abuse@`, with the C5 refusal tested for every credential type | M (~900) | I2 |
-| P2 | KyPost | SES reconcile loop (SESv2 identity with binding and cell tags, MAIL FROM, default configuration set, tag-checked delete), status report to I2, IAM policy in the cell docs | M (~800) | I2 |
-| P3 | KyPost | Addresses on custom domains through `native_address`, live TXT match, default `From`, sending gate (DMARC at `p=quarantine` or `p=reject`), send-as refusal on bound domains, domain attribution in `ses_messages`, domain breaker and staff lift | M (~900) | P1, P2 |
+| P2 | KyPost | Binding-scoped sealed key registry using existing DKIM primitives; immutable delegation labels and fenced public-DNS publisher; scheduled three-slot rotation/revocation, capsule/drill and held recovery; version-2 public status and holder-operation consumer, no SESv2/IAM | L | I2 follow-up |
+| P3 | KyPost | Addresses through `native_address`, live TXT/DKIM, default `From`, unchanged DMARC/payment/review gates, dispatch-bound key selection and send-as refusal; durable internal attribution, feedback independent of SES, domain breaker and staff lift | L | P1, P2 |
 | I3 | KyIdentity | Portal page: add, records, live per-record status (DMARC *Policy too weak*), remove; staff domain review queue and lookalike override grant and revoke | M (~900 with web tests and screenshots) | I1, I2 |
-| C1 | Cell config | `mx.<cell>.krotrimail.com` names, the AWS account per cell (question 13), the reconcile IAM role, SES quota alarms, a validating resolver for KyIdentity | S | — |
+| C1 | Cell config | Cell MX names, protected wrapping-key mounts/capsule custody, least-privilege Cloudflare publisher credentials and `dkim.krotrimail.com` target lifecycle/TTL monitoring, approved port-25 egress and stable PTR/forward DNS/EHLO/IPs, capacity/feedback alarms and validating resolver; direct-delivery/abuse qualification before enablement | M | — |
 | B1 | Billing | Plan table shows domain counts; no new plan field (KyIdentity derives the cap from `orgs.plan`) | S | I1 |
 | S1 | Site | FAQ change, below | S | Everything above, on release |
 
 **Order.** I1, then I2. P1 and P2 in parallel, then P3. I3 can start against I2's API.
-C1 runs alongside. Qualify end to end in a staging cell with a real test domain: proof, SES
-verification, send, receive, lapse, removal, breaker and transfer. Then staff turn on
-`custom_domains_enabled`, before Business plans open for sale.
+C1 runs alongside. **Revised 4 Dec:** before enablement, qualify proof, exact CNAME delegation
+and target TXT publication, DKIM/DMARC validation, direct send/receive, scheduled rotation,
+held recovery, lapse, removal, breaker
+and cross-org transfer in a staging cell with a real controlled domain. Keep the switch off
+until all gates pass, before Business plans open for sale; no live action is authorized by
+this spec revision.
+
+**Required proof for the revised boundary (not yet run/built).** Each code PR must run the
+full required SQLite/PostgreSQL and single-tenant golden suites, plus a mutation/revert that
+makes each relevant safety test fail without its guard:
+
+| Safety property | Required failing case and positive evidence |
+|---|---|
+| Key authority | A/B orgs with the same domain before/after reclaim; cross-cell credentials; swapped sealed rows; same-org remove/re-add with predecessor addresses. Foreign/old keys must never sign; only the current full tuple succeeds. |
+| Atomic custody | Concurrent replica creation/confirm/removal, lost writes and restart. One durable initial/next key wins; corrupt/missing wrapping key refuses without replacement. No private bytes in status/export/logs. |
+| DNS/readiness | Each of three CNAMEs: absent, direct TXT, wrong/cross-binding/previous-binding target, extra hop; target wrong key, duplicate TXT, `t=y`, revoked/empty `p=`, DNSSEC-bogus, timeout, stale evidence, positive/negative-cache wait. Unready first/emergency keys never reach transport. |
+| Delegation lifecycle | Same domain across A/B orgs and same-org rebind gets distinct unguessable labels. Revoke/remove, leave stale CNAMEs, then deliver delayed publisher writes and restore an old capsule: targets stay absent, never expose a new binding's key, and old keys never sign. Publisher accepts no foreign zone/name or private key. |
+| Rotation | Fake clock covers automatic schedule, publication/confirm/cache wait including recycled-slot old positive TTL, last old signature and 7-day overlap, private-key destruction/target deletion and safe reuse. Customer CNAMEs remain byte-identical through two complete cycles. Concurrent/uncertain old dispatch cannot shorten retention or cause duplicate sends. Verify real signatures with both public selectors during overlap; publisher failure cannot switch early. |
+| Recovery | Drill actual ciphertext through a mid-rotation capsule; wrong/missing key and tuple substitution fail. Restore stays held on later erasure/reclaim/revocation or unknown history and can recover only through verified fresh authority. |
+| Report compatibility | Old three-token/unknown-version reports, foreign binding/cell, stale revision, replayed sequence/future time and oversized/malformed public records cannot yield readiness or change ownership. |
+| Policy/feedback | Unsetting SES variables must not bypass suppressions or any pause for interactive/background/queued sends. Forged/cross-org DSN/ARF cannot pause another binding. DMARC `p=none`, trials/unsettled payment, new-domain hold and send-as bypass all remain refused. |
+| Preserved product gates | Existing TXT/reclaim/lookalike/cap regressions, Personal 1 / Couple 1 / Family 2 / Business 5, and the 7-day receive-grace/early-end tests stay unchanged and pass. |
+
+These are implementation acceptance criteria, **unproven by a documentation PR**. Existing
+self-hosted DKIM/backup tests demonstrate reusable primitives only, not hosted isolation or
+real-world deliverability.
 
 **Site FAQ, when it ships.** Replace "Not at launch" with:
 
@@ -490,6 +778,43 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
 > are. Add the domain in Krotri Account, copy the records we show into your DNS provider, and
 > we check them for you. Once they pass, you can receive and send as `you@yourdomain.com`.
 > Krotri doesn't sell domains or host DNS.
+
+## Trust boundary
+
+Agent-written design boundary, not a human review statement: trust Identity's authenticated
+current org/cell/binding authority, KyPost's protected cell custody and dispatch fences,
+validating DNS evidence, and the owner-controlled `krotrimail.com` zone at Cloudflare.
+Delegation makes that zone, its publisher credentials and the owner's account part of each
+customer's DKIM trust. Krotri already holds the signing keys: delegation adds the ability to
+publish keys, not new signing power for Krotri. Compromise of the DNS control plane alone
+can nevertheless substitute an attacker's public key; an attacker with its matching private
+key could then impersonate a delegated domain. Exact-key checks stop Krotri signing against
+a substituted key, not an outside attacker using it.
+
+Never permit a domain/From header, stale CNAME, arbitrary status report or restored snapshot
+to select another binding's key or republish a revoked target. Labels are binding-scoped,
+never reassigned; removal destroys signing authority and deletes targets even if customer
+CNAMEs remain. Only current public key material may reach the DNS publisher; no private key,
+wrapping key or DNS credential reaches the portal. The required **Key authority**,
+**DNS/readiness**, **Delegation lifecycle**, **Rotation**, **Recovery** and **Report compatibility**
+mutations above must fail if these boundaries break. They are future implementation gates,
+not proofs supplied by this spec revision.
+
+## Residual risks
+
+- Cloudflare, the zone/registrar and the owner's account are a shared DKIM trust and
+  availability dependency. Limit publisher privileges, protect account recovery/MFA, audit
+  changes and monitor exact target keys/deletions; least privilege does not remove zone-owner
+  power. Customer DNS compromise also remains out of scope for Krotri's custody protections.
+- Revocation cannot evict public DNS caches or retract signatures already made. A former
+  binding's targets resolve to no key after deletion and cache expiry, but a stolen old
+  private key may remain useful against cached public keys until then. Deletion outages
+  alert staff and leave sending held; no instantaneous global revocation is claimed.
+- Routine rotation needs no customer edits; rebind or delegation-control-plane compromise
+  intentionally needs fresh CNAMEs. No automatic recovery may reuse an old binding label.
+- The sender host and recovery custodians remain trusted with private signing material.
+  Publication/rotation/recovery code, DNS outage drills and real delivery are not implemented
+  or qualified here. The hosted feature stays off until every build and acceptance gate passes.
 
 ## 10. Open questions for the owner
 
@@ -502,9 +827,11 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
    or `p=reject` is required; see Owner answers.
 4. **Can a custom address be a member's primary mailbox address?** *Recommended:* not in v1.
    The `@krotrimail.com` address stays the anchor; a custom address can be the default `From`.
-5. **DKIM: SES Easy DKIM, or keys Krotri generates (BYODKIM)?** *Recommended:* Easy DKIM. Krotri
-   holds no private key and SES rotates the keys. The cost is new CNAMEs if an org ever moves
-   between cells.
+5. **DKIM (Revised 4 Dec):** the original Easy DKIM recommendation/approval is superseded
+   by the owner's direct-to-MX decision. **Owner-approved direction, 4 Dec:** Krotri-held
+   binding-scoped keys with three once-installed CNAMEs and scheduled rotation under
+   `dkim.krotrimail.com` (sections 2–3). The full custody/rotation/recovery spec awaits final
+   owner review. This is not SES BYODKIM.
 6. **How long does receiving continue after a lapse?** *Recommended:* 7 days, then `550`, and
    at once if RDAP shows the domain was registered again. During the grace, a new registrant
    who leaves the MX pointing here would have their mail land in the old org, so keep it short.
@@ -524,10 +851,10 @@ verification, send, receive, lapse, removal, breaker and transfer. Then staff tu
     staff case.
 12. **When does Domain Connect come?** *Recommended:* after Business opens, for Cloudflare and
     GoDaddy first.
-13. **One AWS account per cell from the start?** *Recommended:* yes, for cells that serve custom
-    domains. SES identities, SMTP credentials, quotas and reputation are per account and region,
-    so a separate account makes one cell's mistakes or compromise unable to touch another
-    cell's customer domains. The cost is one more account to run per cell.
+13. **Cell isolation (Revised 4 Dec):** the original mail-specific AWS-account recommendation
+    is obsolete after final SES denial. Proposed replacement: per-cell wrapping-key custody,
+    binding-scoped registry, direct egress/feedback and C5 enforcement (section 8). This
+    removes no unrelated object-storage/AWS configuration and does not authorize a new account.
 14. **Custom domains during the card-free trial?** *Recommended:* add, prove and receive during
     the trial; sending waits for the first settled payment.
 15. **May members sign in with an address on their own custom domain?** *Recommended:* no, as
@@ -547,7 +874,10 @@ recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC):
    `p=quarantine` or `p=reject`. `p=none` is rejected; there is no warning-only path.
 4. **Custom address as primary mailbox address:** not in v1. The `@krotrimail.com` address
    stays the anchor; a custom address can be the default `From`.
-5. **DKIM:** SES Easy DKIM.
+5. **DKIM:** SES Easy DKIM was approved on 2 Dec. **Revised 4 Dec:** superseded by the owner's
+   decision to use Krotri's direct-to-MX sender, then **CNAME delegation rather than customer
+   TXT keys**, with no routine customer DNS edits. Sections 2–3 record that approved direction;
+   their full custody/rotation/recovery details await final owner review.
 6. **Receiving after a lapse:** 7 days, then `550`, ending at once if RDAP shows the domain was
    registered again. Sending stops on the first definitive miss.
 7. **Transfer to another org:** through the reclaim flow. When the old TXT value is gone, the old
@@ -561,7 +891,9 @@ recommended; Q3 and Q9 were changed by the owner (2 Dec, about 21:05 UTC):
 11. **Subdomains:** each needs its own proof. No other org may bind a subdomain of a bound
     domain. A proved parent outranks another org's subdomain binding, through a staff case.
 12. **Domain Connect:** after Business opens, Cloudflare and GoDaddy first.
-13. **AWS accounts:** one AWS account per cell that serves custom domains, from the start.
+13. **AWS accounts:** one per custom-domain cell was approved on 2 Dec. **Revised 4 Dec:**
+    this mail-specific requirement is superseded by final SES denial, with cell-owned direct
+    sending/key custody proposed in section 8. No AWS access workaround is approved.
 14. **Card-free trial:** add, prove and receive during the trial. Sending waits for the first
     settled payment.
 15. **Sign-in on a custom domain:** no, as on suite domains. Members sign in with an outside
