@@ -78,8 +78,10 @@ SMS and Voice share the existing replica-wide limits: one reservation per number
 minute, three per number and account per rolling day, ten per trusted source and IPv6
 prefix per rolling day, and at most 90 request reservations per UTC day. The legacy
 100-message absolute ceiling is retained; the former ten-message SMS-notice reserve is
-not repurposed by this change. Voice additionally permits **one attempt per number and
-one per account per rolling day**, including incomplete or refused calls.
+not repurposed by this change. Voice additionally permits **one call request per number and
+one per account per rolling day**. Another proof's call counts even if it was incomplete or
+refused. The same proof may make another attempt only after an explicit refusal (no call
+placed) or when it is first picked up after UTC midnight, never after an uncertain outcome.
 
 Reservations happen before queueing and before every additional actual attempt. An initial
 reservation crossing a UTC day must reserve in the new day too. Reservations are never
@@ -104,7 +106,8 @@ operator fence-clear endpoint. Ledger retention is two days; code authority expi
 Owner policy, 5 December 2026: reset and recovery-contact-change notices go to every
 verified **email** contact and appear in the account. A verified recovery email is not
 required. Phone-only contacts receive **no SMS or Voice security notice**. Verify is a
-code-delivery service, not a free-text notification transport.
+code-delivery service, not a free-text notification transport. An SMS notice queued before
+this policy (for example by the development sink) is retired, not sent, once Verify is on.
 
 The reset commits its audit and email notice queue atomically. Settings → Account displays
 the account's last committed guided reset notice, bounded by the configured audit retention.

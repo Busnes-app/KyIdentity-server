@@ -173,6 +173,7 @@ type PlatformOrg struct {
 	HostedHolderActivatedAt *int64                     `json:"hosted_holder_activated_at,omitempty"`
 	HostedSignupMode        string                     `json:"hosted_signup_mode,omitempty"`
 	OnboardingCompletedAt   *int64                     `json:"onboarding_completed_at,omitempty"`
+	FirstPaymentCompletedAt *int64                     `json:"first_payment_completed_at,omitempty"`
 	HolderActivated         bool                       `json:"holder_activated"`
 	DeleteAfter             *int64                     `json:"delete_after"`
 	StorageBytes            int64                      `json:"storage_bytes"`
@@ -189,13 +190,13 @@ var platformOrgColumns = `o.id,o.name,o.status,o.status_reason,o.home_region,o.p
  COALESCE(o.account_holder_user_id,''),
  EXISTS(SELECT 1 FROM users u WHERE u.id=o.account_holder_user_id AND NOT u.pending),
  o.delete_after,o.storage_bytes,o.storage_per_seat_bytes,o.storage_over_since,
- (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id),o.onboarding_deadline,o.onboarding_completed_at`
+ (SELECT hosted_passkey_activated_at FROM users WHERE org_id=o.id AND id=o.account_holder_user_id),o.onboarding_deadline,o.onboarding_completed_at,o.first_payment_completed_at`
 
 func scanPlatformOrg(r interface{ Scan(...any) error }) (*PlatformOrg, error) {
 	var o PlatformOrg
 	var del, over sql.NullInt64
 	if err := r.Scan(&o.ID, &o.Name, &o.Status, &o.StatusReason, &o.HomeRegion, &o.Plan, &o.BillingRef, &o.Revision, &o.OrgRevision, &o.MaxSeats,
-		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt, &o.onboardingDeadline, &o.OnboardingCompletedAt); err != nil {
+		&o.SeatsUsed, &o.PendingInvites, &o.AccountHolderUserID, &o.HolderActivated, &del, &o.StorageBytes, &o.StoragePerSeatBytes, &over, &o.HostedHolderActivatedAt, &o.onboardingDeadline, &o.OnboardingCompletedAt, &o.FirstPaymentCompletedAt); err != nil {
 		return nil, err
 	}
 	if del.Valid {
@@ -300,8 +301,9 @@ type NewOrg struct {
 	BillingRef           string `json:"billing_ref"`
 	Revision             int64  `json:"revision"`
 	// Apps is omitted from the create hash when empty, so a create without it hashes as before.
-	Apps             map[string]OrgApp `json:"apps,omitempty"`
-	PasskeyGrantHash string            `json:"passkey_grant_hash,omitempty"`
+	Apps                    map[string]OrgApp `json:"apps,omitempty"`
+	PasskeyGrantHash        string            `json:"passkey_grant_hash,omitempty"`
+	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at,omitempty"`
 }
 
 type NewGuidedOrg struct {
@@ -374,6 +376,9 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 		id, strings.TrimSpace(req.Name), req.HomeRegion, req.Plan, req.MaxSeats, req.StorageBytes, req.StoragePerSeatBytes, req.BillingRef, hash, req.Revision, now, now); err != nil {
 		return 0, nil, nil, err
 	}
+	if err := recordFirstPaymentTx(tx, id, req.FirstPaymentCompletedAt, now); err != nil {
+		return 0, nil, nil, err
+	}
 	grace := HostedMFAGrace
 	if guided != nil {
 		grace = 0
@@ -407,6 +412,9 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 		return 0, nil, nil, err
 	}
 	details := map[string]any{"billing_ref": req.BillingRef, "plan": req.Plan, "max_seats": req.MaxSeats, "home_region": req.HomeRegion, "revision": req.Revision}
+	if req.FirstPaymentCompletedAt != nil {
+		details["first_payment_completed_at"] = *req.FirstPaymentCompletedAt
+	}
 	if len(apps) > 0 {
 		details["apps"] = apps
 	}
@@ -513,15 +521,16 @@ func lifecycleOrgTx(tx *sql.Tx, id string, revision int64) (*PlatformOrg, error)
 
 // OrgPatch is PATCH /platform/v1/orgs/{id}; nil leaves a field as it is.
 type OrgPatch struct {
-	Revision            int64             `json:"revision"`
-	Name                *string           `json:"name"`
-	Plan                *string           `json:"plan"`
-	MaxSeats            *int64            `json:"max_seats"`
-	StorageBytes        *int64            `json:"storage_bytes"`
-	StoragePerSeatBytes *int64            `json:"storage_per_seat_bytes"`
-	StorageOverPoolAck  bool              `json:"storage_over_pool_ack"`
-	AccountHolderUserID *string           `json:"account_holder_user_id"`
-	Apps                map[string]OrgApp `json:"apps"`
+	Revision                int64             `json:"revision"`
+	Name                    *string           `json:"name"`
+	Plan                    *string           `json:"plan"`
+	MaxSeats                *int64            `json:"max_seats"`
+	StorageBytes            *int64            `json:"storage_bytes"`
+	StoragePerSeatBytes     *int64            `json:"storage_per_seat_bytes"`
+	StorageOverPoolAck      bool              `json:"storage_over_pool_ack"`
+	AccountHolderUserID     *string           `json:"account_holder_user_id"`
+	Apps                    map[string]OrgApp `json:"apps"`
+	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at"`
 }
 
 // PatchOrg changes an org's plan, limits, name, account holder or apps.
@@ -538,7 +547,13 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 	if err != nil {
 		return nil, err
 	}
+	if err := recordFirstPaymentTx(tx, id, req.FirstPaymentCompletedAt, now); err != nil {
+		return nil, err
+	}
 	details := map[string]any{"revision": req.Revision}
+	if req.FirstPaymentCompletedAt != nil && o.FirstPaymentCompletedAt == nil {
+		details["first_payment_completed_at"] = *req.FirstPaymentCompletedAt
+	}
 	name, plan := o.Name, o.Plan
 	if req.Name != nil {
 		name = strings.TrimSpace(*req.Name)
