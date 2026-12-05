@@ -57,12 +57,25 @@ func TestForgotTimingDoesNotTellAccountsApart(t *testing.T) {
 		}
 		return d
 	}
-	var known, unknown []time.Duration
-	for i := range n {
+	names := make([]string, n)
+	for i := range names {
 		u := newUser(t, db, "user")
 		verifyEmail(t, srv, u)
-		known = append(known, timed(fmt.Sprintf("10.3.0.%d", i+1), u.Username))
-		unknown = append(unknown, timed(fmt.Sprintf("10.4.0.%d", i+1), "nobody-"+uuid.NewString()[:8]))
+		names[i] = u.Username
+	}
+	var known, unknown []time.Duration
+	for i, name := range names {
+		k := func() { known = append(known, timed(fmt.Sprintf("10.3.0.%d", i+1), name)) }
+		u := func() {
+			unknown = append(unknown, timed(fmt.Sprintf("10.4.0.%d", i+1), "nobody-"+uuid.NewString()[:8]))
+		}
+		if i%2 == 0 { // alternate, so neither kind always runs first
+			k()
+			u()
+		} else {
+			u()
+			k()
+		}
 	}
 	med := func(d []time.Duration) time.Duration {
 		s := append([]time.Duration(nil), d...)
@@ -82,7 +95,7 @@ func TestForgotTimingDoesNotTellAccountsApart(t *testing.T) {
 	}
 	t.Logf("median verified %v, unknown %v; midpoint classification %d/%d", mk, mu, right, 2*n)
 	// Before the fix this was 118/120 (the audit's PoC); a coin is 50%.
-	if right*100 > 80*2*n {
+	if right = max(right, 2*n-right); right*100 > 80*2*n { // a tell either way round
 		t.Fatalf("answer time tells a verified account from an unknown name: %d/%d", right, 2*n)
 	}
 }
