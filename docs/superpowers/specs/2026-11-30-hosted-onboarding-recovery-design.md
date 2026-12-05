@@ -31,7 +31,7 @@ Adding, replacing or removing contacts after setup requires a normal session and
 
 ### 3. Enroll a sign-in factor
 
-Require one working factor with a fresh proof: a user-verified passkey assertion or a completed KyAuth number-match challenge for a newly linked authenticator. Reuse KyIdentity's WebAuthn and `internal/mfa` `push_auth` ceremonies, scoped to the onboarding holder and not exchangeable for a normal session. A pending push registration, TOTP alone or a keyring PRF credential is not a substitute for this setup requirement. Admit the new holder without consumer MFA grace; keep `HostedMFAGrace` for the unchanged billing-provisioned paths. At completion end the setup session and direct the customer to ordinary sign-in.
+Require one working factor with a fresh proof: a user-verified passkey assertion or a completed KyAuth number-match challenge for a newly linked authenticator. Reuse KyIdentity's WebAuthn and `internal/mfa` `push_auth` ceremonies, scoped to the onboarding holder and not exchangeable for a normal session. A pending push registration, TOTP alone or a keyring PRF credential is not a substitute for this setup requirement. Admit the new holder without consumer MFA grace. (5 Dec 2026: after setup, the org's sign-in policy follows its plan; see the tenancy design's "Two-step sign-in by plan". `HostedMFAGrace` is gone.) At completion end the setup session and direct the customer to ordinary sign-in.
 
 Normal sign-in choices are a user-verified passkey, or password followed by KyAuth number matching (or another allowed enrolled second factor under the normal policy). KyAuth is not a passwordless reset credential. Keep existing KyAuth naming and no extension-based sign-in approval. Legacy #342 passkey-only sign-in remains supported.
 

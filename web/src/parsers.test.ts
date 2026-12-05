@@ -38,6 +38,8 @@ describe('parseUser', () => {
   it('carries a validated account security notice without inventing one', () => {
     expect(parseMe({ ...user, securityNotice: 'Your password was reset.' }).securityNotice).toBe('Your password was reset.');
     expect(parseMe(user).securityNotice).toBeUndefined();
+    expect(parseMe({ ...user, twoStepPrompt: true }).twoStepPrompt).toBe(true);
+    expect(parseMe({ ...user, twoStepPrompt: 'yes' }).twoStepPrompt).toBeUndefined();
     expect(parseMe({ ...user, securityNotice: { html: 'unsafe' } }).securityNotice).toBeUndefined();
   });
   it('reads a well-formed user', () => {

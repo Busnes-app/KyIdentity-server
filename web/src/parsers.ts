@@ -140,6 +140,7 @@ export function parseUser(value: unknown): User {
     passwordChangeRequired: o.passwordChangeRequired === true,
     mailboxAddress: optStr(o, 'mailboxAddress'),
     securityNotice: optStr(o, 'securityNotice'),
+    twoStepPrompt: o.twoStepPrompt === true ? true : undefined,
   };
 }
 

@@ -113,6 +113,9 @@ func applyEnrollmentPolicyTx(tx *sql.Tx, p EnrollmentPolicy) error {
 		if !exists {
 			return ErrNotFound
 		}
+		if err := twoStepPolicyAllowed(tx, p); err != nil {
+			return err
+		}
 	}
 	res, err := tx.Exec(`UPDATE enrollment_policies SET required=?,allowed_mask=?,grace_seconds=?,revision=revision+1 WHERE scope=? AND revision=?`, p.Required, p.mask(), p.GraceSeconds, p.Scope, p.Revision)
 	if err != nil {

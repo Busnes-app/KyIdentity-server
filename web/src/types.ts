@@ -39,6 +39,8 @@ export interface User {
   /** Server release, sent only by /api/auth/me. */
   version?: string;
   securityNotice?: string;
+  /** Hosted Personal, Couple or Family member with no second factor (/api/auth/me only). */
+  twoStepPrompt?: boolean;
 }
 
 export interface PairedSystem {

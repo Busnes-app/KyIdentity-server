@@ -466,6 +466,15 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
     requests.
   - **Hosted MFA required.** An org billing creates starts with its org enrollment policy
     required, 14 days' grace (`store.HostedMFAGrace`), counted from the account's creation.
+    *Superseded 5 Dec 2026 by "Two-step sign-in by plan" below.*
+  - **Two-step sign-in by plan (owner, 5 Dec 2026; `internal/store/hosted_two_step.go`,
+    schema version 40).** Business: the org policy is required with no grace, and the org
+    administrator cannot relax it; a member without a factor gets only the enrollment
+    session. Personal, Couple and Family: not required; `/api/auth/me` `twoStepPrompt`
+    drives a web prompt that is dismissible and returns after 7 days. Unknown plans are
+    required. A plan change into Business enforces it and ends the org's OAuth grants; out
+    of Business the policy stays for the administrator. Guided setup still requires its
+    own factor. Self-hosted: unchanged.
   - **Attestation capped at `none`.** In multi-tenant mode a `tee` or `strongbox` device
     signs on single factor, as an unattested one does, until the attestation plan has run on
     real hardware.
