@@ -22,6 +22,6 @@ describe('suite settings', () => {
     expect(fresh).toMatch(/^<select[^>]*><option value="system" selected="">No suite default \(Busnes, follows device\)<\/option><optgroup label="Busnes">/);
     // Busnes keeps its fixed halves; every other pair keeps all three choices.
     expect(fresh.match(/<option /g)).toHaveLength(18);
-    expect(render('ocean-pair')).toContain('<option value="ocean-pair" selected="">Ocean, follows device</option>');
+    expect(render('keystone-pair')).toContain('<option value="keystone-pair" selected="">Keystone, follows device</option>');
   });
 });

@@ -3,6 +3,7 @@ import { Access, User } from '../types';
 import { LicenseFooter } from './LicenseFooter';
 import { useBranding } from '../branding';
 import { Shield, LayoutGrid, Settings, Users, UsersRound, RefreshCw, Key, FileText, Archive, LogOut, Mail, Database, Inbox, Bell, ChevronRight, AppWindow, Palette, Globe } from 'lucide-react';
+import { names } from '../brand';
 
 interface SidebarProps {
   user: User;
@@ -49,11 +50,11 @@ export const ADMIN: Section[] = [
 export const Brand: React.FC = () => {
   const { name, logoUrl } = useBranding();
   return (
-    <div className="ky-brand" title={name ? `${name} · KyIdentity` : undefined}>
+    <div className="ky-brand" title={name ? `${name} · ${names.account}` : undefined}>
       {logoUrl
         ? <img className="brand-logo" src={logoUrl} width={28} height={28} alt="" />
         : <img className="ky-mark-stamp" src="/app-icon.png" width={28} height={28} alt="" />}
-      <span>{name || 'KyIdentity'}</span>
+      <span>{name || names.account}</span>
     </div>
   );
 };

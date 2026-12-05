@@ -10,6 +10,7 @@ import './ky-ui/appearance-themes.css';
 import './ky-ui/shell.css';
 import { applyTheme, loadSuiteDefaultTheme, storedTheme } from './theme';
 import { watchForUpdate } from './ky-ui/update.js';
+import { names } from './brand';
 
 const guided = window.location.pathname === '/onboarding';
 const grant = guided ? new URLSearchParams(window.location.hash.slice(1)).get('grant') ?? '' : '';
@@ -19,7 +20,7 @@ if (guided && (window.location.hash || window.location.search)) {
 
 applyTheme(storedTheme());
 void loadSuiteDefaultTheme();
-if (!guided) watchForUpdate({ name: 'KyIdentity' });
+if (!guided) watchForUpdate({ name: names.account });
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

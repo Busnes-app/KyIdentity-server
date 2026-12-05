@@ -5,6 +5,7 @@ import {
   Lock, Key, Shield, Server, Database, HardDrive, Cloud, Container, Network, Wifi, Cpu,
   Monitor, Terminal, Code, GitBranch, ChartLine, Activity, Printer, Download, Rss, Wrench, Bug, Clock, Map,
 } from 'lucide-react';
+import { names } from './brand';
 
 export type LauncherIcon = React.FC<{ size?: number; className?: string }>;
 
@@ -59,13 +60,13 @@ export const LAUNCHER_ICONS: ReadonlyArray<[name: string, label: string, Icon: L
 
 /** Mirrors the server's suiteIcons: bundled suite app icons, named "suite:<app>". */
 export const SUITE_ICONS: ReadonlyArray<[app: string, label: string]> = [
-  ['kycalendar', 'KyCalendar'],
+  ['kycalendar', names.calendar],
   ['kydash', 'KyDash'],
   ['kydns', 'KyDNS'],
-  ['kydrive', 'KyDrive'],
-  ['kymessages', 'KyMessages'],
-  ['kynotes', 'KyNotes'],
-  ['kypost', 'KyPost'],
+  ['kydrive', names.drive],
+  ['kymessages', names.chat],
+  ['kynotes', names.notes],
+  ['kypost', names.mail],
   ['kypulse', 'KyPulse'],
   ['kyrecovery', 'KyRecovery'],
   ['kyyard', 'KyYard'],

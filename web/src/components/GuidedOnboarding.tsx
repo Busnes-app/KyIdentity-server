@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { AlertCircle } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
-import { checkGuidedSetup, guided, hostedBrand, sealCheckedRecovery } from '../guidedAPI';
+import { checkGuidedSetup, guided, sealCheckedRecovery } from '../guidedAPI';
 import type { Setup } from '../guidedAPI';
 import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
@@ -10,19 +10,19 @@ import { createPasskey, getPasskeyAssertion, isPasskeySupported } from '../webau
 import { AuthFrame, AuthHeadingContext } from './AuthFrame';
 import { AccountLinkView } from './AccountLinkView';
 import { downloadKit } from './Keyring';
+import { brandLine, names, profile, suite } from '../brand';
 
-const KROTRI = { wordmark: 'Krotri', tagline: 'Set up your Krotri Account.', footer: 'Krotri is operated by busnes.app LLC. Built on Ky Technologies.' };
+// Only the hosted (Krotri) build replaces the organisation's heading with the suite's.
+const HEADING = profile === 'krotri' ? { wordmark: suite, tagline: `Set up your ${names.account}.`, footer: brandLine } : null;
 
 type View = 'checking' | 'expired' | 'unavailable' | 'done' | Setup;
 
 // The password step registers OPAQUE under the onboarding grant: the password never leaves
 // the browser. Success sets the setup cookie; each later step reads its state from the server.
 export function GuidedOnboarding({ grant }: { grant: string }) {
-  const [hosted, setHosted] = useState(false);
   const [registered, setRegistered] = useState(false);
   const [view, setView] = useState<View>('checking');
 
-  useEffect(() => { void hostedBrand().then(setHosted); }, []);
   useEffect(() => {
     if ((grant && !registered) || view !== 'checking') return;
     let live = true;
@@ -32,7 +32,7 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
 
   const next = (completed: boolean) => setView(completed ? 'done' : 'checking');
   return (
-    <AuthHeadingContext.Provider value={hosted ? KROTRI : null}>
+    <AuthHeadingContext.Provider value={HEADING}>
       {grant && !registered
         ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />
         : <AuthFrame>
@@ -60,7 +60,7 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
           {typeof view === 'object' && (
             !view.recovery ? <RecoveryStep setup={view} onDone={next} />
               : !view.factor ? <FactorStep onDone={next} />
-                : <KitStep setup={view} product={hosted ? 'Krotri Account' : 'KyIdentity'} onDone={next} />
+                : <KitStep setup={view} product={names.account} onDone={next} />
           )}
         </AuthFrame>}
     </AuthHeadingContext.Provider>
@@ -171,27 +171,27 @@ function FactorStep({ onDone }: { onDone: (completed: boolean) => void }) {
     } finally {
       setDigits('');
     }
-  }, 'Could not confirm KyAuth.');
+  }, `Could not confirm ${names.auth}.`);
 
   return (
     <div className="ky-auth-step" aria-busy={busy}>
       <Progress n={3} label="Second factor" />
       <h2>Add a second factor</h2>
-      <p className="ky-auth-note">Your passkey or KyAuth protects sign-ins. Resetting your password does not remove it.</p>
+      <p className="ky-auth-note">Your passkey or {names.auth} protects sign-ins. Resetting your password does not remove it.</p>
       {alert}
       {digits ? (
-        <p role="status" className="ky-auth-note">Approve the request in KyAuth and choose <strong>{digits}</strong>.</p>
+        <p role="status" className="ky-auth-note">Approve the request in {names.auth} and choose <strong>{digits}</strong>.</p>
       ) : pairing ? (
         <>
-          <p className="ky-auth-note">In KyAuth, scan this code or enter PIN <strong>{pairing.pin}</strong>.</p>
-          <canvas ref={drawQR} aria-label="KyAuth pairing code" />
-          <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void approve()}>I’ve paired KyAuth</button>
+          <p className="ky-auth-note">In {names.auth}, scan this code or enter PIN <strong>{pairing.pin}</strong>.</p>
+          <canvas ref={drawQR} aria-label={`${names.auth} pairing code`} />
+          <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void approve()}>I’ve paired {names.auth}</button>
           <button type="button" className="secondary-btn" disabled={busy} onClick={() => setPairing(undefined)}>Back</button>
         </>
       ) : (
         <>
           {isPasskeySupported() && <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void passkey()}>Use a passkey</button>}
-          <button type="button" className="secondary-btn" disabled={busy} onClick={() => void run(async () => setPairing(await guided.kyauthPair()), 'Could not start pairing.')}>Use KyAuth</button>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => void run(async () => setPairing(await guided.kyauthPair()), 'Could not start pairing.')}>Use {names.auth}</button>
         </>
       )}
     </div>

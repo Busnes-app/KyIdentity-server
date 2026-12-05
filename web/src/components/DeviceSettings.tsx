@@ -31,6 +31,7 @@ import {
   Plus,
   ShieldCheck,
 } from 'lucide-react';
+import { names } from '../brand';
 
 /** Which account-security change the step-up prompt is currently gating. */
 type PendingAction = 'totp' | 'recovery-codes' | 'passkey-enroll' | 'passkey-delete';
@@ -472,7 +473,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
                     )}
                     {dev.bootState === 'unlocked' && <span className="ky-status" data-ky-status="warning">Bootloader unlocked</span>}
                   </div>
-                  {dev.attestedLevel === 'none' && <span className="device-hint">Pair KyAuth again to attest this phone.</span>}
+                  {dev.attestedLevel === 'none' && <span className="device-hint">Pair {names.auth} again to attest this phone.</span>}
                 </div>
                 <div className="device-signon">
                   <label>
@@ -484,7 +485,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
                     />{' '}
                     Sign in to apps
                   </label>
-                  {!dev.canSignOn && <span className="device-hint">Approves MFA only. Cannot sign you in to KyPost or other suite apps.</span>}
+                  {!dev.canSignOn && <span className="device-hint">Approves MFA only. Cannot sign you in to {names.mail} or other suite apps.</span>}
                 </div>
                 <button
                   className="icon-danger-btn"
@@ -651,10 +652,10 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
       </>}
 
       {showPairModal && (
-        <Modal title="Pair KyAuth" onClose={closePairModal}>
+        <Modal title={`Pair ${names.auth}`} onClose={closePairModal}>
           <div className="modal-body text-center">
             <p className="modal-desc">
-              Open the <strong>KyAuth</strong> app on your mobile device and scan the QR code or enter the pairing PIN.
+              Open the <strong>{names.auth}</strong> app on your mobile device and scan the QR code or enter the pairing PIN.
             </p>
             <p className="modal-desc">
               This adds a different device without removing the paired devices listed above. Pairing the same device identifier updates that device.

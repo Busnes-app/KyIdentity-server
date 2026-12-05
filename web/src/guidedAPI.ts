@@ -53,15 +53,6 @@ export async function checkGuidedSetup(): Promise<Setup | 'expired' | 'unavailab
   }
 }
 
-export async function hostedBrand(): Promise<boolean> {
-  try {
-    const v = await send('brand');
-    return isRecord(v) && v.hosted === true;
-  } catch {
-    return false;
-  }
-}
-
 /** One step; true once it completed onboarding. */
 async function step(path: string, body: object) {
   const v = await send(path, body);

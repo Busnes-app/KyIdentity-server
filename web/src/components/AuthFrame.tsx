@@ -1,6 +1,7 @@
 import React, { createContext, useContext } from 'react';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import { useBranding, type Branding } from '../branding';
+import { names } from '../brand';
 
 /** The sign-in heading: the organisation's logo and name when set (issue #145), else KyIdentity's. */
 export const AuthBrand: React.FC<{ branding: Branding }> = ({ branding }) => (
@@ -8,8 +9,8 @@ export const AuthBrand: React.FC<{ branding: Branding }> = ({ branding }) => (
     {branding.logoUrl
       ? <img className="brand-logo" src={branding.logoUrl} width={56} height={56} alt="" />
       : <img className="ky-mark-stamp" src="/app-icon.png" width={56} height={56} alt="" />}
-    <h1>{branding.name || 'KyIdentity'}</h1>
-    <p>{branding.name ? 'Sign in with KyIdentity, then open everything.' : 'Sign in once, then open everything.'}</p>
+    <h1>{branding.name || names.account}</h1>
+    <p>{branding.name ? `Sign in with ${names.account}, then open everything.` : 'Sign in once, then open everything.'}</p>
   </div>
 );
 

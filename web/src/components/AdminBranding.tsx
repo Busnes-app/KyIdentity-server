@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiJson, errorMessage } from '../api';
 import { parseBranding, setBranding, useBranding } from '../branding';
 import { PageHead } from './PageHead';
+import { names } from '../brand';
 
 /** Organisation name and logo for the sign-in page and the shell (issue #145). */
 export function AdminBranding() {
@@ -45,14 +46,14 @@ export function AdminBranding() {
         <div className="form-row">
           <div className="form-group flex-1">
             <label className="form-label" htmlFor="branding-name">Organisation name</label>
-            <input id="branding-name" className="form-input" maxLength={64} placeholder="KyIdentity" value={name} onChange={e => setName(e.target.value)} disabled={busy} />
+            <input id="branding-name" className="form-input" maxLength={64} placeholder={names.account} value={name} onChange={e => setName(e.target.value)} disabled={busy} />
           </div>
           <button type="submit" className="primary-btn" disabled={busy || name.trim() === branding.name}>Save</button>
         </div>
       </form>
       <section className="settings-section inline-form" aria-labelledby="branding-logo">
         <p className="form-label" id="branding-logo">Logo</p>
-        <p className="form-hint">A square PNG or JPEG, up to 512 by 512 pixels and 128 KiB, shown at 28 and 56 pixels. It is re-encoded on upload. Without one, the KyIdentity mark shows.</p>
+        <p className="form-hint">A square PNG or JPEG, up to 512 by 512 pixels and 128 KiB, shown at 28 and 56 pixels. It is re-encoded on upload. Without one, the {names.account} mark shows.</p>
         <div className="form-row">
           {branding.logoUrl && <img className="brand-logo" src={branding.logoUrl} width={40} height={40} alt="Current logo" />}
           <input ref={picker} type="file" accept="image/png,image/jpeg" hidden onChange={upload} />

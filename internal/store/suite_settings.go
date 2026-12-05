@@ -24,13 +24,14 @@ const (
 )
 
 // SuiteThemeIDs are the choices ky-ui's catalog defines (web/src/ky-ui/themes.js): Match
-// system, the six pairs (follow the OS) and the twelve halves (a fixed mode).
+// system, the seven pairs (follow the OS) and the fourteen halves (a fixed mode). Each app
+// offers only its own brand's pair (Busnes in Ky, Heather in Krotri) and ignores the other.
 // TestSuiteThemeIDsMatchVendoredCatalog keeps the list in step with the vendored copy.
 var SuiteThemeIDs = []string{
 	"system",
-	"busnes-pair", "matter-pair", "ocean-pair", "forest-pair", "ky-pair", "nord-pair",
-	"busnes-light", "busnes-dark", "light-matter", "dark-matter", "white-cliffs", "ocean",
-	"forest-light", "forest", "polished-ky", "patina-ky", "paper", "nord",
+	"busnes-pair", "heather-pair", "matter-pair", "keystone-pair", "forest-pair", "damson-pair", "nord-pair",
+	"busnes-light", "busnes-dark", "heather-light", "heather-dark", "light-matter", "dark-matter",
+	"keystone-light", "keystone-dark", "forest-light", "forest", "damson-light", "damson-dark", "paper", "nord",
 }
 
 // ValidSuiteTheme reports whether id is a ky-ui theme choice ID.

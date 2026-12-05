@@ -3,6 +3,7 @@ import { apiJson, errorMessage } from '../api';
 import { parseSessionLimits, sessionBounds, validSessionLimits } from '../parsers';
 import type { SessionLimits } from '../types';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { names } from '../brand';
 
 // Global browser session limits. Every app's sign-in and refresh is bounded by them.
 export function AdminSessionSettings() {
@@ -32,7 +33,7 @@ export function AdminSessionSettings() {
     <input id="session-absolute" className="form-input" type="number" min={b.minAbsolute / 3600} max={b.maxAbsolute / 3600} step="1" required disabled={busy} value={draft.absolute / 3600} onChange={e => setDraft({ ...draft, absolute: e.target.valueAsNumber * 3600 })}/></div>
    <div className="form-group"><label className="form-label" htmlFor="session-idle">Signed out after no activity for (minutes, {b.minIdle / 60}–{b.maxIdle / 60})</label>
     <input id="session-idle" className="form-input" type="number" min={b.minIdle / 60} max={Math.min(b.maxIdle, draft.absolute) / 60} step="1" required disabled={busy} value={draft.idle / 60} onChange={e => setDraft({ ...draft, idle: e.target.valueAsNumber * 60 })}/></div>
-   <p>Activity is any request to KyIdentity, including an app signing in or refreshing its tokens. Each app's own re-authentication ages and refresh lifetimes apply on top of these. Shorter limits end existing sessions that exceed them; longer limits do not extend existing sessions.</p>
+   <p>Activity is any request to {names.account}, including an app signing in or refreshing its tokens. Each app's own re-authentication ages and refresh lifetimes apply on top of these. Shorter limits end existing sessions that exceed them; longer limits do not extend existing sessions.</p>
    <button className="primary-btn" disabled={busy || !validSessionLimits(draft) || JSON.stringify(draft) === JSON.stringify(saved)}>Apply session limits</button>
   </>}
  </form>{stepUpPrompt}</div>;

@@ -1,4 +1,5 @@
 import { encodeKeyringBytes, importKeyringSecret, newKeyringSecret } from './keyringCrypto';
+import { names } from './brand';
 
 async function prfInput() {
   const input = new TextEncoder().encode('ky-keyring/1:webauthn-prf');
@@ -29,7 +30,7 @@ export async function keyringPRFAvailable() {
 export async function newKeyringPasskey(userID: string, username: string) {
   const credential = await navigator.credentials.create({ publicKey: {
     challenge: newKeyringSecret(),
-    rp: { name: 'KyIdentity Suite keyring' },
+    rp: { name: `${names.account} Suite keyring` },
     user: { id: new TextEncoder().encode(userID), name: username, displayName: username + ' (Suite keyring)' },
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
     authenticatorSelection: { residentKey: 'discouraged', userVerification: 'required' },

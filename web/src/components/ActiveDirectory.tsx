@@ -4,6 +4,7 @@ import { apiJson, errorMessage } from '../api';
 import { parseAccountLink, parseActiveDirectory, parseAgentToken, parseCreatedSystem, parseSuccess } from '../parsers';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import type { ActiveDirectory, ADPasswordState, ADPasswordStatus, ADSettingsInput, PairedSystem } from '../types';
+import { names } from '../brand';
 
 type RequestGrant = (reason: string, operation: string) => Promise<string>;
 
@@ -64,7 +65,7 @@ export function ADFields({ value, onChange, passwordSet }: { value: ADSettingsIn
     <div className="form-group">
       <label className="form-label" htmlFor={id + 'caPem'}>CA or DC certificate (PEM)</label>
       <textarea className="form-textarea font-mono" rows={4} placeholder="-----BEGIN CERTIFICATE-----" required {...text('caPem')} />
-      <span className="muted">KyIdentity trusts only this certificate for the domain controller, not the system store.</span>
+      <span className="muted">{names.account} trusts only this certificate for the domain controller, not the system store.</span>
     </div>
     <div className="form-group">
       <label className="form-label" htmlFor={id + 'bindDn'}>Bind DN</label>
@@ -78,7 +79,7 @@ export function ADFields({ value, onChange, passwordSet }: { value: ADSettingsIn
     </div>
     <div className="form-group">
       <label className="form-label" htmlFor={id + 'baseDn'}>OU (base DN)</label>
-      <input className="form-input font-mono" placeholder="OU=KyIdentity,DC=example,DC=org" required {...text('baseDn')} />
+      <input className="form-input font-mono" placeholder="OU=People,DC=example,DC=org" required {...text('baseDn')} />
       <span className="muted">Accounts and groups are created in, and only touched inside, this OU.</span>
     </div>
     <div className="form-group">
@@ -185,7 +186,7 @@ export function ActiveDirectoryPanel({ system, onClose, onTest }: { system: Pair
     {token && <IssuedAgentToken token={token} />}
     {data && <>
       <div className="form-group">
-        <label className="form-label" htmlFor={`signing-${system.id}`}>KyIdentity signing key</label>
+        <label className="form-label" htmlFor={`signing-${system.id}`}>{names.account} signing key</label>
         <input id={`signing-${system.id}`} className="form-input font-mono" readOnly value={data.entrySigningKey} />
         <span className="muted">Put this in the agent configuration as <code>kyidentitySigningKey</code>; the agent refuses entries it does not sign.</span>
       </div>

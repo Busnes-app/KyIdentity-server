@@ -3,6 +3,7 @@ import { apiJson, errorMessage } from '../api';
 import { parseMailSettings, parseSuccess } from '../parsers';
 import type { MailSettings } from '../types';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { names } from '../brand';
 
 const empty: MailSettings = { host: '', port: 587, username: '', from: '', security: 'starttls', hasPassword: false, configured: false };
 
@@ -66,7 +67,7 @@ export function AdminMail() {
                 <option value="starttls">STARTTLS (587)</option><option value="tls">TLS (465)</option>
               </select></div>
           </div>
-          <div className="form-group"><label className="form-label" htmlFor="mail-from">From address</label><input id="mail-from" className="form-input" type="text" placeholder="KySignOn <id@example.com>" value={settings.from} onChange={e => set({ from: e.target.value })} disabled={busy} required /></div>
+          <div className="form-group"><label className="form-label" htmlFor="mail-from">From address</label><input id="mail-from" className="form-input" type="text" placeholder={`${names.account} <id@example.com>`} value={settings.from} onChange={e => set({ from: e.target.value })} disabled={busy} required /></div>
           <div className="form-row">
             <div className="form-group flex-1"><label className="form-label" htmlFor="mail-user">Username</label><input id="mail-user" className="form-input" autoComplete="off" value={settings.username} onChange={e => set({ username: e.target.value })} disabled={busy} /></div>
             <div className="form-group flex-1"><label className="form-label" htmlFor="mail-pass">Password{settings.hasPassword ? ' (stored; leave blank to keep)' : ''}</label><input id="mail-pass" className="form-input" type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} disabled={busy} /></div>

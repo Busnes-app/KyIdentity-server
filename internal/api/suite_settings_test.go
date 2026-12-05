@@ -38,16 +38,16 @@ func TestSuiteDefaultTheme(t *testing.T) {
 			t.Errorf("%s: %d, want 400", bad, rr.Code)
 		}
 	}
-	if rr := adminRequest(t, srv, "PUT", "/api/admin/suite-settings/default-theme", admin, `{"theme":"ocean-pair"}`); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"defaultTheme":"ocean-pair"`) {
+	if rr := adminRequest(t, srv, "PUT", "/api/admin/suite-settings/default-theme", admin, `{"theme":"keystone-pair"}`); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"defaultTheme":"keystone-pair"`) {
 		t.Fatalf("set: %d %s", rr.Code, rr.Body.String())
 	}
-	if got := readAppearance(t, srv); got != "ocean-pair" {
+	if got := readAppearance(t, srv); got != "keystone-pair" {
 		t.Fatalf("public default = %q", got)
 	}
 	// A repeat changes nothing and writes no second row.
-	adminRequest(t, srv, "PUT", "/api/admin/suite-settings/default-theme", admin, `{"theme":"ocean-pair"}`)
+	adminRequest(t, srv, "PUT", "/api/admin/suite-settings/default-theme", admin, `{"theme":"keystone-pair"}`)
 	rows := brandingAudits(t, db, "admin.suite_default_theme_changed")
-	if len(rows) != 1 || !strings.Contains(rows[0].DetailsJSON, `"old":"system"`) || !strings.Contains(rows[0].DetailsJSON, `"new":"ocean-pair"`) {
+	if len(rows) != 1 || !strings.Contains(rows[0].DetailsJSON, `"old":"system"`) || !strings.Contains(rows[0].DetailsJSON, `"new":"keystone-pair"`) {
 		t.Fatalf("audit rows = %+v", rows)
 	}
 }

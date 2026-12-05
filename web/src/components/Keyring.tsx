@@ -12,6 +12,7 @@ import { claimTransfer, credentialBytes, fetchWrapper, loadRing, readTransfer, r
 import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { names } from '../brand';
 
 type Kit = { kind: 'setup' | 'rotate'; code: string };
 type LocalDevice = Awaited<ReturnType<typeof findKeyringDevice>>;
@@ -297,7 +298,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
   const feedback = error ? <p role="alert" className="alert-box error">{error}</p> : null;
   const kitText = kit && ring ? [
     'Suite Emergency Kit', ring.issuer, 'Account: ' + username, '', kit.code, '',
-    'Keep this somewhere safe. To regain access, sign in to KyIdentity and open Settings → Suite keyring.',
+    `Keep this somewhere safe. To regain access, sign in to ${names.account} and open Settings → Suite keyring.`,
     'Anyone with this kit and access to your account can unlock your suite keys.', '',
   ].join('\n') : '';
 
@@ -393,7 +394,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
     </Modal>}
     {revoke && <Modal title={revoke.kind === 'prf' ? 'Revoke keyring passkey' : 'Revoke trusted browser'} onClose={() => { if (!busy) setRevoke(undefined); }}>
       <div className="modal-body">
-        <p>KyIdentity will stop delivering this wrapper. Use another trusted browser or your Emergency Kit to regain access.</p>
+        <p>{names.account} will stop delivering this wrapper. Use another trusted browser or your Emergency Kit to regain access.</p>
         {feedback}
         <div className="modal-footer"><button type="button" className="primary-btn danger" disabled={busy} onClick={() => void run(() => revokeWrapper(revoke))}>Revoke access</button></div>
       </div>

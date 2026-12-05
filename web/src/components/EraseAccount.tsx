@@ -6,6 +6,7 @@ import { Application, User } from '../types';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
+import { names } from '../brand';
 
 export interface EraseScope { holder: boolean; otherMembers: number }
 
@@ -101,7 +102,7 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
     } catch (err) {
       if (!isCancelled(err)) {
         setError(isStepUpRequired(err)
-          ? 'This needs a second factor. Add an authenticator app, a passkey or KyAuth above, then try again.'
+          ? `This needs a second factor. Add an authenticator app, a passkey or ${names.auth} above, then try again.`
           : errorMessage(err, 'Could not delete'));
       }
     } finally {

@@ -27,7 +27,7 @@ describe('licence footer', () => {
   it('is the shared About dialog: developer, licence, full text and an outlined Close', () => {
     const html = renderToStaticMarkup(<LicenseFooter />);
     expect(html).toContain('<dialog class="ky-about" aria-label="About KyIdentity"');
-    expect(html).toContain('Developed by Busnes.app');
+    expect(html).toContain('Built on Ky Technologies.');
     expect(html).toContain(`© ${year} · Licensed under the MIT License`);
     expect(html).toContain('Copyright (c) 2026 Busnes.app');
     expect(html).toContain('<button type="button" class="ky-about-close">Close</button>');

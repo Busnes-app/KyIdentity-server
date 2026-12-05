@@ -37,6 +37,7 @@ import type {
   User,
 } from './types';
 import type { BeginLogin, BeginRegistration } from './webauthn';
+import { names } from './brand';
 
 function fail(what: string): never {
   throw new Error(`expected ${what}`);
@@ -527,7 +528,7 @@ export function parseBackupStatus(value: unknown): BackupStatus {
       : [],
     localError: optStr(o, 'local_error'),
     members: Array.isArray(o.members) ? strArray(o.members) : [],
-    app_name: optStr(o, 'app_name') ?? 'KySignOn',
+    app_name: optStr(o, 'app_name') ?? names.account,
     app_version: optStr(o, 'app_version') ?? '',
   };
 }
