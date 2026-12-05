@@ -155,10 +155,10 @@ receipts), so few reports are expected. Production email readiness no longer wai
   the same event in Twilio's Console: the same address, a mail Krotri actually sent, and a
   matching time. Only then do they add the address to Twilio's suppression list. A report
   with no matching Console record is ignored.
-- Before suppressing a user's verified email contact, a second person checks the Console
-  record too, because a suppressed contact silently stops getting verification, recovery and
-  security notices. Each suppression is noted with its Console record, so a wrong one can be
-  found and removed.
+- Each suppression is noted with its Console record, so a wrong one can be found and
+  removed. Suppressing a user's verified email contact stops their verification, recovery and
+  security notices, so the operator double-checks the Console record first. (Owner, 5 Dec:
+  one operator for now, so there is no second-person check.)
 - If a report looks like abuse, the operator checks the account in KyIdentity's own records,
   never from the mail's content. Any change to the account goes through the normal
   identity-checked support process.
@@ -173,10 +173,9 @@ Twilio Console, and make sure that mailbox exists and is read.
 If a supported webhook is selected later, validate Twilio's standard request signature
 before effects.
 
-Use a **separate Email API key**, never the Verify key. The reviewed restricted-key
-permission documentation does not establish an Email-only permission name. The owner must
-confirm the available scope with Twilio/Console before provisioning; this guide invents no
-scope and does not authorize an account-wide replacement key.
+Use the **restricted Twilio Email API key** that KyIdentity shares with billing: it can
+send mail and has no account read (owner, 5 Dec). Never use the Verify key, a Standard key or
+an account-wide replacement key. Each service mounts its own copy of the key files.
 
 ## Network and qualification
 
