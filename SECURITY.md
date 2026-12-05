@@ -41,21 +41,22 @@ Read these before deploying or relying on specific features.
 ### Planned hosted recovery providers (not enabled)
 
 The [hosted recovery contract](docs/superpowers/specs/2026-11-30-hosted-onboarding-recovery-design.md#delivery-and-limits)
-selects Mailgun EU SMTP for system email and Twilio Verify SMS for the US plus a
-configured, individually qualified EU-country allowlist. **Twilio processes EU
-phone numbers and verification traffic in US1; SMS is not EU-only processing.**
-The customer must see this before choosing SMS. Twilio sees the number and code;
-Mailgun sees email recipients and contents. Neither provider's region label
-promises EU confinement of all account/support/billing records.
+selects SendGrid SMTP for system email and Twilio Verify SMS with deployment-owned
+launch destinations US, DE, AT, NL and IE; France is excluded pending separate
+approval. **Twilio processes EU phone numbers and verification traffic in US1;
+SMS is not EU-only processing.** The customer must see this before choosing SMS.
+Twilio sees the number and code; SendGrid sees email recipients and contents.
+The SendGrid SMTP selection makes no EU-only or home-cell residency guarantee.
 
 The proposed Verify `customCode` adapter leaves five-minute expiry, five attempts,
 purpose/contact-version binding and atomic consumption in KyIdentity. Provider
 `approved` or delivery callbacks cannot authorize a reset, verify a contact or
 remove MFA. Intercepted/provider-disclosed codes and SIM swaps remain risks;
 local budgets and Fraud Guard Max are not guarantees of delivery or zero fraud.
-Mailgun webhook authentication, replay protection and exact local attribution
-must precede any delivery-policy effect; its timestamp/token signature does not
-independently cover event-body fields.
+SendGrid Event Webhook signature verification using the configured public key,
+freshness, replay protection and exact local attribution must precede any
+delivery-policy effect. Verify the timestamp and original body bytes, not
+reserialized JSON; callbacks never grant recovery authority.
 
 These are design requirements, not implemented-adapter or live-delivery claims.
 Verify cannot deliver arbitrary security notices: SMS enablement remains held
