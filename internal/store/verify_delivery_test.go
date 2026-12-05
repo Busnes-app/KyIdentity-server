@@ -119,6 +119,11 @@ func TestRecoveryDeliveryProblemsRaiseAnOperatorAlert(t *testing.T) {
 		t.Fatal(err)
 	}
 	evaluate(t, s)
+	if _, ok := openAlerts(t, s)["recovery_outage/install"]; ok {
+		t.Fatal("a send still in flight raised the alert")
+	}
+	mustExec(t, s, `UPDATE recovery_sends SET at=at-331`)
+	evaluate(t, s)
 	if _, ok := openAlerts(t, s)["recovery_outage/install"]; !ok {
 		t.Fatal("unknown provider outcome was invisible")
 	}

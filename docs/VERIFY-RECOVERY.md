@@ -95,7 +95,8 @@ replica restarts. Explicit 4xx refusals, including 429, allow a later attempt on
 backoff and another reservation. Attempt-specific completion prevents a duplicate or late
 result from releasing a newer attempt. Expired, retired and spent proofs are not sent.
 
-The `recovery_outage` platform alert opens for recent refused/uncertain sends, a delivery
+The `recovery_outage` platform alert opens for recent refused sends, uncertain sends older than
+five and a half minutes (so a send still in flight never raises it), a delivery
 backlog older than five minutes, or 80 SMS/Voice reservations in the UTC day. It contains
 no number or code. Inspect the provider's billing and delivery state; do not clear a fence
 or resubmit an uncertain delivery merely because no receipt arrived. There is no automatic

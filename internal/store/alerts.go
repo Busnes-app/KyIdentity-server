@@ -527,7 +527,9 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	const outageSQL = `status<>'disabled' AND (status='failing'
  OR EXISTS (SELECT 1 FROM account_sync_events e WHERE e.system_id=s.id AND (e.status='failed' OR (e.status='pending' AND e.attempts>=?)))
  OR EXISTS (SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=s.id AND a.recover_after<=?))`
-	const recoveryOutageSQL = `EXISTS(SELECT 1 FROM recovery_sends WHERE outcome IN ('uncertain','refused') AND at>=unixepoch()-86400)
+	// A send is uncertain while it is in flight. Its deadline is the proof's expiry, at most
+	// five minutes after the reservation, so only older uncertain rows are stuck.
+	const recoveryOutageSQL = `EXISTS(SELECT 1 FROM recovery_sends WHERE at>=unixepoch()-86400 AND (outcome='refused' OR (outcome='uncertain' AND at<=unixepoch()-330)))
  OR (SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400)>=80
  OR EXISTS(SELECT 1 FROM recovery_outbox WHERE (queued_at>0 AND queued_at<=unixepoch()-300 AND expires_at>unixepoch()) OR (notice AND expires_at<=unixepoch()))`
 	// No outage and none open: nothing to write. The transaction below decides.
