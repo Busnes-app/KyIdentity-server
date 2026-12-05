@@ -1,0 +1,170 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestExternalSendPayment(t *testing.T) {
+	s, err := New(filepath.Join(t.TempDir(), "payment.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	platformTestTokenRow(t, s)
+	o, _ := platformOrg(t, s, "external")
+	for _, id := range []string{"kypost", "kycalendar"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		app, err := s.suiteAppID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := EnableOrgAppForTest(s, OrgID{o.ID}, app, `{"external_send":"plan","external_send_since":1}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paid := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	at := paid.Unix()
+	feed := func(client string, now time.Time, since int64) []SuiteOrg {
+		t.Helper()
+		rows, err := s.Platform().suiteOrgsAt(client, since, "", 10, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	check := func(now time.Time, state string) SuiteOrg {
+		t.Helper()
+		rows := feed("kypost", now, 0)
+		if len(rows) != 1 || rows[0].ExternalSend != state {
+			t.Fatalf("at %s: %+v, want %s", now, rows, state)
+		}
+		if rows[0].ExternalSendPerHour != 10 || rows[0].ExternalRecipientsPerDay != 50 {
+			t.Fatalf("wrong outside limits: %+v", rows[0])
+		}
+		if state == "none" && rows[0].ExternalSendSince != nil || state != "none" && (rows[0].ExternalSendSince == nil || *rows[0].ExternalSendSince != at) {
+			t.Fatalf("wrong first payment: %+v", rows[0])
+		}
+		return rows[0]
+	}
+	before := check(paid.Add(time.Hour), "none")
+	patch := func(key string, rev int64, value *int64) error {
+		_, err := lifecycle(s, key, func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			next, _, err := s.Platform().PatchOrg(tx, now, testCaller, o.ID, OrgPatch{Revision: rev, FirstPaymentCompletedAt: value})
+			return next, err
+		})
+		return err
+	}
+	if err := patch("paid", 2, &at); err != nil {
+		t.Fatal(err)
+	}
+	check(paid, "ramp")
+	check(paid.Add(externalSendRamp-time.Nanosecond), "ramp")
+	check(paid.Add(externalSendRamp), "plan")
+	check(paid.Add(-time.Second), "none")
+	changes := feed("kypost", paid, before.Revision)
+	if len(changes) != 1 || changes[0].Revision <= before.Revision || changes[0].ExternalSend != "ramp" {
+		t.Fatalf("first payment not published incrementally: %+v", changes)
+	}
+	for i, value := range []int64{at + 1, at - 8*86400} {
+		if err := patch([]string{"renewal", "earlier"}[i], int64(3+i), &value); err != nil {
+			t.Fatal(err)
+		}
+		check(paid, "ramp")
+	}
+	for i, value := range []int64{0, -1, time.Now().Add(time.Hour).Unix()} {
+		if err := patch([]string{"zero", "negative", "future"}[i], 5, &value); err == nil {
+			t.Fatal("accepted invalid payment time", value)
+		}
+	}
+	if err := patch("omitted", 5, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(paid, "ramp")
+	calendar := feed("kycalendar", paid, 0)
+	if len(calendar) != 1 || calendar[0].ExternalSend != "" || calendar[0].ExternalSendSince != nil || calendar[0].ExternalSendPerHour != 0 || calendar[0].ExternalRecipientsPerDay != 0 {
+		t.Fatalf("payment leaked to another app: %+v", calendar)
+	}
+	raw, err := json.Marshal(calendar[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields["external_send"] != nil || fields["external_send_since"] != nil || fields["externalSendPerHour"] != nil || fields["externalRecipientsPerDay"] != nil {
+		t.Fatalf("payment fields on another app: %s", raw)
+	}
+}
+
+func TestExternalSendReplayOnUpgrade(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	migrations = migrations[:len(migrations)-1]
+	path := filepath.Join(t.TempDir(), "payment.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	for _, id := range []string{"kypost", "kycalendar"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := []OrgID{}
+	for _, client := range []string{"kypost", "kypost", "kycalendar"} {
+		o, err := CreateOrgForTest(s, customerKind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app, err := s.suiteAppID(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := EnableOrgAppForTest(s, o, app, `{}`); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, o)
+	}
+	var checkpoint, calendarRevision int64
+	if err := s.db.QueryRow(`SELECT MAX(revision) FROM orgs`).Scan(&checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT revision FROM orgs WHERE id=?`, ids[2].String()).Scan(&calendarRevision); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() {
+		t.Helper()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err = New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	migrations = saved
+	reopen()
+	rows, err := s.Platform().SuiteOrgs("kypost", checkpoint, "", 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("upgrade replay missing: %+v %v", rows, err)
+	}
+	for i, row := range rows {
+		if row.ID != ids[i].String() || row.Revision <= checkpoint || row.ExternalSend != "none" || row.ExternalSendSince != nil {
+			t.Fatalf("unsafe upgrade default: %+v", row)
+		}
+		checkpoint = row.Revision
+	}
+	var after int64
+	if err := s.db.QueryRow(`SELECT revision FROM orgs WHERE id=?`, ids[2].String()).Scan(&after); err != nil || after != calendarRevision {
+		t.Fatal("unrelated org replayed", after, err)
+	}
+	reopen()
+	if rows, err := s.Platform().SuiteOrgs("kypost", checkpoint, "", 10); err != nil || len(rows) != 0 {
+		t.Fatal("replay repeated", rows, err)
+	}
+}
