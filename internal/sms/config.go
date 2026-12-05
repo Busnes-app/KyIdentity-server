@@ -46,6 +46,11 @@ func (c *Config) Client() (*Verify, error) {
 	return NewVerify(c.Service, c.Key, c.secret, c.Countries.Allows)
 }
 
+// SharesKey reports whether another sender would reuse this Verify key SID or secret.
+func (c *Config) SharesKey(sid, secret string) bool {
+	return c != nil && (c.Key == sid || c.secret == secret)
+}
+
 // FingerprintValue stays in memory until the replica configuration HMAC is computed.
 func (c *Config) FingerprintValue() string {
 	if c == nil {

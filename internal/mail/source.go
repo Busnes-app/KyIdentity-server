@@ -6,18 +6,32 @@ import (
 	"io"
 	"strings"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 // Source returns the SMTP settings used for a delivery or a settings read.
 type Source func() (*Settings, error)
 
-func RuntimeSource(s store.Settings, key []byte, hosted bool, deployment string) Source {
+// A non-nil email serves every message, whatever the other arguments say.
+func RuntimeSource(s store.Settings, key []byte, hosted bool, deployment string, email *TwilioEmail) Source {
+	if email != nil {
+		settings := &Settings{From: email.from.String(), email: email}
+		return func() (*Settings, error) { return settings, nil }
+	}
 	if hosted {
 		settings, err := ParseHostedSMTP(deployment)
 		return func() (*Settings, error) { return settings, err }
 	}
 	return func() (*Settings, error) { return Load(s, key) }
+}
+
+// DeploymentEmail builds the Twilio Email sender, or nil when the deployment has none.
+func DeploymentEmail(c *config.EmailConfig) (*TwilioEmail, error) {
+	if c == nil {
+		return nil, nil
+	}
+	return NewTwilioEmail(c.KeySID, c.Secret(), c.From, nil)
 }
 
 func ParseHostedSMTP(raw string) (*Settings, error) {

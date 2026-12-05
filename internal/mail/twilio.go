@@ -6,11 +6,14 @@ import (
 	"errors"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	netmail "net/mail"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
 
 // DeliverySender submits one caller-identified delivery. Callers must durably fence its
@@ -37,6 +40,22 @@ var ErrEmailRefused = errors.New("email: submission refused")
 var emailOperationID = regexp.MustCompile(`^comms_operation_[0-7][a-hjkmnpqrstv-z0-9]{25,34}$`)
 var emailDeliveryID = regexp.MustCompile(`^[a-zA-Z0-9._~-]{1,128}$`)
 var emailKeyID = regexp.MustCompile(`^SK[a-fA-F0-9]{32}$`)
+
+// submitOnce sends one message under a fresh delivery ID, the only submission it ever gets.
+// The log names the delivery and the operation, never a contact.
+func submitOnce(d DeliverySender, to, subject, body string) error {
+	id, err := crypto.GenerateRandomHex(16)
+	if err != nil {
+		return err
+	}
+	sub, err := d.Submit(context.Background(), Delivery{ID: id, To: to, Subject: subject, Body: body})
+	if err != nil {
+		log.Printf("email: delivery %s: %v", id, err)
+		return err
+	}
+	log.Printf("email: delivery %s accepted as %s", id, sub.OperationID)
+	return nil
+}
 
 // TwilioEmail is the native REST boundary, not SendGrid or SMTP. It has no send retry loop.
 type TwilioEmail struct {

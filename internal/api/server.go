@@ -66,6 +66,8 @@ type Server struct {
 	verify  *sms.Verify
 	// recoveryMail is the recovery queue's mail sender; nil when mail is not configured.
 	recoveryMail func() (func(to, subject, body string) error, error)
+	// email, when set, sends the recovery queue's mail through Twilio Email, fenced per message.
+	email mail.DeliverySender
 	// hosted selects Krotri display copy on the guided page; it follows the build tag.
 	hosted bool
 }
@@ -95,12 +97,19 @@ func NewServer(
 		audit:       auditLogger,
 		middleware:  mm,
 		staticFS:    staticFS,
-		mailSource:  mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP),
 		work:        newBackupWork(),
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
 		hosted:      config.HostedBuild,
 	}
 
+	email, err := mail.DeploymentEmail(cfg.Email)
+	if err != nil {
+		panic("invalid Twilio Email configuration")
+	}
+	srv.mailSource = mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email)
+	if email != nil {
+		srv.email = email
+	}
 	srv.recoveryMail = func() (func(to, subject, body string) error, error) {
 		settings, err := srv.mailSource()
 		if err != nil || settings == nil {
