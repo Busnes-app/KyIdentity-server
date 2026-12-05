@@ -6,6 +6,8 @@
 
 ### Changes
 
+- **Unknown `/api/` paths answer a JSON 404 (audit R4).** A `GET` to an API path with no route, or to a route that takes another method, used to return the sign-in page with 200. It now returns `404 {"error":"not_found"}`. Pages outside `/api/` are unchanged.
+
 - **KyPost learns when a hosted organisation first paid (schema version 38).** Billing reports a verified completed-payment timestamp through the existing private org create or update. It is stored once and published only to KyPost as top-level `external_send` and `external_send_since`: no outside sending before payment, a seven-day 10-message/hour and 50-recipient/day ramp, then outside ceilings of 10/50 (Personal, Couple and Family) or 30/200 per Business seat. These separate top-level outside ceilings leave Krotri-to-Krotri limits unchanged. Every member shares the payment fact. Krotri mail and receiving are unaffected; KyPost enforces the limits. Existing orgs are replayed without guessing payment history, so old or missing signals fail closed. Self-hosted behavior is unchanged. [Wire and rollout order](docs/SUITE-DIRECTORY.md#external-mail-after-first-payment-hosted-only).
 
 - **The guided signup page walks every step (build C).** `/onboarding` now goes from the OPAQUE password to the recovery contact and its code, a passkey or KyAuth, and the Emergency Kit, then says the trial has started. The kit is checked in the browser: the typed key must reopen the recovery wrapper before anything is posted. The hosted build shows Krotri copy (`GET /api/onboarding/brand`, which follows the build tag). `web/e2e/guided-browser.mjs` runs the whole journey in headless Chrome with a virtual WebAuthn authenticator, for Ky and Krotri copy, and CI keeps its desktop and phone screenshots.

@@ -648,6 +648,10 @@ func (s *Server) routes() *http.ServeMux {
 		_, _ = w.Write([]byte(defaultIndexHTML))
 	}
 	mux.HandleFunc("GET /", serveFrontend)
+	// An unknown API path is a JSON 404, never the sign-in page with 200 (audit R4).
+	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
+		writeAPIError(w, http.StatusNotFound, "not_found", "")
+	})
 	mux.HandleFunc("GET /onboarding", func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Tenancy != "multi" {
 			http.NotFound(w, r)
