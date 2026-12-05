@@ -64,6 +64,8 @@ type Server struct {
 	smsSink *sms.Sink
 	// recoveryMail is the recovery queue's mail sender; nil when mail is not configured.
 	recoveryMail func() (func(to, subject, body string) error, error)
+	// hosted selects Krotri display copy on the guided page; it follows the build tag.
+	hosted bool
 }
 
 func NewServer(
@@ -94,6 +96,7 @@ func NewServer(
 		mailSource:  mail.RuntimeSource(s, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP),
 		work:        newBackupWork(),
 		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
+		hosted:      config.HostedBuild,
 	}
 
 	srv.recoveryMail = func() (func(to, subject, body string) error, error) {

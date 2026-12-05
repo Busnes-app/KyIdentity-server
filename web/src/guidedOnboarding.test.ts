@@ -1,21 +1,29 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkGuidedSetup } from './components/GuidedOnboarding';
+import { checkGuidedSetup, guided, sealCheckedRecovery } from './guidedAPI';
+import { formatRecoveryKey, importKeyringSecret, newKeyringSecret, parseRecoveryKey, unwrapRoot } from './keyringCrypto';
 
-const source = readFileSync(new URL('./components/GuidedOnboarding.tsx', import.meta.url), 'utf8')
-  .replace(/^\s*\/\/.*$/gm, '');
+const strip = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+const page = strip('./components/GuidedOnboarding.tsx');
+const client = strip('./guidedAPI.ts');
 
-// OPAQUE: no server ever receives a password. The guided page itself collects and sends
-// nothing; its password step is the OPAQUE registration form under the onboarding grant.
+const status = {
+  state: 'setting_up', csrfToken: 'c1', sms: true, issuer: 'https://id.example.test',
+  steps: { address: 'ada@mail.example.test', recovery: false, factor: false, deadline: 1, user_id: 'u1', org_id: 'o1' },
+};
+
+// OPAQUE: no server ever receives a password. The page sends nothing itself, and the guided
+// client has no password field; the password step is the OPAQUE form under the grant.
 describe('GuidedOnboarding', () => {
-  it('has no password input and sends nothing', () => {
-    expect(source).not.toMatch(/type=["']password["']/);
-    expect(source).not.toMatch(/method:|body:|fetch\(/);
-    expect(source).not.toMatch(/\bpassword\s*[:,}]/i);
+  it('has no password input, and only the guided client sends', () => {
+    expect(page).not.toMatch(/type=["']password["']/);
+    expect(page).not.toMatch(/method:|body:|fetch\(/);
+    expect(page).not.toMatch(/\bpassword\s*[:,}]/i);
+    expect(client).not.toMatch(/pass(word|phrase)/i);
   });
 
   it('sets the password through OPAQUE registration under the grant', () => {
-    expect(source).toContain('<AccountLinkView kind="onboarding_grant" token={grant}');
+    expect(page).toContain('<AccountLinkView kind="onboarding_grant" token={grant}');
     const form = readFileSync(new URL('./components/AccountLinkView.tsx', import.meta.url), 'utf8');
     expect(form).toContain('opaqueRegister(password');
     expect(form).not.toMatch(/JSON\.stringify\(\{[^}]*\bpassword\b/);
@@ -30,27 +38,65 @@ describe('guided setup status', () => {
       .mockResolvedValueOnce(Response.json({}, { status: 503 }))
       .mockRejectedValueOnce(new TypeError('Network error'))
       .mockResolvedValueOnce(Response.json({ state: 'unknown' }))
-      .mockResolvedValueOnce(Response.json({ state: 'setting_up' }));
+      .mockResolvedValueOnce(Response.json(status));
     vi.stubGlobal('fetch', request);
 
     for (let i = 0; i < 3; i++) expect(await checkGuidedSetup()).toBe('unavailable');
-    expect(await checkGuidedSetup()).toBe('setting_up');
+    expect(await checkGuidedSetup()).toEqual({ address: 'ada@mail.example.test', recovery: false, factor: false, sms: true,
+      ring: { issuer: 'https://id.example.test', org_id: 'o1', user_id: 'u1' } });
     expect(request).toHaveBeenCalledTimes(4);
     for (const [url, options] of request.mock.calls) {
       expect(url).toBe('/api/onboarding/status');
       expect(options?.credentials).toBe('same-origin');
-      expect(options?.method ?? 'GET').toBe('GET');
+      expect(options?.method).toBe('GET');
       expect(options?.body).toBeUndefined();
     }
   });
 
   it('shows expiry only when the server explicitly rejects the setup credential', async () => {
-    vi.stubGlobal('window', new EventTarget());
     vi.stubGlobal('fetch', vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({}, { status: 401 }))
       .mockResolvedValueOnce(Response.json({ error: 'invalid_setup' }, { status: 401 })));
 
     expect(await checkGuidedSetup()).toBe('unavailable');
     expect(await checkGuidedSetup()).toBe('expired');
+  });
+});
+
+describe('guided steps', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('sends each step with the token the previous answer rotated in, and no user handle', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(Response.json({ completed: false, csrfToken: 'c2' }))
+      .mockResolvedValueOnce(Response.json({ completed: true }));
+    vi.stubGlobal('fetch', request);
+
+    await checkGuidedSetup();
+    expect(await guided.verifyCode('123456')).toBe(false);
+    expect(await guided.assertFinish({ credentialId: 'a', authenticatorData: 'b', clientDataJSON: 'c', signature: 'd', userHandle: 'u1' })).toBe(true);
+    const [, verify, assert] = request.mock.calls;
+    expect(new Headers(verify[1]?.headers).get('X-CSRF-Token')).toBe('c1');
+    expect(new Headers(assert[1]?.headers).get('X-CSRF-Token')).toBe('c2');
+    expect(JSON.parse(String(assert[1]?.body))).toEqual({ credentialId: 'a', authenticatorData: 'b', clientDataJSON: 'c', signature: 'd' });
+  });
+});
+
+describe('Emergency Kit check', () => {
+  const context = { issuer: 'https://id.example.test', org_id: 'o1', user_id: 'u1', keyring_version: '26142ca4-a93c-4dc3-b314-dad35b7fb82f' };
+  const kit = formatRecoveryKey(newKeyringSecret());
+
+  it('refuses a key that is not the kit', async () => {
+    const other = formatRecoveryKey(newKeyringSecret());
+    await expect(sealCheckedRecovery(context, kit, other, newKeyringSecret())).rejects.toThrow(/does not match/);
+    await expect(sealCheckedRecovery(context, kit, 'KYR1-nope', newKeyringSecret())).rejects.toThrow();
+  });
+
+  it('seals the root so the kit opens it', async () => {
+    const root = newKeyringSecret();
+    const w = await sealCheckedRecovery(context, kit, kit.toLowerCase(), root);
+    const opened = await unwrapRoot({ context, id: w.id, kind: 'recovery' }, await importKeyringSecret(parseRecoveryKey(kit)), w.sealed);
+    expect(opened).toEqual(root);
   });
 });

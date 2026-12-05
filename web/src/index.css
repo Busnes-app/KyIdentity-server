@@ -1012,6 +1012,9 @@ dialog.modal-backdrop::backdrop {
 /* Sign-in frame: product parts inside the shared ky-auth card. */
 .ky-auth-step { display: grid; gap: var(--ky-space-3); }
 .ky-auth-note { margin: 0; color: var(--ink); font-size: var(--ky-type-meta); line-height: 1.5; }
+.ky-auth-footer { text-align: center; }
+.ky-auth-card fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: var(--ky-space-2); }
+.ky-auth-card fieldset label { display: flex; gap: var(--ky-space-2); align-items: center; }
 .ky-auth-card > .alert-box { margin: 0; }
 .ky-auth-field > input.ky-code-input { font-family: var(--font-mono); font-size: 1.25rem; letter-spacing: 0.12em; text-align: center; }
 .ky-auth-submit .spin { width: 16px; height: 16px; }

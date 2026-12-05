@@ -34,6 +34,9 @@ const (
 
 func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
 	g := guidedHandler{s: s, wh: wh}
+	mux.HandleFunc("GET /api/onboarding/brand", func(w http.ResponseWriter, _ *http.Request) {
+		writePlatformJSON(w, http.StatusOK, map[string]bool{"hosted": s.hosted})
+	})
 	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(g.status)))
 	step := s.middleware.RateLimit("guided_step", 30, 0.5)
 	for path, fn := range map[string]func(http.ResponseWriter, *http.Request, string, *store.GuidedState){
