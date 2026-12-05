@@ -72,6 +72,23 @@ func TestSprayedPasswordGuessesNeverYieldPasswordOnlySession(t *testing.T) {
 			t.Fatal("a session cookie was set")
 		}
 	}
+
+	// The sprayer already learned the password at login/start, so waiting out the window
+	// and housekeeping must not bring back a password-only session.
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE login_failures SET last_failure_at=? WHERE user_id=?`, time.Now().UTC().Add(-2*store.LockoutDuration), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteExpiredLoginFailures(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, later := powGuess(t, srv, "2001:db8:fffe:1::1", u.Username, pass); later.Code != http.StatusForbidden || !strings.Contains(later.Body.String(), "second_factor_required") {
+		t.Fatalf("right password after the window: %d %s, want 403 second_factor_required", later.Code, later.Body.String())
+	}
 }
 
 // The account-wide counter asks for a second factor; it never locks, enrolled factors still

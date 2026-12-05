@@ -122,7 +122,7 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		}
 		if attempts == 0 {
 			reason = "account_locked"
-		} else if _, err := h.store.RecordFailedLogin(user.ID, store.AccountWideSource); err != nil {
+		} else if err := h.store.RecordAccountWideFailure(user.ID); err != nil {
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 			return
 		}
@@ -217,9 +217,10 @@ func (h *AuthHandler) releasePasswordAttempt(r *http.Request, userID string) {
 }
 
 // passwordAlone reports whether a proven password may sign in without a second factor. It
-// answers and returns false while the account is under a password attack from many
-// addresses (store.AccountWideFailures): the owner then needs a second factor, a passkey
-// sign-in or account recovery, never just the password. It never locks the account.
+// answers and returns false once the account has met a password attack from many
+// addresses (store.AccountWideFailures), until a reset: the owner then needs a second
+// factor, a passkey sign-in or account recovery, never just the password. It never
+// locks the account.
 func (h *AuthHandler) passwordAlone(w http.ResponseWriter, r *http.Request, user *store.User) bool {
 	hit, err := h.store.PasswordUnderAttack(user.ID)
 	if err != nil {
