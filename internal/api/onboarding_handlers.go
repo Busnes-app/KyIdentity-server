@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
@@ -31,6 +32,7 @@ type OnboardingHandler struct {
 	encryptionKey []byte
 	mailSource    mail.Source
 	multiTenant   bool
+	background    sync.WaitGroup // forgot-password work after the answer; tests wait on it
 }
 
 func NewOnboardingHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, issuerURL string, encryptionKey []byte) *OnboardingHandler {
@@ -148,8 +150,9 @@ func (h *OnboardingHandler) invalidLink(w http.ResponseWriter, r *http.Request, 
 	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
 }
 
-// Forgot starts a reset: POST /api/auth/password/forgot. The answer never says whether
-// the account exists or mail is configured; per-IP and per-account limits bound abuse.
+// Forgot starts a reset: POST /api/auth/password/forgot. The answer is written before any
+// lookup, so neither it nor its timing says whether the account exists, has a verified
+// address or mail is configured (audit U1-3); per-IP and per-account limits bound abuse.
 func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Identifier string `json:"identifier"`
@@ -159,62 +162,58 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}
-	generic := func() { writeGroupJSON(w, map[string]any{"success": true}) }
-	id := strings.TrimSpace(req.Identifier)
+	writeGroupJSON(w, map[string]any{"success": true})
+	id, ip, ua := strings.TrimSpace(req.Identifier), h.middleware.ClientIP(r), r.UserAgent()
+	h.background.Add(1)
+	goDB(r.Context(), func() {
+		defer h.background.Done()
+		h.forgot(id, ip, ua)
+	})
+}
+
+func (h *OnboardingHandler) forgot(id, ip, ua string) {
 	u, err := h.store.GetUserByUsername(id)
 	if err == nil && u == nil && strings.Contains(id, "@") {
 		u, err = h.store.GetUserByEmail(id)
 	}
 	if err != nil {
-		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		log.Printf("password reset lookup: %v", err)
 		return
 	}
 	if u == nil || u.Status != "active" || u.Pending {
-		generic()
 		return
 	}
 	if !h.middleware.allowRateLimit("reset:"+u.ID, 3, 1.0/3600) {
-		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "rate_limited"})
-		generic()
+		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "rate_limited"})
 		return
 	}
 	// Only a proven address may receive a reset: an unverified one may belong to whoever
 	// typed it in, or to an upstream that renamed the account.
 	if u.EmailVerifiedAt == nil {
-		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "email_unverified"})
-		generic()
+		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "email_unverified"})
 		return
 	}
 	// An address on a domain a customer org has bound is mail Krotri hosts or hosted: whoever
 	// holds that binding can read it, so it never receives a reset.
 	if hosted, err := h.store.EmailOnCustomDomain(u.Email); err != nil || hosted {
-		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "custom_domain"})
-		generic()
+		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "custom_domain"})
 		return
 	}
 	settings, err := h.mailSource()
 	if err != nil || settings == nil {
-		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "mail_not_configured"})
-		generic()
+		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"reason": "mail_not_configured"})
 		return
 	}
-	pending := h.audit.Prepare("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"delivery": "email"})
+	pending := h.audit.Prepare("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "success", map[string]any{"delivery": "email"})
 	raw, err := h.store.Org(u.Org()).IssueAccountToken(u.ID, "reset", "email", ResetTTL, pending.Row)
 	if err != nil {
 		log.Printf("password reset for %s: %v", u.ID, err)
-		generic()
 		return
 	}
 	pending.Committed()
-	// The answer goes out before the relay is contacted, so response time is the same
-	// for an account that exists and one that does not.
-	generic()
-	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	goDB(r.Context(), func() {
-		if err := settings.Send(u.Email, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
-			h.audit.Observe("auth.password_reset_delivery", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
-		}
-	})
+	if err := settings.Send(u.Email, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
+		h.audit.Observe("auth.password_reset_delivery", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
+	}
 }
 
 // ResendActivation is the self-service activation resend (tenancy design, "Self-service

@@ -357,7 +357,7 @@ var preOrgCallers = map[string]string{
 	"internal/api/legacy_handlers.go:AuthHandler.LegacyUpgrade":                  "legacy sign-in: the account a sealed upgrade ticket names",
 	"internal/api/legacy_handlers.go:AuthHandler.LegacyVerify":                   "legacy sign-in: the account a sealed upgrade ticket names",
 	"internal/api/auth_handlers.go:AuthHandler.resolveMFAToken":                  "the user an MFA token names",
-	"internal/api/onboarding_handlers.go:OnboardingHandler.Forgot":               "forgot-password",
+	"internal/api/onboarding_handlers.go:OnboardingHandler.forgot":               "forgot-password",
 	"internal/api/keyring.go:keyringHandler.appForToken":                         "org binding for the subject from a verified keyring access token",
 	"internal/api/middleware.go:MiddlewareManager.authenticate":                  "the user a session names",
 	"internal/api/suite_handlers.go:SuiteHandler.Apps":                           "a suite call's sub; its org picks a regioned app's home-region URL",

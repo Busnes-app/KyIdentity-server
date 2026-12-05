@@ -263,6 +263,11 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 	grant := &store.StepUpToken{ID: uuid.NewString(), UserID: user.ID, SessionID: sess.ID, TokenHash: crypto.HashSHA256(raw), Operation: req.Operation, FactorMethod: req.Method, ExpiresAt: expires}
 	switch req.Method {
 	case "totp", "recovery":
+		att, ok := h.reserveStepUpFactor(w, r, req.Operation)
+		if !ok {
+			return
+		}
+		defer att.settle()
 		if req.Method == "totp" {
 			valid, err = h.mfaEngine.VerifyUserTOTP(user.ID, req.Code)
 		} else {
@@ -273,6 +278,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 			return
 		}
 		if !valid {
+			att.failed = true
 			h.stepUpFailure(w, r, "bad_second_factor")
 			return
 		}
@@ -384,11 +390,17 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		http.Error(w, `{"error":"push_denied","error_description":"Approval was denied or expired; restart re-authentication"}`, 400)
 		return
 	case "webauthn":
+		att, ok := h.reserveStepUpFactor(w, r, c.Operation)
+		if !ok {
+			return
+		}
+		defer att.settle()
 		if err := wh.verifyStepUpAssertion(user.ID, c.Proof, req.Assertion, !user.HasPassword); err != nil {
 			if err := h.store.FailStepUpChallenge(c.TokenHash); err != nil {
 				stepUpInternalError(w)
 				return
 			}
+			att.failed = true
 			h.stepUpFailure(w, r, "bad_second_factor")
 			return
 		}
@@ -457,15 +469,28 @@ func (h *AuthHandler) stepUpLocked(w http.ResponseWriter, r *http.Request, opera
 	http.Error(w, `{"error":"account_locked"}`, 429)
 }
 
+// reserveStepUpFactor counts a step-up second factor against the account from every
+// address before it is checked, as sign-in does (factorAttempt): check and count are one
+// statement, so concurrent guesses cannot all pass a lockout none has filled (audit U1-2).
+// A wrong second factor comes from someone who passed the password, so it counts for the
+// account from every address. Defer settle; set failed when the proof is wrong.
+func (h *AuthHandler) reserveStepUpFactor(w http.ResponseWriter, r *http.Request, operation string) (*factorAttempt, bool) {
+	user := GetUserFromContext(r.Context())
+	failures, err := h.store.ReserveFailedLogin(user.ID, "")
+	if err != nil {
+		stepUpInternalError(w)
+		return nil, false
+	}
+	if failures == 0 {
+		h.stepUpLocked(w, r, operation)
+		return nil, false
+	}
+	return &factorAttempt{h: h, userID: user.ID, failures: failures}, true
+}
+
+// stepUpFailure answers a wrong step-up second factor; reserveStepUpFactor already counted it.
 func (h *AuthHandler) stepUpFailure(w http.ResponseWriter, r *http.Request, reason string) {
 	user := GetUserFromContext(r.Context())
-	// A wrong second factor comes from someone who passed the password, so it counts for
-	// the account from every address, as at sign-in; a wrong password counts per address.
-	source := h.middleware.rateLimitIP(r)
-	if reason == "bad_second_factor" {
-		source = ""
-	}
-	_, _ = h.store.RecordFailedLogin(user.ID, source)
 	h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": reason})
 	http.Error(w, `{"error":"invalid_credentials","error_description":"Re-authentication failed"}`, 401)
 }

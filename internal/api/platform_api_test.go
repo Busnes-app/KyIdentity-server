@@ -538,6 +538,7 @@ func TestPlatformSuspensionSignIn(t *testing.T) {
 	if rr := anonPost(t, ps.srv, "/api/auth/password/forgot", map[string]string{"identifier": u.Username}); rr.Code != 200 {
 		t.Fatalf("forgot: %d", rr.Code)
 	}
+	ps.srv.onboarding.background.Wait()
 	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
