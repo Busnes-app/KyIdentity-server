@@ -185,3 +185,34 @@ func TestVoiceQueuedBeforeUTCMidnightIsNotBlockedByItsOwnReservation(t *testing.
 		t.Fatalf("another proof's call to the same number bypassed the voice cap: %v", err)
 	}
 }
+
+// An undelivered notice past its deadline alerts for seven days, then the purge removes it
+// and the alert resolves.
+func TestHeldNoticeAlertsThenClears(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	m := queuedVerify(t, s, "held", false)
+	mustExec(t, s, `UPDATE recovery_sends SET outcome='accepted'`)
+	hold := func(expired time.Duration) {
+		t.Helper()
+		mustExec(t, s, `UPDATE recovery_outbox SET notice=TRUE,queued_at=0,expires_at=? WHERE id=?`, time.Now().Add(-expired).Unix(), m.ID)
+		if err := s.DeleteExpiredRecoveryRows(); err != nil {
+			t.Fatal(err)
+		}
+		evaluate(t, s)
+	}
+	hold(time.Hour)
+	if _, ok := openAlerts(t, s)["recovery_outage/install"]; !ok {
+		t.Fatal("an expired notice was invisible")
+	}
+	if count(t, s, `SELECT COUNT(*) FROM recovery_outbox`) != 1 {
+		t.Fatal("a held notice was purged inside its alert window")
+	}
+	hold(8 * 24 * time.Hour)
+	if count(t, s, `SELECT COUNT(*) FROM recovery_outbox`) != 0 {
+		t.Fatal("a held notice outlived its alert window")
+	}
+	if _, ok := openAlerts(t, s)["recovery_outage/install"]; ok {
+		t.Fatal("the alert stayed open after the purge")
+	}
+}

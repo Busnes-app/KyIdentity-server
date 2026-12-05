@@ -113,8 +113,10 @@ this policy (for example by the development sink) is retired, not sent, once Ver
 The reset commits its audit and email notice queue atomically. Settings → Account displays
 the account's last committed guided reset notice, bounded by the configured audit retention.
 A failed email notice remains queued within its seven-day delivery lifetime and a prolonged
-backlog alerts operators. After that deadline it is held, not sent or silently deleted;
-its encrypted payload and failure alert remain for operator reconciliation or account erasure. No password or reset token is included. The current build has no
+backlog alerts operators. After that deadline it is held, not sent. The held notice keeps the
+`recovery_outage` alert open for seven more days for operator reconciliation, then the
+expiry purge deletes it and the alert resolves. The in-account notice is unaffected. No
+password or reset token is included. The current build has no
 post-onboarding recovery-contact editor; this policy does not claim that future editor or
 its step-up/replacement workflow is implemented.
 

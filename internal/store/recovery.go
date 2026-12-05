@@ -612,6 +612,11 @@ func (s *Store) DeleteExpiredRecoveryRows() error {
 	if _, err := s.db.Exec(`DELETE FROM recovery_sends WHERE at<?`, now.Add(-2*recoveryDay).Unix()); err != nil {
 		return err
 	}
+	// Held notices that never reached a mailbox alerted operators for seven days after
+	// expiry. The account's own security notice remains; the queued copy goes.
+	if _, err := s.db.Exec(`DELETE FROM recovery_outbox WHERE notice AND expires_at<=?`, now.Add(-7*recoveryDay).Unix()); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM recovery_proofs WHERE expires_at<=?`, now.Unix())
 	return err
 }

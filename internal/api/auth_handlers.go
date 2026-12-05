@@ -910,10 +910,11 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	// The security notice is optional display data: a failed lookup omits it, never /me.
 	notice, err := h.store.Org(user.Org()).RecoveryNotice(user.ID)
 	if err != nil {
-		stepUpInternalError(w)
-		return
+		log.Print("me: cannot read the account security notice")
+		notice = ""
 	}
 	response := map[string]any{
 		"access":                        access,
