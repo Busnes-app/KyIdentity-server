@@ -146,13 +146,23 @@ establish an authenticated complaint feed.
 sends only system mail that the user triggers (verification, recovery, security notices,
 receipts), so few reports are expected. Production email readiness no longer waits on this.
 
-- Twilio forwards bounce and spam reports by email to `abuse@krotri.com`.
-- A person reads that mailbox once a day. For a hard bounce or a complaint, they add the
-  address to Twilio's suppression list in the Console, and check the account if it looks
-  like abuse.
+- Twilio forwards bounce and spam reports by email to `abuse@krotri.com`. Anyone can mail
+  that address, so a forwarded report is only a pointer to where to look.
+- A person reads that mailbox once a day. For a hard bounce or a complaint, they first find
+  the same event in Twilio's Console: the same address, a mail Krotri actually sent, and a
+  matching time. Only then do they add the address to Twilio's suppression list. A report
+  with no matching Console record is ignored.
+- Before suppressing a user's verified email contact, a second person checks the Console
+  record too, because a suppressed contact silently stops getting verification, recovery and
+  security notices. Each suppression is noted with its Console record, so a wrong one can be
+  found and removed.
+- If a report looks like abuse, the operator checks the account in KyIdentity's own records,
+  never from the mail's content. Any change to the account goes through the normal
+  identity-checked support process.
 - KyIdentity and billing act on nothing automatically: no webhook, no polling of reports.
-  Forwarded mail is never authority to suppress a contact or change an account, and no
-  privileged feedback callback is introduced.
+  Forwarded mail alone is never authority, for systems or people, to suppress a contact or
+  change an account; Twilio's Console record is. No privileged feedback callback is
+  introduced.
 
 Owner steps: set `abuse@krotri.com` as the bounce and spam-report forwarding address in the
 Twilio Console, and make sure that mailbox exists and is read.
