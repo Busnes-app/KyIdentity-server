@@ -141,7 +141,7 @@ for (const hosted of [false, true]) {
   await p.waitFor(`!!document.querySelector('#new-password')`, 'the password form');
   // The brand answer arrives after the form; Ky copy must never turn into Krotri.
   const heading = `document.querySelector('.ky-auth-brand h1').textContent === ${JSON.stringify(hosted ? 'Krotri' : 'KyIdentity')}
-    && document.body.innerText.replace(/\u00a0/g, ' ').includes('Krotri is operated by busnes.app LLC') === ${hosted}`;
+    && document.body.innerText.replace(/\u00a0/g, ' ').includes('Krotri, built on Ky Technologies') === ${hosted}`;
   await p.waitFor(heading, 'the heading').catch(() => {});
   await sleep(500);
   check(`${brand}: the heading follows the build`, await p.evaluate(heading));
