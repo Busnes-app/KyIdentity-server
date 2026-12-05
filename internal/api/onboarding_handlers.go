@@ -37,7 +37,7 @@ type OnboardingHandler struct {
 
 func NewOnboardingHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, issuerURL string, encryptionKey []byte) *OnboardingHandler {
 	return &OnboardingHandler{store: s, audit: audit, middleware: mm, issuerURL: issuerURL, encryptionKey: encryptionKey,
-		mailSource: mail.RuntimeSource(s, encryptionKey, false, "")}
+		mailSource: mail.RuntimeSource(s, encryptionKey, false, "", nil)}
 }
 
 func (h *OnboardingHandler) link(kind, raw string) string {

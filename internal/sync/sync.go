@@ -49,7 +49,7 @@ func (e *Engine) SetMailSource(source mail.Source) { e.mailSource = source }
 func NewEngine(s *store.Store, encryptionKey []byte) *Engine {
 	return &Engine{
 		store:         s,
-		mailSource:    mail.RuntimeSource(s, encryptionKey, false, ""),
+		mailSource:    mail.RuntimeSource(s, encryptionKey, false, "", nil),
 		encryptionKey: encryptionKey,
 		httpClient:    netguard.Client(5 * time.Second),
 	}
@@ -766,11 +766,21 @@ func (e *Engine) SendEraseNotices(ctx context.Context, now time.Time) error {
 		return err
 	}
 	_, err = e.store.Platform().SendEraseNotices(ctx, now, func(n store.EraseNotice) error {
-		if settings == nil {
-			return errors.New("mail not configured")
-		}
-		return settings.Send(n.Email, "Your organisation is being deleted", eraseNoticeBody(n.Name, e.issuerURL, n.DeleteAfter))
+		return sendEraseNotice(settings, e.issuerURL, n)
 	})
+	return err
+}
+
+// sendEraseNotice fails so the notice is retried, except after an uncertain Twilio Email
+// submission, which is never resubmitted.
+func sendEraseNotice(settings *mail.Settings, issuer string, n store.EraseNotice) error {
+	if settings == nil {
+		return errors.New("mail not configured")
+	}
+	err := settings.Send(n.Email, "Your organisation is being deleted", eraseNoticeBody(n.Name, issuer, n.DeleteAfter))
+	if errors.Is(err, mail.ErrEmailUncertain) {
+		return nil
+	}
 	return err
 }
 

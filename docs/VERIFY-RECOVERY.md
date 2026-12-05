@@ -129,12 +129,15 @@ pinned `/v1/Emails/Operations/{operationId}` endpoint. It never follows a return
 resubmits while polling. `COMPLETED` does **not** mean delivered. Templates are fixed;
 message content is supplied separately as recipient variables, with HTML text escaped.
 
-The native adapter is **not wired to runtime mail configuration in this build**. Existing
-SMTP remains unchanged; this is not an automatic SMTP fallback or a SendGrid-only design.
-Runtime integration must supply caller-stable delivery IDs, persist a submission fence
-before POST, and persist operation IDs for later polling. An operation ID cannot deduplicate
-a POST whose response was lost; that state must remain held rather than be resubmitted.
-The adapter's fixed errors contain no provider body or credentials.
+The hosted build sends system mail only through this adapter, configured by three Secret
+files ([RUNNING.md](RUNNING.md#hosted-twilio-email)); it refuses to start without them and
+never falls back to SMTP. Self-hosted SMTP is unchanged. The recovery queue uses each
+message's ID as the delivery ID, marks it attempted before the POST, and stores the operation
+ID on its send reservation. An operation ID cannot deduplicate a POST whose response was lost,
+so an uncertain message stays held, never resubmitted. Other system mail is one POST per
+request under a fresh delivery ID; an uncertain erasure notice counts as sent. Operation IDs
+are stored or logged but not yet polled. The adapter's fixed errors contain no provider body
+or credentials.
 
 Twilio's current settings documentation describes bounce and spam-report forwarding
 **by email**, not an authenticated HTTP event webhook. Its suppression guide documents

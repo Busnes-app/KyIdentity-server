@@ -3,12 +3,11 @@ package api
 import (
 	"strings"
 	"testing"
-
-	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
-// D14 / M11: an org billing creates requires MFA, with a 14-day grace to enroll.
-func TestPlatformOrgRequiresMFAWithGrace(t *testing.T) {
+// An org billing creates gets its plan's two-step policy (owner, 5 Dec 2026, replacing
+// D14's 14-day grace for every plan): the suite's family org is prompted, not required.
+func TestPlatformOrgTwoStepFollowsPlan(t *testing.T) {
 	ps := newPlatformSuite(t)
 	ps.create("mfa1", "mfa1@example.test")
 	u, err := ps.db.GetUserByEmail("mfa1@example.test")
@@ -16,7 +15,7 @@ func TestPlatformOrgRequiresMFAWithGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := ps.db.Org(u.Org()).OrgEnrollmentPolicies()
-	if err != nil || len(p) != 1 || !p[0].Required || p[0].GraceSeconds != int64(store.HostedMFAGrace.Seconds()) {
+	if err != nil || len(p) != 1 || p[0].Required {
 		t.Fatalf("org policy: %+v %v", p, err)
 	}
 }

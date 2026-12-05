@@ -144,6 +144,10 @@ func main() {
 	if _, err := kymail.ParseHostedSMTP(cfg.HostedSMTP); err != nil {
 		log.Fatalf("Refusing to start: %s: %v", config.HostedSMTPFileEnv, err)
 	}
+	email, err := kymail.DeploymentEmail(cfg.Email)
+	if err != nil {
+		log.Fatalf("Refusing to start: Twilio Email: %v", err)
+	}
 
 	dbStore, err := openStore(cfg)
 	if err != nil {
@@ -210,7 +214,7 @@ func main() {
 	}
 	syncEngine := sync.NewEngine(dbStore, cfg.EncryptionKey)
 	syncEngine.SetMultiTenant(cfg.Tenancy == "multi")
-	syncEngine.SetMailSource(kymail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP))
+	syncEngine.SetMailSource(kymail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email))
 	syncEngine.SetIssuerURL(cfg.IssuerURL)
 	if cfg.PlatformEventsURL != "" {
 		syncEngine.SetPlatformEventsURL(cfg.PlatformEventsURL)

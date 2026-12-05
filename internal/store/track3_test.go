@@ -171,6 +171,10 @@ func TestOrgEnrollmentIsolation(t *testing.T) {
 	}
 	a, _ := CreateOrgForTest(s, "customer")
 	b, _ := CreateOrgForTest(s, "customer")
+	// A plan whose administrator may choose the grace (Business may not; hosted_two_step.go).
+	if _, err := s.db.Exec(`UPDATE orgs SET plan='family' WHERE id IN (?,?)`, a.String(), b.String()); err != nil {
+		t.Fatal(err)
+	}
 	member := func(org OrgID) *User {
 		u := &User{ID: uuid.NewString(), Username: uuid.NewString(), Email: uuid.NewString() + "@test.example", Role: "user", Status: "active"}
 		if err := s.Org(org).CreateUser(u); err != nil {

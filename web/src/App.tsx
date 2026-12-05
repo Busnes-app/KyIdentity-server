@@ -33,10 +33,13 @@ import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
 import { RefreshCw } from 'lucide-react';
+import { dismissTwoStepPrompt, showTwoStepPrompt } from './twoStepPrompt';
+import { names } from './brand';
 
 export const App: React.FC = () => {
   const [session, updateSession] = useReducer(nextSession, { kind: 'signedOut' });
   const currentUser = session.kind === 'signedIn' ? session.user : null;
+  const [, forceRender] = useReducer((n: number) => n + 1, 0);
   const [loading, setLoading] = useState(true);
   const [activeTab, setTab] = useState(() => tabFromHash(window.location.hash));
   const [groupUser, setGroupUser] = useState<User | null>(null);
@@ -160,6 +163,7 @@ export const App: React.FC = () => {
       <main className="ky-content">
         {logoutAlert}
         {currentUser.enrollment?.required && !currentUser.enrollment.enrolled && <div role="status" className="alert-box"><p>Enroll a permitted MFA factor by {new Date(currentUser.enrollment.deadline*1000).toLocaleString()}. <button className="secondary-btn" onClick={()=>setActiveTab('settings/account')}>Set up MFA</button></p></div>}
+        {showTwoStepPrompt(currentUser.id, currentUser.twoStepPrompt) && <div role="status" className="alert-box"><p>Protect your account with two-step sign-in. Add a passkey or {names.auth}, so a stolen password alone can't get into your account. <button className="secondary-btn" onClick={()=>setActiveTab('settings/account')}>Turn on two-step sign-in</button> <button className="secondary-btn" onClick={()=>{ dismissTwoStepPrompt(currentUser.id); forceRender(); }}>Not now</button></p></div>}
         {activeTab === 'dashboard' && (
           <UserDashboard
             user={currentUser}

@@ -325,6 +325,25 @@ to that relay at the cell network boundary. Stop all old multi-tenant replicas b
 them: an old replica still uses the database relay. Restart to load the Secret. Use the
 [shared configuration procedure](#shared-configuration) when changing the file contents.
 
+### Hosted Twilio Email
+
+The hosted build sends all system mail (verification and account links, recovery codes and
+notices, security and erasure notices) through Twilio Email, never SMTP. Mount three
+Secret files and name them in `KYIDENTITY_EMAIL_KEY_SID_FILE` (the `SK…` API key SID),
+`KYIDENTITY_EMAIL_KEY_SECRET_FILE` (its secret) and `KYIDENTITY_EMAIL_FROM_FILE` (a sender
+with a display name, such as `Krotri <no-reply@krotri.app>`). Each file is `0400` or `0440`,
+at most 512 bytes. Set all three or none; they are multi-tenant only. Use a separate Email API
+key: a key SID or secret equal to the Verify key's is refused. A hosted build refuses to start
+without the three files, and refuses `KYIDENTITY_HOSTED_SMTP_FILE` beside them. Other
+multi-tenant builds take either, never both. Use the same files on
+every replica; they are part of the [shared configuration](#shared-configuration).
+
+Each message is posted once, with no retry. A queued recovery email is marked attempted
+before the post: a refusal returns it to the queue, an unknown outcome stays held and raises
+the recovery outage alert, and an accepted one keeps its Twilio operation ID. Other mail is
+sent on request, and the log names only the delivery and operation IDs. Twilio's bounce and
+spam reports are not read; see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
+
 ### Recovery SMS
 
 Guided hosted signup and password reset can send codes by SMS (#347). `KYIDENTITY_SMS_SENDER`

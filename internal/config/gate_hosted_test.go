@@ -5,6 +5,7 @@ package config
 import (
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,36 @@ import (
 func hostedEnv(t *testing.T) map[string]string {
 	env := multiEnv(t)
 	env["KYIDENTITY_ISSUER_URL"] = "https://id.krotri.app"
+	for k, v := range emailFiles(t) {
+		env[k] = v
+	}
 	return env
+}
+
+// Hosted system mail goes only through Twilio Email: without it, or beside hosted SMTP, the
+// build refuses to start.
+func TestMultiTenantGateEmail(t *testing.T) {
+	withEnv(t, hostedEnv(t))
+	if cfg, err := Load(); err != nil || cfg.Email == nil || cfg.Email.KeySID != emailSIDForTest {
+		t.Fatalf("cfg %v, err %v", cfg, err)
+	}
+	smtp := filepath.Join(t.TempDir(), "smtp.json")
+	if err := os.WriteFile(smtp, []byte(`{"host":"relay.example.test"}`), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(HostedSMTPFileEnv, smtp)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "keep one") {
+		t.Fatalf("err = %v, want hosted SMTP refused beside Twilio Email", err)
+	}
+	for _, env := range []string{EmailKeySIDFileEnv, EmailKeySecretFileEnv, EmailFromFileEnv} {
+		os.Unsetenv(env)
+	}
+	for _, smtpFile := range []string{smtp, ""} {
+		t.Setenv(HostedSMTPFileEnv, smtpFile)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "this is a hosted build: system mail requires") {
+			t.Fatalf("SMTP file %q: err = %v, want the hosted mail refusal", smtpFile, err)
+		}
+	}
 }
 
 // The hosted build opens multi-tenant startup; every other requirement still holds.

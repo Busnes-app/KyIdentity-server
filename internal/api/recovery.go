@@ -214,6 +214,10 @@ func (s *Server) sendRecovery(ctx context.Context, m store.RecoveryMessage) {
 		err = s.sms.Send(sctx, env.To, env.Body)
 		cancel()
 	default:
+		if s.email != nil {
+			s.sendEmail(ctx, m, env)
+			return
+		}
 		send, mailErr := s.recoveryMail()
 		if mailErr != nil || send == nil {
 			return

@@ -158,6 +158,9 @@ type Config struct {
 	// (multi-tenant only). Empty refuses every member write.
 	PlatformPortalClientID string
 	HostedSMTP             string
+	// Email is the Twilio Email sender (KYIDENTITY_EMAIL_*_FILE), multi-tenant only. A hosted
+	// build requires it and refuses KYIDENTITY_HOSTED_SMTP_FILE.
+	Email *EmailConfig
 	// SMSSender selects no sender, the .test-only sink, or deployment-configured Twilio Verify.
 	SMSSender string
 	Verify    *sms.Config
@@ -463,6 +466,17 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	email, err := loadEmail(tenancy, verify)
+	if err != nil {
+		return nil, err
+	}
+	// Hosted system mail goes only through Twilio Email: no mail, no start.
+	switch {
+	case HostedBuild && email == nil:
+		return nil, errors.New("this is a hosted build: system mail requires " + EmailKeySIDFileEnv + ", " + EmailKeySecretFileEnv + " and " + EmailFromFileEnv)
+	case email != nil && hostedSMTP != "":
+		return nil, errors.New(HostedSMTPFileEnv + " and Twilio Email are both set; keep one (a hosted build keeps Twilio Email)")
+	}
 	domainResolver := strings.TrimSpace(os.Getenv("KYIDENTITY_DOMAIN_RESOLVER"))
 	if domainResolver != "" {
 		if tenancy != "multi" {
@@ -543,6 +557,7 @@ func Load() (*Config, error) {
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
 		HostedSMTP:                 hostedSMTP,
+		Email:                      email,
 		SMSSender:                  smsSender,
 		Verify:                     verify,
 		DomainResolver:             domainResolver,

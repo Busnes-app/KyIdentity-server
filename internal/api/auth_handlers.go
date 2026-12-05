@@ -970,5 +970,12 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	if notice != "" {
 		response["securityNotice"] = notice
 	}
+	// Hosted consumer plans are prompted, not forced, to add a second factor; the web app
+	// shows the prompt again a week after it is dismissed. Absent elsewhere, like the notice.
+	if prompt, err := h.store.Org(user.Org()).TwoStepPrompt(user.ID); err != nil {
+		log.Print("me: cannot read the two-step prompt")
+	} else if prompt {
+		response["twoStepPrompt"] = true
+	}
 	_ = json.NewEncoder(w).Encode(response)
 }

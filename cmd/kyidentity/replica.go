@@ -230,6 +230,9 @@ func runAcceptReplicaConfig(args []string, out, errOut io.Writer) error {
 	if _, err := mail.ParseHostedSMTP(cfg.HostedSMTP); err != nil {
 		return fmt.Errorf("%s: %w", config.HostedSMTPFileEnv, err)
 	}
+	if _, err := mail.DeploymentEmail(cfg.Email); err != nil {
+		return fmt.Errorf("Twilio Email: %w", err)
+	}
 	s, err := openStore(cfg)
 	if err != nil {
 		return fmt.Errorf("failed to open the database: %w", err)

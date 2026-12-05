@@ -31,6 +31,8 @@ type Settings struct {
 	Security string `json:"security"` // "tls" (implicit, usually 465) or "starttls" (usually 587)
 
 	tlsConfig *tls.Config
+	// email replaces SMTP for the deployment's Twilio Email sender.
+	email DeliverySender
 }
 
 // View is what the browser sees: everything but the password, plus whether one is set.
@@ -130,6 +132,9 @@ const dialTimeout = 10 * time.Second
 func (s *Settings) Send(to, subject, body string) error {
 	if s == nil {
 		return errors.New("mail delivery is not configured")
+	}
+	if s.email != nil {
+		return submitOnce(s.email, to, subject, body)
 	}
 	if _, err := netmail.ParseAddress(to); err != nil || strings.ContainsAny(to, "\r\n") {
 		return errors.New("invalid recipient")

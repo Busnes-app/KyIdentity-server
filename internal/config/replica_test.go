@@ -71,10 +71,14 @@ func changed(t *testing.T, c *Config, field string) *Config {
 			v.Set(reflect.Append(reflect.MakeSlice(v.Type(), 0, 1), reflect.ValueOf("other")))
 		}
 	case reflect.Pointer:
-		if field != "Verify" {
+		switch field {
+		case "Verify":
+			out.Verify = &sms.Config{Service: "VA11111111111111111111111111111111", Countries: []string{"US"}}
+		case "Email":
+			out.Email = &EmailConfig{KeySID: "SK11111111111111111111111111111111", From: "Krotri <a@example.test>", secret: "s"}
+		default:
 			t.Fatalf("unhandled pointer field %s", field)
 		}
-		out.Verify = &sms.Config{Service: "VA11111111111111111111111111111111", Countries: []string{"US"}}
 	default:
 		t.Fatalf("field %s has an unhandled kind %s", field, v.Kind())
 	}
@@ -169,6 +173,7 @@ func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
 		"PlatformEventsURL": "KYIDENTITY_PLATFORM_EVENTS_URL",
 		"SMSSender":         "KYIDENTITY_SMS_SENDER",
 		"Verify":            "KYIDENTITY_VERIFY_FILE",
+		"Email":             EmailKeySIDFileEnv,
 	} {
 		if diff := DiffFingerprint(base, fingerprint(t, changed(t, c, field), k)); !slices.Equal(diff, []string{env}) {
 			t.Errorf("multi-tenant: changing %s reported %v, want [%s]", field, diff, env)
