@@ -140,11 +140,25 @@ Twilio's current settings documentation describes bounce and spam-report forward
 **by email**, not an authenticated HTTP event webhook. Its suppression guide documents
 Console views/exports, but establishes no supported suppression API endpoint. Authenticated
 operation/email polling can track known submissions and delivery failures; it does not
-establish an authenticated complaint feed. Forwarded email is not accepted as authority to
-suppress another contact, and no privileged feedback callback is introduced. Obtain a
-supported authenticated suppression/complaint API contract, or an explicit owner decision
-on operator-handled reports, before production email readiness is claimed. If a later
-supported webhook is selected, validate Twilio's standard request signature before effects.
+establish an authenticated complaint feed.
+
+**Owner decision (5 Dec 2026): bounces and complaints are handled by an operator.** Krotri
+sends only system mail that the user triggers (verification, recovery, security notices,
+receipts), so few reports are expected. Production email readiness no longer waits on this.
+
+- Twilio forwards bounce and spam reports by email to `abuse@krotri.com`.
+- A person reads that mailbox once a day. For a hard bounce or a complaint, they add the
+  address to Twilio's suppression list in the Console, and check the account if it looks
+  like abuse.
+- KyIdentity and billing act on nothing automatically: no webhook, no polling of reports.
+  Forwarded mail is never authority to suppress a contact or change an account, and no
+  privileged feedback callback is introduced.
+
+Owner steps: set `abuse@krotri.com` as the bounce and spam-report forwarding address in the
+Twilio Console, and make sure that mailbox exists and is read.
+
+If a supported webhook is selected later, validate Twilio's standard request signature
+before effects.
 
 Use a **separate Email API key**, never the Verify key. The reviewed restricted-key
 permission documentation does not establish an Email-only permission name. The owner must
@@ -159,8 +173,8 @@ The ky-kubernetes owner must implement and verify that change separately; no arb
 hosts, HTTP port 80, redirects or TLS downgrades are needed.
 
 Before live enablement, qualify country delivery, custom codes, Voice, Fraud Guard Max,
-provider billing, notices, recovery alternatives, egress and the authenticated email
-feedback contract. Twilio sees the number, code and verification metadata in **US1,
+provider billing, notices, recovery alternatives, egress and the `abuse@krotri.com`
+report mailbox. Twilio sees the number, code and verification metadata in **US1,
 including EU destinations**; this is not EU-only processing. SIM swaps, interception,
 provider compromise, outages and fraud false positives remain risks. Native Email receives
 system-email recipients and content; no EU-only residency claim is made. Tests use local
