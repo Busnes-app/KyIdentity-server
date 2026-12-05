@@ -341,8 +341,8 @@ every replica; they are part of the [shared configuration](#shared-configuration
 Each message is posted once, with no retry. A queued recovery email is marked attempted
 before the post: a refusal returns it to the queue, an unknown outcome stays held and raises
 the recovery outage alert, and an accepted one keeps its Twilio operation ID. Other mail is
-sent on request, and the log names only the delivery and operation IDs. Twilio's bounce and
-spam reports are not read; see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
+sent on request, and the log names only the delivery and operation IDs. KyIdentity does not read
+Twilio's bounce and spam reports; an operator handles them, see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
 
 ### Recovery SMS
 
