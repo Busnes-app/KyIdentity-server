@@ -156,3 +156,27 @@ func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
 		t.Fatalf("voice stole all SMS capacity: %v", err)
 	}
 }
+
+func TestVoiceQueuedBeforeUTCMidnightIsNotBlockedByItsOwnReservation(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	m := queuedVerify(t, s, "midnight", true)
+	midnight := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+	mustExec(t, s, `UPDATE recovery_sends SET at=?`, midnight-2)
+	attempt, err := s.BeginVerifyAttempt(m.ID)
+	if err != nil {
+		t.Fatalf("rollover blocked its own call: %v", err)
+	}
+	if attempt == m.ID || count(t, s, `SELECT COUNT(*) FROM recovery_sends WHERE voice`) != 2 {
+		t.Fatal("rollover did not reserve the new UTC day")
+	}
+	// Leave only the new call on the number, outside the minute cooldown and per-number cap.
+	mustExec(t, s, `DELETE FROM recovery_sends WHERE id=?`, m.ID)
+	mustExec(t, s, `UPDATE recovery_sends SET at=at-120 WHERE id=?`, attempt)
+	other := queuedVerify(t, s, "second-call", true)
+	mustExec(t, s, `UPDATE recovery_outbox SET dest=? WHERE id=?`, m.Dest, other.ID)
+	mustExec(t, s, `UPDATE recovery_sends SET dest=?,at=? WHERE id=?`, m.Dest, midnight-2, other.ID)
+	if _, err := s.BeginVerifyAttempt(other.ID); !errors.Is(err, ErrRecoveryBudget) {
+		t.Fatalf("another proof's call to the same number bypassed the voice cap: %v", err)
+	}
+}

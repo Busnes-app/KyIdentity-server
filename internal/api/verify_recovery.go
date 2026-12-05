@@ -32,7 +32,15 @@ func (s *Server) recoveryPhoneAllowed(id, sealed string) bool {
 }
 
 func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env recoveryEnvelope) {
-	if m.Notice || env.ProofID == "" || env.ProofID != m.ProofID || time.Now().After(m.Expires) {
+	if m.Notice {
+		// Notices are email-only (owner, 5 Dec 2026). Verify cannot carry free text, so an SMS
+		// notice queued before this policy is retired, not retried forever.
+		if err := s.store.RecoveryMessageSent(m.ID); err != nil {
+			log.Print("verify delivery: cannot retire an SMS notice")
+		}
+		return
+	}
+	if env.ProofID == "" || env.ProofID != m.ProofID || time.Now().After(m.Expires) {
 		return
 	}
 	to, ok := s.recoveryPhone(env.To)

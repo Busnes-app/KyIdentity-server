@@ -95,6 +95,19 @@ func TestVerifyRecoveryUsesOnlyLocalProofAuthority(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("refused country reached provider")
 	}
+	// An SMS notice queued before the email-only policy is retired without a provider call.
+	old, err := ps.srv.recoveryMessage("sms", "+4915123456789", "", "old notice", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,queued_at)
+ VALUES(?,'sms',(SELECT id FROM users ORDER BY id LIMIT 1),?,TRUE,?,?,0,0)`, old.ID, old.Dest, old.Sealed, old.Expires.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	ps.srv.deliverRecovery(t.Context())
+	if count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE notice`) != 0 || calls.Load() != 0 {
+		t.Fatal("an SMS notice stayed queued or reached Verify")
+	}
 	b.must("recovery/start", map[string]string{"kind": "sms", "contact": "+4915123456789"})
 	ps.srv.deliverRecovery(t.Context())
 	var code string
@@ -132,4 +145,13 @@ func TestVerifyRecoveryUsesOnlyLocalProofAuthority(t *testing.T) {
 	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE purpose='ticket'`); n != 0 {
 		t.Fatal("contact verification minted a reset ticket")
 	}
+}
+
+func mustCountries(t *testing.T, codes ...string) sms.Countries {
+	t.Helper()
+	c, err := sms.NewCountries(codes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }

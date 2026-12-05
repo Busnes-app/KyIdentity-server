@@ -158,8 +158,10 @@ func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 		}
 	}
 	if send.Voice {
+		// A proof's own earlier reservation does not count: it is re-reserved only after an
+		// explicit refusal (no call placed) or a UTC-day rollover, never after an uncertain send.
 		for _, c := range []struct{ field, value string }{{"dest", send.Dest}, {"user_id", send.User}} {
-			n, err := count(c.field+`=? AND voice AND at>=?`, c.value, day)
+			n, err := count(c.field+`=? AND voice AND at>=? AND (?='' OR proof_id<>?)`, c.value, day, send.ProofID, send.ProofID)
 			if err != nil {
 				return err
 			}
