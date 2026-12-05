@@ -301,10 +301,12 @@ func TestLegacyUpgradeRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	var failures int
-	if err := raw.QueryRow(`SELECT COALESCE(SUM(failures),0) FROM login_failures WHERE user_id=?`, f.user.ID).Scan(&failures); err != nil || failures != 1 {
-		// The wrong password counts; the right H settles its own attempt.
-		t.Fatalf("failed legacy sign-ins counted: %d %v, want 1", failures, err)
+	// The wrong password counts, per address and account-wide; the right H settles its own attempt.
+	for _, source := range []string{"198.51.100.1", store.AccountWideSource} {
+		var failures int
+		if err := raw.QueryRow(`SELECT COALESCE(SUM(failures),0) FROM login_failures WHERE user_id=? AND source=?`, f.user.ID, source).Scan(&failures); err != nil || failures != 1 {
+			t.Fatalf("failed legacy sign-ins counted under %q: %d %v, want 1", source, failures, err)
+		}
 	}
 }
 

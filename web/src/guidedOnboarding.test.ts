@@ -42,7 +42,7 @@ describe('guided setup status', () => {
     vi.stubGlobal('fetch', request);
 
     for (let i = 0; i < 3; i++) expect(await checkGuidedSetup()).toBe('unavailable');
-    expect(await checkGuidedSetup()).toEqual({ address: 'ada@mail.example.test', recovery: false, factor: false, sms: true,
+    expect(await checkGuidedSetup()).toEqual({ address: 'ada@mail.example.test', recovery: false, factor: false, sms: true, voice: false,
       ring: { issuer: 'https://id.example.test', org_id: 'o1', user_id: 'u1' } });
     expect(request).toHaveBeenCalledTimes(4);
     for (const [url, options] of request.mock.calls) {
@@ -64,6 +64,15 @@ describe('guided setup status', () => {
 });
 
 describe('guided steps', () => {
+  it('binds Voice fallback to the same recovery number and exposes the privacy cost', async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ completed: false }));
+    vi.stubGlobal('fetch', request);
+    await guided.sendCode('sms', '+33612345678', 'call');
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({ kind: 'sms', contact: '+33612345678', delivery: 'call' });
+    expect(page).toContain('Call this number instead');
+    expect(page).toContain('US1 region, including EU numbers');
+    expect(page).toContain('not by text message');
+  });
   afterEach(() => vi.unstubAllGlobals());
 
   it('sends each step with the token the previous answer rotated in, and no user handle', async () => {

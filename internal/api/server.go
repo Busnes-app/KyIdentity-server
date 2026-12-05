@@ -62,6 +62,7 @@ type Server struct {
 	// same sender when it is the test sink.
 	sms     sms.Sender
 	smsSink *sms.Sink
+	verify  *sms.Verify
 	// recoveryMail is the recovery queue's mail sender; nil when mail is not configured.
 	recoveryMail func() (func(to, subject, body string) error, error)
 	// hosted selects Krotri display copy on the guided page; it follows the build tag.
@@ -105,6 +106,13 @@ func NewServer(
 			return nil, err
 		}
 		return settings.Send, nil
+	}
+	if cfg.Verify != nil {
+		var err error
+		srv.verify, err = cfg.Verify.Client()
+		if err != nil {
+			panic("invalid Verify configuration")
+		}
 	}
 	if cfg.SMSSender == "sink" {
 		srv.smsSink = &sms.Sink{}

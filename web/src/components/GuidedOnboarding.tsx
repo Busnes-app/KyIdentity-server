@@ -106,7 +106,8 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
           <input id="guided-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus required />
         </div>
         <button type="submit" className="ky-auth-submit" disabled={busy}>Verify</button>
-        <button type="button" className="secondary-btn" onClick={() => { setSent(false); setCode(''); }}>Use a different contact</button>
+        {kind === 'sms' && setup.voice && <><p className="ky-auth-note">No text? Wait at least a minute before requesting a call. Calls have a separate daily limit.</p><button type="button" className="secondary-btn" disabled={busy} onClick={() => { void run(async () => { await guided.sendCode('sms', contact.trim(), 'call'); setCode(''); }, 'Could not request a call. Wait a minute or use another recovery method.'); }}>Call this number instead</button></>}
+        <button type="button" className="secondary-btn" disabled={busy} onClick={() => { setSent(false); setCode(''); }}>Use a different contact</button>
       </form>
     );
   }
@@ -120,11 +121,12 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
         <fieldset className="ky-auth-field">
           <legend>Send codes by</legend>
           <label><input type="radio" name="guided-kind" checked={kind === 'email'} onChange={() => setKind('email')} /> Email</label>
-          <label><input type="radio" name="guided-kind" checked={kind === 'sms'} onChange={() => setKind('sms')} /> Text message (US)</label>
+          <label><input type="radio" name="guided-kind" checked={kind === 'sms'} onChange={() => setKind('sms')} /> {setup.voice ? 'Text message' : 'Text message (US)'}</label>
         </fieldset>
       )}
+      {kind === 'sms' && setup.voice && <p className="ky-auth-note">Use a mobile number in a country enabled by this service: US, Germany, Austria, the Netherlands, Ireland or France. Twilio Verify processes your number and verification traffic in its US1 region, including EU numbers. This is not EU-only processing. You can use an external email instead. Security notices appear in your account and go to verified email contacts, not by text message.</p>}
       <div className="ky-auth-field">
-        <label htmlFor="guided-contact">{kind === 'email' ? 'Recovery email' : 'US mobile number'}</label>
+        <label htmlFor="guided-contact">{kind === 'email' ? 'Recovery email' : setup.voice ? 'Mobile number with country code' : 'US mobile number'}</label>
         <input id="guided-contact" type={kind === 'email' ? 'email' : 'tel'} autoComplete={kind === 'email' ? 'email' : 'tel'} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={254} autoFocus required />
       </div>
       <button type="submit" className="ky-auth-submit" disabled={busy}>Send code</button>
@@ -175,7 +177,7 @@ function FactorStep({ onDone }: { onDone: (completed: boolean) => void }) {
     <div className="ky-auth-step" aria-busy={busy}>
       <Progress n={3} label="Second factor" />
       <h2>Add a second factor</h2>
-      <p className="ky-auth-note">Sign-ins and password resets need a passkey or the KyAuth app.</p>
+      <p className="ky-auth-note">Your passkey or KyAuth protects sign-ins. Resetting your password does not remove it.</p>
       {alert}
       {digits ? (
         <p role="status" className="ky-auth-note">Approve the request in KyAuth and choose <strong>{digits}</strong>.</p>

@@ -38,6 +38,19 @@ We acknowledge security researchers and community members who help us improve. I
 
 Read these before deploying or relying on specific features.
 
+### Hosted recovery providers
+
+Opt-in Verify SMS/Voice sends the recovery number and code to Twilio in US1, including
+EU destinations; it is not EU-only processing. SIM swaps, interception, provider compromise,
+outages and fraud false positives remain risks. Local expiry, attempts, purpose/contact
+binding and atomic consumption remain authoritative; provider approval grants no local
+access. Reset notices go to verified email contacts and appear in the account, not by SMS
+or Voice. Phone-only recovery remains allowed. Undelivered notices that reach their deadline
+stay held for operator reconciliation rather than being silently dropped. Read
+[the delivery and qualification guide](docs/VERIFY-RECOVERY.md) before enabling a provider.
+The native Email REST adapter is not runtime-wired or production-qualified; no authenticated
+complaint feed or Email-only key scope is claimed from the current documentation.
+
 ### Sessions
 
 - Browser sessions are stored server-side; the cookie carries a random token and the database keeps only its SHA-256. The cookie is `HttpOnly` and `SameSite=Lax`.

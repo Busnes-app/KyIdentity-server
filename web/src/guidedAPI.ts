@@ -27,6 +27,7 @@ export type Setup = {
   recovery: boolean;
   factor: boolean;
   sms: boolean;
+  voice?: boolean;
   ring: Omit<RingContext, 'keyring_version'>;
 };
 
@@ -39,7 +40,7 @@ export function parseSetup(value: unknown): Setup {
   if (!isRecord(value) || value.state !== 'setting_up' || !isRecord(value.steps)) throw new Error('The setup response could not be read.');
   const s = value.steps;
   return {
-    address: str(s, 'address'), recovery: s.recovery === true, factor: s.factor === true, sms: value.sms === true,
+    address: str(s, 'address'), recovery: s.recovery === true, factor: s.factor === true, sms: value.sms === true, voice: value.voice === true,
     ring: { issuer: str(value, 'issuer'), org_id: str(s, 'org_id'), user_id: str(s, 'user_id') },
   };
 }
@@ -68,7 +69,7 @@ async function step(path: string, body: object) {
 }
 
 export const guided = {
-  sendCode: (kind: 'email' | 'sms', contact: string) => step('recovery/start', { kind, contact }),
+  sendCode: (kind: 'email' | 'sms', contact: string, delivery: 'sms' | 'call' = 'sms') => step('recovery/start', { kind, contact, delivery }),
   verifyCode: (code: string) => step('recovery/verify', { code }),
   passkeyBegin: async () => parseBeginRegistration(await send('passkey/begin', {})),
   passkeyFinish: (r: FinishRegistration) => step('passkey/finish', r),

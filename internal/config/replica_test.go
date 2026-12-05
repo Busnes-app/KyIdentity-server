@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/sms"
 )
 
 func replicaConfig(t *testing.T) (*Config, ReplicaKeys) {
@@ -68,6 +70,11 @@ func changed(t *testing.T, c *Config, field string) *Config {
 		} else {
 			v.Set(reflect.Append(reflect.MakeSlice(v.Type(), 0, 1), reflect.ValueOf("other")))
 		}
+	case reflect.Pointer:
+		if field != "Verify" {
+			t.Fatalf("unhandled pointer field %s", field)
+		}
+		out.Verify = &sms.Config{Service: "VA11111111111111111111111111111111", Countries: []string{"US"}}
 	default:
 		t.Fatalf("field %s has an unhandled kind %s", field, v.Kind())
 	}
@@ -161,6 +168,7 @@ func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
 		"ForwardedHeader":   "KYIDENTITY_FORWARDED_HEADER",
 		"PlatformEventsURL": "KYIDENTITY_PLATFORM_EVENTS_URL",
 		"SMSSender":         "KYIDENTITY_SMS_SENDER",
+		"Verify":            "KYIDENTITY_VERIFY_FILE",
 	} {
 		if diff := DiffFingerprint(base, fingerprint(t, changed(t, c, field), k)); !slices.Equal(diff, []string{env}) {
 			t.Errorf("multi-tenant: changing %s reported %v, want [%s]", field, diff, env)

@@ -262,7 +262,9 @@ func (p *PoW) Difficulty(purpose, account, addr string) int {
 	if b := PoWAccountBinding(account); b != "" {
 		steps += powLevel(accountScore+p.value("acct:"+b), 5)
 	}
-	if purpose == "login" && overflow {
+	// An account guessed at from many addresses gets the most expensive puzzle. The score
+	// is keyed on the name, so unknown names reach it too and it tells no account apart.
+	if purpose == "login" && (overflow || accountScore >= AccountAttackScore) {
 		return p.ceiling
 	}
 	if powRatePurposes[purpose] {
@@ -277,6 +279,11 @@ func (p *PoW) Difficulty(purpose, account, addr string) int {
 	}
 	return min(d, p.ceiling)
 }
+
+// AccountAttackScore is the shared failure score for one name (roughly the failures of the
+// last seven minutes) at which its sign-in puzzle goes straight to the ceiling: about the
+// pace of store.AccountWideFailures in a lockout window.
+const AccountAttackScore = 20
 
 // powLevel is 0 below first, then one more per fourfold: first, 4*first, 16*first, at most 3.
 func powLevel(v, first float64) int {
