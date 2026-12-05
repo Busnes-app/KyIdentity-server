@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	kysync "github.com/Busnes-app/kyidentity-server/internal/sync"
 	"github.com/Busnes-app/kyidentity-server/web"
@@ -175,6 +177,33 @@ func TestGuidedBrowserFixture(t *testing.T) {
 	origin := fmt.Sprintf("http://localhost:%d", ln.Addr().(*net.TCPAddr).Port)
 	ps, sink := newGuidedSuite(t, func(c *config.Config) { c.IssuerURL, c.Origin, c.RPID = origin, origin, "localhost" })
 	ps.srv.hosted = os.Getenv("KY_TEST_GUIDED_HOSTED") != ""
+	if os.Getenv("KY_TEST_GUIDED_VERIFY") != "" {
+		countries, _ := sms.NewCountries([]string{"US", "DE", "AT", "NL", "IE", "FR"})
+		service := "VA00000000000000000000000000000000"
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+			}
+			status, channel := "pending", r.Form.Get("Channel")
+			if strings.HasSuffix(r.URL.Path, "VerificationCheck") {
+				status, channel = "approved", "sms"
+			} else {
+				if err := sink.Send(r.Context(), r.Form.Get("To"), "Your code is "+r.Form.Get("CustomCode")); err != nil {
+					t.Error(err)
+				}
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(sms.Verification{SID: "VE11111111111111111111111111111111", Service: service, Status: status, Channel: channel})
+		}))
+		defer provider.Close()
+		target, _ := url.Parse(provider.URL)
+		ps.srv.cfg.Verify = &sms.Config{Countries: countries}
+		ps.srv.verify, err = sms.NewVerify(service, "SK00000000000000000000000000000000", strings.Repeat("a", 32), countries.Allows, verifyTestTransport{target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps.srv.sms = nil
+	}
 	if ps.srv.staticFS, err = web.FS(); err != nil {
 		t.Fatal(err)
 	}
@@ -205,12 +234,29 @@ func TestGuidedBrowserFixture(t *testing.T) {
 			}
 		}
 		ps.mu.Unlock()
-		if msgs := sink.Messages(to); len(msgs) > 0 {
-			code = sixDigits.FindString(msgs[len(msgs)-1].Body)
+		messages := sink.Messages(to)
+		if len(messages) > 0 {
+			code = sixDigits.FindString(messages[len(messages)-1].Body)
 		}
-		writePlatformJSON(w, http.StatusOK, map[string]string{"code": code})
+		writePlatformJSON(w, http.StatusOK, map[string]any{"code": code, "messages": len(messages)})
 	}))
 	db := rawDB(t, ps)
+	mux.HandleFunc("POST /__fixture/cooldown", fixture(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := db.Exec(`UPDATE recovery_sends SET at=at-120`); err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("POST /__fixture/security-notice", fixture(func(w http.ResponseWriter, r *http.Request) {
+		u, err := ps.db.GetUserByUsername(address)
+		if err != nil || u == nil {
+			stepUpInternalError(w)
+			return
+		}
+		ps.srv.audit.Observe("auth.password_reset", u.ID, u.Username, u.ID, "user", "", "", "success", nil)
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	mux.HandleFunc("GET /__fixture/done", fixture(func(w http.ResponseWriter, _ *http.Request) {
 		var completed, wrappers int
 		err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM orgs WHERE id=? AND onboarding_completed_at IS NOT NULL),

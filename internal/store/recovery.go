@@ -82,6 +82,8 @@ type RecoverySend struct {
 	// ID is the ledger row; empty mints one. A notice uses its message ID.
 	ID, Channel, User, Dest, Source, Prefix string
 	Notice                                  bool
+	Voice                                   bool
+	ProofID                                 string
 }
 
 // RecoveryProof is a pending verification, a reset proof or a reset ticket. Proof is the
@@ -96,6 +98,8 @@ type RecoveryProof struct {
 type RecoveryMessage struct {
 	ID, Channel, User, Dest, Sealed string
 	Notice                          bool
+	Voice                           bool
+	ProofID                         string
 	Expires                         time.Time
 }
 
@@ -153,14 +157,27 @@ func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 			return err
 		}
 	}
-	_, err = tx.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at) VALUES(?,?,?,?,?,?,?,?)`,
-		send.ID, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix())
+	if send.Voice {
+		// A proof's own earlier reservation does not count: it is re-reserved only after an
+		// explicit refusal (no call placed) or a UTC-day rollover, never after an uncertain send.
+		for _, c := range []struct{ field, value string }{{"dest", send.Dest}, {"user_id", send.User}} {
+			n, err := count(c.field+`=? AND voice AND at>=? AND (?='' OR proof_id<>?)`, c.value, day, send.ProofID, send.ProofID)
+			if err != nil {
+				return err
+			}
+			if n >= 1 {
+				return ErrRecoveryBudget
+			}
+		}
+	}
+	_, err = tx.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,voice,proof_id) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		send.ID, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix(), send.Voice, send.ProofID)
 	return err
 }
 
 func queueRecoveryMessageTx(tx *sql.Tx, now time.Time, m RecoveryMessage) error {
-	_, err := tx.Exec(`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES(?,?,?,?,?,?,?,?)`,
-		m.ID, m.Channel, m.User, m.Dest, m.Notice, m.Sealed, m.Expires.Unix(), now.Unix())
+	_, err := tx.Exec(`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,proof_id,voice,queued_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Channel, m.User, m.Dest, m.Notice, m.Sealed, m.Expires.Unix(), now.Unix(), m.ProofID, m.Voice, now.Unix())
 	return err
 }
 
@@ -169,6 +186,8 @@ func queueRecoveryMessageTx(tx *sql.Tx, now time.Time, m RecoveryMessage) error 
 // with its own expiry; it never extends an earlier one.
 func putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
 	send.User, m.User = p.User, p.User
+	send.ID, send.ProofID, m.ProofID = m.ID, p.ID, p.ID
+	send.Voice = m.Voice
 	if err := reserveRecoverySendTx(tx, now, send); err != nil {
 		return err
 	}
@@ -219,6 +238,7 @@ func liveProofTx(tx *sql.Tx, now time.Time, user, purpose string) (*RecoveryProo
 		return nil, nil
 	}
 	p.Expires = time.Unix(expires, 0).UTC()
+	p.Purpose = purpose
 	return &p, err
 }
 
@@ -312,15 +332,15 @@ func (s *Store) recoveryWrite(fn func(*sql.Tx, time.Time) error) error {
 func (s *Store) StartRecoveryReset(address, digest string, p RecoveryProof, send RecoverySend, m RecoveryMessage) (bool, error) {
 	issued := false
 	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
-		err := tx.QueryRow(`SELECT u.id,u.org_id,c.id FROM users u JOIN recovery_contacts c ON c.org_id=u.org_id AND c.user_id=u.id AND c.kind=? AND c.digest=?
- WHERE u.username=? AND `+recoveryHolderAs("u"), p.Kind, digest, address).Scan(&p.User, &p.Org, &p.ContactID)
+		err := tx.QueryRow(`SELECT u.id,u.org_id,c.id,c.sealed FROM users u JOIN recovery_contacts c ON c.org_id=u.org_id AND c.user_id=u.id AND c.kind=? AND c.digest=?
+ WHERE u.username=? AND `+recoveryHolderAs("u"), p.Kind, digest, address).Scan(&p.User, &p.Org, &p.ContactID, &p.Sealed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		p.Purpose, p.Sealed, p.Digest = "reset", "", ""
+		p.Purpose, p.Digest = "reset", ""
 		if err := putRecoveryProofTx(tx, now, p, send, m); err != nil {
 			if errors.Is(err, ErrRecoveryBudget) {
 				return nil
@@ -456,20 +476,29 @@ func (s *Store) RecoveryTicketUser(_ context.Context, raw string) (string, error
 // transaction it spends the ticket, rechecks the holder and the contact it was bound to,
 // replaces the password record, ends every session, grant and recovery proof, and queues
 // a notice to every verified contact. Factors, wrappers and app envelopes are untouched.
-func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record []byte, notices func([]RecoveryContact) ([]RecoveryMessage, error), audit *AuditEvent) (string, error) {
+func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record []byte, phoneAllowed func(id, sealed string) bool, notices func([]RecoveryContact) ([]RecoveryMessage, error), audit *AuditEvent) (string, error) {
 	if !validPasskeyGrant(raw) || len(record) == 0 {
 		return "", ErrNotFound
 	}
 	var user string
 	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
-		var org, id, kind string
-		err := tx.QueryRow(`SELECT p.id,p.user_id,p.org_id,p.kind FROM recovery_proofs p JOIN users u ON u.id=p.user_id WHERE `+liveTicket+` AND `+recoveryHolderAs("u"),
-			crypto.HashSHA256(raw), now.Unix()).Scan(&id, &user, &org, &kind)
+		var org, id, kind, contactID string
+		err := tx.QueryRow(`SELECT p.id,p.user_id,p.org_id,p.kind,p.contact_id FROM recovery_proofs p JOIN users u ON u.id=p.user_id WHERE `+liveTicket+` AND `+recoveryHolderAs("u"),
+			crypto.HashSHA256(raw), now.Unix()).Scan(&id, &user, &org, &kind, &contactID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if kind == "sms" {
+			var sealed string
+			if err := tx.QueryRow(`SELECT sealed FROM recovery_contacts WHERE org_id=? AND user_id=? AND id=?`, org, user, contactID).Scan(&sealed); err != nil {
+				return err
+			}
+			if phoneAllowed == nil || !phoneAllowed(contactID, sealed) {
+				return ErrNotFound
+			}
 		}
 		if err := putOpaqueRecordTx(tx, org, user, version, next, record, now); err != nil {
 			return err
@@ -522,8 +551,8 @@ var recoveryDeliveryScope = workerScope(pgdialect.LockRecoveryDelivery, "recover
 // The delivery loop claims one message immediately before its send.
 func (s *Store) DueRecoveryMessages(channel string, limit int) ([]RecoveryMessage, error) {
 	var queued bool
-	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_outbox WHERE channel=? AND (next_at<=? OR expires_at<=?))`,
-		channel, time.Now().Unix(), time.Now().Unix()).Scan(&queued); err != nil || !queued {
+	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_outbox WHERE channel=? AND ((next_at<=? AND NOT attempted AND expires_at>?) OR (expires_at<=? AND NOT notice)))`,
+		channel, time.Now().Unix(), time.Now().Unix(), time.Now().Unix()).Scan(&queued); err != nil || !queued {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(recoveryDeliveryScope, nil)
@@ -532,12 +561,12 @@ func (s *Store) DueRecoveryMessages(channel string, limit int) ([]RecoveryMessag
 	}
 	defer tx.Rollback()
 	now := rowTime()
-	if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE expires_at<=?`, now.Unix()); err != nil {
+	if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE expires_at<=? AND NOT notice`, now.Unix()); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(`UPDATE recovery_outbox SET next_at=? WHERE id IN (
- SELECT id FROM recovery_outbox WHERE channel=? AND next_at<=? ORDER BY next_at,id LIMIT ?)
- RETURNING id,channel,user_id,dest,notice,sealed,expires_at`, now.Add(time.Minute).Unix(), channel, now.Unix(), limit)
+ SELECT id FROM recovery_outbox WHERE channel=? AND next_at<=? AND NOT attempted AND expires_at>? ORDER BY next_at,id LIMIT ?)
+ RETURNING id,channel,user_id,dest,notice,sealed,expires_at,proof_id,voice`, now.Add(time.Minute).Unix(), channel, now.Unix(), now.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -545,7 +574,7 @@ func (s *Store) DueRecoveryMessages(channel string, limit int) ([]RecoveryMessag
 	for rows.Next() {
 		var m RecoveryMessage
 		var expires int64
-		if err := rows.Scan(&m.ID, &m.Channel, &m.User, &m.Dest, &m.Notice, &m.Sealed, &expires); err != nil {
+		if err := rows.Scan(&m.ID, &m.Channel, &m.User, &m.Dest, &m.Notice, &m.Sealed, &expires, &m.ProofID, &m.Voice); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -581,6 +610,11 @@ func (s *Store) RecoveryMessageSent(id string) error {
 func (s *Store) DeleteExpiredRecoveryRows() error {
 	now := time.Now().UTC()
 	if _, err := s.db.Exec(`DELETE FROM recovery_sends WHERE at<?`, now.Add(-2*recoveryDay).Unix()); err != nil {
+		return err
+	}
+	// Held notices that never reached a mailbox alerted operators for seven days after
+	// expiry. The account's own security notice remains; the queued copy goes.
+	if _, err := s.db.Exec(`DELETE FROM recovery_outbox WHERE notice AND expires_at<=?`, now.Add(-7*recoveryDay).Unix()); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM recovery_proofs WHERE expires_at<=?`, now.Unix())

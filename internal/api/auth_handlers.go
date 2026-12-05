@@ -910,7 +910,13 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	// The security notice is optional display data: a failed lookup omits it, never /me.
+	notice, err := h.store.Org(user.Org()).RecoveryNotice(user.ID)
+	if err != nil {
+		log.Print("me: cannot read the account security notice")
+		notice = ""
+	}
+	response := map[string]any{
 		"access":                        access,
 		"enrollment":                    enrollment,
 		"recoveryCodesNeedRegeneration": legacyRecovery,
@@ -924,5 +930,9 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"mfaMethods":                    methodTypes,
 		"createdAt":                     user.CreatedAt,
 		"version":                       appversion.String(),
-	})
+	}
+	if notice != "" {
+		response["securityNotice"] = notice
+	}
+	_ = json.NewEncoder(w).Encode(response)
 }

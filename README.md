@@ -27,6 +27,7 @@ before upgrading.
 4. **90-Second Ephemeral Pairing**: Frictionless UI-based pairing with QR codes and short PINs for native mobile devices and downstream server applications.
 5. **Application Launcher**: Search and arrange the applications you can access, with saved groups, ordering and custom icons. The embedded React frontend follows system light/dark appearance with Busnes themes; older named presets remain available.
 6. **Suite keyring**: Uses trusted browsers, compatible passkeys and a printable Emergency Kit to unlock the user’s suite keys locally. KyIdentity holds the encrypted envelopes; see the [Keyring contract](docs/KEYRING.md).
+7. **Hosted recovery delivery (opt-in, live qualification outstanding)**: [Twilio Verify SMS and Voice](docs/VERIFY-RECOVERY.md) preserve local proof authority but send phone numbers and codes to Twilio US1, including EU destinations. Security notices use verified email contacts and the account, not SMS; a recovery email is not required.
 
 ---
 

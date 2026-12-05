@@ -32,6 +32,7 @@ export const Settings: React.FC<{ section: SettingsSection; user: User; onUserUp
         {section === 'appearance' && <Appearance />}
         {section === 'keyring' && <Keyring key={user.id} userID={user.id} username={user.username} />}
         {(section === 'account' || section === 'devices') && <DeviceSettings key={section} section={section} user={user} onUserUpdate={onUserUpdate} />}
+        {section === 'account' && user.securityNotice && <div className="settings-page security-page"><section className="settings-section" aria-label="Security notice"><div className="section-header"><div className="section-title-wrap"><h2>Security notice</h2></div></div><p className="text-sm">{user.securityNotice}</p></section></div>}
         {section === 'account' && <EraseAccount user={user} />}
       </div>
     </>

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Hosted recovery codes can be delivered through Twilio Verify SMS and Voice (schema version 39, off by default).** KyIdentity still generates and checks every code; Verify's result is never authority. Numbers outside US, DE, AT, NL, IE and FR are refused before any provider call, and each attempt is fenced so an uncertain send is never repeated. Password-reset notices now go to verified email contacts and appear in Settings → Account; phone-only holders get no SMS notice. A native Twilio Email client is added beside SMTP but is not wired in yet. Self-hosted behavior is unchanged. [Configuration and limits](docs/VERIFY-RECOVERY.md).
 - Pin the push Workers' transitive ws dependency to 8.23.1 to resolve GHSA-37g9-w4hg-h9qr in the local Wrangler/Miniflare toolchain. Prepare application version 0.6.2; no account, key, database or configuration migration is required.
 
 ### Changes

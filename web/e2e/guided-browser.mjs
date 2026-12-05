@@ -32,7 +32,7 @@ function findChrome() {
 /** Starts the Go fixture and resolves with what it prints. */
 function startFixture(hosted) {
   const go = spawn('go', ['test', '-count=1', '-run', '^TestGuidedBrowserFixture$', '-v', './internal/api/'], {
-    env: { ...process.env, KY_TEST_GUIDED_BROWSER: '1', KY_TEST_GUIDED_HOSTED: hosted ? '1' : '' },
+    env: { ...process.env, KY_TEST_GUIDED_BROWSER: '1', KY_TEST_GUIDED_HOSTED: hosted ? '1' : '', KY_TEST_GUIDED_VERIFY: hosted ? '1' : '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   children.push(go);
@@ -132,9 +132,9 @@ async function openPage(url) {
 for (const hosted of [false, true]) {
   const brand = hosted ? 'krotri' : 'ky';
   const fx = await startFixture(hosted);
-  const control = (path) => fetch(fx.origin + '/__fixture/' + path, { headers: { Authorization: 'Bearer ' + fx.control } });
+  const control = (path, method = 'GET') => fetch(fx.origin + '/__fixture/' + path, { method, headers: { Authorization: 'Bearer ' + fx.control } });
   const password = 'guided-e2e-' + randomBytes(12).toString('hex') + '-Aa1';
-  const contact = `recovery-${brand}@example.net`;
+  const contact = hosted ? '+33612345678' : `recovery-${brand}@example.net`;
   const p = await openPage(`${fx.origin}/onboarding#grant=${fx.grant}`);
 
   // 1. Password, over OPAQUE.
@@ -154,6 +154,10 @@ for (const hosted of [false, true]) {
 
   // 2. Recovery contact and code; a wrong code is refused first.
   await p.waitFor(`!!document.querySelector('#guided-contact')`, 'the recovery step', 60_000);
+  if (hosted) {
+    await p.evaluate(`document.querySelectorAll('input[name="guided-kind"]')[1].click()`);
+    await p.waitFor(p.text('US1 region, including EU numbers'), 'the Verify privacy disclosure');
+  }
   await p.type('#guided-contact', contact);
   await p.capture(`${brand}-2-recovery`);
   await p.click('Send code');
@@ -165,6 +169,18 @@ for (const hosted of [false, true]) {
   await p.click('Verify');
   await p.waitFor(p.text('That did not match'), 'the wrong-code alert');
   await p.capture(`${brand}-3-code-wrong`);
+  if (hosted) {
+    await control('cooldown', 'POST');
+    await p.click('Call this number instead');
+    let voice;
+    for (let i = 0; i < 100; i++, await sleep(100)) {
+      voice = await (await control('code?to=' + encodeURIComponent(contact))).json();
+      if (voice.messages >= 2) break;
+    }
+    check(`${brand}: Voice fallback reaches the same number through fake Verify`, voice?.messages === 2 && /^\d{6}$/.test(voice.code));
+    code = voice.code;
+    await p.capture(`${brand}-3-voice-fallback`);
+  }
   await p.type('#guided-code', code);
   await p.click('Verify');
 
@@ -200,6 +216,22 @@ for (const hosted of [false, true]) {
   check(`${brand}: no request carried the password or the kit`, !p.all().some((r) => r.body.includes(password) || r.body.includes(kit) || r.url.includes(encodeURIComponent(password))));
   const status = await p.evaluate(`fetch('/api/onboarding/status').then((r) => r.status)`);
   check(`${brand}: the setup credential ended with onboarding`, status === 401, String(status));
+  if (hosted) {
+    await control('security-notice', 'POST');
+    await p.evaluate(`location.href = '/'`);
+    await p.waitFor(`!!document.querySelector('#username')`, 'ordinary sign-in');
+    await p.type('#username', fx.address);
+    await p.type('#password', password);
+    await p.waitFor(`document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'sign-in proof of work', 120_000);
+    await p.click('Sign in');
+    await p.waitFor(p.text('Continue with passkey'), 'the enrolled second factor', 60_000);
+    await p.click('Continue with passkey');
+    await p.waitFor(`!!document.querySelector('.ky-sidebar')`, 'the authenticated account');
+    await p.evaluate(`location.hash = '#/settings/account'`);
+    await p.waitFor(p.text('Your password was reset on'), 'the committed account security notice');
+    await p.capture(`${brand}-7-account-notice`);
+    check(`${brand}: the account displays its committed reset notice`, await p.evaluate(`!!document.querySelector('[aria-label="Security notice"]')`));
+  }
   await p.close();
   await fetch(fx.origin + '/__fixture/stop', { method: 'POST', headers: { Authorization: 'Bearer ' + fx.control } });
   await new Promise((r) => fx.go.on('exit', r));
