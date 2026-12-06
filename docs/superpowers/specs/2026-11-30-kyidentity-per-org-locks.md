@@ -200,12 +200,15 @@ a round trip that holds the request's admission slot and one pool connection
   account, the only kind it can find (`TestSessionSubjectMatchesTheSingleReads`,
   `TestAccountFactsMatchTheSingleReads`). A failed `AccountFacts` read now fails `/me`
   (500); the factor list read used to be ignored and the prompt read only logged.
-- Sign-out held its writer connection and lock for 14 statements. `revokeSessionGrantsTx`
-  sends its seven independent statements (seven tables, no foreign keys or triggers between
-  them, under the same lock) as one script, and the driver now sends any script with bound
-  arguments as one pipeline, so it is one round trip. The first error stops the rest;
-  outside a transaction the pipeline is one implicit transaction, so a failed script
-  commits nothing (`TestPostgresBoundScriptIsOnePipeline`). Every revocation path gains it.
+- Sign-out held its writer connection and lock for 14 statements. On Postgres,
+  `RevokeSession` now sends the seven grant statements (seven tables, no foreign keys or
+  triggers between them, under the same lock) as one script, and the driver sends any
+  script with bound arguments as one pipeline, so it is one round trip. The first error
+  stops the rest; outside a transaction the pipeline is one implicit transaction, so a
+  failed script commits nothing (`TestPostgresBoundScriptIsOnePipeline`). SQLite binds
+  every statement of a script from the first argument, so `execScript` pipelines only on
+  Postgres; on SQLite, and on every other revocation path, the statements still run one
+  by one. Releasing a sign-in's two lockout reservations works the same way.
 - No read takes a connection while the request holds another: the trace shows each
   statement waiting only for its own pool.
 
