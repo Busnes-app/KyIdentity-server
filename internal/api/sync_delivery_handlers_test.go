@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -252,5 +254,47 @@ func TestFailingSyncDeliveriesListsRetryingRemovals(t *testing.T) {
 	var rows []store.FailingSyncEvent
 	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].UserID != "gone" || rows[0].Status != "pending" || rows[0].Attempts != store.SyncAttemptBudget+3 {
 		t.Fatal(rr.Code, rr.Body.String())
+	}
+}
+
+// Refused removals are listed across connectors for administrators only.
+func TestDirectoryTasksListRefusedRemovals(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	admin := newUser(t, db, "admin")
+	cookie := newSession(t, db, admin, time.Now().UTC().Add(time.Hour))
+	sys := &store.PairedSystem{ID: "refusing-target", Name: "Refusing target", SystemType: "kypost", CallbackURL: "https://example.com/hook", Status: "failing"}
+	if err := db.CreatePairedSystem(sys, nil); err != nil {
+		t.Fatal(err)
+	}
+	insertSyncEvent(t, srv.cfg.DBPath, store.AccountSyncEvent{ID: "refused", UserID: admin.ID, SystemID: sys.ID, EventType: "user.updated", Status: "pending", PayloadJSON: `{"active":false}`, Attempts: 3})
+	insertSyncEvent(t, srv.cfg.DBPath, store.AccountSyncEvent{ID: "refused-create", UserID: "other", SystemID: sys.ID, EventType: "user.created", Status: "pending", PayloadJSON: `{}`, Attempts: 1})
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath + "?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE account_sync_events SET last_http_status=422, last_error_body='last admin', refused_at=? WHERE id IN ('refused','refused-create')`, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	rr := adminRequest(t, srv, "GET", "/api/admin/directory-tasks", cookie, "")
+	var rows []store.RefusedRemoval
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &rows) != nil || len(rows) != 1 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	if r := rows[0]; r.SystemName != sys.Name || r.UserID != admin.ID || r.Username != admin.Username || r.HTTPStatus != 422 || r.ErrorBody != "last admin" || r.FirstSeenAt.IsZero() {
+		t.Fatalf("%+v", r)
+	}
+	mreq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mreq.Host = "127.0.0.1"
+	mw := httptest.NewRecorder()
+	srv.DBMetrics().ServeHTTP(mw, mreq)
+	if !strings.Contains(mw.Body.String(), "kyidentity_directory_refused_removals 1\n") {
+		t.Fatal("metric missing:", mw.Body.String())
+	}
+	member := newUser(t, db, "user")
+	if rr := adminRequest(t, srv, "GET", "/api/admin/directory-tasks", newSession(t, db, member, time.Now().UTC().Add(time.Hour)), ""); rr.Code != http.StatusForbidden {
+		t.Fatal("member read tasks", rr.Code)
 	}
 }

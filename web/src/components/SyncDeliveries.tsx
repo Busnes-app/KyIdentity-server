@@ -75,9 +75,10 @@ export function SyncDeliveries({ system, onClose }: { system: PairedSystem; onCl
     <h3>Failing deliveries</h3>
     <p>Removals retry every 30 minutes at most until delivered, with no step from you. Other work is given up after five attempts, then re-queued with a 30-minute backoff while it still matches what the directory wants.</p>
     {failing.length === 0 ? <p>No failing deliveries.</p> :
-      <table className="admin-table"><thead><tr><th>Resource ID</th><th>Event</th><th>State</th><th>Attempts</th><th>Last error</th></tr></thead>
+      <table className="admin-table"><thead><tr><th>Resource ID</th><th>Event</th><th>State</th><th>Attempts</th><th>Last error</th><th>Receiver answer</th></tr></thead>
         <tbody>{failing.map((f, i) => <tr key={i}><td>{f.userId}</td><td>{f.eventType}</td>
-          <td>{f.status === 'failed' ? 'Given up; re-queued by the next reconcile' : `Retrying${f.nextAttemptAt ? `, next ${new Date(f.nextAttemptAt).toLocaleString()}` : ''}`}</td>
-          <td>{f.attempts}</td><td>{f.lastError}</td></tr>)}</tbody></table>}
+          <td>{f.status === 'failed' ? 'Given up; re-queued by the next reconcile' : `Retrying${f.nextAttemptAt ? `, next ${new Date(f.nextAttemptAt).toLocaleString()}` : ''}`}
+            {f.refusedAt && <><br />Refused since {new Date(f.refusedAt).toLocaleString()}</>}</td>
+          <td>{f.attempts}</td><td>{f.lastError}</td><td>{f.httpStatus ? `HTTP ${f.httpStatus}` : ''}{f.errorBody && <><br /><span className="cell-id">{f.errorBody}</span></>}</td></tr>)}</tbody></table>}
   </section>;
 }

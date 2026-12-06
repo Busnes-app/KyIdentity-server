@@ -1,4 +1,4 @@
-import { parseSessionLimits, parseSessionInventory, parseAppRecordPage, parseAppAccessPage, parsePairingToken, parseDevice, parseEnrollmentPolicies, parseProvisioningPage, parseReconcileJobs, parseOffboarding, parseAccountLink, parseMailSettings, parseUser, parseSCIMConnectors, parseSCIMToken, parseAppRolesPage, parseFailingDeliveries, parseProxyApps, parseEdgeSecret } from './parsers';
+import { parseSessionLimits, parseSessionInventory, parseAppRecordPage, parseAppAccessPage, parsePairingToken, parseDevice, parseEnrollmentPolicies, parseProvisioningPage, parseReconcileJobs, parseOffboarding, parseAccountLink, parseMailSettings, parseUser, parseSCIMConnectors, parseSCIMToken, parseAppRolesPage, parseFailingDeliveries, parseRefusedRemovals, parseProxyApps, parseEdgeSecret } from './parsers';
 import { describe, expect, it } from 'vitest';
 import {
   parseAccessExplanation,
@@ -753,6 +753,19 @@ describe('parseFailingDeliveries', () => {
     expect(rows.map(r => [r.status, r.attempts, r.nextAttemptAt])).toEqual([['pending', 9, '2026-10-22T10:00:00Z'], ['failed', 5, undefined]]);
     expect(() => parseFailingDeliveries([{ userId: 'u', eventType: 'e', status: 'delivered', attempts: 1, lastError: '' }])).toThrow();
     expect(() => parseFailingDeliveries({})).toThrow();
+  });
+  it('reads the receiver answer', () => {
+    const [row] = parseFailingDeliveries([{ userId: 'u', eventType: 'user.updated', status: 'pending', attempts: 3, lastError: 'receiver answered HTTP 422', httpStatus: 422, errorBody: 'last admin', refusedAt: '2026-12-02T04:56:00Z' }]);
+    expect([row.httpStatus, row.errorBody, row.refusedAt]).toEqual([422, 'last admin', '2026-12-02T04:56:00Z']);
+  });
+});
+
+describe('parseRefusedRemovals', () => {
+  it('reads tasks and refuses a malformed status', () => {
+    const task = { systemId: 's', systemName: 'Mail', userId: 'u', username: 'admin', eventType: 'user.updated', httpStatus: 422, errorBody: '', attempts: 224, firstSeenAt: '2026-12-02T04:56:00Z', lastAttemptAt: '2026-12-06T19:00:00Z' };
+    expect(parseRefusedRemovals([task])).toEqual([task]);
+    expect(() => parseRefusedRemovals([{ ...task, httpStatus: '422' }])).toThrow();
+    expect(() => parseRefusedRemovals({})).toThrow();
   });
 });
 

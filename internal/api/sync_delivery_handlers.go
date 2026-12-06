@@ -27,6 +27,18 @@ func (h *AdminHandler) ListFailingSyncDeliveries(w http.ResponseWriter, r *http.
 	_ = json.NewEncoder(w).Encode(events)
 }
 
+// ListRefusedRemovals is the operator task list: removals a receiver definitively
+// refused, across connectors. Bodies are stored bounded and sanitised.
+func (h *AdminHandler) ListRefusedRemovals(w http.ResponseWriter, r *http.Request) {
+	tasks, err := h.store.ListRefusedRemovals()
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(tasks)
+}
+
 func (h *AdminHandler) ReadBackSyncDelivery(w http.ResponseWriter, r *http.Request) {
 	sys, err := h.store.GetPairedSystemByID(r.PathValue("id"))
 	if err != nil {

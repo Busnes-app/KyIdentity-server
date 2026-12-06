@@ -816,7 +816,18 @@ export function parseFailingDeliveries(value: unknown) {
   return arr(value, 'failing deliveries').map((item: unknown) => {
     const row = obj(item, 'a failing delivery');
     return { userId: str(row, 'userId'), eventType: str(row, 'eventType'), status: oneOf(row, 'status', ['pending', 'failed']),
-      attempts: directoryCount(row, 'attempts'), lastError: str(row, 'lastError'), nextAttemptAt: optStr(row, 'nextAttemptAt') };
+      attempts: directoryCount(row, 'attempts'), lastError: str(row, 'lastError'), nextAttemptAt: optStr(row, 'nextAttemptAt'),
+      httpStatus: row.httpStatus === undefined ? undefined : directoryCount(row, 'httpStatus'), errorBody: optStr(row, 'errorBody'), refusedAt: optStr(row, 'refusedAt') };
+  });
+}
+
+/** Operator tasks: removals a receiver definitively refused (GET /api/admin/directory-tasks). */
+export function parseRefusedRemovals(value: unknown) {
+  return arr(value, 'refused removals').map((item: unknown) => {
+    const row = obj(item, 'a refused removal');
+    return { systemId: str(row, 'systemId'), systemName: str(row, 'systemName'), userId: str(row, 'userId'), username: str(row, 'username'),
+      eventType: str(row, 'eventType'), httpStatus: directoryCount(row, 'httpStatus'), errorBody: str(row, 'errorBody'),
+      attempts: directoryCount(row, 'attempts'), firstSeenAt: str(row, 'firstSeenAt'), lastAttemptAt: str(row, 'lastAttemptAt') };
   });
 }
 
