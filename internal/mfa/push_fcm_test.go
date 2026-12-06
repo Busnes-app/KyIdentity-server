@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
 )
 
 var (
@@ -445,6 +446,45 @@ func TestPushBudgetSkipsPushes(t *testing.T) {
 	allow = true
 	if _, err := e.CreatePushChallenge(u.ID, "step_up"); err != nil || len(sender.sent) != 1 {
 		t.Fatalf("within budget: err %v, %d sent", err, len(sender.sent))
+	}
+}
+
+// The budget pays for direct FCM sends only. Over it, the user's Android FCM device is
+// skipped, but their UnifiedPush and Apple devices still get the push, and a user with no
+// Android FCM device never spends from it.
+func TestPushBudgetSkipsOnlyDirectFCM(t *testing.T) {
+	e, db, _, cleanup := setupTestMFAEngine(t)
+	defer cleanup()
+	asked := 0
+	e.SetPushBudget(func(store.OrgID, string) bool { asked++; return false })
+	android, apple, unified := &fakePushSender{}, &fakePushSender{}, &fakePushSender{}
+	e.SetPushSender(PlatformSender{Android: android, Apple: apple})
+	e.SetUnifiedPushSender(unified)
+	add := func(u *store.User, id, platform, transport string) {
+		_, pub := signingKey(t)
+		if err := db.UpsertNativeDevice(&store.NativeDevice{ID: uuid.NewString(), UserID: u.ID, DeviceName: id, DeviceIdentifier: id,
+			PublicKey: pub, IsMFAApprover: true, Platform: platform, PushTransport: transport, PushToken: "tok-" + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	both := mfaUser(t, db)
+	add(both, "pixel", "android", store.PushTransportFCM)
+	add(both, "iphone", "ios", store.PushTransportFCM)
+	add(both, "graphene", "android", store.PushTransportUnifiedPush)
+	if _, err := e.CreatePushChallenge(both.ID, "step_up"); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 || len(android.sent) != 0 || len(apple.sent) != 1 || len(unified.sent) != 1 {
+		t.Fatalf("over budget: asked %d, android %d, apple %d, unifiedpush %d; want 1, 0, 1, 1", asked, len(android.sent), len(apple.sent), len(unified.sent))
+	}
+	other := mfaUser(t, db)
+	add(other, "iphone2", "ios", store.PushTransportFCM)
+	add(other, "graphene2", "android", store.PushTransportUnifiedPush)
+	if _, err := e.CreatePushChallenge(other.ID, "step_up"); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 || len(apple.sent) != 2 || len(unified.sent) != 2 {
+		t.Fatalf("no Android FCM device: asked %d, apple %d, unifiedpush %d; want 1, 2, 2", asked, len(apple.sent), len(unified.sent))
 	}
 }
 

@@ -95,11 +95,12 @@ func (e *Engine) SetUbuntuPushSender(sender PushSender) {
 	e.ubuntuPush = sender
 }
 
-// PushBudget spends one push from the user's allowance, the org's and the install's. False
-// skips the challenge's pushes; the challenge stands and the sign-in page polls it.
+// PushBudget spends one push from the user's allowance, the org's and the install's. It is
+// asked only when an Android device would be pushed through FCM. False skips those FCM sends;
+// the challenge stands and the sign-in page polls it.
 type PushBudget func(org store.OrgID, userID string) bool
 
-// SetPushBudget caps every push challenge, login and step-up alike; nil caps none.
+// SetPushBudget caps every challenge's direct FCM pushes, login and step-up alike; nil caps none.
 func (e *Engine) SetPushBudget(b PushBudget) { e.pushBudget = b }
 
 func (e *Engine) senderFor(dev store.NativeDevice) PushSender {
@@ -530,11 +531,19 @@ func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []s
 	} else {
 		log.Printf("mfa push: sending challenge %s without a username: %v", challenge.ID, err)
 	}
-	if e.pushBudget != nil && e.wouldPush(devices) {
-		// No org, no allowance to spend from: the push is skipped, as over the limit.
+	if e.pushBudget != nil && e.wouldPushDirect(devices) {
+		// No org, no allowance to spend from: the push is skipped, as over the limit. Only the
+		// direct FCM sends are dropped; UnifiedPush, UBports and Apple devices never spend
+		// the install's Firebase project, so they still get theirs.
 		if err != nil || !e.pushBudget(user.Org(), challenge.UserID) {
-			log.Printf("mfa push: push limit reached, challenge %s user %s not pushed; the sign-in page polls it", challenge.ID, challenge.UserID)
-			return
+			log.Printf("mfa push: push limit reached, challenge %s user %s not pushed to FCM; the sign-in page polls it", challenge.ID, challenge.UserID)
+			kept := devices[:0:0]
+			for _, dev := range devices {
+				if !directFCM(dev) {
+					kept = append(kept, dev)
+				}
+			}
+			devices = kept
 		}
 	}
 	// Concurrent, so an unreachable distributor costs the login one send timeout, not one per
@@ -580,15 +589,25 @@ func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []s
 	}
 }
 
-// wouldPush reports whether any device has a push to receive, so a challenge no device
-// can be woken for spends no allowance.
-func (e *Engine) wouldPush(devices []store.NativeDevice) bool {
+// wouldPushDirect reports whether any device has a push to receive through direct FCM, the
+// only sends the budget pays for, so a challenge that no device can receive spends nothing.
+func (e *Engine) wouldPushDirect(devices []store.NativeDevice) bool {
 	for _, dev := range devices {
-		if dev.IsMFAApprover && dev.PushToken != "" && e.senderFor(dev) != nil {
+		if dev.IsMFAApprover && dev.PushToken != "" && directFCM(dev) && e.senderFor(dev) != nil {
 			return true
 		}
 	}
 	return false
+}
+
+// directFCM is a device that the push sender routes to FCM: the FCM transport (the default)
+// on Android. PlatformSender sends these to FCMSender when direct FCM is configured.
+func directFCM(dev store.NativeDevice) bool {
+	switch dev.PushTransport {
+	case store.PushTransportUnifiedPush, store.PushTransportUbuntuPush:
+		return false
+	}
+	return dev.Platform == "" || dev.Platform == "android"
 }
 
 // pushDispatchWait is how long a sign-in or step-up waits for its pushes to be handed to the
