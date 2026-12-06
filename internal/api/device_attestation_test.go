@@ -49,6 +49,7 @@ func testSPKI(t *testing.T) string {
 }
 
 func TestRegisterHandlerReturnsAttestedLevelAndCapsBody(t *testing.T) {
+	t.Parallel()
 	server, dbStore, _, mfaEngine, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, dbStore, "user")
@@ -98,6 +99,7 @@ func TestRegisterHandlerReturnsAttestedLevelAndCapsBody(t *testing.T) {
 }
 
 func TestRepairingResetsAttestation(t *testing.T) {
+	t.Parallel()
 	_, dbStore, _, mfaEngine, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, dbStore, "user")
@@ -129,6 +131,7 @@ type stubAppAttestor struct{ err error }
 func (s stubAppAttestor) Verify(string, []byte, []byte) error { return s.err }
 
 func TestRegisterHandlerGradesIOSAppAttestWithoutEchoingReason(t *testing.T) {
+	t.Parallel()
 	server, dbStore, _, mfaEngine, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, dbStore, "user")

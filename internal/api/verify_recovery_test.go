@@ -17,6 +17,7 @@ import (
 )
 
 func TestRecoveryNoticesUseEmailOnlyAndDoNotRequireIt(t *testing.T) {
+	t.Parallel()
 	ps, _ := newGuidedSuite(t)
 	var contacts []store.RecoveryContact
 	for kind, to := range map[string]string{"sms": "+33612345678", "email": "verified@elsewhere.test"} {
@@ -55,6 +56,7 @@ func (v verifyTestTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 }
 
 func TestVerifyRecoveryUsesOnlyLocalProofAuthority(t *testing.T) {
+	t.Parallel()
 	ps, _ := newGuidedSuite(t)
 	var calls, checks atomic.Int32
 	codes := make(chan string, 10)

@@ -162,6 +162,7 @@ func sessionCookie(rec *httptest.ResponseRecorder) *http.Cookie {
 // bypass in which the server parsed a user ID out of an unvalidated client string, and
 // never checked that the approved challenge belonged to that user.
 func TestForgedMFATokenCannotFinishPushLogin(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -239,6 +240,7 @@ func (f *pushFixture) approvedChallengeFor(t *testing.T, username string) *store
 // session is issued: the token must name this challenge, and the challenge must belong to
 // the token's user.
 func TestApprovedChallengeIsBoundToItsOwnToken(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -285,6 +287,7 @@ func TestApprovedChallengeIsBoundToItsOwnToken(t *testing.T) {
 }
 
 func TestUnsignedPushResponseIsRejectedOverHTTP(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -314,6 +317,7 @@ func TestUnsignedPushResponseIsRejectedOverHTTP(t *testing.T) {
 }
 
 func TestPushHappyPathStillWorks(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -379,6 +383,7 @@ func TestPushHappyPathStillWorks(t *testing.T) {
 
 // TestLoginResponseCarriesNoKeyMaterial guards the boundary the split-key work will land on.
 func TestLoginResponseCarriesNoKeyMaterial(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -416,6 +421,7 @@ func (f *pushFixture) requirePending(t *testing.T, challengeID string) {
 }
 
 func TestPushRespondRejectsAnotherUsersDevice(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -444,6 +450,7 @@ func TestPushRespondRejectsAnotherUsersDevice(t *testing.T) {
 }
 
 func TestPushRespondRejectsV1Signature(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -462,6 +469,7 @@ func TestPushRespondRejectsV1Signature(t *testing.T) {
 }
 
 func TestPushRespondRequiresDeviceID(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 
@@ -481,6 +489,7 @@ func TestPushRespondRequiresDeviceID(t *testing.T) {
 // live sends nothing, sends are capped per user per hour, and repeated denials are audited
 // for the push_fatigue alert.
 func TestLoginPushFatigueControls(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 	login := func() LoginResponse {

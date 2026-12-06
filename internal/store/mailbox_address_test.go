@@ -10,6 +10,7 @@ import (
 )
 
 func TestNormalizeMailboxAddress(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		" Alice.Smith@Example.COM ":            "alice.smith@example.com",
 		"bob@Bücher.example":                   "bob@xn--bcher-kva.example",
@@ -62,6 +63,7 @@ func mailboxOf(t *testing.T, s *Store, id string) string {
 }
 
 func TestMailboxAddressIsWriteOnceUnlessOverwritten(t *testing.T) {
+	t.Parallel()
 	s, org, u := mailboxFixture(t, "example.com", "other.example")
 	audit := &AuditEvent{ID: uuid.NewString(), Action: "admin.user_mailbox_address_changed", Outcome: "success", TargetID: u.ID, TargetType: "user"}
 	got, changed, err := org.SetMailboxAddress(u.ID, "Alice@Example.com", false, audit)
@@ -105,6 +107,7 @@ func TestMailboxAddressIsWriteOnceUnlessOverwritten(t *testing.T) {
 }
 
 func TestMailboxAddressMustBeOnASuiteDomain(t *testing.T) {
+	t.Parallel()
 	s, org, u := mailboxFixture(t)
 	if _, _, err := org.SetMailboxAddress(u.ID, "alice@example.com", true, nil); !errors.Is(err, ErrMailboxDomain) {
 		t.Errorf("no suite domains: %v", err)
@@ -123,6 +126,7 @@ func TestMailboxAddressMustBeOnASuiteDomain(t *testing.T) {
 }
 
 func TestMailboxAddressIsUniqueAcrossTheInstall(t *testing.T) {
+	t.Parallel()
 	s, a, alice := mailboxFixture(t, "bücher.example", "example.com")
 	b := testOrg(t, s, "customer")
 	bob := testOrgUser(t, b, "user")
@@ -168,6 +172,7 @@ func TestMailboxAddressIsUniqueAcrossTheInstall(t *testing.T) {
 
 // Writers race for one address; exactly one wins on either backend.
 func TestMailboxAddressRace(t *testing.T) {
+	t.Parallel()
 	s, org, first := mailboxFixture(t, "example.com")
 	users := []*User{first}
 	for range 7 {
@@ -204,6 +209,7 @@ func TestMailboxAddressRace(t *testing.T) {
 }
 
 func TestMailboxAddressRefusesAnotherOrgsUser(t *testing.T) {
+	t.Parallel()
 	s, a, _ := mailboxFixture(t, "example.com")
 	b := testOrg(t, s, "customer")
 	victim := testOrgUser(t, b, "user")
@@ -220,6 +226,7 @@ func TestMailboxAddressRefusesAnotherOrgsUser(t *testing.T) {
 // Only customer accounts hold one, on every write path: a single-tenant
 // install (the default org) and staff never can.
 func TestMailboxAddressIsForCustomerAccountsOnly(t *testing.T) {
+	t.Parallel()
 	s, member, u := mailboxFixture(t, "example.com")
 	for name, o := range map[string]*OrgStore{"default": s.DefaultOrg(), "staff": testOrg(t, s, "staff")} {
 		x := testOrgUser(t, o, "user")
@@ -246,6 +253,7 @@ func TestMailboxAddressIsForCustomerAccountsOnly(t *testing.T) {
 }
 
 func TestRemovingAUsedSuiteDomainIsRefused(t *testing.T) {
+	t.Parallel()
 	s, org, u := mailboxFixture(t, "example.com", "other.example", "spare.example")
 	if _, _, err := org.SetMailboxAddress(u.ID, "alice@example.com", false, nil); err != nil {
 		t.Fatal(err)
@@ -272,6 +280,7 @@ func TestRemovingAUsedSuiteDomainIsRefused(t *testing.T) {
 }
 
 func TestMailboxAddressPayloadEntry(t *testing.T) {
+	t.Parallel()
 	u := &User{ID: "u1", Username: "a@gmail.example", Email: "a@gmail.example", Role: "user", Status: "active"}
 	plain, err := scimUserPayload(u, true)
 	if err != nil || strings.Contains(string(plain), MailboxEmailType) {

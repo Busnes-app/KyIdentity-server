@@ -30,6 +30,7 @@ func deliverySystem(t *testing.T, s *Store, userID string) AccountSyncEvent {
 // connector is flagged failing (never re-enabled if an operator disabled it) so an
 // operator must recover it.
 func TestMarkSyncDeliveryUncertain(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	ev := deliverySystem(t, s, u.ID)
 	stale := ev
@@ -66,6 +67,7 @@ func TestMarkSyncDeliveryUncertain(t *testing.T) {
 // failing with its error and next attempt), and a second finish of the same attempt is
 // refused instead of overwriting a newer outcome.
 func TestFinishSyncDeliveryBudgetAndFailingList(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	ev := deliverySystem(t, s, u.ID)
 	if got, err := s.ListFailingSyncEvents("target"); err != nil || len(got) != 0 {
@@ -98,6 +100,7 @@ func logoutRow(t *testing.T, s *Store, id, userID, status string) {
 // are retried, with a fresh budget and no stale claim, and the retry commits with its
 // audit row or not at all.
 func TestRetryLogoutDeliveryNow(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	other := createTestUser(t, s)
 	seedLogoutClient(t, s, "app", "https://app.example/bc")
@@ -136,6 +139,7 @@ func TestRetryLogoutDeliveryNow(t *testing.T) {
 
 // Guards the SCIM connector list: every connector is listed, sorted by name ignoring case.
 func TestListSCIMConnectorsOrdering(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if got, err := s.DefaultOrg().ListSCIMConnectors(); err != nil || len(got) != 0 {
@@ -156,6 +160,7 @@ func TestListSCIMConnectorsOrdering(t *testing.T) {
 // critical alert for its client (sessions there may outlive the sign-out), and it
 // resolves once the delivery succeeds.
 func TestLogoutOutageAlertOpensAndResolves(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	seedLogoutClient(t, s, "app", "https://app.example/bc")
 	logoutRow(t, s, "lost", u.ID, "failed")
@@ -178,6 +183,7 @@ func TestLogoutOutageAlertOpensAndResolves(t *testing.T) {
 // counts as failed (operator work), and the blocked reason names disabled, held or
 // unsupported connectors. Unknown connectors are ErrNotFound.
 func TestSyncBacklogStates(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if _, err := s.SyncBacklog("missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatal("missing connector", err)
@@ -210,6 +216,7 @@ func TestSyncBacklogStates(t *testing.T) {
 // Guards operator resume: an attempt still inside its delivery window cannot be resumed
 // (one by one or in bulk), so a write that may still land is never duplicated.
 func TestResumeSyncDeliveryRefusesLiveAttempt(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	ev := deliverySystem(t, s, u.ID)
 	audit := &AuditEvent{ID: "resume", Action: "admin.sync_delivery_resumed", Outcome: "success"}
@@ -232,6 +239,7 @@ func TestResumeSyncDeliveryRefusesLiveAttempt(t *testing.T) {
 // failed, so resync-system reports operator work instead of timing out on "pending".
 // A removal's own expired fence is released by the next claim, so it never counts.
 func TestSyncBacklogFailsWorkBehindAbandonedAttempt(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	ev := deliverySystem(t, s, u.ID)
 	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "held", SystemID: "target", UserID: u.ID, EventType: "user.updated", PayloadJSON: `{"active":true}`, Status: "pending"}); err != nil {

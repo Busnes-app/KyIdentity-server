@@ -77,6 +77,7 @@ func sizedPNG(t *testing.T, w, h int) []byte {
 // The organisation name is public for the sign-in page, set by an administrator with an
 // audit row, and refuses characters that could disguise text on the sign-in page.
 func TestBrandingName(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -126,6 +127,7 @@ func TestBrandingName(t *testing.T) {
 // A logo is accepted only as PNG or JPEG by its bytes, re-encoded so nothing rides along,
 // served as an image that cannot run as a document, audited, and removable.
 func TestBrandingLogo(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -220,6 +222,7 @@ func TestBrandingLogo(t *testing.T) {
 
 // Only global administrators change branding, and only with the CSRF token.
 func TestBrandingNeedsAdministrator(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newSession(t, db, newUser(t, db, "user"), time.Now().UTC().Add(time.Hour))

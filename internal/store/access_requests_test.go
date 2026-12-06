@@ -28,6 +28,7 @@ func requestFixture(t *testing.T) (*Store, *User, *User, *User, AppRecord) {
 // Only requestable, assigned-only, enabled apps the user lacks are offered; a request
 // is refused for anything else, for access already held, for duplicates and past a cap.
 func TestAccessRequestsExposeOnlyRequestableApps(t *testing.T) {
+	t.Parallel()
 	s, u, _, _, a := requestFixture(t)
 	if apps, _ := s.RequestableApps(u.ID); len(apps) != 0 {
 		t.Fatalf("closed app offered: %+v", apps)
@@ -103,6 +104,7 @@ func TestAccessRequestsExposeOnlyRequestableApps(t *testing.T) {
 // second decision, no approval by someone who lost ownership, none for a closed app; an
 // approval is one ordinary assignment with the requested expiry.
 func TestAccessRequestDecisionsAreRecheckedUnderTheLock(t *testing.T) {
+	t.Parallel()
 	s, u, admin, owner, a := requestFixture(t)
 	if err := s.SetAppRequestable(a.ID, true, a.Revision, nil); err != nil {
 		t.Fatal(err)
@@ -212,6 +214,7 @@ func TestAccessRequestDecisionsAreRecheckedUnderTheLock(t *testing.T) {
 // A permanent direct grant made while a time-boxed request waited stays permanent when
 // the request is approved later.
 func TestApprovalNeverShortensADirectGrant(t *testing.T) {
+	t.Parallel()
 	s, u, admin, _, a := requestFixture(t)
 	if err := s.SetAppRequestable(a.ID, true, a.Revision, nil); err != nil {
 		t.Fatal(err)

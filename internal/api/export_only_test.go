@@ -13,6 +13,7 @@ import (
 // After a holder's Delete everything: the holder's correct password gets org_suspended and
 // no session, and another member's session reaches only the export routes.
 func TestExportOnlySessionOverHTTP(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, _, cleanup := multiSuite(t)
 	defer cleanup()
 	hash, err := auth.HashPassword("correct-horse-battery")

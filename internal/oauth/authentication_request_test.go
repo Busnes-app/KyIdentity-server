@@ -8,6 +8,7 @@ import (
 )
 
 func TestAuthenticationRequest(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	old := now.Add(-time.Hour)
 	for _, raw := range []string{"prompt=none+login", "prompt=consent", "prompt=", "prompt=login&prompt=none", "max_age=-1", "max_age=", "max_age=1.5", "max_age=%2B1", "max_age=2147483648", "acr_values=unknown", "acr_values=", "request_uri=https://example.com", "claims=%7B%7D"} {

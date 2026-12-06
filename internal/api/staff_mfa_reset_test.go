@@ -19,6 +19,7 @@ import (
 // resets it, with no factor from the customer, who may have lost them all. Staff MFA
 // resets stay one-person.
 func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
 	first := newSession(t, db, eligibleApprover(t, srv, db, staff), exp)
@@ -75,6 +76,7 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 }
 
 func TestStaffMFAResetRequesterEligibility(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
 	requester := eligibleApprover(t, srv, db, staff)
@@ -123,6 +125,7 @@ func TestStaffMFAResetRequesterEligibility(t *testing.T) {
 
 // A request cannot be approved by its requester, nor once it has expired.
 func TestStaffMFAResetRequestExpires(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	a, b := eligibleApprover(t, srv, db, staff), eligibleApprover(t, srv, db, staff)
 	victim := newOrgUser(t, db, customer, "user")
@@ -201,6 +204,7 @@ func eligibleApprover(t *testing.T, srv *Server, db *store.Store, staff store.Or
 // passkey and its administrator role at least 72 hours old. Who created the account does
 // not matter: at launch one administrator creates every other.
 func TestStaffMFAResetApproverEligibility(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
 	requester := eligibleApprover(t, srv, db, staff)
@@ -309,6 +313,7 @@ func TestStaffMFAResetApproverEligibility(t *testing.T) {
 // Every approval is mailed to every staff administrator, configured alert recipient or
 // not, naming the requester, the approver and the customer org; the audit row names them too.
 func TestStaffMFAResetApprovalNotifiesAllAdmins(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	exp := time.Now().Add(time.Hour)
 	requester := eligibleApprover(t, srv, db, staff)

@@ -33,6 +33,7 @@ func policyJSON(t *testing.T, p store.EnrollmentPolicy) string {
 	return string(b)
 }
 func TestEnrollmentPolicyAdminBoundaries(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := enrollmentAPIAdmin(t, srv, db)
@@ -92,6 +93,7 @@ func TestEnrollmentPolicyAdminBoundaries(t *testing.T) {
 }
 
 func TestEnrollmentRestrictedHTTPAndTOTPCompletion(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := enrollmentAPIAdmin(t, srv, db)
@@ -172,6 +174,7 @@ func TestEnrollmentRestrictedHTTPAndTOTPCompletion(t *testing.T) {
 }
 
 func TestEnrollmentPolicyDenialAuditAndPreviewFailure(t *testing.T) {
+	t.Parallel()
 	store.SkipOnPostgres(t, "injects an audit failure with a SQLite trigger")
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
@@ -218,6 +221,7 @@ func TestEnrollmentPolicyDenialAuditAndPreviewFailure(t *testing.T) {
 }
 
 func TestEnrollmentInteractionCannotSkipExistingFactor(t *testing.T) {
+	t.Parallel()
 	for _, allowed := range []string{"push", "webauthn"} {
 		t.Run(allowed, func(t *testing.T) {
 			srv, db, _, _, _, cleanup := setupTestServer(t)
@@ -294,6 +298,7 @@ func TestEnrollmentInteractionCannotSkipExistingFactor(t *testing.T) {
 }
 
 func TestPairingTokenRequiresBoundSingleUseStepUp(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := enrollmentAPIAdmin(t, srv, db)

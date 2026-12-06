@@ -70,6 +70,7 @@ func newClient(t *testing.T, db *store.Store, id string, uris, scopes []string) 
 // An expired session must not authorise anything, including SSO. Relying on a background
 // cleanup goroutine to enforce expiry means expiry is not enforced.
 func TestExpiredSessionCannotMintAuthorizationCode(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -90,6 +91,7 @@ func TestExpiredSessionCannotMintAuthorizationCode(t *testing.T) {
 }
 
 func TestLiveSessionStillMintsAuthorizationCode(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -111,6 +113,7 @@ func TestLiveSessionStillMintsAuthorizationCode(t *testing.T) {
 
 // Confidential clients get no exemption from S256 PKCE at authorize.
 func TestAuthorizeRequiresS256PKCEForConfidentialClients(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -143,6 +146,7 @@ func TestAuthorizeRequiresS256PKCEForConfidentialClients(t *testing.T) {
 
 // The limiter keys on client IP. If a peer can name its own IP, the limiter is decorative.
 func TestForwardedHeadersIgnoredFromUntrustedPeers(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey) // no trusted proxies, the shipped default
 
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
@@ -156,6 +160,7 @@ func TestForwardedHeadersIgnoredFromUntrustedPeers(t *testing.T) {
 }
 
 func TestForwardedHeadersHonouredFromTrustedProxy(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.89.0.1/32"}, config.DefaultForwardedHeader, testCSRFKey)
 
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
@@ -168,6 +173,7 @@ func TestForwardedHeadersHonouredFromTrustedProxy(t *testing.T) {
 }
 
 func TestRateLimiterCannotBeBypassedByHeaderRotation(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
 	passed := 0
 	h := mm.RateLimit("login", 3, 0)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { passed++ }))
@@ -188,6 +194,7 @@ func TestRateLimiterCannotBeBypassedByHeaderRotation(t *testing.T) {
 // The deployment names one forwarding contract. Any other header is just a string a caller
 // sent, and believing it is how an attacker picks their own rate-limit bucket.
 func TestOnlyTheConfiguredForwardedHeaderIsHonoured(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.89.0.1/32"}, "X-Forwarded-For", testCSRFKey)
 
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
@@ -202,6 +209,7 @@ func TestOnlyTheConfiguredForwardedHeaderIsHonoured(t *testing.T) {
 }
 
 func TestCloudflareDeploymentUsesItsOwnHeader(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.89.0.1/32"}, "CF-Connecting-IP", testCSRFKey)
 
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
@@ -218,6 +226,7 @@ func TestCloudflareDeploymentUsesItsOwnHeader(t *testing.T) {
 // Each must still be keyed as itself, not as the tunnel: otherwise a stranger's failed
 // passwords lock the admin out from every address.
 func TestTunnelTrustingEverythingStillNamesTheClient(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"0.0.0.0/0"}, "CF-Connecting-IP", testCSRFKey)
 	for _, client := range []string{"203.0.113.8", "198.51.100.1", "2001:db8::1"} {
 		req := httptest.NewRequest("POST", "/api/auth/login", nil)
@@ -232,6 +241,7 @@ func TestTunnelTrustingEverythingStillNamesTheClient(t *testing.T) {
 // An unparseable value is not an identity. Keying a limiter or an audit row on an arbitrary
 // string lets a caller mint a fresh bucket per request.
 func TestMalformedForwardedValueFallsBackToPeer(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.89.0.1/32"}, config.DefaultForwardedHeader, testCSRFKey)
 
 	for _, bad := range []string{"not-an-ip", "", "203.0.113.8, garbage, 10.89.0.1", "<script>"} {
@@ -248,6 +258,7 @@ func TestMalformedForwardedValueFallsBackToPeer(t *testing.T) {
 // we did not write. Taking the leftmost entry instead would attribute the request to
 // whatever the client prepended.
 func TestForwardedChainSkipsTrustedHops(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.89.0.0/24"}, config.DefaultForwardedHeader, testCSRFKey)
 
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
@@ -263,6 +274,7 @@ func TestForwardedChainSkipsTrustedHops(t *testing.T) {
 // An unbounded limiter map is a memory-exhaustion primitive against the whole suite:
 // each distinct client IP allocates a bucket that is never reclaimed.
 func TestRateLimiterEvictsIdleEntries(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.0.0.0/8"}, config.DefaultForwardedHeader, testCSRFKey)
 	clock := time.Now()
 	mm.now = func() time.Time { return clock }
@@ -294,6 +306,7 @@ func TestRateLimiterEvictsIdleEntries(t *testing.T) {
 // An exhausted slow bucket (login pushes: 5 an hour) is live state however long idle;
 // sweeping it would hand a password holder a fresh allowance every ten minutes.
 func TestRateLimiterSweepKeepsExhaustedSlowBuckets(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
 	clock := time.Now()
 	mm.now = func() time.Time { return clock }
@@ -319,6 +332,7 @@ func TestRateLimiterSweepKeepsExhaustedSlowBuckets(t *testing.T) {
 }
 
 func TestRateLimiterIsHardCapped(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.0.0.0/8"}, config.DefaultForwardedHeader, testCSRFKey)
 	mm.maxLimiters = 50
 	h := mm.RateLimit("login", 5, 0)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -337,6 +351,7 @@ func TestRateLimiterIsHardCapped(t *testing.T) {
 // Reaching the cap must not reset the clients already being throttled. Evicting live buckets
 // under pressure means a botnet can hand its own members a fresh allowance on demand.
 func TestRateLimiterAtCapacityDoesNotResetActiveOffenders(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.0.0.0/8"}, config.DefaultForwardedHeader, testCSRFKey)
 	mm.maxLimiters = 20
 	clock := time.Now()
@@ -380,6 +395,7 @@ func TestRateLimiterAtCapacityDoesNotResetActiveOffenders(t *testing.T) {
 
 // A full map of refilled buckets carries no state, so it must not refuse a new client.
 func TestRateLimiterAtCapacityReplacesRefilledBucket(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.0.0.0/8"}, config.DefaultForwardedHeader, testCSRFKey)
 	mm.maxLimiters = 20
 	clock := time.Now()
@@ -419,6 +435,7 @@ func TestRateLimiterAtCapacityReplacesRefilledBucket(t *testing.T) {
 }
 
 func TestRateLimiterSweeperStopsWithContext(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.0.0.0/8"}, config.DefaultForwardedHeader, testCSRFKey)
 	clock := time.Now()
 	mm.now = func() time.Time { return clock }
@@ -444,6 +461,7 @@ func TestRateLimiterSweeperStopsWithContext(t *testing.T) {
 }
 
 func TestServerHasTimeouts(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -462,6 +480,7 @@ func TestServerHasTimeouts(t *testing.T) {
 }
 
 func TestSensitiveRoutesAreNoStoreAndCSPForbidsInlineScript(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
@@ -477,6 +496,7 @@ func TestSensitiveRoutesAreNoStoreAndCSPForbidsInlineScript(t *testing.T) {
 
 // Fonts and styles ship with the binary; nothing third-party may restyle the sign-in page.
 func TestKeyringCSPAllowsWasmButNotJavaScriptEval(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	rec := httptest.NewRecorder()
@@ -488,6 +508,7 @@ func TestKeyringCSPAllowsWasmButNotJavaScriptEval(t *testing.T) {
 }
 
 func TestCSPServesStylesAndFontsFromSelfOnly(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	rec := httptest.NewRecorder()
@@ -511,6 +532,7 @@ func TestCSPServesStylesAndFontsFromSelfOnly(t *testing.T) {
 }
 
 func TestRegisteredURLsRejectUnsafeSchemes(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"javascript:alert(1)", "http://example.test/callback", "https://user@example.test/callback#fragment"} {
 		if err := validateExternalURL(raw); err == nil {
 			t.Errorf("unsafe URL %q was accepted", raw)
@@ -526,6 +548,7 @@ func TestRegisteredURLsRejectUnsafeSchemes(t *testing.T) {
 
 // An unbounded body on an unauthenticated endpoint is a memory exhaustion primitive.
 func TestOversizedRequestBodyIsRejected(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -542,6 +565,7 @@ func TestOversizedRequestBodyIsRejected(t *testing.T) {
 
 // Argon2 runs at 64 MB per verification. An unbounded password is a memory amplifier.
 func TestAbsurdlyLongPasswordIsRejectedBeforeHashing(t *testing.T) {
+	t.Parallel()
 	if _, err := auth.HashPassword(strings.Repeat("x", 100000)); err == nil {
 		t.Error("HashPassword accepted a 100k-character password")
 	}
@@ -549,6 +573,7 @@ func TestAbsurdlyLongPasswordIsRejectedBeforeHashing(t *testing.T) {
 
 // GET is exempt from CSRF validation by design, so no GET route may change state.
 func TestAdminApplicationsGetIsARead(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -578,6 +603,7 @@ func TestAdminApplicationsGetIsARead(t *testing.T) {
 }
 
 func TestApplicationIconSelectionIsBounded(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -613,6 +639,7 @@ func postLogin(t *testing.T, srv *Server, username, password, ip string) (int, t
 
 // A missing username must cost the same as a wrong password, or usernames are enumerable.
 func TestLoginDoesNotRevealWhetherAUserExists(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	existing := newUser(t, db, "user")
@@ -648,6 +675,7 @@ func TestLoginDoesNotRevealWhetherAUserExists(t *testing.T) {
 // Owner decision (login lockout): wrong passwords spread over many addresses never lock
 // the owner out from a clean one; the spray is the login_failures alert's to report.
 func TestFailuresFromOtherAddressesDoNotLockTheOwnerOut(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -664,6 +692,7 @@ func TestFailuresFromOtherAddressesDoNotLockTheOwnerOut(t *testing.T) {
 // Session cookies must carry Secure whenever the operator has said so, even if the proxy
 // does not forward X-Forwarded-Proto.
 func TestSessionCookieIsSecureWhenConfigured(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.SecureCookies = true })
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -688,6 +717,7 @@ func TestSessionCookieIsSecureWhenConfigured(t *testing.T) {
 
 // X-Forwarded-Proto from an untrusted peer must not decide cookie flags.
 func TestUntrustedForwardedProtoDoesNotSetSecure(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
 	req.RemoteAddr = "203.0.113.5:1"
@@ -699,6 +729,7 @@ func TestUntrustedForwardedProtoDoesNotSetSecure(t *testing.T) {
 }
 
 func TestRevokedTokenIsRejectedAtUserinfo(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -744,6 +775,7 @@ func TestRevokedTokenIsRejectedAtUserinfo(t *testing.T) {
 
 // Disabling a user must cut off tokens already in the wild, not just new logins.
 func TestDisablingUserRevokesOutstandingTokens(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -785,6 +817,7 @@ func TestDisablingUserRevokesOutstandingTokens(t *testing.T) {
 
 // Deletion must reach every paired product even though the source user no longer exists.
 func TestDeletingUserQueuesDeletionSyncEvent(t *testing.T) {
+	t.Parallel()
 	srv, db, syncEngine, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -835,6 +868,7 @@ func TestDeletingUserQueuesDeletionSyncEvent(t *testing.T) {
 // to write a cookie for this domain can do. A token that was never issued to this session
 // must not pass.
 func TestForgedCSRFTokenIsRejected(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -859,6 +893,7 @@ func TestForgedCSRFTokenIsRejected(t *testing.T) {
 }
 
 func TestIssuedCSRFTokenIsAccepted(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -945,6 +980,7 @@ func adminRequestWithStepUp(t *testing.T, srv *Server, method, path, cookie, bod
 // A server-side integration can hold a secret, so registration must give it one. Defaulting
 // to a public client silently drops a whole authentication factor for every suite app.
 func TestNewClientIsConfidentialByDefault(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -983,6 +1019,7 @@ func TestNewClientIsConfidentialByDefault(t *testing.T) {
 
 // A genuinely public client (SPA, mobile) must still be registrable, explicitly.
 func TestPublicClientStillRegistrableWhenAsked(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1002,6 +1039,7 @@ func TestPublicClientStillRegistrableWhenAsked(t *testing.T) {
 // An existing client with no secret must be upgradeable in place. Without this the only
 // route is delete-and-recreate, which breaks the integration it is meant to secure.
 func TestClientSecretCanBeRotated(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1058,6 +1096,7 @@ func TestClientSecretCanBeRotated(t *testing.T) {
 // A client registered as public can be corrected to confidential without deleting it,
 // which is what makes the mistake recoverable rather than permanent.
 func TestPublicClientCanBePromotedToConfidential(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1087,6 +1126,7 @@ func TestPublicClientCanBePromotedToConfidential(t *testing.T) {
 // Redirect URIs are the control that decides who receives a code, so editing them must be
 // possible without deleting the client, and must never widen silently.
 func TestClientRedirectURIsCanBeUpdated(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1109,6 +1149,7 @@ func TestClientRedirectURIsCanBeUpdated(t *testing.T) {
 // discards the client secret factor for an application that can plainly hold one, so the
 // server refuses it rather than leaving it to whoever fills in the form.
 func TestSuiteClientCannotBeRegisteredPublic(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1128,6 +1169,7 @@ func TestSuiteClientCannotBeRegisteredPublic(t *testing.T) {
 }
 
 func TestSuiteClientRegistersAsConfidential(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1147,6 +1189,7 @@ func TestSuiteClientRegistersAsConfidential(t *testing.T) {
 // Nor may one be demoted later; the rule has to hold on the edit path too, or it is only
 // a speed bump on the create form.
 func TestSuiteClientCannotBeDemotedToPublic(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1171,6 +1214,7 @@ func TestSuiteClientCannotBeDemotedToPublic(t *testing.T) {
 // A genuinely public client — an SPA or a native app — is still registrable. The rule is
 // about the suite backends, not a ban on the public client type.
 func TestNonSuiteClientMayStillBePublic(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -1192,6 +1236,7 @@ func TestNonSuiteClientMayStillBePublic(t *testing.T) {
 // address means a neighbouring pod's forwarded headers name nobody but the pod itself, so
 // it cannot spend another client's lockout budget or claim HTTPS.
 func TestNeighbourPodCannotSpoofForwardedHeaders(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.42.0.5/32"}, config.DefaultForwardedHeader, testCSRFKey)
 	for _, peer := range []string{"10.42.0.6:4000", "10.42.1.5:4000", "[fd00::5]:4000"} {
 		req := httptest.NewRequest("POST", "/api/auth/login", nil)
@@ -1212,6 +1257,7 @@ func TestNeighbourPodCannotSpoofForwardedHeaders(t *testing.T) {
 // Repeated header lines are one list. A proxy that appends its own line puts the address it
 // saw last; reading only the first line would attribute whatever the client sent.
 func TestForwardedHeaderLinesAreReadAsOneChain(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, []string{"10.42.0.5/32"}, config.DefaultForwardedHeader, testCSRFKey)
 	req := httptest.NewRequest("POST", "/api/auth/login", nil)
 	req.RemoteAddr = "10.42.0.5:4000"

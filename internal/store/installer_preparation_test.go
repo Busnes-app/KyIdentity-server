@@ -9,6 +9,7 @@ import (
 )
 
 func TestInstallerPreparationOwnershipAndAtomicAudit(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "identity.db")
 	s, err := NewTest(dbPath)
 	if err != nil {

@@ -82,6 +82,7 @@ func (s *countedStatements) QueryContext(ctx context.Context, q string, args []d
 }
 
 func TestPostgresStorageBatchStatementBound(t *testing.T) {
+	t.Parallel()
 	s, reports, count := storageBatchFixture(t, 500)
 	for _, n := range []int{100, 500} {
 		for _, used := range []int64{gib, 9 * gib, gib} {
@@ -102,6 +103,7 @@ func TestPostgresStorageBatchStatementBound(t *testing.T) {
 }
 
 func TestPostgresStorageBatchOrderVisibilityAndRollback(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("requires PostgreSQL")
 	}
@@ -151,6 +153,7 @@ func TestPostgresStorageBatchOrderVisibilityAndRollback(t *testing.T) {
 }
 
 func TestPostgresStorageBatchRandomizedReservations(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("requires PostgreSQL")
 	}

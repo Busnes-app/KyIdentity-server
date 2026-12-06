@@ -28,6 +28,7 @@ func upstreamWrite(s *Store, u *User) error {
 }
 
 func TestSCIMConnectorTokensAreHashedScopedAndRevocable(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, err := s.DefaultOrg().CreateSCIMConnector("Upstream", nil)
@@ -82,6 +83,7 @@ func TestSCIMConnectorTokensAreHashedScopedAndRevocable(t *testing.T) {
 }
 
 func TestIssuingATokenRollsBackWithoutItsAuditRow(t *testing.T) {
+	t.Parallel()
 	s, _ := newStoreWithUser(t, "admin")
 	c, _ := s.DefaultOrg().CreateSCIMConnector("Upstream", nil)
 	if _, _, err := s.DefaultOrg().IssueSCIMToken(c.ID, "write", poisonedAudit(t, s, "admin.scim_token_issued", c.ID)); err == nil {
@@ -95,6 +97,7 @@ func TestIssuingATokenRollsBackWithoutItsAuditRow(t *testing.T) {
 // An upstream account is keyed by connector and external id, never takes over a local
 // account, and is invisible to other connectors.
 func TestUpstreamUsersAreKeyedByConnectorAndExternalID(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
@@ -156,6 +159,7 @@ func TestUpstreamUsersAreKeyedByConnectorAndExternalID(t *testing.T) {
 // The upstream's active flag drives status only within what the local administrator
 // allows: a local disable holds until a local administrator lifts it.
 func TestUpstreamActiveFlagRespectsTheLocalOverride(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
@@ -231,6 +235,7 @@ func TestUpstreamActiveFlagRespectsTheLocalOverride(t *testing.T) {
 }
 
 func TestDeletingAConnectorTransfersOrDisablesItsUsers(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	keep, _ := s.DefaultOrg().CreateSCIMConnector("Keep", nil)
@@ -292,6 +297,7 @@ func TestDeletingAConnectorTransfersOrDisablesItsUsers(t *testing.T) {
 // A local disable that lands while the upstream is writing is never lost: whichever
 // commits last, the override and the disabled status survive.
 func TestLocalOverrideSurvivesAConcurrentUpstreamWrite(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
@@ -337,6 +343,7 @@ func TestLocalOverrideSurvivesAConcurrentUpstreamWrite(t *testing.T) {
 // The mirror image: an upstream deactivation that lands while an administrator is editing
 // something else is never undone by the administrator's stale copy of the row.
 func TestUpstreamDeactivationSurvivesAConcurrentLocalEdit(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	// A local administrator exists so the promoted upstream account is never the last one.
@@ -387,6 +394,7 @@ func TestUpstreamDeactivationSurvivesAConcurrentLocalEdit(t *testing.T) {
 // An upstream rename or address change racing a local promotion is either kept or, once
 // the account is an administrator, refused whole; neither write is lost.
 func TestUpstreamProfileSurvivesAConcurrentLocalEdit(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	localAdmin := createTestUser(t, s)
@@ -447,6 +455,7 @@ func TestUpstreamProfileSurvivesAConcurrentLocalEdit(t *testing.T) {
 // An upstream cannot re-address or rename an account that was made an administrator or
 // given a delegation locally: the address would receive that account's password reset.
 func TestUpstreamCannotChangePrivilegedIdentifiers(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
@@ -497,6 +506,7 @@ func TestUpstreamCannotChangePrivilegedIdentifiers(t *testing.T) {
 // inactive, or a local override holds down, gets no link, and a link that slipped through
 // (issued before the flag flipped) still yields a disabled account.
 func TestActivationDerivesStatusFromSourceState(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
@@ -558,6 +568,7 @@ func TestActivationDerivesStatusFromSourceState(t *testing.T) {
 // An invitee the upstream deactivated must not activate through a link issued earlier
 // once the connector is disconnected and the account becomes local.
 func TestDisconnectExpiresLinksOfShutOutInvitees(t *testing.T) {
+	t.Parallel()
 	for _, disable := range []bool{false, true} {
 		s, cleanup := setupTestStore(t)
 		c, _ := s.DefaultOrg().CreateSCIMConnector("Entra", nil)

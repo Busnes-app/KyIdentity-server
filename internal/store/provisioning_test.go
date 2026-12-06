@@ -66,6 +66,7 @@ func provisioningFixture(t *testing.T, s *Store, systemID string) (appID string)
 }
 
 func TestProvisioningFollowsEffectiveAccess(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -141,6 +142,7 @@ func TestProvisioningFollowsEffectiveAccess(t *testing.T) {
 }
 
 func TestProvisioningLossBehindFence(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -179,6 +181,7 @@ func TestProvisioningLossBehindFence(t *testing.T) {
 }
 
 func TestResyncNeverProvisionsUnassignedUsers(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -202,6 +205,7 @@ func TestResyncNeverProvisionsUnassignedUsers(t *testing.T) {
 }
 
 func TestDeleteUserNotifiesEveryConnector(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -248,6 +252,7 @@ func TestDeleteUserNotifiesEveryConnector(t *testing.T) {
 }
 
 func TestReconcileDiscardsSupersededFailedCreate(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -286,6 +291,7 @@ func TestReconcileDiscardsSupersededFailedCreate(t *testing.T) {
 }
 
 func TestProvisioningRevivesExhaustedWork(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -323,6 +329,7 @@ func TestProvisioningRevivesExhaustedWork(t *testing.T) {
 }
 
 func TestGroupDeliveryFollowsAssignmentsAndMembers(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -401,6 +408,7 @@ func TestGroupDeliveryFollowsAssignmentsAndMembers(t *testing.T) {
 }
 
 func TestProvisioningBackfillMarksExistingPairsProvisioned(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -432,6 +440,7 @@ func TestProvisioningBackfillMarksExistingPairsProvisioned(t *testing.T) {
 }
 
 func TestCustomerWriteReconcilesOnlyItsOwnOrg(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -478,6 +487,7 @@ func TestCustomerWriteReconcilesOnlyItsOwnOrg(t *testing.T) {
 // A target restored from a backup taken before a removal must lose the account again on
 // resync, while held accounts are re-sent unchanged and repeats queue nothing extra.
 func TestResyncReplaysRemovals(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -545,6 +555,7 @@ func TestResyncReplaysRemovals(t *testing.T) {
 // A disabled connector tracks no state, so a mapping alone must not read as a removal
 // for an account that is still in scope.
 func TestResyncKeepsMappedInScopeAccount(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -572,6 +583,7 @@ func TestResyncKeepsMappedInScopeAccount(t *testing.T) {
 // (installer setup, sign-in), so the removal replaces the create, is acknowledged,
 // replays on resync, and a later regain creates again.
 func TestRemovalBeforeCreateIsDelivered(t *testing.T) {
+	t.Parallel()
 	windows := map[string]func(t *testing.T, s *Store){
 		"pending": func(*testing.T, *Store) {},
 		"retrying": func(t *testing.T, s *Store) {
@@ -678,6 +690,7 @@ func TestRemovalBeforeCreateIsDelivered(t *testing.T) {
 
 // A removal whose delivery is exhausted retries like any current desired state.
 func TestExhaustedRemovalBeforeCreateRetries(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")

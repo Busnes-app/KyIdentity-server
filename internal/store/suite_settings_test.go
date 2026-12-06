@@ -14,6 +14,7 @@ import (
 )
 
 func TestNormalizeEmailDomains(t *testing.T) {
+	t.Parallel()
 	good := map[string]string{
 		"example.com":           "example.com",
 		"  Mail.Example.COM ":   "mail.example.com",
@@ -57,6 +58,7 @@ func TestNormalizeEmailDomains(t *testing.T) {
 }
 
 func TestSuiteSettingsRoundTrip(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if d, err := s.SuiteEmailDomains(); err != nil || d == nil || len(d) != 0 {
@@ -105,6 +107,7 @@ func TestSuiteSettingsRoundTrip(t *testing.T) {
 
 // The allowlist must be exactly what the vendored ky-ui catalog defines.
 func TestSuiteThemeIDsMatchVendoredCatalog(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("../../web/src/ky-ui/themes.js")
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +124,7 @@ func TestSuiteThemeIDsMatchVendoredCatalog(t *testing.T) {
 // Concurrent saves each audit the value they actually replaced: the rows chain from the
 // first value to the last with no gap or repeat, and an unchanged save writes no row.
 func TestSuiteSettingsAuditChainsUnderConcurrentSaves(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	ev := func() *AuditEvent {

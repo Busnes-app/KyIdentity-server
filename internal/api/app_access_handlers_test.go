@@ -14,6 +14,7 @@ import (
 )
 
 func TestAppAssignmentOAuthAndLauncherEnforcement(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -149,6 +150,7 @@ func TestAppAssignmentOAuthAndLauncherEnforcement(t *testing.T) {
 }
 
 func TestAppAccessEnabledPreview(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

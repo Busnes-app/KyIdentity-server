@@ -25,6 +25,7 @@ func decodeAPIError(t *testing.T, rr *httptest.ResponseRecorder) map[string]stri
 }
 
 func TestErrorBodiesStayJSONAndKeepInternalsInside(t *testing.T) {
+	t.Parallel()
 	quoted := `bad "value" \ here`
 	rr := httptest.NewRecorder()
 	writeAPIError(rr, http.StatusBadRequest, "invalid_request", quoted)
@@ -48,6 +49,7 @@ func TestErrorBodiesStayJSONAndKeepInternalsInside(t *testing.T) {
 
 // A validator message that quotes the caller's input once broke the concatenated JSON body.
 func TestQuotedValidationErrorIsValidJSON(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -62,6 +64,7 @@ func TestQuotedValidationErrorIsValidJSON(t *testing.T) {
 }
 
 func TestCreateUserConflictIsOnlyForADuplicate(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

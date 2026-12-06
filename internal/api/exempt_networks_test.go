@@ -63,6 +63,7 @@ func freeze(srv *Server) {
 
 // An allowlisted office goes past the per-IP sign-in bucket; everyone else keeps it.
 func TestExemptNetworkSkipsThePerIPLoginLimit(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	freeze(srv)
@@ -80,6 +81,7 @@ func TestExemptNetworkSkipsThePerIPLoginLimit(t *testing.T) {
 // The per-account lockout still bounds password guessing from an office, and it locks only
 // the guessed account, not the colleague behind the same address.
 func TestExemptNetworkKeepsTheAccountLockout(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	freeze(srv)
@@ -99,6 +101,7 @@ func TestExemptNetworkKeepsTheAccountLockout(t *testing.T) {
 
 // With no trusted proxy, X-Forwarded-For is the caller's own claim and buys no exemption.
 func TestForgedForwardedForCannotClaimAnExemptNetwork(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	freeze(srv)
@@ -110,6 +113,7 @@ func TestForgedForwardedForCannotClaimAnExemptNetwork(t *testing.T) {
 // Behind a trusted proxy the client it reports is matched; an office address the client
 // prepends to the chain is not.
 func TestExemptNetworkMatchesTheClientATrustedProxyReports(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, withOffice, func(c *config.Config) {
 		c.TrustedProxyCIDRs = []string{"192.0.2.7/32"}
 		c.ForwardedHeader = "X-Forwarded-For"
@@ -127,6 +131,7 @@ func TestExemptNetworkMatchesTheClientATrustedProxyReports(t *testing.T) {
 // OIDC authorize: the office skips the per-IP allowance, but the per-browser cap on
 // pending sign-ins still applies.
 func TestExemptNetworkSkipsTheAuthorizeIPLimitOnly(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	freeze(srv)
@@ -196,6 +201,7 @@ const networksPath = "/api/admin/rate-limit-networks"
 // An administrator's list takes effect at once, is stored canonically, audited, counted and
 // still there after a restart; the environment's list stays alongside it.
 func TestAdminSetsExemptNetworks(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.RateLimitExemptCIDRs = "198.18.7.0/24" })
 	defer cleanup()
 	freeze(srv)
@@ -244,6 +250,7 @@ func TestAdminSetsExemptNetworks(t *testing.T) {
 
 // A list that would switch the limit off widely is refused with the reason, and nothing changes.
 func TestExemptNetworksRefuseBroadOrInvalidLists(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	freeze(srv)
@@ -278,6 +285,7 @@ func TestExemptNetworksRefuseBroadOrInvalidLists(t *testing.T) {
 
 // A stored list that no longer parses is dropped at startup, keeping only the environment's.
 func TestUnreadableStoredExemptListFallsBackToTheEnvironment(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	if err := db.SetSetting(store.RateLimitExemptKey, "10.0.0.0/8"); err != nil {
@@ -295,6 +303,7 @@ func TestUnreadableStoredExemptListFallsBackToTheEnvironment(t *testing.T) {
 
 // Replicas pick up another replica's change on their next re-read.
 func TestExemptNetworksReachOtherReplicas(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	other := NewServer(srv.cfg, db, srv.keyManager, srv.syncEngine, srv.mfaEngine, srv.oauthEngine, srv.audit, nil)
@@ -311,6 +320,7 @@ func TestExemptNetworksReachOtherReplicas(t *testing.T) {
 
 // Only administrators read or change the list; delegated auditors and helpdesk do not.
 func TestExemptNetworksAreAdminOnly(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -342,6 +352,7 @@ func officeExempted(srv *Server) uint64 { return srv.middleware.exempt.Load().li
 // A listed network spends one shared budget, then meets the per-IP limit again; a second
 // office address still has its own per-IP allowance after the first has spent its own.
 func TestOfficeBudgetIsSharedThenFallsBackToThePerIPLimit(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	freeze(srv)
@@ -391,6 +402,7 @@ func TestOfficeBudgetIsSharedThenFallsBackToThePerIPLimit(t *testing.T) {
 
 // Replicas spend one office budget between them, as they do every shared bucket.
 func TestOfficeBudgetHoldsAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	limiters := replicaLimiters(t, 3)
 	now := time.Now()
 	for _, m := range limiters {
@@ -424,6 +436,7 @@ func TestOfficeBudgetHoldsAcrossReplicas(t *testing.T) {
 // Concurrent wrong passwords at one account from an office address reach the password
 // check no more often than the account lockout allows: the attempt is reserved first.
 func TestConcurrentOfficeGuessesStayWithinTheAccountLockout(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, withOffice)
 	defer cleanup()
 	freeze(srv)
@@ -466,6 +479,7 @@ func TestConcurrentOfficeGuessesStayWithinTheAccountLockout(t *testing.T) {
 // reserved before each code is checked, so concurrent guesses over many tokens from an
 // office address check no more codes than the lockout allows.
 func TestConcurrentOfficeTOTPGuessesStayWithinTheAccountLockout(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	f.srv.middleware.exemptEnv = officeRange

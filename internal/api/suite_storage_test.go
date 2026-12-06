@@ -27,6 +27,7 @@ func suiteStoragePost(t *testing.T, srv *Server, user, pass, body string) (int, 
 // POST /api/suite/storage: the caller's app reports per org and gets its grant; another
 // app's org reads as unknown; one bad entry refuses the whole request.
 func TestSuiteStorage(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
 	gib := int64(1) << 30
@@ -106,6 +107,7 @@ func TestSuiteStorage(t *testing.T) {
 
 // A single-tenant install has no pool: 404, the same as an unknown route.
 func TestSingleTenantHasNoSuiteStorage(t *testing.T) {
+	t.Parallel()
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
 	code, body := suiteStoragePost(t, srv, "kycalendar", "cal-secret", `{"reports":[{"org_id":"`+store.DefaultOrgID+`","used_bytes":0,"seq":1,"want_bytes":0}]}`)

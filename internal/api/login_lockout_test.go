@@ -48,6 +48,7 @@ func assertLocked(t *testing.T, f *stepUpFixture, want bool) {
 // Knowing the password must not fund unlimited TOTP guesses: every login resets nothing,
 // and wrong codes spread over fresh mfa tokens add up to the account lockout.
 func TestWrongTOTPAcrossFreshLoginsLocksAccount(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret := enrolTOTP(t, f)
@@ -86,6 +87,7 @@ func TestWrongTOTPAcrossFreshLoginsLocksAccount(t *testing.T) {
 // Before the password is proven, a locked account, an inactive one, an unknown name and a
 // foreign authorization interaction must all read as a wrong password; only audit differs.
 func TestLoginRefusalsAreIndistinguishable(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	other := func(name, status string) *store.User {
@@ -143,6 +145,7 @@ func TestLoginRefusalsAreIndistinguishable(t *testing.T) {
 // The counter clears only after the whole login, and the guess that spends a token's last
 // attempt may still be the right one.
 func TestFailedLoginsClearOnlyAfterFullLogin(t *testing.T) {
+	t.Parallel()
 	t.Run("password_only", func(t *testing.T) {
 		f, cleanup := newStepUpFixture(t)
 		defer cleanup()
@@ -175,6 +178,7 @@ func TestFailedLoginsClearOnlyAfterFullLogin(t *testing.T) {
 // Concurrent guesses on one token used to pass the attempts check before any of them
 // incremented it.
 func TestParallelTOTPGuessesStayWithinTokenCap(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	enrolTOTP(t, f)
@@ -212,6 +216,7 @@ func TestParallelTOTPGuessesStayWithinTokenCap(t *testing.T) {
 // Recovery codes have their own limiter; sharing a bucket name with TOTP let one route's
 // traffic drain the other and made the effective limit depend on which ran first.
 func TestRecoveryCodesUseTheirOwnRateLimit(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	body := map[string]string{"mfaToken": "bogus", "code": "bogus"}
@@ -230,6 +235,7 @@ func TestRecoveryCodesUseTheirOwnRateLimit(t *testing.T) {
 
 // Legacy unsalted recovery codes keep working, and /api/auth/me tells the user to regenerate.
 func TestMeFlagsLegacyRecoveryCodes(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	flag := func() string {
@@ -260,6 +266,7 @@ func TestMeFlagsLegacyRecoveryCodes(t *testing.T) {
 // Owner decision (login lockout): wrong passwords from one address must never lock the
 // owner out from another; the guessing address stays locked.
 func TestStrangersWrongPasswordsDoNotLockTheOwnerOut(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	for i := range store.MaxFailedLogins {

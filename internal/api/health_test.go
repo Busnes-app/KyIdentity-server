@@ -47,6 +47,7 @@ func checkHealth(t *testing.T, body healthResponse, name, status, reason string)
 }
 
 func TestHealthPublicSchemaAndSafeChecks(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	code, body, raw := requestHealth(t, srv)
@@ -72,6 +73,7 @@ func TestHealthPublicSchemaAndSafeChecks(t *testing.T) {
 }
 
 func TestHealthDatabaseDownOnFreshHandler(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	if err := db.Close(); err != nil {
@@ -92,6 +94,7 @@ func TestHealthDatabaseDownOnFreshHandler(t *testing.T) {
 }
 
 func TestHealthAuditDegradedWithFixedReason(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	rawDB, err := store.OpenRawForTest(srv.cfg.DBPath)

@@ -192,6 +192,7 @@ func (f *fwdFixture) signIn(host, session string) string {
 const appHost, otherHost = "app.example.test", "other.example.test"
 
 func TestForwardAuthFlow(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	cookie := f.signIn(appHost, f.userSS)
 	rr := f.check(appHost, f.apps[appHost].secret, "/dash", cookie)
@@ -213,6 +214,7 @@ func TestForwardAuthFlow(t *testing.T) {
 }
 
 func TestForwardLoginHeaderAndGroups(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	p, _ := f.db.ProxyAppByHost(appHost)
 	rr := adminRequest(t, f.srv, "PUT", "/api/admin/proxy-apps/"+p.ID, f.admin, `{"host":"app.example.test","loginHeader":"X-WEBAUTH-USER"}`)
@@ -242,6 +244,7 @@ func TestForwardLoginHeaderAndGroups(t *testing.T) {
 }
 
 func TestForwardEdgeSecret(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	cookie := f.signIn(appHost, f.userSS)
 	for name, secret := range map[string]string{"missing": "", "wrong": strings.Repeat("a", 64), "other app's": f.apps[otherHost].secret} {
@@ -272,6 +275,7 @@ func TestForwardEdgeSecret(t *testing.T) {
 }
 
 func TestForwardStartRefusesOpenRedirects(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	n := strings.Repeat("ab", 32)
 	for _, rd := range []string{
@@ -323,6 +327,7 @@ func TestForwardStartRefusesOpenRedirects(t *testing.T) {
 }
 
 func TestForwardCodeBinding(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	// Replay.
 	nonce, code := f.code(appHost, "/", f.userSS)
@@ -373,6 +378,7 @@ func TestForwardCodeBinding(t *testing.T) {
 }
 
 func TestForwardBypass(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	secret := f.apps[appHost].secret
 	for _, uri := range []string{"/public", "/public/", "/public/a.css", "/public/x?y=1"} {
@@ -443,6 +449,7 @@ func TestForwardRevocationWithin30Seconds(t *testing.T) {
 // With KYIDENTITY_REPLICATED, a forward logout or a revocation on one replica ends the
 // session on another at once, though that replica cached the answer a moment before.
 func TestForwardLogoutReachesEveryReplica(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t, func(c *config.Config) { c.Replicated = true })
 	other, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
 	b := *f
@@ -498,6 +505,7 @@ func TestForwardLogoutReachesEveryReplica(t *testing.T) {
 }
 
 func TestForwardMFAPolicy(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	// The default policy requires MFA: a password-only login gets an error page, no code.
 	pwOnly := f.loginSession(f.user, "", time.Now().UTC())
@@ -529,6 +537,7 @@ func TestForwardMFAPolicy(t *testing.T) {
 }
 
 func TestForwardAdministratorIsNotExempt(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	admin := newUser(t, f.db, "admin")
 	_, q := f.begin(appHost, "/")
@@ -538,6 +547,7 @@ func TestForwardAdministratorIsNotExempt(t *testing.T) {
 }
 
 func TestProxyAppAdminValidation(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	for _, body := range []string{
 		`{"name":"","host":"a.example.test"}`,
@@ -600,6 +610,7 @@ func (f *fwdFixture) enrollmentAdmin() string {
 }
 
 func TestForwardEnrollmentPolicyEndsTOTPSession(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	secret := f.apps[appHost].secret
 	if err := f.srv.mfaEngine.SaveUserTOTP(f.user.ID, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", nil); err != nil {
@@ -619,6 +630,7 @@ func TestForwardEnrollmentPolicyEndsTOTPSession(t *testing.T) {
 }
 
 func TestForwardEnrollmentGraceDeadline(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	secret := f.apps[appHost].secret
 	if err := f.srv.mfaEngine.SaveUserTOTP(f.user.ID, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", nil); err != nil {
@@ -639,6 +651,7 @@ func TestForwardEnrollmentGraceDeadline(t *testing.T) {
 }
 
 func TestForwardRevokeOtherSessionsAfterLoginPurged(t *testing.T) {
+	t.Parallel()
 	f := newFwdFixture(t)
 	secret := f.apps[appHost].secret
 	cookie := f.signIn(appHost, f.userSS)

@@ -12,6 +12,7 @@ import (
 // Expiry instants arrive as RFC 3339, must lie in the future, ride the existing
 // assignment, membership and user routes, and come back on the listings.
 func TestExpiringAccessAdminAPI(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)

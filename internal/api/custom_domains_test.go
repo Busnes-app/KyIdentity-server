@@ -16,6 +16,7 @@ import (
 )
 
 func TestCustomDomainsSingleTenantHasNoRoutes(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
@@ -29,6 +30,7 @@ func TestCustomDomainsSingleTenantHasNoRoutes(t *testing.T) {
 }
 
 func TestCustomDomainsOverHTTP(t *testing.T) {
+	t.Parallel()
 	srv, db, staffOrg, _, staffSession, cleanup := multiMailboxServer(t)
 	defer cleanup()
 	records := map[string][]string{}
@@ -152,6 +154,7 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 }
 
 func TestCustomDomainFeedOverHTTP(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
 	if err := db.SetSetting(store.CustomDomainsSetting, "true"); err != nil {
@@ -299,6 +302,7 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 
 // A reset never goes to an address on a domain a customer org has bound.
 func TestForgotPasswordSkipsCustomDomainAddress(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

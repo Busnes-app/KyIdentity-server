@@ -10,6 +10,7 @@ import (
 // Device codes need an enabled workstation app with the grant on, and an app holds at most
 // maxPendingDeviceCodes live pending codes.
 func TestCreateDeviceCodeGateAndCapacity(t *testing.T) {
+	t.Parallel()
 	s, done := setupTestStore(t)
 	defer done()
 	if err := s.CreateWorkstationApp(&OAuthClient{ID: "ws", ClientName: "PCs"}, nil); err != nil {

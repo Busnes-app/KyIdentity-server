@@ -99,6 +99,7 @@ func lastSuiteRevision(t *testing.T, s *Store) int64 {
 // Every change that alters an entry's name, state, app switches or members raises the
 // revision of that entry's group, so the bulk feed lists it again.
 func TestSuiteGroupRevisionRisesOnEveryEntryChange(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	f := newSuiteRevFixture(t, s)
@@ -265,6 +266,7 @@ func TestSuiteGroupRevisionRisesOnEveryEntryChange(t *testing.T) {
 // The feed lists only the caller's apps and the orgs it is told about: never another
 // client's view, an org without the app, or the single-tenant default org.
 func TestSuiteGroupChangesAreScoped(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	f := newSuiteRevFixture(t, s)
@@ -315,6 +317,7 @@ func TestSuiteGroupChangesAreScoped(t *testing.T) {
 // Writers commit while readers page and stamp concurrently: every reader that pages to the
 // end after the last write holds each group's final entry, and revisions never repeat.
 func TestSuiteGroupChangesOrderingUnderConcurrentWrites(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		// The feed is multi-tenant, which runs on Postgres. SQLite has one writer, so stamps
 		// cannot interleave, and six goroutines on it starve each other past the busy timeout.

@@ -38,6 +38,7 @@ func rolesFixture(t *testing.T) (*Store, *User, AppRecord, AppRecord) {
 
 // A group mapped to one app's role grants that role there and nothing anywhere else.
 func TestAppRolesAreScopedToTheirApp(t *testing.T) {
+	t.Parallel()
 	s, u, billing, hr := rolesFixture(t)
 	if err := s.DefaultOrg().CreateGroup(&Group{ID: "finance", Name: "Finance"}, nil); err != nil {
 		t.Fatal(err)
@@ -108,6 +109,7 @@ func TestAppRolesAreScopedToTheirApp(t *testing.T) {
 // Role changes revoke the affected users' live grants for that app and only that app,
 // and a code issued before the change cannot be exchanged after it.
 func TestRoleChangesRevokeGrantsAndBlockStaleCodes(t *testing.T) {
+	t.Parallel()
 	s, u, billing, hr := rolesFixture(t)
 	other := createTestUser(t, s)
 	if err := s.CreateSession(&Session{ID: "other-session", UserID: other.ID, SessionTokenHash: "hash2", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
@@ -183,6 +185,7 @@ func TestRoleChangesRevokeGrantsAndBlockStaleCodes(t *testing.T) {
 // A role held through a group reaches the app's provisioning connection as a SCIM role,
 // and a role change re-sends the profile.
 func TestAppRolesReachProvisioningAndDeletingARoleRevokesIt(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	appID := provisioningFixture(t, s, "target")
@@ -242,6 +245,7 @@ func TestAppRolesReachProvisioningAndDeletingARoleRevokesIt(t *testing.T) {
 // for that app end and the provisioned account is re-sent without the role, even while
 // they keep access to the app on other grounds.
 func TestLeavingAMappedGroupRevokesTheRoleDownstream(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	appID := provisioningFixture(t, s, "target")
@@ -291,6 +295,7 @@ func TestLeavingAMappedGroupRevokesTheRoleDownstream(t *testing.T) {
 // Unmapping the last of a user's roles sends an explicit empty list, never an omitted
 // attribute a merging receiver could read as unchanged.
 func TestRevokedRolesAreSentAsAnEmptyList(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	appID := provisioningFixture(t, s, "target")
@@ -322,6 +327,7 @@ func TestRevokedRolesAreSentAsAnEmptyList(t *testing.T) {
 // First/last role edits re-send every provisioned profile, always using app roles.
 // Removing the final definition must never restore a directory-wide admin grant.
 func TestFirstAndLastRoleRepushEveryProvisionedProfile(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	appID := provisioningFixture(t, s, "target")
@@ -379,6 +385,7 @@ func pendingRoleEvents(t *testing.T, s *Store, userID string) int {
 // Retry and Repair re-send the app's roles, never the global KyIdentity role: a global
 // administrator holding only an ordinary app role must not reach the target as "admin".
 func TestRetryAndRepairSendAppRoles(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	appID := provisioningFixture(t, s, "target")
@@ -429,6 +436,7 @@ func TestRetryAndRepairSendAppRoles(t *testing.T) {
 // App-backed SCIM never inherits directory admin, with or without definitions.
 // The no-app path retains the historical contract for genuinely unmapped systems.
 func TestProvisioningGlobalAdminNeedsExplicitAppRoles(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	appID := provisioningFixture(t, s, "target")
@@ -469,6 +477,7 @@ func TestProvisioningGlobalAdminNeedsExplicitAppRoles(t *testing.T) {
 // Old persisted profiles are narrowed only at the unfenced claim boundary. Do not
 // turn a stateless MFA reset into a replacement profile or change its identity.
 func TestClaimRefreshesLegacyQueuedAppRoles(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"user.created", "user.updated", "user.deleted", "user.mfa_reset"} {
 		t.Run(kind, func(t *testing.T) {
 			s, cleanup := setupTestStore(t)
@@ -513,6 +522,7 @@ func TestClaimRefreshesLegacyQueuedAppRoles(t *testing.T) {
 }
 
 func TestLegacyRoleRefreshPreservesUncertainAttempt(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")

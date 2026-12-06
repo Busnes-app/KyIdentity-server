@@ -13,6 +13,7 @@ import (
 // A user sees only requestable apps, files one request per app, and an owner or
 // administrator answers it with step-up; an approval is a bounded ordinary grant.
 func TestAccessRequestsEndToEnd(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)

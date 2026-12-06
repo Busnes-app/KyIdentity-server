@@ -21,6 +21,7 @@ import (
 )
 
 func TestSetDeviceSignOnTogglesOwnDeviceOnly(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -87,6 +88,7 @@ func signAssertion(t *testing.T, priv *ecdsa.PrivateKey, deviceID string, claims
 }
 
 func TestTokenEndpointDeviceSignOnGrant(t *testing.T) {
+	t.Parallel()
 	server, dbStore, _, mfaEngine, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, dbStore, "user")
@@ -227,6 +229,7 @@ func (e *signOnEnv) post(assertion, clientID string, basicUser string) *httptest
 }
 
 func TestDeviceSignOnConfidentialClientNeedsNoSecret(t *testing.T) {
+	t.Parallel()
 	e := newSignOnEnv(t)
 	conf := e.client(t, "confidential", "private-client-hash")
 	other := e.client(t, "public", "")
@@ -245,6 +248,7 @@ func TestDeviceSignOnConfidentialClientNeedsNoSecret(t *testing.T) {
 }
 
 func TestDeviceSignOnRateLimit(t *testing.T) {
+	t.Parallel()
 	e := newSignOnEnv(t)
 	c := e.client(t, "public", "")
 	for i := 0; i < 10; i++ {
@@ -262,6 +266,7 @@ func TestDeviceSignOnRateLimit(t *testing.T) {
 }
 
 func TestDeviceSignOnAudit(t *testing.T) {
+	t.Parallel()
 	e := newSignOnEnv(t)
 	c := e.client(t, "public", "")
 	good := e.assertion(t, c.ID)
@@ -309,6 +314,7 @@ func TestDeviceSignOnAudit(t *testing.T) {
 }
 
 func TestSetDeviceSignOnNeedsApprover(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -336,6 +342,7 @@ func TestSetDeviceSignOnNeedsApprover(t *testing.T) {
 }
 
 func TestDeviceSignOnNotPermittedIsNamed(t *testing.T) {
+	t.Parallel()
 	e := newSignOnEnv(t)
 	c := e.client(t, "public", "")
 	admin := newUser(t, e.db, "admin")
@@ -364,6 +371,7 @@ func TestDeviceSignOnNotPermittedIsNamed(t *testing.T) {
 // engine's hook, so a trigger on the device login session's insert applies the reset's
 // device effect inside that window.
 func TestDeviceSignOnResetMidExchangeIsDisabled(t *testing.T) {
+	t.Parallel()
 	store.SkipOnPostgres(t, "injects a race with a SQLite trigger")
 	e := newSignOnEnv(t)
 	c := e.client(t, "public", "")
@@ -391,6 +399,7 @@ func TestDeviceSignOnResetMidExchangeIsDisabled(t *testing.T) {
 // A relay presenting another relay's client_id is refused generically, and the audit
 // row names the origin it presented.
 func TestDeviceSignOnOriginMismatch(t *testing.T) {
+	t.Parallel()
 	e := newSignOnEnv(t)
 	c := e.client(t, "public", "")
 	rec := e.post(e.assertionFrom(t, c.ID, "https://evil.example"), c.ID, "")
@@ -415,6 +424,7 @@ func TestDeviceSignOnOriginMismatch(t *testing.T) {
 // an https redirect (so an origin) is registered for it (the client editor refuses one;
 // this sets it directly).
 func TestDeviceSignOnRefusesWorkstationApp(t *testing.T) {
+	t.Parallel()
 	e := newSignOnEnv(t)
 	c := &store.OAuthClient{ID: uuid.NewString(), ClientName: "Macs"}
 	if err := e.db.CreateWorkstationApp(c, nil); err != nil {

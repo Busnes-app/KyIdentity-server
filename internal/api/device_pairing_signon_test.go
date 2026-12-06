@@ -14,6 +14,7 @@ import (
 )
 
 func TestPairingTokenHandlerSignOnBody(t *testing.T) {
+	t.Parallel()
 	path := "/api/user/devices/pairing-token"
 	cases := []struct {
 		name string

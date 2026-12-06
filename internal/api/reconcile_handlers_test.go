@@ -10,6 +10,7 @@ import (
 )
 
 func TestReconciliationAdministration(t *testing.T) {
+	t.Parallel()
 	srv, db, engine, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

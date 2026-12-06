@@ -9,6 +9,7 @@ import (
 // Guards policy validation: malformed modes, factors, ages and refresh windows are all
 // refused before anything is written.
 func TestAppAuthenticationPolicyValid(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name string
 		p    AppAuthenticationPolicy
@@ -36,6 +37,7 @@ func TestAppAuthenticationPolicyValid(t *testing.T) {
 // Guards the code's authentication deadline: it is the earlier of the primary and the
 // factor age limits, and absent when neither applies.
 func TestAppAuthenticationDeadline(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
 	primary, factor := now.Add(-10*time.Minute), now.Add(-time.Minute)
 	e := AuthenticationEvidence{PrimaryAuthenticatedAt: &primary, FactorAuthenticatedAt: &factor}
@@ -59,6 +61,7 @@ func TestAppAuthenticationDeadline(t *testing.T) {
 // Guards SetAppAuthenticationPolicy refusals: invalid policies, apps without an OAuth
 // client, stale revisions and refresh on a public client change nothing and keep tokens.
 func TestSetAppAuthenticationPolicyRefusals(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -95,6 +98,7 @@ func TestSetAppAuthenticationPolicyRefusals(t *testing.T) {
 // Guards the no-op edit: saving the current policy is audited as unchanged and neither
 // bumps the policy revision nor revokes tokens; a confidential client may enable refresh.
 func TestSetAppAuthenticationPolicyUnchangedAndRefresh(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestInstallerAssignmentsIssueOnlyDeclaredAppRoles(t *testing.T) {
+	t.Parallel()
 	engine, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	secret := strings.Repeat("q", 48)

@@ -34,6 +34,7 @@ func sealEmail(t *testing.T, secret, addr string) string {
 // The availability check answers one boolean for a sealed address, the same as POST
 // /orgs would; it is no oracle without the events secret, and leaves no address behind.
 func TestPlatformEmailAvailable(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	secret := strings.Repeat("e", 40)
 	check := func(token, sealed string) (int, map[string]any, string) {
@@ -112,6 +113,7 @@ func TestPlatformEmailAvailable(t *testing.T) {
 
 // The check has its own per-token bucket: 30, then 429 for that token only.
 func TestPlatformEmailAvailableRateLimit(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	secret := strings.Repeat("e", 40)
 	if err := ps.db.SetPlatformEventsSecret(secret, ps.srv.cfg.EncryptionKey, nil); err != nil {

@@ -12,6 +12,7 @@ import (
 )
 
 func TestReconcileJobsClaimLeaseAndInterrupt(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	provisioningFixture(t, s, "target")
@@ -70,6 +71,7 @@ func TestReconcileJobsClaimLeaseAndInterrupt(t *testing.T) {
 }
 
 func TestScheduleReconcileJobs(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	provisioningFixture(t, s, "target")
@@ -129,6 +131,7 @@ func TestScheduleReconcileJobs(t *testing.T) {
 }
 
 func TestReconcileDriftRepairsManagedAccountsOnly(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -212,6 +215,7 @@ func TestReconcileDriftRepairsManagedAccountsOnly(t *testing.T) {
 }
 
 func TestReconcilePreviewWritesNothingAndManagedIsConnectorScoped(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -269,6 +273,7 @@ func TestReconcilePreviewWritesNothingAndManagedIsConnectorScoped(t *testing.T) 
 }
 
 func TestReconcileReportBoundsRemoteText(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -323,6 +328,7 @@ func TestReconcileReportBoundsRemoteText(t *testing.T) {
 }
 
 func TestReconcileDriftUnsupportedAndGroups(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -382,6 +388,7 @@ func TestReconcileDriftUnsupportedAndGroups(t *testing.T) {
 }
 
 func TestRetryProvisioningRequeuesDesiredState(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -415,6 +422,7 @@ func TestRetryProvisioningRequeuesDesiredState(t *testing.T) {
 }
 
 func TestReconcileDriftComparesBoundedText(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")

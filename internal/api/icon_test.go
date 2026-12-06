@@ -57,6 +57,7 @@ func iconNameFrom(t *testing.T, rr *httptest.ResponseRecorder) string {
 // An uploaded icon is named by a card, served to signed-in users as an image, and removed
 // once the card that named it is gone.
 func TestUploadedIconLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -121,6 +122,7 @@ func TestUploadedIconLifecycle(t *testing.T) {
 
 // An upload the picker never saved has no card to be dropped with; the sweep gets it.
 func TestOrphanedIconsAreSwept(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -150,6 +152,7 @@ func TestOrphanedIconsAreSwept(t *testing.T) {
 
 // A client card's upload goes with the client, the same as an application card's does.
 func TestDeletingClientDropsItsUploadedIcon(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -179,6 +182,7 @@ func TestDeletingClientDropsItsUploadedIcon(t *testing.T) {
 }
 
 func TestUploadedIconRejectsUnsafeContent(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -227,6 +231,7 @@ func TestUploadedIconRejectsUnsafeContent(t *testing.T) {
 // Bundled suite icons are a closed set: the name after "suite:" is looked up, never used as
 // a path, so nothing outside the list gets through.
 func TestIconAllowedSuiteNames(t *testing.T) {
+	t.Parallel()
 	h := &AdminHandler{}
 	for _, name := range []string{"suite:kycalendar", "suite:kydash", "suite:kydns", "suite:kydrive", "suite:kymessages", "suite:kynotes", "suite:kypost", "suite:kypulse", "suite:kyrecovery", "suite:kyyard", "favicon", "globe"} {
 		if !h.iconAllowed(name) {
@@ -241,6 +246,7 @@ func TestIconAllowedSuiteNames(t *testing.T) {
 }
 
 func TestLauncherIconNameDefaultsSuiteApps(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		stored string
 		keys   []string
@@ -272,6 +278,7 @@ func TestLauncherIconNameDefaultsSuiteApps(t *testing.T) {
 // The launcher a user sees gives suite apps on the default favicon their bundled icon, keeps
 // an admin's explicit choice, and leaves other apps on their favicon. Stored rows stay as set.
 func TestLauncherShowsSuiteIcons(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

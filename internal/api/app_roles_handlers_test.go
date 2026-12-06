@@ -13,6 +13,7 @@ import (
 // Every roles route is admin-only and every write needs a step-up; the flow maps a group
 // to a role, lists it, and an unknown scope on a client is refused.
 func TestAppRolesAdminAPI(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

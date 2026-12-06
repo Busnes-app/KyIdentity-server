@@ -154,6 +154,7 @@ func (ps *platformSuite) activationLink(addr string) string {
 // POST /orgs creates the org with a pending holder and mails the invite; the holder
 // activates through the guard; the org reads back without any user's name or email.
 func TestPlatformCreateOrg(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("b1", "holder@example.test")
 	id := org["id"].(string)
@@ -220,6 +221,7 @@ func TestPlatformCreateOrg(t *testing.T) {
 
 // Without platform mail a create is 503 and creates nothing; the same key works once mail is set.
 func TestPlatformCreateNeedsMail(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	ps.noMail = true
 	if code, out, _ := ps.call(ps.billing, "POST", "/platform/v1/orgs", "k1", orgBody("m1", "m1@example.test", 1, "")); code != 503 || out["error"] != "mail_not_configured" {
@@ -238,6 +240,7 @@ func TestPlatformCreateNeedsMail(t *testing.T) {
 }
 
 func TestPlatformWriteFailureLog(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	api := newPlatformAPI(ps.srv)
 	api.mailer = func() (func(to, subject, body string) error, error) {
@@ -278,6 +281,7 @@ func TestPlatformWriteFailureLog(t *testing.T) {
 // Idempotency (build plan 4): replay, conflict, a lost create retried after a PATCH under
 // the same key and a new one, and stale revisions.
 func TestPlatformIdempotencyAndRevision(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	body := orgBody("r1", "r1@example.test", 1, "")
 	code, first, firstRaw := ps.call(ps.billing, "POST", "/platform/v1/orgs", "c1", body)
@@ -369,6 +373,7 @@ func suiteClient(t *testing.T, ps *platformSuite, holder string) string {
 // Tokens: platform tokens only on the platform listener, scopes per route, and no
 // browser or SCIM credential is accepted there.
 func TestPlatformTokensAndScopes(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("t1", "t1@example.test")
 	id := org["id"].(string)
@@ -456,6 +461,7 @@ func TestPlatformTokensAndScopes(t *testing.T) {
 
 // Every call is audited with the token as actor; a call on one org in that org's log.
 func TestPlatformCallsAreAudited(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	id := ps.create("a1", "a1@example.test")["id"].(string)
 	ps.call(ps.billing, "GET", "/platform/v1/orgs/"+id, "", "")
@@ -497,6 +503,7 @@ func TestPlatformCallsAreAudited(t *testing.T) {
 // the second factor, and only after it does sign-in answer org_suspended, with no session.
 // Sessions from before end; forgot-password mails nothing. A resume lets sign-in back in.
 func TestPlatformSuspensionSignIn(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	id := ps.create("s1", "s1@example.test")["id"].(string)
 	if rr := redeemLink(t, ps.srv, "activation", ps.activationLink("s1@example.test"), "correct-horse-battery"); rr.Code != 200 {
@@ -565,6 +572,7 @@ func TestPlatformSuspensionSignIn(t *testing.T) {
 // While billing has scheduled the deletion, the holder's export-only session may still step
 // up, for the password change and enrollment that session is allowed.
 func TestPlatformScheduledHolderCanStepUp(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	id := ps.create("x1", "x1@example.test")["id"].(string)
 	if rr := redeemLink(t, ps.srv, "activation", ps.activationLink("x1@example.test"), "correct-horse-battery"); rr.Code != 200 {

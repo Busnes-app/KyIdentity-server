@@ -22,6 +22,7 @@ var credentialPrincipalCallers = map[string]string{
 
 // A new caller fails here until it is listed with a reason.
 func TestCredentialPrincipalCallers(t *testing.T) {
+	t.Parallel()
 	found := map[string]bool{}
 	for _, dir := range []string{".", "../oauth", "../mfa", "../auth", "../sync", "../../cmd/kyidentity"} {
 		files, _ := filepath.Glob(filepath.Join(dir, "*.go"))

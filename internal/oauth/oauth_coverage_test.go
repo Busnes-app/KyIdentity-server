@@ -44,6 +44,7 @@ func (f *refreshFixture) covCount(query string, args ...any) int {
 // RFC 7009: a client revokes its own access tokens; another client's authenticated
 // request is a silent no-op (no oracle), and unauthenticated callers are refused.
 func TestRevokeTokenEndsAccessTokenOnlyForItsOwnClient(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	resp := f.login("openid")
 	other := f.newClient("kypost", "confidential")
@@ -99,6 +100,7 @@ func TestRevokeTokenEndsAccessTokenOnlyForItsOwnClient(t *testing.T) {
 // Userinfo is the online check: it refuses garbage, tokens without a jti or subject,
 // unknown or inactive users, and fails closed when the revocation registry is unreadable.
 func TestUserinfoRefusesMalformedAndOrphanedTokens(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	resp := f.login("openid profile")
 	claims, err := f.e.keyManager.VerifyJWT(resp.AccessToken, f.e.issuerURL, "access_token")
@@ -155,6 +157,7 @@ func TestUserinfoRefusesMalformedAndOrphanedTokens(t *testing.T) {
 // (without burning it), a disabled client, and a user
 // deactivated after login.
 func TestExchangeAuthorizationCodeRefusals(t *testing.T) {
+	t.Parallel()
 	t.Run("expired", func(t *testing.T) {
 		f := newRefreshFixture(t)
 		code, verifier := f.covCodeFor("openid")
@@ -216,6 +219,7 @@ func TestExchangeAuthorizationCodeRefusals(t *testing.T) {
 // A storage failure at any write of the exchange returns no tokens, and a failed
 // spend leaves the code unspent.
 func TestExchangeAuthorizationCodeFailsClosedOnStoreErrors(t *testing.T) {
+	t.Parallel()
 	store.SkipOnPostgres(t, "injects store failures with SQLite triggers")
 	for _, c := range []struct{ table, op string }{
 		{"authorization_codes", "UPDATE"},
@@ -242,6 +246,7 @@ func TestExchangeAuthorizationCodeFailsClosedOnStoreErrors(t *testing.T) {
 // A refresh family never outlives the user's access grant, and neither does a
 // rotated access token.
 func TestRefreshFamilyAndRotatedTokenEndWithAccessGrant(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	a := f.app(f.client.ID)
 	if err := f.db.SetAppPolicy(a.ID, "assigned_only", true, a.Revision, nil); err != nil {
@@ -271,6 +276,7 @@ func TestRefreshFamilyAndRotatedTokenEndWithAccessGrant(t *testing.T) {
 // Refresh is only for an enabled, confidential, known client, and an unknown refresh
 // token is ErrRefreshInvalid, not reuse.
 func TestExchangeRefreshTokenRefusesIneligibleClients(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	first := f.login("openid")
 	public := f.newClient("spa", "public")
@@ -297,6 +303,7 @@ func TestExchangeRefreshTokenRefusesIneligibleClients(t *testing.T) {
 // policy the session does not satisfy; a forged interaction hash is refused, and
 // max_age is recorded so the exchange can re-check it.
 func TestCreateAuthorizationCodeForInteractionRefusals(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	_, challenge := pkcePair()
 	create := func(clientID, session string, req AuthenticationRequest, hash string) (string, error) {
@@ -340,6 +347,7 @@ func TestCreateAuthorizationCodeForInteractionRefusals(t *testing.T) {
 
 // GrantedScope refuses an unknown client and a corrupt allowlist instead of granting.
 func TestGrantedScopeRefusesUnknownClientAndCorruptAllowlist(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	if s, err := f.e.GrantedScope("nope", "openid"); err == nil || s != "" {
 		t.Fatalf("unknown client granted %q", s)
@@ -353,6 +361,7 @@ func TestGrantedScopeRefusesUnknownClientAndCorruptAllowlist(t *testing.T) {
 // Post-logout redirect URIs match exactly like login redirect URIs: no nil client,
 // no empty value, no corrupt registration, blank entries never match.
 func TestPostLogoutRedirectURIRequiresExactMatch(t *testing.T) {
+	t.Parallel()
 	e := &Engine{}
 	c := &store.OAuthClient{RedirectURIsJSON: `["https://app/cb"]`, PostLogoutRedirectURIsJSON: `["  ", "https://app/bye"]`}
 	cases := []struct {
@@ -379,6 +388,7 @@ func TestPostLogoutRedirectURIRequiresExactMatch(t *testing.T) {
 
 // The published JWKS verifies tokens the engine signs.
 func TestJWKSPublishesTheSigningKey(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	resp := f.login("openid")
 	kid, _ := jwtHeader(t, resp.AccessToken)["kid"].(string)
@@ -395,6 +405,7 @@ func TestJWKSPublishesTheSigningKey(t *testing.T) {
 
 // An app that asks for groups gets an empty list, never null, when the user has none.
 func TestGroupsClaimIsAnEmptyListNotNull(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	user := testUser(t, db)

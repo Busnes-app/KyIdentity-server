@@ -12,6 +12,7 @@ import (
 )
 
 func TestExternalSendBillingAuthority(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	for _, id := range []string{"kypost", "kycalendar"} {
 		createClient(t, ps.db, id, "confidential", crypto.HashSHA256(id+"-secret"), "", "https://"+id+".example.test/cb")

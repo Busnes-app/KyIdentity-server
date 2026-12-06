@@ -164,6 +164,7 @@ func sameFingerprint(t *testing.T, what string, a, b map[string][]string) {
 // predate it, and lands on the same schema as a fresh install. Running the upgrade
 // again changes nothing.
 func TestUpgradeFromPreFeatureDatabase(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := legacyDatabase(t)
 	s, err := New(path)

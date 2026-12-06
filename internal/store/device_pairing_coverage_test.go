@@ -19,6 +19,7 @@ func pairingAudit(id string) func(*NativeDevice) *AuditEvent {
 // Guards single use of pairing tokens: the first registration spends the token and
 // enrols the device with its audit row; a replay of the same token enrols nothing.
 func TestRegisterNativeDeviceWithPairingTokenSingleUse(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	livePairingTokens(t, s, u.ID, "pin")
 	dev, m := pairingDevice(u.ID, "key-1")
@@ -47,6 +48,7 @@ func TestRegisterNativeDeviceWithPairingTokenSingleUse(t *testing.T) {
 // Guards that re-pairing the same device identifier keeps the stored id but replaces
 // the key, so the old key can no longer sign.
 func TestRegisterNativeDeviceWithPairingTokenRepairKeepsID(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	livePairingTokens(t, s, u.ID, "a", "b")
 	first, m := pairingDevice(u.ID, "key-1")
@@ -68,6 +70,7 @@ func TestRegisterNativeDeviceWithPairingTokenRepairKeepsID(t *testing.T) {
 // Guards expiry and rollback: an expired token pairs nothing, and an invalid grade or an
 // audit failure rolls back the spend so the token stays usable.
 func TestRegisterNativeDeviceWithPairingTokenRefusals(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	livePairingTokens(t, s, u.ID, "old", "live")
 	mustExec(t, s, `UPDATE device_pairing_tokens SET expires_at=? WHERE id=?`, time.Now().UTC().Add(-time.Second), u.ID+"old")

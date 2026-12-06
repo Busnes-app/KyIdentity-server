@@ -3,6 +3,7 @@ package mfa
 import "testing"
 
 func TestPushResponseMessageGoldenVectors(t *testing.T) {
+	t.Parallel()
 	b := PushBinding{Origin: "https://id.example.com", UserID: "u-123", DeviceID: "d-456", ChallengeID: "c-789", Purpose: "login", ExpiresAtMS: 1791331200000}
 	got, err := PushResponseMessage(b, true, "42")
 	if err != nil || string(got) != "kyidentity-push-v2|https://id.example.com|u-123|d-456|c-789|login|1791331200000|approve|42" {
@@ -16,6 +17,7 @@ func TestPushResponseMessageGoldenVectors(t *testing.T) {
 }
 
 func TestPushResponseMessageRefusesAmbiguousFields(t *testing.T) {
+	t.Parallel()
 	ok := PushBinding{Origin: "https://id.example.com", UserID: "u", DeviceID: "d", ChallengeID: "c", Purpose: "login", ExpiresAtMS: 1}
 	bad := []PushBinding{}
 	for _, mutate := range []func(*PushBinding){
@@ -40,6 +42,7 @@ func TestPushResponseMessageRefusesAmbiguousFields(t *testing.T) {
 }
 
 func TestIssuerOrigin(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"https://ID.Example.com/":                "https://id.example.com",
 		"https://id.example.com:443":             "https://id.example.com",

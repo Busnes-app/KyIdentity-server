@@ -9,6 +9,7 @@ import (
 // Immediate termination (tenancy design, "Immediate termination"): billing deletes an org
 // with members at once, but only with its holder's token; a refusal changes nothing.
 func TestPlatformTerminateDeletesTheOrgAtOnce(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("tm", "holder-tm@example.test")["id"].(string)
 	holder := ps.activate("holder-tm@example.test")
@@ -94,6 +95,7 @@ func TestPlatformTerminateDeletesTheOrgAtOnce(t *testing.T) {
 // A suspended org's holder has no live token (suspension revokes every grant), so a
 // terminate is refused and the org stays as it is.
 func TestPlatformTerminateRefusesASuspendedOrg(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("ts", "holder-ts@example.test")["id"].(string)
 	ps.holderToken(org, ps.activate("holder-ts@example.test"))

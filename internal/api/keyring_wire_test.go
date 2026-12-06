@@ -13,6 +13,7 @@ import (
 // Independent standard-library check of the packet opened by the WebCrypto tests.
 // KyIdentity's production handlers only check envelope size and canonical encoding.
 func TestKeyringWireAAD(t *testing.T) {
+	t.Parallel()
 	const vector = "AAECAwQFBgcICQoLMz7A_2Rr9hoImes4Y1C8cOGmq38Ljj1PxG5ie_yBTGwUUtQEQ9mrL5xDJQ8dF-vu"
 	fields := []string{"ky-keyring/1", "wrapper", "https://identity.example.test", "org-A", "subject-55",
 		"26142ca4-a93c-4dc3-b314-dad35b7fb82f", "370e28b9-4b06-4e4d-89a6-081dd13be902", "device"}

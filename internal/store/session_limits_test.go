@@ -3,6 +3,7 @@ package store
 import "testing"
 
 func TestSessionLimitsStoredOverrideSeed(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if err := s.LoadSessionLimits(SessionLimits{Absolute: 60, Idle: 60}); err == nil {

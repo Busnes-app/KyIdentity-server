@@ -61,6 +61,7 @@ func staffAudit(t *testing.T, db *store.Store, org store.OrgID, action string) [
 // and audits a read in that org's log; a customer never reaches it; the finder reads
 // across orgs and is audited as one platform row.
 func TestStaffOrgSelection(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -202,6 +203,7 @@ func TestStaffOrgSelection(t *testing.T) {
 
 // Single-tenant: no finder, and X-Ky-Org changes nothing.
 func TestSingleTenantIgnoresTheOrgHeader(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newOrgUser(t, db, db.DefaultOrg().ID(), "admin"), time.Now().UTC().Add(time.Hour))
@@ -219,6 +221,7 @@ func TestSingleTenantIgnoresTheOrgHeader(t *testing.T) {
 // administrators policy refuses every change, and a platform policy that would leave staff
 // no passkey is refused.
 func TestStaffPasskeyIsPinned(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
 	defer cleanup()
 	staffOrg, err := store.CreateOrgForTest(db, "staff")
@@ -280,6 +283,7 @@ func TestStaffPasskeyIsPinned(t *testing.T) {
 }
 
 func TestStaffCannotRedirectCustomerMail(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	admin := newSession(t, db, newOrgUser(t, db, staff, "admin"), time.Now().Add(time.Hour))
 	member := newOrgUser(t, db, customer, "user")
@@ -311,6 +315,7 @@ func TestStaffCannotRedirectCustomerMail(t *testing.T) {
 }
 
 func TestStaffCustomerAccountLinksRequireMail(t *testing.T) {
+	t.Parallel()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -372,6 +377,7 @@ func TestStaffCustomerAccountLinksRequireMail(t *testing.T) {
 }
 
 func TestStaffCannotSetCustomerCredentials(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	admin := newSession(t, db, newOrgUser(t, db, staff, "admin"), time.Now().Add(time.Hour))
 	member := newOrgUser(t, db, customer, "user")
@@ -407,6 +413,7 @@ func TestStaffCannotSetCustomerCredentials(t *testing.T) {
 }
 
 func TestStaffCannotRedirectCustomerResetThroughSCIM(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	admin := newSession(t, db, newOrgUser(t, db, staff, "admin"), time.Now().Add(time.Hour))
 	conn, err := db.Org(customer).CreateSCIMConnector("customer-directory", nil)

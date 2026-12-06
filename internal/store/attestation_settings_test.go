@@ -7,6 +7,7 @@ import (
 )
 
 func TestAttestationSettingsRoundTrip(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	got, err := s.AttestationSettings()

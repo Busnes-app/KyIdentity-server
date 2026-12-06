@@ -18,6 +18,7 @@ func auditActions(t *testing.T, s *Store, action string) int {
 
 // The installer owns its identities and took their addresses from the owner's plan.
 func TestInstallerAccountsHaveVerifiedEmail(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -53,6 +54,7 @@ func TestInstallerAccountsHaveVerifiedEmail(t *testing.T) {
 // Accounts applied before installer verification existed gain it on an ordinary rerun,
 // never through inspection or an amendment.
 func TestInstallerRerunVerifiesUnchangedAddress(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -97,6 +99,7 @@ func mailFixture(t *testing.T, password string) (InstallerSetup, []byte) {
 }
 
 func TestInstallerMailSettingsAreOwnedAndSealed(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p, plain := mailFixture(t, "relay-secret")
@@ -145,6 +148,7 @@ func TestInstallerMailSettingsAreOwnedAndSealed(t *testing.T) {
 }
 
 func TestInstallerMailRefusesForeignSettingsAndAmendments(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	if err := s.SetSetting(MailSettingKey, "configured-in-ui"); err != nil {

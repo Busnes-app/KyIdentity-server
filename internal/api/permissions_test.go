@@ -13,6 +13,7 @@ import (
 // when the answer is anything but the permission refusal; the handler may still reject
 // the placeholder input, which is not this test's concern.
 func TestPermissionMatrixCoversEveryAdminRoute(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -124,6 +125,7 @@ func TestPermissionMatrixCoversEveryAdminRoute(t *testing.T) {
 // Delegations are set by global administrators over the API, with step-up and audit,
 // and appear in the acting user's own profile.
 func TestDelegationsAdminAPI(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)

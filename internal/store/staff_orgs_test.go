@@ -9,6 +9,7 @@ import (
 )
 
 func TestEnsureStaffOrgCreatesOnceAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	s, err := NewTest(filepath.Join(t.TempDir(), "staff.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +66,7 @@ func TestEnsureStaffOrgCreatesOnceAndIsIdempotent(t *testing.T) {
 }
 
 func TestEnsureStaffOrgReusesExistingStaffOrg(t *testing.T) {
+	t.Parallel()
 	s, err := NewTest(filepath.Join(t.TempDir(), "staff-existing.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +91,7 @@ func TestEnsureStaffOrgReusesExistingStaffOrg(t *testing.T) {
 }
 
 func TestEnsureStaffOrgConcurrentCreatesOneOrg(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "staff-concurrent.db")
 	const workers = 6
 	stores := make([]*Store, workers)

@@ -17,6 +17,7 @@ func requestTestTerminationGrant(t *testing.T, s *Store, email string) *Invite {
 }
 
 func TestTerminationGrantRequiresCurrentSuspendedHolder(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	erasureOrg(t, s, "test-org", map[string]string{"kid": "active"})
@@ -67,6 +68,7 @@ func TestTerminationGrantRequiresCurrentSuspendedHolder(t *testing.T) {
 }
 
 func TestTerminationGrantSingleUseAndRollback(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	erasureOrg(t, s, "proof-org", nil)

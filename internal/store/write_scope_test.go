@@ -13,6 +13,7 @@ import (
 )
 
 func TestPostgresStorageWritersByOrg(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("PostgreSQL writer locks")
 	}
@@ -42,6 +43,7 @@ func TestPostgresStorageWritersByOrg(t *testing.T) {
 }
 
 func TestPostgresGlobalWritersExcludeOrgWriters(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("PostgreSQL writer locks")
 	}
@@ -77,6 +79,7 @@ func TestPostgresGlobalWritersExcludeOrgWriters(t *testing.T) {
 }
 
 func TestPostgresStorageBatchesOrderLocksAndRevisions(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("PostgreSQL writer locks")
 	}
@@ -149,6 +152,7 @@ func storageBatch(s *Store, orgs []OrgID, seq, used int64) error {
 }
 
 func TestPostgresSuiteSlugsAreUniqueAcrossOrgsAndBackup(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("PostgreSQL writer locks")
 	}
@@ -176,6 +180,7 @@ func TestPostgresSuiteSlugsAreUniqueAcrossOrgsAndBackup(t *testing.T) {
 }
 
 func TestPostgresTerminationFencesStorageGrants(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("PostgreSQL writer locks")
 	}
@@ -233,6 +238,7 @@ func storageLockOrgs(t testing.TB, s *Store) (OrgID, OrgID) {
 }
 
 func TestPostgresMemberIdempotencySpansOrgs(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("PostgreSQL writer locks")
 	}
@@ -273,6 +279,7 @@ func TestPostgresMemberIdempotencySpansOrgs(t *testing.T) {
 }
 
 func TestPostgresMemberWritesShareSeatAndEmailGuards(t *testing.T) {
+	t.Parallel()
 	if !OnPostgresTest() {
 		t.Skip("PostgreSQL writer locks")
 	}

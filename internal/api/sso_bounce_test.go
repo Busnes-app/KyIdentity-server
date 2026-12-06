@@ -14,6 +14,7 @@ import (
 
 // Issue #77: one sign-in must carry to a second app without a password prompt.
 func TestSSOBounceToSecondApp(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

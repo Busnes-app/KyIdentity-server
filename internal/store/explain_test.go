@@ -8,6 +8,7 @@ import (
 // The explanation names what actually decides: the verdict is read from the access
 // view itself, and the grants, roles, expiry and policy revisions come from the rows.
 func TestExplainAccessMatchesTheDecision(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "assigned_only", true, a.Revision, nil); err != nil {
 		t.Fatal(err)

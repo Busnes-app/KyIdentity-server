@@ -8,6 +8,7 @@ import (
 // An org billing creates gets its plan's two-step policy (owner, 5 Dec 2026, replacing
 // D14's 14-day grace for every plan): the suite's family org is prompted, not required.
 func TestPlatformOrgTwoStepFollowsPlan(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	ps.create("mfa1", "mfa1@example.test")
 	u, err := ps.db.GetUserByEmail("mfa1@example.test")
@@ -22,6 +23,7 @@ func TestPlatformOrgTwoStepFollowsPlan(t *testing.T) {
 
 // H4: billing moving the account holder mails the previous holder.
 func TestPlatformHolderChangeMailsTheOldHolder(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	id := ps.create("hc1", "old@example.test")["id"].(string)
 	ps.holderToken(id, ps.activate("old@example.test"))

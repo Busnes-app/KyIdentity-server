@@ -20,6 +20,7 @@ import (
 )
 
 func TestOrgBlocksGrant(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	const address = "blocks-holder@example.test"
 	org := ps.create("blocks", address)["id"].(string)

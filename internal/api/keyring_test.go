@@ -16,6 +16,7 @@ import (
 )
 
 func TestKeyringHTTPAccountAndAppBoundaries(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	token := f.cookie.Value

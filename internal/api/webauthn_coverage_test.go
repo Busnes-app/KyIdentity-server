@@ -34,6 +34,7 @@ func covRegistrationBody(t *testing.T, a *testAuthenticator, challenge, name str
 // Passkey enrolment refuses malformed ceremonies and unissued challenges, needs a step-up
 // grant, and enrols nothing on refusal.
 func TestPasskeyRegistrationValidation(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	grant := func() string { return mintStepUp(t, f.srv, f.cookie.Value, covPasskeyOp) }
@@ -67,6 +68,7 @@ func TestPasskeyRegistrationValidation(t *testing.T) {
 // Successful enrolment burns its challenge, excludes already-enrolled credentials from the
 // next ceremony, names unnamed keys, truncates long names, and caps keys per account.
 func TestPasskeyRegistrationEnrolment(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	grant := func() string { return mintStepUp(t, f.srv, f.cookie.Value, covPasskeyOp) }
@@ -116,6 +118,7 @@ func TestPasskeyRegistrationEnrolment(t *testing.T) {
 // Listing shows an empty account as [], and removing a key needs a grant and an id that is
 // the caller's own.
 func TestPasskeyListAndDelete(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	rr := f.do(t, "GET", "/api/user/passkeys", "")
@@ -150,6 +153,7 @@ func TestPasskeyListAndDelete(t *testing.T) {
 // Passkey sign-in refuses malformed or unissued ceremonies, and each refusal counts as a
 // failed attempt on the second-factor token.
 func TestPasskeyLoginRefusesMalformedCeremony(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	a := newTestAuthenticator(t, "bG9naW4ta2V5")

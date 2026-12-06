@@ -11,6 +11,7 @@ import (
 // A pending holder past its invite's expiry stays, and org.holder_invite_expired is
 // queued once; a live newer invite, or an org that is not active, queues nothing.
 func TestHolderInviteExpiredQueuedOnce(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
@@ -61,6 +62,7 @@ func TestHolderInviteExpiredQueuedOnce(t *testing.T) {
 
 // The account holder cannot be disabled by disable-user either; the pointer stays live.
 func TestHolderSurvivesDisableUser(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
@@ -89,6 +91,7 @@ func TestHolderSurvivesDisableUser(t *testing.T) {
 // A member whose email changed but whose username kept the old address is not the member
 // at that old address: the add is email_in_use and the member is untouched.
 func TestAddMemberMatchesByEmailOnly(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)

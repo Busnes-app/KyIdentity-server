@@ -44,6 +44,7 @@ func auditContains(t *testing.T, db *store.Store, needle string) bool {
 // An invited account has no credential until its link sets one; the link is single-use,
 // only its POST spends it, and the raw token never reaches the audit log.
 func TestInvitedAccountActivatesThroughItsLink(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -111,6 +112,7 @@ func TestInvitedAccountActivatesThroughItsLink(t *testing.T) {
 // A pending account cannot be switched on by editing its status; setting a password is
 // the manual activation.
 func TestPendingAccountActivatesOnlyByPassword(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -137,6 +139,7 @@ func TestPendingAccountActivatesOnlyByPassword(t *testing.T) {
 // Forgot never reveals whether an account exists; a reset link replaces the password and
 // signs the account out everywhere.
 func TestForgotIsGenericAndResetSignsOutEverywhere(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -176,6 +179,7 @@ func TestForgotIsGenericAndResetSignsOutEverywhere(t *testing.T) {
 // Changing the password needs the current one and a step-up grant, keeps this session
 // and ends the others.
 func TestChangePasswordNeedsStepUpAndKeepsOnlyThisSession(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -207,6 +211,7 @@ func TestChangePasswordNeedsStepUpAndKeepsOnlyThisSession(t *testing.T) {
 
 // Mail settings are admin-only and the password is write-only.
 func TestMailSettingsAreWriteOnlyAndAdminOnly(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -245,6 +250,7 @@ func TestMailSettingsAreWriteOnlyAndAdminOnly(t *testing.T) {
 // The relay is contacted after the generic answer is written, so a slow or dead relay
 // cannot turn response time into an account-existence oracle.
 func TestForgotAnswersBeforeTalkingToTheRelay(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -302,6 +308,7 @@ func verifyEmail(t *testing.T, srv *Server, u *store.User) {
 
 // A reset is mailed only to a proven address; an unverified one may not be the owner's.
 func TestForgotSkipsAnUnverifiedAddress(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

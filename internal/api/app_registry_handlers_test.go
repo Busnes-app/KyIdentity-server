@@ -10,6 +10,7 @@ import (
 )
 
 func TestAppRegistryAdminAPI(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

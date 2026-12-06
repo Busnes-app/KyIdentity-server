@@ -11,6 +11,7 @@ import (
 // An upgraded database flags only a bootstrap administrator still on its first password,
 // once, and never re-evaluates: a later start changes nothing and writes no audit row.
 func TestPasswordChangeMigrationFlagsUnchangedBootstrapAdminOnce(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	s, err := New(path)
@@ -117,6 +118,7 @@ func TestPasswordChangeMigrationFlagsUnchangedBootstrapAdminOnce(t *testing.T) {
 // Choosing a password, by change or by reset link, clears the flag; the old password and
 // every other session end exactly as an ordinary change does.
 func TestChoosingAPasswordClearsTheFlag(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	for _, viaLink := range []bool{false, true} {

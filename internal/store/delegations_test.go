@@ -9,6 +9,7 @@ import (
 // Delegations are explicit rows a global administrator sets; they follow the user and
 // the app they name, and commit with their audit row or not at all.
 func TestDelegationsFollowUserAndApp(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -84,6 +85,7 @@ func TestDelegationsFollowUserAndApp(t *testing.T) {
 // A delegate holds administrative power, so the administrators MFA policy covers them
 // from the moment the delegation lands and stops when it goes.
 func TestDelegatesFallUnderTheAdministratorPolicy(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	if err := s.SetEnrollmentPolicy(enrollmentPolicy("administrators", 0), "admin-session", nil); err != nil {
 		t.Fatal(err)

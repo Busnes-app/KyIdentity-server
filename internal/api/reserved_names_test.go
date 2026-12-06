@@ -16,6 +16,7 @@ import (
 )
 
 func TestReservedPlatformClaims(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	const endpoint = "/platform/v1/orgs"
 	const shared = "@mail.example.test"
@@ -68,6 +69,7 @@ func TestReservedPlatformClaims(t *testing.T) {
 }
 
 func TestReservedStaffClaims(t *testing.T) {
+	t.Parallel()
 	srv, db, staffOrg, staff, session, cleanup := multiMailboxServer(t)
 	defer cleanup()
 	org, err := store.CreateOrgForTest(db, "customer")
@@ -136,6 +138,7 @@ func regionAudit() *store.AuditEvent {
 }
 
 func TestReservedSCIMClaims(t *testing.T) {
+	t.Parallel()
 	srv, db, staff, _, _, cleanup := multiMailboxServer(t)
 	defer cleanup()
 	conn, err := db.Org(staff).CreateSCIMConnector("Test directory", nil)
@@ -203,6 +206,7 @@ func reservationBody(org, cell string, claim ...store.NameClaim) string {
 }
 
 func TestReservedSuiteAdmission(t *testing.T) {
+	t.Parallel()
 	ps, org := reservedSuiteFixture(t)
 	const cell = "us-east-2"
 	name := store.NameClaim{Field: "sender_label", Value: "Acme Support", Address: "staff@outside.example"}
@@ -268,6 +272,7 @@ func TestReservedSuiteAdmission(t *testing.T) {
 }
 
 func TestReservedSuiteEnumerationBudget(t *testing.T) {
+	t.Parallel()
 	ps, org := reservedSuiteFixture(t)
 	now := time.Now().UTC()
 	ps.srv.middleware.now = func() time.Time { return now }
@@ -285,6 +290,7 @@ func TestReservedSuiteEnumerationBudget(t *testing.T) {
 }
 
 func TestReservedNamesSingleTenantUnchanged(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newOrgUser(t, db, db.DefaultOrg().ID(), "admin")

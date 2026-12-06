@@ -39,6 +39,7 @@ func provisionedUpstreamUser(t *testing.T, srv *Server, db *store.Store, token, 
 // Upstream group lifecycle: discovery advertises Groups; create with members, filter by
 // displayName, PATCH add/remove/rename atomically, replace, conditional writes, delete.
 func TestInboundSCIMGroupLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -124,6 +125,7 @@ func TestInboundSCIMGroupLifecycle(t *testing.T) {
 // Ownership: another connector's accounts and groups are out of reach, local admins
 // cannot rename an upstream group, and the connector listing counts groups.
 func TestInboundSCIMGroupBoundaries(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))

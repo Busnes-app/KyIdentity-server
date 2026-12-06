@@ -11,6 +11,7 @@ import (
 // is locked, and the lock lapses LockoutDuration after the last failure. Clearing
 // failures (a successful sign-in) unlocks it.
 func TestIsAccountLockedWindow(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if locked, err := s.IsAccountLocked(u.ID, ""); err != nil || locked {
 		t.Fatal("fresh account locked", err)
@@ -46,6 +47,7 @@ func TestIsAccountLockedWindow(t *testing.T) {
 // factors (source "") lock it everywhere; a failure after a quiet window starts a new one,
 // so one guess every fifteen minutes cannot keep a lock alive.
 func TestLockoutKeysOnAddressAndResetsAfterTheWindow(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	for range MaxFailedLogins {
 		if _, err := s.RecordFailedLogin(u.ID, "203.0.113.7"); err != nil {
@@ -99,6 +101,7 @@ func TestLockoutKeysOnAddressAndResetsAfterTheWindow(t *testing.T) {
 // Guards push approval races: a challenge moves out of pending exactly once, approval
 // stamps verified_at, and a denied challenge cannot later be approved.
 func TestTransitionMFAChallengeStatusOnce(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	for _, id := range []string{"c1", "c2"} {
 		if err := s.CreateMFAChallenge(&MFAChallenge{ID: id, UserID: u.ID, MethodType: "push", Status: "pending", Purpose: "login", ExpiresAt: time.Now().UTC().Add(time.Minute)}); err != nil {
@@ -131,6 +134,7 @@ func TestTransitionMFAChallengeStatusOnce(t *testing.T) {
 // Guards TOTP replay protection: a counter is accepted once and never again, nor any
 // earlier one; users without TOTP accept nothing.
 func TestConsumeTOTPCounterRefusesReplay(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if ok, _ := s.ConsumeTOTPCounter(u.ID, 5); ok {
 		t.Fatal("counter accepted without a TOTP method")
@@ -154,6 +158,7 @@ func TestConsumeTOTPCounterRefusesReplay(t *testing.T) {
 // Guards device sign-on toggling: only an MFA approver may sign on, another user's device
 // reads as missing, and success audits in the same transaction.
 func TestSetNativeDeviceCanSignOnRules(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	other := createTestUser(t, s)
 	if err := s.UpsertNativeDevice(&NativeDevice{ID: "plain", UserID: u.ID, DeviceIdentifier: "plain", DeviceName: "p", PublicKey: "k1"}); err != nil {
@@ -189,6 +194,7 @@ func TestSetNativeDeviceCanSignOnRules(t *testing.T) {
 // Guards an MFA reset: every factor is removed, devices stop approving and signing on,
 // and the user's sessions end.
 func TestResetUserMFARemovesEveryFactor(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if err := s.SetMFAMethod(&MFAMethod{ID: "totp", UserID: u.ID, MethodType: "totp", EncryptedSecret: "x"}, nil); err != nil {
 		t.Fatal(err)
@@ -219,6 +225,7 @@ func TestResetUserMFARemovesEveryFactor(t *testing.T) {
 // Guards account deletion: a missing account is sql.ErrNoRows, the last permanent admin
 // cannot be deleted, and a deletion queues user.deleted for every live connector.
 func TestDeleteUserWithSyncEventsRules(t *testing.T) {
+	t.Parallel()
 	s, admin := newStoreWithUser(t, "admin")
 	if err := s.DefaultOrg().DeleteUserWithSyncEvents("missing", nil); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("missing account", err)
@@ -256,6 +263,7 @@ func TestDeleteUserWithSyncEventsRules(t *testing.T) {
 // Guards client updates: disabling a client revokes its tokens, and a failed audit
 // rolls back both the update and the revocation.
 func TestUpdateOAuthClientWithAuditRevokesOnDisable(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -287,6 +295,7 @@ func TestUpdateOAuthClientWithAuditRevokesOnDisable(t *testing.T) {
 // Guards the plain listings used by the admin UI and exports: stable ordering and
 // optional columns.
 func TestListUsersApplicationsAndPairedSystemsOrdering(t *testing.T) {
+	t.Parallel()
 	s, _ := newStoreWithUser(t, "user")
 	createTestUserNamed(t, s, "zed")
 	createTestUserNamed(t, s, "bob")
@@ -324,6 +333,7 @@ func TestListUsersApplicationsAndPairedSystemsOrdering(t *testing.T) {
 // Guards the launcher's view of app access: only effective grants appear, keyed by
 // source so client and custom ids cannot collide.
 func TestLauncherAppAccessKeys(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.CreateApplication(&Application{ID: "wiki", Name: "Wiki", URL: "https://wiki.example", Enabled: true}, nil); err != nil {
 		t.Fatal(err)
@@ -356,6 +366,7 @@ func TestLauncherAppAccessKeys(t *testing.T) {
 // Guards the app-access group picker: an unknown app is ErrAppRecordMissing, the search
 // filters and pages, and assignment flags reflect only this app.
 func TestListAppAccessGroups(t *testing.T) {
+	t.Parallel()
 	s, _, a := appAccessFixture(t)
 	if _, _, err := s.DefaultOrg().ListAppAccessGroups("missing", "", 25, 0); !errors.Is(err, ErrAppRecordMissing) {
 		t.Fatal("missing app", err)
@@ -381,6 +392,7 @@ func TestListAppAccessGroups(t *testing.T) {
 // Guards policy input validation: unknown modes and stale revisions are refused without
 // touching access.
 func TestSetAppPolicyRefusesBadInput(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "everyone", true, a.Revision, nil); !errors.Is(err, ErrAppLinkConflict) {
 		t.Fatal("unknown mode", err)

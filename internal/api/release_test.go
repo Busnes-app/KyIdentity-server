@@ -19,6 +19,7 @@ import (
 // tokens the capsule happens to contain do not; and outbound provisioning stays held
 // until the connector has been reconciled against what is really there.
 func TestReleaseRestoreScenario(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	adminUser := newUser(t, db, "admin")
