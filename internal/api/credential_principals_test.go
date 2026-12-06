@@ -15,7 +15,7 @@ import (
 // tenancy design's credential_principals), each with its reason. They decide whether a
 // credential may be tried, never whether access is granted.
 var credentialPrincipalCallers = map[string]string{
-	"api.loginRefusal":    "user lookup, password and lockout of interactive sign-in",
+	"api.refusal":         "user lookup, password and lockout of interactive sign-in (loginRefusal, login/start)",
 	"api.resolveMFAToken": "the second-factor step of interactive sign-in",
 	"api.LegacyUpgrade":   "the legacy upgrade of interactive sign-in, before its second proof",
 }

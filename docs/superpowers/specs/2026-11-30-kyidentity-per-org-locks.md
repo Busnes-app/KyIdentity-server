@@ -152,3 +152,24 @@ SMS is delivered.
 `TestPostgresBackgroundWritersSkipTheGlobalLock` fails on any global acquisition from a
 busy pass and on any writer lock from an idle one. `TestPostgresSignInLoad` now runs both
 workers on each replica and prints writer-lock acquisitions per second by caller and scope.
+
+## Sign-in reads batched (6 December 2026)
+
+Run 16 Part A: with #380 the global lock was gone, but OPAQUE sign-in was clean only to
+25/s at budget 9 (write 3, read 2, atomic 4 per pod). About ten read-pool acquisitions per
+sign-in queued on the two read connections, and the pod about 3 ms from the leader took all
+the rejects. On Postgres, origin/master took ten; this change takes three
+(`TestSignInReadPoolAcquisitions`, SQLite and Postgres):
+
+| Step | Before | After |
+|---|---|---|
+| login/start | `GetUserByUsername`, `IsAccountLocked`, `OpaqueRecord` | `LoginSubject`: one statement, same predicates |
+| login/finish | `GetUserByUsername`, `ListUserMFAMethods`, `ListUserWebAuthnCredentials`, `SessionEnrollmentStatus(user, "")` | `SignInSubject`: one statement (enrolled types, passkey present, `enrollment_requirements` row) |
+| password alone | `PasswordUnderAttack` | unchanged: it must follow the release of this sign-in's own account-wide reservation |
+| session create | `beginSignInWrite`'s org lookup (Postgres only), then `SessionEnrollmentStatus(user, session)` after commit | `Session.Org` from the loaded user (`users.org_id` never changes; the insert also requires it), and the status read inside the creating transaction |
+
+Every check is still made, on the same rows, so behaviour is unchanged
+(`TestSignInReadsMatchTheSingleReads`). A session whose `Org` is not the user's org is
+refused, so a wrong lock key cannot start one (`TestSessionStartsOnlyInTheOrgItLocked`).
+The in-transaction status adds one statement under the user's own key, not a new
+connection. The legacy-upgrade path reads the same facts by ID (`PrimaryFactsFor`).
