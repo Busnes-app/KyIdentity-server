@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -33,10 +34,7 @@ func migrateDeliveryStatus(tx *sql.Tx) error {
 
 func migrateDeliveryStatusPostgres(tx *sql.Tx) error {
 	for _, c := range deliveryStatusColumns {
-		kind := c[2]
-		if kind == "DATETIME" {
-			kind = "TIMESTAMPTZ"
-		}
+		kind := strings.NewReplacer("DATETIME", "TIMESTAMPTZ", "INTEGER", "BIGINT").Replace(c[2])
 		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN IF NOT EXISTS ` + c[1] + ` ` + kind); err != nil {
 			return err
 		}
