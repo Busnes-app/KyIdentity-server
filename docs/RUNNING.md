@@ -511,6 +511,9 @@ server-side lock wait alone. Background workers report as `alerts` and `logout_d
 under `shared_and_user`: the barrier and one key of their own. A `global` count that
 rises steadily under `other` is a writer that still drains every sign-in. No label contains an org, user, SQL string or credential.
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
+It also reports `kyidentity_directory_refused_removals`, the number of removals a
+connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); alert on any
+value above zero.
 
 ### Backups on Postgres
 

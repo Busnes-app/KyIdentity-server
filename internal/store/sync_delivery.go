@@ -93,6 +93,14 @@ func (ev AccountSyncEvent) Removal() bool {
 // FinishSyncDelivery only releases the exact attempt whose HTTP outcome is known.
 // The event may have been removed by account deletion while the request ran.
 func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, attempts int, next *time.Time) error {
+	return s.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, 0, "")
+}
+
+// FinishSyncDeliveryAnswer is FinishSyncDelivery that also records the receiver's HTTP
+// answer (0: none) and a bounded sanitised body. A delivery sets the connector active
+// only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
+// hide a refused or overdue removal.
+func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, httpStatus int, body string) error {
 	if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
 		status = "failed"
 	}
@@ -112,15 +120,19 @@ func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, 
 	if n != 1 {
 		return errors.New("delivery attempt changed")
 	}
-	_, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=? AND claim_token=?`, status, message, attempts, next, time.Now().UTC(), ev.ID, ev.ClaimToken)
+	now := time.Now().UTC()
+	_, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=? AND claim_token=?`, status, message, attempts, next, now, ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err
 	}
+	if err = recordAnswerTx(tx, ev.ID, httpStatus, body, status == "delivered", now); err != nil {
+		return err
+	}
 	if status == "delivered" {
-		if err = provisionedTx(tx, ev, time.Now().UTC()); err != nil {
+		if err = provisionedTx(tx, ev, now); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE paired_systems SET status='active',last_synced_at=? WHERE id=? AND status<>'disabled'`, time.Now().UTC(), ev.SystemID)
+		_, err = tx.Exec(`UPDATE paired_systems SET status=CASE WHEN `+s.stuckWorkSQL()+` THEN 'failing' ELSE 'active' END,last_synced_at=? WHERE id=? AND status<>'disabled'`, now.Add(-StuckRemovalAge), now, now, ev.SystemID)
 	} else if message != "" {
 		_, err = tx.Exec(`UPDATE paired_systems SET status='failing' WHERE id=? AND status<>'disabled'`, ev.SystemID)
 	}
@@ -254,20 +266,23 @@ func (s *Store) releaseFencesForRemovalsTx(tx *sql.Tx, now time.Time) error {
 	return err
 }
 
-// FailingSyncEvent is an outbox event that needs attention: given up, or a removal still
-// retrying past the attempt budget.
+// FailingSyncEvent is an outbox event that needs attention: given up, refused by the
+// receiver, or a removal still retrying past the attempt budget or StuckRemovalAge.
 type FailingSyncEvent struct {
 	UserID      string     `json:"userId"`
 	EventType   string     `json:"eventType"`
 	Status      string     `json:"status"`
 	Attempts    int        `json:"attempts"`
 	LastError   string     `json:"lastError"`
+	HTTPStatus  int        `json:"httpStatus,omitempty"`
+	ErrorBody   string     `json:"errorBody,omitempty"`
+	RefusedAt   *time.Time `json:"refusedAt,omitempty"`
 	NextAttempt *time.Time `json:"nextAttemptAt,omitempty"`
 }
 
 func (s *Store) ListFailingSyncEvents(systemID string) ([]FailingSyncEvent, error) {
-	rows, err := s.db.Query(`SELECT user_id,event_type,status,attempts,COALESCE(last_error,''),next_attempt_at FROM account_sync_events
- WHERE system_id=? AND (status='failed' OR (status='pending' AND attempts>=?)) ORDER BY created_at LIMIT 100`, systemID, SyncAttemptBudget)
+	rows, err := s.db.Query(`SELECT user_id,event_type,status,attempts,COALESCE(last_error,''),COALESCE(last_http_status,0),last_error_body,refused_at,next_attempt_at FROM account_sync_events
+ WHERE system_id=? AND (status='failed' OR (status='pending' AND (attempts>=? OR refused_at IS NOT NULL OR (created_at<=? AND `+s.removalSQL()+`)))) ORDER BY created_at LIMIT 100`, systemID, SyncAttemptBudget, time.Now().UTC().Add(-StuckRemovalAge))
 	if err != nil {
 		return nil, err
 	}
@@ -275,9 +290,12 @@ func (s *Store) ListFailingSyncEvents(systemID string) ([]FailingSyncEvent, erro
 	out := []FailingSyncEvent{}
 	for rows.Next() {
 		var f FailingSyncEvent
-		var next sql.NullTime
-		if err := rows.Scan(&f.UserID, &f.EventType, &f.Status, &f.Attempts, &f.LastError, &next); err != nil {
+		var refused, next sql.NullTime
+		if err := rows.Scan(&f.UserID, &f.EventType, &f.Status, &f.Attempts, &f.LastError, &f.HTTPStatus, &f.ErrorBody, &refused, &next); err != nil {
 			return nil, err
+		}
+		if refused.Valid {
+			f.RefusedAt = &refused.Time
 		}
 		if next.Valid {
 			f.NextAttempt = &next.Time

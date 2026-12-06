@@ -1,4 +1,5 @@
 import { SyncDeliveries } from './SyncDeliveries';
+import { RefusedRemovals } from './RefusedRemovals';
 import { ProvisioningState } from './ProvisioningState';
 import React, { useEffect, useId, useState } from 'react';
 import { UrlCell } from './UrlCell';
@@ -249,6 +250,7 @@ export const AdminSystems: React.FC = () => {
       </div>
       {listError && <div className="alert-box error" role="alert">{listError}<button className="secondary-btn sm" onClick={fetchSystems}>Retry</button></div>}
 
+      <RefusedRemovals />
       {deliverySystem && <SyncDeliveries key={deliverySystem.id} system={deliverySystem} onClose={() => setDeliverySystem(null)} />}
       {directorySystem && <ActiveDirectoryPanel key={directorySystem.id} system={directorySystem} onClose={() => setDirectorySystem(null)} onTest={() => testConnection(directorySystem)} />}
       {provisioningSystem && <ProvisioningState key={provisioningSystem.id} system={provisioningSystem} onClose={() => setProvisioningSystem(null)} />}

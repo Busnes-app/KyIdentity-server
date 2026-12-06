@@ -20,6 +20,7 @@ import (
 type deliveryTransport struct {
 	base      http.RoundTripper
 	uncertain atomic.Bool
+	status    atomic.Int32 // the last mutation's HTTP status, 0 before any answer
 }
 
 func (t *deliveryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -39,6 +40,7 @@ func (t *deliveryTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if mutation && err == nil {
 		// 429 and 503 refuse the request before applying it; they back off like 4xx.
 		code := resp.StatusCode
+		t.status.Store(int32(code))
 		if code == 200 || code == 201 || code == 204 || code == 503 || (code >= 400 && code < 500 && code != 408) {
 			t.uncertain.Store(false)
 		}
