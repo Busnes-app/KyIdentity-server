@@ -1,3 +1,6 @@
-# Screenshot tooling, not shipped. Has no effect on traced Go builds.
+# Screenshot tooling and compiled Vite bundles (built from web/src/**, which stays
+# scanned; also includes Go's upstream wasm_exec.js). Has no effect on traced Go builds.
 paths-ignore:
   - docs/**
+  - web/dist/**
+  - web/hosted/dist/**
