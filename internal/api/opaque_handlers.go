@@ -282,16 +282,23 @@ func (p *opaqueProver) failed(r *http.Request, l store.OpaqueLogin) {
 // gets the install's fake record under account's fake identifier, an answer of the same
 // shape, and fails at finish exactly as a wrong password does.
 func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []byte, pressure store.OpaquePressure) (handle string, ke2 []byte, err error) {
-	credID, userID, credential := p.op.FakeCredentialID(account), "", int64(-1)
 	var record []byte
+	var version int64
 	if user != nil {
-		var version int64
 		if record, version, err = p.store.OpaqueRecord(user.ID); err != nil {
 			return "", nil, err
 		}
-		if record != nil {
-			credID, userID, credential = store.OpaqueCredentialID(user.ID, version), user.ID, version
-		}
+	}
+	return p.startWith(user, record, version, account, purpose, ke1, pressure)
+}
+
+// startWith is start with user's OPAQUE record (store.OpaqueRecord) already read.
+func (p *opaqueProver) startWith(user *store.User, record []byte, version int64, account, purpose string, ke1 []byte, pressure store.OpaquePressure) (handle string, ke2 []byte, err error) {
+	credID, userID, credential := p.op.FakeCredentialID(account), "", int64(-1)
+	if user == nil {
+		record = nil
+	} else if record != nil {
+		credID, userID, credential = store.OpaqueCredentialID(user.ID, version), user.ID, version
 	}
 	ke2, state, err := p.op.LoginStart(credID, record, ke1)
 	if err != nil {

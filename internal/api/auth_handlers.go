@@ -103,17 +103,14 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		return
 	}
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	user, err := h.store.GetUserByUsername(req.Username)
-	if err != nil {
-		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-		return
-	}
 	source := h.middleware.rateLimitIP(r)
-	reason, err := h.loginRefusal(user, source)
+	subject, err := h.store.LoginSubject(req.Username, source)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
+	user := subject.User
+	reason := refusal(user, subject.Locked)
 	if reason == "" {
 		attempts, err := h.store.ReserveFailedLogin(user.ID, source)
 		if err != nil {
@@ -137,7 +134,7 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		proving = nil
 	}
 	powSource := h.middleware.powSource(r, "login")
-	handle, ke2, err := p.start(proving, req.Username, "login", ke1, p.pressure(req.Username, powSource))
+	handle, ke2, err := p.startWith(proving, subject.Record, subject.RecordVersion, req.Username, "login", ke1, p.pressure(req.Username, powSource))
 	if errors.Is(err, opaque.ErrInput) {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
@@ -185,10 +182,11 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 	}
 	userID, account, reason := proof.UserID, proof.Account, "invalid_password"
 	var user *store.User
+	var facts store.PrimaryFacts
 	if err == nil {
 		// The name given at start finds the account; the proof must be for that account and
 		// for the credential it holds now: a reset or change between start and finish ends it.
-		if user, err = h.store.GetUserByUsername(account); err != nil {
+		if user, facts, err = h.store.SignInSubject(account); err != nil {
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 			return
 		}
@@ -203,7 +201,7 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	h.releasePasswordAttempt(r, user.ID)
-	h.afterPrimary(w, r, user, req.Interaction, "")
+	h.afterPrimary(w, r, user, facts, req.Interaction, "")
 }
 
 // releasePasswordAttempt hands back what login/start reserved for a proven password: the
@@ -260,10 +258,11 @@ func (h *AuthHandler) recordPrimary(w http.ResponseWriter, r *http.Request, user
 }
 
 // afterPrimary continues a sign-in whose password was proven: the authorization
-// interaction, then a second factor or the session. upgrade, when set, is a sealed pending
+// interaction, then a second factor or the session. facts are the user's, read after the
+// proof (store.SignInSubject, PrimaryFactsFor). upgrade, when set, is a sealed pending
 // legacy upgrade: a factor the policies allow is then required (never a session without
 // one), and its token carries the upgrade.
-func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user *store.User, interactionRaw, upgrade string) {
+func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user *store.User, facts store.PrimaryFacts, interactionRaw, upgrade string) {
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
 	// Failures clear only when the whole login succeeds (createSessionAndRespond); clearing
 	// here would reset the lockout before every second-factor guess.
@@ -273,38 +272,14 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 
-	// Check if user has enrolled MFA methods
-	mfaMethods, err := h.store.ListUserMFAMethods(user.ID)
-	if err != nil {
-		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-		return
-	}
-
-	var methodTypes []string
-	hasPush := false
-	for _, m := range mfaMethods {
-		methodTypes = append(methodTypes, m.MethodType)
-		if m.MethodType == "push" {
-			hasPush = true
-		}
-	}
-
-	// Passkeys live in their own table because a user may hold several, so they are not
-	// in mfa_methods and have to be counted separately.
-	passkeys, err := h.store.ListUserWebAuthnCredentials(user.ID)
-	if err != nil {
-		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-		return
-	}
-	if len(passkeys) > 0 {
+	// Enrolled mfa_methods, then passkeys (their own table: a user may hold several).
+	methodTypes := slices.Clone(facts.Factors)
+	hasPush := slices.Contains(methodTypes, "push")
+	if facts.Passkeys {
 		methodTypes = append(methodTypes, "webauthn")
 	}
 
-	enrollment, err := h.store.SessionEnrollmentStatus(user.ID, "")
-	if err != nil {
-		stepUpInternalError(w)
-		return
-	}
+	enrollment := facts.Enrollment
 	if enrollment.Required && enrollment.Enrolled {
 		filtered := []string{}
 		for _, method := range methodTypes {
@@ -336,13 +311,13 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		if policy.Factor == "passkey" {
 			methodTypes = nil
 			hasPush = false
-			if len(passkeys) > 0 {
+			if facts.Passkeys {
 				methodTypes = []string{"webauthn"}
 			}
 		}
 		if len(methodTypes) == 0 && (policy.Factor != "password" || requirements.ACR == oauth.MFAACR) {
 			// A disallowed factor is still an enrolled credential; it must not be bypassed.
-			if upgrade == "" && enrollment.Required && len(mfaMethods) == 0 && len(passkeys) == 0 && enrollment.Deadline <= time.Now().Unix() {
+			if upgrade == "" && enrollment.Required && len(facts.Factors) == 0 && !facts.Passkeys && enrollment.Deadline <= time.Now().Unix() {
 				if !h.passwordAlone(w, r, user) {
 					return
 				}
@@ -413,19 +388,29 @@ const invalidCredentials = `{"error":"invalid_credentials","error_description":"
 // may. The lockout is per account and address, so a stranger's failures never lock the
 // owner out from elsewhere.
 func (h *AuthHandler) loginRefusal(user *store.User, source string) (string, error) {
-	switch {
-	case user == nil:
-		return "user_not_found", nil
-	case !user.CredentialPrincipal() && user.Pending:
-		return "user_pending", nil
-	case !user.CredentialPrincipal():
-		return "user_disabled", nil
+	if refusal(user, false) != "" {
+		return refusal(user, false), nil
 	}
 	locked, err := h.store.IsAccountLocked(user.ID, source)
-	if locked {
-		return "account_locked", err
+	if err != nil {
+		return "", err
 	}
-	return "", err
+	return refusal(user, locked), nil
+}
+
+// refusal is loginRefusal with the lock already read (store.LoginSubject).
+func refusal(user *store.User, locked bool) string {
+	switch {
+	case user == nil:
+		return "user_not_found"
+	case !user.CredentialPrincipal() && user.Pending:
+		return "user_pending"
+	case !user.CredentialPrincipal():
+		return "user_disabled"
+	case locked:
+		return "account_locked"
+	}
+	return ""
 }
 
 func (h *AuthHandler) createSessionAndRespond(w http.ResponseWriter, r *http.Request, user *store.User, evidence store.AuthenticationEvidence, interactionHash string) {
@@ -454,6 +439,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		ExpiresAt:              expiresAt,
 		ProvenCredential:       store.CredentialStamp(user.CredentialVersion),
 		ProvenHostedPasskey:    hostedPasskeyID,
+		Org:                    user.Org(),
 	}
 
 	restartAuthorization := false
@@ -490,11 +476,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		log.Printf("clearing failed logins for %s: %v", user.ID, err)
 	}
 
-	enrollment, err := h.store.SessionEnrollmentStatus(user.ID, sess.ID)
-	if err != nil {
-		stepUpInternalError(w)
-		return
-	}
+	enrollment := sess.Enrollment
 	http.SetCookie(w, &http.Cookie{
 		Name:     "kyidentity_session",
 		Value:    rawToken,

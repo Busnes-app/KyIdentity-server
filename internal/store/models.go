@@ -77,6 +77,12 @@ type Session struct {
 	ProvenCredential string `json:"-"`
 	// ProvenHostedPasskey must still belong to a passwordless account when a session starts.
 	ProvenHostedPasskey string `json:"-"`
+	// Org, when set from the user the sign-in loaded (users.org_id never changes), spares
+	// session creation the read that finds its write lock's org. Not persisted.
+	Org OrgID `json:"-"`
+	// Enrollment is SessionEnrollmentStatus of the new session, read by its creating
+	// transaction. Not persisted.
+	Enrollment EnrollmentStatus `json:"-"`
 }
 
 type PairedSystem struct {
