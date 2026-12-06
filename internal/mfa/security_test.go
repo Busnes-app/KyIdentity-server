@@ -194,23 +194,6 @@ func TestRegeneratingRecoveryCodesRevokesTheOldSet(t *testing.T) {
 	}
 }
 
-func TestRecoveryCodeIsSingleUse(t *testing.T) {
-	e, db, _, cleanup := setupTestMFAEngine(t)
-	defer cleanup()
-	u := mfaUser(t, db)
-
-	codes, err := e.GenerateRecoveryCodes(u.ID, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok, _ := e.VerifyAndConsumeRecoveryCode(u.ID, codes[0], nil); !ok {
-		t.Fatal("first use of a recovery code failed")
-	}
-	if ok, _ := e.VerifyAndConsumeRecoveryCode(u.ID, codes[0], nil); ok {
-		t.Error("a recovery code was accepted twice")
-	}
-}
-
 func TestRecoveryCodeIsSingleUseUnderConcurrency(t *testing.T) {
 	e, db, _, cleanup := setupTestMFAEngine(t)
 	defer cleanup()

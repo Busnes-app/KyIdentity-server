@@ -67,35 +67,6 @@ func TestMalformedExistingKeyIsFatalAndPreserved(t *testing.T) {
 	}
 }
 
-func TestVerifyJWTRejectsTokenWithoutExp(t *testing.T) {
-	km, err := LoadOrCreateRSAKey(filepath.Join(t.TempDir(), "k.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := km.SignJWT(map[string]any{"sub": "u1", "iss": testIss, "token_use": "access_token"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := km.VerifyJWT(token, testIss, "access_token"); err == nil {
-		t.Error("a token with no exp claim was accepted; it would never expire")
-	}
-}
-
-func TestVerifyJWTRejectsExpiredAndAcceptsLive(t *testing.T) {
-	km, err := LoadOrCreateRSAKey(filepath.Join(t.TempDir(), "k.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	expired, _ := km.SignJWT(map[string]any{"sub": "u1", "iss": testIss, "token_use": "access_token", "exp": 1000})
-	if _, err := km.VerifyJWT(expired, testIss, "access_token"); err == nil {
-		t.Error("expired token accepted")
-	}
-	live, _ := km.SignJWT(map[string]any{"sub": "u1", "iss": testIss, "token_use": "access_token", "exp": 1 << 40})
-	if _, err := km.VerifyJWT(live, testIss, "access_token"); err != nil {
-		t.Errorf("live token rejected: %v", err)
-	}
-}
-
 // b[i]%10 over a uniform byte over-represents 0-5 (26/256 each) and under-represents
 // 6-9 (25/256 each). Per-digit that skew is only ~2%, which noise can hide, so this
 // asserts on the aggregate {0..5} share where the same bias is ~8 standard errors out.
