@@ -108,7 +108,8 @@ jobs:
 
   # The same suite under the supported strong-key profile, in parallel with go-default.
   # It also runs off UTC (behind it, where a local time sorts as already past), so a
-  # time written or compared in the server's zone fails here.
+  # time written or compared in the server's zone fails here. Race detection already
+  # runs across ./... in go-default and postgres-tests, so this leg skips -race.
   go-strong-key:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -123,7 +124,7 @@ jobs:
         env:
           GODEBUG: fips140=on
           TZ: America/New_York
-        run: go test -race -count=1 -timeout 50m ./...
+        run: go test -count=1 -timeout 50m ./...
 
   # The required check covers both SQLite profiles and all PostgreSQL legs.
   go:
@@ -174,13 +175,13 @@ jobs:
           cache: true
       - name: test on Postgres
         env:
-          KYIDENTITY_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          KYIDENTITY_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable&synchronous_commit=off
           # The failover test starts a primary and a standby of its own from this image.
           KYIDENTITY_TEST_FAILOVER_IMAGE: postgres:18.7-trixie@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
           PACKAGE_PATTERNS: ${{ matrix.packages }}
         run: |
           read -r -a packages <<< "$PACKAGE_PATTERNS"
-          go test -race -count=1 -timeout 60m -p 2 "${packages[@]}"
+          go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
 
   # Keep the existing check name for the Go, publish and tagged release gates.
   postgres:
@@ -336,7 +337,7 @@ jobs:
         with:
           name: tested-image
           path: tested-image.tar.gz
-          retention-days: 1
+          retention-days: 7
 
   # Publishes the image CI tested: only for pushes to master, only
   # after every job passed, and with no checkout and no build of its own, so
