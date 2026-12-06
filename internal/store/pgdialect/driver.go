@@ -110,21 +110,21 @@ func newConnector(rawURL string, readOnly, unlocked bool) (driver.Connector, err
 			cfg.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsPrimary
 		}
 	}
+	pool := writePool
+	if readOnly {
+		pool = readPool
+	} else if unlocked {
+		pool = atomicPool
+	}
 	if testing.Testing() {
-		pool := "write"
-		if readOnly {
-			pool = "read"
-		} else if unlocked {
-			pool = "atomic"
-		}
-		cfg.Tracer = tracer{pool}
+		cfg.Tracer = tracer{poolNames[pool]}
 	}
 	writer, _ := LockKeys(cfg.RuntimeParams["search_path"])
 	base := stdlib.GetConnector(*cfg, stdlib.OptionAfterConnect(func(_ context.Context, c *pgx.Conn) error {
 		c.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
 		return nil
 	}))
-	return &connector{base: base, readOnly: readOnly, unlocked: unlocked, lockKey: writer}, nil
+	return &connector{base: base, readOnly: readOnly, unlocked: unlocked, lockKey: writer, pool: pool}, nil
 }
 
 // SlowLockWait is how long a writer lock wait runs before it is logged.
@@ -254,6 +254,7 @@ type connector struct {
 	readOnly bool
 	unlocked bool
 	lockKey  int64
+	pool     int
 }
 
 func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -261,7 +262,7 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &conn{inner: inner.(*stdlib.Conn), readOnly: c.readOnly, unlocked: c.unlocked, lockKey: c.lockKey}, nil
+	return &conn{inner: inner.(*stdlib.Conn), readOnly: c.readOnly, unlocked: c.unlocked, lockKey: c.lockKey, pool: c.pool}, nil
 }
 
 func (c *connector) Driver() driver.Driver { return Driver{} }
@@ -271,6 +272,7 @@ type conn struct {
 	readOnly bool
 	unlocked bool
 	lockKey  int64
+	pool     int
 	inTx     bool
 }
 
@@ -318,6 +320,36 @@ var writerUses atomic.Uint64
 // transaction, and each statement outside one. Reads belong on Store.rdb.
 func WriterUses() uint64 { return writerUses.Load() }
 
+const (
+	writePool = iota
+	readPool
+	atomicPool
+)
+
+var poolNames = [...]string{"write", "read", "atomic"}
+
+var acquisitions [len(poolNames)]atomic.Uint64
+
+// Acquired is the statement a QueryTrace sees when a pool hands out a connection.
+const Acquired = "(connection acquired)"
+
+// Acquisitions counts, by pool ("write", "read", "atomic"), how often this process took a
+// connection: each transaction, and each statement outside one.
+func Acquisitions() map[string]uint64 {
+	out := make(map[string]uint64, len(poolNames))
+	for i, name := range poolNames {
+		out[name] = acquisitions[i].Load()
+	}
+	return out
+}
+
+func (c *conn) acquired() {
+	acquisitions[c.pool].Add(1)
+	if f := queryTrace.Load(); f != nil {
+		(*f)(poolNames[c.pool], Acquired)()
+	}
+}
+
 func (c *conn) used() {
 	if !c.readOnly && !c.unlocked {
 		writerUses.Add(1)
@@ -337,6 +369,7 @@ func (c *conn) Close() error { return c.inner.Close() }
 func (c *conn) Begin() (driver.Tx, error) { return c.BeginTx(context.Background(), driver.TxOptions{}) }
 
 func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	c.acquired()
 	if c.readOnly {
 		opts.ReadOnly = true
 		if sql.IsolationLevel(opts.Isolation) == sql.LevelDefault {
@@ -386,6 +419,7 @@ func (c *conn) autoWrap(query string) bool {
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if !c.inTx && !c.autoWrap(query) {
 		c.used()
+		c.acquired()
 	}
 	run := func() (driver.Result, error) { return c.inner.ExecContext(ctx, Translate(query), args) }
 	if stmts, params := Split(query); len(args) > 0 && len(stmts) > 1 {
@@ -434,6 +468,7 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if !c.inTx && !c.autoWrap(query) {
 		c.used()
+		c.acquired()
 	}
 	query = Translate(query)
 	if !c.autoWrap(query) {

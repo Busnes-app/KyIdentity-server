@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -214,14 +216,7 @@ const migrationLease = 2 * time.Minute
 // statement and N replicas share one allowance. create=false never adds a bucket, for a
 // table at its cap: a bucket with no row is then ErrNoBucket.
 func (s *Store) AllowRate(bucket string, burst, perSecond float64, now time.Time, create bool) (bool, error) {
-	// Microseconds one request takes to refill, capped at about 30 years so a rate of zero
-	// never refills and burst*interval cannot overflow.
-	interval := int64(1e15)
-	if perSecond > 0 && 1e6/perSecond < 1e15 {
-		interval = int64(1e6 / perSecond)
-	}
-	n, tolerance := now.UnixMicro(), int64(math.Min((burst-1)*float64(interval), 1e18))
-	const spend = `tat = CASE WHEN rate_limits.tat > ? THEN rate_limits.tat ELSE ? END + ? WHERE rate_limits.tat - ? <= ?`
+	n, interval, tolerance := gcra(burst, perSecond, now)
 	var res sql.Result
 	var err error
 	if create {
@@ -245,6 +240,85 @@ func (s *Store) AllowRate(bucket string, burst, perSecond float64, now time.Time
 		return false, ErrNoBucket
 	}
 	return false, nil
+}
+
+const spend = `tat = CASE WHEN rate_limits.tat > ? THEN rate_limits.tat ELSE ? END + ? WHERE rate_limits.tat - ? <= ?`
+
+// gcra is AllowRate's arithmetic: now in microseconds, the microseconds one request takes
+// to refill (capped at about 30 years, so a rate of zero never refills and burst*interval
+// cannot overflow), and how far ahead of now a bucket may run.
+func gcra(burst, perSecond float64, now time.Time) (n, interval, tolerance int64) {
+	interval = int64(1e15)
+	if perSecond > 0 && 1e6/perSecond < 1e15 {
+		interval = int64(1e6 / perSecond)
+	}
+	return now.UnixMicro(), interval, int64(math.Min((burst-1)*float64(interval), 1e18))
+}
+
+// RateSpend is one shared bucket a request spends with its first write (Rates).
+type RateSpend struct {
+	Bucket           string
+	Burst, PerSecond float64
+}
+
+// Rates are shared buckets to spend in order, each only if every one before it allowed,
+// as AllowRate calls one after another would (create=true). A store method that takes
+// Rates spends them in the same statement as its own write, which runs only if all
+// allowed; ErrRateLimited is a refusal.
+type Rates struct {
+	Now   time.Time
+	Spend []RateSpend
+}
+
+// ErrRateLimited is a shared bucket in Rates refusing the request.
+var ErrRateLimited = errors.New("store: rate limited")
+
+// ctes are the chain's steps for one Postgres statement, r0 … rN-1, each an AllowRate
+// upsert that returns a row when it allowed and runs only if the step before it did;
+// last names the step a following write waits for ("" when there are none).
+func (r Rates) ctes() (steps []string, args []any, last string) {
+	for i, b := range r.Spend {
+		n, interval, tolerance := gcra(b.Burst, b.PerSecond, r.Now)
+		after := ""
+		if last != "" {
+			after = " WHERE EXISTS(SELECT 1 FROM " + last + ")"
+		}
+		last = fmt.Sprintf("r%d", i)
+		steps = append(steps, last+` AS (INSERT INTO rate_limits(bucket, tat) SELECT ?, ?`+after+` ON CONFLICT(bucket) DO UPDATE SET `+spend+` RETURNING 1)`)
+		args = append(args, b.Bucket, n+interval, n, n, interval, n, tolerance)
+	}
+	return steps, args, last
+}
+
+// spend is the chain on SQLite, one AllowRate after another: SQLite has one writer, so
+// statements gain nothing from being joined.
+func (s *Store) spend(r Rates) error {
+	for _, b := range r.Spend {
+		ok, err := s.AllowRate(b.Bucket, b.Burst, b.PerSecond, r.Now, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrRateLimited
+		}
+	}
+	return nil
+}
+
+// SpendRates spends r alone, for a request that ended before the write it was meant for.
+func (s *Store) SpendRates(r Rates) error {
+	if !s.postgres || len(r.Spend) == 0 {
+		return s.spend(r)
+	}
+	steps, args, last := r.ctes()
+	var ok bool
+	if err := s.atomicDB().QueryRow(`WITH `+strings.Join(steps, ",\n")+` SELECT EXISTS(SELECT 1 FROM `+last+`)`, args...).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return ErrRateLimited
+	}
+	return nil
 }
 
 // ErrNoBucket is AllowRate refusing to add a bucket to a full table.

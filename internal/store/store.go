@@ -1295,8 +1295,21 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 		}
 		return ErrAppAccessDenied
 	}
-	if _, err = tx.Exec(`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access WHERE id=?),
- export_only=EXISTS(SELECT 1 FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=sessions.user_id AND u.org_id=o.id AND o.status<>'active') WHERE id=?`, id, id); err != nil {
+	script := []string{`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access WHERE id=?),
+ export_only=EXISTS(SELECT 1 FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=sessions.user_id AND u.org_id=o.id AND o.status<>'active') WHERE id=?`}
+	scriptArgs := [][]any{{id, id}}
+	if in := sess.SignIn; in != nil {
+		script = append(script, clearFailedLoginsSQL)
+		scriptArgs = append(scriptArgs, []any{sess.UserID, in.Source, in.Source})
+		if e := in.Audit; e != nil {
+			if e.CreatedAt.IsZero() {
+				e.CreatedAt = now
+			}
+			script = append(script, insertAuditEventSQL)
+			scriptArgs = append(scriptArgs, auditEventArgs("", e))
+		}
+	}
+	if err := execScript(tx, s.postgres, script, scriptArgs); err != nil {
 		return err
 	}
 	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, sess.UserID)); err != nil {
@@ -1437,6 +1450,58 @@ func (s *Store) ReserveFailedLogin(userID, source string) (int, error) {
 	return failures, err
 }
 
+// ReservePasswordAttempt is login/start's bookkeeping before a password proof: it spends
+// rates, then, if they allowed and userID is set, reserves an attempt from source
+// (ReserveFailedLogin), and, if that reserved, counts it account-wide
+// (RecordAccountWideFailure). Each step runs only if the one before it passed, as the
+// separate calls did; on Postgres they are one statement. attempts is 0 when the counter
+// was full or userID is empty; ErrRateLimited is a refusal by rates.
+func (s *Store) ReservePasswordAttempt(rates Rates, userID, source string) (attempts int, err error) {
+	if len(rates.Spend) == 0 && userID == "" {
+		return 0, nil
+	}
+	if !s.postgres {
+		if err := s.spend(rates); err != nil || userID == "" {
+			return 0, err
+		}
+		if attempts, err = s.ReserveFailedLogin(userID, source); err != nil || attempts == 0 {
+			return attempts, err
+		}
+		return attempts, s.RecordAccountWideFailure(userID)
+	}
+	steps, args, last := rates.ctes()
+	allowed := "TRUE"
+	if last != "" {
+		allowed = "EXISTS(SELECT 1 FROM " + last + ")"
+	}
+	if userID != "" {
+		now := time.Now().UTC()
+		cutoff := now.Add(-LockoutDuration)
+		steps = append(steps, `reserve AS (INSERT INTO login_failures (user_id, source, failures, last_failure_at)
+		SELECT ?, ?, 1, ? WHERE `+allowed+`
+		ON CONFLICT(user_id, source) DO UPDATE SET
+			failures = CASE WHEN login_failures.last_failure_at <= ? THEN 1 ELSE login_failures.failures + 1 END,
+			last_failure_at = excluded.last_failure_at
+		WHERE login_failures.last_failure_at <= ? OR login_failures.failures < ?
+		RETURNING failures)`, `account AS (INSERT INTO login_failures (user_id, source, failures, last_failure_at)
+		SELECT ?, ?, 1, ? WHERE EXISTS(SELECT 1 FROM reserve)
+		ON CONFLICT(user_id, source) DO UPDATE SET
+			failures = CASE WHEN login_failures.failures < ? AND login_failures.last_failure_at <= ? THEN 1 ELSE login_failures.failures + 1 END,
+			last_failure_at = excluded.last_failure_at)`)
+		args = append(args, userID, source, now, cutoff, cutoff, MaxFailedLogins,
+			userID, AccountWideSource, now, AccountWideFailures, cutoff)
+	} else {
+		steps = append(steps, `reserve AS (SELECT 0 AS failures WHERE FALSE)`)
+	}
+	var ok bool
+	err = s.atomicDB().QueryRow(`WITH `+strings.Join(steps, ",\n")+`
+		SELECT `+allowed+`, COALESCE((SELECT failures FROM reserve), 0)`, args...).Scan(&ok, &attempts)
+	if err == nil && !ok {
+		err = ErrRateLimited
+	}
+	return attempts, err
+}
+
 // ReleaseFailedLogin hands back one attempt ReserveFailedLogin counted for each source, for
 // a proof that succeeded or could not be checked. On Postgres several sources go as one
 // pipeline: one round trip.
@@ -1470,9 +1535,11 @@ func (s *Store) DeleteExpiredLoginFailures() error {
 // after a full proof from source; an empty source (an administrator setting the password)
 // forgets them all.
 func (s *Store) ClearFailedLogins(userID, source string) error {
-	_, err := s.atomicDB().Exec(`DELETE FROM login_failures WHERE user_id = ? AND (? = '' OR source IN (?, ''))`, userID, source, source)
+	_, err := s.atomicDB().Exec(clearFailedLoginsSQL, userID, source, source)
 	return err
 }
+
+const clearFailedLoginsSQL = `DELETE FROM login_failures WHERE user_id = ? AND (? = '' OR source IN (?, ''))`
 
 // System Pairing & Sync Management
 func (s *Store) CreatePairedSystem(ps *PairedSystem, audit *AuditEvent) error {
@@ -3054,8 +3121,12 @@ func insertAuditEvent(q execer, e *AuditEvent) (sql.Result, error) {
 }
 
 func insertAuditEventInOrg(q execer, org string, e *AuditEvent) (sql.Result, error) {
-	return q.Exec(insertAuditEventSQL, org, e.TargetType, e.TargetID, e.TargetType, e.TargetID, e.ActorID,
-		e.ID, e.ActorID, e.ActorUsername, e.Action, e.TargetID, e.TargetType, e.IPAddress, e.UserAgent, e.Outcome, e.DetailsJSON, e.CreatedAt)
+	return q.Exec(insertAuditEventSQL, auditEventArgs(org, e)...)
+}
+
+func auditEventArgs(org string, e *AuditEvent) []any {
+	return []any{org, e.TargetType, e.TargetID, e.TargetType, e.TargetID, e.ActorID,
+		e.ID, e.ActorID, e.ActorUsername, e.Action, e.TargetID, e.TargetType, e.IPAddress, e.UserAgent, e.Outcome, e.DetailsJSON, e.CreatedAt}
 }
 
 // recordAuditTx writes the audit row for a mutation inside that mutation's transaction.

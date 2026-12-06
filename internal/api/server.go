@@ -248,7 +248,8 @@ func (s *Server) routes() *http.ServeMux {
 	prover := s.prover()
 	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) })))))
 	// Its own bucket, sized for an office's 9 am: a finish spends a handle only start mints.
-	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
+	// The shared bucket is spent with the handle (RateLimitWithWrite, TakeOpaqueLogin).
+	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimitWithWrite("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
 	// The self-hosted legacy upgrade (design §4.3): 404 unless the window is open.
 	mux.Handle("POST /api/auth/opaque/legacy/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyFinish(w, r, prover) }))))
 	mux.Handle("POST /api/auth/opaque/legacy/upgrade", s.middleware.RateLimit("legacy_upgrade", 10, 0.2)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyUpgrade(w, r, prover) }))))
