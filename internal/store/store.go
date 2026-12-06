@@ -1438,17 +1438,14 @@ func (s *Store) ReserveFailedLogin(userID, source string) (int, error) {
 }
 
 // ReleaseFailedLogin hands back one attempt ReserveFailedLogin counted for each source, for
-// a proof that succeeded or could not be checked. Several sources go as one script: one
-// round trip on Postgres.
+// a proof that succeeded or could not be checked. On Postgres several sources go as one
+// pipeline: one round trip.
 func (s *Store) ReleaseFailedLogin(userID string, sources ...string) error {
-	script := make([]string, len(sources))
-	args := make([]any, 0, 2*len(sources))
+	script, args := make([]string, len(sources)), make([][]any, len(sources))
 	for i, source := range sources {
-		script[i] = `UPDATE login_failures SET failures = failures - 1 WHERE user_id = ? AND source = ? AND failures > 0`
-		args = append(args, userID, source)
+		script[i], args[i] = `UPDATE login_failures SET failures = failures - 1 WHERE user_id = ? AND source = ? AND failures > 0`, []any{userID, source}
 	}
-	_, err := s.atomicDB().Exec(strings.Join(script, ";\n"), args...)
-	return err
+	return execScript(s.atomicDB(), s.postgres, script, args)
 }
 
 // IsAccountLocked reports whether the account is locked for source: its failures from

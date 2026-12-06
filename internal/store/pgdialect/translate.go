@@ -175,7 +175,9 @@ func isWordByte(c byte) bool { return isWordStart(c) || c >= '0' && c <= '9' || 
 // quoted identifiers, comments and $$ bodies) and counts each one's ? placeholders.
 // Postgres takes several statements in one call only without arguments, while the
 // store's SQLite scripts sometimes bind them; the driver sends such a script as one
-// pipeline, one round trip.
+// pipeline, one round trip. SQLite binds every statement of a script from the first
+// argument, so a script whose statements bind different arguments is Postgres-only
+// (store.execScript).
 func Split(q string) (stmts []string, params []int) {
 	start, n := 0, 0
 	for i := 0; i < len(q); i++ {
