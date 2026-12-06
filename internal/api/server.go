@@ -86,6 +86,9 @@ func NewServer(
 	mm.shared = cfg.Replicated
 	mm.exemptEnv = cfg.RateLimitExemptCIDRs
 	mm.reloadExemptNetworks(true)
+	if cfg.FCMServiceAccount != "" {
+		mfaEngine.SetPushBudget(mm.pushBudget)
+	}
 
 	srv := &Server{
 		cfg:         cfg,

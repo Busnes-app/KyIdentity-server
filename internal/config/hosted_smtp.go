@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,19 +14,24 @@ func loadHostedSMTP(tenancy string) (string, error) {
 	if tenancy != "multi" || path == "" {
 		return "", nil
 	}
+	return readPrivateFile(HostedSMTPFileEnv, path, "SMTP settings", 8<<10)
+}
+
+// readPrivateFile reads a nonempty secret file of at most max bytes that only its owner may
+// write and only owner or group may read. Errors name the variable, never the content.
+func readPrivateFile(env, path, what string, max int64) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("%s: cannot open SMTP settings", HostedSMTPFileEnv)
+		return "", fmt.Errorf("%s: cannot open %s", env, what)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o027 != 0 {
-		return "", fmt.Errorf("%s: expected a regular file readable only by owner or group and writable only by owner", HostedSMTPFileEnv)
+		return "", fmt.Errorf("%s: expected a regular file readable only by owner or group and writable only by owner", env)
 	}
-	const maxSMTPFile = 8 << 10
-	raw, err := io.ReadAll(io.LimitReader(f, maxSMTPFile+1))
-	if err != nil || len(raw) > maxSMTPFile || strings.TrimSpace(string(raw)) == "" {
-		return "", errors.New(HostedSMTPFileEnv + ": expected a nonempty SMTP settings file of at most 8 KiB")
+	raw, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || int64(len(raw)) > max || strings.TrimSpace(string(raw)) == "" {
+		return "", fmt.Errorf("%s: expected a nonempty %s file of at most %d KiB", env, what, max>>10)
 	}
 	return string(raw), nil
 }

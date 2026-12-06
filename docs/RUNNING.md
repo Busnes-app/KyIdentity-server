@@ -47,6 +47,10 @@ BOOTSTRAP_ADMIN_USER=admin
 # PUSH_RELAY_URL=https://fcm.relay.kyauth.busnes.app
 # APNS_RELAY_URL=https://apn.relay.kyauth.busnes.app
 
+# Optional: send Android pushes to FCM directly with your own Firebase service-account key
+# instead of through the FCM relay (see "Direct FCM push"). Unset changes nothing.
+# KYIDENTITY_FCM_SERVICE_ACCOUNT_FILE=/run/secrets/fcm-service-account.json
+
 # Optional: Ubuntu Touch push (defaults shown; HTTPS only)
 # KYIDENTITY_UBUNTU_PUSH_URL=https://push.ubports.com/notify
 # KYIDENTITY_UBUNTU_PUSH_APPID=kyauth.busnes_kyauth
@@ -254,7 +258,7 @@ Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing
 **public** keys (the paths may differ), `KYIDENTITY_REPLICATED`,
 `KYIDENTITY_SECURE_COOKIES`, `KYIDENTITY_SESSION_TTL`, `KYIDENTITY_SESSION_IDLE_TTL`,
 `RATE_LIMIT_EXEMPT_CIDRS`, `KYIDENTITY_ALLOW_PRIVATE_CALLBACKS`, `PUSH_RELAY_URL`/`_KEY`,
-`APNS_RELAY_URL`/`_KEY`, `KYIDENTITY_UBUNTU_PUSH_URL`/`_APPID`, `KYIDENTITY_APP_NAME`,
+`APNS_RELAY_URL`/`_KEY`, the content of `KYIDENTITY_FCM_SERVICE_ACCOUNT_FILE`, `KYIDENTITY_UBUNTU_PUSH_URL`/`_APPID`, `KYIDENTITY_APP_NAME`,
 `KYIDENTITY_BACKUP_DEPOSIT_INTERVAL`, `KYIDENTITY_BACKUP_ALLOW_PRIVATE_RECOVERY`,
 `KYIDENTITY_ATTESTATION_STATUS_URL`, the content of `KYIDENTITY_ATTESTATION_EXTRA_ROOTS`,
 `KYIDENTITY_KYAUTH_CERT_SHA256`, `KYIDENTITY_APPATTEST_APP_IDS` and `_ALLOW_DEVELOPMENT`,
@@ -324,6 +328,35 @@ Before switching, provision the relay in the deployment Secret and allow SMTP eg
 to that relay at the cell network boundary. Stop all old multi-tenant replicas before replacing
 them: an old replica still uses the database relay. Restart to load the Secret. Use the
 [shared configuration procedure](#shared-configuration) when changing the file contents.
+
+### Direct FCM push
+
+`KYIDENTITY_FCM_SERVICE_ACCOUNT_FILE` names a Google service-account key file (the JSON
+Google issues). With it set, KyIdentity sends KyAuth's Android approval pushes straight to
+FCM HTTP v1. Nothing goes through the FCM relay, and no relay key is registered. Leave it
+unset to keep the relay or no Android push; self-hosted installs need nothing new.
+
+- **The key.** Use a service account that holds only the Firebase Cloud Messaging sender
+  role, in the Firebase project KyAuth's build uses. The private key must be RSA, at least
+  2048 bits, and the file `0400` or group-readable `0440`, with the same content on every
+  replica (a [shared setting](#shared-configuration)). Startup refuses anything else.
+- **What is sent.** The same message the relay sent: data only, high priority, and for a
+  KyAuth paired with push keys only the RFC 8291 ciphertext. Google sees the device token
+  and that ciphertext, never the number to enter.
+- **Tokens.** Each replica swaps a signed JWT for an access token with the messaging scope
+  only, and keeps it in memory until five minutes before it expires. FCM's `UNREGISTERED`
+  clears the device's push token, as the relay's 410 did; the pairing stays.
+- **Relays.** An unset `PUSH_RELAY_URL` is ignored, and setting it as well is refused. iOS
+  and macOS still use `APNS_RELAY_URL` (there is no direct APNs sender yet).
+- **Limits.** Pushes then come out of the install's own Firebase quota, so each push
+  challenge (sign-in, step-up and guided KyAuth set-up alike) spends from two token buckets,
+  shared across replicas: 300 an hour per organisation and 20,000 a day for the install. Over
+  either, no push is sent and the log names the challenge and user, never a token. The
+  challenge still stands, and the sign-in page keeps polling it.
+- **Network.** Allow outbound HTTPS to `oauth2.googleapis.com` and `fcm.googleapis.com`.
+
+The hosted build (Krotri) refuses every push relay: it starts only with `PUSH_RELAY_URL` and
+`APNS_RELAY_URL` set empty, so its push is direct FCM or none.
 
 ### Hosted Twilio Email
 

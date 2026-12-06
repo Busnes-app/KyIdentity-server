@@ -36,6 +36,7 @@ type Engine struct {
 	pushSender    PushSender
 	unifiedPush   PushSender
 	ubuntuPush    PushSender
+	pushBudget    PushBudget
 	attestor      Attestor
 	appAttestor   AppAttestor
 	issuerOrigin  string
@@ -93,6 +94,13 @@ func (e *Engine) SetUnifiedPushSender(sender PushSender) {
 func (e *Engine) SetUbuntuPushSender(sender PushSender) {
 	e.ubuntuPush = sender
 }
+
+// PushBudget spends one push from the org's allowance and the install's. False skips the
+// challenge's pushes; the challenge stands and the sign-in page polls it.
+type PushBudget func(org store.OrgID) bool
+
+// SetPushBudget caps every push challenge, login and step-up alike; nil caps none.
+func (e *Engine) SetPushBudget(b PushBudget) { e.pushBudget = b }
 
 func (e *Engine) senderFor(dev store.NativeDevice) PushSender {
 	switch dev.PushTransport {
@@ -515,11 +523,19 @@ func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []s
 		Purpose:     challenge.Purpose,
 		ExpiresAtMS: challenge.ExpiresAt.UnixMilli(),
 	}
-	// Display only: without it the authenticator falls back to the name saved at pairing.
-	if user, err := e.store.PrincipalByID(challenge.UserID); err == nil {
+	user, err := e.store.PrincipalByID(challenge.UserID)
+	if err == nil {
+		// Display only: without it the authenticator falls back to the name saved at pairing.
 		push.Username = user.Username
 	} else {
 		log.Printf("mfa push: sending challenge %s without a username: %v", challenge.ID, err)
+	}
+	if e.pushBudget != nil && e.wouldPush(devices) {
+		// No org, no allowance to spend from: the push is skipped, as over the limit.
+		if err != nil || !e.pushBudget(user.Org()) {
+			log.Printf("mfa push: push limit reached, challenge %s user %s not pushed; the sign-in page polls it", challenge.ID, challenge.UserID)
+			return
+		}
 	}
 	// Concurrent, so an unreachable distributor costs the login one send timeout, not one per
 	// device. Logs name the device and transport only: a UnifiedPush endpoint is a capability URL.
@@ -562,6 +578,17 @@ func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []s
 	case <-time.After(pushDispatchWait):
 		log.Printf("mfa push: challenge %s still sending after %s; answering without waiting", challenge.ID, pushDispatchWait)
 	}
+}
+
+// wouldPush reports whether any device has a push to receive, so a challenge no device
+// can be woken for spends no allowance.
+func (e *Engine) wouldPush(devices []store.NativeDevice) bool {
+	for _, dev := range devices {
+		if dev.IsMFAApprover && dev.PushToken != "" && e.senderFor(dev) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // pushDispatchWait is how long a sign-in or step-up waits for its pushes to be handed to the

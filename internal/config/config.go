@@ -111,6 +111,9 @@ type Config struct {
 	PushRelayKey          string
 	APNSRelayURL          string
 	APNSRelayKey          string
+	// FCMServiceAccount is the Google service-account JSON (FCMServiceAccountFileEnv) that
+	// Android pushes are sent to FCM with directly, in place of the FCM relay.
+	FCMServiceAccount string
 	// UbuntuPushURL is the Lomiri push service notify endpoint; UbuntuPushAppID is KyAuth's
 	// click app id there. Configuration only, never device input.
 	UbuntuPushURL   string
@@ -217,6 +220,9 @@ var DefaultKyAuthCertSHA256 = []string{
 
 // DefaultAppAttestAppIDs is KyAuth iOS, so App Attest grading is on unless an operator turns it off.
 var DefaultAppAttestAppIDs = []string{"TATYN4X57D.org.kysecurity.authenticator"}
+
+// FCMServiceAccountFileEnv names the service-account key file for direct FCM sends.
+const FCMServiceAccountFileEnv = "KYIDENTITY_FCM_SERVICE_ACCOUNT_FILE"
 
 // The Busnes.app relays KyAuth's published builds are wired to, so FCM and APNs push work
 // without operator setup. The APNs relay is KyAuth's own: APNs rejects a token for another
@@ -354,6 +360,21 @@ func Load() (*Config, error) {
 	apnsRelayURL, err := loadRelayURL("APNS_RELAY_URL", DefaultAPNSRelayURL)
 	if err != nil {
 		return nil, err
+	}
+	fcmAccount := ""
+	if path := strings.TrimSpace(os.Getenv(FCMServiceAccountFileEnv)); path != "" {
+		if fcmAccount, err = readPrivateFile(FCMServiceAccountFileEnv, path, "service account", 16<<10); err != nil {
+			return nil, err
+		}
+		// Android goes direct, so the default FCM relay is off; one set on purpose is refused.
+		if v, set := os.LookupEnv("PUSH_RELAY_URL"); set && strings.TrimSpace(v) != "" {
+			return nil, errors.New(FCMServiceAccountFileEnv + " and PUSH_RELAY_URL are both set; keep one")
+		}
+		pushRelayURL = ""
+	}
+	// Hosted push stays off Cloudflare: direct to FCM, or none.
+	if HostedBuild && (pushRelayURL != "" || apnsRelayURL != "") {
+		return nil, errors.New("this is a hosted build: push never goes through a relay; set PUSH_RELAY_URL and APNS_RELAY_URL empty (Android pushes go direct with " + FCMServiceAccountFileEnv + ")")
 	}
 	ubuntuPushURL := strings.TrimSpace(getEnv("KYIDENTITY_UBUNTU_PUSH_URL", "https://push.ubports.com/notify"))
 	if u, err := url.Parse(ubuntuPushURL); err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
@@ -532,6 +553,7 @@ func Load() (*Config, error) {
 		PushRelayKey:               strings.TrimSpace(os.Getenv("PUSH_RELAY_KEY")),
 		APNSRelayURL:               apnsRelayURL,
 		APNSRelayKey:               strings.TrimSpace(os.Getenv("APNS_RELAY_KEY")),
+		FCMServiceAccount:          fcmAccount,
 		UbuntuPushURL:              ubuntuPushURL,
 		UbuntuPushAppID:            ubuntuPushAppID,
 		AppName:                    getEnv("KYIDENTITY_APP_NAME", DefaultAppName),
