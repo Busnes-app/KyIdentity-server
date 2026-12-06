@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	stdsync "sync"
 	"time"
+	"unicode"
 
 	"github.com/Busnes-app/ky-primitives/scim"
 	"github.com/Busnes-app/ky-primitives/syncauth"
@@ -520,8 +522,13 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 				return e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
 			}
 			attempts := ev.Attempts + 1
+			code, body := int(outcome.status.Load()), answerBody(derr)
+			if ev.Removal() && store.RefusedStatus(code) {
+				// The fleet's log alerting matches this event; IDs only, no remote text.
+				log.Printf(`{"level":"ERROR","component":"sync","event":"directory_removal_refused","system_id":%q,"event_id":%q,"event_type":%q,"http_status":%d,"attempts":%d}`, ev.SystemID, ev.ID, ev.EventType, code, attempts)
+			}
 			if attempts >= store.SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
-				if serr := e.store.FinishSyncDelivery(ev, "failed", deliveryError(derr), attempts, nil); serr != nil {
+				if serr := e.store.FinishSyncDeliveryAnswer(ev, "failed", deliveryError(derr), attempts, nil, code, body); serr != nil {
 					return serr
 				}
 			} else {
@@ -531,7 +538,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 					delay = min(max(delay, remoteErr.RetryAfter), 30*time.Minute)
 				}
 				next := time.Now().UTC().Add(delay)
-				if serr := e.store.FinishSyncDelivery(ev, "pending", deliveryError(derr), attempts, &next); serr != nil {
+				if serr := e.store.FinishSyncDeliveryAnswer(ev, "pending", deliveryError(derr), attempts, &next, code, body); serr != nil {
 					return serr
 				}
 			}
@@ -539,7 +546,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		}
 
 		// Persist acknowledgment and release the resource in one transaction.
-		if serr := e.store.FinishSyncDelivery(ev, "delivered", "", ev.Attempts+1, nil); serr != nil {
+		if serr := e.store.FinishSyncDeliveryAnswer(ev, "delivered", "", ev.Attempts+1, nil, int(outcome.status.Load()), ""); serr != nil {
 			return serr
 		}
 	}
@@ -631,7 +638,49 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 		return nil
 	}
 
-	return fmt.Errorf("system %s returned status %d", sys.Name, resp.StatusCode)
+	return &receiverError{system: sys.Name, status: resp.StatusCode, body: readAnswerBody(resp.Body)}
+}
+
+// receiverError is a signed webhook's refusal. The request carries no credential (only
+// an HMAC over it), so the body cannot echo one back.
+type receiverError struct {
+	system, body string
+	status       int
+}
+
+func (e *receiverError) Error() string {
+	return fmt.Sprintf("system %s returned status %d", e.system, e.status)
+}
+
+// answerBodyLimit bounds the stored start of a receiver's error body, in runes.
+const answerBodyLimit = 200
+
+// readAnswerBody reads at most 1 KiB and keeps answerBodyLimit printable runes.
+func readAnswerBody(r io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(r, 1024))
+	var b strings.Builder
+	n := 0
+	for _, c := range strings.ToValidUTF8(string(raw), "") {
+		if n == answerBodyLimit {
+			break
+		}
+		if !unicode.IsPrint(c) {
+			c = ' '
+		}
+		b.WriteRune(c)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// answerBody is the stored body of a webhook refusal; SCIM bodies are never stored
+// (a bearer-token target may echo the credential).
+func answerBody(err error) string {
+	var r *receiverError
+	if errors.As(err, &r) {
+		return r.body
+	}
+	return ""
 }
 
 // ResyncAllAccounts re-sends every held account (removals included) and group to one paired system.
