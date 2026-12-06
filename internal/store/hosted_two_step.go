@@ -113,7 +113,10 @@ func migrateHostedTwoStep(tx *sql.Tx) error {
 // hosted consumer-plan member with no factor enrolled. Never true on a self-hosted install.
 func (o *OrgStore) TwoStepPrompt(userID string) (bool, error) {
 	var yes bool
-	err := o.s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`' AND plan IN `+promptedPlansSQL+` AND `+orgEnrollmentEnabled+`)
- AND NOT EXISTS(SELECT 1 FROM enrolled_factors WHERE user_id=?)`, o.org, userID).Scan(&yes)
+	err := o.s.rdb.QueryRow(`SELECT `+twoStepPromptSQL, o.org, userID).Scan(&yes)
 	return yes, err
 }
+
+// twoStepPromptSQL is TwoStepPrompt's answer; its arguments are the org, then the user.
+const twoStepPromptSQL = `EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='` + customerKind + `' AND plan IN ` + promptedPlansSQL + ` AND ` + orgEnrollmentEnabled + `)
+ AND NOT EXISTS(SELECT 1 FROM enrolled_factors WHERE user_id=?)`

@@ -207,10 +207,8 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 // releasePasswordAttempt hands back what login/start reserved for a proven password: the
 // address's attempt and the account-wide one.
 func (h *AuthHandler) releasePasswordAttempt(r *http.Request, userID string) {
-	for _, source := range []string{h.middleware.rateLimitIP(r), store.AccountWideSource} {
-		if err := h.store.ReleaseFailedLogin(userID, source); err != nil {
-			log.Printf("releasing a sign-in attempt for %s: %v", userID, err)
-		}
+	if err := h.store.ReleaseFailedLogin(userID, h.middleware.rateLimitIP(r), store.AccountWideSource); err != nil {
+		log.Printf("releasing a sign-in attempt for %s: %v", userID, err)
 	}
 }
 
@@ -905,23 +903,18 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	enrollment, err := h.store.SessionEnrollmentStatus(user.ID, GetSessionFromContext(r.Context()).ID)
-	if err != nil {
+	enrollment, ok := enrollmentFromContext(r.Context())
+	if !ok {
 		stepUpInternalError(w)
 		return
 	}
-	mfaMethods, _ := h.store.ListUserMFAMethods(user.ID)
-	var methodTypes []string
-	for _, m := range mfaMethods {
-		methodTypes = append(methodTypes, m.MethodType)
+	// One read for the factors, the legacy recovery codes and the two-step prompt.
+	facts, err := h.store.Org(user.Org()).AccountFacts(user.ID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
 	}
 	access, err := accessFor(h.store, user)
-	if err != nil {
-		stepUpInternalError(w)
-		return
-	}
-	// Codes issued before keyed hashing still work; regenerating replaces them.
-	legacyRecovery, err := h.store.HasLegacyRecoveryCodes(user.ID)
 	if err != nil {
 		stepUpInternalError(w)
 		return
@@ -929,15 +922,18 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	// The security notice is optional display data: a failed lookup omits it, never /me.
-	notice, err := h.store.Org(user.Org()).RecoveryNotice(user.ID)
-	if err != nil {
-		log.Print("me: cannot read the account security notice")
-		notice = ""
+	// Only a guided account can have one.
+	notice := ""
+	if facts.Guided {
+		if notice, err = h.store.Org(user.Org()).RecoveryNotice(user.ID); err != nil {
+			log.Print("me: cannot read the account security notice")
+			notice = ""
+		}
 	}
 	response := map[string]any{
 		"access":                        access,
 		"enrollment":                    enrollment,
-		"recoveryCodesNeedRegeneration": legacyRecovery,
+		"recoveryCodesNeedRegeneration": facts.LegacyRecovery, // unkeyed codes still work until regenerated
 		"passwordChangeRequired":        user.PasswordChangeRequired,
 		"id":                            user.ID,
 		"username":                      user.Username,
@@ -945,7 +941,7 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"email":                         user.Email,
 		"role":                          user.Role,
 		"status":                        user.Status,
-		"mfaMethods":                    methodTypes,
+		"mfaMethods":                    facts.MFAMethods,
 		"createdAt":                     user.CreatedAt,
 		"version":                       appversion.String(),
 	}
@@ -954,9 +950,7 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 	// Hosted consumer plans are prompted, not forced, to add a second factor; the web app
 	// shows the prompt again a week after it is dismissed. Absent elsewhere, like the notice.
-	if prompt, err := h.store.Org(user.Org()).TwoStepPrompt(user.ID); err != nil {
-		log.Print("me: cannot read the two-step prompt")
-	} else if prompt {
+	if facts.TwoStepPrompt {
 		response["twoStepPrompt"] = true
 	}
 	_ = json.NewEncoder(w).Encode(response)

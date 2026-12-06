@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -122,4 +123,64 @@ func (s *Store) CountReadsForTest() (func() int64, error) {
 	s.rdb.SetMaxIdleConns(0)
 	start := s.rdb.Stats().MaxIdleClosed
 	return func() int64 { return s.rdb.Stats().MaxIdleClosed - start }, nil
+}
+
+// SessionSubject is what RequireAuth reads, in one statement: the session the token hash
+// names (GetSessionByTokenHash, same predicates), its user (PrincipalByID; nil with the
+// session when the user is gone) and the session's enrollment status
+// (SessionEnrollmentStatus; nil when the user has no requirement row, which that read
+// reports as sql.ErrNoRows).
+func (s *Store) SessionSubject(tokenHash string, idleTTL time.Duration) (*Session, *User, *EnrollmentStatus, error) {
+	now := time.Now().UTC()
+	sess := &Session{}
+	var required sql.NullBool
+	var mask, due sql.NullInt64
+	var st EnrollmentStatus
+	u, err := scanUser(extraScan(s.rdb.QueryRow(`SELECT `+userColumns+`, s.sid, s.suser, s.shash, s.sip, s.sua, s.sexp, s.screated, s.sactive, s.sprimary, s.sfactor, s.smethod,
+ r.rreq, r.rmask, r.rdue, EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=r.ruser AND (f.bit&r.rmask)<>0),
+ NOT COALESCE((SELECT allowed FROM mfa_session_access WHERE id=s.sid AND user_id=r.ruser),FALSE),
+ COALESCE((SELECT `+exportOnlyNowSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser),FALSE)
+ FROM (SELECT id AS sid, user_id AS suser, session_token_hash AS shash, ip_address AS sip, user_agent AS sua, expires_at AS sexp, created_at AS screated,
+  last_active_at AS sactive, primary_authenticated_at AS sprimary, factor_authenticated_at AS sfactor, factor_method AS smethod
+  FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND `+sessionOrgSQL("sessions")+`) s
+ JOIN users ON users.id=s.suser
+ LEFT JOIN (SELECT user_id AS ruser, required AS rreq, allowed_mask AS rmask, due_at AS rdue FROM enrollment_requirements) r ON r.ruser=users.id`,
+		tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL())),
+		&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt,
+		&sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod,
+		&required, &mask, &due, &st.Enrolled, &st.Restricted, &st.ExportOnly))
+	if u == nil || err != nil {
+		return nil, nil, nil, err
+	}
+	if !required.Valid {
+		return sess, u, nil, nil
+	}
+	st.Required, st.Deadline, st.AllowedMethods = required.Bool, due.Int64, factorNames(int(mask.Int64))
+	return sess, u, &st, nil
+}
+
+// AccountFacts is what Me shows beside the profile, read in one statement.
+type AccountFacts struct {
+	MFAMethods []string // ListUserMFAMethods' types, nil when none
+	// LegacyRecovery is HasLegacyRecoveryCodes; TwoStepPrompt is TwoStepPrompt.
+	LegacyRecovery, TwoStepPrompt bool
+	// Guided is the account's hosted_guided flag: RecoveryNotice is always empty without it.
+	Guided bool
+}
+
+// AccountFacts reads the AccountFacts of the org's user.
+func (o *OrgStore) AccountFacts(userID string) (AccountFacts, error) {
+	agg := `group_concat(method_type, ',')`
+	if o.s.postgres {
+		agg = `string_agg(method_type, ',')`
+	}
+	var f AccountFacts
+	var methods sql.NullString
+	err := o.s.rdb.QueryRow(`SELECT (SELECT `+agg+` FROM mfa_methods WHERE user_id=?), `+legacyRecoveryCodesSQL+`,
+ COALESCE((SELECT hosted_guided FROM users WHERE org_id=? AND id=?), FALSE), `+twoStepPromptSQL,
+		userID, userID, o.org, userID, o.org, userID).Scan(&methods, &f.LegacyRecovery, &f.Guided, &f.TwoStepPrompt)
+	if methods.String != "" {
+		f.MFAMethods = strings.Split(methods.String, ",")
+	}
+	return f, err
 }

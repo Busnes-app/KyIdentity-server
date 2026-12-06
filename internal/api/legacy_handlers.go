@@ -228,11 +228,7 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 	// The second proof that follows counts for the account from every address.
 	if user != nil {
 		source := h.middleware.rateLimitIP(r)
-		if err := h.store.ReleaseFailedLogin(user.ID, source); err != nil {
-			stepUpInternalError(w)
-			return
-		}
-		if err := h.store.ReleaseFailedLogin(user.ID, store.AccountWideSource); err != nil {
+		if err := h.store.ReleaseFailedLogin(user.ID, source, store.AccountWideSource); err != nil {
 			stepUpInternalError(w)
 			return
 		}
