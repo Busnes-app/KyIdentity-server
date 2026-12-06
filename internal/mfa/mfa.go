@@ -36,6 +36,7 @@ type Engine struct {
 	pushSender    PushSender
 	unifiedPush   PushSender
 	ubuntuPush    PushSender
+	pushBudget    PushBudget
 	attestor      Attestor
 	appAttestor   AppAttestor
 	issuerOrigin  string
@@ -93,6 +94,14 @@ func (e *Engine) SetUnifiedPushSender(sender PushSender) {
 func (e *Engine) SetUbuntuPushSender(sender PushSender) {
 	e.ubuntuPush = sender
 }
+
+// PushBudget spends one push from the user's allowance, the org's and the install's. It is
+// asked only when an Android device would be pushed through FCM. False skips those FCM sends;
+// the challenge stands and the sign-in page polls it.
+type PushBudget func(org store.OrgID, userID string) bool
+
+// SetPushBudget caps every challenge's direct FCM pushes, login and step-up alike; nil caps none.
+func (e *Engine) SetPushBudget(b PushBudget) { e.pushBudget = b }
 
 func (e *Engine) senderFor(dev store.NativeDevice) PushSender {
 	switch dev.PushTransport {
@@ -515,11 +524,27 @@ func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []s
 		Purpose:     challenge.Purpose,
 		ExpiresAtMS: challenge.ExpiresAt.UnixMilli(),
 	}
-	// Display only: without it the authenticator falls back to the name saved at pairing.
-	if user, err := e.store.PrincipalByID(challenge.UserID); err == nil {
+	user, err := e.store.PrincipalByID(challenge.UserID)
+	if err == nil {
+		// Display only: without it the authenticator falls back to the name saved at pairing.
 		push.Username = user.Username
 	} else {
 		log.Printf("mfa push: sending challenge %s without a username: %v", challenge.ID, err)
+	}
+	if e.pushBudget != nil && e.wouldPushDirect(devices) {
+		// No org, no allowance to spend from: the push is skipped, as over the limit. Only the
+		// direct FCM sends are dropped; UnifiedPush, UBports and Apple devices never spend
+		// the install's Firebase project, so they still get theirs.
+		if err != nil || !e.pushBudget(user.Org(), challenge.UserID) {
+			log.Printf("mfa push: push limit reached, challenge %s user %s not pushed to FCM; the sign-in page polls it", challenge.ID, challenge.UserID)
+			kept := devices[:0:0]
+			for _, dev := range devices {
+				if !directFCM(dev) {
+					kept = append(kept, dev)
+				}
+			}
+			devices = kept
+		}
 	}
 	// Concurrent, so an unreachable distributor costs the login one send timeout, not one per
 	// device. Logs name the device and transport only: a UnifiedPush endpoint is a capability URL.
@@ -562,6 +587,27 @@ func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []s
 	case <-time.After(pushDispatchWait):
 		log.Printf("mfa push: challenge %s still sending after %s; answering without waiting", challenge.ID, pushDispatchWait)
 	}
+}
+
+// wouldPushDirect reports whether any device has a push to receive through direct FCM, the
+// only sends the budget pays for, so a challenge that no device can receive spends nothing.
+func (e *Engine) wouldPushDirect(devices []store.NativeDevice) bool {
+	for _, dev := range devices {
+		if dev.IsMFAApprover && dev.PushToken != "" && directFCM(dev) && e.senderFor(dev) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// directFCM is a device that the push sender routes to FCM: the FCM transport (the default)
+// on Android. PlatformSender sends these to FCMSender when direct FCM is configured.
+func directFCM(dev store.NativeDevice) bool {
+	switch dev.PushTransport {
+	case store.PushTransportUnifiedPush, store.PushTransportUbuntuPush:
+		return false
+	}
+	return dev.Platform == "" || dev.Platform == "android"
 }
 
 // pushDispatchWait is how long a sign-in or step-up waits for its pushes to be handed to the

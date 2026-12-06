@@ -13,6 +13,7 @@ import (
 func hostedEnv(t *testing.T) map[string]string {
 	env := multiEnv(t)
 	env["KYIDENTITY_ISSUER_URL"] = "https://id.krotri.app"
+	env["PUSH_RELAY_URL"], env["APNS_RELAY_URL"] = "", ""
 	for k, v := range emailFiles(t) {
 		env[k] = v
 	}
@@ -124,5 +125,33 @@ func TestMultiTenantGateRefusesSMSSink(t *testing.T) {
 	u, _ := url.Parse("https://id.e2e.test")
 	if _, err := loadSMSSender(u); err == nil {
 		t.Fatal("the hosted build accepted the SMS sink")
+	}
+}
+
+// Hosted push never goes through a relay, the Busnes.app (Cloudflare) defaults or any other:
+// unset (the defaults) or set to any URL stops startup. Direct FCM is the only way out.
+func TestMultiTenantGatePushRelays(t *testing.T) {
+	for _, name := range []string{"PUSH_RELAY_URL", "APNS_RELAY_URL"} {
+		for _, value := range []string{"unset", DefaultPushRelayURL, DefaultAPNSRelayURL, "https://relay.example.test"} {
+			withEnv(t, hostedEnv(t))
+			if value == "unset" {
+				os.Unsetenv(name)
+			} else {
+				t.Setenv(name, value)
+			}
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "this is a hosted build: push never goes through a relay") {
+				t.Errorf("%s=%s: err = %v, want the hosted relay refusal", name, value, err)
+			}
+		}
+	}
+	withEnv(t, hostedEnv(t))
+	path := filepath.Join(t.TempDir(), "fcm.json")
+	if err := os.WriteFile(path, []byte(`{"type":"service_account"}`), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(FCMServiceAccountFileEnv, path)
+	os.Unsetenv("PUSH_RELAY_URL") // the FCM default is dropped for the file
+	if cfg, err := Load(); err != nil || cfg.FCMServiceAccount == "" || cfg.PushRelayURL != "" || cfg.APNSRelayURL != "" {
+		t.Fatalf("direct FCM: cfg %+v, err %v", cfg, err)
 	}
 }

@@ -243,7 +243,21 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to initialize push relay sender: %v", err)
 	}
-	if relaySender != nil { // a typed nil would reach SendPush
+	var fcm *mfa.FCMSender
+	if cfg.FCMServiceAccount != "" {
+		if fcm, err = mfa.NewFCMSender(cfg.FCMServiceAccount); err != nil {
+			log.Fatalf("%s: %v", config.FCMServiceAccountFileEnv, err)
+		}
+	}
+	switch { // a typed nil would reach SendPush
+	case fcm != nil:
+		var apple mfa.PushSender
+		if relaySender != nil {
+			apple = relaySender
+		}
+		mfaEngine.SetPushSender(mfa.PlatformSender{Android: fcm, Apple: apple})
+		log.Print("mfa push: Android pushes go directly to FCM")
+	case relaySender != nil:
 		mfaEngine.SetPushSender(relaySender)
 	}
 	embedded, err := attest.LoadEmbeddedRoots()
