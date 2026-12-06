@@ -49,7 +49,7 @@ func replicaEnv(t *testing.T) (dbURL string, keyDir string) {
 		"KYIDENTITY_RSA_KEY_PATH": filepath.Join(keyDir, "rsa.key"), "KYIDENTITY_MLDSA_KEY_PATH": filepath.Join(keyDir, "mldsa.key"), "KYIDENTITY_VAPID_KEY_PATH": filepath.Join(keyDir, "vapid.key"),
 		"KYIDENTITY_ISSUER_URL": "http://localhost:5867", "KYIDENTITY_SECURE_COOKIES": "", "KYIDENTITY_SESSION_TTL": "", "KYIDENTITY_SESSION_IDLE_TTL": "",
 		"RATE_LIMIT_EXEMPT_CIDRS": "", "KYIDENTITY_ALLOW_PRIVATE_CALLBACKS": "",
-		"PUSH_RELAY_URL": "", "PUSH_RELAY_KEY": "", "APNS_RELAY_URL": "", "APNS_RELAY_KEY": "",
+		"PUSH_RELAY_URL": "", "PUSH_RELAY_KEY": "", "APNS_RELAY_URL": "", "APNS_RELAY_KEY": "", "KYIDENTITY_FCM_SERVICE_ACCOUNT_FILE": "",
 		"KYIDENTITY_UBUNTU_PUSH_URL": "", "KYIDENTITY_UBUNTU_PUSH_APPID": "",
 		"KYIDENTITY_BACKUP_DEPOSIT_INTERVAL": "", "KYIDENTITY_BACKUP_ALLOW_PRIVATE_RECOVERY": "",
 		"KYIDENTITY_ATTESTATION_STATUS_URL": "", "KYIDENTITY_ATTESTATION_EXTRA_ROOTS": "", "KYIDENTITY_KYAUTH_CERT_SHA256": "",
@@ -123,6 +123,10 @@ func TestReplicaConfigRefusesADifferentSharedSetting(t *testing.T) {
 	if err := os.WriteFile(roots, []byte("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	serviceAccount := filepath.Join(t.TempDir(), "service-account.json")
+	if err := os.WriteFile(serviceAccount, []byte(`{"type":"service_account"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	other := make([]byte, 32)
 	_, _ = rand.Read(other)
 	shared := map[string]string{
@@ -141,6 +145,7 @@ func TestReplicaConfigRefusesADifferentSharedSetting(t *testing.T) {
 		"PUSH_RELAY_KEY":                           "relay-key-value",
 		"APNS_RELAY_URL":                           "https://apns.invalid",
 		"APNS_RELAY_KEY":                           "apns-key-value",
+		"KYIDENTITY_FCM_SERVICE_ACCOUNT_FILE":      serviceAccount,
 		"KYIDENTITY_UBUNTU_PUSH_URL":               "https://push.invalid/notify",
 		"KYIDENTITY_UBUNTU_PUSH_APPID":             "other.app_other",
 		"KYIDENTITY_APP_NAME":                      "OtherService",
