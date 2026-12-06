@@ -191,6 +191,7 @@ var orgSQLAllowlist = map[string]string{
 	"migrateCustomDomainFeed":                       "migration: adds the feed revision column",
 	"migrateCustomDomainFeedPostgres":               "migration: adds the feed revision column",
 	"customDomainFeedDDL":                           "migration: feed revision backfill and index",
+	"refusedIndex":                                  "migration: the refused-delivery index over every org",
 	"PlatformStore.AuditByActor":                    "platform: bounded staff-only cross-org audit query",
 	"orgRequirementsSQL":                            "migration: org-bound policy scopes through enrollmentScopesSQL",
 	"OrgStore.AcknowledgeAlert":                     "fragment: alertVisibleSQL binds the org (a.org_id=?)",

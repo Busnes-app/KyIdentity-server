@@ -17,6 +17,9 @@ var deliveryStatusColumns = [][3]string{
 	{"account_sync_events", "refused_at", "DATETIME"},
 }
 
+// refusedIndex keeps the task list and the per-scrape gauge off a full outbox scan.
+const refusedIndex = `CREATE INDEX IF NOT EXISTS account_sync_events_refused ON account_sync_events(refused_at) WHERE refused_at IS NOT NULL`
+
 func migrateDeliveryStatus(tx *sql.Tx) error {
 	for _, c := range deliveryStatusColumns {
 		var exists bool
@@ -29,7 +32,8 @@ func migrateDeliveryStatus(tx *sql.Tx) error {
 			}
 		}
 	}
-	return nil
+	_, err := tx.Exec(refusedIndex)
+	return err
 }
 
 func migrateDeliveryStatusPostgres(tx *sql.Tx) error {
@@ -39,7 +43,8 @@ func migrateDeliveryStatusPostgres(tx *sql.Tx) error {
 			return err
 		}
 	}
-	return nil
+	_, err := tx.Exec(refusedIndex)
+	return err
 }
 
 // RefusedStatus reports whether an HTTP answer is a definitive refusal: the receiver
@@ -93,7 +98,7 @@ const refusedRemovalWhere = ` e.status IN ('pending','failed') AND e.refused_at 
 
 // ListRefusedRemovals lists every connector's refused removals, oldest first, at most 200.
 func (s *Store) ListRefusedRemovals() ([]RefusedRemoval, error) {
-	rows, err := s.db.Query(`SELECT e.system_id, p.name, e.user_id, COALESCE(u.username,''), e.event_type,
+	rows, err := s.rdb.Query(`SELECT e.system_id, p.name, e.user_id, COALESCE(u.username,''), e.event_type,
  COALESCE(e.last_http_status,0), e.last_error_body, e.attempts, e.refused_at, e.updated_at
  FROM account_sync_events e JOIN paired_systems p ON p.id=e.system_id LEFT JOIN users u ON u.id=e.user_id
  WHERE` + refusedRemovalWhere + s.removalSQL() + ` ORDER BY e.refused_at, e.id LIMIT 200`)
@@ -115,6 +120,6 @@ func (s *Store) ListRefusedRemovals() ([]RefusedRemoval, error) {
 // CountRefusedRemovals is the metric gauge behind ListRefusedRemovals.
 func (s *Store) CountRefusedRemovals() (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM account_sync_events e WHERE` + refusedRemovalWhere + s.removalSQL()).Scan(&n)
+	err := s.rdb.QueryRow(`SELECT COUNT(*) FROM account_sync_events e WHERE` + refusedRemovalWhere + s.removalSQL()).Scan(&n)
 	return n, err
 }
