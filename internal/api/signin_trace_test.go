@@ -141,6 +141,9 @@ func TestPostgresSignInRoundTrips(t *testing.T) {
 		}
 		if limits[r.route] != nil {
 			seen++
+			if r.count("read") == 0 { // its session: a trace that sees nothing proves nothing
+				t.Errorf("%s: no read statement traced", r.route)
+			}
 		}
 	}
 	if seen != len(limits) {
@@ -148,14 +151,16 @@ func TestPostgresSignInRoundTrips(t *testing.T) {
 	}
 }
 
-// inTracedHandler reports whether the caller runs inside traceSignIn's handler wrapper,
-// not in a worker or detached goroutine.
+// inTracedHandler reports whether the caller runs on a request's own goroutine, the one
+// withDeadline serves it on, not in detached work (goDB) or a background worker: those
+// start on goroutines of their own. Requests are traced one at a time, so the request
+// it serves is the current one.
 func inTracedHandler() bool {
-	pc := make([]uintptr, 128)
+	pc := make([]uintptr, 256)
 	frames := runtime.CallersFrames(pc[:runtime.Callers(2, pc)])
 	for {
 		fr, more := frames.Next()
-		if strings.Contains(fr.Function, ".traceSignIn.") {
+		if strings.Contains(fr.Function, "/internal/api.withDeadline.func") {
 			return true
 		}
 		if !more {
