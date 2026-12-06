@@ -334,8 +334,9 @@ func TestFCMSenderLogsNoSecrets(t *testing.T) {
 	if _, err := e.RegisterNativeDevice(&NativeDeviceRegisterRequest{PairingToken: pairing, DeviceName: "phone", DeviceIdentifier: "dev-log", Platform: "android", PublicKey: pub, PushToken: deviceToken}, nil); err != nil {
 		t.Fatal(err)
 	}
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
+	// The dispatch goroutines log after CreatePushChallenge returns, so the buffer is locked.
+	buf := &lockedBuffer{}
+	log.SetOutput(buf)
 	defer log.SetOutput(io.Discard)
 	var assertion string
 	var secrets []string
@@ -374,7 +375,7 @@ func TestFCMSenderLogsNoSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := s.SendPush(store.NativeDevice{Platform: "android", PushToken: deviceToken}, fcmChallenge)
-		buf.WriteString(err.Error())
+		_, _ = buf.Write([]byte(err.Error()))
 	}
 	out := buf.String()
 	if !strings.Contains(out, "send failed") || !strings.Contains(out, "invalid_grant") {
@@ -416,7 +417,11 @@ func TestPushBudgetSkipsPushes(t *testing.T) {
 	u := mfaUser(t, db)
 	var asked []store.OrgID
 	allow := false
-	e.SetPushBudget(func(org store.OrgID) bool { asked = append(asked, org); return allow })
+	var askedUser []string
+	e.SetPushBudget(func(org store.OrgID, userID string) bool {
+		asked, askedUser = append(asked, org), append(askedUser, userID)
+		return allow
+	})
 	sender := &fakePushSender{}
 	e.SetPushSender(sender)
 	if _, err := e.CreatePushChallenge(u.ID, "step_up"); err != nil || len(asked) != 0 {
@@ -434,11 +439,28 @@ func TestPushBudgetSkipsPushes(t *testing.T) {
 	if err != nil || ch == nil || ch.Status != "pending" {
 		t.Fatalf("challenge %v, err %v", ch, err)
 	}
-	if len(sender.sent) != 0 || len(asked) != 1 || asked[0] != db.DefaultOrg().ID() {
-		t.Fatalf("over budget: %d sent, budget asked %v, want once for the user's org", len(sender.sent), asked)
+	if len(sender.sent) != 0 || len(asked) != 1 || asked[0] != db.DefaultOrg().ID() || askedUser[0] != u.ID {
+		t.Fatalf("over budget: %d sent, budget asked %v %v, want once for the user and their org", len(sender.sent), asked, askedUser)
 	}
 	allow = true
 	if _, err := e.CreatePushChallenge(u.ID, "step_up"); err != nil || len(sender.sent) != 1 {
 		t.Fatalf("within budget: err %v, %d sent", err, len(sender.sent))
 	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

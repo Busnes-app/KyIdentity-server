@@ -95,9 +95,9 @@ func (e *Engine) SetUbuntuPushSender(sender PushSender) {
 	e.ubuntuPush = sender
 }
 
-// PushBudget spends one push from the org's allowance and the install's. False skips the
-// challenge's pushes; the challenge stands and the sign-in page polls it.
-type PushBudget func(org store.OrgID) bool
+// PushBudget spends one push from the user's allowance, the org's and the install's. False
+// skips the challenge's pushes; the challenge stands and the sign-in page polls it.
+type PushBudget func(org store.OrgID, userID string) bool
 
 // SetPushBudget caps every push challenge, login and step-up alike; nil caps none.
 func (e *Engine) SetPushBudget(b PushBudget) { e.pushBudget = b }
@@ -532,7 +532,7 @@ func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []s
 	}
 	if e.pushBudget != nil && e.wouldPush(devices) {
 		// No org, no allowance to spend from: the push is skipped, as over the limit.
-		if err != nil || !e.pushBudget(user.Org()) {
+		if err != nil || !e.pushBudget(user.Org(), challenge.UserID) {
 			log.Printf("mfa push: push limit reached, challenge %s user %s not pushed; the sign-in page polls it", challenge.ID, challenge.UserID)
 			return
 		}
