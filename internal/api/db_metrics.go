@@ -42,6 +42,10 @@ func (s *Server) DBMetrics() http.Handler {
 				fmt.Fprintf(w, "kyidentity_db_writer_lock_seconds_total{caller=%q,scope=%q} %g\n", lock.Caller, lock.Scope, lock.Seconds)
 			}
 		}
+		// Operator tasks (refused removals); alert on > 0. A count only, no labels.
+		if n, err := s.store.CountRefusedRemovals(); err == nil {
+			fmt.Fprintf(w, "kyidentity_directory_refused_removals %d\n", n)
+		}
 		if s.pow != nil {
 			s.pow.WriteMetrics(w)
 		}

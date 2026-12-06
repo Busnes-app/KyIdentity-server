@@ -66,17 +66,41 @@ Access was removed here but the far end still has the account.
    queued behind an uncertain attempt (step 3).
 2. `GET /api/admin/systems/{id}/provisioning` shows what this connector still believes.
    `GET /api/admin/systems/{id}/deliveries` shows the attempts whose outcome is unknown;
-   `GET /api/admin/systems/{id}/deliveries/failing` shows given-up work and retrying
-   removals with their errors.
-3. An attempt recorded as uncertain is a write that may have landed. Read the far end
-   yourself, then resolve it with the read-back and resume routes; do not simply retry,
-   which is how a second account appears upstream.
+   `GET /api/admin/systems/{id}/deliveries/failing` shows given-up work, refused work and
+   retrying removals with their errors, the receiver's last HTTP status (`httpStatus`), the
+   first 200 printable characters of a signed webhook's error body (`errorBody`; SCIM
+   bodies are never stored, a bearer-token target may echo its token) and `refusedAt`.
+   A connector shows `failing` while it holds stuck work: an undelivered event the receiver
+   definitively refused (4xx other than 408 and 429), a removal undelivered for an hour, or
+   an attempt held past its recovery time. A later, unrelated delivery no longer sets it
+   `active`; delivering or superseding the stuck work does.
+3. A removal the receiver refused is an operator task: retrying will not change the
+   answer. `GET /api/admin/directory-tasks` (Suite sync, "Refused removals") lists them
+   across connectors with the app, the user, the status, the body and when it was first
+   refused. `kyidentity_directory_refused_removals` on the metrics listener counts them,
+   and every refused attempt logs `"event":"directory_removal_refused"` (IDs and status
+   only) for log alerting. Fix the cause at the far end; for example, KyPost answers 422
+   to a removal of its only active administrator, so give it a second administrator that
+   KyIdentity provisions. The next retry (at most 30 minutes) then delivers and clears it.
+4. An "uncertain write" hold: when a create or update wrote its request but got no
+   definitive answer (lost response, timeout, 202, 408, a 5xx other than 503), the worker
+   keeps its `sync_delivery_attempts` row and never resends it on its own, because the far
+   end may still apply it later, after newer writes. Every later event for that user on
+   that connector waits behind it, removals included. A removal's own hold is released
+   automatically after its recovery time (removals are safe to resend); a hold on any
+   other write stays until an operator resolves it. Read the far end yourself, then
+   resolve it with the read-back and resume routes (Deliveries, "Resume delivery"): resume
+   needs step-up, `{"confirmedQuiescent": true}` (you stopped the old workers and checked
+   the old request finished) and an expired recovery time, and records
+   `admin.sync_delivery_resumed` in the same transaction. Resume re-sends the held event
+   and the queue behind it continues. Do not simply retry, which is how a second account
+   appears upstream. Nothing clears a hold automatically.
    When a stopped worker or outage left many expired attempts on one connector,
    `POST /api/admin/systems/{id}/deliveries/resume` with `{"confirmedQuiescent": true}`
    releases all of them under one step-up and one `admin.sync_deliveries_resumed` audit
    listing the released tokens. It refuses `allowCreateRetry` and never clears an
    uncertain-create guard; resume those one attempt at a time after a read-back.
-4. If the connector is broken rather than slow, disable it. Delivery stops, the
+5. If the connector is broken rather than slow, disable it. Delivery stops, the
    directory keeps recording what should happen, and a repair reconciliation catches up
    when it is fixed.
 

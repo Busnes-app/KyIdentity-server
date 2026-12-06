@@ -42,8 +42,8 @@ func (e *Engine) scimClient(sys *store.PairedSystem, secret string) *scim.Client
 	return &scim.Client{BaseURL: strings.TrimSuffix(strings.TrimRight(sys.CallbackURL, "/"), "/Users"), Token: secret, HTTPClient: e.httpClient}
 }
 
-// Never store remote text, URLs, or wrapped transport errors: a server can echo
-// credentials in a Location or error body, including transformed credentials.
+// Never store remote text, URLs, or wrapped transport errors here: a server can echo
+// credentials in a Location or error body. A webhook body is stored apart (answerBody).
 func deliveryError(err error) string {
 	if text, ok := adDeliveryError(err); ok {
 		return text
@@ -51,6 +51,10 @@ func deliveryError(err error) string {
 	var remote *scim.Error
 	if errors.As(err, &remote) {
 		return fmt.Sprintf("SCIM HTTP %d", remote.Status)
+	}
+	var answer *receiverError
+	if errors.As(err, &answer) {
+		return fmt.Sprintf("receiver answered HTTP %d", answer.status)
 	}
 	for _, kind := range []error{scim.ErrAmbiguous, scim.ErrMalformedResponse, scim.ErrUnauthorized, scim.ErrInsecureURL, scim.ErrNotFound, errCreateUncertain} {
 		if errors.Is(err, kind) {
