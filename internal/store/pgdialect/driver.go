@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -108,6 +109,15 @@ func newConnector(rawURL string, readOnly, unlocked bool) (driver.Connector, err
 		if cfg.ValidateConnect != nil {
 			cfg.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsPrimary
 		}
+	}
+	if testing.Testing() {
+		pool := "write"
+		if readOnly {
+			pool = "read"
+		} else if unlocked {
+			pool = "atomic"
+		}
+		cfg.Tracer = tracer{pool}
 	}
 	writer, _ := LockKeys(cfg.RuntimeParams["search_path"])
 	base := stdlib.GetConnector(*cfg, stdlib.OptionAfterConnect(func(_ context.Context, c *pgx.Conn) error {
@@ -379,20 +389,31 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 	}
 	run := func() (driver.Result, error) { return c.inner.ExecContext(ctx, Translate(query), args) }
 	if stmts, params := Split(query); len(args) > 0 && len(stmts) > 1 {
+		// One round trip: the statements go as one pipeline, and the first error skips the
+		// rest. Outside a transaction the pipeline is one implicit transaction.
 		run = func() (driver.Result, error) {
-			var res driver.Result
+			b := &pgx.Batch{}
 			for i, q := range stmts {
-				part := args[:params[i]]
-				args = args[params[i]:]
+				part := make([]any, params[i])
 				for j := range part {
-					part[j].Ordinal = j + 1
+					part[j] = args[j].Value
 				}
+				args = args[params[i]:]
+				b.Queue(Translate(q), part...)
+			}
+			br := c.inner.Conn().SendBatch(ctx, b)
+			var tag pgconn.CommandTag
+			for range stmts {
 				var err error
-				if res, err = c.inner.ExecContext(ctx, Translate(q), part); err != nil {
+				if tag, err = br.Exec(); err != nil {
+					_ = br.Close()
 					return nil, err
 				}
 			}
-			return res, nil
+			if err := br.Close(); err != nil {
+				return nil, err
+			}
+			return driver.RowsAffected(tag.RowsAffected()), nil
 		}
 	}
 	if !c.autoWrap(query) {

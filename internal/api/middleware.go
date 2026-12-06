@@ -23,6 +23,8 @@ const (
 	userContextKey    contextKey = "user"
 	orgContextKey     contextKey = "org"
 	sessionContextKey contextKey = "session"
+	// enrollmentContextKey holds the store.EnrollmentStatus RequireAuth read with the session.
+	enrollmentContextKey contextKey = "enrollment"
 )
 
 // defaultMaxLimiters caps the bucket map so a stream of distinct clients cannot exhaust
@@ -407,22 +409,18 @@ func (m *MiddlewareManager) allowLocal(key string, maxTokens, refillRate float64
 // use it so no endpoint can accidentally apply a weaker rule.
 // authenticate resolves the session cookie. err is a lookup that failed, which is not the
 // same as no session: the caller answers 503 rather than sending a signed-in user to sign in.
-func (m *MiddlewareManager) authenticate(r *http.Request) (*store.User, *store.Session, error) {
+func (m *MiddlewareManager) authenticate(r *http.Request) (*store.User, *store.Session, *store.EnrollmentStatus, error) {
 	cookie, err := r.Cookie("kyidentity_session")
 	if err != nil || cookie.Value == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
-	// GetSessionByTokenHash filters on expires_at, so an expired session is never returned.
+	// One read: the session (filtered on its lifetimes, so an expired one is never
+	// returned), its user and its enrollment status.
 	idle := m.store.SessionLimits().IdleTTL()
-	sess, err := m.store.GetSessionByTokenHash(crypto.HashSHA256(cookie.Value), idle)
-	if err != nil || sess == nil {
-		return nil, nil, err
-	}
-
-	user, err := m.store.PrincipalByID(sess.UserID)
+	sess, user, enrollment, err := m.store.SessionSubject(crypto.HashSHA256(cookie.Value), idle)
 	if err != nil || user == nil || user.Status != "active" {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// One write per twentieth of the idle limit, not per request: a session ends at most
@@ -432,7 +430,7 @@ func (m *MiddlewareManager) authenticate(r *http.Request) (*store.User, *store.S
 			log.Printf("session touch failed: %v", err)
 		}
 	}
-	return user, sess, nil
+	return user, sess, enrollment, nil
 }
 
 func writeSessionUnavailable(w http.ResponseWriter, err error) {
@@ -453,7 +451,7 @@ func (m *MiddlewareManager) withIdentity(r *http.Request, user *store.User, sess
 // RequireAuth rejects the request unless it carries a live session.
 func (m *MiddlewareManager) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, sess, err := m.authenticate(r)
+		user, sess, enrollment, err := m.authenticate(r)
 		if err != nil {
 			writeSessionUnavailable(w, err)
 			return
@@ -462,11 +460,11 @@ func (m *MiddlewareManager) RequireAuth(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"unauthorized","error_description":"Authentication required"}`, http.StatusUnauthorized)
 			return
 		}
-		status, err := m.store.SessionEnrollmentStatus(user.ID, sess.ID)
-		if err != nil {
+		if enrollment == nil { // every user has a requirement row
 			stepUpInternalError(w)
 			return
 		}
+		status := *enrollment
 		if user.PasswordChangeRequired && !passwordChangeRouteAllowed(r.Method, r.URL.Path) {
 			writePasswordChangeRequired(w)
 			return
@@ -483,7 +481,8 @@ func (m *MiddlewareManager) RequireAuth(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"enrollment_required","error_description":"Complete MFA enrollment and sign in again to continue."}`, 403)
 			return
 		}
-		next.ServeHTTP(w, m.withIdentity(r, user, sess))
+		r = m.withIdentity(r, user, sess)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), enrollmentContextKey, status)))
 	})
 }
 
@@ -491,7 +490,7 @@ func (m *MiddlewareManager) RequireAuth(next http.Handler) http.Handler {
 // /oauth/authorize, which redirects anonymous callers to the login UI.
 func (m *MiddlewareManager) OptionalAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, sess, err := m.authenticate(r)
+		user, sess, _, err := m.authenticate(r)
 		if err != nil {
 			writeSessionUnavailable(w, err)
 			return
@@ -615,6 +614,12 @@ func orgUser(w http.ResponseWriter, r *http.Request, id string) (*store.User, bo
 }
 
 // GetSessionFromContext retrieves active session from context.
+// enrollmentFromContext is the session's enrollment status RequireAuth read for this request.
+func enrollmentFromContext(ctx context.Context) (store.EnrollmentStatus, bool) {
+	st, ok := ctx.Value(enrollmentContextKey).(store.EnrollmentStatus)
+	return st, ok
+}
+
 func GetSessionFromContext(ctx context.Context) *store.Session {
 	if s, ok := ctx.Value(sessionContextKey).(*store.Session); ok {
 		return s
