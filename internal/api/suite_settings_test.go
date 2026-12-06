@@ -129,7 +129,6 @@ func TestSuiteSettingsNeedAdministrator(t *testing.T) {
 
 // A store failure on the suite route is logged before the generic 500 (AGENTS.md).
 func TestSuiteEmailDomainsLogsReadFailure(t *testing.T) {
-	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	createClient(t, db, "kypost", "confidential", crypto.HashSHA256("post-secret"), "", "https://mail.example.test/cb")

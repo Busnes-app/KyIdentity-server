@@ -107,7 +107,6 @@ func TestNoServerPathHashesAPassword(t *testing.T) {
 // Every password route refuses a body carrying a password with 400 password_not_accepted,
 // and the sentinel reaches no log line and no audit row.
 func TestPasswordRoutesRefuseAPasswordUnread(t *testing.T) {
-	t.Parallel()
 	output := captureOutput(t)
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()

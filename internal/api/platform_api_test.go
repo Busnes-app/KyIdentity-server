@@ -240,7 +240,6 @@ func TestPlatformCreateNeedsMail(t *testing.T) {
 }
 
 func TestPlatformWriteFailureLog(t *testing.T) {
-	t.Parallel()
 	ps := newPlatformSuite(t)
 	api := newPlatformAPI(ps.srv)
 	api.mailer = func() (func(to, subject, body string) error, error) {
