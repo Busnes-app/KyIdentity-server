@@ -23,6 +23,7 @@ func auditCount(t *testing.T, s *Store) int {
 }
 
 func TestInstallerAmendmentAddsClientToParentAccounts(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	parent := groupInstallerFixture()
@@ -81,6 +82,7 @@ func TestInstallerAmendmentAddsClientToParentAccounts(t *testing.T) {
 }
 
 func TestInstallerAmendmentRefusals(t *testing.T) {
+	t.Parallel()
 	// Each refusal must come from its own guard, not a later constraint.
 	reasons := map[string]string{"missing-parent": "parent setup has no owned", "admin-disabled": "no longer matches", "admin-renamed": "conflicting ownership",
 		"everyday-delegated": "delegated privileges", "parent-client": "client kydrive has conflicting ownership", "foreign-client": "already exists without this installer's ownership",

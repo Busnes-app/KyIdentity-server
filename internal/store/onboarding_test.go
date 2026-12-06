@@ -20,6 +20,7 @@ func pendingUser(t *testing.T, s *Store) *User {
 // An invited account cannot sign in until its single-use link sets a password; a newer
 // link retires the old one, and a used, expired or mismatched link does nothing.
 func TestPendingUserActivatesThroughASingleUseLink(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := pendingUser(t, s)
@@ -68,6 +69,7 @@ func TestPendingUserActivatesThroughASingleUseLink(t *testing.T) {
 
 // Only a link that reached the address proves the address.
 func TestEmailDeliveredActivationVerifiesTheAddress(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := pendingUser(t, s)
@@ -87,6 +89,7 @@ func TestEmailDeliveredActivationVerifiesTheAddress(t *testing.T) {
 // Pending accounts are invisible to provisioning until they activate, then they gain
 // access like any other active account.
 func TestPendingUsersAreNotProvisionedUntilActivation(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -109,6 +112,7 @@ func TestPendingUsersAreNotProvisionedUntilActivation(t *testing.T) {
 // A reset link replaces the password and ends every session and grant, and clears the
 // lockout counter so the owner can sign in with the new password at once.
 func TestResetLinkReplacesPasswordAndRevokesEverything(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -152,6 +156,7 @@ func TestResetLinkReplacesPasswordAndRevokesEverything(t *testing.T) {
 // Changing the password keeps the session that proved itself and ends everything else,
 // including any reset link still in flight.
 func TestChangePasswordKeepsTheCurrentSessionAndRevokesTheRest(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -187,6 +192,7 @@ func TestChangePasswordKeepsTheCurrentSessionAndRevokesTheRest(t *testing.T) {
 // request was authenticated before the owner recovered the account. Unused pairing tokens,
 // minted with the old password, end with the change.
 func TestChangePasswordNeedsTheLiveSessionAndEndsPairingTokens(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -214,6 +220,7 @@ func TestChangePasswordNeedsTheLiveSessionAndEndsPairingTokens(t *testing.T) {
 
 // A new address is unproven: verification and every outstanding link go with the old one.
 func TestEmailChangeClearsVerificationAndOutstandingLinks(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := pendingUser(t, s)
@@ -246,6 +253,7 @@ func TestEmailChangeClearsVerificationAndOutstandingLinks(t *testing.T) {
 }
 
 func TestRedeemRollsBackWhenTheAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, _ := newStoreWithUser(t, "user")
 	u := pendingUser(t, s)
 	raw, _ := s.DefaultOrg().IssueAccountToken(u.ID, "activation", "manual", time.Hour, nil)
@@ -262,6 +270,7 @@ func TestRedeemRollsBackWhenTheAuditRowCannotBeWritten(t *testing.T) {
 }
 
 func TestExpiredAccountTokensArePruned(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := pendingUser(t, s)
@@ -279,6 +288,7 @@ func TestExpiredAccountTokensArePruned(t *testing.T) {
 // A link is only as good as the state it was issued for: revoking access retires it, and
 // a redeemed activation must still find the account pending.
 func TestLinksDieWithAccessRevocationAndStateChanges(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := pendingUser(t, s)
@@ -325,6 +335,7 @@ func TestLinksDieWithAccessRevocationAndStateChanges(t *testing.T) {
 // A link issued while the account was ordinary (a helpdesk delegate may issue one) must
 // not survive the account becoming an administrator or a delegate.
 func TestPromotionAndDelegationEndOutstandingLinks(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	promoted := pendingUser(t, s)
@@ -352,6 +363,7 @@ func TestPromotionAndDelegationEndOutstandingLinks(t *testing.T) {
 }
 
 func TestMailedAccountLinkUsesRecordedRecipient(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := pendingUser(t, s)

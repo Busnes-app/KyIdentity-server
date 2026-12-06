@@ -22,6 +22,7 @@ func countDeliveries(t *testing.T, s *Store, where string, args ...any) int {
 }
 
 func TestOAuthClientPersistsBackchannelLogoutURI(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	seedLogoutClient(t, s, "app", "https://app.example/backchannel")
@@ -42,6 +43,7 @@ func TestOAuthClientPersistsBackchannelLogoutURI(t *testing.T) {
 // Ending a session queues one logout per client that saw it and registered a receiver;
 // clients without a receiver get nothing, and other sessions are untouched.
 func TestRevokingASessionQueuesLogoutForItsReceivers(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -76,6 +78,7 @@ func TestRevokingASessionQueuesLogoutForItsReceivers(t *testing.T) {
 }
 
 func TestDisablingAUserQueuesLogoutForEverySession(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -97,6 +100,7 @@ func TestDisablingAUserQueuesLogoutForEverySession(t *testing.T) {
 }
 
 func TestRevokingOneClientQueuesLogoutOnlyForThatClient(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -124,6 +128,7 @@ func TestRevokingOneClientQueuesLogoutOnlyForThatClient(t *testing.T) {
 }
 
 func TestLogoutDeliveryClaimRetryAndTerminalFailure(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -187,6 +192,7 @@ func TestLogoutDeliveryClaimRetryAndTerminalFailure(t *testing.T) {
 }
 
 func TestLogoutDeliverySuccessAndExpiredLeaseReclaim(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -220,6 +226,7 @@ func TestLogoutDeliverySuccessAndExpiredLeaseReclaim(t *testing.T) {
 }
 
 func TestExpiredFinalLogoutLeaseFailsWithoutAnotherDueDelivery(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -250,6 +257,7 @@ func TestExpiredFinalLogoutLeaseFailsWithoutAnotherDueDelivery(t *testing.T) {
 // A client whose delivery is mid-flight is skipped, so one slow receiver holds at most
 // one worker; a lapsed lease does not count.
 func TestClaimSkipsClientsWithAnActiveLease(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -293,6 +301,7 @@ func TestClaimSkipsClientsWithAnActiveLease(t *testing.T) {
 }
 
 func TestPruningRemovesOnlyDeliveredOldRows(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)

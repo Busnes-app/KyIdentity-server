@@ -82,6 +82,7 @@ func (f *scimGroupFixture) patch(t *testing.T, ops string) *httptest.ResponseRec
 // apply atomically, leaves the group's name and members exactly as they were, even when a
 // valid operation precedes the bad one.
 func TestSCIMGroupPatchRefusalsAreAtomic(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	before := countAudit(t, f.db, "scim.group_updated")
@@ -132,6 +133,7 @@ func TestSCIMGroupPatchRefusalsAreAtomic(t *testing.T) {
 // a bare remove of members clears the group, replace swaps the set, a single member object
 // is accepted as a one-item list, and a path-less replace renames and replaces members.
 func TestSCIMGroupPatchMembershipForms(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	carol := provisionedUpstreamUser(t, f.srv, f.db, f.token, "e-c", "carol")
@@ -182,6 +184,7 @@ func TestSCIMGroupPatchMembershipForms(t *testing.T) {
 // A connector's group writes cannot reach accounts it does not own, collide with another
 // group's name or externalId, or proceed against a stale If-Match version.
 func TestSCIMGroupWriteConflictsAndPreconditions(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	local := newUser(t, f.db, "user")
@@ -227,6 +230,7 @@ func TestSCIMGroupWriteConflictsAndPreconditions(t *testing.T) {
 
 // Group listing validates its filter and paging parameters instead of guessing.
 func TestSCIMGroupListValidation(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	if got := scimCall(t, f.srv, f.token, "POST", "/scim/v2/Groups", `{"displayName":"Sales"}`); got.Code != http.StatusCreated {
@@ -253,6 +257,7 @@ func TestSCIMGroupListValidation(t *testing.T) {
 // User listing applies the same parameter checks, and caps an oversized count rather than
 // letting one request page through an unbounded directory.
 func TestSCIMUserListValidation(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	for _, tc := range []struct{ query, scimType, detail string }{
@@ -273,6 +278,7 @@ func TestSCIMUserListValidation(t *testing.T) {
 
 // Discovery endpoints answer the known resource types and schemas and refuse unknown ones.
 func TestSCIMDiscoveryLookups(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	for path, want := range map[string]string{
@@ -292,6 +298,7 @@ func TestSCIMDiscoveryLookups(t *testing.T) {
 // User creation and replacement refuse incomplete payloads, and a second account with the
 // same userName is a uniqueness conflict, not a silent merge into the first.
 func TestSCIMUserWriteValidation(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	before := countAudit(t, f.db, "scim.user_created")
@@ -325,6 +332,7 @@ func TestSCIMUserWriteValidation(t *testing.T) {
 // User PATCH validates each attribute it accepts and refuses everything else; a refused
 // operation leaves the account untouched.
 func TestSCIMUserPatchAttributes(t *testing.T) {
+	t.Parallel()
 	f := newSCIMGroupFixture(t)
 	defer f.cleanupTasks()
 	path := "/scim/v2/Users/" + f.alice

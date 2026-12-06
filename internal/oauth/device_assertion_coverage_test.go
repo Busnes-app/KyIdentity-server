@@ -30,6 +30,7 @@ func (f *signOnFixture) covExchange(t *testing.T, compact string) (*TokenRespons
 // A structurally broken JWS is refused before any device lookup: no identity is
 // reported and no session is created.
 func TestExchangeDeviceAssertionRejectsMalformedJWS(t *testing.T) {
+	t.Parallel()
 	f := newSignOnFixture(t)
 	valid := signDeviceAssertionForTest(t, f.priv, testHeader("dev-1"), f.claims(nil))
 	parts := strings.Split(valid, ".")
@@ -64,6 +65,7 @@ func TestExchangeDeviceAssertionRejectsMalformedJWS(t *testing.T) {
 // Origin binding tolerates a corrupt redirect entry without matching it, and a
 // corrupt registration matches nothing.
 func TestRegisteredOriginSkipsUnparsableEntries(t *testing.T) {
+	t.Parallel()
 	if registeredOrigin(`{not json`, "https://kypost.local") {
 		t.Fatal("corrupt registration matched an origin")
 	}
@@ -77,6 +79,7 @@ func TestRegisteredOriginSkipsUnparsableEntries(t *testing.T) {
 
 // A device token never outlives the user's access grant.
 func TestExchangeDeviceAssertionBoundedByAccessGrant(t *testing.T) {
+	t.Parallel()
 	f := newSignOnFixture(t)
 	a := appFor(t, f.db, f.client.ID)
 	if err := f.db.SetAppPolicy(a.ID, "assigned_only", true, a.Revision, nil); err != nil {
@@ -104,6 +107,7 @@ func TestExchangeDeviceAssertionBoundedByAccessGrant(t *testing.T) {
 
 // An account whose end date has passed reads as inactive: refused, with no session.
 func TestExchangeDeviceAssertionRefusesEndedAccount(t *testing.T) {
+	t.Parallel()
 	f := newSignOnFixture(t)
 	if _, err := f.covRaw(t).Exec(`UPDATE users SET ends_at=unixepoch()-60 WHERE id=?`, f.user.ID); err != nil {
 		t.Fatal(err)
@@ -124,6 +128,7 @@ func TestExchangeDeviceAssertionRefusesEndedAccount(t *testing.T) {
 // A lost write anywhere in issuance refuses the sign-on and never leaves an orphaned
 // device session: the deferred cleanup removes it.
 func TestExchangeDeviceAssertionFailsClosedOnStoreErrors(t *testing.T) {
+	t.Parallel()
 	store.SkipOnPostgres(t, "injects store failures with SQLite triggers")
 	for _, table := range []string{"device_signon_jtis", "sessions", "issued_tokens", "oidc_client_sessions"} {
 		t.Run(table, func(t *testing.T) {
@@ -147,6 +152,7 @@ func TestExchangeDeviceAssertionFailsClosedOnStoreErrors(t *testing.T) {
 
 // Oversized identity claims refuse the device sign-on and clean up its session.
 func TestExchangeDeviceAssertionRefusesOversizedClaims(t *testing.T) {
+	t.Parallel()
 	f := newSignOnFixture(t)
 	a := appFor(t, f.db, f.client.ID)
 	for i := 0; i < 120; i++ {

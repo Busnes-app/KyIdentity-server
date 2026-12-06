@@ -10,6 +10,7 @@ import (
 )
 
 func TestStepUpCompletionIsAtomicAndCancellable(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	user := createTestUser(t, s)
@@ -120,6 +121,7 @@ func TestStepUpCompletionIsAtomicAndCancellable(t *testing.T) {
 }
 
 func TestStepUpMigrationInvalidatesUnscopedGrants(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -157,6 +159,7 @@ func TestStepUpMigrationInvalidatesUnscopedGrants(t *testing.T) {
 // A challenge started before a password change carries the old password's proof; it must not
 // finish into a grant afterwards, even in the session that made the change (issue #136 review).
 func TestPasswordChangeBurnsPendingStepUpChallenges(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	user := createTestUser(t, s)
@@ -183,6 +186,7 @@ func TestPasswordChangeBurnsPendingStepUpChallenges(t *testing.T) {
 // A sign-in that proved the old password but not yet its second factor must not finish
 // after a password change or an access revocation.
 func TestPasswordChangeAndRevocationSpendPendingMFALogins(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	user := createTestUser(t, s)
@@ -223,6 +227,7 @@ func TestPasswordChangeAndRevocationSpendPendingMFALogins(t *testing.T) {
 // A sign-in that proved a password which a change, reset or disable replaced while push
 // was being dispatched gets no MFA token: the cleanup already ran and would miss it.
 func TestMFATokenNotIssuedAfterThePasswordChanged(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	user := createTestUser(t, s)

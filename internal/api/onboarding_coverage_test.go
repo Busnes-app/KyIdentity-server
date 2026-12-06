@@ -29,6 +29,7 @@ func covDeadRelay(t *testing.T, srv *Server, admin string) {
 // A relay that refuses the connection is reported to the administrator as mail_failed with
 // the relay's own error, and the failed test is audited.
 func TestMailTestReportsRelayFailure(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	covRefused(t, adminRequest(t, srv, "PUT", "/api/admin/mail", admin, `{"host":`), 400, "invalid_request")
@@ -45,6 +46,7 @@ func TestMailTestReportsRelayFailure(t *testing.T) {
 // Asking for an emailed link: unknown accounts are 404s, no configured mail is a 400 that
 // issues nothing, and a failed delivery is a 502 whose failure is audited.
 func TestAdminIssueLinkDelivery(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	target := newUser(t, db, "user")
@@ -73,6 +75,7 @@ func TestAdminIssueLinkDelivery(t *testing.T) {
 // The forgot-password answer is always the same generic success, but the audit trail tells
 // the operator why nothing was sent: an unproven address, the per-account limit, or no mail.
 func TestForgotPasswordAuditsWhyNothingWasSent(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	covRefused(t, anonPostFrom(t, srv, "198.51.100.1", "/api/auth/password/forgot", map[string]string{"identifier": "  "}), 400, "invalid_request")
@@ -117,6 +120,7 @@ func TestForgotPasswordAuditsWhyNothingWasSent(t *testing.T) {
 // Changing your own password: a malformed record, or a password in any field (never read),
 // changes nothing and keeps the session.
 func TestChangePasswordRefusals(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	const op = "POST /api/user/password"
@@ -136,6 +140,7 @@ func TestChangePasswordRefusals(t *testing.T) {
 // Redeeming a link refuses malformed requests before spending the link. Password quality
 // is the client's check: the server never sees the password.
 func TestRedeemLinkRefusals(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	covRefused(t, anonPost(t, srv, "/api/auth/opaque/register/finish", map[string]any{"authority": map[string]string{"kind": "reset", "token": "t"}}), 400, "invalid_request")

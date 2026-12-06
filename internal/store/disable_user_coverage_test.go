@@ -26,6 +26,7 @@ func disableAudit() *AuditEvent {
 // Guards the CLI disable: status only changes to disabled, sessions end, and the audit
 // row names the target and the guard in the same transaction.
 func TestDisableUserByNameDisablesAndAudits(t *testing.T) {
+	t.Parallel()
 	s, u, _ := disableFixture(t)
 	audit := disableAudit()
 	changed, err := s.DisableUserByName("ADA", "Guard", audit)
@@ -57,6 +58,7 @@ func TestDisableUserByNameDisablesAndAudits(t *testing.T) {
 // Guards the guard-administrator rule: the guard must be a different, active admin with
 // no end date, and every refusal leaves the account untouched with no audit row.
 func TestDisableUserByNameRefusesBadGuards(t *testing.T) {
+	t.Parallel()
 	s, u, g := disableFixture(t)
 	other := createTestUserNamed(t, s, "plain")
 	for name, guard := range map[string]string{
@@ -88,6 +90,7 @@ func TestDisableUserByNameRefusesBadGuards(t *testing.T) {
 
 // Guards that an audit failure rolls the disable back: the account stays active.
 func TestDisableUserByNameAuditFailureRollsBack(t *testing.T) {
+	t.Parallel()
 	s, u, _ := disableFixture(t)
 	if _, err := s.DisableUserByName("ada", "guard", poisonedAudit(t, s, "admin.user_disabled", u.ID)); err == nil {
 		t.Fatal("disable ignored audit failure")
@@ -101,6 +104,7 @@ func TestDisableUserByNameAuditFailureRollsBack(t *testing.T) {
 // Guards the "nothing left to revoke" shortcut: an already-disabled account holding a
 // live activation link is still processed, so the link is retired.
 func TestDisableUserByNameRetiresLiveLinkOfDisabledAccount(t *testing.T) {
+	t.Parallel()
 	s, u, _ := disableFixture(t)
 	mustExec(t, s, `UPDATE users SET status='disabled' WHERE id=?`, u.ID)
 	now := time.Now().UTC()
@@ -116,6 +120,7 @@ func TestDisableUserByNameRetiresLiveLinkOfDisabledAccount(t *testing.T) {
 // Guards source-owned accounts: an upstream-disabled account still gets the local
 // override, which the upstream can then not lift.
 func TestDisableUserByNameSetsLocalOverrideOnUpstreamAccount(t *testing.T) {
+	t.Parallel()
 	s, _, _ := disableFixture(t)
 	c, err := s.DefaultOrg().CreateSCIMConnector("Upstream", nil)
 	if err != nil {

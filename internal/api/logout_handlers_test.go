@@ -59,6 +59,7 @@ func sessionAlive(t *testing.T, srv *Server, cookie string) bool {
 }
 
 func TestRPInitiatedLogoutWithValidHintEndsSessionAndRedirectsWithState(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -88,6 +89,7 @@ func TestRPInitiatedLogoutWithValidHintEndsSessionAndRedirectsWithState(t *testi
 }
 
 func TestUnregisteredPostLogoutRedirectIsNeverFollowed(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -112,6 +114,7 @@ func TestUnregisteredPostLogoutRedirectIsNeverFollowed(t *testing.T) {
 }
 
 func TestForgedOrMismatchedHintsAreRejected(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -138,6 +141,7 @@ func TestForgedOrMismatchedHintsAreRejected(t *testing.T) {
 }
 
 func TestLogoutWithoutHintAsksForConfirmation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -182,6 +186,7 @@ func TestLogoutWithoutHintAsksForConfirmation(t *testing.T) {
 }
 
 func TestHintForAnotherUserRequiresConfirmation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -197,6 +202,7 @@ func TestHintForAnotherUserRequiresConfirmation(t *testing.T) {
 }
 
 func TestAnonymousLogoutJustRedirects(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	logoutClient(t, db, "kynotes")

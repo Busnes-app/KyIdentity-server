@@ -33,6 +33,7 @@ func wireJSON(t *testing.T, fields []any) []byte {
 // These packets were sealed by the actual browser helpers through pqwasm and by
 // Go xwing.Seal. Reconstruct transcripts independently of the TypeScript code.
 func TestKeyringXwingWire(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("testdata/keyring_xwing.json")
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +113,7 @@ func TestKeyringXwingWire(t *testing.T) {
 }
 
 func TestKeyringXwingKeyValidation(t *testing.T) {
+	t.Parallel()
 	key, err := xwing.Generate()
 	if err != nil {
 		t.Fatal(err)

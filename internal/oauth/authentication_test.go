@@ -11,6 +11,7 @@ import (
 )
 
 func TestAuthorizationPreservesAuthenticationEvidence(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	user := testUser(t, db)
@@ -86,6 +87,7 @@ func TestAuthorizationPreservesAuthenticationEvidence(t *testing.T) {
 }
 
 func TestSessionRemovalBlocksCodeExchangeAndIssuedToken(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	user := testUser(t, db)

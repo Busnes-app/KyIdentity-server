@@ -15,6 +15,7 @@ import (
 // An app's step-up for a sensitive action is plain OIDC: acr_values for MFA plus max_age
 // means "MFA within N seconds", and the ID token says when and how the user proved it.
 func TestAppStepUpWithMaxAgeAndACR(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, engine, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

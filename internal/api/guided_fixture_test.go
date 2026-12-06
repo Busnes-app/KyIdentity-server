@@ -26,6 +26,7 @@ import (
 // TestGuidedBillingFixture runs only on request, with a fresh test database and loopback
 // listeners. It supplies synthetic proofs for steps not implemented in Build A.
 func TestGuidedBillingFixture(t *testing.T) {
+	t.Parallel()
 	target := os.Getenv("KY_TEST_GUIDED_BILLING_EVENTS_URL")
 	if target == "" {
 		t.Skip("set KY_TEST_GUIDED_BILLING_EVENTS_URL to run the loopback billing fixture")
@@ -167,6 +168,7 @@ func completeFixtureGuidedSetup(ctx context.Context, db *store.Store, setup stri
 // __Host- cookies. Control routes, behind a random token, hand the harness the recovery
 // code that real mail would carry and report completion.
 func TestGuidedBrowserFixture(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("KY_TEST_GUIDED_BROWSER") == "" {
 		t.Skip("set KY_TEST_GUIDED_BROWSER=1 to serve the guided page to the browser harness")
 	}

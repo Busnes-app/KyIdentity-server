@@ -14,6 +14,7 @@ import (
 )
 
 func TestGuidedCompletionRequiresEveryStep(t *testing.T) {
+	t.Parallel()
 	for _, contact := range []string{"email", "sms"} {
 		t.Run(contact, testGuidedCompletion)
 	}
@@ -191,6 +192,7 @@ func testGuidedCompletion(t *testing.T) {
 }
 
 func TestCompleteGuidedCredentialRefusals(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)

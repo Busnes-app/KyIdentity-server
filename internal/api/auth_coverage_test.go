@@ -10,6 +10,7 @@ import (
 // Logout ends the server-side session (not just the cookie), clears both cookies, and
 // records who signed out; the old cookie is dead afterwards.
 func TestLogoutRevokesSessionAndClearsCookies(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -47,6 +48,7 @@ func TestLogoutRevokesSessionAndClearsCookies(t *testing.T) {
 
 // The first login leg refuses a malformed body before touching any account.
 func TestLoginRefusesMalformedBody(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	rr := anonPost(t, srv, "/api/auth/login", "not an object")
@@ -59,6 +61,7 @@ func TestLoginRefusesMalformedBody(t *testing.T) {
 // Recovery-code sign-in: malformed requests are 400s, a wrong code is a counted failure, a
 // right code issues a session exactly once, and the second-factor token cannot be reused.
 func TestRecoveryCodeLogin(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	enrolTOTP(t, f)
@@ -98,6 +101,7 @@ func TestRecoveryCodeLogin(t *testing.T) {
 
 // A locked account cannot finish any second factor, even with a token minted before the lock.
 func TestSecondFactorRefusedWhileLocked(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret := enrolTOTP(t, f)
@@ -109,6 +113,7 @@ func TestSecondFactorRefusedWhileLocked(t *testing.T) {
 // A TOTP user has no passkey ceremony to begin, and a token issued without a push
 // challenge cannot poll or finish one.
 func TestSecondFactorMethodMismatch(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	enrolTOTP(t, f)
@@ -121,6 +126,7 @@ func TestSecondFactorMethodMismatch(t *testing.T) {
 // Push sign-in: polling with another challenge's id is refused, and finishing before the
 // device approved issues no session.
 func TestPushLoginRefusesUnapprovedOrForeignChallenge(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 	token, challengeID := f.login(t)

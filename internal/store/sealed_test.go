@@ -59,6 +59,7 @@ func sealedSnapshot(t *testing.T, s *Store) map[string]string {
 }
 
 func TestSealLegacySecretsMigratesOnceAndRefusesLaterLegacy(t *testing.T) {
+	t.Parallel()
 	key := bytes.Repeat([]byte{3}, 32)
 	s := legacyStore(t, key)
 	if err := s.SealLegacySecrets(key); err != nil {
@@ -108,6 +109,7 @@ func TestSealLegacySecretsMigratesOnceAndRefusesLaterLegacy(t *testing.T) {
 // migration: nothing is rewritten and the database is not marked, so a corrected key
 // can still migrate it.
 func TestSealLegacySecretsFailsClosedOnUndecryptableRow(t *testing.T) {
+	t.Parallel()
 	key := bytes.Repeat([]byte{3}, 32)
 	s := legacyStore(t, key)
 	before := sealedSnapshot(t, s)

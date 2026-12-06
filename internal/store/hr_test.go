@@ -28,6 +28,7 @@ func hrFixture(t *testing.T) (*Store, string) {
 }
 
 func TestHRStagingVersionsAndLifecycle(t *testing.T) {
+	t.Parallel()
 	s, c := hrFixture(t)
 	in := HRInput{SourceUID: "WID-123", PreferredName: "alice.adams", DisplayName: "Alice", Active: true, SourceVersion: 1}
 	w, err := s.ImportHR(c, in, nil)
@@ -97,6 +98,7 @@ func TestHRStagingVersionsAndLifecycle(t *testing.T) {
 }
 
 func TestHRLeaseSupersessionAuditAndRestore(t *testing.T) {
+	t.Parallel()
 	s, c := hrFixture(t)
 	in := HRInput{SourceUID: "123", PreferredName: "alice", Active: true, SourceVersion: 1}
 	w, err := s.ImportHR(c, in, nil)
@@ -165,6 +167,7 @@ CREATE TRIGGER reject_hr_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUT
 }
 
 func TestHRRestartAndWritebackRetry(t *testing.T) {
+	t.Parallel()
 	s, c := hrFixture(t)
 	w, err := s.ImportHR(c, HRInput{SourceUID: "restart-worker", PreferredName: "alice", Active: true, SourceVersion: 1}, nil)
 	if err != nil {
@@ -217,6 +220,7 @@ func TestHRRestartAndWritebackRetry(t *testing.T) {
 }
 
 func TestHRRefusesPreviouslyAuthorizedSCIMWrites(t *testing.T) {
+	t.Parallel()
 	s, c := hrFixture(t)
 	// These calls represent SCIM handlers that authenticated before an empty
 	// connector was configured for HR. The store must recheck at commit time.

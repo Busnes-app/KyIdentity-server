@@ -16,6 +16,7 @@ func future(d time.Duration) *time.Time {
 // Expiry is evaluated where access is decided, so an expired grant stops working with
 // no worker running, and an alternate live grant keeps access alive.
 func TestExpiredGrantsLoseAccessWithoutTheWorker(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "assigned_only", true, a.Revision, nil); err != nil {
 		t.Fatal(err)
@@ -77,6 +78,7 @@ func TestExpiredGrantsLoseAccessWithoutTheWorker(t *testing.T) {
 // The worker removes what has expired, revokes what depended on it and re-sends
 // downstream state; a later extension is respected and a second run finds nothing.
 func TestRunDueExpiriesRevokesAndDeprovisions(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	appID := provisioningFixture(t, s, "target")
@@ -165,6 +167,7 @@ func TestRunDueExpiriesRevokesAndDeprovisions(t *testing.T) {
 // An account end date ends the account: sessions and grants go, the profile is
 // deprovisioned, and the last administrator can neither be scheduled nor ended.
 func TestAccountEndDate(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	admin := createTestUserNamed(t, s, "root")
@@ -248,6 +251,7 @@ func TestAccountEndDate(t *testing.T) {
 // An administrator whose end has passed but who the follow-up has not yet processed is
 // no administrator for the invariant: the other one cannot step down.
 func TestEndedAdministratorDoesNotCount(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	first, second := createTestUserNamed(t, s, "first"), createTestUserNamed(t, s, "second")
@@ -273,6 +277,7 @@ func TestEndedAdministratorDoesNotCount(t *testing.T) {
 // One item the pass cannot process is audited and retried later; everything else due
 // is still applied in the same pass.
 func TestRunDueExpiriesIsolatesFailures(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if err := s.CreateOAuthClient(&OAuthClient{ID: "client", ClientName: "App", ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
@@ -336,6 +341,7 @@ func TestRunDueExpiriesIsolatesFailures(t *testing.T) {
 // Effective access ends when the last live grant ends; an unbounded grant or policy
 // means no bound, and the account end date caps everything.
 func TestAccessEndsAtFollowsTheUnion(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "assigned_only", true, a.Revision, nil); err != nil {
 		t.Fatal(err)
@@ -374,6 +380,7 @@ func TestAccessEndsAtFollowsTheUnion(t *testing.T) {
 // An end date the row already carries is not a new schedule: the sole remaining
 // administrator with one stays editable, and only a fresh schedule trips the guard.
 func TestUnchangedScheduleDoesNotTripTheGuard(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	first, second := createTestUserNamed(t, s, "first"), createTestUserNamed(t, s, "second")
@@ -413,6 +420,7 @@ func TestUnchangedScheduleDoesNotTripTheGuard(t *testing.T) {
 // Another administrator's future end date is no cover: removing, disabling, demoting or
 // end-dating an administrator needs one other active administrator with no end date.
 func TestEndDatedAdministratorIsNoCoverForTheLast(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
@@ -458,6 +466,7 @@ func TestEndDatedAdministratorIsNoCoverForTheLast(t *testing.T) {
 // trigger plays the administrator: whichever due membership the pass removes first renews
 // the other, which the pass has already listed.
 func TestExpiryFollowUpKeepsARenewalMadeAfterItsScan(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, b := createTestUserNamed(t, s, "first"), createTestUserNamed(t, s, "second")

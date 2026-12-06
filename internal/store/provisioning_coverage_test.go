@@ -11,6 +11,7 @@ import (
 // from backup cannot readmit it. A mapped account that no longer exists locally gets a
 // bare inactive payload. Unknown systems are ErrNotFound; an audit failure rolls back.
 func TestResyncSystemReplaysRemovals(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	provisioningFixture(t, s, "target")
@@ -48,6 +49,7 @@ func TestResyncSystemReplaysRemovals(t *testing.T) {
 // Guards the MFA-reset notification: connectors that hold the active account are told,
 // disabled connectors are not.
 func TestResetUserMFANotifiesHoldingConnectors(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)

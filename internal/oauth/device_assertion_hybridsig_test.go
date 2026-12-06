@@ -24,6 +24,7 @@ func signHybridAssertionForTest(t *testing.T, priv *hybridsig.PrivateKey, kid st
 }
 
 func TestParseDeviceAssertionHybridSigRoundTripAndAlgConfusion(t *testing.T) {
+	t.Parallel()
 	hPriv, err := hybridsig.Generate()
 	if err != nil {
 		t.Fatalf("hybridsig.Generate: %v", err)

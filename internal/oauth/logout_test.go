@@ -28,6 +28,7 @@ func exchange(t *testing.T, e *Engine, clientID, sessionID string) map[string]an
 // The sid lets a relying party name the login it wants ended without learning the internal
 // session ID, and without two relying parties being able to correlate their users' logins.
 func TestIDTokenCarriesAClientScopedSessionID(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	u := testUser(t, db)
@@ -50,6 +51,7 @@ func TestIDTokenCarriesAClientScopedSessionID(t *testing.T) {
 }
 
 func TestDiscoveryAdvertisesEndSessionAndSID(t *testing.T) {
+	t.Parallel()
 	e, _, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	cfg := e.GetOIDCConfiguration()
@@ -62,6 +64,7 @@ func TestDiscoveryAdvertisesEndSessionAndSID(t *testing.T) {
 }
 
 func TestIDTokenHintAcceptsExpiredButNotForgedOrForeignTokens(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	u := testUser(t, db)

@@ -15,6 +15,7 @@ func expiryOutcomes(t *testing.T, s *Store, action, outcome string) int {
 // applied stays as it was, gets a failure audit row and is reported, while the other
 // due account in the same pass still ends.
 func TestRunDueExpiriesIsolatesAccountFailures(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	stuck, due := createTestUser(t, s), createTestUser(t, s)
@@ -47,6 +48,7 @@ func TestRunDueExpiriesIsolatesAccountFailures(t *testing.T) {
 // and the user's grants are invalidated (the policy no longer applies, so evidence must be
 // re-proved), with an expiry audit row. A failed removal is audited and kept.
 func TestRunDueExpiriesMembershipUnderRequiredPolicy(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -84,6 +86,7 @@ func TestRunDueExpiriesMembershipUnderRequiredPolicy(t *testing.T) {
 // Guards assignment expiry failure: a direct grant that cannot be removed is audited as a
 // failure and reported, not silently skipped.
 func TestRunDueExpiriesAssignmentFailureAudited(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignmentUntil(a.ID, "users", u.ID, future(time.Hour), nil); err != nil {
 		t.Fatal(err)

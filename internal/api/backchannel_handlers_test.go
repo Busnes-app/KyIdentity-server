@@ -9,6 +9,7 @@ import (
 )
 
 func TestAdminRegistersBackchannelLogoutURI(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -63,6 +64,7 @@ func decodeLogouts(t *testing.T, body []byte) []logoutRow {
 }
 
 func TestInventoryShowsLogoutDeliveriesAndAdminCanRetry(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -129,6 +131,7 @@ func TestInventoryShowsLogoutDeliveriesAndAdminCanRetry(t *testing.T) {
 // Replacing a factor is the path that exists to cut a stolen session, so the apps that
 // saw the sibling sessions must be told like any other revocation.
 func TestReplacingAFactorQueuesLogoutForSiblingSessions(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	other := newSession(t, f.store, f.user, time.Now().UTC().Add(time.Hour))

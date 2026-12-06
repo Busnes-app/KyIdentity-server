@@ -15,6 +15,7 @@ import (
 // between start and finish ends it: the old password must not get a session that outlives
 // the new one.
 func TestProofForAReplacedPasswordDoesNotSignIn(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -46,6 +47,7 @@ func TestProofForAReplacedPasswordDoesNotSignIn(t *testing.T) {
 // password/start answers under the next credential's OPRF key, never the live record's:
 // otherwise a session could evaluate the sign-in key for every guess without the lockout.
 func TestRegistrationIsNoOracleForTheCurrentPassword(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -74,6 +76,7 @@ func TestRegistrationIsNoOracleForTheCurrentPassword(t *testing.T) {
 // Two registrations racing for one account: the one that finishes second gets 409
 // credential_changed instead of replacing the record under a key it was not started for.
 func TestRacingRegistrationsCannotStrandTheAccount(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -95,6 +98,7 @@ func TestRacingRegistrationsCannotStrandTheAccount(t *testing.T) {
 // A password step-up proof is for the operation named at its start: it cannot finish a
 // step-up for another operation, which may carry other rules.
 func TestStepUpProofIsBoundToItsOperation(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	registerFixturePassword(t, f.srv, f.user.ID, f.pass)
@@ -121,6 +125,7 @@ func TestStepUpProofIsBoundToItsOperation(t *testing.T) {
 // an account without one, such as a hosted passkey-only account (whose step-up is a passkey
 // alone) or one whose legacy hash was wiped. A link sets a first password.
 func TestPasswordChangeNeedsAPassword(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -182,6 +187,7 @@ func TestPasswordChangeNeedsAPassword(t *testing.T) {
 // A step-up handle opened before the account locked must not fund a second-factor guess
 // after it: RequestStepUp checks the lockout itself, as it did before OPAQUE.
 func TestStepUpFinishHonoursALaterLockout(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret := enrolTOTP(t, f)
@@ -210,6 +216,7 @@ func TestStepUpFinishHonoursALaterLockout(t *testing.T) {
 // The last attempt the lockout allows still succeeds with the right password: its own
 // reservation at start must not lock it out at finish.
 func TestStepUpLastAllowedAttemptSucceeds(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	upgradeFixturePassword(t, f.srv, f.user.Username, f.pass)
@@ -228,6 +235,7 @@ func TestStepUpLastAllowedAttemptSucceeds(t *testing.T) {
 // sign in (it gets the fake record), and its way back is a reset link: the new password is
 // registered over OPAQUE and signs in. No fixture shortcut installs a record here.
 func TestLegacyOnlyAccountRecoversThroughAReset(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))

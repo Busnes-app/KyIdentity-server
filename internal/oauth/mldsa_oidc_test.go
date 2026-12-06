@@ -31,6 +31,7 @@ func decodeJWTHeader(t *testing.T, compact string) map[string]any {
 }
 
 func TestPerClientSigningAlgAndDiscovery(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := store.New(filepath.Join(dir, "test.db"))
 	if err != nil {

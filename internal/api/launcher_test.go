@@ -43,6 +43,7 @@ func cardByID(cards []store.Application, id string) *store.Application {
 // An admin describing a launcher card is a cosmetic edit. Step-up grants are single-use, so
 // routing this through the client-editing endpoint would cost one MFA prompt per card.
 func TestClientLauncherEditNeedsNoStepUpAndReachesTheLauncher(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -70,6 +71,7 @@ func TestClientLauncherEditNeedsNoStepUpAndReachesTheLauncher(t *testing.T) {
 // The whole point of a separate endpoint is that it cannot reach the security-relevant
 // fields the step-up gate protects. Sending them must change nothing.
 func TestClientLauncherEditCannotTouchClientSecurityFields(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -118,6 +120,7 @@ func TestClientLauncherEditCannotTouchClientSecurityFields(t *testing.T) {
 }
 
 func TestClientLauncherEditRejectsUnknownIconAndOverlongText(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -144,6 +147,7 @@ func TestClientLauncherEditRejectsUnknownIconAndOverlongText(t *testing.T) {
 }
 
 func TestClientLauncherEditIsAdminOnly(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, db, "user")
@@ -167,6 +171,7 @@ func TestClientLauncherEditIsAdminOnly(t *testing.T) {
 // An undescribed client card carries no description at all: inventing
 // "OAuth 2.0 / OIDC SSO App (confidential)" told the user nothing they could act on.
 func TestUndescribedClientCardHasNoInventedText(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -189,6 +194,7 @@ func TestUndescribedClientCardHasNoInventedText(t *testing.T) {
 }
 
 func TestApplicationUpdateEditsCustomCards(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -222,6 +228,7 @@ func TestApplicationUpdateEditsCustomCards(t *testing.T) {
 }
 
 func TestApplicationUpdateValidatesLikeCreation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

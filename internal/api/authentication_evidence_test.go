@@ -50,6 +50,7 @@ func assertFactorEvidence(t *testing.T, db *store.Store, rec *httptest.ResponseR
 }
 
 func TestPasswordLoginEvidenceReachesOIDCToken(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, db, "user")
@@ -100,6 +101,7 @@ func TestPasswordLoginEvidenceReachesOIDCToken(t *testing.T) {
 }
 
 func TestTOTPAndRecoveryLoginEvidence(t *testing.T) {
+	t.Parallel()
 	for _, method := range []string{"totp", "recovery"} {
 		t.Run(method, func(t *testing.T) {
 			f, cleanup := newStepUpFixture(t)

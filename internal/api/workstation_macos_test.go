@@ -87,6 +87,7 @@ func xcredsBrowser(t *testing.T, f *wsFixture, verifier string) (func(string, st
 // login page with a typed password, the loopback redirect, the exchange with client_id
 // in the body and no secret, then refresh.
 func TestXCredsFlow(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn, f.requirePassword = true, true
@@ -145,6 +146,7 @@ func TestXCredsFlow(t *testing.T) {
 
 // MFA after the password still satisfies require-password.
 func TestRequirePasswordAllowsMFAAfterPassword(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn, f.requirePassword = true, true
@@ -177,6 +179,7 @@ func TestRequirePasswordAllowsMFAAfterPassword(t *testing.T) {
 // or push-only login) gets no code for a require-password app; the same login with the
 // password step does. Device approval is refused outright.
 func TestRequirePasswordRefusesPasswordlessSignIn(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn, f.requirePassword = true, true
@@ -225,6 +228,7 @@ func TestRequirePasswordRefusesPasswordlessSignIn(t *testing.T) {
 // The password step binds an interaction to the account only for a require-password app,
 // and never past the per-account cap a completing session enforces.
 func TestInteractionPasswordScopeAndCap(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn = true
@@ -273,6 +277,7 @@ func TestInteractionPasswordScopeAndCap(t *testing.T) {
 // Toggling require-password ends the client's access: a registered receiver is told once
 // about each login it saw, and the sid mapping goes with it.
 func TestRequirePasswordToggleQueuesBackchannelLogout(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn = true
@@ -300,6 +305,7 @@ func TestRequirePasswordToggleQueuesBackchannelLogout(t *testing.T) {
 
 // The client editor cannot change a workstation app's redirects; Mac sign-in owns them.
 func TestWorkstationRedirectsOnlyFollowMacSignIn(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn = true
@@ -322,6 +328,7 @@ func TestWorkstationRedirectsOnlyFollowMacSignIn(t *testing.T) {
 
 // Refresh stays a workstation-only exception for public clients, on the code path too.
 func TestPublicClientRefreshStillRefused(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn = true
@@ -359,6 +366,7 @@ func appIDFor(t *testing.T, db *store.Store, clientID string) string {
 
 // The switches persist, Mac sign-in owns the redirect list, and both are required.
 func TestWorkstationMacSettings(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	app, _ := f.db.GetWorkstationApp(f.clientID)
@@ -396,6 +404,7 @@ func TestWorkstationMacSettings(t *testing.T) {
 // Turning require-password on withdraws everything authorized under the old rule: an
 // unredeemed code, an approved device code and open workstation sessions.
 func TestRequirePasswordInvalidatesEarlierGrants(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn = true
@@ -435,6 +444,7 @@ func TestRequirePasswordInvalidatesEarlierGrants(t *testing.T) {
 // require-password was turned on reaches the code insert afterwards. The insert itself
 // refuses it, so no code, session or refresh family exists.
 func TestRequirePasswordCheckedAtCodeInsert(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	f.macSignIn = true

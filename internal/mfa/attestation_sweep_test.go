@@ -28,6 +28,7 @@ func (s repairingStatus) Revoked(serial string) (bool, bool) {
 }
 
 func TestSweepDowngradesRevokedAndUnlocked(t *testing.T) {
+	t.Parallel()
 	engine, dbStore, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	mk := func(id, boot string, serials []string) {
@@ -67,6 +68,7 @@ func TestSweepDowngradesRevokedAndUnlocked(t *testing.T) {
 }
 
 func TestSweepSkipsDeviceRepairedMidSweep(t *testing.T) {
+	t.Parallel()
 	engine, dbStore, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	dev := &store.NativeDevice{ID: "d", UserID: user.ID, DeviceName: "d", DeviceIdentifier: "d", PublicKey: "old", IsMFAApprover: true,

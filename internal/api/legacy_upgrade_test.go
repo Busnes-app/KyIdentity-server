@@ -128,6 +128,7 @@ func assertUpgraded(t *testing.T, srv *Server, userID string, version int64) {
 // H alone never upgrades an account: the record waits for the account's second factor and
 // is stored only with the session that factor creates (design §4.3 step 2).
 func TestLegacyUpgradeNeedsTheFactor(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret := enrolTOTP(t, f)
@@ -202,6 +203,7 @@ func codeStep(t *testing.T, srv *Server, ip, username, password string) (string,
 
 // Without a factor, a code mailed to the verified address is the second proof.
 func TestLegacyUpgradeByMailedCode(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	verifyEmail(t, f.srv, f.user)
@@ -243,6 +245,7 @@ func TestLegacyUpgradeByMailedCode(t *testing.T) {
 // Wrong codes count for the account from every address, so one ticket can't be guessed
 // from many; and an account gets at most three codes an hour, however the ticket is replayed.
 func TestLegacyCodeGuessesAndMailAreBounded(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	verifyEmail(t, f.srv, f.user)
@@ -283,6 +286,7 @@ func TestLegacyCodeGuessesAndMailAreBounded(t *testing.T) {
 // An account with neither a factor nor a verified address cannot upgrade this way, and a
 // wrong password learns nothing more than at a normal sign-in.
 func TestLegacyUpgradeRefusals(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	openLegacyWindow(t, f.srv)
@@ -313,6 +317,7 @@ func TestLegacyUpgradeRefusals(t *testing.T) {
 // Legacy, upgraded, OPAQUE-only and unknown names all get a salt of the same shape, and the
 // same one each time, so the answer tells none of them apart (design §4.3 step 3).
 func TestLegacyAnswersAreUniform(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	native := newUser(t, f.store, "user")
@@ -348,6 +353,7 @@ func TestLegacyAnswersAreUniform(t *testing.T) {
 
 // A ticket from before a lockout asks for no factor and mails no code after it.
 func TestLegacyUpgradeHonoursALaterLockout(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	verifyEmail(t, f.srv, f.user)
@@ -362,6 +368,7 @@ func TestLegacyUpgradeHonoursALaterLockout(t *testing.T) {
 // The last attempt the lockout allows still upgrades with the right password: login/start's
 // own reservation must not lock it out at legacy/finish.
 func TestLegacyLastAllowedAttemptSucceeds(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	verifyEmail(t, f.srv, f.user)
@@ -381,6 +388,7 @@ func TestLegacyLastAllowedAttemptSucceeds(t *testing.T) {
 // account gets only a few an hour: whoever holds an old hash can't harvest them for later
 // offline guessing against the record.
 func TestLegacyFinishAnswersAreBoundedPerAccount(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	enrolTOTP(t, f) // a factor: each answer reaches the registration step
@@ -397,6 +405,7 @@ func TestLegacyFinishAnswersAreBoundedPerAccount(t *testing.T) {
 
 // An upgrade the window allowed at legacy/upgrade does not complete once it has closed.
 func TestLegacyUpgradeStopsWhenTheWindowCloses(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret := enrolTOTP(t, f)
@@ -420,6 +429,7 @@ func TestLegacyUpgradeStopsWhenTheWindowCloses(t *testing.T) {
 // credential, also through a handle from a refused (locked) start, both when the upgrade is
 // issued and when it commits. The reset record is never replaced.
 func TestLegacyProofAfterAResetCannotReplaceIt(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret := enrolTOTP(t, f)
@@ -506,6 +516,7 @@ func legacyFinish(t *testing.T, srv *Server, ip, handle string, salt *legacySalt
 // show the account lacks an OPAQUE credential: after a reset, finishing it once the lock has
 // lifted is still refused (H proven against a verifier some path failed to retire).
 func TestLegacyLockedStartHandleAfterAReset(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	enrolTOTP(t, f)
@@ -539,6 +550,7 @@ func TestLegacyLockedStartHandleAfterAReset(t *testing.T) {
 // A mailed code proves the verified address it went to: once the address changes (and so
 // loses its verification), the pending upgrade commits no credential and no session.
 func TestLegacyCodeEndsWhenTheAddressChanges(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	verifyEmail(t, f.srv, f.user)
@@ -573,6 +585,7 @@ func TestLegacyCodeEndsWhenTheAddressChanges(t *testing.T) {
 
 // legacy/finish answers an unknown, replayed or expired start handle as a wrong password.
 func TestLegacyFinishRefusesDeadHandles(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	enrolTOTP(t, f)

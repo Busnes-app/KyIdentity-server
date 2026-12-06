@@ -17,6 +17,7 @@ import (
 // pending account holder gets a new link, which ends the old one; every caller gets the
 // same answer at once, and the per-address and per-IP limits hold.
 func TestActivationResendOnlyForAPendingHolder(t *testing.T) {
+	t.Parallel()
 	// A deployment relay that accepts and then stalls: the answer must not wait for it.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -130,6 +131,7 @@ func TestActivationResendOnlyForAPendingHolder(t *testing.T) {
 
 // A single-tenant install has no such route.
 func TestActivationResendIsMultiTenantOnly(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	if rr := anonPost(t, srv, "/api/auth/activation/resend", map[string]string{"email": "a@example.test"}); rr.Code != http.StatusNotFound {

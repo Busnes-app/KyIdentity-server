@@ -138,6 +138,7 @@ func sqlText(e ast.Expr) (string, bool) {
 // is listed here with the reason it may not. Crude by design (the tenancy design's
 // "Isolation enforcement"): a listed declaration may hold a scoped and an unscoped text.
 func TestOrgSQLNamesOrgID(t *testing.T) {
+	t.Parallel()
 	units := orgSQLUnits(t)
 	for _, name := range slices.Sorted(maps.Keys(units)) {
 		if _, ok := orgSQLAllowlist[name]; ok {
@@ -374,6 +375,7 @@ var preOrgCallers = map[string]string{
 }
 
 func TestPreOrgCallers(t *testing.T) {
+	t.Parallel()
 	preOrg := map[string]bool{"PrincipalByID": true, "GetUserByUsername": true, "GetUserByEmail": true, "DefaultOrg": true, "HostedPasskeyHolder": true, "HostedPasskeyUser": true, "LoginSubject": true, "SignInSubject": true, "PrimaryFactsFor": true, "SessionSubject": true}
 	seen := map[string]bool{}
 	fset := token.NewFileSet()

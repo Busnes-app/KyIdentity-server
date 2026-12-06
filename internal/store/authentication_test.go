@@ -9,6 +9,7 @@ import (
 )
 
 func TestAuthenticationEvidenceMigration(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	s, err := New(path)
@@ -90,6 +91,7 @@ func TestAuthenticationEvidenceMigration(t *testing.T) {
 // Parallel reservations on one token never grant more than maxAttempts, and spent or
 // exhausted tokens grant none.
 func TestReserveMFAAttemptIsAtomic(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	user := createTestUser(t, s)

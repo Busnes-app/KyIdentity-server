@@ -5,6 +5,7 @@ import "testing"
 // Issue #108: the credential export names the administrator the setup owns, found by
 // ID. A username that has since moved to another account must never select that account.
 func TestInstallerSetupAdministratorFollowsOwnership(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()

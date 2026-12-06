@@ -9,6 +9,7 @@ import (
 // Each mutation that takes an audit row must leave nothing behind when that row cannot be
 // written: the change and the record of who made it commit together or not at all.
 func TestMutationsRollBackWhenTheirAuditCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		mutate func(s *Store, u *User, audit *AuditEvent) error
 		intact func(s *Store, u *User) bool
@@ -94,6 +95,7 @@ func TestMutationsRollBackWhenTheirAuditCannotBeWritten(t *testing.T) {
 
 // Only a real uniqueness clash is a conflict; the handler answers 409 on this and nothing else.
 func TestCreateUserClashIsUserConflict(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	dup := &User{ID: "u2", Username: u.Username, Email: "other@example.test", PasswordHash: "x", Role: "user", Status: "active"}
 	if err := s.DefaultOrg().CreateUserWithSyncEvents(dup, nil); !errors.Is(err, ErrUserConflict) {

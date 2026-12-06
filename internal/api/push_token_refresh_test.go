@@ -40,6 +40,7 @@ func signPushTarget(t *testing.T, key *ecdsa.PrivateKey, issuer, deviceID string
 }
 
 func TestNativeDeviceCanRefreshRotatedPushTokenOnce(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -125,6 +126,7 @@ func TestNativeDeviceCanRefreshRotatedPushTokenOnce(t *testing.T) {
 
 // A device moves from FCM to UnifiedPush with a v2 refresh; the keys are signed with the endpoint.
 func TestNativeDeviceRefreshSwitchesToUnifiedPush(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -227,6 +229,7 @@ func TestNativeDeviceRefreshSwitchesToUnifiedPush(t *testing.T) {
 
 // A linux device refreshes to ubuntupush; fcm is refused for it, and ubuntupush for android.
 func TestNativeDeviceRefreshUbuntuPushIsLinuxOnly(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 

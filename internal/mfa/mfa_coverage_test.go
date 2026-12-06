@@ -36,6 +36,7 @@ func covChallengeStatus(t *testing.T, db *store.Store, id string) string {
 
 // A response for a challenge id the server never issued must fail, not approve.
 func TestRespondPushChallengeUnknownChallenge(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	dev := pairSigningDevice(t, db, user.ID, "phone")
@@ -49,6 +50,7 @@ func TestRespondPushChallengeUnknownChallenge(t *testing.T) {
 // A correctly signed approval that arrives after expiry must be refused, and the
 // challenge recorded as expired so a later poll cannot complete the login.
 func TestRespondPushChallengeExpiredIsRefusedAndMarkedExpired(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	dev := pairSigningDevice(t, db, user.ID, "phone")
@@ -65,6 +67,7 @@ func TestRespondPushChallengeExpiredIsRefusedAndMarkedExpired(t *testing.T) {
 
 // A replayed approval for a challenge already denied must not flip it to approved.
 func TestRespondPushChallengeSettledChallengeIsNotReopened(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	dev := pairSigningDevice(t, db, user.ID, "phone")
@@ -90,6 +93,7 @@ func TestRespondPushChallengeSettledChallengeIsNotReopened(t *testing.T) {
 // An approval signed with the right digits but the wrong selection denies the challenge:
 // picking a decoy is how a user signals the login is not theirs.
 func TestRespondPushChallengeWrongDigitsDenies(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	dev := pairSigningDevice(t, db, user.ID, "phone")
@@ -107,6 +111,7 @@ func TestRespondPushChallengeWrongDigitsDenies(t *testing.T) {
 // Another user's device, even one signing correctly with its own key, cannot answer this
 // user's challenge; nor can a device id that does not exist.
 func TestRespondPushChallengeRefusesForeignOrUnknownDevice(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	pairSigningDevice(t, db, user.ID, "own-phone")
@@ -128,6 +133,7 @@ func TestRespondPushChallengeRefusesForeignOrUnknownDevice(t *testing.T) {
 
 // A store failure while loading the challenge surfaces as an error, never as an approval.
 func TestRespondAndCheckPushChallengeStoreFailure(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	dev := pairSigningDevice(t, db, user.ID, "phone")
@@ -146,6 +152,7 @@ func TestRespondAndCheckPushChallengeStoreFailure(t *testing.T) {
 // Polling a lapsed challenge reports expired and persists it, so the browser stops waiting;
 // an unknown id is an error rather than an empty "pending".
 func TestCheckPushChallengeExpiryAndUnknown(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	ch := covStoreChallenge(t, db, user.ID, "pending", time.Now().Add(-time.Second))
@@ -170,6 +177,7 @@ func TestCheckPushChallengeExpiryAndUnknown(t *testing.T) {
 // TOTP verification refuses a user who never enrolled, a secret sealed under another
 // server key, and a wrong code, without spending anything.
 func TestVerifyUserTOTPRefusals(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 
@@ -212,6 +220,7 @@ func TestVerifyUserTOTPRefusals(t *testing.T) {
 // An empty issuer falls back to KyIdentity in the otpauth URL, and an undecodable secret
 // never validates a code.
 func TestTOTPSecretDefaultIssuerAndBadSecret(t *testing.T) {
+	t.Parallel()
 	e, _, _, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	secret, uri, err := e.GenerateTOTPSecret("bob smith", "")
@@ -229,6 +238,7 @@ func TestTOTPSecretDefaultIssuerAndBadSecret(t *testing.T) {
 // Every write the engine makes reports a store failure instead of returning credentials
 // that were never persisted.
 func TestEngineWritesFailOnClosedStore(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	_ = db.Close()
@@ -266,6 +276,7 @@ func TestEngineWritesFailOnClosedStore(t *testing.T) {
 
 // ValidateMFAToken rejects empty and oversized tokens before any lookup, and an unknown one.
 func TestValidateMFATokenRejectsMalformed(t *testing.T) {
+	t.Parallel()
 	e, _, _, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	for name, raw := range map[string]string{"empty": "", "oversized": strings.Repeat("a", 257), "unknown": "deadbeef"} {
@@ -278,6 +289,7 @@ func TestValidateMFATokenRejectsMalformed(t *testing.T) {
 // Once a token has spent MaxMFAAttempts, the engine reports ErrMFAAttemptsExhausted rather
 // than a zero count a caller could mistake for success.
 func TestReserveMFAAttemptReportsExhaustion(t *testing.T) {
+	t.Parallel()
 	e, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	raw, err := e.IssueMFAToken(user.ID, "", time.Now().UTC())
@@ -301,6 +313,7 @@ func TestReserveMFAAttemptReportsExhaustion(t *testing.T) {
 // Pairing needs a token, or a PIN together with the user it was issued to; and an
 // unnamed device gets the default name.
 func TestRegisterNativeDevicePairingInputs(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	_, pub := signingKey(t)
@@ -335,6 +348,7 @@ func TestRegisterNativeDevicePairingInputs(t *testing.T) {
 
 // A push target that smuggles a line break into its keys is refused at validation.
 func TestValidatePushTargetRefusesLineBreakInKeys(t *testing.T) {
+	t.Parallel()
 	rk := newReceiver(t)
 	if _, err := ValidatePushTarget("ubuntupush", "tok", rk.p256dh+"\n", rk.a64); !errors.Is(err, errInvalidPushTarget) {
 		t.Fatalf("p256dh with newline: %v", err)
@@ -350,6 +364,7 @@ func TestValidatePushTargetRefusesLineBreakInKeys(t *testing.T) {
 // A send failure that is not a stale token leaves the device's push target in place:
 // a transient outage must not unpair the authenticator.
 func TestDispatchKeepsPushTargetOnTransientFailure(t *testing.T) {
+	t.Parallel()
 	e, db, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	_, pub := signingKey(t)

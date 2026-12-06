@@ -16,6 +16,7 @@ func installerSuiteFixture() InstallerSetup {
 }
 
 func TestInstallerSuiteConnectorExtensionAndReadonlyResume(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerSuiteFixture()
@@ -80,6 +81,7 @@ func TestInstallerSuiteConnectorExtensionAndReadonlyResume(t *testing.T) {
 }
 
 func TestInstallerSuiteConnectorRefusesDriftAndRollsBack(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"audit", "secret", "protocol", "hold", "endpoint", "groups", "foreign", "intent", "key"} {
 		t.Run(cause, func(t *testing.T) {
 			s, close := setupTestStore(t)

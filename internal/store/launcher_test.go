@@ -12,6 +12,7 @@ func launcherEvent() *AuditEvent {
 }
 
 func TestLauncherColumnsMigrate(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, close := setupTestStore(t)
 	defer close()
@@ -39,6 +40,7 @@ func TestLauncherColumnsMigrate(t *testing.T) {
 }
 
 func TestSetInstallerLauncherSettings(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -83,6 +85,7 @@ func TestSetInstallerLauncherSettings(t *testing.T) {
 }
 
 func TestLauncherAdminClientsFallsBackToGlobalAdmin(t *testing.T) {
+	t.Parallel()
 	s, u, _ := appAccessFixture(t)
 	admin := &User{ID: uuid.NewString(), Username: "boss", Email: "boss@x.test", Role: "admin", Status: "active"}
 	if err := s.DefaultOrg().CreateUser(admin); err != nil {

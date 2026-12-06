@@ -64,6 +64,7 @@ func suiteErased(t *testing.T, srv *Server, client, secret, query string) []stor
 
 // A single-tenant install has no button and no erased list.
 func TestSingleTenantHasNoErase(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	u, cookie := eraseMember(t, srv, db, db.DefaultOrg().ID(), "solo")
@@ -83,6 +84,7 @@ func TestSingleTenantHasNoErase(t *testing.T) {
 
 // A member erases only themselves; each refusal changes nothing; apps see the subject.
 func TestEraseMemberOverHTTP(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
 	holder, _ := eraseMember(t, srv, db, orgA, "a-holder")
@@ -148,6 +150,7 @@ func jsonInt(n int64) string { b, _ := json.Marshal(n); return string(b) }
 // The holder with members schedules the org's deletion, which nobody can resume; a holder
 // alone deletes it now. Neither reaches another org.
 func TestEraseHolderOverHTTP(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
 	holderA, cookieA := eraseMember(t, srv, db, orgA, "a-holder")
@@ -197,6 +200,7 @@ func TestEraseHolderOverHTTP(t *testing.T) {
 }
 
 func TestEraseConfirmsTheMailboxAddress(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, _, cleanup := multiSuite(t)
 	defer cleanup()
 	holder, _ := eraseMember(t, srv, db, orgA, "a-holder")
@@ -220,6 +224,7 @@ func TestEraseConfirmsTheMailboxAddress(t *testing.T) {
 
 // A refusal from the store commits nothing, and is audited with its reason.
 func TestEraseRefusalIsAudited(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, cleanup := multiSuite(t)
 	defer cleanup()
 	staff, err := store.CreateOrgForTest(db, "staff")

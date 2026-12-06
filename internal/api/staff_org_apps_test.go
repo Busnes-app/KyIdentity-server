@@ -57,6 +57,7 @@ func signInToApp(t *testing.T, srv *Server, client, redirect, session string) (m
 // administrator enables an app for it here. Nobody else can, no other org is reachable,
 // and each change is audited with it. Then a staff kypost.admin signs in to KyPost.
 func TestStaffOrgApps(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -151,6 +152,7 @@ func TestStaffOrgApps(t *testing.T) {
 
 // A single-tenant install has no staff org: its default org already has every app.
 func TestStaffOrgAppsSingleTenant(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	if err := db.CreateOAuthClient(&store.OAuthClient{ID: "kypost", ClientName: "KyPost", ClientType: "public", RedirectURIsJSON: `["https://m/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {

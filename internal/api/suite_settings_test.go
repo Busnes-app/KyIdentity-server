@@ -27,6 +27,7 @@ func readAppearance(t *testing.T, srv *Server) string {
 // The default theme is public (no cookie, no client), set by an administrator with an
 // audit row, and only to IDs the ky-ui catalog defines.
 func TestSuiteDefaultTheme(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -54,6 +55,7 @@ func TestSuiteDefaultTheme(t *testing.T) {
 
 // The mail domains are validated, step-up protected, audited and reach suite apps only.
 func TestSuiteEmailDomains(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -102,6 +104,7 @@ func TestSuiteEmailDomains(t *testing.T) {
 
 // Only global administrators write either setting; helpdesk and auditors read.
 func TestSuiteSettingsNeedAdministrator(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newSession(t, db, newUser(t, db, "user"), time.Now().UTC().Add(time.Hour))

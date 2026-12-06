@@ -34,6 +34,7 @@ var takesID = regexp.MustCompile(`\{(principal|userId)\}|/(users|groups|access-r
 // and must answer exactly as a missing ID does, changing nothing in B and writing nothing in
 // B's log. Every admin route refuses A's account holder and member as it refuses a non-admin.
 func TestCrossOrgMatrix(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -354,6 +355,7 @@ func crossOrgApps(t *testing.T, db *store.Store, orgB store.OrgID, userB *store.
 // global administrator passes it, whatever the delegation; an org route keeps today's
 // permissions. Single-tenant installs keep today's matrix (TestPermissionMatrixCoversEveryAdminRoute).
 func TestPlatformRoutesNeedAnAdministrator(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)

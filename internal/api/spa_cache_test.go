@@ -10,6 +10,7 @@ import (
 // opened after an upgrade then loads the new build. Hashed assets keep their caching, and
 // the fallback under /oauth/ keeps the middleware's no-store.
 func TestEntryDocumentRevalidatesAndAssetsKeepCaching(t *testing.T) {
+	t.Parallel()
 	s, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	s.staticFS = fstest.MapFS{

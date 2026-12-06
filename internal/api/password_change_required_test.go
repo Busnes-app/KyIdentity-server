@@ -22,6 +22,7 @@ import (
 // sign-in, admin API or unrelated grant is reachable until the change, which clears the
 // flag, ends every other session and is audited.
 func TestPasswordChangeRequiredRestrictsTheSessionUntilChanged(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	adminCookie := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -108,6 +109,7 @@ func TestPasswordChangeRequiredRestrictsTheSessionUntilChanged(t *testing.T) {
 // flagged account on its own, so a session or token minted before the flag was set
 // (an upgraded install) cannot reach an app either.
 func TestPasswordChangeRequiredGatesIssuedTokens(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "admin")
@@ -149,6 +151,7 @@ func TestPasswordChangeRequiredGatesIssuedTokens(t *testing.T) {
 // second copy of it. Only this request's own grant counts: none, one for another route, user
 // or session, and a bare handler call without one are all refused.
 func TestPasswordChangeTakesItsOwnGrantAsProof(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	adminCookie := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))

@@ -9,6 +9,7 @@ import (
 )
 
 func TestKeyringXwingUpgradePreservesDurableEnvelopes(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	o := s.DefaultOrg()
 	login := keyringTestSession(t, s, u.ID)

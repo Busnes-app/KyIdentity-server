@@ -43,6 +43,7 @@ func findGroup(groups []wireGroup, id string) *wireGroup {
 // TestSuiteGroupLifecycle walks create, rename, add, remove, disable, re-enable, app off
 // and delete through the admin API and the wire every app polls.
 func TestSuiteGroupLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	createClient(t, db, "kydrive", "confidential", crypto.HashSHA256("drive-secret"), "", "https://drive.example.test/cb")
@@ -167,6 +168,7 @@ func TestSuiteGroupLifecycle(t *testing.T) {
 }
 
 func TestSuiteGroupRefusals(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

@@ -9,6 +9,7 @@ import (
 )
 
 func TestAppAuthenticationEvidence(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
 	old, recent, future := now.Add(-2*time.Hour), now.Add(-30*time.Second), now.Add(time.Second)
 	for _, tt := range []struct {
@@ -37,6 +38,7 @@ func TestAppAuthenticationEvidence(t *testing.T) {
 }
 
 func TestAppAuthenticationRevocationAndRollback(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -109,6 +111,7 @@ func TestAppAuthenticationRevocationAndRollback(t *testing.T) {
 }
 
 func TestAppAuthenticationFinalCodeCheck(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -157,6 +160,7 @@ func TestAppAuthenticationFinalCodeCheck(t *testing.T) {
 }
 
 func TestAppAuthenticationExchangeRace(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -192,6 +196,7 @@ func TestAppAuthenticationExchangeRace(t *testing.T) {
 }
 
 func TestAppAuthenticationUpgradeAndLinks(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
@@ -281,6 +286,7 @@ func TestAppAuthenticationUpgradeAndLinks(t *testing.T) {
 
 // Unlinking copies each grant with its end date: a seven-day grant stays seven days.
 func TestUnlinkKeepsGrantEndDates(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.CreateApplication(&Application{ID: "launcher", Name: "Card", URL: "https://example.com", Enabled: true}, nil); err != nil {
 		t.Fatal(err)

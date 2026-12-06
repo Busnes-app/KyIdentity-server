@@ -9,6 +9,7 @@ import (
 )
 
 func TestAuthorizationInteractionAtomicity(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "all_active_users", true, a.Revision, nil); err != nil {
 		t.Fatal(err)
@@ -86,6 +87,7 @@ func TestAuthorizationInteractionAtomicity(t *testing.T) {
 }
 
 func TestAuthorizationCodeMaximumAgeAtRegistration(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "all_active_users", true, a.Revision, nil); err != nil {
 		t.Fatal(err)
@@ -114,6 +116,7 @@ func TestAuthorizationCodeMaximumAgeAtRegistration(t *testing.T) {
 }
 
 func TestAuthorizationInteractionCapacityAndMigration(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, _, _ := appAccessFixture(t)
 	now := time.Now().UTC()
@@ -141,6 +144,7 @@ func TestAuthorizationInteractionCapacityAndMigration(t *testing.T) {
 }
 
 func TestAuthorizationInteractionEvictsOnlyAnonymousPending(t *testing.T) {
+	t.Parallel()
 	s, _, _ := appAccessFixture(t)
 	now := time.Now().UTC()
 	tx, err := s.db.Begin()
@@ -187,6 +191,7 @@ func TestAuthorizationInteractionEvictsOnlyAnonymousPending(t *testing.T) {
 }
 
 func TestCompletedLoginCannotCreateDisabledUserSession(t *testing.T) {
+	t.Parallel()
 	s, u, _ := appAccessFixture(t)
 	if _, err := s.db.Exec(`UPDATE users SET status='disabled' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)
@@ -202,6 +207,7 @@ func TestCompletedLoginCannotCreateDisabledUserSession(t *testing.T) {
 }
 
 func TestAuthorizationInteractionCapacityPerAccount(t *testing.T) {
+	t.Parallel()
 	s, u, _ := appAccessFixture(t)
 	now := time.Now().UTC()
 	for n := range 11 {
@@ -231,6 +237,7 @@ func TestAuthorizationInteractionCapacityPerAccount(t *testing.T) {
 }
 
 func TestAuthorizationInteractionCapacityRepairsLegacyAccountFlood(t *testing.T) {
+	t.Parallel()
 	s, u, _ := appAccessFixture(t)
 	now := time.Now().UTC()
 	_, err := s.db.Exec(`WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<9999)
@@ -250,6 +257,7 @@ func TestAuthorizationInteractionCapacityRepairsLegacyAccountFlood(t *testing.T)
 }
 
 func TestAuthorizationInteractionCapacityMigrationOwnsCompletedRequests(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, u, _ := appAccessFixture(t)
 	now := time.Now().UTC()
@@ -271,6 +279,7 @@ func TestAuthorizationInteractionCapacityMigrationOwnsCompletedRequests(t *testi
 // prompt=login or max_age from a signed-in browser renews that session rather than
 // leaving it running, with the apps signed in under it, behind a new one.
 func TestReauthenticationRenewsTheOriginalSession(t *testing.T) {
+	t.Parallel()
 	s, u, _ := appAccessFixture(t)
 	now := time.Now().UTC()
 	if err := s.CreateAuthorizationInteraction(&AuthorizationInteraction{Hash: "again", BrowserHash: "browser", UserID: u.ID, OriginalSessionID: "session", CreatedAt: now, ExpiresAt: now.Add(time.Minute), Request: "client_id=client"}); err != nil {

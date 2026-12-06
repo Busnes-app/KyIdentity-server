@@ -114,6 +114,7 @@ func claimAll(t *testing.T, stores []*Store, claim func(s *Store) ([]string, err
 }
 
 func TestProofSyncEventsAreClaimedOnce(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	for _, system := range []string{"alpha", "beta"} {
@@ -139,6 +140,7 @@ func TestProofSyncEventsAreClaimedOnce(t *testing.T) {
 }
 
 func TestProofReconcileJobsAreClaimedOnce(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	for i := range 10 {
@@ -162,6 +164,7 @@ func TestProofReconcileJobsAreClaimedOnce(t *testing.T) {
 
 // One delivery in flight per client, and no delivery twice.
 func TestProofLogoutDeliveriesAreClaimedOnce(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -201,6 +204,7 @@ func TestProofLogoutDeliveriesAreClaimedOnce(t *testing.T) {
 }
 
 func TestProofAuthorizationCodeIsSpentOnce(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -213,6 +217,7 @@ func TestProofAuthorizationCodeIsSpentOnce(t *testing.T) {
 }
 
 func TestProofMFATokenIsSpentOnce(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if err := s.CreateMFAToken(&MFAToken{ID: "tok", UserID: u.ID, TokenHash: "h", ExpiresAt: time.Now().UTC().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
@@ -224,6 +229,7 @@ func TestProofMFATokenIsSpentOnce(t *testing.T) {
 }
 
 func TestProofRecoveryCodeIsSpentOnce(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if err := s.ReplaceRecoveryCodes(u.ID, []RecoveryCode{{ID: "rc", UserID: u.ID, CodeHash: "hmac:code"}}, nil); err != nil {
 		t.Fatal(err)
@@ -235,6 +241,7 @@ func TestProofRecoveryCodeIsSpentOnce(t *testing.T) {
 }
 
 func TestProofTOTPStepIsAcceptedOnce(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if err := s.SetMFAMethod(&MFAMethod{ID: "totp", UserID: u.ID, MethodType: "totp", EncryptedSecret: "x"}, nil); err != nil {
 		t.Fatal(err)
@@ -246,6 +253,7 @@ func TestProofTOTPStepIsAcceptedOnce(t *testing.T) {
 }
 
 func TestProofPairingTokenEnrolsOneDevice(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	livePairingTokens(t, s, u.ID, "pin")
 	exactlyOne(t, "pairing token", race(replicasOf(t, s, proofHandles), proofPerHandle, func(i int, s *Store) once {
@@ -260,6 +268,7 @@ func TestProofPairingTokenEnrolsOneDevice(t *testing.T) {
 }
 
 func TestProofAccountTokenIsRedeemedOnce(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := &User{ID: uuid.NewString(), Username: "invited", DisplayName: "invited", Email: "invited@example.test", Role: "user", Status: "disabled", Pending: true}
@@ -280,6 +289,7 @@ func TestProofAccountTokenIsRedeemedOnce(t *testing.T) {
 }
 
 func TestProofRefreshTokenRotatesOnce(t *testing.T) {
+	t.Parallel()
 	s, _, _ := refreshFixture(t, time.Hour, 24*time.Hour)
 	exactlyOne(t, "refresh rotation", race(replicasOf(t, s, proofHandles), proofPerHandle, func(i int, s *Store) once {
 		_, err := s.RotateRefreshToken("rt1", "client", fmt.Sprintf("rt2-%d", i), refreshAccess(fmt.Sprintf("at-%d", i)))
@@ -294,6 +304,7 @@ func TestProofRefreshTokenRotatesOnce(t *testing.T) {
 }
 
 func TestProofDeviceSignOnJTIIsAcceptedOnce(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	exactlyOne(t, "device sign-on jti", race(replicasOf(t, s, proofHandles), proofPerHandle, func(_ int, s *Store) once {
@@ -303,6 +314,7 @@ func TestProofDeviceSignOnJTIIsAcceptedOnce(t *testing.T) {
 }
 
 func TestProofOneLiveLoginPushPerUser(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	exactlyOne(t, "login push", race(replicasOf(t, s, proofHandles), proofPerHandle, func(i int, s *Store) once {
 		ok, err := s.CreateLoginPushChallenge(&MFAChallenge{ID: fmt.Sprintf("push-%d", i), UserID: u.ID, MethodType: "push", MatchDigits: "42", DecoyDigitsJSON: "[]", Status: "pending", Purpose: "login", ExpiresAt: time.Now().UTC().Add(time.Minute), CreatedAt: time.Now().UTC()})
@@ -313,6 +325,7 @@ func TestProofOneLiveLoginPushPerUser(t *testing.T) {
 // Names differing only in ASCII case collide; names differing only in non-ASCII case are
 // different names, on both backends (SQLite NOCASE folds ASCII letters only).
 func TestProofNamesCollideOnASCIICaseOnly(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	stores := replicasOf(t, s, proofHandles)
@@ -351,6 +364,7 @@ func TestProofNamesCollideOnASCIICaseOnly(t *testing.T) {
 
 // Concurrent demotions and deletions never leave zero administrators.
 func TestProofLastAdministratorSurvivesConcurrentRemovals(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	stores := replicasOf(t, s, proofHandles)

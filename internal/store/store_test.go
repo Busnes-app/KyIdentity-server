@@ -40,6 +40,7 @@ func createTestUserNamed(t *testing.T, s *Store, username string) *User {
 }
 
 func TestDeleteUserWithSyncEventsMigratesLegacyForeignKey(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	legacy, err := sql.Open("sqlite", path)
@@ -118,6 +119,7 @@ func TestDeleteUserWithSyncEventsMigratesLegacyForeignKey(t *testing.T) {
 }
 
 func TestUpdateUserWithSyncEventsPreservesLastAdmin(t *testing.T) {
+	t.Parallel()
 	s, err := NewTest(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +136,7 @@ func TestUpdateUserWithSyncEventsPreservesLastAdmin(t *testing.T) {
 }
 
 func TestIdleSessionIsRejectedBeforeAbsoluteExpiry(t *testing.T) {
+	t.Parallel()
 	s, err := NewTest(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -159,6 +162,7 @@ func TestIdleSessionIsRejectedBeforeAbsoluteExpiry(t *testing.T) {
 }
 
 func TestLegacyDevicePairingTokensAreRebuiltWithoutPlaintextPINs(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	legacy, err := sql.Open("sqlite", path)
@@ -194,6 +198,7 @@ func TestLegacyDevicePairingTokensAreRebuiltWithoutPlaintextPINs(t *testing.T) {
 }
 
 func TestNativeDevicePushTokenReplayStateMigrates(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy-native-device.db")
 	legacy, err := sql.Open("sqlite", path)
@@ -228,6 +233,7 @@ func TestNativeDevicePushTokenReplayStateMigrates(t *testing.T) {
 }
 
 func TestListAuditEventsPagination(t *testing.T) {
+	t.Parallel()
 	s, err := NewTest(filepath.Join(t.TempDir(), "audit_test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -285,6 +291,7 @@ func TestListAuditEventsPagination(t *testing.T) {
 }
 
 func TestOAuthClientLauncherMetadataMigrates(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy-oauth-client.db")
 	legacy, err := sql.Open("sqlite", path)
@@ -348,6 +355,7 @@ func TestOAuthClientLauncherMetadataMigrates(t *testing.T) {
 }
 
 func TestWebAuthnChallengeIsSingleUse(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 
@@ -377,6 +385,7 @@ func TestWebAuthnChallengeIsSingleUse(t *testing.T) {
 }
 
 func TestWebAuthnChallengeRejectsWrongPurposeUserAndExpiry(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 
@@ -409,6 +418,7 @@ func TestWebAuthnChallengeRejectsWrongPurposeUserAndExpiry(t *testing.T) {
 }
 
 func TestWebAuthnCredentialLifecycle(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 
@@ -462,6 +472,7 @@ func TestWebAuthnCredentialLifecycle(t *testing.T) {
 }
 
 func TestMFAWipesRemovePasskeys(t *testing.T) {
+	t.Parallel()
 	// An administrator resetting MFA, and a user replacing their factors, must both strip
 	// passkeys. A passkey that survives a reset is an attacker-planted factor that outlives
 	// the response to the incident that triggered the reset.
@@ -499,6 +510,7 @@ func TestMFAWipesRemovePasskeys(t *testing.T) {
 }
 
 func TestDeviceSignOnColumnsMigrate(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	legacy, err := sql.Open("sqlite", path)
@@ -547,6 +559,7 @@ func TestDeviceSignOnColumnsMigrate(t *testing.T) {
 }
 
 func TestSignOnFlagsRoundTrip(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -575,6 +588,7 @@ func TestSignOnFlagsRoundTrip(t *testing.T) {
 }
 
 func TestConsumeDeviceSignOnJTIIsSingleUse(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(5 * time.Minute)
@@ -602,6 +616,7 @@ func TestConsumeDeviceSignOnJTIIsSingleUse(t *testing.T) {
 }
 
 func TestAttestationColumnsMigrateAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -655,6 +670,7 @@ func TestAttestationColumnsMigrateAndRoundTrip(t *testing.T) {
 }
 
 func TestAttestationWritesAreBoundToTheGradedKey(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -685,6 +701,7 @@ func TestAttestationWritesAreBoundToTheGradedKey(t *testing.T) {
 }
 
 func TestRecordIssuedTokenChecksAttestedLevel(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -713,6 +730,7 @@ func TestRecordIssuedTokenChecksAttestedLevel(t *testing.T) {
 
 // A stale report about an old target must not wipe the one a refresh just stored.
 func TestClearPushTokenSparesARefreshedTarget(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone",
 		PushTransport: PushTransportUnifiedPush, PushToken: "https://push.example.net/old", PushP256dh: "k", PushAuth: "a"}
@@ -740,6 +758,7 @@ func TestClearPushTokenSparesARefreshedTarget(t *testing.T) {
 
 // A refresh that keeps the endpoint but rotates its keys is not undone by a report about the old keys.
 func TestClearPushTokenSparesRotatedKeys(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone",
 		PushTransport: PushTransportUnifiedPush, PushToken: "https://push.example.net/up", PushP256dh: "k", PushAuth: "a"}
@@ -761,6 +780,7 @@ func TestClearPushTokenSparesRotatedKeys(t *testing.T) {
 // A database from before linux devices has the narrow CHECKs and a view over native_devices.
 // The migration widens them and keeps every row, column and the view.
 func TestNativeDeviceCHECKsWidenForLinux(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "pre-linux.db")
 	s, err := NewTest(path)

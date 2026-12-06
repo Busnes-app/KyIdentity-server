@@ -25,6 +25,7 @@ func exportOnly(t *testing.T, s *Store, sess *Session) bool {
 // Who may sign in while an org is not active: only the export-only exception, and only
 // as an export-only session.
 func TestExportOnlySessions(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	// Billing scheduled this one: the holder exports, nobody else signs in.
@@ -79,6 +80,7 @@ func TestExportOnlySessions(t *testing.T) {
 // A grant from a full session of an org that stopped being active is refused at every
 // choke point: a new code, a new token, and a check of a token already issued.
 func TestGrantsNeedAnActiveOrgOrExportOnly(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	erasureOrg(t, s, "home", map[string]string{"kid": "active"})
@@ -131,6 +133,7 @@ func TestGrantsNeedAnActiveOrgOrExportOnly(t *testing.T) {
 
 // A session that was export-only is whole again once billing resumes its org.
 func TestExportOnlyEndsWhenTheOrgResumes(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	erasureOrg(t, s, "billed", map[string]string{"kid": "active"})

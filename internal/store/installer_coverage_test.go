@@ -15,6 +15,7 @@ func installerState(t *testing.T, s *Store) [4]int {
 // out-of-band change to an owned account, client, assignment or role makes both the
 // rerun and --check fail with a precise reason, writing nothing.
 func TestInstallerSetupRefusesManagedDrift(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		configure func(*InstallerSetup)
 		drift     string
@@ -75,6 +76,7 @@ func roles(admin, everyday string) func(*InstallerSetup) {
 // account and writes nothing; a foreign account holding the owned username is refused
 // rather than adopted.
 func TestInstallerSetupCheckAndForeignAccount(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -96,6 +98,7 @@ func TestInstallerSetupCheckAndForeignAccount(t *testing.T) {
 // Guards a client added to a setup after its accounts: --check names the client as not
 // configured, while the apply creates it.
 func TestInstallerSetupCheckNamesMissingClient(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -121,6 +124,7 @@ func TestInstallerSetupCheckNamesMissingClient(t *testing.T) {
 // malformed contract, a second owned administrator or no owned administrator all refuse
 // rather than guessing an account.
 func TestInstallerSetupAdministratorRefusesTamperedOwnership(t *testing.T) {
+	t.Parallel()
 	for name, tamper := range map[string]struct{ q, reason string }{
 		"malformed":   {`UPDATE installer_setup_resources SET contract='not json' WHERE kind='user' AND name='owner-admin'`, "malformed"},
 		"two admins":  {`UPDATE installer_setup_resources SET contract='["owner","owner@example.test","admin"]' WHERE kind='user' AND name='owner'`, "more than one administrator"},

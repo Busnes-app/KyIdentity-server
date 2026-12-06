@@ -25,6 +25,7 @@ func iosEvidence(t *testing.T, ca *appattesttest.CA, req *NativeDeviceRegisterRe
 }
 
 func TestAppAttestClientDataMatchesKyAuthIOS(t *testing.T) {
+	t.Parallel()
 	tok := &NativeDeviceRegisterRequest{PairingToken: "abc", PublicKey: "MFkw+/=="}
 	if got := string(AppAttestClientData(tok)); got != "kyidentity-appattest-v1|abc|MFkw+/==" {
 		t.Fatal(got)
@@ -36,6 +37,7 @@ func TestAppAttestClientDataMatchesKyAuthIOS(t *testing.T) {
 }
 
 func TestRegisterIOSWithAppAttest(t *testing.T) {
+	t.Parallel()
 	engine, dbStore, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	ca := appattesttest.NewCA(t)
@@ -63,6 +65,7 @@ func TestRegisterIOSWithAppAttest(t *testing.T) {
 }
 
 func TestRegisterIOSAppAttestBoundToPublicKey(t *testing.T) {
+	t.Parallel()
 	engine, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	ca := appattesttest.NewCA(t)
@@ -80,6 +83,7 @@ func TestRegisterIOSAppAttestBoundToPublicKey(t *testing.T) {
 }
 
 func TestRegisterIOSGarbageAppAttestStillPairs(t *testing.T) {
+	t.Parallel()
 	engine, dbStore, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	v, err := appattest.NewVerifier([]string{testAppID}, false)
@@ -104,6 +108,7 @@ func TestRegisterIOSGarbageAppAttestStillPairs(t *testing.T) {
 }
 
 func TestRegisterIOSWithoutAppAttestOrVerifierIsNone(t *testing.T) {
+	t.Parallel()
 	engine, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	ca := appattesttest.NewCA(t)
@@ -124,6 +129,7 @@ func TestRegisterIOSWithoutAppAttestOrVerifierIsNone(t *testing.T) {
 }
 
 func TestRegisterAndroidIgnoresAppAttest(t *testing.T) {
+	t.Parallel()
 	engine, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	ca := appattesttest.NewCA(t)
@@ -146,6 +152,7 @@ func TestRegisterAndroidIgnoresAppAttest(t *testing.T) {
 }
 
 func TestSweepSkipsAppAttestDevices(t *testing.T) {
+	t.Parallel()
 	engine, dbStore, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	dev := &store.NativeDevice{ID: "ios", UserID: user.ID, DeviceName: "ios", DeviceIdentifier: "ios", Platform: "ios", PublicKey: "pk", IsMFAApprover: true}
@@ -166,6 +173,7 @@ func TestSweepSkipsAppAttestDevices(t *testing.T) {
 
 // The audit row keeps the fixed classification, never the error's detail.
 func TestRegisterIOSDevelopmentEvidenceRefusedWithClassifiedReason(t *testing.T) {
+	t.Parallel()
 	engine, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	ca := appattesttest.NewCA(t)
@@ -186,6 +194,7 @@ func TestRegisterIOSDevelopmentEvidenceRefusedWithClassifiedReason(t *testing.T)
 }
 
 func TestRefusedAppAttestLogsStructuredFields(t *testing.T) {
+	t.Parallel()
 	engine, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 	ca := appattesttest.NewCA(t)

@@ -15,6 +15,7 @@ import (
 )
 
 func TestStaffAuditByActorAndOrgLimits(t *testing.T) {
+	t.Parallel()
 	srv, db, customer, staff := staffCredentialOrgs(t)
 	other, err := store.CreateOrgForTest(db, "customer")
 	if err != nil {
@@ -108,6 +109,7 @@ func TestStaffAuditByActorAndOrgLimits(t *testing.T) {
 }
 
 func TestRestoreGenerationRejectsIncrementalCache(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, cleanup := multiSuite(t)
 	defer cleanup()
 	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
@@ -137,6 +139,7 @@ func TestRestoreGenerationRejectsIncrementalCache(t *testing.T) {
 }
 
 func TestPlatformOrgReportsAppUsage(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	code, out, body := ps.call(ps.billing, "POST", "/platform/v1/orgs", "usage-create", orgBody("usage", "usage@example.test", 1, `,"apps":{"kydrive":{"enabled":true}}`))
 	// App clients must exist before enabling them.
@@ -162,6 +165,7 @@ func TestPlatformOrgReportsAppUsage(t *testing.T) {
 }
 
 func TestHolderDirectoryExportOverHTTP(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	code, out, body := ps.call(ps.billing, "POST", "/platform/v1/orgs", "exp-create", orgBody("exp", "exp@example.test", 1, ""))
 	if code != 201 {
@@ -220,6 +224,7 @@ func TestHolderDirectoryExportOverHTTP(t *testing.T) {
 // A billing retry from after the capsule can have a higher revision than the restored
 // row. It still must not reopen a restored org without acknowledging this restore.
 func TestRestoreRefusesOldBillingResume(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("restore-resume", "restore-holder@example.test")
 	id := org["id"].(string)
@@ -248,6 +253,7 @@ func TestRestoreRefusesOldBillingResume(t *testing.T) {
 }
 
 func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	if err := ps.db.SetSetting(store.TenancySetting, "multi"); err != nil {
 		t.Fatal(err)

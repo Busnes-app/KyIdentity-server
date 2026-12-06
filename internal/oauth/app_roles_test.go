@@ -53,6 +53,7 @@ func stringList(v any) []string {
 // the global role only while the app keeps its legacy claim, and profile and email
 // claims only for the scopes granted. UserInfo says the same.
 func TestIDTokenCarriesOnlyThisAppsRoles(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	user := testUser(t, db)
@@ -124,6 +125,7 @@ func TestIDTokenCarriesOnlyThisAppsRoles(t *testing.T) {
 // A code issued before a role change is refused at exchange, and an unbounded mapping
 // set fails with an actionable error rather than a silently trimmed token.
 func TestRoleChangesBlockExchangeAndOversizedClaimsAreRefused(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	user := testUser(t, db)
@@ -165,6 +167,7 @@ func TestRoleChangesBlockExchangeAndOversizedClaimsAreRefused(t *testing.T) {
 // Modern per-app roles stay empty for an unassigned global admin. The separate
 // legacy role switch still supports clients that deliberately consume that claim.
 func TestGlobalAdminTokenRolesRequireAppAssignment(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	user := testUser(t, db)

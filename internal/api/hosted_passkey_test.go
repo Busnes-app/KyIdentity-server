@@ -53,6 +53,7 @@ func assertHostedOrgBlocksGrant(t *testing.T, ps *platformSuite, org, address st
 }
 
 func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	ps.noMail = true
 	const address = "trial@mail.example.test"

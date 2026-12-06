@@ -31,6 +31,7 @@ func readStepUpReply(t *testing.T, r *httptest.ResponseRecorder) stepUpReply {
 }
 
 func TestPasskeyStepUpProofAndCancellation(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	a := newTestAuthenticator(t, "c3RlcC11cC1rZXk")
@@ -110,6 +111,7 @@ func TestPasskeyStepUpProofAndCancellation(t *testing.T) {
 }
 
 func TestPushStepUpRequiresSignedApproval(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 	cookie := newSession(t, f.store, f.user, time.Now().UTC().Add(time.Hour))
@@ -162,6 +164,7 @@ func TestPushStepUpRequiresSignedApproval(t *testing.T) {
 }
 
 func TestRecoveryStepUpOnlyEnrollsReplacementFactor(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	a := newTestAuthenticator(t, "cmVjb3Zlcnkta2V5")
@@ -214,6 +217,7 @@ func TestRecoveryStepUpOnlyEnrollsReplacementFactor(t *testing.T) {
 }
 
 func TestStepUpGrantBindsExactTarget(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	token := f.grant(t, "DELETE /api/user/passkeys/one")
@@ -230,6 +234,7 @@ func TestStepUpGrantBindsExactTarget(t *testing.T) {
 }
 
 func TestTOTPStepUp(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret, _, err := f.srv.mfaEngine.GenerateTOTPSecret(f.user.Username, "test")
@@ -256,6 +261,7 @@ func TestTOTPStepUp(t *testing.T) {
 }
 
 func TestStepUpSupportsExistingClientIDsWithSpaces(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	f.user.Role = "admin"
@@ -271,6 +277,7 @@ func TestStepUpSupportsExistingClientIDsWithSpaces(t *testing.T) {
 }
 
 func TestStepUpAuditsDeniedAndPending(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"account_locked", "mfa_required", "challenge_issued"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, cleanup := newStepUpFixture(t)

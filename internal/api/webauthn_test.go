@@ -148,6 +148,7 @@ func anonPostFrom(t *testing.T, srv *Server, ip, path string, body any) *httptes
 }
 
 func TestPasskeyRegistrationRequiresStepUp(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -158,6 +159,7 @@ func TestPasskeyRegistrationRequiresStepUp(t *testing.T) {
 }
 
 func TestPasskeyRegistrationRoundTrip(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -231,6 +233,7 @@ func passkeyState(t *testing.T, srv *Server, id string) (own, signedIn bool) {
 }
 
 func TestPasskeyRegistrationRejectsForeignOrigin(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -287,6 +290,7 @@ func passwordLogin(t *testing.T, srv *Server, username, password string) string 
 }
 
 func TestLoginAdvertisesPasskeyMethod(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -350,6 +354,7 @@ func assertionFields(t *testing.T, srv *Server, mfaToken string, a *testAuthenti
 }
 
 func TestPasskeyLoginIssuesSession(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -380,6 +385,7 @@ func TestPasskeyLoginIssuesSession(t *testing.T) {
 }
 
 func TestPasskeyLoginRejectsForgedSignature(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -396,6 +402,7 @@ func TestPasskeyLoginRejectsForgedSignature(t *testing.T) {
 }
 
 func TestPasskeyAssertionIsSingleUse(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -414,6 +421,7 @@ func TestPasskeyAssertionIsSingleUse(t *testing.T) {
 }
 
 func TestPasskeyLoginRejectsAnotherUsersCredential(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -450,6 +458,7 @@ func TestPasskeyLoginRejectsAnotherUsersCredential(t *testing.T) {
 // the token itself becomes invalid once the budget is exhausted, and every subsequent
 // request — malformed or not — fails token resolution first.
 func TestPasskeyMalformedCeremonyCountsAsFailure(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -483,6 +492,7 @@ func TestPasskeyMalformedCeremonyCountsAsFailure(t *testing.T) {
 }
 
 func TestListAndDeletePasskeys(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 

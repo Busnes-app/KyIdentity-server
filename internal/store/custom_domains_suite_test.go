@@ -38,6 +38,7 @@ func (f *domainFixture) policy(org string) namePolicy {
 // the platform brand list not applied, its own additions applied. Any other custom
 // domain stays outside the hosted namespace.
 func TestCustomDomainNativeNamespace(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("ns-a")
 	b, _ := f.org("ns-b")
@@ -67,6 +68,7 @@ func TestCustomDomainNativeNamespace(t *testing.T) {
 }
 
 func TestCustomDomainHostedAddresses(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("host-a")
 	b, bh := f.org("host-b")
@@ -108,6 +110,7 @@ func TestCustomDomainHostedAddresses(t *testing.T) {
 }
 
 func TestCustomDomainSendAsBlocked(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("sendas-a")
 	f.bound(a, ah, "acme.com")
@@ -124,6 +127,7 @@ func TestCustomDomainSendAsBlocked(t *testing.T) {
 }
 
 func TestCustomDomainFeedRevisions(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("feed-a")
 	d := f.mustAdd(a, ah, "feed.com")
@@ -168,6 +172,7 @@ func TestCustomDomainFeedRevisions(t *testing.T) {
 // Revisions come from a counter that outlives deleted rows: erasing the org with the
 // highest revisions never lets a later change reuse one.
 func TestCustomDomainFeedRevisionSurvivesErasure(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("erase-a")
 	b, bh := f.org("erase-b")
@@ -190,6 +195,7 @@ func TestCustomDomainFeedRevisionSurvivesErasure(t *testing.T) {
 // Erasing the org that proved a domain keeps its addresses out of reset and sign-in for
 // accounts in every other org.
 func TestCustomDomainProvedSurvivesErasure(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("proved-a")
 	f.bound(a, ah, "acme.com")
@@ -203,6 +209,7 @@ func TestCustomDomainProvedSurvivesErasure(t *testing.T) {
 
 // Cancelling a release is a state change KyPost must see.
 func TestCustomDomainReleaseCancelRaisesRevision(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("cancel-a")
 	b, bh := f.org("cancel-b")

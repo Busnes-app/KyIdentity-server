@@ -31,6 +31,7 @@ func createClient(t *testing.T, db *store.Store, id, clientType, secretHash, lau
 // The launcher and the suite directory share launch-URL resolution; this pins what the
 // launcher showed before the two were split apart.
 func TestLauncherLaunchURLResolution(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, db, "user")
@@ -121,6 +122,7 @@ func suiteFixture(t *testing.T) (*Server, *store.Store, func()) {
 }
 
 func TestSuiteAuthFailuresAreUniform(t *testing.T) {
+	t.Parallel()
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
 	for _, path := range []string{"/api/suite/apps", "/api/suite/peer?client=kypost", "/api/suite/people?sub=x&q=ab"} {
@@ -163,6 +165,7 @@ func suiteApps(t *testing.T, srv *Server, query, id, secret string) []string {
 }
 
 func TestSuiteAppsFiltersPerUser(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	both := newUser(t, db, "user")
@@ -232,6 +235,7 @@ func suitePeer(t *testing.T, srv *Server, id, secret, peer string) (int, map[str
 }
 
 func TestSuitePeerSharedSecret(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 
@@ -284,6 +288,7 @@ func TestSuitePeerSharedSecret(t *testing.T) {
 }
 
 func TestSuitePeerRefusals(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	// A registration differing only in case is another client, outside the allowlist.
@@ -333,6 +338,7 @@ func TestSuitePeerRefusals(t *testing.T) {
 }
 
 func TestSuiteRateLimitedPerClient(t *testing.T) {
+	t.Parallel()
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
 	freeze(srv)
@@ -358,6 +364,7 @@ func TestSuiteRateLimitedPerClient(t *testing.T) {
 // no console card, the console card stays for administrators, and hiding a card leaves
 // access alone. The launcher and the suite directory agree.
 func TestLauncherNameAndAudience(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	newClient(t, db, "kymessage", []string{covRedirect}, []string{"openid"})
@@ -426,6 +433,7 @@ func TestLauncherNameAndAudience(t *testing.T) {
 }
 
 func TestClientLauncherEditNameAndAudience(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -463,6 +471,7 @@ func TestClientLauncherEditNameAndAudience(t *testing.T) {
 }
 
 func TestSuitePeerNewPairs(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	createClient(t, db, "kydrive", "confidential", crypto.HashSHA256("drive-secret"), "", "https://drive.example.test/cb")
@@ -525,6 +534,7 @@ func suitePeople(t *testing.T, srv *Server, query string) (int, []string) {
 }
 
 func TestSuitePeople(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	me := person(t, db, "user", "Me Myself", "me", "me@example.test")
@@ -619,6 +629,7 @@ func TestSuitePeople(t *testing.T) {
 }
 
 func TestSuitePeopleRateLimitedPerClient(t *testing.T) {
+	t.Parallel()
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
 	freeze(srv)

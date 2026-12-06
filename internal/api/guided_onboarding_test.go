@@ -22,6 +22,7 @@ import (
 )
 
 func TestGuidedHostedSetup(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	ps.noMail = true
 	const address = "guided@mail.example.test"
@@ -137,6 +138,7 @@ func probeGuidedPasswordRoutes(t *testing.T, srv *Server, grant string) {
 // TestGuidedRoutesTakeNoPassword fails if guided handler code names a password-like field
 // or reaches the server password hashing package.
 func TestGuidedRoutesTakeNoPassword(t *testing.T) {
+	t.Parallel()
 	f, err := parser.ParseFile(token.NewFileSet(), "guided_onboarding.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)

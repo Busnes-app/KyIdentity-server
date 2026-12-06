@@ -29,6 +29,7 @@ func failSignIn(t *testing.T, srv *Server, i int, name string) {
 // One wrong password on each of many accounts, spread over addresses and replicas, puts
 // every replica's sign-in at the busy level; it drops back only after a quiet period.
 func TestSprayRaisesBusyAcrossReplicasAndLowersAfterQuiet(t *testing.T) {
+	t.Parallel()
 	f := newPoWFixture(t, withSpray)
 	other, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
 	now := time.Now()
@@ -78,6 +79,7 @@ func TestSprayRaisesBusyAcrossReplicasAndLowersAfterQuiet(t *testing.T) {
 
 // Hysteresis: a count between half the threshold and the threshold keeps it raised.
 func TestSprayHysteresis(t *testing.T) {
+	t.Parallel()
 	p := auth.NewPoW([]byte("k"), 100, 10000, 1000, nil)
 	p.SetSprayThreshold(10)
 	now := time.Now()
@@ -108,6 +110,7 @@ func TestSprayHysteresis(t *testing.T) {
 // existing account and an unknown one in a pressed domain get the same challenge and the
 // same refusal; an unpressed domain is untouched.
 func TestSprayDomainPressureTreatsExistingAndUnknownAlike(t *testing.T) {
+	t.Parallel()
 	f := newPoWFixture(t, func(c *config.Config) { c.PoWSpray = 30 }) // domain at 10, install at 30
 	hash, _ := auth.HashPassword(f.pass)
 	real := &store.User{ID: uuid.NewString(), Username: "real@pressed.test", DisplayName: "Real", Email: "real@pressed.test", PasswordHash: hash, Role: "user", Status: "active"}
@@ -142,6 +145,7 @@ func TestSprayDomainPressureTreatsExistingAndUnknownAlike(t *testing.T) {
 }
 
 func TestOpaqueAbandonedLoginsRaiseOnlySharedOutcomePressure(t *testing.T) {
+	t.Parallel()
 	f := newPoWFixture(t, withSpray, func(c *config.Config) {
 		c.Replicated = true
 		c.RateLimitExemptCIDRs = "192.0.2.18/32"

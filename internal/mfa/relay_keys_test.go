@@ -57,6 +57,7 @@ func storedRelayKey(t *testing.T, keys RelayKeys, keyFile string) string {
 }
 
 func TestStoredRelayKeyAcceptsBase64Collision(t *testing.T) {
+	t.Parallel()
 	const name = "relay.key"
 	const sealed = "v2:EzHVAyIreNaCj3AKUoXtgB6P0OgNKUMdh8gkeyG7YuwxnpzMSw=="
 	keys := relayKeyStore(t)
@@ -105,6 +106,7 @@ func evictingRelay(t *testing.T) (*httptest.Server, *atomic.Int32) {
 // Replicas are separate processes on one database. Each registering for itself would
 // supersede the others' keys for good; they must end up presenting one key, registered once.
 func TestReplicasShareOneRelayRegistration(t *testing.T) {
+	t.Parallel()
 	srv, registrations := evictingRelay(t)
 	db := filepath.Join(t.TempDir(), "relay.db")
 	const replicas = 6
@@ -164,6 +166,7 @@ func TestReplicasShareOneRelayRegistration(t *testing.T) {
 
 // A key stored in the database wins over a leftover file; the file seeds an empty database.
 func TestRelayKeyFileSeedsTheDatabaseOnce(t *testing.T) {
+	t.Parallel()
 	srv, registrations := evictingRelay(t)
 	registrations.Store(1) // the relay's current key is key-1
 	keys, keyFile := relayKeyStore(t), filepath.Join(t.TempDir(), "push-relay-fcm.key")

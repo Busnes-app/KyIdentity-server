@@ -8,6 +8,7 @@ import (
 
 // Two sweepers may race, but an expired handle contributes exactly one failure.
 func TestExpiredOpaqueLoginsAreSwept(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if err := s.PutOpaqueLogin("stale", "", "someone", "login", -1, "sealed", time.Now().Add(-time.Second), OpaquePressure{"hashed", "tenant.test", "192.0.2.1"}); err != nil {
@@ -35,6 +36,7 @@ func TestExpiredOpaqueLoginsAreSwept(t *testing.T) {
 }
 
 func TestOpaquePressureMigrationReplayRetainsHistory(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if err := s.RecordOpaqueFailure(t.Context(), OpaquePressure{NameHash: "hashed"}, time.Now()); err != nil {

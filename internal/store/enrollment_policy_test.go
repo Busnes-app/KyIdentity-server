@@ -28,6 +28,7 @@ func enrollmentPolicy(scope string, grace int64) EnrollmentPolicy {
 }
 
 func TestEnrollmentGracePersistsAndExpiresWithoutWorker(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "reruns a SQLite legacy migration step")
 	s, u, _ := enrollmentFixture(t)
 	p := enrollmentPolicy("organization", 3600)
@@ -99,6 +100,7 @@ func TestEnrollmentGracePersistsAndExpiresWithoutWorker(t *testing.T) {
 }
 
 func TestEnrollmentRestrictedSessionCannotUpgradeOrExchange(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	apps, _, _ := s.ListAppRecords("client", 25, 0)
 	if err := s.DefaultOrg().SetAppAssignment(apps[0].ID, "users", u.ID, true, nil); err != nil {
@@ -155,6 +157,7 @@ func TestEnrollmentRestrictedSessionCannotUpgradeOrExchange(t *testing.T) {
 }
 
 func TestEnrollmentActivationAndAuditRollback(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	p := enrollmentPolicy("organization", 0)
 	if err := s.SetEnrollmentPolicy(p, "session", nil); !errors.Is(err, ErrEmergencyAdministrator) {
@@ -198,6 +201,7 @@ func TestEnrollmentActivationAndAuditRollback(t *testing.T) {
 }
 
 func TestEnrollmentLastFactorRemovalAndReset(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	if err := s.SetMFAMethod(&MFAMethod{ID: "user-totp", UserID: u.ID, MethodType: "totp", EncryptedSecret: "test"}, nil); err != nil {
 		t.Fatal(err)
@@ -221,6 +225,7 @@ func TestEnrollmentLastFactorRemovalAndReset(t *testing.T) {
 }
 
 func TestEnrollmentDeadlineBlocksOnlineTokenAndRegistration(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	apps, _, _ := s.ListAppRecords("client", 25, 0)
 	if err := s.DefaultOrg().SetAppAssignment(apps[0].ID, "users", u.ID, true, nil); err != nil {
@@ -248,6 +253,7 @@ func TestEnrollmentDeadlineBlocksOnlineTokenAndRegistration(t *testing.T) {
 }
 
 func TestEnrollmentPolicyTokenRace(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	apps, _, _ := s.ListAppRecords("client", 25, 0)
 	if err := s.DefaultOrg().SetAppAssignment(apps[0].ID, "users", u.ID, true, nil); err != nil {
@@ -282,6 +288,7 @@ func TestEnrollmentPolicyTokenRace(t *testing.T) {
 }
 
 func TestEnrollmentRecoveryDuringGraceAndPromotionDeadline(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	p := enrollmentPolicy("organization", 3600)
 	if err := s.SetEnrollmentPolicy(p, "admin-session", nil); err != nil {
@@ -311,6 +318,7 @@ func TestEnrollmentRecoveryDuringGraceAndPromotionDeadline(t *testing.T) {
 }
 
 func TestEnrollmentLastPushApproverAndConcurrentPasskeys(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceIdentifier: "phone", DeviceName: "Phone", PublicKey: "test-key", IsMFAApprover: true}
 	if err := s.UpsertNativeDevice(dev); err != nil {
@@ -361,6 +369,7 @@ func TestEnrollmentLastPushApproverAndConcurrentPasskeys(t *testing.T) {
 
 // Login offers push from mfa_methods; removing the last approver must take that offer away.
 func TestPushMethodFollowsApproverDevices(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	hasPush := func() bool {
 		t.Helper()

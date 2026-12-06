@@ -16,6 +16,7 @@ func loginRequest(peer string) *http.Request {
 // About 100 people behind one NAT address can sign in at once; the next distinct account
 // from that address waits, and one account's retries stop at its own bucket.
 func TestLoginLimitIsPerAccountAndAddress(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	freeze(srv)

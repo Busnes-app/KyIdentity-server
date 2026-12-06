@@ -35,6 +35,7 @@ var passwordRoutes = []struct{ method, path string }{
 }
 
 func TestNoHandlerTakesAPasswordField(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +69,7 @@ func TestNoHandlerTakesAPasswordField(t *testing.T) {
 
 // Nothing on the server hashes or verifies a password: the server has none to hash.
 func TestNoServerPathHashesAPassword(t *testing.T) {
+	t.Parallel()
 	for _, dir := range []string{".", "../../cmd/kyidentity"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 		if err != nil {
@@ -165,6 +167,7 @@ func rawRequest(srv *Server, method, path, session, body, stepUp string) *httpte
 // never needs to call finish. Every start therefore counts toward the lockout until a finish
 // proves the password: with one failure left, a start that never finishes locks the account.
 func TestUnfinishedSignInsCountTowardLockout(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -192,6 +195,7 @@ func TestUnfinishedSignInsCountTowardLockout(t *testing.T) {
 
 // The same holds for a password step-up: an unfinished start counts.
 func TestUnfinishedStepUpsCountTowardLockout(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	registerFixturePassword(t, f.srv, f.user.ID, f.pass)

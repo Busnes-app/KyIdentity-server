@@ -17,6 +17,7 @@ func seedClient(t *testing.T, s *Store, id string) *OAuthClient {
 }
 
 func TestOAuthClientPersistsPostLogoutRedirectURIs(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	seedClient(t, s, "app")
@@ -36,6 +37,7 @@ func TestOAuthClientPersistsPostLogoutRedirectURIs(t *testing.T) {
 }
 
 func TestClientSessionSIDIsStablePerClientAndSession(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -74,6 +76,7 @@ func TestClientSessionSIDIsStablePerClientAndSession(t *testing.T) {
 }
 
 func TestClientSessionRequiresALiveSession(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)

@@ -68,6 +68,7 @@ func assertGrantsRevoked(t *testing.T, s *Store, jti, codeID, stepUpID string, r
 }
 
 func TestListUserSessionsOmitsExpiredAndIdleSessions(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -91,6 +92,7 @@ func TestListUserSessionsOmitsExpiredAndIdleSessions(t *testing.T) {
 
 // A server not on UTC passes times in its own zone; SQLite must still compare them as instants.
 func TestSessionExpiryIgnoresTheWritersTimeZone(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -109,6 +111,7 @@ func TestSessionExpiryIgnoresTheWritersTimeZone(t *testing.T) {
 }
 
 func TestRevokeSessionLeavesTheUsersOtherSessionIntact(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -136,6 +139,7 @@ func TestRevokeSessionLeavesTheUsersOtherSessionIntact(t *testing.T) {
 }
 
 func TestRevokeSessionRejectsAnotherUsersSession(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	owner, other := createTestUser(t, s), createTestUser(t, s)
@@ -157,6 +161,7 @@ func TestRevokeSessionRejectsAnotherUsersSession(t *testing.T) {
 }
 
 func TestRevokeSessionRollsBackWithoutItsAuditRow(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	now := time.Now().UTC()
 	sid := seedSession(t, s, u.ID, now.Add(time.Hour), now)
@@ -172,6 +177,7 @@ func TestRevokeSessionRollsBackWithoutItsAuditRow(t *testing.T) {
 }
 
 func TestRevokeOtherSessionsKeepsTheCurrentOne(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -192,6 +198,7 @@ func TestRevokeOtherSessionsKeepsTheCurrentOne(t *testing.T) {
 }
 
 func TestRevokeUserClientAccessRevokesOnlyThatClient(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -224,6 +231,7 @@ func TestRevokeUserClientAccessRevokesOnlyThatClient(t *testing.T) {
 }
 
 func TestListUserAppGrantsGroupsLiveTokensByClient(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -252,6 +260,7 @@ func TestListUserAppGrantsGroupsLiveTokensByClient(t *testing.T) {
 // Disabling an account routes through the same complete revocation as the emergency
 // button, so pending codes and step-up grants do not outlive the sessions that made them.
 func TestDisablingAUserRevokesPendingCodesAndStepUpGrants(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)

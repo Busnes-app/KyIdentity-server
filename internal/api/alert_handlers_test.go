@@ -44,6 +44,7 @@ func auditRows(t *testing.T, db *store.Store, action string) []store.AuditEvent 
 // Auditors read the inbox, only administrators acknowledge, and both actions leave an
 // audit row. Privilege and credential changes made through the real routes raise alerts.
 func TestAlertInboxAndAcknowledgement(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -125,6 +126,7 @@ func TestAlertInboxAndAcknowledgement(t *testing.T) {
 // Settings need step-up, reject recipients who cannot read alerts, take usernames on
 // the wire and are audited without the recipient list leaking anything but names.
 func TestAlertSettings(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)

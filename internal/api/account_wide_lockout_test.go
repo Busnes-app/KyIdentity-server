@@ -27,6 +27,7 @@ import (
 // defaults (multi-tenant /48 budget, real proof of work per guess) must not end with the
 // right password buying a session from a fresh /48. The account is never locked.
 func TestSprayedPasswordGuessesNeverYieldPasswordOnlySession(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
 		c.Tenancy = "multi"
 		c.PoWEnabled, c.PoWBase, c.PoWCeiling, c.PoWBusy, c.PoWSpray = true,
@@ -94,6 +95,7 @@ func TestSprayedPasswordGuessesNeverYieldPasswordOnlySession(t *testing.T) {
 // The account-wide counter asks for a second factor; it never locks, enrolled factors still
 // work, honest sign-ins hand their attempt back, and an administrator reset clears it.
 func TestAccountWidePasswordFailuresRequireSecondFactor(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	// An honest sign-in does not count toward the attack.

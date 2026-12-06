@@ -52,6 +52,7 @@ var limitExchange = url.Values{"grant_type": {"authorization_code"}, "code": {"s
 // Apps on one node share its address. An authenticated confidential client is limited by
 // its own client_id; a public client, a wrong secret or no secret keeps the per-IP limit.
 func TestAppCallsAreLimitedByClientNotAddress(t *testing.T) {
+	t.Parallel()
 	srv, db, post := appLimitFixture(t)
 	const node = "10.42.0.7"
 
@@ -133,6 +134,7 @@ func TestAppCallsAreLimitedByClientNotAddress(t *testing.T) {
 // not invented client IDs, even on a replica the healthy app has not called yet. A stale
 // secret slows only its own app.
 func TestOneAppsFailuresDoNotThrottleAnother(t *testing.T) {
+	t.Parallel()
 	srv, _, post := appLimitFixture(t)
 	const node = "10.42.0.20"
 	// A cold replica: "mail" has never called before the others start failing.

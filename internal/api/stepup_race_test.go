@@ -16,6 +16,7 @@ import (
 // Audit U1-2: concurrent wrong step-up TOTP codes, each behind its own proven password,
 // must not all be checked before the account lockout fills. At most MaxFailedLogins are.
 func TestConcurrentStepUpTOTPGuessesStayWithinLockout(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	registerFixturePassword(t, f.srv, f.user.ID, f.pass)

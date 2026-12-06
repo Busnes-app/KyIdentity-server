@@ -1,22 +1,42 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // NewTest is New for test fixtures. On SQLite a path that does not exist yet starts as a
 // copy of one database migrated once per test binary: migrating costs about a second
-// under -race, paid by every test. Tests about migrations call New. Outside test
-// binaries, on the Postgres test backend and for an existing path, it is New.
+// under -race, paid by every test. On Postgres a brand-new test schema applies the current
+// schema in one transaction instead of one transaction per migration. Tests about
+// migrations call New. Outside test binaries and for an existing path, it is New.
 func NewTest(dbPath string) (*Store, error) {
-	if !testing.Testing() || testDatabaseURL() != "" || dbPath == ":memory:" {
+	if !testing.Testing() || dbPath == ":memory:" {
 		return New(dbPath)
 	}
+	if u := testDatabaseURL(); u != "" {
+		s, err := newTestPostgresFast(u, dbPath)
+		if s != nil {
+			s.path = dbPath
+		}
+		return s, err
+	}
+	return newTestSQLiteFixture(dbPath)
+}
+
+// newTestSQLiteFixture creates a fresh SQLite test database from the cached template
+// (even when KYIDENTITY_TEST_DATABASE_URL is set, for SQLite<->Postgres copy and schema
+// comparison tests). If dbPath already exists, it opens it via New.
+func newTestSQLiteFixture(dbPath string) (*Store, error) {
 	tmpl, err := sqliteTemplate()
 	if err != nil {
 		return nil, err
@@ -32,10 +52,50 @@ func NewTest(dbPath string) (*Store, error) {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
-	if err := os.Link(f.Name(), dbPath); err != nil && !errors.Is(err, os.ErrExist) {
+	err = os.Link(f.Name(), dbPath)
+	if errors.Is(err, os.ErrExist) {
+		return New(dbPath)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return New(dbPath)
+	return newTestSQLite(dbPath)
+}
+
+// newTestSQLite opens a freshly copied SQLite template without re-running migrations or
+// fsyncing on every test write (synchronous=OFF). The template was already migrated and
+// reconciled by sqliteTemplate.
+func newTestSQLite(dbPath string) (*Store, error) {
+	dsn := fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=synchronous(OFF)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_txlock=immediate&_timezone=UTC", dbPath)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
+	}
+	db.SetMaxOpenConns(runtime.NumCPU() + 4)
+	db.SetMaxIdleConns(4)
+	db.SetConnMaxLifetime(time.Hour)
+
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var busy *sqlite.Error
+		if err = db.Ping(); err == nil || !errors.As(err, &busy) || busy.Code()&0xff != 5 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to open sqlite database: %w", err)
+	}
+
+	rdb, err := sql.Open("sqlite", fmt.Sprintf("%s?_pragma=synchronous(OFF)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=query_only(1)&_timezone=UTC", dbPath))
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to open sqlite read pool: %w", err)
+	}
+	rdb.SetMaxOpenConns(runtime.NumCPU() + 4)
+	rdb.SetMaxIdleConns(4)
+	rdb.SetConnMaxLifetime(time.Hour)
+
+	return &Store{db: db, rdb: rdb, path: dbPath}, nil
 }
 
 var sqliteTemplate = sync.OnceValues(func() ([]byte, error) {
@@ -45,7 +105,7 @@ var sqliteTemplate = sync.OnceValues(func() ([]byte, error) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "template.db")
-	s, err := New(path)
+	s, err := newSQLite(path)
 	if err != nil {
 		return nil, err
 	}

@@ -50,6 +50,7 @@ func interactionBrowser(t *testing.T, srv *Server) func(string, string, any) *ht
 }
 
 func TestAuthorizationBrowserCookieTransport(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, origin, backend string
 		forwarded             bool
@@ -127,6 +128,7 @@ func TestAuthorizationBrowserCookieTransport(t *testing.T) {
 }
 
 func TestAuthorizationInteraction(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, engine, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -208,6 +210,7 @@ func TestAuthorizationInteraction(t *testing.T) {
 }
 
 func TestAuthorizationSilentAndAge(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -236,6 +239,7 @@ func TestAuthorizationSilentAndAge(t *testing.T) {
 }
 
 func TestAuthorizationInteractionMFA(t *testing.T) {
+	t.Parallel()
 	for _, method := range []string{"totp", "recovery", "cancelled", "cancelled_recovery"} {
 		t.Run(method, func(t *testing.T) {
 			srv, db, _, _, _, cleanup := setupTestServer(t)
@@ -310,6 +314,7 @@ func TestAuthorizationInteractionMFA(t *testing.T) {
 }
 
 func TestAuthorizationRateLimitUsesProtocolErrors(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "app", []string{"https://app.example/cb"}, []string{"openid"})
@@ -346,6 +351,7 @@ func TestAuthorizationRateLimitUsesProtocolErrors(t *testing.T) {
 }
 
 func TestAuthorizationInteractionDatabaseError(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, engine, cleanup := setupTestServer(t)
 	defer cleanup()
 	if err := db.Close(); err != nil {
@@ -362,6 +368,7 @@ func TestAuthorizationInteractionDatabaseError(t *testing.T) {
 }
 
 func TestAuthorizationRateLimitSignedCookieRotation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "app", []string{"https://app.example/cb"}, []string{"openid"})
@@ -397,6 +404,7 @@ func TestAuthorizationRateLimitSignedCookieRotation(t *testing.T) {
 }
 
 func TestAuthorizationRateLimitCookiesCannotExhaustSharedMap(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "app", []string{"https://app.example/cb"}, []string{"openid"})

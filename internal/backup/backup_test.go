@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,30 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
+
+var sharedBackupRSAKeyPEM = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "kyidentity-backup-rsa-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	p := filepath.Join(dir, "jwt.key")
+	if _, err := crypto.LoadOrCreateRSAKey(p); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(p)
+})
+
+func writeTestRSAKey(t *testing.T, path string) {
+	t.Helper()
+	pemBytes, err := sharedBackupRSAKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // instance is a live kyidentity data directory: a store with one active admin, a signing key,
 // and 32-byte deployment keys, which is what the collector needs to produce a capsule.
@@ -46,9 +71,7 @@ func instance(t *testing.T) (*config.Config, *store.Store) {
 	if _, err := rand.Read(cfg.SecretKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := crypto.LoadOrCreateRSAKey(cfg.RSAKeyPath); err != nil {
-		t.Fatal(err)
-	}
+	writeTestRSAKey(t, cfg.RSAKeyPath)
 	st, err := store.NewTest(cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)

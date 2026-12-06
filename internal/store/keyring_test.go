@@ -41,6 +41,7 @@ func keyringTestWrapper(kind string) KeyringWrapper {
 }
 
 func TestKeyringAtomicWritesAndIsolation(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	o := s.DefaultOrg()
 	up := migrateKeyring
@@ -125,6 +126,7 @@ func TestKeyringAtomicWritesAndIsolation(t *testing.T) {
 }
 
 func TestKeyringTransferSingleClaimExpiryRevocationAndRestore(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	o := s.DefaultOrg()
 	sender := keyringTestSession(t, s, u.ID)

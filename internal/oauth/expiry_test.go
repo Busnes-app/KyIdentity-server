@@ -10,6 +10,7 @@ import (
 // A token issued on bounded access ends with the access: the access token, the ID token
 // and expires_in all stop at the grant's instant rather than the default lifetime.
 func TestTokensEndWithTheAccessTheyCarry(t *testing.T) {
+	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	user := testUser(t, db)

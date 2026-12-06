@@ -15,6 +15,7 @@ func roleRevision(t *testing.T, s *Store, appID string) int {
 // principals are refused; a repeated mapping changes nothing, so it neither bumps the
 // role revision nor revokes the holder's tokens.
 func TestSetAppRoleAssignmentRefusalsAndNoop(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -62,6 +63,7 @@ func TestSetAppRoleAssignmentRefusalsAndNoop(t *testing.T) {
 // revokes its holders' tokens for the app and bumps the role revision so codes issued
 // before it cannot be exchanged; a failed audit rolls the deletion back.
 func TestDeleteAppRoleRevokesHolders(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -113,6 +115,7 @@ func TestDeleteAppRoleRevokesHolders(t *testing.T) {
 // Guards claim settings: saving the current settings revokes nothing; changing the token
 // shape revokes every live grant for the app; a stale revision is refused.
 func TestSetAppClaimSettingsRevokesOnlyOnChange(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)

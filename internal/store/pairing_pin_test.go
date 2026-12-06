@@ -18,6 +18,7 @@ func livePairingTokens(t *testing.T, s *Store, userID string, pins ...string) {
 }
 
 func TestPairingPINWithinBudgetStillMatches(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -34,6 +35,7 @@ func TestPairingPINWithinBudgetStillMatches(t *testing.T) {
 }
 
 func TestPairingPINLockoutBurnsEveryLiveToken(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -60,6 +62,7 @@ func TestPairingPINLockoutBurnsEveryLiveToken(t *testing.T) {
 }
 
 func TestConcurrentPairingPINMissesCannotOverspend(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -88,6 +91,7 @@ func TestConcurrentPairingPINMissesCannotOverspend(t *testing.T) {
 }
 
 func TestDeviceMutationsReportUnknownDevice(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)

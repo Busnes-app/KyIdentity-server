@@ -91,6 +91,7 @@ func covUserWith(t *testing.T, db *store.Store, role string, mutate func(*store.
 // attacker-controlled: every refusal before that point must be a direct 400/401 body, never
 // a redirect, and never cacheable. An unregistered redirect is also audited as a denial.
 func TestAuthorizeRefusesWithoutRedirectingToUnverifiedURI(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "notes", []string{covRedirect}, []string{"openid"})
@@ -150,6 +151,7 @@ func TestAuthorizeRefusesWithoutRedirectingToUnverifiedURI(t *testing.T) {
 // Once the redirect URI is verified, protocol errors go back to the client through it with
 // the caller's state: a request without S256 PKCE, or for no permitted scope, never gets a code.
 func TestAuthorizeProtocolErrorsRedirectWithState(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "notes", []string{covRedirect}, []string{"openid"})
@@ -183,6 +185,7 @@ func TestAuthorizeProtocolErrorsRedirectWithState(t *testing.T) {
 // A signed-in user who must still change an administrator-set password gets no code for
 // any app: the relying party is told interaction is required instead.
 func TestAuthorizeRefusesUserWhoMustChangePassword(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "notes", []string{covRedirect}, []string{"openid"})
@@ -204,6 +207,7 @@ func TestAuthorizeRefusesUserWhoMustChangePassword(t *testing.T) {
 // only for the browser that started the sign-in; an unknown id, another browser, a disabled
 // client or a disabled account all get invalid_interaction.
 func TestInteractionDetailsBoundToBrowserAndLiveState(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "notes", []string{covRedirect}, []string{"openid"})
@@ -295,6 +299,7 @@ func TestInteractionDetailsBoundToBrowserAndLiveState(t *testing.T) {
 
 // Cancelling needs a well-formed interaction handle; garbage is a 400, not a 500 or a no-op 200.
 func TestCancelInteractionValidatesHandle(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	browser := interactionBrowser(t, srv)
@@ -309,6 +314,7 @@ func TestCancelInteractionValidatesHandle(t *testing.T) {
 // which half of a guess was right), records the reason in the audit log instead, and never
 // lets the error be cached.
 func TestTokenEndpointRefusals(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	newClient(t, db, "notes", []string{covRedirect}, []string{"openid"})
@@ -375,6 +381,7 @@ func TestTokenEndpointRefusals(t *testing.T) {
 
 // The OAuth handlers refuse non-POST methods themselves, independent of the router.
 func TestOAuthPostOnlyHandlersRefuseGet(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	h := NewOAuthHandler(db, oe, srv.audit, srv.middleware)
@@ -389,6 +396,7 @@ func TestOAuthPostOnlyHandlersRefuseGet(t *testing.T) {
 
 // Userinfo requires a Bearer token; another scheme or none at all is invalid_token.
 func TestUserinfoRequiresBearer(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	for _, auth := range []string{"", "Basic dXNlcjpwYXNz", "bearer lowercase-scheme"} {
@@ -408,6 +416,7 @@ func TestUserinfoRequiresBearer(t *testing.T) {
 // wrong secret is invalid_client (and audited) and leaves the token working; the right
 // secret, in the form or as HTTP Basic, revokes it so userinfo stops accepting it.
 func TestRevokeAuthenticatesClientAndKillsToken(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	secret := "s3cret-for-revocation-test"

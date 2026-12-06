@@ -8,6 +8,7 @@ import (
 )
 
 func TestSyncDeliveryOrderingAndCrashRecovery(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "delivery.db")
 	s, err := NewTest(path)
 	if err != nil {
@@ -131,6 +132,7 @@ func TestSyncDeliveryOrderingAndCrashRecovery(t *testing.T) {
 }
 
 func TestSyncDeliveryBackoffHoldsLaterEvents(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "reruns a SQLite legacy migration step")
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -167,6 +169,7 @@ func TestSyncDeliveryBackoffHoldsLaterEvents(t *testing.T) {
 }
 
 func TestDeletedSystemEventsAreRemovedAndNeverRevived(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "orphans.db")
 	s, err := NewTest(path)
 	if err != nil {
@@ -238,6 +241,7 @@ func TestDeletedSystemEventsAreRemovedAndNeverRevived(t *testing.T) {
 }
 
 func TestResumeSyncDeliveriesReleasesOnlyExpiredAttempts(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	for _, id := range []string{"target", "other"} {

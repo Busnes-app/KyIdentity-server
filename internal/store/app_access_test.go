@@ -35,6 +35,7 @@ func accessToken(u *User, id, code string) *IssuedToken {
 	return &IssuedToken{JTI: id, UserID: u.ID, ClientID: "client", SessionID: "session", AuthorizationCodeID: code, ExpiresAt: time.Now().UTC().Add(time.Hour)}
 }
 func TestAppAccessUnionAndRevocation(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if allowed, err := s.ClientAccessAllowed(u.ID, "client"); err != nil || allowed {
 		t.Fatal("new app allowed unassigned user", err)
@@ -99,6 +100,7 @@ func TestAppAccessUnionAndRevocation(t *testing.T) {
 	}
 }
 func TestAppAccessPreviewAndAuditRollback(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "all_active_users", true, 1, nil); err != nil {
 		t.Fatal(err)
@@ -152,6 +154,7 @@ func TestAppAccessPreviewAndAuditRollback(t *testing.T) {
 	}
 }
 func TestAppAccessRegistrationRace(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	for i := 0; i < 20; i++ {
 		if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
@@ -183,6 +186,7 @@ func TestAppAccessRegistrationRace(t *testing.T) {
 	}
 }
 func TestAppAccessMigrationAndLinkSafety(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, u, a := appAccessFixture(t)
 	// Reproduce the released PR04a registry, before access columns existed.
@@ -239,6 +243,7 @@ func TestAppAccessMigrationAndLinkSafety(t *testing.T) {
 }
 
 func TestAppAccessGroupDeletionRevokesSoleGrant(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().CreateGroup(&Group{ID: "c", Name: "Only grant"}, nil); err != nil {
 		t.Fatal(err)
@@ -275,6 +280,7 @@ func TestAppAccessGroupDeletionRevokesSoleGrant(t *testing.T) {
 }
 
 func TestAppAccessEnabledPreview(t *testing.T) {
+	t.Parallel()
 	s, _, a := appAccessFixture(t)
 	if err := s.SetAppPolicy(a.ID, "all_active_users", true, a.Revision, nil); err != nil {
 		t.Fatal(err)

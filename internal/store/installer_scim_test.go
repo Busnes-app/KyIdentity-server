@@ -20,6 +20,7 @@ func installerSCIMFixture() InstallerSetup {
 }
 
 func TestInstallerSCIMExtendsOwnedClientAndPreservesRoles(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerSCIMFixture()
@@ -84,6 +85,7 @@ func TestInstallerSCIMExtendsOwnedClientAndPreservesRoles(t *testing.T) {
 }
 
 func TestInstallerSCIMRefusesDriftAndRollsBackAuditFailure(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"audit", "token", "hold", "endpoint", "groups", "foreign"} {
 		t.Run(cause, func(t *testing.T) {
 			s, close := setupTestStore(t)

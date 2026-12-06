@@ -12,6 +12,7 @@ import (
 
 // A borrowed session must not be able to remove, demote, or re-scope a phone factor.
 func TestDeviceMutationsRequireStepUp(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, method, path, body, action string
 		changed                          func(*store.NativeDevice) bool
@@ -68,6 +69,7 @@ func TestDeviceMutationsRequireStepUp(t *testing.T) {
 }
 
 func TestDeleteUnknownDeviceIsNotFound(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -92,6 +94,7 @@ func TestDeleteUnknownDeviceIsNotFound(t *testing.T) {
 }
 
 func TestRateLimitPrefix(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"203.0.113.8":                      "203.0.113.8",
 		"::ffff:203.0.113.8":               "203.0.113.8",
@@ -108,6 +111,7 @@ func TestRateLimitPrefix(t *testing.T) {
 
 // Rotating through a /64 must not mint fresh buckets, and ClientIP must stay exact for audit.
 func TestRateLimitSharesIPv6Prefix(t *testing.T) {
+	t.Parallel()
 	mm := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
 	limited := mm.RateLimit("probe", 2, 0)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	codes := []int{}

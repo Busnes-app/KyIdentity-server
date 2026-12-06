@@ -36,6 +36,7 @@ func suiteOrgsFor(t *testing.T, srv *Server, client, secret, id string, since in
 // only its own entry in /api/suite/orgs, a change takes a new revision, a disabled app
 // loses access, its listing and its live tokens, and a refused entry changes nothing.
 func TestPlatformOrgApps(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	createClient(t, ps.db, "kycalendar", "confidential", crypto.HashSHA256("cal-secret"), "", "https://cal.example.test/cb")
 	createClient(t, ps.db, "kypost", "confidential", crypto.HashSHA256("post-secret"), "", "https://mail.example.test/cb")

@@ -63,6 +63,7 @@ func scimUser(t *testing.T, body []byte) map[string]any {
 // A realistic upstream lifecycle: discover, create, look up by externalId, replace, PATCH
 // active, conditional writes, and delete-to-deactivate, all with stable ids.
 func TestInboundSCIMUserLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -164,6 +165,7 @@ func TestInboundSCIMUserLifecycle(t *testing.T) {
 // A connector cannot re-address or rename an account promoted to administrator locally, by
 // PUT or PATCH; an ordinary account it owns stays fully updatable.
 func TestInboundSCIMCannotTakeOverAPromotedAdmin(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -223,6 +225,7 @@ func mustUser(t *testing.T, db *store.Store, id string) *store.User {
 // An upstream never takes over a local account, cannot see one, cannot see another
 // connector's accounts, and cannot lift a local disable.
 func TestInboundSCIMBoundaries(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -289,6 +292,7 @@ func TestInboundSCIMBoundaries(t *testing.T) {
 // Tokens are scoped, rotatable and never usable against the browser admin API; a browser
 // session never authorizes SCIM.
 func TestInboundSCIMCredentialsAreScopedAndSeparate(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -366,6 +370,7 @@ func TestInboundSCIMCredentialsAreScopedAndSeparate(t *testing.T) {
 }
 
 func TestDisconnectingAConnectorNeedsAChoiceForItsAccounts(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -417,6 +422,7 @@ func together(fs ...func()) {
 // PATCH operations apply to the row under the write lock: a displayName PATCH racing an
 // offboarding PATCH never carries a stale active=true back over it.
 func TestInboundSCIMConcurrentPatchesKeepBothChanges(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
@@ -448,6 +454,7 @@ func TestInboundSCIMConcurrentPatchesKeepBothChanges(t *testing.T) {
 // If-Match is compared with the row under the write lock: of two writes carrying the
 // same, then-current version, exactly one lands and the other gets 412.
 func TestInboundSCIMIfMatchIsCheckedUnderTheLock(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))

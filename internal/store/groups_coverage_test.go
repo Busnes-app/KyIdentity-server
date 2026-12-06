@@ -9,6 +9,7 @@ import (
 // Guards the SCIM group listing filters: each supported attribute is an exact match
 // scoped to the calling connector, unknown attributes are refused, and paging is clamped.
 func TestListUpstreamGroupsFiltersAndPaging(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)
@@ -54,6 +55,7 @@ func TestListUpstreamGroupsFiltersAndPaging(t *testing.T) {
 // Guards group deletion: an unknown group is ErrGroupTargetMissing; access granted only
 // through the group ends with it (tokens revoked); a failed audit rolls everything back.
 func TestDeleteGroupRevokesGrantedAccess(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().DeleteGroup("missing", nil); !errors.Is(err, ErrGroupTargetMissing) {
 		t.Fatal("missing group", err)
@@ -97,6 +99,7 @@ func TestDeleteGroupRevokesGrantedAccess(t *testing.T) {
 // tokens, in the audited transaction; an audit failure keeps both limits and sessions;
 // relaxing later never revives what was ended.
 func TestSetSessionLimitsEndsSessionsBeyondLimit(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	now := time.Now().UTC()
 	if err := s.LoadSessionLimits(SessionLimits{Absolute: 86400, Idle: 7200}); err != nil {

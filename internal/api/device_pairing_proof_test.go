@@ -42,6 +42,7 @@ func postProofRegister(server *Server, body, proof string) *httptest.ResponseRec
 }
 
 func TestRegisterWithPairingProof(t *testing.T) {
+	t.Parallel()
 	server, dbStore, _, mfaEngine, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, dbStore, "user")
@@ -75,6 +76,7 @@ func TestRegisterWithPairingProof(t *testing.T) {
 }
 
 func TestPairingProofRefusesTokenOrPINInBody(t *testing.T) {
+	t.Parallel()
 	server, dbStore, _, mfaEngine, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	user := newUser(t, dbStore, "user")

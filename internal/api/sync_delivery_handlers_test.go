@@ -10,6 +10,7 @@ import (
 )
 
 func TestSyncDeliveryRecoveryRequiresStepUpAndConfirmation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -129,6 +130,7 @@ func TestSyncDeliveryRecoveryRequiresStepUpAndConfirmation(t *testing.T) {
 }
 
 func TestBulkSyncDeliveryResumeKeepsEveryGate(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -235,6 +237,7 @@ func insertSyncEvent(t *testing.T, dbPath string, ev store.AccountSyncEvent) {
 }
 
 func TestFailingSyncDeliveriesListsRetryingRemovals(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")

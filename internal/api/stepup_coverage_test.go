@@ -16,6 +16,7 @@ const covStepUpOp = "POST /api/user/recovery-codes"
 // A step-up request needs a password and a known target operation; anything else is a
 // 400 that issues nothing. A password-only account cannot name a factor it does not have.
 func TestStepUpRequestValidation(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	for name, body := range map[string]any{
@@ -35,6 +36,7 @@ func TestStepUpRequestValidation(t *testing.T) {
 // A grant never outlives the session it is bound to: with less than StepUpTTL left on the
 // session, the grant expires with the session.
 func TestStepUpGrantCappedBySessionExpiry(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	soon := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
@@ -56,6 +58,7 @@ func TestStepUpGrantCappedBySessionExpiry(t *testing.T) {
 // and enrollment: a challenge issued before the account locked, or before its factor was
 // removed, cannot be completed.
 func TestStepUpFinishRechecksState(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	a := newTestAuthenticator(t, "ZmluaXNoLWtleQ")
@@ -122,6 +125,7 @@ func TestStepUpFinishRechecksState(t *testing.T) {
 // A denied push ends the step-up: the finish call reports push_denied and the challenge is
 // burned, so a later approval cannot revive it into a grant.
 func TestStepUpPushDenialBurnsChallenge(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 	cookie := newSession(t, f.store, f.user, time.Now().UTC().Add(time.Hour))

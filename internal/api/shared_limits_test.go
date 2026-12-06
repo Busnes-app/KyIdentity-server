@@ -35,6 +35,7 @@ func replicaLimiters(t *testing.T, n int) []*MiddlewareManager {
 // The per-user cap on push-approval prompts is five an hour however many replicas the
 // load balancer spreads the attempts over.
 func TestSharedLimitsHoldAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	limiters := replicaLimiters(t, 4)
 	var allowed atomic.Int32
 	var wg sync.WaitGroup
@@ -71,6 +72,7 @@ func TestSharedLimitsHoldAcrossReplicas(t *testing.T) {
 
 // Without the replica flag nothing touches the database: the in-memory limiter is unchanged.
 func TestUnsharedLimiterNeverUsesTheDatabase(t *testing.T) {
+	t.Parallel()
 	m := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
 	for i := range 6 {
 		if got := m.allowRateLimit("k", 5, 0); got != (i < 5) {
@@ -81,6 +83,7 @@ func TestUnsharedLimiterNeverUsesTheDatabase(t *testing.T) {
 
 // A limiter that cannot reach its database refuses; it never waves requests through.
 func TestSharedLimiterFailsClosed(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "shared.db")
 	s, err := store.NewTest(path)
 	if err != nil {
@@ -101,6 +104,7 @@ func TestSharedLimiterFailsClosed(t *testing.T) {
 // (H8), which runs out like any bucket, and a live bucket keeps counting, as in memory; the
 // sweep reopens the table once buckets have refilled.
 func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
+	t.Parallel()
 	m := replicaLimiters(t, 1)[0]
 	clock := time.Now()
 	m.now = func() time.Time { return clock }
@@ -138,6 +142,7 @@ func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 // account (here the password-reset mail limit) keeps its own ceiling and is refused, in
 // memory and in the shared table alike.
 func TestOverflowNeverWidensAccountLimits(t *testing.T) {
+	t.Parallel()
 	m := replicaLimiters(t, 1)[0]
 	clock := time.Now()
 	m.now = func() time.Time { return clock }
@@ -172,6 +177,7 @@ func TestOverflowNeverWidensAccountLimits(t *testing.T) {
 }
 
 func TestOverflowKey(t *testing.T) {
+	t.Parallel()
 	for key, want := range map[string]string{
 		"login:192.0.2.1":            "login:overflow",
 		"authorize:ip:192.0.2.1":     "authorize:ip:overflow",

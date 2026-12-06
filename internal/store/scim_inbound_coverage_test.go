@@ -9,6 +9,7 @@ import (
 // and work again on re-enable; an empty bearer is ErrNotFound; issuing for an unknown
 // connector or a bad scope is refused, and an audit failure keeps the connector active.
 func TestSCIMConnectorDisableBlocksTokens(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, err := s.DefaultOrg().CreateSCIMConnector("  HR  ", nil)
@@ -67,6 +68,7 @@ func TestSCIMConnectorDisableBlocksTokens(t *testing.T) {
 // names and email) match scoped to the connector; unknown attributes are refused and
 // paging is clamped.
 func TestListUpstreamUsersFiltersAndPaging(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, _ := s.DefaultOrg().CreateSCIMConnector("A", nil)

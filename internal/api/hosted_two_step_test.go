@@ -58,6 +58,7 @@ func enrollTOTP(t *testing.T, srv *Server, browser func(string, string, any) *ht
 // session: no apps, no OAuth, nothing but enrolling. After enrolling, a sign-in with the
 // factor is a normal session.
 func TestHostedBusinessRequiresSecondFactorAtSignIn(t *testing.T) {
+	t.Parallel()
 	ps := planSuite(t)
 	newClient(t, ps.db, "app", []string{"https://app.example/cb"}, []string{"openid"})
 	addr := ps.planHolder("biz", "business")
@@ -102,6 +103,7 @@ func TestHostedBusinessRequiresSecondFactorAtSignIn(t *testing.T) {
 // Personal, Couple and Family members sign in normally and are told to add a second
 // factor until they have one.
 func TestHostedConsumerPlansArePromptedNotForced(t *testing.T) {
+	t.Parallel()
 	ps := planSuite(t)
 	for _, plan := range []string{"personal", "couple", "family"} {
 		addr := ps.planHolder("c-"+plan, plan)
@@ -126,6 +128,7 @@ func TestHostedConsumerPlansArePromptedNotForced(t *testing.T) {
 
 // Self-hosted: no prompt, no requirement, the same /me keys as before.
 func TestSelfHostedTwoStepUnchanged(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
