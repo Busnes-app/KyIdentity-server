@@ -358,6 +358,23 @@ func sealedChallenge(dev store.NativeDevice, ch MFAChallengePush, recordSize int
 // it truncates.
 const relayRecordSize = 640
 
+// pushData is the FCM/APNs data map, sealed to the device's RFC 8291 keys when it has them.
+func pushData(dev store.NativeDevice, ch MFAChallengePush) (map[string]string, error) {
+	if dev.PushP256dh == "" {
+		return challengeData(dev, ch), nil
+	}
+	// The relay and the push provider then see only this ciphertext and the fixed alert.
+	plain, err := sealedChallenge(dev, ch, relayRecordSize)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := webPushEncrypt(plain, dev.PushP256dh, dev.PushAuth, relayRecordSize)
+	if err != nil {
+		return nil, fmt.Errorf("relay push encrypt: %w", err)
+	}
+	return map[string]string{"type": "mfa_challenge", "kyauth": base64.RawURLEncoding.EncodeToString(sealed)}, nil
+}
+
 func (s *RelaySender) SendPush(dev store.NativeDevice, ch MFAChallengePush) error {
 	endpoint, err := s.endpointFor(dev.Platform)
 	if err != nil {
@@ -366,18 +383,9 @@ func (s *RelaySender) SendPush(dev store.NativeDevice, ch MFAChallengePush) erro
 	if endpoint == nil {
 		return nil
 	}
-	data := challengeData(dev, ch)
-	if dev.PushP256dh != "" {
-		// The relay and the push provider then see only this ciphertext and the fixed alert.
-		plain, err := sealedChallenge(dev, ch, relayRecordSize)
-		if err != nil {
-			return err
-		}
-		sealed, err := webPushEncrypt(plain, dev.PushP256dh, dev.PushAuth, relayRecordSize)
-		if err != nil {
-			return fmt.Errorf("relay push encrypt: %w", err)
-		}
-		data = map[string]string{"type": "mfa_challenge", "kyauth": base64.RawURLEncoding.EncodeToString(sealed)}
+	data, err := pushData(dev, ch)
+	if err != nil {
+		return err
 	}
 	body, _ := json.Marshal(map[string]any{
 		"token":    dev.PushToken,
