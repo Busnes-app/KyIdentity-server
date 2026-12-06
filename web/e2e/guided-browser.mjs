@@ -101,18 +101,35 @@ async function openPage(url) {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   };
+  const call = async (fn, ...args) => {
+    const { result: { objectId } } = await page('Runtime.evaluate', { expression: 'globalThis' });
+    try {
+      const r = await page('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: fn.toString(),
+        arguments: args.map((value) => ({ value })),
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+      return r.result.value;
+    } finally {
+      await page('Runtime.releaseObject', { objectId }).catch(() => {});
+    }
+  };
   const waitFor = async (expression, what, ms = 30_000) => {
+    const probe = typeof expression === 'function' ? expression : () => evaluate(expression);
     for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) {
-      if (await evaluate(expression).catch(() => false)) return;
+      if (await probe().catch(() => false)) return;
     }
     throw new Error('timed out waiting for ' + what + '; page: ' + await evaluate('document.body.innerText').catch(() => '?'));
   };
-  const text = (t) => `document.body.innerText.includes(${JSON.stringify(t)})`;
+  const text = (t) => () => call(function (needle) { return document.body.innerText.includes(needle); }, t);
   const type = async (selector, value) => {
-    await evaluate(`document.querySelector(${JSON.stringify(selector)}).select()`);
+    await call(function (s) { document.querySelector(s).select(); }, selector);
     await page('Input.insertText', { text: value });
   };
-  const click = (label) => evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
+  const click = (label) => call(function (l) { [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === l).click(); }, label);
   // Desktop, then phone width; the page stays at desktop width between captures.
   const capture = async (name) => {
     if (!shots) return;
