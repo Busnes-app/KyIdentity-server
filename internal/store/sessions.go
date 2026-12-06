@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -86,7 +88,7 @@ func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) er
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		n, err := revokeSessionsTx(tx, time.Now().UTC(), `id=? AND user_id=?`, sessionID, userID)
+		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `id=? AND user_id=?`, sessionID, userID)
 		if err != nil {
 			return err
 		}
@@ -141,10 +143,16 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 // logout for the clients that saw those logins, invalidates everything the sessions
 // minted, then deletes the rows. It reports how many sessions were removed.
 func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...any) (int64, error) {
+	return revokeSessionsPipelineTx(tx, false, now, sessionWhere, args...)
+}
+
+// revokeSessionsPipelineTx is revokeSessionsTx; with pipeline (Postgres only) the grant
+// statements go as one script, one round trip under the writer lock.
+func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, sessionWhere string, args ...any) (int64, error) {
 	if err := enqueueLogoutTx(tx, now, `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
 		return 0, err
 	}
-	if err := revokeSessionGrantsTx(tx, `session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, now, args...); err != nil {
+	if err := revokeSessionGrantsPipelineTx(tx, pipeline, `session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, now, args...); err != nil {
 		return 0, err
 	}
 	res, err := tx.Exec(`DELETE FROM sessions WHERE `+sessionWhere, args...)
@@ -158,6 +166,10 @@ func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...an
 // authorization interactions and forward-auth sessions selected by a session predicate. Pending step-up challenges
 // cascade with the session row.
 func revokeSessionGrantsTx(tx *sql.Tx, where string, now time.Time, args ...any) error {
+	return revokeSessionGrantsPipelineTx(tx, false, where, now, args...)
+}
+
+func revokeSessionGrantsPipelineTx(tx *sql.Tx, pipeline bool, where string, now time.Time, args ...any) error {
 	statements := []struct {
 		sql  string
 		args []any
@@ -170,8 +182,25 @@ func revokeSessionGrantsTx(tx *sql.Tx, where string, now time.Time, args ...any)
 		{`DELETE FROM forward_codes WHERE ` + where, args},
 		{`DELETE FROM forward_sessions WHERE ` + where, args},
 	}
-	for _, st := range statements {
-		if _, err := tx.Exec(st.sql, st.args...); err != nil {
+	script, bound := make([]string, len(statements)), make([][]any, len(statements))
+	for i, st := range statements {
+		script[i], bound[i] = st.sql, st.args
+	}
+	return execScript(tx, pipeline, script, bound)
+}
+
+// execScript runs statements, each with its own arguments. With pipeline (Postgres only)
+// they go as one script, which the driver sends as one pipeline: one round trip. SQLite
+// binds every statement of a script from the first argument, so there they run one by one.
+func execScript(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, pipeline bool, statements []string, args [][]any) error {
+	if pipeline {
+		_, err := db.Exec(strings.Join(statements, ";\n"), slices.Concat(args...)...)
+		return err
+	}
+	for i, q := range statements {
+		if _, err := db.Exec(q, args[i]...); err != nil {
 			return err
 		}
 	}

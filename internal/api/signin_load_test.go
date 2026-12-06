@@ -127,6 +127,7 @@ func TestPostgresSignInLoad(t *testing.T) {
 		var busy, failed atomic.Int64
 		var wg sync.WaitGroup
 		waitsBefore, locksBefore, takesBefore, cpuBefore, began := poolWaits(), lockWaits(), lockTakes(), cpu(), time.Now()
+		held := sampleHolds(srvs, dbs)
 		tick := time.NewTicker(time.Second / time.Duration(rate))
 		for i := range total {
 			<-tick.C
@@ -149,6 +150,7 @@ func TestPostgresSignInLoad(t *testing.T) {
 		}
 		tick.Stop()
 		wg.Wait()
+		holds := held()
 		slices.Sort(lat)
 		waits, locks, takes := poolWaits(), lockWaits(), lockTakes()
 		elapsed := time.Since(began).Seconds()
@@ -156,13 +158,13 @@ func TestPostgresSignInLoad(t *testing.T) {
 		per := func(pool string) string {
 			return fmt.Sprintf("%s %.2f waits %.1f s", pool, (waits[pool][0]-waitsBefore[pool][0])/float64(total), waits[pool][1]-waitsBefore[pool][1])
 		}
-		held := []string{}
+		lockHeld := []string{}
 		for k, v := range locks {
 			if d := v - locksBefore[k]; d >= 0.001 {
-				held = append(held, fmt.Sprintf("%s %.2f s", k, d))
+				lockHeld = append(lockHeld, fmt.Sprintf("%s %.2f s", k, d))
 			}
 		}
-		slices.Sort(held)
+		slices.Sort(lockHeld)
 		rates := []string{}
 		for k, v := range takes {
 			if d := v - takesBefore[k]; d > 0 {
@@ -172,7 +174,46 @@ func TestPostgresSignInLoad(t *testing.T) {
 		slices.Sort(rates)
 		t.Logf("locks | %3d/s | writer-lock acquisitions over %.1f s: %v", rate, elapsed, rates)
 		t.Logf("load | open %d atomic %d | %3d/s | test process %.1f cores | p50 %6.0f ms | p95 %6.0f ms | 503 %d | other errors %d | per sign-in: %s; %s; %s | lock waits %v",
-			open, atomicShare, rate, cores, ms(lat[total/2]), ms(lat[total*95/100]), busy.Load(), failed.Load(), per("write"), per("read"), per("atomic"), held)
+			open, atomicShare, rate, cores, ms(lat[total/2]), ms(lat[total*95/100]), busy.Load(), failed.Load(), per("write"), per("read"), per("atomic"), lockHeld)
+		t.Logf("holds | %3d/s | ms held per sign-in: admission slot %.1f, write %.1f, read %.1f, atomic %.1f",
+			rate, holds["slot"]/float64(total), holds["write"]/float64(total), holds["read"]/float64(total), holds["atomic"]/float64(total))
+	}
+}
+
+// sampleHolds samples, every millisecond until the returned function is called, the
+// admission slots and pool connections in use on every replica, and returns their
+// integrals in slot- and connection-milliseconds (Little's law: hold time per request
+// times requests).
+func sampleHolds(srvs []*Server, dbs []*store.Store) func() map[string]float64 {
+	out := map[string]float64{}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		last := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-tick.C:
+				step := ms(now.Sub(last))
+				last = now
+				for _, s := range srvs {
+					out["slot"] += float64(len(s.admission.active)) * step
+				}
+				for _, db := range dbs {
+					for pool, st := range db.PostgresPoolStats() {
+						out[pool] += float64(st.InUse) * step
+					}
+				}
+			}
+		}
+	}()
+	return func() map[string]float64 {
+		close(stop)
+		<-done
+		return out
 	}
 }
 

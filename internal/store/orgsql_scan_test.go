@@ -267,6 +267,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.MarkSyncDeliveryUncertain":               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.PingContext":                             "platform: the readiness probe reads one row of any org",
 	"Store.PrincipalByID":                           "pre-org: the user a session, code, refresh family, MFA or step-up token, device sign-on or verified token names",
+	"Store.SessionSubject":                          "pre-org: the session a cookie's token hash names, with its user (as PrincipalByID) and that user's enrollment",
 	"Store.QueueDirectoryPassword":                  "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
 	"Store.ReconcileDrift":                          "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.RedeemAccountToken":                      "pre-org: an account token found by its hash names the user",
@@ -380,7 +381,7 @@ var preOrgCallers = map[string]string{
 
 func TestPreOrgCallers(t *testing.T) {
 	t.Parallel()
-	preOrg := map[string]bool{"PrincipalByID": true, "GetUserByUsername": true, "GetUserByEmail": true, "DefaultOrg": true, "HostedPasskeyHolder": true, "HostedPasskeyUser": true, "LoginSubject": true, "SignInSubject": true, "PrimaryFactsFor": true}
+	preOrg := map[string]bool{"PrincipalByID": true, "GetUserByUsername": true, "GetUserByEmail": true, "DefaultOrg": true, "HostedPasskeyHolder": true, "HostedPasskeyUser": true, "LoginSubject": true, "SignInSubject": true, "PrimaryFactsFor": true, "SessionSubject": true}
 	seen := map[string]bool{}
 	fset := token.NewFileSet()
 	for _, dir := range []string{"../../cmd", "../../internal"} {
