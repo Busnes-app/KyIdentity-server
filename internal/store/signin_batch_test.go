@@ -214,7 +214,7 @@ func TestTakeOpaqueLoginWithRates(t *testing.T) {
 
 // The session's sign-in bookkeeping commits with it: the address's and second-factor
 // failures go, other addresses' and the account-wide count stay, the audit row is there;
-// a session that is refused clears nothing and records nothing.
+// a session that is refused, or whose audit row fails, clears nothing and records nothing.
 func TestSessionSignInCommitsWithTheSession(t *testing.T) {
 	t.Parallel()
 	stores, u := signInReplicas(t, 1)
@@ -224,11 +224,12 @@ func TestSessionSignInCommitsWithTheSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	create := func(id string) (string, error) {
-		audit := &AuditEvent{ID: uuid.NewString(), ActorID: u.ID, Action: "auth.login_success", TargetID: u.ID, TargetType: "user", Outcome: "success"}
+	createWith := func(id, auditID string) (string, error) {
+		audit := &AuditEvent{ID: auditID, ActorID: u.ID, Action: "auth.login_success", TargetID: u.ID, TargetType: "user", Outcome: "success"}
 		return audit.ID, s.CreateSession(&Session{ID: id, UserID: u.ID, SessionTokenHash: id, ExpiresAt: time.Now().Add(time.Hour), Org: u.Org(),
 			SignIn: &SessionSignIn{Source: "192.0.2.1", Audit: audit}})
 	}
+	create := func(id string) (string, error) { return createWith(id, uuid.NewString()) }
 	audited := func(id string) bool {
 		var ok bool
 		if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM audit_events WHERE id=? AND org_id=?)`, id, u.Org().id).Scan(&ok); err != nil {
@@ -248,6 +249,20 @@ func TestSessionSignInCommitsWithTheSession(t *testing.T) {
 	}
 	if _, err := s.db.Exec(`UPDATE users SET status='active' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)
+	}
+	taken := uuid.NewString() // an audit row that cannot be written: its ID is in use
+	if err := s.RecordAuditEvent(&AuditEvent{ID: taken, Action: "other", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createWith("s-unaudited", taken); err == nil {
+		t.Fatal("a session whose audit row failed was created")
+	}
+	var sessions int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE id='s-unaudited'`).Scan(&sessions); err != nil || sessions != 0 {
+		t.Fatal("a session whose audit row failed was kept", sessions, err)
+	}
+	if failures(t, s, u.ID, "192.0.2.1") != 1 || failures(t, s, u.ID, "") != 1 {
+		t.Fatal("a session whose audit row failed cleared failures")
 	}
 	ok, err := create("s-ok")
 	if err != nil {
