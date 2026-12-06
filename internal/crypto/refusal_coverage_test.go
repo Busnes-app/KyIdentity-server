@@ -67,6 +67,25 @@ func TestLoadOrCreateRSAKeyRefusesForeignKeyFiles(t *testing.T) {
 	}
 }
 
+// A PKCS#8-encoded RSA key, as openssl genpkey writes it, is accepted and keeps its identity.
+func TestLoadOrCreateRSAKeyAcceptsPKCS8(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := LoadOrCreateRSAKey(writePEM(t, "PRIVATE KEY", der))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.PrivateKey.Equal(key) {
+		t.Fatal("a PKCS#8 key was replaced by another key")
+	}
+}
+
 func TestLoadOrCreateRSAKeyMinimumSize(t *testing.T) {
 	for _, tc := range []struct {
 		bits    int

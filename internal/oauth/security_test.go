@@ -51,7 +51,6 @@ func pkcePair() (verifier, challenge string) {
 // A redirect URI must match a registered one exactly. Host aliases, path suffix rules,
 // and per-client fallbacks all turn registration into a suggestion.
 func TestRedirectURIRequiresExactRegisteredMatch(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 
@@ -103,7 +102,6 @@ func TestRedirectURIRequiresExactRegisteredMatch(t *testing.T) {
 
 // Public clients have no secret, so PKCE is the only thing binding a code to its requester.
 func TestPublicClientCannotSkipPKCE(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kynotes", "public", []string{"https://notes.example.com/callback"}, []string{"openid"})
@@ -122,7 +120,6 @@ func TestPublicClientCannotSkipPKCE(t *testing.T) {
 // A client secret does not stop an injected code; confidential clients need S256 PKCE too,
 // and a stored code without a challenge (pre-upgrade) never redeems.
 func TestConfidentialClientCannotSkipPKCE(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	secret := "s3cret-value"
@@ -150,7 +147,6 @@ func TestConfidentialClientCannotSkipPKCE(t *testing.T) {
 }
 
 func TestPKCEVerifierIsEnforced(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kynotes", "public", []string{"https://notes.example.com/callback"}, []string{"openid"})
@@ -174,7 +170,6 @@ func TestPKCEVerifierIsEnforced(t *testing.T) {
 // plain leaves the challenge equal to the verifier, so anyone who sees the authorize
 // request can complete the exchange. Only S256 is acceptable.
 func TestPlainPKCEIsRejected(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kynotes", "public", []string{"https://notes.example.com/callback"}, []string{"openid"})
@@ -195,7 +190,6 @@ func TestPlainPKCEIsRejected(t *testing.T) {
 }
 
 func TestConfidentialClientRequiresCorrectSecret(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 
@@ -226,7 +220,6 @@ func TestConfidentialClientRequiresCorrectSecret(t *testing.T) {
 
 // A confidential client with no secret configured must not authenticate by existing.
 func TestConfidentialClientWithNoSecretCannotAuthenticate(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "broken", "confidential", []string{"https://x.test/callback"}, []string{"openid"})
@@ -240,7 +233,6 @@ func TestConfidentialClientWithNoSecretCannotAuthenticate(t *testing.T) {
 }
 
 func TestAuthorizationCodeIsSingleUseUnderConcurrency(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kydns", "public", []string{"https://dns.example.com/callback"}, []string{"openid"})
@@ -277,7 +269,6 @@ func TestAuthorizationCodeIsSingleUseUnderConcurrency(t *testing.T) {
 }
 
 func TestGrantedScopeIsIntersectedWithClientAllowlist(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kynotes", "public", []string{"https://notes.example.com/callback"}, []string{"openid", "profile"})
@@ -305,7 +296,6 @@ func TestGrantedScopeIsIntersectedWithClientAllowlist(t *testing.T) {
 }
 
 func TestRequestingOnlyForbiddenScopesIsAnError(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kynotes", "public", []string{"https://notes.example.com/callback"}, []string{"openid"})
@@ -318,7 +308,6 @@ func TestRequestingOnlyForbiddenScopesIsAnError(t *testing.T) {
 // An ID token is handed to the browser. An access token is a credential. They must not
 // be interchangeable at the userinfo endpoint.
 func TestUserinfoRejectsIDToken(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kybookmarks", "public", []string{"https://bookmarks.example.com/callback"}, []string{"openid", "profile"})
@@ -344,7 +333,6 @@ func TestUserinfoRejectsIDToken(t *testing.T) {
 
 // A token minted by a different issuer with the same key must not be honoured.
 func TestUserinfoChecksIssuer(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	u := testUser(t, db)
@@ -362,7 +350,6 @@ func TestUserinfoChecksIssuer(t *testing.T) {
 }
 
 func TestNonceIsEchoedIntoIDToken(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	testClient(t, db, "kynotes", "public", []string{"https://notes.example.com/callback"}, []string{"openid"})
@@ -388,7 +375,6 @@ func TestNonceIsEchoedIntoIDToken(t *testing.T) {
 }
 
 func TestDiscoveryAdvertisesOnlyWhatIsImplemented(t *testing.T) {
-	t.Parallel()
 	e, _, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 	cfg := e.GetOIDCConfiguration()
@@ -422,7 +408,6 @@ func hexEncode(b []byte) string {
 // party who could observe or guess a code into a reliable login-denial: submit it once with
 // a junk verifier and the real client is told it has already been redeemed.
 func TestFailedExchangeDoesNotBurnTheCode(t *testing.T) {
-	t.Parallel()
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 
@@ -464,5 +449,43 @@ func TestFailedExchangeDoesNotBurnTheCode(t *testing.T) {
 		if _, err := e.ExchangeAuthorizationCode(code, client.ID, "", "https://app.example.com/cb", verifier); err == nil {
 			t.Errorf("%s: the code was redeemable twice", attempt.name)
 		}
+	}
+}
+
+// Concurrent redemptions of one valid code must yield exactly one token.
+func TestValidCodeIsRedeemableExactlyOnceUnderRace(t *testing.T) {
+	e, db, cleanup := setupTestOAuthEngine(t)
+	defer cleanup()
+
+	user := testUser(t, db)
+	client := testClient(t, db, "spa", "public", []string{"https://app.example.com/cb"}, []string{"openid"})
+	verifier, challenge := pkcePair()
+	code, err := e.CreateAuthorizationCode(client.ID, oauthSession(t, db, user.ID), "https://app.example.com/cb", "openid", challenge, "S256")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const racers = 8
+	var wg sync.WaitGroup
+	results := make(chan error, racers)
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := e.ExchangeAuthorizationCode(code, client.ID, "", "https://app.example.com/cb", verifier)
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	var succeeded int
+	for err := range results {
+		if err == nil {
+			succeeded++
+		}
+	}
+	if succeeded != 1 {
+		t.Errorf("expected exactly one successful redemption, got %d", succeeded)
 	}
 }

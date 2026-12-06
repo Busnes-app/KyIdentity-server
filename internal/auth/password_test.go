@@ -71,6 +71,14 @@ func TestArgon2idPasswordHashing(t *testing.T) {
 	}
 }
 
+func TestPasswordLengthPolicy(t *testing.T) {
+	shortPass := "short123"
+	_, err := HashPassword(shortPass)
+	if err == nil {
+		t.Fatal("expected error for password < 12 characters")
+	}
+}
+
 // A 512 MiB pod (fsn1 OOM) gets five 64 MiB slots and keeps argonReserve free; a 768 MiB
 // pod gets the full eight. The limit is the tightest memory.max on the cgroup path.
 func TestArgonSlotsFitMemoryLimit(t *testing.T) {

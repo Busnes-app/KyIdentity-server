@@ -639,7 +639,6 @@ func postLogin(t *testing.T, srv *Server, username, password, ip string) (int, t
 
 // A missing username must cost the same as a wrong password, or usernames are enumerable.
 func TestLoginDoesNotRevealWhetherAUserExists(t *testing.T) {
-	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	existing := newUser(t, db, "user")
