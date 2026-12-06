@@ -349,10 +349,12 @@ unset to keep the relay or no Android push; self-hosted installs need nothing ne
 - **Relays.** An unset `PUSH_RELAY_URL` is ignored, and setting it as well is refused. iOS
   and macOS still use `APNS_RELAY_URL` (there is no direct APNs sender yet).
 - **Limits.** Pushes then come out of the install's own Firebase quota, so each push
-  challenge (sign-in, step-up and guided KyAuth set-up alike) spends from two token buckets,
-  shared across replicas: 300 an hour per organisation and 20,000 a day for the install. Over
-  either, no push is sent and the log names the challenge and user, never a token. The
-  challenge still stands, and the sign-in page keeps polling it.
+  challenge (sign-in, step-up and guided KyAuth set-up alike) that would reach an Android
+  device through FCM spends from three token buckets, shared across replicas: 10 an hour per
+  user, 300 an hour per organisation and 20,000 a day for the install. Over any of them, no
+  FCM push is sent and the log names the challenge and user, never a token. The challenge
+  still stands, and the sign-in page keeps polling it. UnifiedPush, UBports and Apple devices
+  never spend from these buckets and still get their push.
 - **Network.** Allow outbound HTTPS to `oauth2.googleapis.com` and `fcm.googleapis.com`.
 
 The hosted build (Krotri) refuses every push relay: it starts only with `PUSH_RELAY_URL` and
