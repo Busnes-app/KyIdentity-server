@@ -1202,7 +1202,13 @@ func (s *Store) CreateSession(sess *Session) error {
 }
 
 func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, browserHash string) error {
-	tx, err := s.beginSignInWrite(sess.UserID)
+	var tx *sql.Tx
+	var err error
+	if sess.Org.id != "" {
+		tx, err = s.beginNarrowWrite(sess.Org.id, "user:"+sess.UserID)
+	} else {
+		tx, err = s.beginSignInWrite(sess.UserID)
+	}
 	if err != nil {
 		return err
 	}
@@ -1258,6 +1264,10 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR ('v' || CAST(users.credential_version AS TEXT))=?)
  AND (o.status='active' OR ` + exportOnlySQL("users", "o") + `))`
 	args := []any{sess.UserID, sess.ProvenCredential, sess.ProvenCredential}
+	if sess.Org.id != "" { // the write lock was taken for this org: it must be the user's
+		eligible += ` AND EXISTS(SELECT 1 FROM users WHERE id=? AND org_id=?)`
+		args = append(args, sess.UserID, sess.Org.id)
+	}
 	if sess.ProvenHostedPasskey != "" {
 		eligible += ` AND EXISTS(SELECT 1 FROM users JOIN webauthn_credentials c ON c.user_id=users.id
  WHERE ` + hostedPasskeyLoginUser + ` AND users.id=? AND c.id=?)`
@@ -1287,6 +1297,9 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	}
 	if _, err = tx.Exec(`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access WHERE id=?),
  export_only=EXISTS(SELECT 1 FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=sessions.user_id AND u.org_id=o.id AND o.status<>'active') WHERE id=?`, id, id); err != nil {
+		return err
+	}
+	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, sess.UserID)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

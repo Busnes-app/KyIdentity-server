@@ -250,6 +250,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.GetUpstreamUser":                         "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"Store.GetUserByEmail":                          "pre-org: forgot-password finds the principal by email (unique across orgs, D5)",
 	"Store.GetUserByUsername":                       "pre-org: sign-in and operator commands find the principal by username (unique across orgs, D5)",
+	"primaryFactsSQL":                               "pre-org sign-in: the factors and enrollment requirement of the account being proven, by its unique id or username (D5)",
 	"Store.ImportHR":                                "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"Store.InstallerSetupAdministrator":             "installer: single-tenant only, its objects are in the default org",
 	"Store.LauncherAdminClients":                    "principal: keyed by the signed-in user's ID or a suite call's sub, so it reads only that user's roles",
@@ -374,7 +375,7 @@ var preOrgCallers = map[string]string{
 
 func TestPreOrgCallers(t *testing.T) {
 	t.Parallel()
-	preOrg := map[string]bool{"PrincipalByID": true, "GetUserByUsername": true, "GetUserByEmail": true, "DefaultOrg": true, "HostedPasskeyHolder": true, "HostedPasskeyUser": true}
+	preOrg := map[string]bool{"PrincipalByID": true, "GetUserByUsername": true, "GetUserByEmail": true, "DefaultOrg": true, "HostedPasskeyHolder": true, "HostedPasskeyUser": true, "LoginSubject": true, "SignInSubject": true, "PrimaryFactsFor": true}
 	seen := map[string]bool{}
 	fset := token.NewFileSet()
 	for _, dir := range []string{"../../cmd", "../../internal"} {

@@ -358,7 +358,12 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 			stepUpInternalError(w)
 			return
 		}
-		h.afterPrimary(w, r, user, req.Interaction, sealed)
+		facts, err := h.store.PrimaryFactsFor(user.ID)
+		if err != nil {
+			stepUpInternalError(w)
+			return
+		}
+		h.afterPrimary(w, r, user, facts, req.Interaction, sealed)
 	case "email":
 		// Codes per account, whichever address asks: a replayed ticket can't mail a stream.
 		if !h.middleware.allowRateLimit("legacy_code:"+user.ID, 3, 3.0/3600) {
