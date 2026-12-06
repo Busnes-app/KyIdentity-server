@@ -566,10 +566,17 @@ func lockFirstRun(dataDir string) (func(), error) {
 		return nil, fmt.Errorf("could not write the first-run lock in %s: %w", dataDir, err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
+		if closeErr := f.Close(); closeErr != nil {
+			return nil, fmt.Errorf("could not lock %s: %w", f.Name(), errors.Join(err, closeErr))
+		}
 		return nil, fmt.Errorf("could not lock %s: %w", f.Name(), err)
 	}
-	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		if err := f.Close(); err != nil {
+			log.Printf("warning: closing first-run lock %s: %v", f.Name(), err)
+		}
+	}, nil
 }
 
 func activationLink(issuerURL, raw string) string {
