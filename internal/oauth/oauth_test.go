@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,35 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
+
+var sharedTestRSAKeyPEM = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "kyidentity-oauth-rsa-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	p := filepath.Join(dir, "jwt.key")
+	if _, err := crypto.LoadOrCreateRSAKey(p); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(p)
+})
+
+func loadTestRSAKey(t testing.TB, keyPath string) *crypto.JWTKeyManager {
+	t.Helper()
+	pemBytes, err := sharedTestRSAKeyPEM()
+	if err != nil {
+		t.Fatalf("generate test RSA key: %v", err)
+	}
+	if err := os.WriteFile(keyPath, pemBytes, 0o600); err != nil {
+		t.Fatalf("write test RSA key: %v", err)
+	}
+	km, err := crypto.LoadOrCreateRSAKey(keyPath)
+	if err != nil {
+		t.Fatalf("crypto.LoadOrCreateRSAKey failed: %v", err)
+	}
+	return km
+}
 
 func setupTestOAuthEngine(t *testing.T) (*Engine, *store.Store, func()) {
 	tmpDir, err := os.MkdirTemp("", "kyidentity-oauth-test-*")
@@ -26,10 +56,7 @@ func setupTestOAuthEngine(t *testing.T) (*Engine, *store.Store, func()) {
 	}
 
 	keyPath := filepath.Join(tmpDir, "test_jwt.key")
-	km, err := crypto.LoadOrCreateRSAKey(keyPath)
-	if err != nil {
-		t.Fatalf("crypto.LoadOrCreateRSAKey failed: %v", err)
-	}
+	km := loadTestRSAKey(t, keyPath)
 
 	engine := NewEngine(dbStore, km, "http://localhost:5867")
 
@@ -42,6 +69,7 @@ func setupTestOAuthEngine(t *testing.T) (*Engine, *store.Store, func()) {
 }
 
 func TestPKCEValidation(t *testing.T) {
+	t.Parallel()
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	h := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(h[:])
@@ -65,6 +93,7 @@ func TestPKCEValidation(t *testing.T) {
 }
 
 func TestAuthorizationCodeExchangeWithPKCE(t *testing.T) {
+	t.Parallel()
 	engine, dbStore, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
 
