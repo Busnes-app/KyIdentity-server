@@ -173,3 +173,63 @@ Every check is still made, on the same rows, so behaviour is unchanged
 refused, so a wrong lock key cannot start one (`TestSessionStartsOnlyInTheOrgItLocked`).
 The in-transaction status adds one statement under the user's own key, not a new
 connection. The legacy-upgrade path reads the same facts by ID (`PrimaryFactsFor`).
+
+## Round trips per sign-in (6 December 2026)
+
+Run 17 Part A: after #402, 30/s passed at budget 9, but 40/s gave 234 `database_busy`, all on
+the pod about 3 ms from the leader. On a Postgres with 3 ms injected (`tc netem`), one warm
+browser sign-in (proof, login/start, login/finish, `/me`, sign-out) was 48 statements, each
+a round trip that holds the request's admission slot and one pool connection
+(`TestPostgresSignInTrace`, `KY_SIGNIN_TRACE=1`):
+
+| Request | Before: statements (read/write/atomic), slot held | After |
+|---|---|---|
+| proof | 0/0/1, 4 ms | unchanged |
+| login/start | 1/0/6, 28 ms | unchanged |
+| login/finish | 2/6/6, 58 ms | 2/6/5, 55 ms (both reservations released in one script) |
+| `/me` | 9/0/0, 32 ms | 3/0/0, 15 ms |
+| sign-out | 3/14/0, 62 ms | 1/8/0, 36 ms |
+| total | 15/20/13, 184 ms | 7/14/12, 138 ms |
+
+- `RequireAuth` read the session, then its user, then its enrollment status; `Me` read the
+  status again and then the factors, delegations, legacy codes, reset notice and two-step
+  prompt one by one. `SessionSubject` is the first three in one statement, same predicates
+  (`sessionOrgSQL`, the idle, absolute and expiry limits); the status rides on the request
+  context to `Me`. `AccountFacts` is the factors, legacy codes, two-step prompt and the
+  account's `hosted_guided` flag in one statement; `RecoveryNotice` runs only for a guided
+  account, the only kind it can find (`TestSessionSubjectMatchesTheSingleReads`,
+  `TestAccountFactsMatchTheSingleReads`). A failed `AccountFacts` read now fails `/me`
+  (500); the factor list read used to be ignored and the prompt read only logged.
+- Sign-out held its writer connection and lock for 14 statements. `revokeSessionGrantsTx`
+  sends its seven independent statements (seven tables, no foreign keys or triggers between
+  them, under the same lock) as one script, and the driver now sends any script with bound
+  arguments as one pipeline, so it is one round trip. The first error stops the rest;
+  outside a transaction the pipeline is one implicit transaction, so a failed script
+  commits nothing (`TestPostgresBoundScriptIsOnePipeline`). Every revocation path gains it.
+- No read takes a connection while the request holds another: the trace shows each
+  statement waiting only for its own pool.
+
+Under load (`TestPostgresSignInLoad`, three replicas at budget 9 = write 3, read 2,
+atomic 4, all three 3 ms from the database, so every replica is the far pod):
+
+| Rate (all replicas) | Before: busy, read waits per sign-in | After |
+|---|---|---|
+| 90/s | 0, 6.7 | 0, 0.8 |
+| 120/s | 177, 12.5 | 0, 1.1–1.3 |
+| 150/s | 544, 10.8 | 0, 2.7 |
+| 180/s | not run | 95 (1.1%), 3.8; the writer pool now waits most (47 s) |
+
+Per sign-in, the admission slot is held 168 ms before and 127 ms after; the read
+connection 52 ms before and 27 ms after; the writer 78 ms and 53 ms; the atomic pool about
+52 ms both. The slot is held about as long as the connections combined: it is never idle
+while its request waits for nothing. Releasing it while a request waits for a read
+connection would admit more requests into the same read queue, not add read capacity,
+and would drop the 1 s bound that turns overload into a quick `database_busy`. So the
+slot stays, and the round trips go.
+
+**Pools.** With these holds, a read pool of 3 (`KYIDENTITY_DB_ATOMIC_OPEN_CONNS=3`: write
+3, read 3, atomic 3) is worse: at 180/s it gave 1,183 `database_busy` against 95, because the
+atomic pool (about 50 ms per sign-in) then binds first, and its challenge queue has one
+slot fewer. Keep budget 9 at 3/2/4: 27 connections across three pods, plus three readiness
+probes, within PgBouncer's `pool_size=32`. The next software limit is the writer pool:
+two transactions per sign-in, each paying a round trip for `BEGIN` before its lock.

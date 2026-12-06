@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -170,12 +171,14 @@ func revokeSessionGrantsTx(tx *sql.Tx, where string, now time.Time, args ...any)
 		{`DELETE FROM forward_codes WHERE ` + where, args},
 		{`DELETE FROM forward_sessions WHERE ` + where, args},
 	}
+	// One script, so Postgres takes it in one round trip while the writer lock is held.
+	var script []string
+	var all []any
 	for _, st := range statements {
-		if _, err := tx.Exec(st.sql, st.args...); err != nil {
-			return err
-		}
+		script, all = append(script, st.sql), append(all, st.args...)
 	}
-	return nil
+	_, err := tx.Exec(strings.Join(script, ";\n"), all...)
+	return err
 }
 
 func (s *Store) auditedTx(audit *AuditEvent, fn func(tx *sql.Tx) error) error {

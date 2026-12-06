@@ -1437,10 +1437,17 @@ func (s *Store) ReserveFailedLogin(userID, source string) (int, error) {
 	return failures, err
 }
 
-// ReleaseFailedLogin hands back one attempt ReserveFailedLogin counted, for a proof that
-// succeeded or could not be checked.
-func (s *Store) ReleaseFailedLogin(userID, source string) error {
-	_, err := s.atomicDB().Exec(`UPDATE login_failures SET failures = failures - 1 WHERE user_id = ? AND source = ? AND failures > 0`, userID, source)
+// ReleaseFailedLogin hands back one attempt ReserveFailedLogin counted for each source, for
+// a proof that succeeded or could not be checked. Several sources go as one script: one
+// round trip on Postgres.
+func (s *Store) ReleaseFailedLogin(userID string, sources ...string) error {
+	script := make([]string, len(sources))
+	args := make([]any, 0, 2*len(sources))
+	for i, source := range sources {
+		script[i] = `UPDATE login_failures SET failures = failures - 1 WHERE user_id = ? AND source = ? AND failures > 0`
+		args = append(args, userID, source)
+	}
+	_, err := s.atomicDB().Exec(strings.Join(script, ";\n"), args...)
 	return err
 }
 
@@ -2595,11 +2602,13 @@ func (s *Store) ConsumeRecoveryCode(userID, keyedHash, legacyHash string, audit 
 
 var errNoRecoveryCode = errors.New("no unused recovery code matched")
 
+const legacyRecoveryCodesSQL = `EXISTS (SELECT 1 FROM recovery_codes WHERE user_id = ? AND used_at IS NULL AND code_hash NOT LIKE 'hmac:%')`
+
 // HasLegacyRecoveryCodes reports unused recovery codes stored as bare SHA-256, which the
 // user should regenerate.
 func (s *Store) HasLegacyRecoveryCodes(userID string) (bool, error) {
 	var legacy bool
-	err := s.rdb.QueryRow(`SELECT EXISTS (SELECT 1 FROM recovery_codes WHERE user_id = ? AND used_at IS NULL AND code_hash NOT LIKE 'hmac:%')`, userID).Scan(&legacy)
+	err := s.rdb.QueryRow(`SELECT `+legacyRecoveryCodesSQL, userID).Scan(&legacy)
 	return legacy, err
 }
 

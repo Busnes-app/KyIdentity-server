@@ -209,7 +209,7 @@ func TestSessionTouchIsCoalesced(t *testing.T) {
 		}
 		req := httptest.NewRequest("GET", "/api/user/me", nil)
 		req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: cookie})
-		if got, _, err := srv.middleware.authenticate(req); err != nil || got == nil {
+		if got, _, _, err := srv.middleware.authenticate(req); err != nil || got == nil {
 			t.Fatalf("authenticate: %v %v", got, err)
 		}
 		var at time.Time

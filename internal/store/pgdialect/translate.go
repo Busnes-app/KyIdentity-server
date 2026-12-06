@@ -174,7 +174,8 @@ func isWordByte(c byte) bool { return isWordStart(c) || c >= '0' && c <= '9' || 
 // Split cuts a script into its statements at top-level semicolons (outside literals,
 // quoted identifiers, comments and $$ bodies) and counts each one's ? placeholders.
 // Postgres takes several statements in one call only without arguments, while the
-// store's SQLite scripts sometimes bind them; the driver runs such a script piece by piece.
+// store's SQLite scripts sometimes bind them; the driver sends such a script as one
+// pipeline, one round trip.
 func Split(q string) (stmts []string, params []int) {
 	start, n := 0, 0
 	for i := 0; i < len(q); i++ {
