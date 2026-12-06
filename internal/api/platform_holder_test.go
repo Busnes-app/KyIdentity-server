@@ -15,6 +15,7 @@ import (
 // app's token, and an expired, revoked or signed-out one are all one refusal that
 // changes nothing and mails nothing.
 func TestPlatformMemberWritesNeedTheHolder(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	createClient(t, ps.db, "kycalendar", "confidential", "x", "", "https://cal.example.test/cb")
 	allowTestAppAccess(t, ps.db, "kycalendar")
@@ -130,6 +131,7 @@ func TestPlatformMemberWritesNeedTheHolder(t *testing.T) {
 
 // Without the portal's client configured, every member write is refused; reads are not.
 func TestPlatformMemberWritesNeedThePortalClient(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("pc", "holder-pc@example.test")["id"].(string)
 	ps.holderToken(org, ps.activate("holder-pc@example.test"))

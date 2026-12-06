@@ -14,6 +14,7 @@ import (
 
 // The device list shows the caller's own devices only, and an empty list as [] not null.
 func TestListUserDevicesIsScopedToCaller(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	alice, bob := newUser(t, db, "user"), newUser(t, db, "user")
@@ -39,6 +40,7 @@ func TestListUserDevicesIsScopedToCaller(t *testing.T) {
 // Enabling TOTP needs a body, a step-up grant and a code that matches the secret; a wrong
 // code saves nothing and keeps the grant for the retry.
 func TestEnableTOTPRefusals(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	secret, _, err := f.srv.mfaEngine.GenerateTOTPSecret(f.user.Username, "test")
@@ -67,6 +69,7 @@ func TestEnableTOTPRefusals(t *testing.T) {
 
 // Device writes refuse malformed bodies before checking signatures or grants.
 func TestDeviceWritesRefuseMalformedBodies(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 	covRefused(t, adminRequestNoStepUp(t, f.srv, "PUT", "/api/notifications/native/devices/x/mfa", f.cookie.Value, "{"), 400, "invalid_request")
@@ -96,6 +99,7 @@ func covRawRequest(t *testing.T, srv *Server, method, path, body string) *httpte
 // a custom scheme launches at that URI; one with no redirect at all is not on the launcher.
 // Cards are ordered by sort order, then name.
 func TestLauncherDerivesClientURLsAndOrdersCards(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	cookie := newSession(t, db, newUser(t, db, "user"), time.Now().UTC().Add(time.Hour))

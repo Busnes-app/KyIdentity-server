@@ -13,6 +13,7 @@ import (
 // A restore clears recovery state: a reset ticket and a queued recovery message from
 // the capsule are gone, and the ticket stays refused once the held org resumes.
 func TestRestoreClearsRecoveryState(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)

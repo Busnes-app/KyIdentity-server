@@ -27,6 +27,7 @@ func expiryRepairFixture(t testing.TB, n int) (*Store, []string, *int) {
 }
 
 func TestPostgresExpiryRepairSkipsWriterWithoutCandidates(t *testing.T) {
+	t.Parallel()
 	s, _, count := expiryRepairFixture(t, 4)
 	*count = 0
 	if _, err := s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
@@ -41,6 +42,7 @@ func TestPostgresExpiryRepairSkipsWriterWithoutCandidates(t *testing.T) {
 }
 
 func TestPostgresExpiryRepairContinuesAfterFailedChunk(t *testing.T) {
+	t.Parallel()
 	s, ids, _ := expiryRepairFixture(t, 65)
 	tenancyExec(t, s, `INSERT INTO issued_tokens(jti,user_id,client_id,expires_at) SELECT 'lost-'||id,id,'unregistered',now()+interval '1 hour' FROM users`,
 		dialect(s, `CREATE TRIGGER refuse_repair_token BEFORE UPDATE ON issued_tokens WHEN NEW.jti='lost-`+ids[32]+`' BEGIN SELECT RAISE(ABORT,'revoke unavailable'); END`))

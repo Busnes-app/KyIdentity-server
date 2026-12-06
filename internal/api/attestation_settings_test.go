@@ -8,6 +8,7 @@ import (
 )
 
 func TestAttestationSettings(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)

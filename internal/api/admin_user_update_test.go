@@ -15,6 +15,7 @@ import (
 // time: a display-name edit and a password reset racing each other both land, and so
 // does a password change made outside the admin API.
 func TestAdminUserEditsDoNotRevertConcurrentChanges(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))

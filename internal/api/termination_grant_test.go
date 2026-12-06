@@ -14,6 +14,7 @@ import (
 const terminationRequestPath = "/api/auth/termination/request"
 
 func TestTerminationGrantRequestLimitAndAudit(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	ps.create("request", "holder-request@example.test")
 	var body string
@@ -58,6 +59,7 @@ func TestTerminationGrantRequestLimitAndAudit(t *testing.T) {
 }
 
 func TestTerminationGrantSingleTenantIsUnchanged(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	if rr := anonPost(t, srv, terminationRequestPath, map[string]string{"email": "a@example.test"}); rr.Code != 404 {
@@ -66,6 +68,7 @@ func TestTerminationGrantSingleTenantIsUnchanged(t *testing.T) {
 }
 
 func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	const holderEmail = "holder-grant@example.test"
 	org := ps.create("grant", holderEmail)["id"].(string)
@@ -240,6 +243,7 @@ func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
 }
 
 func TestTerminationGrantHolderQuota(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	const email = "quota-grant@example.test"
 	org := ps.create("quota", email)["id"].(string)

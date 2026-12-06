@@ -16,6 +16,7 @@ import (
 
 // A single-tenant install has no mailbox address route and lists users as before.
 func TestSingleTenantHasNoMailboxAddress(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	if _, _, err := db.SetSuiteEmailDomains([]string{"example.com"}, nil); err != nil {
@@ -59,6 +60,7 @@ func multiMailboxServer(t *testing.T) (*Server, *store.Store, store.OrgID, *stor
 // another org's member answers exactly as a missing one, and the route needs step-up. With
 // the member's org selected (build plan PR 5), staff set it.
 func TestMailboxAddressRouteRefusals(t *testing.T) {
+	t.Parallel()
 	srv, db, staffOrg, _, cookie, cleanup := multiMailboxServer(t)
 	defer cleanup()
 	orgB, err := store.CreateOrgForTest(db, "customer")
@@ -121,6 +123,7 @@ func boundTo(h http.HandlerFunc, db *store.Store, org store.OrgID, staff *store.
 }
 
 func TestMailboxAddressRouteInACustomerOrg(t *testing.T) {
+	t.Parallel()
 	srv, db, _, staff, cookie, cleanup := multiMailboxServer(t)
 	defer cleanup()
 	h := &AdminHandler{store: db, audit: srv.audit, middleware: srv.middleware, multiTenant: true}
@@ -176,6 +179,7 @@ func TestMailboxAddressRouteInACustomerOrg(t *testing.T) {
 // An inbound SCIM connector sets only the sign-in email: no create, replace or patch of
 // its accounts reads or writes the mailbox address, whatever emails it sends.
 func TestInboundSCIMCannotSetTheMailboxAddress(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	if _, _, err := db.SetSuiteEmailDomains([]string{"example.com"}, nil); err != nil {
@@ -229,6 +233,7 @@ func mustOrgUser(t *testing.T, db *store.Store, org store.OrgID, id string) *sto
 // With no suite domains set, a customer org's list says [] (never null), so the dialog
 // can say none is set.
 func TestMailboxDomainsAreAnEmptyListWhenUnset(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
 	defer cleanup()
 	staffOrg, err := store.CreateOrgForTest(db, "staff")

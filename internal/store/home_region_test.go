@@ -11,6 +11,7 @@ import (
 // The home region: a slug the Go check and the column CHECK agree on, local for the default
 // org and by default, set once, never changed.
 func TestHomeRegion(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if r, err := s.DefaultOrg().HomeRegion(); err != nil || r != HomeRegionLocal {
@@ -59,6 +60,7 @@ func TestHomeRegion(t *testing.T) {
 
 // Platform events and the suite org list carry the region.
 func TestHomeRegionIsPublished(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, err := CreateOrgInRegionForTest(s, "customer", "eu")
@@ -101,6 +103,7 @@ func TestHomeRegionIsPublished(t *testing.T) {
 
 // A client's region map is replaced whole, read per org, and goes with the client.
 func TestClientRegionOrigins(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if err := s.CreateOAuthClient(&OAuthClient{ID: "kychat", ClientName: "c", ClientType: "confidential", RedirectURIsJSON: `["https://eu.chat.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {

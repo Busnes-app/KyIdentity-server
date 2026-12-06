@@ -63,6 +63,7 @@ func overSince(t *testing.T, s *Store, org OrgID) (bool, int64) {
 
 // The pool is storage + per_seat × max_seats; S3's bounds hold at the store and in SQL.
 func TestOrgPoolFormulaAndBounds(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 3, StoragePerSeatBytes: 30 * gib})
@@ -102,6 +103,7 @@ func TestOrgPoolFormulaAndBounds(t *testing.T) {
 // A report is applied only above the stored seq, in either order; the same seq and bytes
 // is a replay with the grant unchanged; the same seq with other bytes is stale.
 func TestStorageReportSequence(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 20 * gib})
@@ -131,6 +133,7 @@ func TestStorageReportSequence(t *testing.T) {
 // Grants reserve bytes: two apps never hold more than the pool between them, and every
 // grant an org holds at once stays under min(pool/8, 64 GiB).
 func TestStorageGrantsReserve(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 16 * gib})
@@ -155,6 +158,7 @@ func TestStorageGrantsReserve(t *testing.T) {
 // A suspended org, a disabled app and an org over its pool get no grant; their reports
 // are still applied.
 func TestStorageGrantZero(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, apps := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 20 * gib})
@@ -202,6 +206,7 @@ func TestStorageGrantZero(t *testing.T) {
 
 // Another app's org, a deleted org, a staff org and a missing one answer the same.
 func TestStorageUnknownOrg(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 20 * gib})
@@ -249,6 +254,7 @@ func deletedOrg(t *testing.T, s *Store) string {
 // The approved rule: a seat change that lowers the pool below usage needs the holder's
 // acknowledgement, deletes nothing, and blocks new content until the org is back within.
 func TestSeatChangeOverThePool(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 3, StoragePerSeatBytes: 30 * gib})
@@ -291,6 +297,7 @@ func TestSeatChangeOverThePool(t *testing.T) {
 // Seats (P3): a seat is an active or pending everyday account, capped at add, enable and
 // activation, and max_seats cannot drop below the seats in use. Other orgs are unlimited.
 func TestSeatCaps(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 2, StorageBytes: 20 * gib})
@@ -359,6 +366,7 @@ func TestSeatCaps(t *testing.T) {
 // Replicas: four handles report at once for two apps; the grants handed out never sum
 // past the pool, and every report lands once.
 func TestStorageReportRaceAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 8 * gib})
@@ -411,6 +419,7 @@ func TestStorageReportRaceAcrossReplicas(t *testing.T) {
 // Replicas: many adds race for an org's last free seat; one wins, the rest are
 // ErrSeatLimit, and the org never holds more seats than max_seats (build plan 6).
 func TestSeatRaceAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 2, StorageBytes: 20 * gib})

@@ -13,6 +13,7 @@ import (
 // different session of the same user without confirmation; otherwise any relying party
 // holding any old token could sign the user out of every browser, forever.
 func TestHintFromAnotherSessionOfTheSameUserRequiresConfirmation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -37,6 +38,7 @@ func TestHintFromAnotherSessionOfTheSameUserRequiresConfirmation(t *testing.T) {
 // session it is asked to end. Answering "signed out" there would be a lie; instead the
 // request is bounced to a top-level GET on this origin, which does carry the cookie.
 func TestCookielessPostIsBouncedToATopLevelGet(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

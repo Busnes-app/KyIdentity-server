@@ -10,6 +10,7 @@ import (
 // The vector web/src/legacyHash.test.ts pins: the browser's H for this salt and these
 // parameters must equal the hash the server stored.
 func TestParseLegacyHashVector(t *testing.T) {
+	t.Parallel()
 	salt, params, h, err := parseLegacyHash("$argon2id$v=19$m=65536,t=3,p=4$a3lpZGVudGl0eS1zYWx0IQ$kZPlnVd8WYSZ74MIMu4/7By+1k+rQ07BWx3dfBnMp7w")
 	if err != nil || salt != "a3lpZGVudGl0eS1zYWx0IQ" || params != "m=65536,t=3,p=4" || base64.RawURLEncoding.EncodeToString(h) != "kZPlnVd8WYSZ74MIMu4_7By-1k-rQ07BWx3dfBnMp7w" {
 		t.Fatalf("%q %q %x %v", salt, params, h, err)
@@ -24,6 +25,7 @@ func TestParseLegacyHashVector(t *testing.T) {
 // The commit refuses an account that holds an OPAQUE credential even when its verifier is
 // still there and the version matches: a reset's record is never replaced by an upgrade.
 func TestLegacyUpgradeNeverReplacesAnOpaqueRecord(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := &User{ID: "reset-user", Username: "reset-user", DisplayName: "R", Email: "r@x.test", Role: "user", Status: "active"}
@@ -56,6 +58,7 @@ func TestLegacyUpgradeNeverReplacesAnOpaqueRecord(t *testing.T) {
 // Keying retires every directory delivery tag derived from a password hash, pending or
 // delivered: an unkeyed SHA-256 of the hash would still allow offline guessing.
 func TestKeyingRetiresDirectoryPasswordTags(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	phc := "$argon2id$v=19$m=65536,t=3,p=4$a3lpZGVudGl0eS1zYWx0IQ$kZPlnVd8WYSZ74MIMu4/7By+1k+rQ07BWx3dfBnMp7w"
@@ -101,6 +104,7 @@ func TestKeyingRetiresDirectoryPasswordTags(t *testing.T) {
 // An upgrade proved by a mailed code commits only while the account still has that address,
 // verified: the check runs inside the credential-and-session transaction.
 func TestLegacyCodeUpgradeNeedsTheSameVerifiedAddress(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := &User{ID: "code-user", Username: "code-user", DisplayName: "C", Email: "old@x.test", Role: "user", Status: "active"}

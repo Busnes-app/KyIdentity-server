@@ -21,6 +21,7 @@ import (
 )
 
 func TestRelaySenderRegistersAndPersistsKey(t *testing.T) {
+	t.Parallel()
 	var registered bool
 	var sentAuth string
 	var sentPayload map[string]any
@@ -101,6 +102,7 @@ func TestRelaySenderRegistersAndPersistsKey(t *testing.T) {
 }
 
 func TestRelaySenderReturnsStaleTokenOnGone(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusGone)
 	}))
@@ -119,6 +121,7 @@ func TestRelaySenderReturnsStaleTokenOnGone(t *testing.T) {
 }
 
 func TestRelaySenderRequiresOKBodyOnSuccess(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Request-Id", "req-bad")
 		w.WriteHeader(http.StatusOK)
@@ -173,6 +176,7 @@ func supersedingRelay(t *testing.T, code string) (*httptest.Server, *atomic.Int3
 var relayTestDevice = store.NativeDevice{ID: "dev1", UserID: "u1", Platform: "android", PushToken: "token"}
 
 func TestRelaySenderReRegistersOnceWhenKeySupersededOrUnknown(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{"key_superseded", "key_unknown"} {
 		t.Run(code, func(t *testing.T) { testReRegistersOnce(t, code) })
 	}
@@ -218,6 +222,7 @@ func testReRegistersOnce(t *testing.T, code string) {
 }
 
 func TestRelaySenderKeepsRefusedKeysRefused(t *testing.T) {
+	t.Parallel()
 	// A plain 401 is an operator revocation, and an operator key is not ours to replace.
 	plain, plainRegs := supersedingRelay(t, "")
 	keyFile := filepath.Join(t.TempDir(), "relay.key")
@@ -247,6 +252,7 @@ func TestRelaySenderKeepsRefusedKeysRefused(t *testing.T) {
 // A device with keys gets the challenge sealed: the relay sees the fixed alert, the type and
 // one fixed-size ciphertext, and no identifier.
 func TestRelaySenderSealsChallengeForDeviceKeys(t *testing.T) {
+	t.Parallel()
 	var raw []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ = io.ReadAll(r.Body)
@@ -304,6 +310,7 @@ func TestRelaySenderSealsChallengeForDeviceKeys(t *testing.T) {
 // identifiers, step_up, a 13-digit expiry) still has room for a long username; one that would
 // overflow the record is left out rather than breaking the cap.
 func TestSealedChallengeUsernameFitsTheRelayRecord(t *testing.T) {
+	t.Parallel()
 	dev := store.NativeDevice{
 		ID: "3f9d6a1e-7c2b-4e58-9a0d-5b1c8e2f4a67", UserID: "c81e728d-9d4c-4f63-8b2a-0e5d7f9a1b3c", Platform: "android",
 	}
@@ -351,6 +358,7 @@ func TestSealedChallengeUsernameFitsTheRelayRecord(t *testing.T) {
 }
 
 func TestRelaySenderRefusesBadDeviceKeys(t *testing.T) {
+	t.Parallel()
 	sender, err := NewRelaySender(RelayConfig{}, RelayConfig{URL: "https://relay.invalid", Key: "key"})
 	if err != nil {
 		t.Fatal(err)
@@ -365,6 +373,7 @@ func TestRelaySenderRefusesBadDeviceKeys(t *testing.T) {
 // A key belongs to the relay host that issued it: a server moved to another relay registers
 // there instead of presenting the old relay's key, which the new one refuses as revoked.
 func TestRelayKeyFilePerHost(t *testing.T) {
+	t.Parallel()
 	dir := "/data"
 	for _, c := range []struct{ transport, url, want string }{
 		{"fcm", "https://fcm.relay.kyauth.busnes.app", "/data/push-relay-fcm-fcm.relay.kyauth.busnes.app.key"},

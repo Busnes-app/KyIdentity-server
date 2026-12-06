@@ -357,10 +357,11 @@ func pgCatalogFor(t *testing.T, s *Store) catalog {
 // SQLite -> Postgres -> SQLite and Postgres -> SQLite -> Postgres keep every row of every
 // table.
 func TestCopyRoundTripIsLossless(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	dir := t.TempDir()
 	first, last := filepath.Join(dir, "first.db"), filepath.Join(dir, "last.db")
-	lite, err := newSQLite(first)
+	lite, err := newTestSQLiteFixture(first)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +385,7 @@ func TestCopyRoundTripIsLossless(t *testing.T) {
 	t.Logf("SQLite round trip: %d tables, every one with rows", len(pgCat)-1)
 
 	// The other way: a store populated on Postgres, out to SQLite and into a fresh schema.
-	origin, err := New(filepath.Join(dir, "origin"))
+	origin, err := NewTest(filepath.Join(dir, "origin"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +409,7 @@ func TestCopyRoundTripIsLossless(t *testing.T) {
 // liteFixture writes a SQLite file holding copyFixture's rows and returns its path.
 func liteFixture(t *testing.T, path string) string {
 	t.Helper()
-	s, err := newSQLite(path)
+	s, err := newTestSQLiteFixture(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,6 +468,7 @@ func schemaObjects(t *testing.T, rawURL string) int {
 // Writes committed while an export runs are in it whole or not at all: each writer
 // transaction inserts a pair of rows in two tables the export copies at different times.
 func TestExportIsAConsistentSnapshot(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -489,6 +491,9 @@ func TestExportIsAConsistentSnapshot(t *testing.T) {
 					t.Error(err)
 					return
 				}
+				// Pace background writers so 5 consecutive exports test concurrent commits
+				// without quadratically accumulating hundreds of thousands of rows under -race.
+				time.Sleep(5 * time.Millisecond)
 			}
 		}()
 	}
@@ -566,7 +571,7 @@ func TestExportedFileIsAWorkingSQLiteInstall(t *testing.T) {
 	if err := lite.db.QueryRow(`SELECT group_concat(version||':'||name) FROM schema_migrations`).Scan(&versions); err != nil || versions != "1:legacy"+shipped() {
 		t.Fatalf("schema_migrations %q %v", versions, err)
 	}
-	fresh, err := newSQLite(filepath.Join(dir, "fresh.db"))
+	fresh, err := newTestSQLiteFixture(filepath.Join(dir, "fresh.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,6 +591,7 @@ func TestExportedFileIsAWorkingSQLiteInstall(t *testing.T) {
 // An import that fails part-way leaves nothing behind, and a database holding rows is
 // refused without a change.
 func TestImportLeavesPostgresUnchangedOnFailure(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	dir := t.TempDir()
 	src := liteFixture(t, filepath.Join(dir, "src.db"))
@@ -605,7 +611,7 @@ func TestImportLeavesPostgresUnchangedOnFailure(t *testing.T) {
 
 	// A file whose rows conflict with nothing: only the guard can refuse it.
 	other := filepath.Join(dir, "other.db")
-	o, err := newSQLite(other)
+	o, err := newTestSQLiteFixture(other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,11 +627,12 @@ func TestImportLeavesPostgresUnchangedOnFailure(t *testing.T) {
 // -replace-database's import replaces every row in one transaction; a failure part-way
 // keeps the old rows.
 func TestImportReplaceIsOneTransaction(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	dir := t.TempDir()
 	src := liteFixture(t, filepath.Join(dir, "src.db"))
 	small := filepath.Join(dir, "small.db")
-	sm, err := newSQLite(small)
+	sm, err := newTestSQLiteFixture(small)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -656,10 +663,11 @@ func TestImportReplaceIsOneTransaction(t *testing.T) {
 
 // Imported rows keep their rowid and ids; new rows are numbered after them.
 func TestImportMovesIdentitiesPastImportedRows(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.db")
-	s, err := newSQLite(src)
+	s, err := newTestSQLiteFixture(src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -743,7 +751,7 @@ func TestImportNeverWritesTheFile(t *testing.T) {
 
 	legacyDir := t.TempDir()
 	legacy := filepath.Join(legacyDir, "old.db")
-	s, err := newSQLite(legacy)
+	s, err := newTestSQLiteFixture(legacy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -826,14 +834,15 @@ func mustVersions(t *testing.T, q querier) []int {
 // column whose two types have no mapping until a real row fills it. Every column must
 // carry a value of its Postgres type to SQLite and back.
 func TestEveryColumnConvertsBothWays(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	dir := t.TempDir()
-	pg, err := New(filepath.Join(dir, "pg"))
+	pg, err := NewTest(filepath.Join(dir, "pg"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pg.Close()
-	lite, err := newSQLite(filepath.Join(dir, "lite.db"))
+	lite, err := newTestSQLiteFixture(filepath.Join(dir, "lite.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -865,6 +874,7 @@ func TestEveryColumnConvertsBothWays(t *testing.T) {
 
 // Foreign keys that form a cycle have no insert order; the copy refuses rather than guess.
 func TestFKOrderRefusesACycle(t *testing.T) {
+	t.Parallel()
 	order, err := fkOrder(catalog{"a": {refs: []string{"b"}}, "b": {refs: []string{"c"}}, "c": {}, "d": {refs: []string{"a"}}})
 	if err != nil || strings.Join(order, ",") != "c,b,a,d" {
 		t.Fatalf("order %v %v", order, err)
@@ -879,6 +889,7 @@ func TestFKOrderRefusesACycle(t *testing.T) {
 
 // The two schemas must have the same tables and columns, and a difference is named.
 func TestMatchCatalogsNamesTheDifference(t *testing.T) {
+	t.Parallel()
 	cols := func(names ...string) []copyColumn {
 		var out []copyColumn
 		for _, n := range names {
@@ -904,8 +915,9 @@ func TestMatchCatalogsNamesTheDifference(t *testing.T) {
 
 // The export's last checks refuse a file with a dangling reference.
 func TestSQLiteChecksRefuseAnOrphan(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "orphan.db")
-	s, err := newSQLite(path)
+	s, err := newTestSQLiteFixture(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,6 +940,7 @@ func TestSQLiteChecksRefuseAnOrphan(t *testing.T) {
 
 // A value that does not convert stops the import, naming the table and column, never the value.
 func TestImportNamesAValueThatDoesNotConvert(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	dir := t.TempDir()
 	src := liteFixture(t, filepath.Join(dir, "src.db"))
@@ -944,6 +957,7 @@ func TestImportNamesAValueThatDoesNotConvert(t *testing.T) {
 
 // A failed export leaves no file: the snapshot holds every secret.
 func TestExportRemovesItsFileOnFailure(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -976,6 +990,7 @@ func dirNames(t *testing.T, dir string) []string {
 // An export outlasts the pool's idle-in-transaction limit: the snapshot waits while SQLite
 // writes, here for longer than a deliberately short limit.
 func TestExportOutlastsTheIdleTimeout(t *testing.T) {
+	t.Parallel()
 	requirePostgres(t)
 	path := filepath.Join(t.TempDir(), "idle")
 	s, err := newTestPostgres(testDatabaseURL()+"&idle_in_transaction_session_timeout=20", path, true)

@@ -13,6 +13,7 @@ import (
 // The completion view outlives the directory row: an administrator can watch a deleted
 // user's downstream removal finish, and nobody else can read it.
 func TestOffboardingViewSurvivesDeletionAndIsAdminOnly(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)

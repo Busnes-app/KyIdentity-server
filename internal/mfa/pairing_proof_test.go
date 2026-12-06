@@ -9,6 +9,7 @@ import (
 
 // Golden vector shared with KyAuth Android, iOS and Linux (pairing proof v1).
 func TestPairingProofGoldenVector(t *testing.T) {
+	t.Parallel()
 	const token = "00112233445566778899aabbccddeeff0011223344556677"
 	key := pairingProofKey(token)
 	if got := hex.EncodeToString(key); got != "8f7bb6e4f056bb6d1846aa7544964867c93afdd56ec29c73c46aac8ebd8f8d76" {
@@ -36,6 +37,7 @@ func TestPairingProofGoldenVector(t *testing.T) {
 }
 
 func TestPairingProofRefusesOtherOriginOrBody(t *testing.T) {
+	t.Parallel()
 	key := pairingProofKey("00112233445566778899aabbccddeeff0011223344556677")
 	body := []byte(`{"userId":"user-1","deviceName":"Pixel","deviceIdentifier":"inst-1","platform":"android","publicKey":"BAAA","pushToken":"tok","pushTransport":"fcm"}`)
 	const proof = "mJoloQsGw4y-mlo2Lo3pMsesJrVna3FPQN4DuV5HaTs"

@@ -38,6 +38,7 @@ func groupChanges(t *testing.T, srv *Server, query string) (int, wireGroupChange
 // GET /api/suite/groups without org_id pages every org's changed groups by since and by
 // cursor, in (revision, id) order, with next only on a full page.
 func TestSuiteGroupChangesPaging(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
 	_, _, groupA := suiteOrgFixture(t, db, db.Org(orgA), "a")
@@ -91,6 +92,7 @@ func TestSuiteGroupChangesPaging(t *testing.T) {
 // The bulk feed lists only orgs /api/suite/orgs tells the caller about, and each entry as
 // the caller sees it.
 func TestSuiteGroupChangesAreScopedToTheCaller(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, _, cleanup := multiSuite(t)
 	defer cleanup()
 	_, _, groupA := suiteOrgFixture(t, db, db.Org(orgA), "a")
@@ -116,6 +118,7 @@ func TestSuiteGroupChangesAreScopedToTheCaller(t *testing.T) {
 
 // Single-tenant installs have no bulk feed; the per-install answer is unchanged.
 func TestSingleTenantHasNoGroupChanges(t *testing.T) {
+	t.Parallel()
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
 	for _, q := range []string{"since=0", "cursor=1.a"} {
@@ -129,6 +132,7 @@ func TestSingleTenantHasNoGroupChanges(t *testing.T) {
 // After a restore a caller holding a cursor must resync from 0, as on /api/suite/orgs:
 // the restored revisions are not the ones its cursor counted.
 func TestSuiteGroupChangesRestoreGeneration(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, _, cleanup := multiSuite(t)
 	defer cleanup()
 	suiteOrgFixture(t, db, db.Org(orgA), "a")

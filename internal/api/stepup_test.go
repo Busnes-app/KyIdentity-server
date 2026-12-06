@@ -102,6 +102,7 @@ func (f *stepUpFixture) grant(t *testing.T, operation string) string {
 // A live session is not entitlement to replace the account's authentication factors. Without
 // this, a stolen cookie that cannot pass the victim's MFA simply installs its own.
 func TestMFAChangesRequireStepUp(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -124,6 +125,7 @@ func TestMFAChangesRequireStepUp(t *testing.T) {
 
 // The grant authorizes exactly one change.
 func TestStepUpGrantIsSingleUse(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -138,6 +140,7 @@ func TestStepUpGrantIsSingleUse(t *testing.T) {
 
 // A wrong password must not produce a grant.
 func TestStepUpRejectsWrongPassword(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -149,6 +152,7 @@ func TestStepUpRejectsWrongPassword(t *testing.T) {
 
 // The grant belongs to the session that earned it, so a second stolen session cannot ride it.
 func TestStepUpGrantIsBoundToItsSession(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -180,6 +184,7 @@ func TestStepUpGrantIsBoundToItsSession(t *testing.T) {
 
 // Revoking access must burn unspent step-up grants along with everything else.
 func TestRevokeUserAccessBurnsStepUpGrants(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -198,6 +203,7 @@ func TestRevokeUserAccessBurnsStepUpGrants(t *testing.T) {
 
 // Revocation must be all-or-nothing and must never report a success it did not achieve.
 func TestAdminRevocationIsTransactional(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 
@@ -242,6 +248,7 @@ func TestAdminRevocationIsTransactional(t *testing.T) {
 
 // Resetting MFA must remove the factors, cut every session, and revoke every token together.
 func TestResetUserMFAIsAtomic(t *testing.T) {
+	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
 

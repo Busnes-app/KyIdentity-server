@@ -9,6 +9,7 @@ import (
 )
 
 func TestHybridSigDeviceEnrollmentAndPushApprove(t *testing.T) {
+	t.Parallel()
 	engine, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 

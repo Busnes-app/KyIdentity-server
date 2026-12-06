@@ -47,6 +47,7 @@ func assertRevoked(t *testing.T, db *store.Store, jti string, want bool, what st
 // Demotion is a revocation. An ID token carries "role":"admin" as a signed claim, so a
 // relying party keeps honouring it for the token's full lifetime unless it is revoked.
 func TestDemotingAnAdministratorRevokesItsTokens(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -75,6 +76,7 @@ func TestDemotingAnAdministratorRevokesItsTokens(t *testing.T) {
 
 // A rename must not revoke. Revocation that fires on every edit trains admins to ignore it.
 func TestEditingAUserWithoutPrivilegeChangeKeepsItsTokens(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -93,6 +95,7 @@ func TestEditingAUserWithoutPrivilegeChangeKeepsItsTokens(t *testing.T) {
 // A deleted client's bearer tokens must stop working. Otherwise deleting a compromised
 // integration is cosmetic until every outstanding token expires on its own.
 func TestDeletingAnOAuthClientRevokesItsTokens(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -114,6 +117,7 @@ func TestDeletingAnOAuthClientRevokesItsTokens(t *testing.T) {
 // Deleting something that is not there is not a success. Reporting one lets an admin walk
 // away believing a compromised client is gone while it is still registered and serving.
 func TestDeletingAMissingClientIsNotReportedAsSuccess(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -131,6 +135,7 @@ func TestDeletingAMissingClientIsNotReportedAsSuccess(t *testing.T) {
 // Disabling a client, downgrading it to public, and rotating its secret each withdraw the
 // authority its outstanding tokens were issued under.
 func TestOAuthClientLifecycleChangesRevokeTokens(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		clientType string
@@ -168,6 +173,7 @@ func TestOAuthClientLifecycleChangesRevokeTokens(t *testing.T) {
 // The audit row and the mutation are one commit. If the audit write cannot happen, the
 // mutation must not happen either — the alternative is an unattributed security change.
 func TestUserMutationsAndTheirAuditRowsCommitTogether(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -226,6 +232,7 @@ func auditRecorded(t *testing.T, db *store.Store, action, targetID string) bool 
 // the UI, it breaks sign-in outright. Nothing else ties the Go handler to the TypeScript
 // parser, so this test does.
 func TestAuthResponsesCarryTheUnionFieldsTheUIValidates(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 

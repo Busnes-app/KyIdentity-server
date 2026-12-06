@@ -9,6 +9,7 @@ import (
 // PATCH (zentri-billing worker queueCall). Both must be accepted, or a paid checkout
 // never gets its org and later plan changes fail.
 func TestBillingFirstPaymentFieldIsAccepted(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	if code, _, raw := ps.call(ps.billing, http.MethodPost, "/platform/v1/orgs", "fp-create",
 		orgBody("fp1", "fp1@example.test", 1, `,"first_payment_completed_at":1764800000`)); code != http.StatusCreated {

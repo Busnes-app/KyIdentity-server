@@ -25,6 +25,7 @@ func appAuthQuery(client string) url.Values {
 }
 
 func TestAdminAppAuthenticationPolicy(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin, user := newUser(t, db, "admin"), newUser(t, db, "user")
@@ -68,6 +69,7 @@ func TestAdminAppAuthenticationPolicy(t *testing.T) {
 }
 
 func TestAppAuthenticationFreshAndSilent(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, engine, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -129,6 +131,7 @@ func TestAppAuthenticationFreshAndSilent(t *testing.T) {
 }
 
 func TestAppAuthenticationPasskeyLogin(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -177,6 +180,7 @@ func TestAppAuthenticationPasskeyLogin(t *testing.T) {
 }
 
 func TestAppAuthenticationRejectsWeakerMFACompletion(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

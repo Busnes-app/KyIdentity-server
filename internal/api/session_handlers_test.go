@@ -74,6 +74,7 @@ func sessionIDFor(t *testing.T, db *store.Store, cookie string) string {
 }
 
 func TestSessionInventoryMarksTheCallingSessionAndListsApps(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -109,6 +110,7 @@ func TestSessionInventoryMarksTheCallingSessionAndListsApps(t *testing.T) {
 }
 
 func TestRevokingOneSessionLeavesTheOtherValid(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -130,6 +132,7 @@ func TestRevokingOneSessionLeavesTheOtherValid(t *testing.T) {
 }
 
 func TestRevokingTheCurrentSessionClearsBothCookies(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -154,6 +157,7 @@ func TestRevokingTheCurrentSessionClearsBothCookies(t *testing.T) {
 }
 
 func TestCrossUserSessionIDsAreRejected(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -169,6 +173,7 @@ func TestCrossUserSessionIDsAreRejected(t *testing.T) {
 }
 
 func TestRevokeOthersKeepsTheCallerSignedIn(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -189,6 +194,7 @@ func TestRevokeOthersKeepsTheCallerSignedIn(t *testing.T) {
 // Token registration is the last gate before an access token exists. A code minted by a
 // session cannot be exchanged after that session is revoked, whichever request wins the race.
 func TestCodeExchangeCannotEscapeSessionRevocation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, oe, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -209,6 +215,7 @@ func TestCodeExchangeCannotEscapeSessionRevocation(t *testing.T) {
 }
 
 func TestAdminSessionRoutesRequireAdminAndRevokeScopedAccess(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -261,6 +268,7 @@ func TestAdminSessionRoutesRequireAdminAndRevokeScopedAccess(t *testing.T) {
 }
 
 func TestSessionRoutesRejectMissingCSRF(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

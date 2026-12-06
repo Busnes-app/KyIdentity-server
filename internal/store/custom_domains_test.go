@@ -124,6 +124,7 @@ func (f *domainFixture) backdate(org, id, column string, by time.Duration) {
 }
 
 func TestNormalizeCustomDomain(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{"", "co.uk", "github.io", "com", "localhost", "mail.local", "foo.test", "example.com", "a.example.org",
 		"x.internal", "10.0.0.1", "https://acme.example.net", "*.acme.co", "x.alt", "acme.onion"} {
 		if d, err := NormalizeCustomDomain(bad); err == nil {
@@ -142,6 +143,7 @@ func TestNormalizeCustomDomain(t *testing.T) {
 }
 
 func TestCustomDomainsNeedSwitchAndHolder(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	org, h := f.org("switch")
 	if err := f.s.SetSetting(CustomDomainsSetting, "false"); err != nil {
@@ -174,6 +176,7 @@ func TestCustomDomainsNeedSwitchAndHolder(t *testing.T) {
 }
 
 func TestCustomDomainRefusals(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	if err := f.s.SetSetting(SuiteEmailDomainsSetting, `["suite.example.net","hostedmail.net"]`); err != nil {
 		t.Fatal(err)
@@ -210,6 +213,7 @@ func isInput(err error) bool {
 }
 
 func TestCustomDomainMixedScript(t *testing.T) {
+	t.Parallel()
 	for label, want := range map[string]bool{"acme": true, "bücher": true, "東京": true, "東京tokyo": true, "とうきょう東京": true,
 		"한국abc": true, "παράδειγμα": true, "acmeπ": false, "аcme": false, "aβγ": false, "مثال": true, "مثالabc": true} {
 		if got := scriptsAllowed(label); got != want {
@@ -219,6 +223,7 @@ func TestCustomDomainMixedScript(t *testing.T) {
 }
 
 func TestCustomDomainOverride(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	p := f.s.Platform()
@@ -284,6 +289,7 @@ func TestCustomDomainOverride(t *testing.T) {
 }
 
 func TestCustomDomainBindAndReclaim(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	a, ah := f.org("bind-a")
@@ -358,6 +364,7 @@ func TestCustomDomainBindAndReclaim(t *testing.T) {
 }
 
 func TestCustomDomainParentNeedsReview(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	a, ah := f.org("parent-a")
 	b, bh := f.org("parent-b")
@@ -378,6 +385,7 @@ func TestCustomDomainParentNeedsReview(t *testing.T) {
 }
 
 func TestCustomDomainLapse(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	org, h := f.org("lapse")
@@ -428,6 +436,7 @@ func TestCustomDomainLapse(t *testing.T) {
 }
 
 func TestCustomDomainScheduledRecheck(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	org, h := f.org("recheck")
@@ -464,6 +473,7 @@ func TestCustomDomainScheduledRecheck(t *testing.T) {
 }
 
 func TestCustomDomainLimits(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	org, h := f.org("limits") // family: two domains
 	for _, name := range []string{"one.com", "two.com"} {
@@ -501,6 +511,7 @@ func TestCustomDomainLimits(t *testing.T) {
 }
 
 func TestCustomDomainRemovalAndErasure(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	org, h := f.org("remove")
@@ -536,6 +547,7 @@ func TestCustomDomainRemovalAndErasure(t *testing.T) {
 // Revoking the override that admitted a lookalike stops its binding at once, and no later
 // proof, by the holder or the scheduler, restores it.
 func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	p := f.s.Platform()
@@ -589,6 +601,7 @@ func TestCustomDomainOverrideRevokedAfterBinding(t *testing.T) {
 
 // The scheduler takes the oldest checks first, so a backlog never starves a binding.
 func TestCustomDomainRecheckOldestFirst(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	org, h := f.org("oldest")
@@ -620,6 +633,7 @@ func TestCustomDomainRecheckOldestFirst(t *testing.T) {
 // A claimant that is no longer eligible (its override revoked) never moves the
 // incumbent's binding.
 func TestCustomDomainIneligibleReclaimLeavesIncumbent(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	p := f.s.Platform()
@@ -655,6 +669,7 @@ func TestCustomDomainIneligibleReclaimLeavesIncumbent(t *testing.T) {
 // After a downgrade, the newest bindings past the cap lapse on their next proof, and a
 // proof never restores them; the 30-day end then follows.
 func TestCustomDomainDowngradeLapsesExcess(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	org, h := f.org("downgrade")
 	if _, err := f.s.db.Exec(`UPDATE orgs SET plan='business' WHERE id=?`, org); err != nil {
@@ -695,6 +710,7 @@ func TestCustomDomainDowngradeLapsesExcess(t *testing.T) {
 // A reclaim refused by the claimant's plan still advances, so it cannot hold a pass of
 // one in place ahead of another org's due binding.
 func TestCustomDomainRefusedReclaimYields(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	a, ah := f.org("yield-a")
@@ -738,6 +754,7 @@ func TestCustomDomainRefusedReclaimYields(t *testing.T) {
 // A holder that puts its record back during a release keeps the domain, and a reclaim that
 // completes with the released holder's record present goes to staff instead of binding.
 func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	a, ah := f.org("restored-a")
@@ -791,6 +808,7 @@ func TestCustomDomainReclaimRestoredRecord(t *testing.T) {
 
 // Without a resolver the scheduler still keeps every deadline that needs no DNS.
 func TestCustomDomainDeadlinesWithoutResolver(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	org, h := f.org("no-resolver")
 	pending := f.mustAdd(org, h, "pending.com")
@@ -811,6 +829,7 @@ func TestCustomDomainDeadlinesWithoutResolver(t *testing.T) {
 
 // A releasing binding whose override was revoked cannot come back by restoring its record.
 func TestCustomDomainRestoreNeedsAdmission(t *testing.T) {
+	t.Parallel()
 	f := newDomainFixture(t)
 	ctx := context.Background()
 	p := f.s.Platform()

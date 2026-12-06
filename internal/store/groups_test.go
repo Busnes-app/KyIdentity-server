@@ -81,6 +81,7 @@ func TestGroupMembershipIntegrity(t *testing.T) {
 }
 
 func TestGroupsNamesPaginationAndUpgrade(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -128,6 +129,7 @@ func TestGroupsNamesPaginationAndUpgrade(t *testing.T) {
 }
 
 func TestGroupMutationsRollbackWithAuditFailure(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)

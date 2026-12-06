@@ -43,6 +43,7 @@ func itoa(i int) string {
 
 // Paging under tied timestamps never repeats or skips: the order is total.
 func TestAuditPagingIsStableUnderTiedTimestamps(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	seedAudit(t, s, 60, time.Now().UTC().Truncate(time.Second), false)
@@ -67,6 +68,7 @@ func TestAuditPagingIsStableUnderTiedTimestamps(t *testing.T) {
 // Filters narrow by actor, target, type, action prefix, outcome and time range, and
 // the filtered queries use the indexes at a representative volume.
 func TestAuditFiltersAndIndexes(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "checks SQLite's EXPLAIN QUERY PLAN")
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -129,6 +131,7 @@ func TestAuditFiltersAndIndexes(t *testing.T) {
 // Export streams the filtered order, stops at the row bound or when the sink refuses,
 // and redacts credential-shaped detail keys at any depth.
 func TestAuditExportIsBoundedAndRedacted(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	seedAudit(t, s, 30, time.Now().UTC().Truncate(time.Second), true)

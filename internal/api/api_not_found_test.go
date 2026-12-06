@@ -10,6 +10,7 @@ import (
 // Audit R4: an unknown or wrong-method /api/ path answers a JSON 404, not the SPA page
 // with 200; pages outside /api/ still get the SPA.
 func TestUnknownAPIPathIsJSONNotFound(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	get := func(path string) *httptest.ResponseRecorder {

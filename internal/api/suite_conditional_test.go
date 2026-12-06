@@ -13,6 +13,7 @@ import (
 )
 
 func TestSuiteConditionalPolls(t *testing.T) {
+	t.Parallel()
 	for _, feed := range []string{"orgs", "groups"} {
 		t.Run(feed, func(t *testing.T) {
 			srv, db, org, _, cleanup := multiSuite(t)

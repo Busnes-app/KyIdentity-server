@@ -175,6 +175,7 @@ func userinfo(t *testing.T, srv *Server, access string) (int, map[string]any) {
 // groups in userinfo, rotation, refresh replay ending the family, and device-code replay
 // ending the workstation session.
 func TestDeviceGrantLifecycle(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	u, cookie := f.assignedUser()
@@ -255,6 +256,7 @@ func TestDeviceGrantLifecycle(t *testing.T) {
 }
 
 func TestDeviceGrantRefusals(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	_, cookie := f.assignedUser()
@@ -344,6 +346,7 @@ func TestDeviceGrantRefusals(t *testing.T) {
 
 // Guessing user codes: misses are uniform, audited and rate limited per account.
 func TestDeviceUserCodeGuessing(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	_, cookie := f.assignedUser()
@@ -384,6 +387,7 @@ func TestDeviceUserCodeGuessing(t *testing.T) {
 }
 
 func TestDeviceAuthorizationRateLimit(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	limited := false
@@ -397,6 +401,7 @@ func TestDeviceAuthorizationRateLimit(t *testing.T) {
 }
 
 func TestWorkstationOfflineWindowZero(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	_, cookie := f.assignedUser()
@@ -414,6 +419,7 @@ func TestWorkstationOfflineWindowZero(t *testing.T) {
 // Every way of ending access ends a workstation session at once: the next refresh fails
 // with invalid_grant, which is what makes Himmelblau drop its cache.
 func TestWorkstationSessionsEndWithAccess(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(f *wsFixture, u *store.User, cookie string){
 		"disable": func(f *wsFixture, u *store.User, _ string) {
 			if rr := adminRequest(f.t, f.srv, "PUT", "/api/admin/users/"+u.ID, f.admin, `{"status":"disabled"}`); rr.Code != 200 {
@@ -488,6 +494,7 @@ func TestWorkstationSessionsEndWithAccess(t *testing.T) {
 
 // SCIM deprovisioning (active=false from the upstream directory).
 func TestWorkstationSessionEndsOnSCIMDeprovision(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	_, token := connectorWithToken(t, f.srv, f.db, f.admin, "write")
@@ -518,6 +525,7 @@ func TestWorkstationSessionEndsOnSCIMDeprovision(t *testing.T) {
 
 // A workstation session is never a browser session, and browser limit edits leave it alone.
 func TestWorkstationSessionIsNotABrowserSession(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	u, cookie := f.assignedUser()
@@ -548,6 +556,7 @@ func TestWorkstationSessionIsNotABrowserSession(t *testing.T) {
 }
 
 func TestDevicePageAndDiscovery(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	rr := httptest.NewRecorder()
@@ -570,6 +579,7 @@ func TestDevicePageAndDiscovery(t *testing.T) {
 // The app's max_age bounds a workstation session: its expiry and every slide stop at the
 // original login's deadline, and refresh fails once the deadline has passed.
 func TestWorkstationRefreshKeepsAuthenticationDeadline(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	rows, _, err := f.db.ListAppRecords(f.clientID, 10, 0)
@@ -606,6 +616,7 @@ func TestWorkstationRefreshKeepsAuthenticationDeadline(t *testing.T) {
 // A password change keeps the browser that proved it, so it must withdraw that browser's
 // approvals that no desktop has redeemed yet.
 func TestPasswordChangeWithdrawsUnredeemedApproval(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	u, cookie := f.assignedUser()
@@ -631,6 +642,7 @@ func TestPasswordChangeWithdrawsUnredeemedApproval(t *testing.T) {
 // Revoking one app's access for a user withdraws that app's unredeemed approvals and ends
 // its workstation sessions.
 func TestAppAccessRevocationWithdrawsWorkstationAccess(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	u, cookie := f.assignedUser()
@@ -656,6 +668,7 @@ func TestAppAccessRevocationWithdrawsWorkstationAccess(t *testing.T) {
 // Losing app access withdraws an unredeemed approval, so restoring the access does not
 // revive it.
 func TestLostAccessWithdrawsApprovalForGood(t *testing.T) {
+	t.Parallel()
 	f, done := newWSFixture(t)
 	defer done()
 	u, cookie := f.assignedUser()

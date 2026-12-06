@@ -37,10 +37,7 @@ func newRefreshFixture(t *testing.T) *refreshFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	km, err := crypto.LoadOrCreateRSAKey(filepath.Join(dir, "jwt.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	km := loadTestRSAKey(t, filepath.Join(dir, "jwt.key"))
 	raw, err := store.OpenRawForTest(filepath.Join(dir, "test.db") + "?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +132,7 @@ func (f *refreshFixture) exec(query string, args ...any) {
 }
 
 func TestRefreshRotatesAndReuseRevokesFamily(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	first := f.login("openid profile")
 	var stored int
@@ -166,6 +164,7 @@ func TestRefreshRotatesAndReuseRevokesFamily(t *testing.T) {
 }
 
 func TestRefreshedIDTokenKeepsOriginalLogin(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	first := f.login("openid profile")
 	f.exec(`UPDATE sessions SET last_active_at=? WHERE id=?`, time.Now().UTC().Add(-time.Hour), f.session)
@@ -191,6 +190,7 @@ func TestRefreshedIDTokenKeepsOriginalLogin(t *testing.T) {
 }
 
 func TestRefreshScopeNarrowsOnly(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	first := f.login("openid profile")
 	if _, _, err := f.e.ExchangeRefreshToken(first.RefreshToken, f.client.ID, f.secret, "openid email"); err == nil {
@@ -203,6 +203,7 @@ func TestRefreshScopeNarrowsOnly(t *testing.T) {
 }
 
 func TestRefreshRevokedByEveryLifecyclePath(t *testing.T) {
+	t.Parallel()
 	for name, revoke := range map[string]func(f *refreshFixture, token string){
 		"logout": func(f *refreshFixture, _ string) {
 			if err := f.db.DefaultOrg().RevokeSession(f.user.ID, f.session, nil); err != nil {
@@ -266,6 +267,7 @@ func TestRefreshRevokedByEveryLifecyclePath(t *testing.T) {
 }
 
 func TestRefreshExpiry(t *testing.T) {
+	t.Parallel()
 	past := time.Now().UTC().Add(-time.Second)
 	for name, expire := range map[string]func(f *refreshFixture){
 		"refresh idle": func(f *refreshFixture) { f.exec(`UPDATE refresh_tokens SET expires_at=?`, past) },
@@ -299,6 +301,7 @@ func TestRefreshExpiry(t *testing.T) {
 
 // The app's re-auth deadline caps the family: refresh never outlives max_age.
 func TestRefreshFamilyEndsAtReauthDeadline(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	p := refreshPolicy
 	p.Mode, p.PrimaryMaxAge = "max_age", 3600
@@ -316,6 +319,7 @@ func TestRefreshFamilyEndsAtReauthDeadline(t *testing.T) {
 }
 
 func TestRefreshBoundToClient(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	first := f.login("openid")
 	if _, _, err := f.e.ExchangeRefreshToken(first.RefreshToken, f.client.ID, "wrong", ""); err == nil {
@@ -336,6 +340,7 @@ func TestRefreshBoundToClient(t *testing.T) {
 }
 
 func TestPublicClientsGetNoRefreshTokens(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	public := f.newClient("spa", "public")
 	a := f.app(public.ID)
@@ -345,6 +350,7 @@ func TestPublicClientsGetNoRefreshTokens(t *testing.T) {
 }
 
 func TestConcurrentRefreshSpendsOnce(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	first := f.login("openid")
 	var wg sync.WaitGroup
@@ -368,6 +374,7 @@ func TestConcurrentRefreshSpendsOnce(t *testing.T) {
 }
 
 func TestRefreshPolicyBounds(t *testing.T) {
+	t.Parallel()
 	for _, p := range []store.AppAuthenticationPolicy{
 		{Mode: "reuse", Factor: "password", RefreshIdle: 60, RefreshLifetime: 3600},
 		{Mode: "reuse", Factor: "password", RefreshIdle: 3600, RefreshLifetime: 30 * 86400},
@@ -387,6 +394,7 @@ func TestRefreshPolicyBounds(t *testing.T) {
 // Relaxing the limits again must not revive a session, or its refresh family, that
 // tighter limits ended.
 func TestRefreshStaysDeadAfterLimitsRelax(t *testing.T) {
+	t.Parallel()
 	f := newRefreshFixture(t)
 	live, err := f.refresh(f.login("openid").RefreshToken)
 	if err != nil {

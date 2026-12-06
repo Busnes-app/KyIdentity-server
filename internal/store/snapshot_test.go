@@ -12,6 +12,7 @@ import (
 // A file copy of a WAL-mode database can miss recently committed rows. The snapshot must
 // contain them.
 func TestSnapshotToCapturesCommittedWALWrites(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "VACUUM INTO snapshot of a WAL-mode SQLite file; pgcopy_test.go covers the Postgres export")
 	dir := t.TempDir()
 	s, err := NewTest(filepath.Join(dir, "live.db"))

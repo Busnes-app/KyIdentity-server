@@ -10,6 +10,7 @@ import (
 // The suite status endpoint must report the existing trusted-proxy verdict, not fall through
 // to the SPA, and must ignore forwarding headers from a peer outside TRUSTED_PROXY_CIDRS.
 func TestInstallerNetworkReportsTrustedProxyResolution(t *testing.T) {
+	t.Parallel()
 	base, st, syncEngine, mfaEngine, oauthEngine, cleanup := setupTestServer(t)
 	defer cleanup()
 	cfg := *base.cfg

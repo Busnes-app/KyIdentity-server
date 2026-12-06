@@ -23,6 +23,7 @@ func queuedVerify(t *testing.T, s *Store, id string, voice bool) RecoveryMessage
 }
 
 func TestVerifyAttemptsAreFencedAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	m := queuedVerify(t, s, "uncertain", false)
@@ -54,6 +55,7 @@ func TestVerifyAttemptsAreFencedAcrossReplicas(t *testing.T) {
 }
 
 func TestVerifyDefiniteRetrySpendsAgainAndLateResultsCannotReleaseIt(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	m := queuedVerify(t, s, "retry", false)
@@ -98,6 +100,7 @@ func TestVerifyDefiniteRetrySpendsAgainAndLateResultsCannotReleaseIt(t *testing.
 }
 
 func TestVerifyRefusesRetiredExpiredAndSpentProofs(t *testing.T) {
+	t.Parallel()
 	for _, q := range []string{`DELETE FROM recovery_proofs`, `UPDATE recovery_proofs SET expires_at=0`, `UPDATE recovery_proofs SET attempts=5`} {
 		t.Run(q, func(t *testing.T) {
 			s, cleanup := setupTestStore(t)
@@ -112,6 +115,7 @@ func TestVerifyRefusesRetiredExpiredAndSpentProofs(t *testing.T) {
 }
 
 func TestRecoveryDeliveryProblemsRaiseAnOperatorAlert(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	m := queuedVerify(t, s, "alert", false)
@@ -140,6 +144,7 @@ func TestRecoveryDeliveryProblemsRaiseAnOperatorAlert(t *testing.T) {
 }
 
 func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	at := time.Now().UTC()
@@ -163,6 +168,7 @@ func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
 }
 
 func TestVoiceQueuedBeforeUTCMidnightIsNotBlockedByItsOwnReservation(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	m := queuedVerify(t, s, "midnight", true)
@@ -189,6 +195,7 @@ func TestVoiceQueuedBeforeUTCMidnightIsNotBlockedByItsOwnReservation(t *testing.
 // An undelivered notice past its deadline alerts for seven days, then the purge removes it
 // and the alert resolves.
 func TestHeldNoticeAlertsThenClears(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	m := queuedVerify(t, s, "held", false)

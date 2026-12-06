@@ -24,6 +24,10 @@ func legacyUser(t *testing.T, db *store.Store, hash string) string {
 // in upgrade mode, and wipes the verifiers in reset mode or past the deadline. A deadline
 // out of range refuses startup.
 func TestStartLegacyPasswords(t *testing.T) {
+	prev := auth.DefaultParams
+	auth.DefaultParams = prodArgon2Params
+	defer func() { auth.DefaultParams = prev }()
+
 	db := testStore(t)
 	hash, err := auth.HashPassword("correct-horse-battery")
 	if err != nil {

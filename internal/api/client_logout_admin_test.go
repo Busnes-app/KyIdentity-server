@@ -9,6 +9,7 @@ import (
 )
 
 func TestAdminRegistersPostLogoutRedirectURIs(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newUser(t, db, "admin")
@@ -44,6 +45,7 @@ func TestAdminRegistersPostLogoutRedirectURIs(t *testing.T) {
 // Browsers apply form-action to the redirect that follows a form POST, so the confirmation
 // page must permit the validated post-logout origin or the confirmed logout dead-ends.
 func TestConfirmationPagePermitsTheValidatedRedirectOriginInCSP(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

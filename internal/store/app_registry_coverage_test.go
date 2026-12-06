@@ -9,6 +9,7 @@ import (
 // record with a single connection, stale revisions, and a record that still has roles are
 // all refused, and none of them splits the record.
 func TestUnlinkAppRecordRefusals(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, l, p := registryFixtures(t, s)

@@ -38,6 +38,7 @@ func putPrefs(t *testing.T, srv *Server, cookie, body string) int {
 // Client and custom ids are separate spaces. Before keys, a client sharing a custom
 // card's id silently vanished from the launcher.
 func TestLauncherKeysKeepClientAndCustomCardsApart(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -62,6 +63,7 @@ func TestLauncherKeysKeepClientAndCustomCardsApart(t *testing.T) {
 }
 
 func TestLauncherPrefsSaveResetAndStayPerUser(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -93,6 +95,7 @@ func TestLauncherPrefsSaveResetAndStayPerUser(t *testing.T) {
 
 // Preferences only arrange; they can never add an app the user cannot reach.
 func TestLauncherPrefsCannotRevealInaccessibleApps(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -115,6 +118,7 @@ func TestLauncherPrefsCannotRevealInaccessibleApps(t *testing.T) {
 }
 
 func TestLauncherPrefsRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
@@ -138,6 +142,7 @@ func TestLauncherPrefsRejectsBadInput(t *testing.T) {
 }
 
 func TestLauncherPrefsRequireSessionAndCSRF(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

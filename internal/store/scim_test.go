@@ -8,6 +8,7 @@ import (
 )
 
 func TestSCIMMappingDurability(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "scim.db")
 	s, err := NewTest(path)
 	if err != nil {
@@ -64,6 +65,7 @@ func TestSCIMMappingDurability(t *testing.T) {
 }
 
 func TestSCIMConfigurationAuditRollback(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	sys := &PairedSystem{ID: "legacy", Name: "legacy", SystemType: "custom", CallbackURL: "https://example.com/scim", HMACSecretEncrypted: "original", Status: "active"}
@@ -88,6 +90,7 @@ func TestSCIMConfigurationAuditRollback(t *testing.T) {
 }
 
 func TestPausedConnectorsDoNotStarveDispatch(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	for _, sys := range []PairedSystem{

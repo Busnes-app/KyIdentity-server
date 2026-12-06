@@ -30,6 +30,7 @@ func testEnrollmentMember(t *testing.T, s *Store, group, user string, member boo
 }
 
 func TestGroupEnrollmentIntersectionDeadlinesAndPreview(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	a := testEnrollmentGroup(t, s, "a")
 	b := testEnrollmentGroup(t, s, "b")
@@ -100,6 +101,7 @@ func TestGroupEnrollmentIntersectionDeadlinesAndPreview(t *testing.T) {
 }
 
 func TestGroupEnrollmentMembershipConflictAndAdministrator(t *testing.T) {
+	t.Parallel()
 	s, u, admin := enrollmentFixture(t)
 	a := testEnrollmentGroup(t, s, "a")
 	b := testEnrollmentGroup(t, s, "b")
@@ -147,6 +149,7 @@ func TestGroupEnrollmentMembershipConflictAndAdministrator(t *testing.T) {
 }
 
 func TestGroupEnrollmentMutationRevokesAndNeverRevives(t *testing.T) {
+	t.Parallel()
 	for _, remove := range []string{"membership", "group"} {
 		t.Run(remove, func(t *testing.T) {
 			s, u, _ := enrollmentFixture(t)
@@ -189,6 +192,7 @@ func TestGroupEnrollmentMutationRevokesAndNeverRevives(t *testing.T) {
 }
 
 func TestGroupEnrollmentConcurrentConflictingMembership(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	for i, id := range []string{"a", "b"} {
 		p := testEnrollmentGroup(t, s, id)
@@ -228,6 +232,7 @@ func TestGroupEnrollmentConcurrentConflictingMembership(t *testing.T) {
 }
 
 func TestGroupEnrollmentUpgradePreservesLegacyPolicy(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, u, _ := enrollmentFixture(t)
 	testEnrollmentGroup(t, s, "existing-group")
@@ -270,6 +275,7 @@ func TestGroupEnrollmentUpgradePreservesLegacyPolicy(t *testing.T) {
 }
 
 func TestGroupEnrollmentMembershipAuditRollback(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	p := testEnrollmentGroup(t, s, "a")
 	p.Required = true
@@ -295,6 +301,7 @@ func TestGroupEnrollmentMembershipAuditRollback(t *testing.T) {
 }
 
 func TestGroupEnrollmentMembershipTokenRace(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	apps, _, _ := s.ListAppRecords("client", 25, 0)
 	if err := s.DefaultOrg().SetAppAssignment(apps[0].ID, "users", u.ID, true, nil); err != nil {
@@ -329,6 +336,7 @@ func TestGroupEnrollmentMembershipTokenRace(t *testing.T) {
 }
 
 func TestGroupEnrollmentPreviewCountsOnlyGroupMembers(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	p := testEnrollmentGroup(t, s, "a")
 	testEnrollmentMember(t, s, "a", u.ID, true)
@@ -348,6 +356,7 @@ func TestGroupEnrollmentPreviewCountsOnlyGroupMembers(t *testing.T) {
 }
 
 func TestGroupEnrollmentDeletionRequiresLogin(t *testing.T) {
+	t.Parallel()
 	s, u, _ := enrollmentFixture(t)
 	p := testEnrollmentGroup(t, s, "delete-proof")
 	testEnrollmentMember(t, s, "delete-proof", u.ID, true)
@@ -382,6 +391,7 @@ func TestGroupEnrollmentDeletionRequiresLogin(t *testing.T) {
 }
 
 func TestGroupEnrollmentSessionQueryPlan(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "checks SQLite's EXPLAIN QUERY PLAN")
 	s, _, _ := enrollmentFixture(t)
 	if _, err := s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) INSERT INTO users(id,username,email,password_hash,role,status,display_name) SELECT 'plan-'||i,'plan-'||i,'plan-'||i||'@example.com','test','user','active','Plan user' FROM n`); err != nil {

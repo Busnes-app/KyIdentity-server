@@ -18,6 +18,7 @@ func groupInstallerFixture() InstallerSetup {
 }
 
 func TestInstallerGroupsOwnedClaimsReadOnlyAndDrift(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "identity.db")
 	s, err := NewTest(path)
 	if err != nil {
@@ -81,6 +82,7 @@ func TestInstallerGroupsOwnedClaimsReadOnlyAndDrift(t *testing.T) {
 }
 
 func TestInstallerGroupsRollbackForeignConflictsAndAuditFailure(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"foreign", "audit", "assignment audit"} {
 		t.Run(cause, func(t *testing.T) {
 			s, close := setupTestStore(t)
@@ -119,6 +121,7 @@ func TestInstallerGroupsRollbackForeignConflictsAndAuditFailure(t *testing.T) {
 }
 
 func TestInstallerGroupAssignmentAndDefinitionDriftAreNotRepaired(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"assignment", "claim", "definition"} {
 		t.Run(cause, func(t *testing.T) {
 			s, close := setupTestStore(t)

@@ -9,6 +9,7 @@ import (
 // Delivery leases one message just before it sends it: a batch-wide lease could lapse
 // during slow sends and let another replica send the rest again.
 func TestRecoveryDeliveryLeasesOneMessageAtATime(t *testing.T) {
+	t.Parallel()
 	ps, _ := newGuidedSuite(t)
 	user := startGuided(t, ps, "leased").holder().ID
 	for _, to := range []string{"one@elsewhere.test", "two@elsewhere.test"} {
@@ -38,6 +39,7 @@ func TestRecoveryDeliveryLeasesOneMessageAtATime(t *testing.T) {
 }
 
 func TestRecoverySMSDoesNotWaitForMail(t *testing.T) {
+	t.Parallel()
 	ps, sink := newGuidedSuite(t)
 	user := startGuided(t, ps, "channels").holder().ID
 	for _, channel := range []string{"email", "sms"} {

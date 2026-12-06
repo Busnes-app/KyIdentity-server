@@ -18,6 +18,7 @@ func sprayFailures(t *testing.T, s *Store, at time.Time, from, n int, tag string
 // Many accounts each failing once open one login_spray alert, mailed once per cooldown
 // however long or wide the spray; it carries numbers, never a name, and resolves unmailed.
 func TestLoginSprayAlertIsBoundedAndNameFree(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	admin := alertAdmin(t, s, "root")
@@ -105,6 +106,7 @@ func TestLoginSprayAlertIsBoundedAndNameFree(t *testing.T) {
 }
 
 func TestLoginSpraySettingsAreValidated(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	base := AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600}
@@ -134,6 +136,7 @@ func TestLoginSpraySettingsAreValidated(t *testing.T) {
 
 // The spray table is shared, bounded and swept.
 func TestLoginSprayRowsAreBoundedAndSwept(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	now := time.Now()

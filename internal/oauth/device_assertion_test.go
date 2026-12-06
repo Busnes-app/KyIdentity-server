@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -292,10 +291,7 @@ func newSignOnFixture(t *testing.T) *signOnFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	km, err := crypto.LoadOrCreateRSAKey(filepath.Join(dir, "jwt.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	km := loadTestRSAKey(t, filepath.Join(dir, "jwt.key"))
 	engine := NewEngine(db, km, "http://localhost:5867")
 	user := &store.User{ID: uuid.NewString(), Username: "alice", DisplayName: "Alice", Email: "alice@example.com", PasswordHash: "x", Role: "user", Status: "active"}
 	if err := db.DefaultOrg().CreateUser(user); err != nil {

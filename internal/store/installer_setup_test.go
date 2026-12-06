@@ -12,6 +12,7 @@ func installerFixture() InstallerSetup {
 }
 
 func TestInstallerAppRolesAndManagementOnlyAccess(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"separated", "management-only", "ordinary-role"} {
 		t.Run(mode, func(t *testing.T) {
 			s, close := setupTestStore(t)
@@ -79,6 +80,7 @@ func TestInstallerAppRolesAndManagementOnlyAccess(t *testing.T) {
 }
 
 func TestInstallerRolesRollbackWithAuditFailure(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -98,6 +100,7 @@ func TestInstallerRolesRollbackWithAuditFailure(t *testing.T) {
 	}
 }
 func TestInstallerSetupAtomicAndIdempotent(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -157,6 +160,7 @@ func TestInstallerSetupAtomicAndIdempotent(t *testing.T) {
 	}
 }
 func TestInstallerSetupRollbackOnConflictOrAuditFailure(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"account-conflict", "audit-failure"} {
 		t.Run(cause, func(t *testing.T) {
 			s, close := setupTestStore(t)
@@ -183,6 +187,7 @@ func TestInstallerSetupRollbackOnConflictOrAuditFailure(t *testing.T) {
 	}
 }
 func TestInstallerCheckRejectsAdministratorOrdinaryAccess(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()
@@ -198,6 +203,7 @@ func TestInstallerCheckRejectsAdministratorOrdinaryAccess(t *testing.T) {
 }
 
 func TestSetInstallerLaunchURL(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	p := installerFixture()

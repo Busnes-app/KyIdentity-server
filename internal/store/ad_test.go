@@ -48,6 +48,7 @@ func queuedAudit(systemID string, seq int64, superseded bool) *AuditEvent {
 }
 
 func TestDirectoryPasswordQueueSealsForManagedUsersOnly(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	k, app := adStoreFixture(t, s, "ad-1")
@@ -116,6 +117,7 @@ func TestDirectoryPasswordQueueSealsForManagedUsersOnly(t *testing.T) {
 }
 
 func TestDirectoryPasswordQueueExpiresAndRejects(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-1")
@@ -179,6 +181,7 @@ func TestDirectoryPasswordQueueExpiresAndRejects(t *testing.T) {
 }
 
 func TestDirectoryAgentTokensAndKeysAreScopedToOneConnector(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app1 := adStoreFixture(t, s, "ad-1")
@@ -244,6 +247,7 @@ func TestDirectoryAgentTokensAndKeysAreScopedToOneConnector(t *testing.T) {
 }
 
 func TestDirectoryPasswordQueueRefusesATamperedAgentKeyAndSignsEntries(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-1")
@@ -278,6 +282,7 @@ func TestDirectoryPasswordQueueRefusesATamperedAgentKeyAndSignsEntries(t *testin
 }
 
 func TestDirectoryPasswordQueueReportsReadErrors(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -290,6 +295,7 @@ func TestDirectoryPasswordQueueReportsReadErrors(t *testing.T) {
 }
 
 func TestDirectoryPasswordRetriesDoNotBlockTheQueue(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-1")
@@ -320,6 +326,7 @@ func TestDirectoryPasswordRetriesDoNotBlockTheQueue(t *testing.T) {
 }
 
 func TestDirectoryPasswordStatusShowsTheLock(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-1")
@@ -349,6 +356,7 @@ func TestDirectoryPasswordStatusShowsTheLock(t *testing.T) {
 }
 
 func TestDirectoryPasswordsAfterARestore(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-1")
@@ -390,6 +398,7 @@ func TestDirectoryPasswordsAfterARestore(t *testing.T) {
 }
 
 func TestDirectoryPasswordTamperedConnectorSkipsOnlyItself(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, good := adStoreFixture(t, s, "ad-1")
@@ -420,6 +429,7 @@ func TestDirectoryPasswordTamperedConnectorSkipsOnlyItself(t *testing.T) {
 }
 
 func TestDirectoryPasswordReachesADisabledAccount(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-1")
@@ -475,6 +485,7 @@ func TestDirectoryPasswordReachesADisabledAccount(t *testing.T) {
 // A connector the user has lost access to never sees their passwords again: it gets a lock.
 // A disabled user who is still assigned keeps getting the real one.
 func TestDirectoryPasswordsFollowCurrentAccess(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	k, app := adStoreFixture(t, s, "ad-1")
@@ -544,6 +555,7 @@ func TestDirectoryPasswordsFollowCurrentAccess(t *testing.T) {
 // A first write the agent applied but whose acknowledgement was lost may be in the directory,
 // so a later reset must be acknowledged before the account is enabled.
 func TestDirectoryPasswordUnacknowledgedWriteIsBehind(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-1")
@@ -573,6 +585,7 @@ func TestDirectoryPasswordUnacknowledgedWriteIsBehind(t *testing.T) {
 }
 
 func TestDirectoryPasswordQueueRekeysLegacyToHybrid(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	_, app := adStoreFixture(t, s, "ad-upgrade")

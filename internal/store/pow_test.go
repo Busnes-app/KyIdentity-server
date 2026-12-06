@@ -10,6 +10,7 @@ import (
 // A salt is spent once, and stays spent past its expiry by the grace, so a replica whose
 // clock runs behind the sweeper's cannot accept its solution again.
 func TestSpendPoWOnceAndSweepAfterTheGrace(t *testing.T) {
+	t.Parallel()
 	s, err := NewTest(filepath.Join(t.TempDir(), "pow.db"))
 	if err != nil {
 		t.Fatal(err)

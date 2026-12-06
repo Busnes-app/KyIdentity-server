@@ -55,6 +55,7 @@ func platformTestTokenRow(t *testing.T, s *Store) {
 // Suspension ends every grant of every member in its transaction (tenancy design,
 // Suspension, steps 1-4): a table of the credential types, each live before and dead after.
 func TestSuspendEndsEveryGrant(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
@@ -134,6 +135,7 @@ func TestSuspendEndsEveryGrant(t *testing.T) {
 // Org lifecycle: the state each route needs, deletion only after delete_after, and the
 // tombstone with every org row gone and a platform audit row.
 func TestOrgLifecycleStates(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
@@ -223,6 +225,7 @@ func TestOrgLifecycleStates(t *testing.T) {
 
 // If the platform audit row of a deletion cannot be written, nothing is deleted.
 func TestOrgDeletionFailsClosedWithoutItsAuditRow(t *testing.T) {
+	t.Parallel()
 	if OnPostgresTest() {
 		t.Skip("the refusing trigger is SQLite syntax; the transaction is the same code on both")
 	}
@@ -260,6 +263,7 @@ func TestOrgDeletionFailsClosedWithoutItsAuditRow(t *testing.T) {
 // Idempotency rows: same key and hash replays, another hash conflicts, a refusal stores
 // nothing, and two writers on one key run the change once.
 func TestPlatformWriteIdempotency(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
@@ -303,6 +307,7 @@ func TestPlatformWriteIdempotency(t *testing.T) {
 
 // Platform tokens: hash only, one kind of scope, revocation and expiry end them.
 func TestPlatformTokens(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	p := s.Platform()

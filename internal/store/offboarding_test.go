@@ -23,6 +23,7 @@ func provisionedUser(t *testing.T, s *Store, u *User, systemID string) {
 // Disabling deactivates the account on every connector that holds it, including one that
 // only knows the user through a remote mapping and never had a grant.
 func TestDisablingDeactivatesEveryConnectorHoldingTheAccount(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -60,6 +61,7 @@ func TestDisablingDeactivatesEveryConnectorHoldingTheAccount(t *testing.T) {
 // tokens die, every holder is told, and the completion state and remote mappings outlive
 // the directory row so the operator can watch the work finish.
 func TestDeletingRevokesAccessQueuesLogoutAndKeepsCompletionState(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -137,6 +139,7 @@ func TestDeletingRevokesAccessQueuesLogoutAndKeepsCompletionState(t *testing.T) 
 }
 
 func TestDeletionRollsBackWhenTheAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	now := time.Now().UTC()
 	sess := seedSession(t, s, u.ID, now.Add(time.Hour), now)
@@ -161,6 +164,7 @@ func TestDeletionRollsBackWhenTheAuditRowCannotBeWritten(t *testing.T) {
 // Re-enabling starts a new desired-state generation: the old deactivation cannot land
 // after the reactivation, and the user has no session left to resume.
 func TestReenablingStartsANewGenerationAndRequiresANewLogin(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -193,6 +197,7 @@ func TestReenablingStartsANewGenerationAndRequiresANewLogin(t *testing.T) {
 
 // Completion is decided over every delivery, not the page the UI shows.
 func TestLogoutCompletionCountsEveryDelivery(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -227,6 +232,7 @@ func TestLogoutCompletionCountsEveryDelivery(t *testing.T) {
 // A connector with no recorded account still gets a bare deletion in case it holds one
 // from whole-directory delivery; that deletion must be a visible target, not hidden work.
 func TestUntrackedHolderKeepsDeletionOutOfComplete(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -260,6 +266,7 @@ func TestUntrackedHolderKeepsDeletionOutOfComplete(t *testing.T) {
 // A sign-out that exhausted its attempts must keep holding the view back, even after
 // housekeeping has run past the retention window.
 func TestExhaustedLogoutOutlivesPruningAndKeepsCompletionFalse(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -304,6 +311,7 @@ func TestExhaustedLogoutOutlivesPruningAndKeepsCompletionFalse(t *testing.T) {
 // A connector that answered 200 but still lists the account as active has not removed
 // it; the acknowledgement is contradicted, not merely unverified.
 func TestListingThatStillSeesTheAccountActiveContradictsTheAcknowledgement(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)
@@ -338,6 +346,7 @@ func TestListingThatStillSeesTheAccountActiveContradictsTheAcknowledgement(t *te
 // The acknowledgement must survive housekeeping pruning the delivered outbox row, and a
 // re-enable must clear it so the next removal starts unacknowledged.
 func TestAcknowledgementOutlivesPrunedSyncEvents(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUser(t, s)

@@ -39,6 +39,7 @@ func readNameCorpus(t *testing.T) nameCorpus {
 }
 
 func TestReservedNameCorpus(t *testing.T) {
+	t.Parallel()
 	corpus := readNameCorpus(t)
 	p := namePolicy{domains: []string{"shared.example"}}
 	for _, set := range []struct {
@@ -92,6 +93,7 @@ func nameTestOrg(t *testing.T, s *Store, kind, username string) (OrgID, *User) {
 }
 
 func TestReservedExceptionFence(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -200,6 +202,7 @@ func TestReservedExceptionFence(t *testing.T) {
 }
 
 func TestReservedReportOnly(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, u := nameTestOrg(t, s, customerKind, "legacy")
@@ -238,6 +241,7 @@ func TestReservedReportOnly(t *testing.T) {
 }
 
 func TestReservedHRDirectoryClaim(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	staff, _ := nameTestOrg(t, s, "staff", "staffing")
@@ -274,6 +278,7 @@ func TestReservedHRDirectoryClaim(t *testing.T) {
 }
 
 func TestReservedSuiteExceptionBinding(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -316,6 +321,7 @@ func TestReservedSuiteExceptionBinding(t *testing.T) {
 }
 
 func TestReservedProvisionalSignup(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -350,6 +356,7 @@ func TestReservedProvisionalSignup(t *testing.T) {
 }
 
 func TestReservedPolicyMigrationReplay(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	staff, admin := nameTestOrg(t, s, "staff", "staffer")

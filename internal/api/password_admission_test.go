@@ -11,6 +11,7 @@ import (
 )
 
 func TestHostedIPv6PasswordBudgetIsShared(t *testing.T) {
+	t.Parallel()
 	srv, _, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
 		c.Tenancy, c.Replicated = "multi", true
 	})

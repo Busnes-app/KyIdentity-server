@@ -45,6 +45,7 @@ func assertRevoked(t *testing.T, s *Store, jti string, want bool) {
 // bound to the family and inherit its user, session and policy, and the first token's
 // idle window is capped at the family's absolute end.
 func TestRotateRefreshTokenSpendsAndChains(t *testing.T) {
+	t.Parallel()
 	s, u, f := refreshFixture(t, time.Hour, 30*time.Minute)
 	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE token_hash='rt1' AND expires_at=(SELECT expires_at FROM issued_tokens WHERE jti='fam')`); n != 1 {
 		t.Fatal("first token outlived its family")
@@ -79,6 +80,7 @@ func TestRotateRefreshTokenSpendsAndChains(t *testing.T) {
 // Guards reuse detection: replaying a spent token revokes the whole family, every access
 // token it minted and the successor token, and reports ErrRefreshReuse.
 func TestRotateRefreshTokenReuseRevokesFamily(t *testing.T) {
+	t.Parallel()
 	s, _, _ := refreshFixture(t, time.Hour, 24*time.Hour)
 	if _, err := s.RotateRefreshToken("rt1", "client", "rt2", refreshAccess("at1")); err != nil {
 		t.Fatal(err)
@@ -101,6 +103,7 @@ func TestRotateRefreshTokenReuseRevokesFamily(t *testing.T) {
 // Guards client binding: a token presented by another client is treated as theft and
 // revokes the family rather than minting tokens for that client.
 func TestRotateRefreshTokenOtherClientRevokes(t *testing.T) {
+	t.Parallel()
 	s, _, _ := refreshFixture(t, time.Hour, 24*time.Hour)
 	if _, err := s.RotateRefreshToken("rt1", "other-client", "rt2", refreshAccess("at1")); !errors.Is(err, ErrRefreshReuse) {
 		t.Fatal("cross-client refresh not refused", err)
@@ -121,6 +124,7 @@ func TestRotateRefreshTokenOtherClientRevokes(t *testing.T) {
 // changed app policy refuse with ErrRefreshInvalid and leave the presented token unspent
 // and the family unrevoked (the failure rolls back).
 func TestRotateRefreshTokenRefusalsRollBack(t *testing.T) {
+	t.Parallel()
 	past := time.Now().UTC().Add(-time.Minute)
 	for name, breakIt := range map[string]func(*testing.T, *Store){
 		"token expired": func(t *testing.T, s *Store) {
@@ -161,6 +165,7 @@ func TestRotateRefreshTokenRefusalsRollBack(t *testing.T) {
 
 // Guards that a revoked family (e.g. by session or user revocation) cannot be rotated.
 func TestRotateRefreshTokenRevokedFamily(t *testing.T) {
+	t.Parallel()
 	s, u, _ := refreshFixture(t, time.Hour, 24*time.Hour)
 	if err := s.RevokeUserTokens(u.ID); err != nil {
 		t.Fatal(err)
@@ -172,6 +177,7 @@ func TestRotateRefreshTokenRevokedFamily(t *testing.T) {
 
 // Guards that the minted access token never outlives the family's absolute end.
 func TestRotateRefreshTokenClampsAccessExpiry(t *testing.T) {
+	t.Parallel()
 	s, _, f := refreshFixture(t, time.Hour, 10*time.Minute)
 	access := &IssuedToken{JTI: "at1", ExpiresAt: time.Now().UTC().Add(time.Hour)}
 	got, err := s.RotateRefreshToken("rt1", "client", "rt2", access)
@@ -186,6 +192,7 @@ func TestRotateRefreshTokenClampsAccessExpiry(t *testing.T) {
 // Guards CreateRefreshFamily's issuance guard: a family cannot be created from an unspent
 // code, and the refusal leaves no family or token rows behind.
 func TestCreateRefreshFamilyRequiresSpentCode(t *testing.T) {
+	t.Parallel()
 	s, u, a := appAccessFixture(t)
 	if err := s.DefaultOrg().SetAppAssignment(a.ID, "users", u.ID, true, nil); err != nil {
 		t.Fatal(err)
@@ -215,6 +222,7 @@ func TestCreateRefreshFamilyRequiresSpentCode(t *testing.T) {
 // ignored (no oracle, no cross-client revocation); the owner's call revokes the family
 // and the access tokens it minted.
 func TestRevokeRefreshFamily(t *testing.T) {
+	t.Parallel()
 	s, _, _ := refreshFixture(t, time.Hour, 24*time.Hour)
 	if _, err := s.RotateRefreshToken("rt1", "client", "rt2", refreshAccess("at1")); err != nil {
 		t.Fatal(err)

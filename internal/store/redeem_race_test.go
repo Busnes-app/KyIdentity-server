@@ -11,6 +11,7 @@ import (
 // A redemption queued behind a revocation must not pass the expiry that revocation set:
 // its clock is read under the write lock, not while it waits for it.
 func TestRedemptionQueuedBehindRevocationFails(t *testing.T) {
+	t.Parallel()
 	s, close := setupTestStore(t)
 	defer close()
 	u := &User{ID: uuid.NewString(), Username: "invited", DisplayName: "invited", Email: "invited@example.test", Role: "user", Status: "disabled", Pending: true}

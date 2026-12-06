@@ -46,7 +46,7 @@ func columnSets(t *testing.T, db *sql.DB, q string) map[string][]string {
 // by SQLite's implicit rowid. A migration that changes one schema and not the other fails here.
 func TestBackendsHaveTheSameColumns(t *testing.T) {
 	requirePostgres(t)
-	lite, err := newSQLite(filepath.Join(t.TempDir(), "sqlite.db"))
+	lite, err := newTestSQLiteFixture(filepath.Join(t.TempDir(), "sqlite.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestPostgresErrorsNeverRepeatThePassword(t *testing.T) {
 // named in pgOnlyKeys and sqliteOnlyKeys.
 func TestBackendsHaveTheSameUniqueIndexesAndForeignKeys(t *testing.T) {
 	requirePostgres(t)
-	lite, err := newSQLite(filepath.Join(t.TempDir(), "sqlite.db"))
+	lite, err := newTestSQLiteFixture(filepath.Join(t.TempDir(), "sqlite.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,6 +46,7 @@ func testHandoffQuery(clientID, redirectURI, pk string) (url.Values, string) {
 }
 
 func TestKeyringHandoffFullFlow(t *testing.T) {
+	t.Parallel()
 	t.Run("legacy-p256", func(t *testing.T) { testKeyringHandoffFullFlow(t, testHandoffPoint(t)) })
 	t.Run("xwing", func(t *testing.T) {
 		key, err := xwing.Generate()
@@ -182,6 +183,7 @@ func testKeyringHandoffFullFlow(t *testing.T, pk string) {
 }
 
 func TestKeyringHandoffAlreadySignedInAndCancel(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -234,6 +236,7 @@ func TestKeyringHandoffAlreadySignedInAndCancel(t *testing.T) {
 }
 
 func TestKeyringHandoffValidationAndAdminBypass(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -292,6 +295,7 @@ func TestKeyringHandoffValidationAndAdminBypass(t *testing.T) {
 }
 
 func TestKeyringHandoffRequiresCSRFAndEnforcesAccessRevocation(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 

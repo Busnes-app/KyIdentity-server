@@ -6,6 +6,7 @@ import (
 )
 
 func TestDeliveryVersionsPreserveDesiredStateAndUncertainEvidence(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
@@ -72,6 +73,7 @@ func TestDeliveryVersionsPreserveDesiredStateAndUncertainEvidence(t *testing.T) 
 }
 
 func TestLegacyDeliveryVersionMigration(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, cleanup := setupTestStore(t)
 	defer cleanup()

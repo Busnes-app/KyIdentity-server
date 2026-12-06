@@ -13,6 +13,7 @@ import (
 // explanation, a user sees only their own verdict and the actionable next step, and a
 // denial's audit row carries the reason and the policy revisions of that moment.
 func TestExplanationsFollowViewerPermissions(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	exp := time.Now().UTC().Add(time.Hour)
@@ -100,6 +101,7 @@ func TestExplanationsFollowViewerPermissions(t *testing.T) {
 // The user's own view answers a disabled app, an unassigned app and a client that does
 // not exist with one and the same body, and stops answering past its burst.
 func TestOwnAccessExplanationIsNotAnOracle(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")

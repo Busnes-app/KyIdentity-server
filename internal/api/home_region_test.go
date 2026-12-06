@@ -13,6 +13,7 @@ import (
 
 // /api/suite/orgs carries each org's home region; the default for orgs made without one is local.
 func TestSuiteOrgsCarryTheHomeRegion(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, _, cleanup := multiSuite(t)
 	defer cleanup()
 	eu, err := store.CreateOrgInRegionForTest(db, "customer", "eu-central")
@@ -91,6 +92,7 @@ func appURL(t *testing.T, body, id string) string {
 // A regioned app opens at the viewer's home-region origin, keeping its path, and is left out
 // for an org whose region it has no origin for. Unregioned apps and the sub-less list are as before.
 func TestRegionalLaunchURLs(t *testing.T) {
+	t.Parallel()
 	srv, db, euMember, localMember, cleanup := regionalSuite(t)
 	defer cleanup()
 	for _, c := range []struct {
@@ -158,6 +160,7 @@ func TestRegionalLaunchURLs(t *testing.T) {
 // Staff set a client's region map with step-up and an audit row; origins must be the
 // client's redirect origins. Single-tenant installs have no such route.
 func TestClientRegions(t *testing.T) {
+	t.Parallel()
 	srv, db, staffOrg, _, cookie, cleanup := multiMailboxServer(t)
 	defer cleanup()
 	createClient(t, db, "kymessage", "confidential", crypto.HashSHA256("msg-secret"), "",
@@ -212,6 +215,7 @@ func TestClientRegions(t *testing.T) {
 }
 
 func TestSingleTenantHasNoClientRegions(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))

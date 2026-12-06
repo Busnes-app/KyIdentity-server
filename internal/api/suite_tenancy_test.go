@@ -47,6 +47,7 @@ func suiteOrgFixture(t *testing.T, db *store.Store, org *store.OrgStore, tag str
 
 // The single-tenant suite directory answers exactly as before tenancy.
 func TestSingleTenantSuiteAnswersAreUnchanged(t *testing.T) {
+	t.Parallel()
 	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	allowTestAppAccess(t, db, "kycalendar")
@@ -139,6 +140,7 @@ func suiteBody(t *testing.T, srv *Server, path, header string) (int, string) {
 // One org's sub never lists another org's apps, people or groups: the org comes from the
 // sub's user row (or the stored org named by org_id), never from the caller or a header.
 func TestMultiTenantSuiteIsScopedByOrg(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
 	meA, _, groupA := suiteOrgFixture(t, db, db.Org(orgA), "a")
@@ -183,6 +185,7 @@ type wireOrg struct {
 // /api/suite/orgs lists the orgs that have (or had) the caller's app, with only that app's
 // enablement and quotas, paged by cursor in revision order, and since a revision.
 func TestMultiTenantSuiteOrgs(t *testing.T) {
+	t.Parallel()
 	srv, db, orgA, orgB, cleanup := multiSuite(t)
 	defer cleanup()
 	if _, err := store.CreateOrgForTest(db, "staff"); err != nil {
@@ -275,6 +278,7 @@ func TestMultiTenantSuiteOrgs(t *testing.T) {
 
 // A single-tenant install has no orgs to list.
 func TestSingleTenantHasNoSuiteOrgs(t *testing.T) {
+	t.Parallel()
 	srv, _, cleanup := suiteFixture(t)
 	defer cleanup()
 	if rr := suiteGet(t, srv, "/api/suite/orgs", "kycalendar", "cal-secret"); rr.Code != http.StatusNotFound {

@@ -43,6 +43,7 @@ func newStoreWithUser(t *testing.T, role string) (*Store, *User) {
 // changes which half is lost — and reporting success for an unattributable privilege change
 // is the half that matters.
 func TestUserUpdateRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	audit := poisonedAudit(t, s, "admin.user_updated", u.ID)
 
@@ -62,6 +63,7 @@ func TestUserUpdateRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 }
 
 func TestPushTokenRefreshRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone", PushToken: "old"}
 	if err := s.UpsertNativeDevice(dev); err != nil {
@@ -81,6 +83,7 @@ func TestPushTokenRefreshRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 }
 
 func TestUserCreateRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, _ := newStoreWithUser(t, "user")
 	audit := poisonedAudit(t, s, "admin.user_created", "u2")
 
@@ -101,6 +104,7 @@ func TestUserCreateRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 }
 
 func TestUserDeleteRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	audit := poisonedAudit(t, s, "admin.user_deleted", u.ID)
 
@@ -117,6 +121,7 @@ func TestUserDeleteRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 }
 
 func TestMFAResetRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if err := s.SetMFAMethod(&MFAMethod{
 		ID: "m1", UserID: u.ID, MethodType: "totp", EncryptedSecret: "x", IsPrimary: true,
@@ -138,6 +143,7 @@ func TestMFAResetRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 }
 
 func TestFactorEnrollmentRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	audit := poisonedAudit(t, s, "mfa.totp_enabled", u.ID)
 
@@ -156,6 +162,7 @@ func TestFactorEnrollmentRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 }
 
 func TestRecoveryCodeIssueRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if err := s.ReplaceRecoveryCodes(u.ID, []RecoveryCode{{ID: "r1", UserID: u.ID, CodeHash: "old"}}, nil); err != nil {
 		t.Fatal(err)
@@ -178,6 +185,7 @@ func TestRecoveryCodeIssueRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) 
 
 // Deleting something and revoking what it authorized also commit together.
 func TestClientDeleteRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	s, _ := newStoreWithUser(t, "user")
 	if err := s.CreateOAuthClient(&OAuthClient{
 		ID: "c1", ClientName: "App", ClientType: "public",
@@ -223,6 +231,7 @@ func TestClientDeleteRollsBackWhenItsAuditRowCannotBeWritten(t *testing.T) {
 // The successful path must actually write the row; a test that only proves rollback would
 // pass just as well against a store that never wrote audit rows at all.
 func TestSuccessfulMutationsCommitTheirAuditRow(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	u.DisplayName = "Renamed"
 	audit := &AuditEvent{

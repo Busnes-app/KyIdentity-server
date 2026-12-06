@@ -268,15 +268,27 @@ func testDatabaseURL() string {
 // SQLite itself skip with it.
 func OnPostgresTest() bool { return testDatabaseURL() != "" }
 
-var testSetup = sync.OnceValue(func() error {
+var testAdminDB = sync.OnceValues(func() (*sql.DB, error) {
 	db, err := sql.Open("kypg", testDatabaseURL())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	return db, nil
+})
+
+var testSetup = sync.OnceValue(func() error {
+	db, err := testAdminDB()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
 	// citext lives in public, shared by every test schema, so dropping one keeps it. The
 	// statement runs under the default writer lock: one process at a time.
 	if _, err := db.Exec(`CREATE EXTENSION IF NOT EXISTS citext SCHEMA public`); err != nil {
+		return err
+	}
+	if err := checkPostgresCollation(db); err != nil {
 		return err
 	}
 	// Drop the schemas of finished tests: their directory is gone, or, for :memory:, they
@@ -327,6 +339,31 @@ func testSchema(path string) (schema, note string, err error) {
 	return "kt_" + hex.EncodeToString(sum[:12]), "path:" + abs, nil
 }
 
+// testPostgresPools caps per-Store Postgres pools in test binaries so parallel tests do
+// not exhaust Postgres's default max_connections=100.
+var testPostgresPools = config.PostgresPoolConfig{MaxOpen: 10, AtomicOpen: 2}
+
+func tightenTestPostgresIdle(s *Store) {
+	if s == nil {
+		return
+	}
+	s.db.SetMaxIdleConns(1)
+	if s.rdb != s.db {
+		s.rdb.SetMaxIdleConns(0)
+	}
+	if s.free != nil {
+		s.free.SetMaxIdleConns(0)
+	}
+	if s.probe != nil {
+		s.probe.SetMaxIdleConns(0)
+	}
+	if s.idle != nil {
+		s.idle[s.db] = 1
+		s.idle[s.rdb] = 0
+		s.idle[s.free] = 0
+	}
+}
+
 // newTestPostgres is New(path) in a test binary with KYIDENTITY_TEST_DATABASE_URL set.
 func newTestPostgres(rawURL, path string, migrate bool) (*Store, error) {
 	if err := testSetup(); err != nil {
@@ -341,15 +378,80 @@ func newTestPostgres(rawURL, path string, migrate bool) (*Store, error) {
 			return nil, err
 		}
 	}
-	return openPostgres(rawURL, schema+",public", migrate, false, false, config.PostgresPoolConfig{})
+	s, err := openPostgres(rawURL, schema+",public", migrate, false, false, testPostgresPools)
+	tightenTestPostgresIdle(s)
+	return s, err
+}
+
+// newTestPostgresFast is NewTest(path) on Postgres: for a brand-new schema it applies the
+// whole current schema in a single transaction instead of 40 separate migration transactions.
+func newTestPostgresFast(rawURL, path string) (*Store, error) {
+	if err := testSetup(); err != nil {
+		return nil, fmt.Errorf("preparing the test database: %w", err)
+	}
+	schema, note, err := testSchema(path)
+	if err != nil {
+		return nil, err
+	}
+	created, err := createFreshTestSchema(schema, note)
+	if err != nil {
+		return nil, err
+	}
+	if !created {
+		s, err := openPostgres(rawURL, schema+",public", true, false, false, testPostgresPools)
+		tightenTestPostgresIdle(s)
+		return s, err
+	}
+	searchPath := schema + ",public"
+	writeLimits, readLimits, atomicLimits := testPostgresPools.Pools()
+	s, read, err := connectPostgresPool(rawURL, searchPath, false, writeLimits)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.inTx(createPostgresSchemaTx); err != nil {
+		_ = s.db.Close()
+		return nil, fmt.Errorf("schema creation failed on %s: %w", pgdialect.Describe(rawURL), err)
+	}
+	s.rdb = openPool(read, readLimits)
+	u := withSearchPath(rawURL, searchPath)
+	free, err := pgdialect.NewUnlockedConnector(u)
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	s.free = openPool(free, atomicLimits)
+	probe, err := pgdialect.NewUnlockedConnector(u)
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	s.probe = openPool(probe, config.PostgresPool{Open: 1, Idle: 0, Lifetime: atomicLimits.Lifetime})
+	s.idle = map[*sql.DB]int{s.db: 1, s.rdb: 0, s.free: 0}
+	tightenTestPostgresIdle(s)
+	return s, nil
+}
+
+func createFreshTestSchema(schema, note string) (bool, error) {
+	db, err := testAdminDB()
+	if err != nil {
+		return false, err
+	}
+	if _, err := db.Exec(`CREATE SCHEMA "` + schema + `"`); err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "42P06" {
+			return false, nil
+		}
+		return false, err
+	}
+	_, err = db.Exec(`COMMENT ON SCHEMA "` + schema + `" IS '` + strings.ReplaceAll(note, "'", "''") + `'`)
+	return true, err
 }
 
 func createTestSchema(rawURL, schema, note string) error {
-	db, err := sql.Open("kypg", rawURL)
+	db, err := testAdminDB()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
 	_, err = db.Exec(`CREATE SCHEMA IF NOT EXISTS "` + schema + `"; COMMENT ON SCHEMA "` + schema + `" IS '` + strings.ReplaceAll(note, "'", "''") + `'`)
 	return err
 }

@@ -36,6 +36,7 @@ func registryFixtures(t *testing.T, s *Store) (AppRecord, AppRecord, AppRecord) 
 	return c, l, p
 }
 func TestAppRegistryMigrationAndLinkLifecycle(t *testing.T) {
+	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -141,6 +142,7 @@ func TestAppRegistryMigrationAndLinkLifecycle(t *testing.T) {
 	}
 }
 func TestAppRegistryConflictConcurrencyAndAuditRollback(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	c, l, p := registryFixtures(t, s)

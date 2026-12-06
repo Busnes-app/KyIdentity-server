@@ -11,6 +11,7 @@ import (
 // Codes at Unix 59 for 1/15/16/20 decoded bytes of 0x42, calculated independently
 // of the TOTP implementation so its refusal cannot manufacture the test input.
 func TestTOTPKeyFloorPreservesLegacyRecords(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, secret, code string
 		strong             bool

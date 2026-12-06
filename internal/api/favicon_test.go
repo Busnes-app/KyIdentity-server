@@ -7,6 +7,7 @@ import (
 )
 
 func TestEmbeddedFaviconContentTypes(t *testing.T) {
+	t.Parallel()
 	s, _, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	s.staticFS = fstest.MapFS{"favicon.ico": &fstest.MapFile{Data: []byte{0, 0, 1, 0}}, "favicon.svg": &fstest.MapFile{Data: []byte("<svg/>")}}

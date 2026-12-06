@@ -11,6 +11,7 @@ import (
 // audit rows, a platform token's last use) run on the pool without the writer lock: while
 // another transaction holds it, each still answers at once instead of after lock_timeout.
 func TestHotWritesDoNotWaitForTheWriterLock(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if !s.Postgres() {
 		t.Skip("SQLite has one writer; the unlocked pool is Postgres only")

@@ -104,6 +104,7 @@ func (ps *platformSuite) events(org string) []map[string]any {
 // conflicts, seats, resend, activation, disable, enable and delete; the account holder can
 // be neither disabled nor removed; every write is an event and a notice to the holder.
 func TestPlatformMembers(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("m1", "holder-m1@example.test")["id"].(string)
 	holder := ps.activate("holder-m1@example.test")
@@ -254,6 +255,7 @@ func TestPlatformMembers(t *testing.T) {
 
 // Without mail, member adds and re-invites are 503 and change nothing.
 func TestPlatformMembersNeedMail(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("n1", "holder-n1@example.test")["id"].(string)
 	ps.holderToken(org, ps.activate("holder-n1@example.test"))
@@ -268,6 +270,7 @@ func TestPlatformMembersNeedMail(t *testing.T) {
 
 // Events are signed with the sealed secret and retried until billing takes them.
 func TestPlatformEventsAreSignedAndRetried(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("e1", "holder-e1@example.test")["id"].(string)
 	secret := strings.Repeat("s", 40)
@@ -323,6 +326,7 @@ func TestPlatformEventsAreSignedAndRetried(t *testing.T) {
 
 // A disable with mail gone still commits; the missed notice is audited.
 func TestPlatformMissedNoticeIsAudited(t *testing.T) {
+	t.Parallel()
 	ps := newPlatformSuite(t)
 	org := ps.create("q1", "holder-q1@example.test")["id"].(string)
 	ps.holderToken(org, ps.activate("holder-q1@example.test"))

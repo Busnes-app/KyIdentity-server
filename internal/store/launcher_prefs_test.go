@@ -7,6 +7,7 @@ import (
 )
 
 func TestLauncherPrefsValidate(t *testing.T) {
+	t.Parallel()
 	many := func(n int, prefix string) []string {
 		keys := make([]string, n)
 		for i := range keys {
@@ -53,6 +54,7 @@ func TestLauncherPrefsValidate(t *testing.T) {
 }
 
 func TestLauncherPrefsRoundTripTrimAndCascade(t *testing.T) {
+	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
 	if p, err := s.GetLauncherPrefs(u.ID); err != nil || p != nil {
 		t.Fatalf("fresh user prefs = %v, %v; want nil", p, err)

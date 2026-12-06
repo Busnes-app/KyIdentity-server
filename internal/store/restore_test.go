@@ -83,6 +83,7 @@ func restoreFixture(t *testing.T) (*Store, func()) {
 // deliveries it happens to contain, and must not let stale outbound work run before an
 // operator has reconciled the connector against what is really there.
 func TestRestoreInvalidatesEphemeralCredentialsAndHoldsProvisioning(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	report, err := s.ApplyRestoredState(time.Now().UTC(), nil)
@@ -143,6 +144,7 @@ func TestRestoreInvalidatesEphemeralCredentialsAndHoldsProvisioning(t *testing.T
 // session until its own timeout, so the logouts this server already owed are kept and
 // the logins it is about to end are announced.
 func TestRestoreAnnouncesTheLoginsItEnds(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	report, err := s.ApplyRestoredState(time.Now().UTC(), nil)
@@ -177,6 +179,7 @@ func TestRestoreAnnouncesTheLoginsItEnds(t *testing.T) {
 // The hold is released by reconciling the connector, not by waiting: that is what makes
 // a restored outbox safe to resume.
 func TestProvisioningHoldIsReleasedByReconciliation(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
@@ -248,6 +251,7 @@ func TestProvisioningHoldIsReleasedByReconciliation(t *testing.T) {
 // Reconciliation can never produce evidence for one, so the operator accepts the risk
 // themselves, once, and that act is recorded.
 func TestProvisioningHoldCanBeResumedDeliberately(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
@@ -294,6 +298,7 @@ func TestProvisioningHoldCanBeResumedDeliberately(t *testing.T) {
 // reconciliation, so the restore holds it too even though the operator is not asked to
 // act on it yet.
 func TestRestoreHoldsAConnectorThatWasDisabled(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	provisioningFixture(t, s, "old")
@@ -332,6 +337,7 @@ func TestRestoreHoldsAConnectorThatWasDisabled(t *testing.T) {
 // not re-derived by reconciliation, which only re-sends what is still active. It must
 // survive the restore and go out once the hold lifts, or the user stays active downstream.
 func TestRestoreKeepsQueuedRemovals(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	var userID, appID string

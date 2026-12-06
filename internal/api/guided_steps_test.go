@@ -296,13 +296,14 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 	}
 	// A new code drops the one it replaced, even while mail is down and both would retry.
 	guidedMailDown.Store(true)
+	defer guidedMailDown.Store(false)
 	b.must("recovery/start", map[string]string{"kind": "email", "contact": "first@outside.example.org"})
 	b.must("recovery/start", map[string]string{"kind": "email", "contact": "second@outside.example.org"})
 	ps.srv.deliverRecovery(t.Context())
-	guidedMailDown.Store(false)
 	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE user_id=?`, u.ID); n != 1 {
 		t.Fatalf("%d code messages queued, want only the newest", n)
 	}
+	guidedMailDown.Store(false)
 	if _, err := rawDB(t, ps).Exec(`DELETE FROM recovery_sends`); err != nil {
 		t.Fatal(err)
 	}

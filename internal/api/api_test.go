@@ -39,10 +39,7 @@ func setupTestServer(t *testing.T) (*Server, *store.Store, *sync.Engine, *mfa.En
 	}
 
 	keyPath := filepath.Join(tmpDir, "test_jwt.key")
-	km, err := crypto.LoadOrCreateRSAKey(keyPath)
-	if err != nil {
-		t.Fatalf("crypto.LoadOrCreateRSAKey failed: %v", err)
-	}
+	km := loadTestRSAKey(t, keyPath)
 
 	encKey, _ := crypto.GenerateRandomBytes(32)
 	cfg := &config.Config{
@@ -447,10 +444,7 @@ func setupTestServerWith(t *testing.T, opts ...func(*config.Config)) (*Server, *
 	}
 
 	keyPath := filepath.Join(tmpDir, "test_jwt.key")
-	km, err := crypto.LoadOrCreateRSAKey(keyPath)
-	if err != nil {
-		t.Fatalf("crypto.LoadOrCreateRSAKey failed: %v", err)
-	}
+	km := loadTestRSAKey(t, keyPath)
 
 	encKey, _ := crypto.GenerateRandomBytes(32)
 	cfg := &config.Config{

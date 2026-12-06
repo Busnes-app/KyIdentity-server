@@ -32,6 +32,7 @@ const emailOperationForTest = "comms_operation_0aaaaaaaaaaaaaaaaaaaaaaaaa"
 // With Twilio Email, a recovery email is fenced before its one POST: an uncertain answer is
 // never posted again, a refusal is requeued, and an accepted one keeps its operation ID.
 func TestRecoveryEmailTwilioFencedOnce(t *testing.T) {
+	t.Parallel()
 	ps, _ := newGuidedSuite(t)
 	user := startGuided(t, ps, "twilio").holder().ID
 	rawDB(t, ps).Exec(`DELETE FROM recovery_outbox`)

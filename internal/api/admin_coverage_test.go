@@ -38,6 +38,7 @@ func covRefused(t *testing.T, rr *httptest.ResponseRecorder, status int, code st
 // an administrator never sets a password), and then creates no account and records no
 // successful creation. Every new account is an invitation.
 func TestAdminCreateUserRefusals(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	covRefused(t, adminRequest(t, srv, "POST", "/api/admin/users", admin, `{"username":`), 400, "invalid_request")
@@ -60,6 +61,7 @@ func TestAdminCreateUserRefusals(t *testing.T) {
 
 // An administrator cannot set a password: the field is refused unread and changes nothing.
 func TestAdminUpdateUserRefusals(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	target := newUser(t, db, "user")
@@ -80,6 +82,7 @@ func TestAdminUpdateUserRefusals(t *testing.T) {
 // Recovery and deletion of an unknown account are 404s, and the only active administrator
 // cannot delete their own account and lock everyone out.
 func TestAdminUserNotFoundAndLastAdmin(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, adminUser, cleanup := covAdmin(t)
 	defer cleanup()
 	covRefused(t, adminRequest(t, srv, "POST", "/api/admin/users/ghost/reset-mfa", admin, ""), 404, "user_not_found")
@@ -97,6 +100,7 @@ func TestAdminUserNotFoundAndLastAdmin(t *testing.T) {
 // public registration of a suite service (and audits the attempt), and generates an id when
 // none is given.
 func TestAdminCreateOAuthClientValidation(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	for _, tc := range []struct{ name, body, code, detail string }{
@@ -163,6 +167,7 @@ func TestAdminCreateOAuthClientValidation(t *testing.T) {
 // Editing a client validates each field it touches and leaves the stored client unchanged
 // on refusal; disabling it revokes the tokens issued under it.
 func TestAdminUpdateOAuthClientValidationAndRevocation(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	newClient(t, db, "notes", []string{"https://notes.example/cb"}, []string{"openid"})
@@ -214,6 +219,7 @@ func TestAdminUpdateOAuthClientValidationAndRevocation(t *testing.T) {
 // Launcher cards: URLs and descriptions are validated, unknown ids are 404s, and an edit
 // can hide a card.
 func TestAdminApplicationValidation(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	covRefused(t, adminRequest(t, srv, "POST", "/api/admin/applications", admin, `{"name":"Wiki","url":"http://wiki.example"}`), 400, "invalid_request")
@@ -243,6 +249,7 @@ func TestAdminApplicationValidation(t *testing.T) {
 // choice is refused and audited as a failure; the connection test of a non-SCIM connector
 // fails with an audited, actionable error; resync and delete work on a real system.
 func TestAdminPairedSystemLifecycleRefusals(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	if err := db.CreatePairedSystem(&store.PairedSystem{ID: "hook", Name: "Hook", SystemType: "suite_webhook", CallbackURL: "https://hook.example/h", Status: "active"}, nil); err != nil {
@@ -293,6 +300,7 @@ func TestAdminPairedSystemLifecycleRefusals(t *testing.T) {
 // Disabling an inbound SCIM connector cuts off its bearer tokens at once; edits are
 // validated, unknown connectors are 404s, and re-enabling restores access.
 func TestSCIMConnectorAdminUpdateGatesTokens(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	id, token := connectorWithToken(t, srv, db, admin, "write")
@@ -329,6 +337,7 @@ func TestSCIMConnectorAdminUpdateGatesTokens(t *testing.T) {
 
 // Delegation edits validate the app-owner list and the target, and never half-apply.
 func TestAdminSetDelegationsValidation(t *testing.T) {
+	t.Parallel()
 	srv, db, admin, _, cleanup := covAdmin(t)
 	defer cleanup()
 	target := newUser(t, db, "user")

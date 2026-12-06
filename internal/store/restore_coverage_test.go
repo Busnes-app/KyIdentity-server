@@ -12,6 +12,7 @@ import (
 // details) leaves the capsule's sessions, queue and connectors exactly as they were; a
 // successful restore merges its counts into the caller's details rather than replacing them.
 func TestApplyRestoredStateAuditAtomicity(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	sessions := countRows(t, s, `SELECT COUNT(*) FROM sessions`)
@@ -50,6 +51,7 @@ func TestApplyRestoredStateAuditAtomicity(t *testing.T) {
 // Guards the manual hold release: an unknown connector is sql.ErrNoRows, an audit
 // failure keeps the hold, and a disabled connector is never reported as held.
 func TestResumeProvisioningRules(t *testing.T) {
+	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {

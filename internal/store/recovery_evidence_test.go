@@ -43,6 +43,7 @@ func assertRecoveryInactive(t *testing.T, e RecoverySubject) {
 }
 
 func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
+	t.Parallel()
 	for _, deleted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unassigned", true: "deleted"}[deleted], func(t *testing.T) {
 			s, cleanup := setupTestStore(t)
@@ -98,6 +99,7 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 }
 
 func TestRecoveryEvidenceProjectsLiveRolesAndExpiry(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := recoveryFixture(t, s)
@@ -147,6 +149,7 @@ func TestRecoveryEvidenceProjectsLiveRolesAndExpiry(t *testing.T) {
 }
 
 func TestRecoveryEvidenceFailsClosedWithoutPartialOutput(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := recoveryFixture(t, s)
@@ -187,6 +190,7 @@ func TestRecoveryEvidenceFailsClosedWithoutPartialOutput(t *testing.T) {
 }
 
 func TestRecoveryEvidenceSerializesConcurrentAuthorityMutation(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := recoveryFixture(t, s)

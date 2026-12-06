@@ -62,6 +62,7 @@ func orgRows(t *testing.T, s *Store, org OrgID) []string {
 // An OrgStore bound to org A answers B's users and groups as missing, lists none of B's
 // rows, and changes nothing in B, whatever mix of A's and B's IDs it is given.
 func TestOrgStoreRefusesAnotherOrgsIDs(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, b := testOrg(t, s, "customer"), testOrg(t, s, "customer")
@@ -139,6 +140,7 @@ func TestOrgStoreRefusesAnotherOrgsIDs(t *testing.T) {
 // D8: an administrator or a delegation only in the staff org (or a single-tenant default
 // org), on every write path, raw SQL included.
 func TestStaffOrgRule(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	if err := s.CreateOAuthClient(&OAuthClient{ID: "staff-rule", ClientName: "Staff rule", ClientType: "public", RedirectURIsJSON: `["https://a/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
@@ -196,6 +198,7 @@ func TestStaffOrgRule(t *testing.T) {
 
 // A User the caller built names no org, and binding it is a bug, never every org.
 func TestOrgNeedsAStoredPrincipal(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	defer func() {
@@ -209,6 +212,7 @@ func TestOrgNeedsAStoredPrincipal(t *testing.T) {
 // Apps and roles are global; who holds them is per org. Bound to A, the store cannot
 // grant, map, list, explain or decide anything for B's users and groups.
 func TestOrgStoreAppsRefuseAnotherOrgsIDs(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, b := testOrg(t, s, "customer"), testOrg(t, s, "customer")
@@ -306,6 +310,7 @@ func TestOrgStoreAppsRefuseAnotherOrgsIDs(t *testing.T) {
 // Sessions and credentials belong to a user, so a handle bound to A reaches none of B's:
 // no listing, no revocation, no link, no MFA reset, no password change.
 func TestOrgStoreSessionsRefuseAnotherOrgsIDs(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, b := testOrg(t, s, "customer"), testOrg(t, s, "customer")
@@ -370,6 +375,7 @@ func TestOrgStoreSessionsRefuseAnotherOrgsIDs(t *testing.T) {
 // A back-channel logout queued for a user carries that user's org, so it can be scoped
 // after the user is gone.
 func TestLogoutDeliveriesCarryTheUsersOrg(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	b := testOrg(t, s, "customer")
@@ -403,6 +409,7 @@ func TestLogoutDeliveriesCarryTheUsersOrg(t *testing.T) {
 // Audit and alerts: a row is in the org of its target or actor, and an org reads only its
 // own rows. Platform rows (NULL) are read by the org that administers the install.
 func TestAuditAndAlertsAreReadPerOrg(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, b, staff := testOrg(t, s, "customer"), testOrg(t, s, "customer"), testOrg(t, s, "staff")
@@ -489,6 +496,7 @@ func TestAuditAndAlertsAreReadPerOrg(t *testing.T) {
 // An inbound SCIM connector is its org's: another org cannot see, change, token or delete
 // it, and what it creates lands in its org.
 func TestSCIMConnectorsArePerOrg(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	a, b := testOrg(t, s, "customer"), testOrg(t, s, "customer")
@@ -532,6 +540,7 @@ func TestSCIMConnectorsArePerOrg(t *testing.T) {
 // Provisioning rows take the org of their resource, and on Postgres no org_id column keeps
 // a default: an insert that forgets the org fails.
 func TestProvisioningRowsAreInTheResourcesOrg(t *testing.T) {
+	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	b := testOrg(t, s, "customer")

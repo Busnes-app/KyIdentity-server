@@ -18,6 +18,7 @@ import (
 // The refresh grant through the real token route: rotation, generic refusal, the reuse
 // audit row and discovery.
 func TestRefreshGrantViaHTTP(t *testing.T) {
+	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 	u := newUser(t, db, "user")
