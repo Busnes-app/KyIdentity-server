@@ -11,7 +11,7 @@ const NBSP = ' ';
 const FLAVOURS = {
   ky: { account: 'KyIdentity', auth: 'KyAuth', line: 'Built on Ky Technologies.', pairs: ['Busnes', 'Matter', 'Keystone', 'Forest', 'Damson', 'Nord'], start: 'system' },
   krotri: {
-    account: 'Krotri Account', auth: 'Krotri Auth', line: `Krotri is operated by busnes.app${NBSP}LLC. Built on Ky${NBSP}Technologies.`,
+    account: 'Krotri Account', auth: 'Krotri Auth', line: `Krotri, built on Ky${NBSP}Technologies.`,
     pairs: ['Heather', 'Matter', 'Keystone', 'Forest', 'Damson', 'Nord'], start: 'heather-pair',
   },
 };
