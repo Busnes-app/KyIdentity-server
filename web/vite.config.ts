@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { readFileSync } from 'node:fs';
+import { cpSync, readFileSync } from 'node:fs';
 
 // Only KY_BRAND=krotri (our private hosted build) selects Krotri; anything else is Ky (ky-ui
 // README "Brand"). The alias swaps every import of ky-ui's brand.json for the Krotri profile,
@@ -10,7 +10,12 @@ const suffix = profile === 'krotri' ? '-krotri' : '';
 const name = JSON.parse(readFileSync(new URL(`./src/ky-ui/brand-build${suffix}.json`, import.meta.url), 'utf8')).products.kyidentity.title;
 
 export default defineConfig({
-  plugins: [react(), { name: 'ky-brand', transformIndexHtml: html => html.replaceAll(/\bKyIdentity\b/g, name) }],
+  plugins: [
+    react(),
+    { name: 'ky-brand', transformIndexHtml: html => html.replaceAll(/\bKyIdentity\b/g, name) },
+    // Krotri overlays hosted/public on the shared public dir: its suite icons are the Krotri set.
+    { name: 'ky-brand-public', apply: 'build', closeBundle: () => { if (suffix) cpSync(new URL('./hosted/public', import.meta.url), new URL('./hosted/dist', import.meta.url), { recursive: true }); } },
+  ],
   define: { __KY_BRAND__: JSON.stringify(profile) },
   resolve: { alias: suffix ? [{ find: /^(.*\/ky-ui\/brand(?:-build)?)\.json$/, replacement: `$1${suffix}.json` }] : [] },
   server: {

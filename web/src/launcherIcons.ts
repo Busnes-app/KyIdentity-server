@@ -61,6 +61,7 @@ export const LAUNCHER_ICONS: ReadonlyArray<[name: string, label: string, Icon: L
 /** Mirrors the server's suiteIcons: bundled suite app icons, named "suite:<app>". */
 export const SUITE_ICONS: ReadonlyArray<[app: string, label: string]> = [
   ['kycalendar', names.calendar],
+  ['kycontacts', 'Contacts'],
   ['kydash', 'KyDash'],
   ['kydns', 'KyDNS'],
   ['kydrive', names.drive],
@@ -69,6 +70,7 @@ export const SUITE_ICONS: ReadonlyArray<[app: string, label: string]> = [
   ['kypost', names.mail],
   ['kypulse', 'KyPulse'],
   ['kyrecovery', 'KyRecovery'],
+  ['kytasks', 'Tasks'],
   ['kyyard', 'KyYard'],
 ];
 

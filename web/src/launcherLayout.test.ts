@@ -4,6 +4,7 @@ import {
   MAX_GROUPS,
   addGroup,
   arrange,
+  balancedColumns,
   defaultPrefs,
   deleteGroup,
   forSave,
@@ -137,5 +138,34 @@ describe('searchLauncher', () => {
     expect(searchLauncher(arranged, '  ')).toBe(arranged);
     expect(saved).toEqual(before);
     expect(arranged.groups[0].apps.map((a) => a.key)).toEqual(['client:kypost', 'client:kydns']);
+  });
+});
+
+// Rule: the fewest rows that fit, then spread evenly. Rows never differ by more than one
+// short of the widest, so the last row is never a lone tile under a full one.
+describe('balancedColumns', () => {
+  const rows = (n: number, max: number) => {
+    const cols = balancedColumns(n, max);
+    return Array.from({ length: Math.ceil(n / cols) }, (_, r) => Math.min(cols, n - r * cols));
+  };
+
+  it('keeps one row while it fits', () => {
+    for (let n = 1; n <= 6; n++) expect(rows(n, 6)).toEqual([n]);
+    for (let n = 1; n <= 4; n++) expect(rows(n, 4)).toEqual([n]);
+  });
+
+  it('gives even rows for 5, 6, 7 and 9 apps', () => {
+    expect([5, 6, 7, 9].map(n => rows(n, 4))).toEqual([[3, 2], [3, 3], [4, 3], [3, 3, 3]]);
+    expect([7, 9].map(n => rows(n, 6))).toEqual([[4, 3], [5, 4]]);
+  });
+
+  it('never strands a lone last tile from 2 to 12 apps, desktop or phone', () => {
+    for (const max of [4, 6]) {
+      for (let n = 2; n <= 12; n++) {
+        const r = rows(n, max);
+        expect(r.every(c => c <= max), `${n} at ${max}`).toBe(true);
+        expect(r.length === 1 || r[r.length - 1] > 1, `${n} at ${max}: ${r}`).toBe(true);
+      }
+    }
   });
 });

@@ -233,12 +233,12 @@ func TestUploadedIconRejectsUnsafeContent(t *testing.T) {
 func TestIconAllowedSuiteNames(t *testing.T) {
 	t.Parallel()
 	h := &AdminHandler{}
-	for _, name := range []string{"suite:kycalendar", "suite:kydash", "suite:kydns", "suite:kydrive", "suite:kymessages", "suite:kynotes", "suite:kypost", "suite:kypulse", "suite:kyrecovery", "suite:kyyard", "favicon", "globe"} {
+	for _, name := range []string{"suite:kycalendar", "suite:kycontacts", "suite:kydash", "suite:kydns", "suite:kydrive", "suite:kymessages", "suite:kynotes", "suite:kypost", "suite:kypulse", "suite:kyrecovery", "suite:kytasks", "suite:kyyard", "favicon", "globe"} {
 		if !h.iconAllowed(name) {
 			t.Errorf("%q rejected", name)
 		}
 	}
-	for _, name := range []string{"suite:", "suite:../x", "suite:kydrive/../kydns", "suite:KyDrive", "suite:kydrive.png", "suite:/kydrive", "suite:kymessage", "suite: kydrive", "kydrive", "suite:kyidentity", "suite:KyDash", "suite:ky-dashboard", "suite:kydash.png", "suite:kydash/../kydns", "suite:../kydash"} {
+	for _, name := range []string{"suite:", "suite:../x", "suite:kydrive/../kydns", "suite:KyDrive", "suite:kydrive.png", "suite:/kydrive", "suite:kymessage", "suite: kydrive", "kydrive", "suite:kyidentity", "suite:KyDash", "suite:ky-dashboard", "suite:kydash.png", "suite:kydash/../kydns", "suite:../kydash", "suite:contacts", "suite:KyTasks", "suite:kytasks.png"} {
 		if h.iconAllowed(name) {
 			t.Errorf("%q accepted", name)
 		}
@@ -258,6 +258,8 @@ func TestLauncherIconNameDefaultsSuiteApps(t *testing.T) {
 		{"favicon", []string{"kymessage-chat", "KyMessages chat"}, "suite:kymessages"},
 		{"favicon", []string{"calendar-prod", "KyCalendar"}, "suite:kycalendar"},
 		{"favicon", []string{" KYPULSE "}, "suite:kypulse"},
+		{"favicon", []string{"kycontacts", "Krotri Contacts"}, "suite:kycontacts"},
+		{"", []string{"tasks-prod", "KyTasks"}, "suite:kytasks"},
 		{"favicon", []string{"portainer", "Portainer"}, "favicon"},
 		{"", []string{"KyDrive backup"}, "favicon"},
 		{"favicon", []string{"kydash", "KyDash"}, "suite:kydash"},

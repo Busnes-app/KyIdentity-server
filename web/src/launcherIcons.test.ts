@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { LAUNCHER_ICONS, SUITE_ICONS, launcherIcon, suiteIconUrl } from './launcherIcons';
 
@@ -34,12 +34,30 @@ describe('suite icons', () => {
     expect(SUITE_ICONS.map(([app]) => app).sort()).toEqual(server);
   });
 
+  it('lists Contacts and Tasks', () => {
+    expect(suiteIconUrl('suite:kycontacts')).toBe('/suite-icons/kycontacts.png');
+    expect(suiteIconUrl('suite:kytasks')).toBe('/suite-icons/kytasks.png');
+  });
+
+  // Ky ships web/public/suite-icons; the Krotri build overlays hosted/public/suite-icons, so
+  // both sets hold exactly the listed apps, each a 64x64 PNG.
+  it('bundles a 64px icon per listed app in both flavours', () => {
+    const apps = SUITE_ICONS.map(([app]) => `${app}.png`).sort();
+    for (const dir of ['../public/suite-icons/', '../hosted/public/suite-icons/']) {
+      const url = new URL(dir, import.meta.url);
+      expect(readdirSync(url).sort()).toEqual(apps);
+      for (const file of apps) {
+        const png = readFileSync(new URL(file, url));
+        expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([64, 64]);
+      }
+    }
+  });
+
   it('resolves only listed names to a bundled file', () => {
     for (const [app] of SUITE_ICONS) {
       expect(suiteIconUrl(`suite:${app}`)).toBe(`/suite-icons/${app}.png`);
-      expect(existsSync(new URL(`../public/suite-icons/${app}.png`, import.meta.url))).toBe(true);
     }
-    for (const name of ['suite:', 'suite:../x', 'suite:kydrive/../../api', 'suite:KyDrive', 'suite:KyDash', 'suite:kydash/../../api', 'suite:ky-dashboard', 'kydrive', 'favicon', 'globe', 'icon:kydrive']) {
+    for (const name of ['suite:', 'suite:../x', 'suite:kydrive/../../api', 'suite:KyDrive', 'suite:KyDash', 'suite:kydash/../../api', 'suite:ky-dashboard', 'kydrive', 'favicon', 'globe', 'icon:kydrive', 'suite:contacts', 'suite:KyTasks', 'suite:kytasks.png']) {
       expect(suiteIconUrl(name)).toBeUndefined();
     }
   });

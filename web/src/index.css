@@ -184,11 +184,16 @@ button {
   outline: none;
 }
 
+/* Launcher.tsx sets the column counts so rows stay even (balancedColumns). */
 .launcher-dock {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(var(--dock-cols, 6), minmax(0, 5.5rem));
   gap: 1rem;
   margin-bottom: 2rem;
+}
+
+@media (max-width: 600px) {
+  .launcher-dock { grid-template-columns: repeat(var(--dock-cols-narrow, 4), minmax(0, 5.5rem)); gap: 1rem 0.5rem; }
 }
 
 .launcher-dock a {
@@ -196,7 +201,6 @@ button {
   flex-direction: column;
   align-items: center;
   gap: 0.4rem;
-  width: 5.5rem;
   color: inherit;
   text-decoration: none;
   text-align: center;
