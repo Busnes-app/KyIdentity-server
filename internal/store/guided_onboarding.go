@@ -415,5 +415,8 @@ func checkGuidedExpiry(now time.Time, o *PlatformOrg, activatedAt, completedAt *
 	if deleteAfter <= *completedAt {
 		return InputError("delete_after must follow onboarding completion")
 	}
+	if deleteAfter < now.Add(hostedExpiryMinGrace).Unix() {
+		return InputError("delete_after must be at least 7 days ahead")
+	}
 	return nil
 }

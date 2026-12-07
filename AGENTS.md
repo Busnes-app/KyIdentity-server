@@ -265,7 +265,11 @@ assertion. Email activation and reset exclude these users. A hosted holder can c
 actions and enroll another passkey with user-verified step-up. The last credential
 cannot be removed while it is the account's only sign-in method. The platform
 `expire-hosted` and `resume-hosted` writes bind lifecycle changes to the confirmed
-activation and recorded deletion deadline. The full wire contract is in the
+activation and recorded deletion deadline. Once the holder has activated or guided
+onboarding has completed, `expire-hosted` requires `delete_after` to fall between
+`now + 7 days` and `now + 90 days` (`hostedExpiryMinGrace`/`hostedExpiryMaxGrace`,
+`TestExpireHostedDeleteAfterBounds`, `TestExpireHostedHTTPBounds`); abandoned unactivated
+signups keep the `0 < delete_after <= now + 90 days` bound (`TestExpireHostedAbandonmentStillAllowsPastDeadline`). The full wire contract is in the
 [tenancy design](docs/superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
 
 Guided hosted signup is a separate lane (`internal/store/guided_onboarding.go`, migration 29).

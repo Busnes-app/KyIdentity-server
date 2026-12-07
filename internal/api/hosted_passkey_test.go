@@ -150,3 +150,114 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 		t.Fatalf("resume: %d %s", status, output)
 	}
 }
+
+func TestExpireHostedHTTPBounds(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	ps.noMail = true
+
+	// 1. Activated passkey org.
+	pkAddr := "pk-bounds@mail.example.test"
+	pkGrant, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, org, output := ps.call(ps.billing, "POST", "/platform/v1/orgs/passkey", "pk-create",
+		orgBody("pk-bounds", pkAddr, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"passkey_grant_hash":%q`, pkAddr, crypto.HashSHA256(pkGrant))))
+	if status != http.StatusCreated {
+		t.Fatalf("passkey create: %d %s", status, output)
+	}
+	pkOrgID := org["id"].(string)
+	const route = "/api/auth/hosted-passkey/"
+	a := newTestAuthenticator(t, "Y3JlZC1ob3N0ZWQtYm91bmRz")
+	rec := anonPost(t, ps.srv, route+"enroll/begin", map[string]string{"grant": pkGrant})
+	var started beginRegistrationResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &started) != nil {
+		t.Fatalf("registration begin: %d %s", rec.Code, rec.Body)
+	}
+	if rec := anonPost(t, ps.srv, route+"enroll/finish", map[string]string{
+		"grant": pkGrant, "credentialId": a.credID, "attestationObject": a.attestationObject(t, started.RPID, 0x41|0x04),
+		"clientDataJSON": b64(a.clientData(t, "webauthn.create", started.Challenge, ps.srv.cfg.Origin)),
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("registration finish: %d %s", rec.Code, rec.Body)
+	}
+	// Backdate activation 2h so a past delete_after (now-1h) is strictly after activation.
+	pastActivated := time.Now().UTC().Add(-2 * time.Hour).Unix()
+	rawDB, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+	if _, err := rawDB.Exec(`UPDATE users SET hosted_passkey_activated_at=? WHERE org_id=?`, pastActivated, pkOrgID); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	pkExpire := "/platform/v1/orgs/" + pkOrgID + "/expire-hosted"
+	for _, tc := range []struct {
+		key         string
+		deleteAfter int64
+	}{
+		{"pk-past", now.Add(-time.Hour).Unix()},
+		{"pk-short", now.Add(7*24*time.Hour - time.Minute).Unix()},
+		{"pk-over", now.Add(90*24*time.Hour + time.Minute).Unix()},
+	} {
+		status, out, body := ps.call(ps.billing, "POST", pkExpire, tc.key, fmt.Sprintf(`{"revision":2,"activated_at":%d,"delete_after":%d}`, pastActivated, tc.deleteAfter))
+		if status != http.StatusBadRequest || out["error"] != "invalid_request" {
+			t.Fatalf("%s: status=%d body=%s", tc.key, status, body)
+		}
+	}
+	validDeadline := now.Add(7*24*time.Hour + time.Minute).Unix()
+	if status, _, body := ps.call(ps.billing, "POST", pkExpire, "pk-ok", fmt.Sprintf(`{"revision":2,"activated_at":%d,"delete_after":%d}`, pastActivated, validDeadline)); status != http.StatusOK {
+		t.Fatalf("pk-ok: %d %s", status, body)
+	}
+	if status, _, body := ps.call(ps.billing, "DELETE", "/platform/v1/orgs/"+pkOrgID, "pk-del-early", ""); status != http.StatusConflict {
+		t.Fatalf("pk early delete: %d %s", status, body)
+	}
+
+	// 2. Completed guided org.
+	gdAddr := "gd-bounds@mail.example.test"
+	gdGrant := strings.Repeat("e", 64)
+	status, gdOrg, output := ps.call(ps.billing, "POST", "/platform/v1/orgs/onboarding", "gd-create",
+		orgBody("gd-bounds", gdAddr, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"onboarding_grant_hash":%q,"onboarding_deadline":%d`, gdAddr, crypto.HashSHA256(gdGrant), now.Add(25*time.Minute).Unix())))
+	if status != http.StatusCreated {
+		t.Fatalf("guided create: %d %s", status, output)
+	}
+	gdOrgID := gdOrg["id"].(string)
+	w := redeemLink(t, ps.srv, "onboarding_grant", gdGrant, "guided bounds password")
+	var setup string
+	for _, c := range w.Result().Cookies() {
+		if c.Name == guidedCookie {
+			setup = c.Value
+		}
+	}
+	if w.Code != http.StatusOK || setup == "" {
+		t.Fatalf("guided register: %d %s", w.Code, w.Body)
+	}
+	if err := completeFixtureGuidedSetup(t.Context(), ps.db, setup); err != nil {
+		t.Fatal(err)
+	}
+	_, completed, _ := ps.call(ps.billing, "GET", "/platform/v1/orgs/"+gdOrgID, "", "")
+	completedAt := int64(completed["onboarding_completed_at"].(float64))
+	gdExpire := "/platform/v1/orgs/" + gdOrgID + "/expire-hosted"
+	for _, tc := range []struct {
+		key         string
+		deleteAfter int64
+	}{
+		{"gd-past", now.Add(-time.Hour).Unix()},
+		{"gd-soon", now.Add(time.Hour).Unix()},
+		{"gd-short", now.Add(7*24*time.Hour - time.Minute).Unix()},
+		{"gd-over", now.Add(90*24*time.Hour + time.Minute).Unix()},
+	} {
+		status, out, body := ps.call(ps.billing, "POST", gdExpire, tc.key, fmt.Sprintf(`{"revision":2,"onboarding_completed_at":%d,"delete_after":%d}`, completedAt, tc.deleteAfter))
+		if status != http.StatusBadRequest || out["error"] != "invalid_request" {
+			t.Fatalf("%s: status=%d body=%s", tc.key, status, body)
+		}
+	}
+	if status, _, body := ps.call(ps.billing, "POST", gdExpire, "gd-ok", fmt.Sprintf(`{"revision":2,"onboarding_completed_at":%d,"delete_after":%d}`, completedAt, validDeadline)); status != http.StatusOK {
+		t.Fatalf("gd-ok: %d %s", status, body)
+	}
+	if status, _, body := ps.call(ps.billing, "DELETE", "/platform/v1/orgs/"+gdOrgID, "gd-del-early", ""); status != http.StatusConflict {
+		t.Fatalf("gd early delete: %d %s", status, body)
+	}
+}
