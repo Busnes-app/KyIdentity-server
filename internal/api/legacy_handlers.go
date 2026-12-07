@@ -190,7 +190,7 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 		return
 	}
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	l, err := p.store.TakeOpaqueLogin(crypto.HashSHA256(req.Handle), "login", time.Now())
+	l, err := p.store.TakeOpaqueLogin(store.Rates{}, crypto.HashSHA256(req.Handle), "login", time.Now())
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		stepUpInternalError(w)
 		return

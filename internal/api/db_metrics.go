@@ -20,6 +20,7 @@ func (s *Server) DBMetrics() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		stats := s.store.PostgresPoolStats()
+		acquired := pgdialect.Acquisitions()
 		for _, pool := range []string{"read", "write", "atomic"} {
 			p, ok := stats[pool]
 			if !ok {
@@ -29,6 +30,7 @@ func (s *Server) DBMetrics() http.Handler {
 			fmt.Fprintf(w, "kyidentity_db_pool_open{pool=%q} %d\n", pool, p.OpenConnections)
 			fmt.Fprintf(w, "kyidentity_db_pool_in_use{pool=%q} %d\n", pool, p.InUse)
 			fmt.Fprintf(w, "kyidentity_db_pool_idle{pool=%q} %d\n", pool, p.Idle)
+			fmt.Fprintf(w, "kyidentity_db_pool_acquisitions_total{pool=%q} %d\n", pool, acquired[pool])
 			fmt.Fprintf(w, "kyidentity_db_pool_wait_total{pool=%q} %d\n", pool, p.WaitCount)
 			fmt.Fprintf(w, "kyidentity_db_pool_wait_seconds_total{pool=%q} %g\n", pool, p.WaitDuration.Seconds())
 			fmt.Fprintf(w, "kyidentity_db_pool_closed_total{pool=%q,reason=\"max_idle\"} %d\n", pool, p.MaxIdleClosed)

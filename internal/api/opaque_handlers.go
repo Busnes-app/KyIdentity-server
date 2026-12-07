@@ -320,9 +320,9 @@ func (p *opaqueProver) startWith(user *store.User, record []byte, version int64,
 // version the proof is for: a caller must refuse it once the account's version moved on.
 // opaque.ErrAuth covers a wrong password, an unknown account and a used, expired or foreign
 // handle alike.
-func (p *opaqueProver) finish(handle, purpose string, ke3 []byte) (store.OpaqueLogin, error) {
+func (p *opaqueProver) finish(rates store.Rates, handle, purpose string, ke3 []byte) (store.OpaqueLogin, error) {
 	row := crypto.HashSHA256(handle)
-	l, err := p.store.TakeOpaqueLogin(row, purpose, time.Now())
+	l, err := p.store.TakeOpaqueLogin(rates, row, purpose, time.Now())
 	if errors.Is(err, store.ErrNotFound) {
 		return l, opaque.ErrAuth
 	}

@@ -98,7 +98,8 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		return
 	}
 	req.Username = powAccount(r, req.Username)
-	if !h.middleware.allowLogin(r, req.Username) {
+	rates, ok := h.middleware.loginRates(r, req.Username)
+	if !ok {
 		rateLimited(w)
 		return
 	}
@@ -110,19 +111,24 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		return
 	}
 	user := subject.User
-	reason := refusal(user, subject.Locked)
+	reason, reserveFor := refusal(user, subject.Locked), ""
 	if reason == "" {
-		attempts, err := h.store.ReserveFailedLogin(user.ID, source)
-		if err != nil {
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
-		if attempts == 0 {
-			reason = "account_locked"
-		} else if err := h.store.RecordAccountWideFailure(user.ID); err != nil {
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
+		reserveFor = user.ID
+	}
+	// The shared rate limits, the lockout reservation and the account-wide count: one
+	// statement on Postgres, each step only if the one before it passed.
+	attempts, err := h.store.ReservePasswordAttempt(rates, reserveFor, source)
+	if errors.Is(err, store.ErrRateLimited) {
+		rateLimited(w)
+		return
+	}
+	if err != nil {
+		log.Printf("login start: rate limits and lockout: %v", err)
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	if reason == "" && attempts == 0 {
+		reason = "account_locked"
 	}
 	proving := user
 	if reason != "" {
@@ -175,7 +181,11 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
-	proof, err := p.finish(req.Handle, "login", ke3)
+	proof, err := p.finish(requestRates(r), req.Handle, "login", ke3)
+	if errors.Is(err, store.ErrRateLimited) {
+		rateLimited(w)
+		return
+	}
 	if err != nil && !errors.Is(err, opaque.ErrAuth) {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
@@ -439,6 +449,10 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		ProvenHostedPasskey:    hostedPasskeyID,
 		Org:                    user.Org(),
 	}
+	// A full proof clears the address's failed sign-ins (ClearFailedLogins), and the
+	// sign-in's audit row commits with the session.
+	success := h.audit.Prepare("auth.login_success", user.ID, user.Username, user.ID, "user", ip, ua, "success", nil)
+	sess.SignIn = &store.SessionSignIn{Source: h.middleware.rateLimitIP(r), Audit: success.Row}
 
 	restartAuthorization := false
 	err = h.store.CreateSessionForInteraction(sess, interactionHash, h.middleware.authorizationBrowserHash(r))
@@ -470,9 +484,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 	if evidence.LegacyUpgrade != nil {
 		h.legacyUpgraded(r, user)
 	}
-	if err := h.store.ClearFailedLogins(user.ID, h.middleware.rateLimitIP(r)); err != nil {
-		log.Printf("clearing failed logins for %s: %v", user.ID, err)
-	}
+	success.Committed()
 
 	enrollment := sess.Enrollment
 	http.SetCookie(w, &http.Cookie{
@@ -495,8 +507,6 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		HttpOnly: false, // read by the frontend for the double-submit header
 		Secure:   h.middleware.IsHTTPS(r) || h.secureCookies,
 	})
-
-	h.audit.Observe("auth.login_success", user.ID, user.Username, user.ID, "user", ip, ua, "success", nil)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(LoginResponse{

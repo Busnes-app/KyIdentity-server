@@ -236,3 +236,55 @@ atomic pool (about 50 ms per sign-in) then binds first, and its challenge queue 
 slot fewer. Keep budget 9 at 3/2/4: 27 connections across three pods, plus three readiness
 probes, within PgBouncer's `pool_size=32`. The next software limit is the writer pool:
 two transactions per sign-in, each paying a round trip for `BEGIN` before its lock.
+
+## Atomic pool per sign-in (6 December 2026)
+
+Run 18: after #404, 40/s passed at budget 9 and 50/s failed with 232 `database_busy`, now on
+every pod. The leader stayed at or below 61% CPU and PgBouncer had nobody waiting; the
+atomic pool (4 connections per pod) waited longest: 205 s at 50/s against 103 s for reads.
+Each atomic statement is its own autocommit statement and its own connection. A warm
+sign-in sent 12 (`TestPostgresSignInTrace`), a wrong password 11:
+
+| Request | Before | After |
+|---|---|---|
+| proof | its rate limit | unchanged |
+| login/start | salt, account limit, address limit, reservation, account-wide count, handle | salt; limits + reservation + count; handle |
+| login/finish (success) | limit, handle, release, clear, audit | limit + handle; release (clear and audit commit with the session) |
+| login/finish (wrong password) | limit, handle, failure record, audit | limit + handle; failure record; audit |
+| total | 12 (11) | 6 (7) |
+
+- **One statement, same order.** On Postgres a chain is one statement of data-modifying
+  CTEs: each `rate_limits` upsert (`Rates.ctes`, `AllowRate`'s GCRA) and then the write
+  run only if the step before returned a row (`WHERE EXISTS(SELECT 1 FROM prev)`), which
+  is what the separate calls did when they stopped at the first refusal. The steps touch
+  different rows, so no row is changed twice in one statement. The reservation and the
+  account-wide count lock the address row, then `*`, as the release does. SQLite runs the
+  steps as separate statements, as before: it has one writer and no atomic pool.
+- **Where the shared buckets are spent.** The middleware still checks each in-memory
+  bucket first (`chainRates`), so a flood is refused without a query. login/start checks
+  both before its account read and spends both shared ones after it, with the reservation.
+  login/finish's `RateLimitWithWrite` leaves its shared bucket to `TakeOpaqueLogin`, or
+  spends it after a request that never got there (a malformed body), so the shared count
+  is the same. Without a shared limiter, at the table's cap (`ErrNoBucket` and overflow),
+  or from an office address, every bucket is spent where it was.
+- **Refusal paths.** An admitted request spends exactly what it did. A refused one may
+  spend the in-memory buckets differently: both are checked before either shared bucket,
+  where before the shared account bucket came between them. In multi-tenant mode the IPv6
+  /48 pre-auth bucket is now spent before login/finish's shared bucket, not after.
+- **Success bookkeeping.** `ClearFailedLogins` and the `auth.login_success` audit row
+  are written in the session's transaction (`Session.SignIn`), pipelined with the
+  enrollment update, so the writer holds no extra round trip. They commit with the
+  session or not at all; a sign-in whose audit row fails now fails instead of being
+  logged. The release before the attack check stays: `PasswordUnderAttack` must not see
+  this attempt's own reservation.
+- **Not merged.** The proof's salt is spent in `requirePoW` before the handler knows the
+  account, the handle is written after the OPAQUE answer is computed (a locked account
+  must get the fake record's answer, never the real one), and a wrong password's
+  failure record and audit row stay separate so a failed record never loses the audit.
+  `RecordLoginSpray` (UPDATE then INSERT) has no production caller since OPAQUE: wrong
+  passwords go to `opaque_login_failures`.
+
+`TestPostgresSignInAtomicBudget` counts atomic statements and connections per request
+(`pgdialect.Acquired` in the trace) and fails above 6 for a sign-in and 7 for a wrong
+password. `kyidentity_db_pool_acquisitions_total{pool}` counts each pool's acquisitions
+(each transaction and each statement outside one), so a cell run can divide by sign-ins.

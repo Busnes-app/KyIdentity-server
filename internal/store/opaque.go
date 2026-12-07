@@ -106,15 +106,43 @@ type OpaqueLogin struct {
 	Pressure                     OpaquePressure
 }
 
-// TakeOpaqueLogin spends a live login state. ErrNotFound when it is unknown, used or expired.
-func (s *Store) TakeOpaqueLogin(handleHash, purpose string, now time.Time) (OpaqueLogin, error) {
+// TakeOpaqueLogin spends a live login state, after rates (on Postgres in the same
+// statement; the state is spent only if they allowed). ErrNotFound when it is unknown, used
+// or expired; ErrRateLimited when rates refused.
+func (s *Store) TakeOpaqueLogin(rates Rates, handleHash, purpose string, now time.Time) (OpaqueLogin, error) {
 	var l OpaqueLogin
-	err := s.atomicDB().QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING user_id, account, credential_version, state, pow_name, pow_domain, pow_source`,
-		handleHash, purpose, now.Unix()).Scan(&l.UserID, &l.Account, &l.Credential, &l.SealedState, &l.Pressure.NameHash, &l.Pressure.Domain, &l.Pressure.Source)
-	if errors.Is(err, sql.ErrNoRows) {
+	const take = `DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>?`
+	const returning = ` RETURNING user_id, account, credential_version, state, pow_name, pow_domain, pow_source`
+	args := []any{handleHash, purpose, now.Unix()}
+	if !s.postgres || len(rates.Spend) == 0 {
+		if err := s.spend(rates); err != nil {
+			return l, err
+		}
+		err := s.atomicDB().QueryRow(take+returning, args...).Scan(&l.UserID, &l.Account, &l.Credential, &l.SealedState, &l.Pressure.NameHash, &l.Pressure.Domain, &l.Pressure.Source)
+		if errors.Is(err, sql.ErrNoRows) {
+			return l, ErrNotFound
+		}
+		return l, err
+	}
+	steps, rateArgs, last := rates.ctes()
+	var ok bool
+	var user, account, state, name, domain, source sql.NullString
+	var credential sql.NullInt64
+	err := s.atomicDB().QueryRow(`WITH `+strings.Join(steps, ",\n")+`,
+		taken AS (`+take+` AND EXISTS(SELECT 1 FROM `+last+`)`+returning+`)
+		SELECT EXISTS(SELECT 1 FROM `+last+`), taken.* FROM (SELECT 1) one LEFT JOIN taken ON TRUE`, append(rateArgs, args...)...).
+		Scan(&ok, &user, &account, &credential, &state, &name, &domain, &source)
+	switch {
+	case err != nil:
+		return l, err
+	case !ok:
+		return l, ErrRateLimited
+	case !user.Valid:
 		return l, ErrNotFound
 	}
-	return l, err
+	l.UserID, l.Account, l.Credential, l.SealedState = user.String, account.String, credential.Int64, state.String
+	l.Pressure = OpaquePressure{NameHash: name.String, Domain: domain.String, Source: source.String}
+	return l, nil
 }
 
 // putOpaqueRecordTx stores userID's record, registered under credential version next,

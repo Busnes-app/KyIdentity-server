@@ -495,7 +495,10 @@ a fix for builds before that change: in a three-replica test with a 2 ms databas
 trip it broke at the same rate as share 4. On current builds both splits ran 60 sign-ins
 a second with no pool waits in that test; keep share 4 unless the atomic pool's own
 waits say otherwise. `kyidentity_db_writer_uses_total` divided by sign-ins gives the
-writer uses per sign-in.
+writer uses per sign-in. `kyidentity_db_pool_acquisitions_total{pool=...}` counts each
+pool's connection acquisitions (each transaction and each statement outside one) for the
+same division per pool; a warm OPAQUE sign-in takes at most six atomic acquisitions
+(`TestPostgresSignInAtomicBudget`).
 
 For local diagnostics, set `KYIDENTITY_DB_METRICS_PORT` to an unused port and scrape
 `http://127.0.0.1:<port>/metrics` from the server's own network namespace. The listener

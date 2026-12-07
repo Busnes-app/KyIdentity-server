@@ -83,6 +83,16 @@ type Session struct {
 	// Enrollment is SessionEnrollmentStatus of the new session, read by its creating
 	// transaction. Not persisted.
 	Enrollment EnrollmentStatus `json:"-"`
+	// SignIn, when set, is the sign-in's bookkeeping that commits with the session (on
+	// Postgres, one round trip with its other writes). Not persisted.
+	SignIn *SessionSignIn `json:"-"`
+}
+
+// SessionSignIn clears the account's failed sign-ins from Source, as ClearFailedLogins,
+// and records Audit.
+type SessionSignIn struct {
+	Source string
+	Audit  *AuditEvent
 }
 
 type PairedSystem struct {
