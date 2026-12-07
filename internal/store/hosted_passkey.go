@@ -10,7 +10,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const hostedPasskeyGrant = "hosted_passkey_grant"
+const (
+	hostedPasskeyGrant   = "hosted_passkey_grant"
+	hostedExpiryMinGrace = 7 * 24 * time.Hour
+	hostedExpiryMaxGrace = 90 * 24 * time.Hour
+)
 
 var hostedPasskeyColumns = []struct{ table, column, kind string }{
 	{"users", "hosted_passkey", "BOOLEAN NOT NULL DEFAULT FALSE"},
@@ -127,7 +131,7 @@ func (o *OrgStore) IsHostedPasskeyOnly(userID string) (bool, error) {
 // deadline. An activation between the caller's read and this write invalidates the
 // request, so the cleanup of abandoned signups cannot erase a newly activated account.
 func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64, activatedAt, completedAt *int64, deleteAfter int64) (*PlatformOrg, error) {
-	if deleteAfter <= 0 || deleteAfter > now.Add(90*24*time.Hour).Unix() {
+	if deleteAfter <= 0 || deleteAfter > now.Add(hostedExpiryMaxGrace).Unix() {
 		return nil, InputError("invalid delete_after")
 	}
 	o, err := lifecycleOrgTx(tx, id, revision)
@@ -175,6 +179,8 @@ func checkPasskeyExpiry(tx *sql.Tx, now time.Time, o *PlatformOrg, activatedAt *
 		return ErrOrgState
 	case deleteAfter <= *activatedAt:
 		return InputError("delete_after must follow activation")
+	case deleteAfter < now.Add(hostedExpiryMinGrace).Unix():
+		return InputError("delete_after must be at least 7 days ahead")
 	}
 	return nil
 }

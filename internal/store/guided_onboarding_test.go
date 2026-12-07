@@ -173,7 +173,7 @@ func testGuidedCompletion(t *testing.T) {
 	}); !errors.Is(err, ErrOrgState) {
 		t.Fatalf("abandonment after completion: %v", err)
 	}
-	deadline := now.Add(time.Hour).Unix()
+	deadline := now.Add(30 * 24 * time.Hour).Unix()
 	if _, err := lifecycle(s, "expiry", func(tx *sql.Tx, at time.Time) (*PlatformOrg, error) {
 		return s.Platform().ExpireHostedOrg(tx, at, testCaller, org.ID, 2, nil, checked.OnboardingCompletedAt, deadline)
 	}); err != nil {
