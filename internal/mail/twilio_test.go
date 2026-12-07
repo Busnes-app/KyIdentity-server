@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,7 +61,7 @@ func TestTwilioEmailNativeSubmissionAndPoll(t *testing.T) {
 			if payload.From.Address != "system@example.test" || len(payload.To) != 1 || payload.To[0].Address != "contact@elsewhere.test" || payload.Tags["ky_delivery"] != "delivery-1" {
 				t.Error("lost server-created delivery attribution")
 			}
-			if payload.Content["text"] != "{{ ky_text }}" || payload.To[0].Variables["ky_text"] != "A <code> & {{customer}}" || strings.Contains(payload.To[0].Variables["ky_html"], "<code>") {
+			if payload.Content["subject"] != "{{ ky_subject | default: '' }}" || payload.Content["text"] != "{{ ky_text | default: '' }}" || payload.Content["html"] != "{{ ky_html | default: '' }}" || payload.To[0].Variables["ky_text"] != "A <code> & {{customer}}" || strings.Contains(payload.To[0].Variables["ky_html"], "<code>") {
 				t.Error("message content was not kept separate from templates/HTML")
 			}
 			w.WriteHeader(202)
@@ -167,5 +169,75 @@ func TestRuntimeSourceSendsThroughTwilioEmail(t *testing.T) {
 	}
 	if s, _ := RuntimeSource(nil, nil, true, smtp, nil)(); s == nil || s.Host != "127.0.0.1" {
 		t.Fatal("without Twilio Email the hosted SMTP file must still apply")
+	}
+}
+
+// Twilio Email rejects any template variable occurrence without a Liquid default filter (HTTP 400).
+func TestTwilioEmailContentTemplatesHaveDefaults(t *testing.T) {
+	var rawBody []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		rawBody, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprintf(w, `{"operationId":%q}`, operationForTest)
+	}))
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	sender, err := NewTwilioEmail("SK00000000000000000000000000000000", strings.Repeat("a", 32), "Krotri <system@example.test>", emailTestTransport{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sender.Submit(t.Context(), Delivery{
+		ID:      "delivery-defaults",
+		To:      "contact@elsewhere.test",
+		Subject: "Code {{user_subject}}",
+		Body:    "Body {{user_body}}",
+	}); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+
+	var payload struct {
+		To []struct {
+			Variables map[string]string `json:"variables"`
+		} `json:"to"`
+		Content map[string]string `json:"content"`
+	}
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		t.Fatalf("decode submitted JSON: %v", err)
+	}
+	for _, required := range []string{"subject", "text", "html"} {
+		if payload.Content[required] == "" {
+			t.Fatalf("missing content[%q] in submitted payload", required)
+		}
+	}
+
+	varExpr := regexp.MustCompile(`(?s)\{\{(.*?)\}\}`)
+	varName := regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s*\||\s*$)`)
+	defaultFilter := regexp.MustCompile(`\|\s*default:\s*('[^']*'|"[^"]*")`)
+	if len(payload.To) != 1 {
+		t.Fatalf("len(to) = %d, want 1", len(payload.To))
+	}
+	for field, tmpl := range payload.Content {
+		if strings.Contains(tmpl, "user_subject") || strings.Contains(tmpl, "user_body") {
+			t.Errorf("content[%q] = %q leaked caller input into template", field, tmpl)
+		}
+		matches := varExpr.FindAllStringSubmatch(tmpl, -1)
+		if len(matches) == 0 {
+			t.Errorf("content[%q] = %q has no template variable", field, tmpl)
+		}
+		if strings.Count(tmpl, "{{") != len(matches) || strings.Count(tmpl, "}}") != len(matches) {
+			t.Errorf("content[%q] = %q has unbalanced template delimiters", field, tmpl)
+		}
+		for _, m := range matches {
+			if !defaultFilter.MatchString(m[1]) {
+				t.Errorf("content[%q] template occurrence %q lacks a | default: filter", field, m[0])
+			}
+			if vm := varName.FindStringSubmatch(m[1]); len(vm) != 2 || payload.To[0].Variables[vm[1]] == "" {
+				t.Errorf("content[%q] template occurrence %q does not reference a populated recipient variable", field, m[0])
+			}
+		}
 	}
 }
