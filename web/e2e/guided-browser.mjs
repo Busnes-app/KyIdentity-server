@@ -204,9 +204,25 @@ for (const hosted of [false, true]) {
   // 3. Passkey: registered, then a fresh user-verified assertion.
   await p.waitFor(p.text('Add a second factor'), 'the factor step');
   await p.capture(`${brand}-4-factor`);
-  // KyAuth pairing shows a drawn QR code and its PIN; Back returns to the choice.
+  // KyAuth pairing shows a centred QR code, its PIN, and User ID (plus Server URL on Ky); Back returns to the choice.
   await p.click(hosted ? 'Use Krotri Auth' : 'Use KyAuth');
   await p.waitFor(`(() => { const c = document.querySelector('canvas'); return !!c && c.width > 0 && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 !== 3 && v < 128); })()`, 'the pairing QR code');
+  const pairCheck = await p.evaluate(`(() => {
+    const card = document.querySelector('.ky-auth-card').getBoundingClientRect();
+    const qr = document.querySelector('.ky-auth-qr canvas').getBoundingClientRect();
+    const fields = Object.fromEntries([...document.querySelectorAll('.ky-auth-pairing-row')].map((r) => [r.querySelector('dt').textContent.trim(), r.querySelector('code').textContent.trim()]));
+    return {
+      centred: Math.abs(((qr.left + qr.right) / 2) - ((card.left + card.right) / 2)) <= 2,
+      fields,
+      copyButtons: [...document.querySelectorAll('.ky-auth-copy')].map((b) => b.getAttribute('aria-label')),
+    };
+  })()`);
+  check(`${brand}: pairing QR is horizontally centred`, pairCheck.centred, JSON.stringify(pairCheck));
+  check(`${brand}: pairing shows PIN, User ID, and flavour-appropriate Server URL`,
+    /^\d{6}$/.test(pairCheck.fields['PIN'] ?? '') && (pairCheck.fields['User ID']?.length ?? 0) > 0
+    && (hosted ? !('Server URL' in pairCheck.fields) : pairCheck.fields['Server URL'] === fx.origin)
+    && pairCheck.copyButtons.includes('Copy PIN') && pairCheck.copyButtons.includes('Copy User ID'),
+    JSON.stringify(pairCheck));
   await p.capture(`${brand}-4-kyauth`);
   await p.click('Back');
   await p.click('Use a passkey');

@@ -613,3 +613,53 @@ func TestGuidedBrandFollowsBuild(t *testing.T) {
 		t.Fatalf("brand: %d %s, want %s", w.Code, w.Body, want)
 	}
 }
+
+// TestGuidedManualPINPairingUsesStatusUserID proves the exact User ID and issuer shown on
+// step 3 (from GET /api/onboarding/status) complete manual PIN pairing in /api/notifications/native/register.
+func TestGuidedManualPINPairingUsesStatusUserID(t *testing.T) {
+	ps, _ := newGuidedSuite(t)
+	b := startGuided(t, ps, "pinpair")
+	sw := b.status()
+	var st struct {
+		Issuer string `json:"issuer"`
+		Steps  struct {
+			UserID string `json:"user_id"`
+		} `json:"steps"`
+	}
+	if sw.Code != http.StatusOK || json.Unmarshal(sw.Body.Bytes(), &st) != nil || st.Steps.UserID == "" || st.Issuer == "" {
+		t.Fatalf("status: %d %s", sw.Code, sw.Body)
+	}
+	pair := b.must("kyauth/pair", map[string]any{})
+	var qr struct {
+		ServerURL string `json:"serverUrl"`
+		UserID    string `json:"userId"`
+		PINCode   string `json:"pinCode"`
+	}
+	if err := json.Unmarshal([]byte(pair["qrPayload"].(string)), &qr); err != nil {
+		t.Fatalf("qrPayload: %v", err)
+	}
+	if qr.UserID != st.Steps.UserID || qr.ServerURL != st.Issuer || qr.PINCode != pair["pinCode"].(string) {
+		t.Fatalf("qr mismatch: qr=%+v status=(%q, %q) pin=%q", qr, st.Steps.UserID, st.Issuer, pair["pinCode"])
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	pub := base64.StdEncoding.EncodeToString(der)
+	// PIN without User ID must be refused; pairing needs both.
+	if w := anonPost(t, ps.srv, "/api/notifications/native/register", map[string]string{
+		"pinCode": pair["pinCode"].(string), "deviceName": "phone", "deviceIdentifier": "pin-1",
+		"platform": "android", "publicKey": pub, "pushToken": "fcm-token",
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("PIN without userId accepted: %d %s", w.Code, w.Body)
+	}
+	// PIN + exact status user_id succeeds.
+	if w := anonPost(t, ps.srv, "/api/notifications/native/register", map[string]string{
+		"pinCode": pair["pinCode"].(string), "userId": st.Steps.UserID, "deviceName": "phone", "deviceIdentifier": "pin-1",
+		"platform": "android", "publicKey": pub, "pushToken": "fcm-token",
+	}); w.Code != http.StatusOK {
+		t.Fatalf("manual PIN pairing with status user_id failed: %d %s", w.Code, w.Body)
+	}
+}
