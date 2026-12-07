@@ -129,3 +129,9 @@ export function unhide(p: LauncherPrefs, key: string): LauncherPrefs {
 export function forSave(p: LauncherPrefs): LauncherPrefs {
   return { ...p, groups: p.groups.map((g) => ({ ...g, name: g.name.trim() || 'Untitled' })) };
 }
+
+/** Columns for a row of n app icons at most max wide: the fewest rows, then spread evenly,
+ *  so no row strands a lone tile (7 at 6 wide is 4 + 3, not 6 + 1). */
+export function balancedColumns(n: number, max: number): number {
+  return Math.max(1, Math.ceil(n / Math.ceil(n / max)));
+}

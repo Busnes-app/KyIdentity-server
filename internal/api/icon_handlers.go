@@ -18,11 +18,12 @@ import (
 // this is a photo, and every signed-in user downloads every icon on the launcher.
 const maxIconBytes = 128 << 10
 
-// suiteIcons are the suite app icons bundled at web/public/suite-icons/<name>.png and named
-// "suite:<name>". web/src/launcherIcons.ts holds the same list and a test keeps the two in step.
+// suiteIcons are the suite app icons bundled at web/public/suite-icons/<name>.png (the Krotri
+// build overlays web/hosted/public/suite-icons) and named "suite:<name>". web/src/launcherIcons.ts holds the same list and a test keeps the two in step.
 var suiteIcons = map[string]bool{
-	"kycalendar": true, "kydash": true, "kydns": true, "kydrive": true, "kymessages": true,
-	"kynotes": true, "kypost": true, "kypulse": true, "kyrecovery": true, "kyyard": true,
+	"kycalendar": true, "kycontacts": true, "kydash": true, "kydns": true, "kydrive": true,
+	"kymessages": true, "kynotes": true, "kypost": true, "kypulse": true, "kyrecovery": true,
+	"kytasks": true, "kyyard": true,
 }
 
 // suiteIconAliases are client IDs and names that differ from their app's icon name: KyQuickStart's

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { Application } from '../types';
-import type { Arranged } from '../launcherLayout';
+import { balancedColumns, type Arranged } from '../launcherLayout';
 import { faviconUrl } from '../favicon';
 import { launcherIcon, suiteIconUrl } from '../launcherIcons';
 
@@ -56,7 +56,11 @@ export const LauncherView: React.FC<{ arranged: Arranged; onUnhide: (key: string
         ))}
       {dock && (
         <>
-          <ul className="launcher-dock" aria-label={dock.name}>
+          <ul
+            className="launcher-dock"
+            aria-label={dock.name}
+            style={{ '--dock-cols': balancedColumns(dock.apps.length, 6), '--dock-cols-narrow': balancedColumns(dock.apps.length, 4) } as React.CSSProperties}
+          >
             {dock.apps.map((app) => (
               <li key={app.key}>
                 <a href={app.url} {...link} title={app.description}>
