@@ -88,7 +88,7 @@ func (t *TwilioEmail) Submit(ctx context.Context, d Delivery) (Submission, error
 		Content map[string]string `json:"content"`
 		Tags    map[string]string `json:"tags"`
 	}{
-		From: address{Address: t.from.Address, Name: t.from.Name}, To: []address{{Address: to.Address, Variables: map[string]string{"ky_subject": d.Subject, "ky_text": d.Body, "ky_html": "<pre>" + html.EscapeString(d.Body) + "</pre>"}}}, Content: map[string]string{"subject": "{{ ky_subject }}", "text": "{{ ky_text }}", "html": "{{ ky_html }}"}, Tags: map[string]string{"ky_delivery": d.ID},
+		From: address{Address: t.from.Address, Name: t.from.Name}, To: []address{{Address: to.Address, Variables: map[string]string{"ky_subject": d.Subject, "ky_text": d.Body, "ky_html": "<pre>" + html.EscapeString(d.Body) + "</pre>"}}}, Content: map[string]string{"subject": "{{ ky_subject | default: '' }}", "text": "{{ ky_text | default: '' }}", "html": "{{ ky_html | default: '' }}"}, Tags: map[string]string{"ky_delivery": d.ID},
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
