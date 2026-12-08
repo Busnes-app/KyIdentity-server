@@ -684,8 +684,18 @@ func TestGuidedResumeAfterExpiry(t *testing.T) {
 			t.Fatalf("lapsed credential: %d %s", w.Code, w.Body)
 		}
 	}
+	// An account under a many-address password attack gets the ordinary second-factor refusal.
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO login_failures(user_id,source,failures,last_failure_at) VALUES(?,?,?,?)`, a.holder().ID, store.AccountWideSource, store.AccountWideFailures+5, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	lapse(a)
 	stale := a.setup
+	if w := login(t, ps.srv, a.address, pwA); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "second_factor_required") || strings.Contains(w.Body.String(), "guidedSetup") || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("resume under a password attack: %d %s", w.Code, w.Body)
+	}
+	if _, err := rawDB(t, ps).Exec(`DELETE FROM login_failures WHERE user_id=?`, a.holder().ID); err != nil {
+		t.Fatal(err)
+	}
 
 	for name, try := range map[string]struct{ user, password string }{
 		"wrong password":            {a.address, "a wrong phrase entirely"},
@@ -806,5 +816,28 @@ func TestGuidedProvedStepsStayAndPasswordNoLongerResumes(t *testing.T) {
 	w := login(t, ps.srv, b.address, "first chosen phrase for provedstay")
 	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "guidedSetup") || len(w.Result().Cookies()) != 0 {
 		t.Fatalf("the password alone resumed a holder with a proved factor: %d %s", w.Code, w.Body)
+	}
+}
+
+// The status call the kit step repeats keeps a live setup credential alive and never revives a lapsed one.
+func TestGuidedStatusSlidesLiveSetup(t *testing.T) {
+	ps, _ := newGuidedSuite(t)
+	b := startGuided(t, ps, "statusslide")
+	set := func(d time.Duration) {
+		t.Helper()
+		if _, err := rawDB(t, ps).Exec(`UPDATE webauthn_challenges SET expires_at=? WHERE purpose='guided_onboarding_session' AND user_id=?`, time.Now().UTC().Add(d), b.holder().ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(time.Minute)
+	if w := b.status(); w.Code != http.StatusOK {
+		t.Fatalf("status: %d", w.Code)
+	}
+	if n := count(t, ps, `SELECT COUNT(*) FROM webauthn_challenges WHERE purpose='guided_onboarding_session' AND user_id=? AND expires_at>?`, b.holder().ID, time.Now().UTC().Add(5*time.Minute)); n != 1 {
+		t.Fatal("status did not slide the setup credential")
+	}
+	set(-time.Second)
+	if w := b.status(); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a lapsed credential: %d", w.Code)
 	}
 }

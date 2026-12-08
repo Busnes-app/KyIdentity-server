@@ -72,6 +72,10 @@ func (g guidedHandler) status(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
 		return
 	}
+	// The page asks again while the holder works on a step that calls nothing (the kit).
+	if err := g.s.store.ExtendGuidedSession(r.Context(), cookie.Value); err == nil {
+		http.SetCookie(w, guidedSetupCookie(cookie.Value))
+	}
 	st, err := g.s.store.GuidedSetupState(r.Context(), cookie.Value)
 	if err != nil {
 		stepUpInternalError(w)

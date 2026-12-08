@@ -314,6 +314,11 @@ function KitStep({ setup, product, onDone }: { setup: Setup; product: string; on
     return code;
   });
   const [typed, setTyped] = useState('');
+  // Saving the kit calls nothing; asking the server keeps the setup credential alive.
+  useEffect(() => {
+    const keepAlive = setInterval(() => void checkGuidedSetup(), 4 * 60_000);
+    return () => clearInterval(keepAlive);
+  }, []);
   const text = [
     'Suite Emergency Kit', setup.ring.issuer, 'Account: ' + setup.address, '', kit, '',
     `Keep this somewhere safe. To regain access, sign in to ${product} and open Settings → Suite keyring.`,

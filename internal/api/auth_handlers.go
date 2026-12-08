@@ -223,7 +223,9 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 	}
 	h.releasePasswordAttempt(r, user.ID)
 	if refusal(user, false) == "user_pending" {
-		h.resumeGuided(w, r, user)
+		if h.passwordAlone(w, r, user) {
+			h.resumeGuided(w, r, user)
+		}
 		return
 	}
 	h.afterPrimary(w, r, user, facts, req.Interaction, "")

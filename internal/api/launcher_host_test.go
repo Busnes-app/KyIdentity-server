@@ -23,6 +23,7 @@ func TestClientLaunchURLPrefersIssuerDomain(t *testing.T) {
 		"only a stale one":         {client("", `["https://mail.staging.zentri.test/cb"]`), issuer, ""},
 		"an explicit launch URL":   {client("https://open.example/", `["https://mail.staging.zentri.test/cb"]`), issuer, "https://open.example/"},
 		"issuer without a domain":  {client("", `["http://localhost:3000/cb"]`), "http://localhost:8080", "http://localhost:3000/api/auth/oidc/login"},
+		"an IP issuer":             {client("", `["http://localhost:3000/cb"]`), "http://127.0.0.1:8080", "http://localhost:3000/api/auth/oidc/login"},
 		"no issuer given":          {client("", `["https://mail.staging.zentri.test/cb"]`), "", "https://mail.staging.zentri.test/api/auth/oidc/login"},
 	} {
 		if got := clientLaunchURL(c.client, c.issuer); got != c.want {

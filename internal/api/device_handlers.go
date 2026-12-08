@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -498,6 +499,9 @@ func onIssuerDomain(uris []string, issuer string) []string {
 	site := func(raw string) string {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
+			return ""
+		}
+		if net.ParseIP(u.Hostname()) != nil {
 			return ""
 		}
 		d, _ := publicsuffix.EffectiveTLDPlusOne(u.Hostname())
