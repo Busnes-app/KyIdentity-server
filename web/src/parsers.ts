@@ -554,6 +554,7 @@ export function parseDrillResult(value: unknown): BackupDrillResult {
 /** Login and MFA responses share a status-plus-optional-user shape. */
 /** Mirrors the server's LoginResponse, which every MFA step also answers with. */
 export interface AuthStep {
+  guidedSetup?: boolean;
   restartAuthorization?: boolean;
   success: boolean;
   user?: User;
@@ -570,6 +571,7 @@ export function parseAuthStep(value: unknown): AuthStep {
   return {
     success: bool(o, 'success'),
     restartAuthorization: o.restartAuthorization === true,
+    guidedSetup: o.guidedSetup === true,
     user: isRecord(o.user) ? parseUser(o.user) : undefined,
     mfaRequired: o.mfaRequired === true,
     mfaMethods: strArray(o.mfaMethods),

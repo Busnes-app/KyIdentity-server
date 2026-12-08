@@ -16,7 +16,21 @@ const (
 	guidedSessionPurpose = "guided_onboarding_session"
 	guidedCompleted      = "org.onboarding_completed"
 	GuidedSessionTTL     = 10 * time.Minute
+	// GuidedSessionCap is the longest one setup credential chain lives, from its creation.
+	GuidedSessionCap = 60 * time.Minute
 )
+
+// guidedExpiry slides the setup credential's expiry from now, never past the cap from
+// created (guided_credential_at) or the onboarding deadline.
+func guidedExpiry(now time.Time, created, deadline int64) time.Time {
+	e := now.Add(GuidedSessionTTL)
+	for _, limit := range []time.Time{time.Unix(created, 0).UTC().Add(GuidedSessionCap), time.Unix(deadline, 0).UTC()} {
+		if limit.Before(e) {
+			e = limit
+		}
+	}
+	return e
+}
 
 var guidedColumns = []struct{ table, column, kind string }{
 	{"orgs", "onboarding_deadline", "BIGINT CHECK (onboarding_deadline>0)"},
@@ -129,8 +143,9 @@ func (s *Store) CompleteGuidedCredential(ctx context.Context, tx *sql.Tx, userID
 	}
 	now := rowTime()
 	var org string
-	err = tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND guided_credential_at IS NULL AND `+guidedCredentialUser+` AND `+guidedEligible+` RETURNING org_id`,
-		now.Unix(), now, userID, grantHash, guidedGrantPurpose, now, now.Unix()).Scan(&org)
+	var deadline int64
+	err = tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND guided_credential_at IS NULL AND `+guidedCredentialUser+` AND `+guidedEligible+` RETURNING org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)`,
+		now.Unix(), now, userID, grantHash, guidedGrantPurpose, now, now.Unix()).Scan(&org, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -140,7 +155,7 @@ func (s *Store) CompleteGuidedCredential(ctx context.Context, tx *sql.Tx, userID
 	if _, err := tx.ExecContext(ctx, `DELETE FROM webauthn_challenges WHERE challenge=? AND purpose=? AND user_id=?`, grantHash, guidedGrantPurpose, userID); err != nil {
 		return "", err
 	}
-	if err := putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedSessionPurpose, now, now.Add(GuidedSessionTTL)); err != nil {
+	if err := putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedSessionPurpose, now, guidedExpiry(now, now.Unix(), deadline)); err != nil {
 		return "", err
 	}
 	audit := &AuditEvent{ActorID: userID, TargetID: userID, TargetType: "user", Action: "onboarding.credential_set", Outcome: "success"}
@@ -211,9 +226,9 @@ func (s *Store) ApplyGuidedSetupStep(ctx context.Context, raw string, apply func
 	now := rowTime()
 	hash := crypto.HashSHA256(raw)
 	var userID, org string
-	var deadline int64
-	err = tx.QueryRow(`SELECT id,org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id) FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
-		hash, guidedSessionPurpose, now, now.Unix()).Scan(&userID, &org, &deadline)
+	var created, deadline int64
+	err = tx.QueryRow(`SELECT id,org_id,guided_credential_at,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id) FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
+		hash, guidedSessionPurpose, now, now.Unix()).Scan(&userID, &org, &created, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, "", ErrNotFound
 	}
@@ -230,7 +245,7 @@ func (s *Store) ApplyGuidedSetupStep(ctx context.Context, raw string, apply func
 		return false, "", err
 	}
 	if !completed {
-		if setup, err = rotateGuidedSessionTx(tx, now, userID, time.Unix(deadline, 0).UTC()); err != nil {
+		if setup, err = rotateGuidedSessionTx(tx, now, userID, created, deadline); err != nil {
 			return false, "", err
 		}
 	}
@@ -238,8 +253,12 @@ func (s *Store) ApplyGuidedSetupStep(ctx context.Context, raw string, apply func
 }
 
 // rotateGuidedSessionTx replaces the setup credential after each step (#347 section 1),
-// with a fresh lifetime that never outlives the onboarding deadline.
-func rotateGuidedSessionTx(tx *sql.Tx, now time.Time, userID string, deadline time.Time) (string, error) {
+// with a fresh sliding lifetime that never outlives the cap or the onboarding deadline.
+func rotateGuidedSessionTx(tx *sql.Tx, now time.Time, userID string, created, deadline int64) (string, error) {
+	expiry := guidedExpiry(now, created, deadline)
+	if !expiry.After(now) {
+		return "", ErrNotFound
+	}
 	setup, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		return "", err
@@ -247,11 +266,80 @@ func rotateGuidedSessionTx(tx *sql.Tx, now time.Time, userID string, deadline ti
 	if err := clearGuidedSession(tx, userID); err != nil {
 		return "", err
 	}
-	expiry := now.Add(GuidedSessionTTL)
-	if deadline.Before(expiry) {
-		expiry = deadline
-	}
 	return setup, putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedSessionPurpose, now, expiry)
+}
+
+// ExtendGuidedSession slides the live setup credential's expiry (challenge creation, such
+// as showing the pairing code). It never revives an expired credential and never passes the cap.
+func (s *Store) ExtendGuidedSession(ctx context.Context, raw string) error {
+	if !validPasskeyGrant(raw) {
+		return ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := rowTime()
+	hash := crypto.HashSHA256(raw)
+	var created, deadline int64
+	err = tx.QueryRowContext(ctx, `SELECT guided_credential_at,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id) FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
+		hash, guidedSessionPurpose, now, now.Unix()).Scan(&created, &deadline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE webauthn_challenges SET expires_at=? WHERE challenge=? AND purpose=? AND used_at IS NULL AND expires_at>? AND expires_at<?`,
+		guidedExpiry(now, created, deadline), hash, guidedSessionPurpose, now, guidedExpiry(now, created, deadline)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// guidedResumable: a password alone resumes only a holder who has not proved a second
+// factor. Once one is proved, the password is no longer enough to reach the setup steps.
+const guidedResumable = `guided_credential_at>0 AND guided_factor_id IS NULL`
+
+// GuidedResumable reports whether userID is a pending guided holder who finished the
+// credential step, has no proved factor yet and is still inside the onboarding deadline.
+func (s *Store) GuidedResumable(ctx context.Context, userID string) (bool, error) {
+	now := rowTime()
+	var ok bool
+	err := s.rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND `+guidedEligible+` AND `+guidedResumable+`)`, userID, now.Unix()).Scan(&ok)
+	return ok, err
+}
+
+// ResumeGuided is the sign-in of a pending guided holder whose password the caller has
+// just proved with OPAQUE. It replaces the setup credential with a fresh one (a new cap
+// from now) and returns it. It never makes a session. ErrNotFound covers every refusal.
+func (s *Store) ResumeGuided(ctx context.Context, userID string) (string, error) {
+	setup, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		return "", err
+	}
+	err = s.UserWrite(userID, func(tx *sql.Tx) error {
+		now := rowTime()
+		var org string
+		var deadline int64
+		err := tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND `+guidedResumable+` AND `+guidedEligible+` RETURNING org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)`,
+			now.Unix(), now, userID, now.Unix()).Scan(&org, &deadline)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := clearGuidedSession(tx, userID); err != nil {
+			return err
+		}
+		if err := putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedSessionPurpose, now, guidedExpiry(now, now.Unix(), deadline)); err != nil {
+			return err
+		}
+		return guidedStepAudit(tx, now, OrgID{id: org}, userID, "onboarding.resumed", nil)
+	})
+	return setup, err
 }
 
 // GuidedState is what the setup page needs to resume: which steps are done.
@@ -280,6 +368,18 @@ func (s *Store) GuidedSetupState(ctx context.Context, raw string) (*GuidedState,
 	return &st, err
 }
 
+// guidedOpenTx is ErrGuidedOrder when the step's proof (a users column) is already set.
+func guidedOpenTx(tx *sql.Tx, org OrgID, user, column string) error {
+	var done bool
+	if err := tx.QueryRow(`SELECT `+column+` IS NOT NULL FROM users WHERE org_id=? AND id=?`, org.id, user).Scan(&done); err != nil {
+		return err
+	}
+	if done {
+		return ErrGuidedOrder
+	}
+	return nil
+}
+
 func guidedStepAudit(tx *sql.Tx, now time.Time, org OrgID, user, action string, details map[string]any) error {
 	return orgAuditTx(tx, org.id, &AuditEvent{ActorID: user, TargetID: user, TargetType: "user", Action: action, Outcome: "success"}, details, now)
 }
@@ -288,6 +388,9 @@ func guidedStepAudit(tx *sql.Tx, now time.Time, org OrgID, user, action string, 
 // It is not the factor until GuidedPasskeyProvedTx records a fresh assertion with it.
 // Credentials are scoped through user_id; webauthn_credentials has no org_id column.
 func GuidedPasskeyRegisteredTx(tx *sql.Tx, now time.Time, org OrgID, user string, c *WebAuthnCredential) error {
+	if err := guidedOpenTx(tx, org, user, "guided_factor_id"); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO webauthn_credentials
  (id,user_id,credential_id,public_key_spki,sign_count,name,backup_eligible,backup_state,created_at,self_enrolled)
  VALUES (?,?,?,?,?,?,?,?,?,TRUE)`, c.ID, user, c.CredentialID, c.PublicKeySPKI, c.SignCount, c.Name, c.BackupEligible, c.BackupState, now); err != nil {
@@ -327,8 +430,8 @@ func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeI
 }
 
 func setGuidedFactorTx(tx *sql.Tx, now time.Time, org OrgID, user, id string, bit int) error {
-	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,updated_at=? WHERE org_id=? AND id=?`, id, bit, now, org.id, user)
-	if err := keyringAffected(res, err, ErrNotFound); err != nil {
+	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,updated_at=? WHERE org_id=? AND id=? AND (guided_factor_id IS NULL OR guided_factor_id=?)`, id, bit, now, org.id, user, id)
+	if err := keyringAffected(res, err, ErrGuidedOrder); err != nil {
 		return err
 	}
 	return guidedStepAudit(tx, now, org, user, "onboarding.factor_proved", map[string]any{"factor": map[int]string{2: "kyauth", 4: "passkey"}[bit]})

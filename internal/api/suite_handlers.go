@@ -28,6 +28,7 @@ type SuiteHandler struct {
 	audit         *audit.Logger
 	middleware    *MiddlewareManager
 	encryptionKey []byte
+	issuerURL     string
 	// multiTenant scopes groups by org_id and serves /api/suite/orgs (tenancy design).
 	multiTenant bool
 }
@@ -101,7 +102,7 @@ func (h *SuiteHandler) Apps(w http.ResponseWriter, r *http.Request, caller *stor
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}
-	apps, err := launcherApps(h.store, func(key string) bool { return keys[key] }, admin, regions)
+	apps, err := launcherApps(h.store, h.issuerURL, func(key string) bool { return keys[key] }, admin, regions)
 	if err != nil {
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return

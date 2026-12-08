@@ -291,9 +291,10 @@ That marks the address verified. A verified account can also use `POST /api/auth
 
 ## Launcher links
 
-A client's launcher card opens the origin of its first redirect URI. When that is not the
-app (a chat client signing in through a separate auth service), give the card its link with
-capability `client-launch-urls`:
+A client without a launch URL gets a launcher card only from a redirect URI on the issuer's
+registrable domain (the first such URI's origin); with none there, the card has no link. When
+the app lives on another domain, or the redirect URI is not the app (a chat client signing in
+through a separate auth service), give the card its link with capability `client-launch-urls`:
 
 `apply-setup --file /data/installer/<setup UUID>/setup.json --launch-url <client ID>=<https URL>`
 

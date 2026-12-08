@@ -138,7 +138,7 @@ func TestVerifyRecoveryUsesOnlyLocalProofAuthority(t *testing.T) {
 	}
 	ps.srv.cfg.Verify.Countries = countries
 	b.must("recovery/verify", map[string]string{"code": code})
-	if w := b.post("recovery/verify", map[string]string{"code": code}); w.Code != 400 {
+	if w := b.post("recovery/verify", map[string]string{"code": code}); w.Code != http.StatusConflict {
 		t.Fatal("consumed proof replayed")
 	}
 	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_contacts WHERE kind='sms'`); n != 1 {

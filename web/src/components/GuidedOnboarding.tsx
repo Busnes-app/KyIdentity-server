@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { AlertCircle, Check, Copy } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
@@ -14,6 +14,9 @@ import { brandLine, names, profile, suite } from '../brand';
 
 // Only the hosted (Krotri) build replaces the organisation's heading with the suite's.
 const HEADING = profile === 'krotri' ? { wordmark: suite, tagline: `Set up your ${names.account}.`, footer: brandLine } : null;
+
+// A step answered invalid_setup: the setup credential lapsed, so show the expiry view.
+const ExpiredContext = createContext<() => void>(() => {});
 
 type View = 'checking' | 'expired' | 'unavailable' | 'done' | Setup;
 
@@ -31,8 +34,10 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
   }, [grant, registered, view]);
 
   const next = (completed: boolean) => setView(completed ? 'done' : 'checking');
+  const expire = useCallback(() => setView('expired'), []);
   return (
     <AuthHeadingContext.Provider value={HEADING}>
+      <ExpiredContext.Provider value={expire}>
       {grant && !registered
         ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />
         : <AuthFrame>
@@ -47,7 +52,8 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
           {view === 'expired' && (
             <div className="ky-auth-step">
               <h2>Setup link expired</h2>
-              <p className="ky-auth-note">Return to signup to start again.</p>
+              <p className="ky-auth-note">Sign in with your new address and password to continue where you left off, or return to signup to start again.</p>
+              <a className="ky-auth-submit" href="/">Sign in</a>
             </div>
           )}
           {view === 'done' && (
@@ -63,19 +69,24 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
                 : <KitStep setup={view} product={names.account} onDone={next} />
           )}
         </AuthFrame>}
+      </ExpiredContext.Provider>
     </AuthHeadingContext.Provider>
   );
 }
 
+export const isInvalidSetup = (err: unknown) => err instanceof ApiError && err.status === 401 && err.code === 'invalid_setup';
+
 function useRun() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const expire = useContext(ExpiredContext);
   const run = async (fn: () => Promise<void>, fallback: string) => {
     setBusy(true);
     setError('');
     try {
       await fn();
     } catch (err) {
+      if (isInvalidSetup(err)) return expire();
       setError(errorMessage(err, fallback));
     } finally {
       setBusy(false);
@@ -217,6 +228,16 @@ export function PairingView({
   );
 }
 
+// The number to choose in the authenticator, at the shared .match display size.
+export function MatchDigits({ digits }: { digits: string }) {
+  return (
+    <div className="match" role="status">
+      <b>{digits}</b>
+      <span>Approve the request in {names.auth} and choose this number.</span>
+    </div>
+  );
+}
+
 function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
   const { busy, run, alert } = useRun();
   const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
@@ -263,7 +284,7 @@ function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boole
       <p className="ky-auth-note">Your passkey or {names.auth} protects sign-ins. Resetting your password does not remove it.</p>
       {alert}
       {digits ? (
-        <p role="status" className="ky-auth-note">Approve the request in {names.auth} and choose <strong>{digits}</strong>.</p>
+        <MatchDigits digits={digits} />
       ) : pairing ? (
         <PairingView
           pin={pairing.pin}
@@ -293,6 +314,11 @@ function KitStep({ setup, product, onDone }: { setup: Setup; product: string; on
     return code;
   });
   const [typed, setTyped] = useState('');
+  // Saving the kit calls nothing; asking the server keeps the setup credential alive.
+  useEffect(() => {
+    const keepAlive = setInterval(() => void checkGuidedSetup(), 4 * 60_000);
+    return () => clearInterval(keepAlive);
+  }, []);
   const text = [
     'Suite Emergency Kit', setup.ring.issuer, 'Account: ' + setup.address, '', kit, '',
     `Keep this somewhere safe. To regain access, sign in to ${product} and open Settings → Suite keyring.`,

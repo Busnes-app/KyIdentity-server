@@ -359,7 +359,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /oauth/revoke", oauthH.clientRateLimit("oauth_revoke", 30, 1.0)(http.HandlerFunc(oauthH.Revoke)))
 
 	// Suite directory: server-to-server, HTTP Basic client credentials (docs/SUITE-DIRECTORY.md).
-	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, multiTenant: s.cfg.Tenancy == "multi"}
+	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi"}
 	mux.Handle("GET /api/suite/apps", suiteH.Authenticate(suiteH.Apps))
 	mux.Handle("GET /api/suite/peer", suiteH.Authenticate(suiteH.Peer))
 	mux.Handle("GET /api/suite/people", suiteH.Authenticate(suiteH.People))

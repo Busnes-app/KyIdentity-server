@@ -41,19 +41,24 @@ func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
 	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(g.status)))
 	step := s.middleware.RateLimit("guided_step", 30, 0.5)
 	for path, fn := range map[string]func(http.ResponseWriter, *http.Request, string, *store.GuidedState){
-		"recovery/start":        g.recoveryStart,
-		"recovery/verify":       g.recoveryVerify,
-		"passkey/begin":         g.passkeyBegin,
-		"passkey/finish":        g.passkeyFinish,
-		"passkey/assert/begin":  g.assertBegin,
+		"recovery/start":        g.recoveryOpen(g.recoveryStart),
+		"recovery/verify":       g.recoveryOpen(g.recoveryVerify),
+		"passkey/begin":         g.factorOpen(g.extending(g.passkeyBegin)),
+		"passkey/finish":        g.factorOpen(g.passkeyFinish),
+		"passkey/assert/begin":  g.extending(g.assertBegin),
 		"passkey/assert/finish": g.assertFinish,
-		"kyauth/pair":           g.kyauthPair,
-		"kyauth/challenge":      g.kyauthChallenge,
+		"kyauth/pair":           g.factorOpen(g.extending(g.kyauthPair)),
+		"kyauth/challenge":      g.extending(g.kyauthChallenge),
 		"kyauth/finish":         g.kyauthFinish,
 		"keyring":               g.keyring,
 	} {
 		mux.Handle("POST /api/onboarding/"+path, step(g.setup(fn)))
 	}
+}
+
+func guidedSetupCookie(value string) *http.Cookie {
+	return &http.Cookie{Name: guidedCookie, Value: value, Path: "/", MaxAge: int(store.GuidedSessionTTL.Seconds()),
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 }
 
 func (g guidedHandler) csrf(setup string) string {
@@ -66,6 +71,10 @@ func (g guidedHandler) status(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
 		return
+	}
+	// The page asks again while the holder works on a step that calls nothing (the kit).
+	if err := g.s.store.ExtendGuidedSession(r.Context(), cookie.Value); err == nil {
+		http.SetCookie(w, guidedSetupCookie(cookie.Value))
 	}
 	st, err := g.s.store.GuidedSetupState(r.Context(), cookie.Value)
 	if err != nil {
@@ -105,6 +114,43 @@ func (g guidedHandler) setup(fn func(http.ResponseWriter, *http.Request, string,
 	})
 }
 
+type guidedStep = func(http.ResponseWriter, *http.Request, string, *store.GuidedState)
+
+// recoveryOpen and factorOpen refuse a step that would replace a proved contact or
+// factor with new material: a setup credential finishes the missing steps. Proving the
+// factor already held again stays allowed.
+func (g guidedHandler) recoveryOpen(fn guidedStep) guidedStep {
+	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+		if st.Recovery {
+			guidedStepError(w, store.ErrGuidedOrder)
+			return
+		}
+		fn(w, r, setup, st)
+	}
+}
+
+func (g guidedHandler) factorOpen(fn guidedStep) guidedStep {
+	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+		if st.Factor {
+			guidedStepError(w, store.ErrGuidedOrder)
+			return
+		}
+		fn(w, r, setup, st)
+	}
+}
+
+// extending slides the setup credential's expiry before a step that creates a challenge
+// (a passkey ceremony, the pairing code, the approval push) and refreshes the cookie.
+func (g guidedHandler) extending(fn func(http.ResponseWriter, *http.Request, string, *store.GuidedState)) func(http.ResponseWriter, *http.Request, string, *store.GuidedState) {
+	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+		if err := g.s.store.ExtendGuidedSession(r.Context(), setup); !guidedStepError(w, err) {
+			return
+		}
+		http.SetCookie(w, guidedSetupCookie(setup))
+		fn(w, r, setup, st)
+	}
+}
+
 func guidedJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
@@ -133,8 +179,7 @@ func (g guidedHandler) apply(w http.ResponseWriter, r *http.Request, setup strin
 	if completed {
 		http.SetCookie(w, &http.Cookie{Name: guidedCookie, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	} else {
-		http.SetCookie(w, &http.Cookie{Name: guidedCookie, Value: next, Path: "/", MaxAge: int(store.GuidedSessionTTL.Seconds()),
-			Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, guidedSetupCookie(next))
 		out["csrfToken"] = g.csrf(next)
 	}
 	writePlatformJSON(w, http.StatusOK, out)

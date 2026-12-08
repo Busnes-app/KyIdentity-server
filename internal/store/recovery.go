@@ -223,6 +223,9 @@ func insertRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof) error {
 // StartGuidedRecoveryTx issues a verification code for a pending contact. It runs inside
 // ApplyGuidedSetupStep, so the holder and setup credential are already checked.
 func StartGuidedRecoveryTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
+	if err := guidedOpenTx(tx, OrgID{id: p.Org}, p.User, "guided_recovery_verified_at"); err != nil {
+		return err
+	}
 	p.Purpose = "verify"
 	return putRecoveryProofTx(tx, now, p, send, m)
 }
@@ -278,6 +281,9 @@ func emailAllowedTx(tx *sql.Tx, open RecoveryOpener, id, sealed string) (bool, e
 }
 
 func VerifyGuidedRecoveryTx(tx *sql.Tx, now time.Time, org OrgID, user string, check func(RecoveryProof) bool, open RecoveryOpener) error {
+	if err := guidedOpenTx(tx, org, user, "guided_recovery_verified_at"); err != nil {
+		return err
+	}
 	p, err := liveProofTx(tx, now, user, "verify")
 	if err != nil {
 		return err
