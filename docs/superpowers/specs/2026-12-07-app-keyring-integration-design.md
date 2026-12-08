@@ -54,9 +54,10 @@ Because URL fragments never leave the browser, the confidential-client callback 
 
 1. **Server callback (`GET <redirect_uri>?code=...&state=...`):**
    - Exchanges `code` using `client_secret` + PKCE `verifier`, verifies the ID token (`iss`, `aud`, `sub`, `org_id` from `keyring_handoff.org_id` (§1.3), `nonce`), applies org/cell/lifecycle checks, and mints the app session cookie as today.
-   - When the SSO flow state carried a `keyring_pk` (and the session is not `export_only` or admin/staff), records a **single-use, 60-second, session-bound handoff binding** (keyed by session ID in the app's shared database, deleted atomically on read; hosted runs several replicas, so a process-local store would give a spurious `binding_expired` and no cross-pod replay protection):
+   - When the SSO flow state carried a `keyring_pk` records a **single-use, 60-second, session-bound handoff binding** (keyed by session ID in the app's shared database, deleted atomically on read; hosted runs several replicas, so a process-local store would give a spurious `binding_expired` and no cross-pod replay protection):
      ```json
      {
+       "handoff_expected": true,
        "issuer": "...", "org_id": "...", "user_id": "<sub from id_token>",
        "client_id": "...", "redirect_uri": "...",
        "code": "<already-spent auth code>", "nonce": "<verified nonce>",
@@ -64,6 +65,7 @@ Because URL fragments never leave the browser, the confidential-client callback 
        "initial_provision_eligible": true
      }
      ```
+     For `export_only` and admin/staff sessions the binding is `{"handoff_expected": false}` and nothing else, so the SPA gets a deterministic `200` "no key expected" and continues without E2EE. A `404` therefore always means expired or replayed (`binding_expired`), never a bypass.
      *Why returning `code` and `nonce` once to the authenticated browser session is safe:* `code` was already spent during the server-side PKCE + `client_secret` token exchange before the session existed; `nonce` is a single-use public anti-replay token already present in the ID token. Returning them from the server guarantees the browser authenticates the exact server-verified `issuer`, `org_id`, `user_id`, `client_id`, `redirect_uri`, `code`, and `nonce` rather than trusting URL query parameters.
    - Responds `302 Found` to the validated `returnTo` path **strictly without a `#fragment`** in `Location` (e.g. `Location: /` or `Location: /inbox`, never `Location: /#/settings/devices` — `KyDrive-server:internal/api/sso_handlers.go:255-258` today keeps the validated fragment on `Location` on purpose, so it must strip it when `keyring_pk` was sent). Under RFC 9110 §15.4 / Fetch §4.4, Chrome, Firefox, and Safari preserve the `#kh=...` fragment across a fragment-free `302` redirect.
 2. **SPA landing (runs before router mounts):**
@@ -81,7 +83,7 @@ Because URL fragments never leave the browser, the confidential-client callback 
 
 | Code | Cause | Required app behaviour |
 |---|---|---|
-| `continued_without_key` | Valid `binding` claimed, but URL fragment has no `#kh=` (user clicked *Continue without encryption key* on `/keyring-handoff`, or admin/staff/export-only bypass) | Admin/staff/export-only: continue normally (no E2EE). Hosted member without cached KEK: show locked screen with one *"Unlock with Krotri Account"* button (re-starts SSO with `keyring_pk`). |
+| `continued_without_key` | Valid `binding` claimed with `handoff_expected: true`, but the URL fragment has no `#kh=` (user clicked *Continue without encryption key* on `/keyring-handoff`); admin/staff/export-only sessions get `handoff_expected: false` and never reach this row | Admin/staff/export-only (`handoff_expected: false`): continue normally (no E2EE). Hosted member without cached KEK: show locked screen with one *"Unlock with Krotri Account"* button (re-starts SSO with `keyring_pk`). |
 | `downgrade_refused` | `kh_pk !== "xwing:1"` or malformed packet version byte | Hard fail; log non-secret error code; prompt user to restart sign-in. |
 | `binding_expired` | `POST /api/auth/sso/keyring-binding` returned 404 (>60 s or replayed) | Wipe pending seed; prompt one-click *"Finish unlocking"* (re-starts SSO with `keyring_pk`). |
 | `seed_missing` | IndexedDB has no live `seed` for `binding.keyring_pk` (private-mode storage cleared, tab/origin mismatch, >10 min TTL) | Prompt one-click *"Retry sign-in"* with `keyring_pk`. |
@@ -195,7 +197,7 @@ Web implementation lands first; native/desktop apps follow in Wave 3 using the s
 - `/api/user/keyring/*`: IP read `60`/`2/s`, IP write `30`/`0.5/s`; per-member read `40`/`1/s`, per-member write `16`/`0.25/s` (`internal/api/keyring.go:35-36,65-71`).
 - **Required changes:**
   1. Opening all 5 suite apps in quick succession costs 5× (`GET /handoff/{id}` + `GET /wrappers/{id}` + `POST /handoff/{id}/complete`) = 10 reads + 5 writes per user. A Business office of 30 users behind one NAT IP at 09:00 is 300 reads + 150 writes from one address, which the shared IP buckets (`30` burst on `/complete`) cannot serve and a raised ceiling would have to match to help. **Decision:** do not size IP buckets for offices. Add per-member limiters only where none exist (the existing per-member limits at `internal/api/keyring.go:65-71` already cover read `40`/`1/s` and write `16`/`0.25/s` on `/api/user/keyring/*`; extend the same keys to `/api/user/keyring/handoff/*` so a member is bounded wherever the IP is), and move the handoff routes (`internal/api/server.go:348-350`) from `RateLimit` to `RateLimitExemptible` so office networks listed in `RATE_LIMIT_EXEMPT_CIDRS` draw on the shared office budget (`AGENTS.md:135`); per-member limits still apply. Keep the IP DoS ceilings as they are.
-  2. Apply the same per-member write limiter (`20`/`0.5/s`) to the new `POST /api/user/keyring/handoff/{id}/provision-app`.
+  2. **One bucket per route class, stated:** `/api/user/keyring/*` keeps `keyring_member_read` `40`/`1/s` and `keyring_member_write` `16`/`0.25/s` (`internal/api/keyring.go:65-71`). The handoff routes (`GET /handoff/{id}`, `POST .../complete`, `POST .../provision-app`, `DELETE .../{id}`) draw on their **own** per-member buckets, `keyring_member_handoff_read` `40`/`1/s` and `keyring_member_handoff_write` `20`/`0.5/s`, so opening five apps (5 `/complete` + up to 5 `provision-app` writes) is never throttled by the settings-page bucket. Each route moved to `RateLimitExemptible` gets the reserved bound and the test `AGENTS.md:135` requires.
   3. On each RP, rate-limit `POST /api/auth/sso/keyring-binding` at the existing authenticated session limit (e.g. 20/min per session).
 
 **Audit trail (never log `kh`, `keyring_pk`, `code`, `nonce`, `seed`, or subkeys):**
