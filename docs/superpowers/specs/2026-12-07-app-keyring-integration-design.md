@@ -196,7 +196,7 @@ Wave 1 (rows 1–3) runs in parallel; Wave 2 (rows 4–7) starts when they merge
 
 ## 7. Tests Every App Must Have
 
-Each Wave 2 PR and the KyIdentity PR ships tests for all eight properties, and for each safety property shows the test **fails without the guard** (mutation or revert) and passes with it.
+Each Wave 2 PR and the KyIdentity PR ships tests for items 1 to 9 as they apply to its repo (item 10 is KyIdentity only, item 11 is Messages only; Calendar is outside the gate), and for each safety property shows the test **fails without the guard** (mutation or revert) and passes with it.
 
 1. **No prompt on first open on a trusted browser.** Complete Step 4, open the app: SSO with `keyring_pk`, silent `provision-app`, `#kh=` stripped, unlocked workspace with no passphrase, recovery modal or setup banner. Reload opens from `CachedAppKEK` with zero calls to KyIdentity. Starting from `/#/settings/devices` keeps `#kh=` across the callback and restores the fragment (Drive strips it from `Location`). Also assert which opens prompt (§1.3): Drive linking a new browser to an existing key does.
 2. **Subkey never reaches an app server.** A network spy from SSO start through the first write finds no raw subkey (base64, base64url, hex) and no `#kh=` in URLs, headers, cookies, bodies or logs; the stored envelope fails AES-GCM under any wrong key, `org_id`, `user_id` or `key_version`; `CachedAppKEK.kek.extractable === false`; no key material in `localStorage` or `sessionStorage`.
