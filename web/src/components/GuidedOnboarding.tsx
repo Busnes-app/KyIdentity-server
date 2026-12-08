@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, Check, Copy } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
 import { checkGuidedSetup, guided, sealCheckedRecovery } from '../guidedAPI';
 import type { Setup } from '../guidedAPI';
@@ -59,7 +59,7 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
           )}
           {typeof view === 'object' && (
             !view.recovery ? <RecoveryStep setup={view} onDone={next} />
-              : !view.factor ? <FactorStep onDone={next} />
+              : !view.factor ? <FactorStep setup={view} onDone={next} />
                 : <KitStep setup={view} product={names.account} onDone={next} />
           )}
         </AuthFrame>}
@@ -134,14 +134,97 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
   );
 }
 
-function FactorStep({ onDone }: { onDone: (completed: boolean) => void }) {
+/** Copies a manual-pairing field, returning false when the clipboard is unavailable or refuses. */
+export async function copyPairingValue(value: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function PairingField({ label, value, pin }: { label: string; value: string; pin?: boolean }) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const live = useRef(true);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
+  const onCopy = async () => {
+    const ok = await copyPairingValue(value);
+    if (!live.current) return;
+    setStatus(ok ? 'copied' : 'failed');
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => { if (live.current) setStatus('idle'); }, 2000);
+  };
+  return (
+    <div className="ky-auth-pairing-row">
+      <dt>{label}</dt>
+      <dd>
+        <code className={pin ? 'ky-auth-pairing-pin' : undefined}>{value}</code>
+        <button type="button" className="ky-auth-copy" aria-label={`Copy ${label}`} onClick={() => void onCopy()}>
+          {status === 'copied' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          <span>{status === 'copied' ? 'Copied' : status === 'failed' ? 'Select' : 'Copy'}</span>
+        </button>
+      </dd>
+    </div>
+  );
+}
+
+/** Step 3 pairing view: centred QR with quiet zone plus every field the app's manual dialog asks for. */
+export function PairingView({
+  pin,
+  userId,
+  serverUrl,
+  hosted = HEADING !== null,
+  drawQR,
+  busy,
+  onApprove,
+  onBack,
+}: {
+  pin: string;
+  userId: string;
+  serverUrl: string;
+  hosted?: boolean;
+  drawQR: (el: HTMLCanvasElement | null) => void;
+  busy: boolean;
+  onApprove: () => void;
+  onBack: () => void;
+}) {
+  return (
+    <>
+      <p className="ky-auth-note">
+        {hosted
+          ? `In ${names.auth}, scan this code or enter the PIN and User ID below.`
+          : `In ${names.auth}, scan this code or enter the Server URL, PIN and User ID below.`}
+      </p>
+      <div className="ky-auth-qr">
+        <canvas ref={drawQR} aria-label={`${names.auth} pairing code`} />
+      </div>
+      <dl className="ky-auth-pairing">
+        {!hosted && <PairingField label="Server URL" value={serverUrl} />}
+        <PairingField label="PIN" value={pin} pin />
+        <PairingField label="User ID" value={userId} />
+      </dl>
+      <button type="button" className="ky-auth-submit" disabled={busy} onClick={onApprove}>I’ve paired {names.auth}</button>
+      <button type="button" className="secondary-btn" disabled={busy} onClick={onBack}>Back</button>
+    </>
+  );
+}
+
+function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
   const { busy, run, alert } = useRun();
   const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
   const [digits, setDigits] = useState('');
   const enrolled = useRef(false);
   // Drawn on every mount: the canvas comes back after a failed approval.
   const drawQR = useCallback((el: HTMLCanvasElement | null) => {
-    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 200, margin: 1 });
+    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 220, margin: 4 });
   }, [pairing]);
 
   // Registration, then a fresh user-verified assertion: only the second makes it the factor.
@@ -182,12 +265,15 @@ function FactorStep({ onDone }: { onDone: (completed: boolean) => void }) {
       {digits ? (
         <p role="status" className="ky-auth-note">Approve the request in {names.auth} and choose <strong>{digits}</strong>.</p>
       ) : pairing ? (
-        <>
-          <p className="ky-auth-note">In {names.auth}, scan this code or enter PIN <strong>{pairing.pin}</strong>.</p>
-          <canvas ref={drawQR} aria-label={`${names.auth} pairing code`} />
-          <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void approve()}>I’ve paired {names.auth}</button>
-          <button type="button" className="secondary-btn" disabled={busy} onClick={() => setPairing(undefined)}>Back</button>
-        </>
+        <PairingView
+          pin={pairing.pin}
+          userId={setup.ring.user_id}
+          serverUrl={setup.ring.issuer}
+          drawQR={drawQR}
+          busy={busy}
+          onApprove={() => void approve()}
+          onBack={() => setPairing(undefined)}
+        />
       ) : (
         <>
           {isPasskeySupported() && <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void passkey()}>Use a passkey</button>}

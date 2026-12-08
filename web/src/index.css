@@ -1014,9 +1014,20 @@ dialog.modal-backdrop::backdrop {
 }
 
 /* Sign-in frame: product parts inside the shared ky-auth card. */
-.ky-auth-step { display: grid; gap: var(--ky-space-3); }
+.ky-auth-step { display: grid; gap: var(--ky-space-3); min-width: 0; }
 .ky-auth-note { margin: 0; color: var(--ink); font-size: var(--ky-type-meta); line-height: 1.5; }
 .ky-auth-footer { text-align: center; }
+.ky-auth-qr { display: flex; justify-content: center; padding: var(--ky-space-1) 0; }
+.ky-auth-qr canvas { display: block; max-width: 100%; height: auto; border: 1px solid var(--line, var(--ky-line)); border-radius: var(--ky-control-radius); }
+.ky-auth-pairing { display: grid; gap: var(--ky-space-2); min-width: 0; margin: 0; padding: var(--ky-space-3); border: 1px solid var(--line, var(--ky-line)); border-radius: var(--ky-control-radius); background: var(--bg, var(--ky-bg)); }
+.ky-auth-pairing-row { display: grid; gap: var(--ky-space-1); min-width: 0; }
+.ky-auth-pairing-row + .ky-auth-pairing-row { padding-top: var(--ky-space-2); border-top: 1px solid var(--line, var(--ky-line)); }
+.ky-auth-pairing-row dt { margin: 0; font-size: var(--ky-type-meta); font-weight: 600; color: var(--ink, var(--ky-ink)); }
+.ky-auth-pairing-row dd { display: flex; align-items: center; justify-content: space-between; gap: var(--ky-space-2); margin: 0; min-width: 0; }
+.ky-auth-pairing-row code { flex: 1 1 0; min-width: 0; font-family: var(--ky-font-mono); font-size: var(--ky-type-meta); color: var(--ink-strong, var(--ky-ink-strong)); overflow-wrap: anywhere; user-select: all; }
+.ky-auth-pairing-row code.ky-auth-pairing-pin { font-size: var(--ky-type-section); font-weight: 600; letter-spacing: 0.12em; }
+.ky-auth-copy { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: var(--ky-space-1); min-height: var(--ky-control-size); padding: 0 var(--ky-space-2); border: 1px solid var(--line, var(--ky-line)); border-radius: var(--ky-control-radius); background: var(--panel, var(--ky-panel)); color: var(--ink-strong, var(--ky-ink-strong)); font: inherit; font-size: var(--ky-type-meta); font-weight: 600; cursor: pointer; }
+.ky-auth-copy:hover { border-color: var(--accent, var(--ky-accent)); }
 .ky-auth-card fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: var(--ky-space-2); }
 .ky-auth-card fieldset label { display: flex; gap: var(--ky-space-2); align-items: center; }
 .ky-auth-card > .alert-box { margin: 0; }
