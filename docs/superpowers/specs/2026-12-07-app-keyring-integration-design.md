@@ -54,7 +54,7 @@ Because URL fragments never leave the browser, the confidential-client callback 
 
 1. **Server callback (`GET <redirect_uri>?code=...&state=...`):**
    - Exchanges `code` using `client_secret` + PKCE `verifier`, verifies the ID token (`iss`, `aud`, `sub`, `org_id` from `keyring_handoff.org_id` (§1.3), `nonce`), applies org/cell/lifecycle checks, and mints the app session cookie as today.
-   - When the SSO flow state carried a `keyring_pk` (and the session is not `export_only` or admin/staff), records a **single-use, 60-second, session-bound handoff binding** (keyed by session ID in server memory/DB, or a single-use server-redeemed record):
+   - When the SSO flow state carried a `keyring_pk` (and the session is not `export_only` or admin/staff), records a **single-use, 60-second, session-bound handoff binding** (keyed by session ID in the app's shared database, deleted atomically on read; hosted runs several replicas, so a process-local store would give a spurious `binding_expired` and no cross-pod replay protection):
      ```json
      {
        "issuer": "...", "org_id": "...", "user_id": "<sub from id_token>",
@@ -194,7 +194,7 @@ Web implementation lands first; native/desktop apps follow in Wave 3 using the s
 - `POST /api/user/keyring/handoff/{id}/complete` and `DELETE /api/user/keyring/handoff/{id}`: IP `30` burst, `0.5/s` (`internal/api/server.go:349-350`).
 - `/api/user/keyring/*`: IP read `60`/`2/s`, IP write `30`/`0.5/s`; per-member read `40`/`1/s`, per-member write `16`/`0.25/s` (`internal/api/keyring.go:35-36,65-71`).
 - **Required changes:**
-  1. Opening all 5 suite apps in quick succession consumes 5× (`GET /handoff/{id}` + `GET /wrappers/{id}` + `POST /handoff/{id}/complete`) = 10 reads + 5 writes per user. One Business office behind a shared NAT IP (30 users × 5 apps at 09:00) will trip the `30` burst IP cap on `/complete`. Add a **per-member** limiter on all `/api/user/keyring/handoff/*` routes (`keyring_member_handoff_read`: `40`/`1/s`; `keyring_member_handoff_write`: `20`/`0.5/s`) and raise the unshared IP DoS ceiling on `/handoff/*` to `240`/`4/s` (read) and `120`/`2/s` (write).
+  1. Opening all 5 suite apps in quick succession costs 5× (`GET /handoff/{id}` + `GET /wrappers/{id}` + `POST /handoff/{id}/complete`) = 10 reads + 5 writes per user. A Business office of 30 users behind one NAT IP at 09:00 is 300 reads + 150 writes from one address, which the shared IP buckets (`30` burst on `/complete`) cannot serve and a raised ceiling would have to match to help. **Decision:** do not size IP buckets for offices. Add per-member limiters only where none exist (the existing per-member limits at `internal/api/keyring.go:65-71` already cover read `40`/`1/s` and write `16`/`0.25/s` on `/api/user/keyring/*`; extend the same keys to `/api/user/keyring/handoff/*` so a member is bounded wherever the IP is), and move the handoff routes (`internal/api/server.go:348-350`) from `RateLimit` to `RateLimitExemptible` so office networks listed in `RATE_LIMIT_EXEMPT_CIDRS` draw on the shared office budget (`AGENTS.md:135`); per-member limits still apply. Keep the IP DoS ceilings as they are.
   2. Apply the same per-member write limiter (`20`/`0.5/s`) to the new `POST /api/user/keyring/handoff/{id}/provision-app`.
   3. On each RP, rate-limit `POST /api/auth/sso/keyring-binding` at the existing authenticated session limit (e.g. 20/min per session).
 
@@ -303,7 +303,7 @@ Split cleanly along the existing language/distribution boundary (zero new repos,
 
 1. **`ky-primitives` (Go — new package `keyringhandoff`, next to `ssoroute` and `oidcverify`):**
    - `ky-primitives` already owns `xwing` (`xwing/xwing.go`) and `cmd/pqwasm` (`cmd/pqwasm/xwing.go`), and has no npm/JS package.
-   - Add `keyringhandoff`: `ValidatePublicKey(pk string) error` (exact 1622-char canonical base64url + `xwing.ParsePublicKey`, rejecting P-256), `AuthCodeOption(pk string)`, canonical `Binding` JSON struct, and a tiny session-scoped single-use `Store` (60 s TTL, bounded map + sweep) shared by all five Go backends.
+   - Add `keyringhandoff`: `ValidatePublicKey(pk string) error` (exact 1622-char canonical base64url + `xwing.ParsePublicKey`, rejecting P-256), `AuthCodeOption(pk string)`, canonical `Binding` JSON struct, and a `Store` interface (60 s TTL, atomic delete-on-read) with a database-backed implementation for replicated deployments; an in-memory implementation is for single-replica and tests only.
 2. **`ky-ui` (`@busnes/ky-ui` — new export `./keyring` → `src/keyring.js` + `src/keyring.d.ts`):**
    - `ky-ui` is already synced into all five web apps (`consumers.json` lists `KyIdentity-server`, `KyDrive-server`, `KyNotes-server`, `KyMessages-Native`, `KyPost-Server`, `KyCalendar`).
    - Implements the complete RP browser protocol in pure ESM with zero third-party deps: `beginKeyringHandoff`, `consumeKeyringHandoff`, `loadCachedAppKEK`, `clearCachedAppKEK`, `deriveAppWrapKey`, `sealAppKey`, `openAppKey`, `KeyringHandoffError`, IndexedDB pending-seed & non-extractable `CryptoKey` cache, immediate `history.replaceState` hash stripping, and canonical `H`/`info` transcript construction.
