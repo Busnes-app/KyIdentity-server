@@ -367,7 +367,10 @@ func TestPasskeyLoginIssuesSession(t *testing.T) {
 		t.Fatalf("verify returned %d: %s", rec.Code, rec.Body.String())
 	}
 
-	assertFactorEvidence(t, f.store, rec, "webauthn")
+	// A password then a passkey is two proofs: the factor time is later than the primary's.
+	if e := assertFactorEvidence(t, f.store, rec, "webauthn"); !e.FactorAuthenticatedAt.After(*e.PrimaryAuthenticatedAt) {
+		t.Fatalf("password-then-passkey recorded one time: %+v", e.AuthenticationEvidence)
+	}
 	sessionIssued := false
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == "kyidentity_session" && c.Value != "" {

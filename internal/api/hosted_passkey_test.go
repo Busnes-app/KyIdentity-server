@@ -117,7 +117,10 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login finish: %d %s", rec.Code, rec.Body)
 	}
-	assertFactorEvidence(t, ps.db, rec, "webauthn")
+	// One ceremony proves both steps, which is what oauth.passkeyOnly keys on.
+	if e := assertFactorEvidence(t, ps.db, rec, "webauthn"); !e.FactorAuthenticatedAt.Equal(*e.PrimaryAuthenticatedAt) {
+		t.Fatalf("passkey-only sign-in recorded two times: %+v", e.AuthenticationEvidence)
+	}
 	assertHostedOrgBlocksGrant(t, ps, orgID, address, rec.Result().Cookies())
 	step := httptest.NewRequest(http.MethodPost, "/api/auth/step-up", strings.NewReader(`{"method":"webauthn","operation":"POST /api/user/passkeys/register/finish"}`))
 	for _, cookie := range rec.Result().Cookies() {
