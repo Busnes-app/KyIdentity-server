@@ -222,7 +222,7 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	h.releasePasswordAttempt(r, user.ID)
-	if user.Pending && !user.CredentialPrincipal() {
+	if refusal(user, false) == "user_pending" {
 		h.resumeGuided(w, r, user)
 		return
 	}
