@@ -19,6 +19,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"golang.org/x/net/publicsuffix"
 )
 
 type DeviceHandler struct {
@@ -475,6 +476,10 @@ var ssoLoginPaths = map[string]string{
 func clientRedirectOrigin(client store.OAuthClient) (string, []string) {
 	var uris []string
 	_ = json.Unmarshal([]byte(client.RedirectURIsJSON), &uris)
+	return redirectOrigin(uris), uris
+}
+
+func redirectOrigin(uris []string) string {
 	origin := ""
 	for _, uStr := range uris {
 		if parsed, err := url.Parse(uStr); err == nil && parsed.Scheme != "" && parsed.Host != "" {
@@ -483,16 +488,44 @@ func clientRedirectOrigin(client store.OAuthClient) (string, []string) {
 			}
 		}
 	}
-	return origin, uris
+	return origin
 }
 
-// clientLaunchURL is where a client's card opens: its launch URL, else its redirect origin
-// plus its SSO start path, else its first redirect URI. Empty means not launchable.
-func clientLaunchURL(client store.OAuthClient) string {
+// onIssuerDomain keeps the URIs whose host shares the issuer's registrable domain, so a
+// stale redirect URI on another domain never becomes a launcher link. An issuer without
+// one (localhost, an IP address) or none given keeps every URI.
+func onIssuerDomain(uris []string, issuer string) []string {
+	site := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return ""
+		}
+		d, _ := publicsuffix.EffectiveTLDPlusOne(u.Hostname())
+		return d
+	}
+	want := site(issuer)
+	if want == "" {
+		return uris
+	}
+	var kept []string
+	for _, u := range uris {
+		if site(u) == want {
+			kept = append(kept, u)
+		}
+	}
+	return kept
+}
+
+// clientLaunchURL is where a client's card opens: its launch URL, else the origin of a
+// redirect URI on the issuer's domain plus its SSO start path, else such a redirect URI.
+// Empty means not launchable.
+func clientLaunchURL(client store.OAuthClient, issuer string) string {
 	if launchURL := strings.TrimSpace(client.LaunchURL); launchURL != "" {
 		return launchURL
 	}
-	origin, uris := clientRedirectOrigin(client)
+	_, uris := clientRedirectOrigin(client)
+	uris = onIssuerDomain(uris, issuer)
+	origin := redirectOrigin(uris)
 	switch {
 	case origin != "":
 		return origin + ssoLoginPaths[strings.ToLower(client.ID)]
@@ -507,7 +540,7 @@ func clientLaunchURL(client store.OAuthClient) string {
 // admin holds its client ID (nil for no viewer). The launcher and the suite directory both
 // read it; neither audience nor name changes access. regions (orgRegionOrigins, nil for none)
 // moves a regioned client to the viewer's home-region origin, and drops it without one.
-func launcherApps(st *store.Store, allow func(key string) bool, admin map[string]bool, regions map[string]string) ([]store.Application, error) {
+func launcherApps(st *store.Store, issuer string, allow func(key string) bool, admin map[string]bool, regions map[string]string) ([]store.Application, error) {
 	customApps, err := st.ListApplications()
 	if err != nil {
 		return nil, err
@@ -535,7 +568,7 @@ func launcherApps(st *store.Store, allow func(key string) bool, admin map[string
 		if !client.Enabled || !allow("client:"+client.ID) || client.LauncherAudience == store.LauncherAdmins && !admin[client.ID] {
 			continue
 		}
-		launchURL := clientLaunchURL(client)
+		launchURL := clientLaunchURL(client, issuer)
 		if origin, ok := regions[client.ID]; ok && launchURL != "" {
 			launchURL = regionLaunchURL(client, launchURL, origin)
 		}
@@ -583,7 +616,7 @@ func (h *DeviceHandler) ListApplications(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	result, err := launcherApps(h.store, func(key string) bool { return allowed[key] }, admin, regions)
+	result, err := launcherApps(h.store, h.issuerURL, func(key string) bool { return allowed[key] }, admin, regions)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return

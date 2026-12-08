@@ -112,6 +112,17 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 	}
 	user := subject.User
 	reason, reserveFor := refusal(user, subject.Locked), ""
+	if reason == "user_pending" {
+		// A pending guided holder may prove the password to resume setup (LoginFinish).
+		resumable, err := h.store.GuidedResumable(r.Context(), user.ID)
+		if err != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
+		if resumable {
+			reason = map[bool]string{true: "account_locked", false: ""}[subject.Locked]
+		}
+	}
 	if reason == "" {
 		reserveFor = user.ID
 	}
@@ -211,7 +222,29 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	h.releasePasswordAttempt(r, user.ID)
+	if user.Pending && !user.CredentialPrincipal() {
+		h.resumeGuided(w, r, user)
+		return
+	}
 	h.afterPrimary(w, r, user, facts, req.Interaction, "")
+}
+
+// resumeGuided answers a proven password of a pending guided holder: a fresh setup
+// credential for the setup page and nothing else. It never creates a session, MFA token
+// or app token. Any other pending account is refused like a wrong password.
+func (h *AuthHandler) resumeGuided(w http.ResponseWriter, r *http.Request, user *store.User) {
+	setup, err := h.store.ResumeGuided(r.Context(), user.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "user_pending"})
+		http.Error(w, invalidCredentials, http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, guidedSetupCookie(setup))
+	writeStepUpJSON(w, map[string]any{"success": false, "guidedSetup": true})
 }
 
 // releasePasswordAttempt hands back what login/start reserved for a proven password: the

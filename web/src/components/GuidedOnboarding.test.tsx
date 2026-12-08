@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { copyPairingValue, PairingView } from './GuidedOnboarding';
+import { ApiError } from '../api';
+import { copyPairingValue, isInvalidSetup, MatchDigits, PairingView } from './GuidedOnboarding';
 
 const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
 const source = readFileSync(new URL('./GuidedOnboarding.tsx', import.meta.url), 'utf8');
@@ -69,5 +70,22 @@ describe('GuidedOnboarding pairing view', () => {
 
     vi.stubGlobal('navigator', {});
     expect(await copyPairingValue(base.userId)).toBe(false);
+  });
+
+  it('shows the number to choose at the large .match size, not as body text', () => {
+    const html = renderToStaticMarkup(<MatchDigits digits="11" />);
+    expect(html).toMatch(/<div class="match" role="status"><b>11<\/b><span>/);
+    expect(html).not.toContain('ky-auth-note');
+    expect(source).toContain('<MatchDigits digits={digits} />');
+    const size = css.match(/\.match b\s*\{[^}]*font-size:\s*([\d.]+)rem/)?.[1];
+    expect(Number(size)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('routes every invalid_setup from a step to the expiry view', () => {
+    expect(isInvalidSetup(new ApiError(401, { error: 'invalid_setup' }))).toBe(true);
+    expect(isInvalidSetup(new ApiError(400, { error: 'proof_rejected' }))).toBe(false);
+    expect(isInvalidSetup(new ApiError(500, { error: 'invalid_setup' }))).toBe(false);
+    expect(isInvalidSetup(new Error('invalid_setup'))).toBe(false);
+    expect(source).toMatch(/if \(isInvalidSetup\(err\)\) return expire\(\);/);
   });
 });

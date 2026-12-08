@@ -5,7 +5,7 @@
 //
 // Run from the repository root after building web/dist. Chrome comes from $CHROME, else
 // google-chrome or chromium on PATH. It runs twice: the Ky build, then Krotri copy as the
-// hosted build shows it. Each step is captured at desktop and phone width.
+// hosted build shows it (KY_E2E_SCHEME=dark emulates a dark system). Each step is captured at desktop and phone width.
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -95,6 +95,7 @@ async function openPage(url) {
   await page('WebAuthn.enable');
   await page('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal',
     hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  if (process.env.KY_E2E_SCHEME) await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: process.env.KY_E2E_SCHEME }] });
   await page('Page.navigate', { url });
   const evaluate = async (expression) => {
     const r = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
@@ -224,7 +225,30 @@ for (const hosted of [false, true]) {
     && pairCheck.copyButtons.includes('Copy PIN') && pairCheck.copyButtons.includes('Copy User ID'),
     JSON.stringify(pairCheck));
   await p.capture(`${brand}-4-kyauth`);
-  await p.click('Back');
+  // The number to choose is large, and a step answering invalid_setup lands on the expiry
+  // view, not the raw code. The approval answers are stubbed in the page.
+  await p.evaluate(`(() => {
+    window.__realFetch = window.fetch;
+    window.__finish = 'pending';
+    const reply = (status, body) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+    window.fetch = (u, o) => {
+      const url = String(u);
+      if (url.endsWith('/kyauth/challenge')) return reply(200, { challengeId: 'stub', matchDigits: '11' });
+      if (url.endsWith('/kyauth/finish')) return window.__finish === 'pending' ? reply(400, { error: 'proof_rejected' }) : reply(401, { error: 'invalid_setup' });
+      return window.__realFetch(u, o);
+    };
+  })()`);
+  await p.click(hosted ? 'I’ve paired Krotri Auth' : 'I’ve paired KyAuth');
+  await p.waitFor(`!!document.querySelector('.match b')`, 'the number to choose');
+  const digitsPx = await p.evaluate(`parseFloat(getComputedStyle(document.querySelector('.match b')).fontSize)`);
+  check(`${brand}: the number to choose is shown large`, digitsPx >= 48 && await p.evaluate(`document.querySelector('.match b').textContent`) === '11', String(digitsPx));
+  await p.capture(`${brand}-4-number-match`);
+  await p.evaluate(`window.__finish = 'expired'`);
+  await p.waitFor(p.text('Setup link expired'), 'the expiry view', 15_000);
+  check(`${brand}: invalid_setup from a step shows the expiry view, not the code`, await p.evaluate(`!document.body.innerText.includes('invalid_setup') && !document.querySelector('[role=alert].alert-box, .alert-box.error')`));
+  await p.capture(`${brand}-4-expired`);
+  await p.evaluate(`location.reload()`);
+  await p.waitFor(p.text('Add a second factor'), 'the factor step after a reload');
   await p.click('Use a passkey');
 
   // 4. Emergency Kit: a wrong key is refused in the browser and nothing is posted.

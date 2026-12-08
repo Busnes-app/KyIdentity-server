@@ -101,7 +101,7 @@ func (h *SuiteHandler) Apps(w http.ResponseWriter, r *http.Request, caller *stor
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}
-	apps, err := launcherApps(h.store, func(key string) bool { return keys[key] }, admin, regions)
+	apps, err := launcherApps(h.store, "", func(key string) bool { return keys[key] }, admin, regions)
 	if err != nil {
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return

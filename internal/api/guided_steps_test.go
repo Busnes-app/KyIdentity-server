@@ -663,3 +663,123 @@ func TestGuidedManualPINPairingUsesStatusUserID(t *testing.T) {
 		t.Fatalf("manual PIN pairing with status user_id failed: %d %s", w.Code, w.Body)
 	}
 }
+
+// TestGuidedResumeAfterExpiry: a pending holder whose setup credential lapsed signs in with
+// the OPAQUE password into the guided flow only, on a fresh credential. It never gets a
+// session or token; a wrong password, another holder's password and a holder who has no
+// password yet get the ordinary refusal.
+func TestGuidedResumeAfterExpiry(t *testing.T) {
+	ps, _ := newGuidedSuite(t)
+	a := startGuided(t, ps, "resumea")
+	other := startGuided(t, ps, "resumeb")
+	_, _, org := createGuided(t, ps, "resumec") // reserved, password not chosen yet
+	_ = org
+	pwA, pwB := "first chosen phrase for resumea", "first chosen phrase for resumeb"
+	lapse := func(b *guidedBrowser) {
+		t.Helper()
+		if _, err := rawDB(t, ps).Exec(`UPDATE webauthn_challenges SET expires_at=? WHERE purpose='guided_onboarding_session' AND user_id=?`, time.Now().UTC().Add(-time.Minute), b.holder().ID); err != nil {
+			t.Fatal(err)
+		}
+		if w := b.status(); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_setup") {
+			t.Fatalf("lapsed credential: %d %s", w.Code, w.Body)
+		}
+	}
+	lapse(a)
+	stale := a.setup
+
+	for name, try := range map[string]struct{ user, password string }{
+		"wrong password":            {a.address, "a wrong phrase entirely"},
+		"another holder's password": {a.address, pwB},
+		"no password chosen yet":    {"resumec@mail.example.test", pwA},
+	} {
+		w := login(t, ps.srv, try.user, try.password)
+		if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "guidedSetup") || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("%s: %d %s %v", name, w.Code, w.Body, w.Result().Cookies())
+		}
+	}
+
+	w := login(t, ps.srv, a.address, pwA)
+	var out map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out["guidedSetup"] != true || out["success"] != false || out["user"] != nil || out["mfaToken"] != nil {
+		t.Fatalf("resume: %d %s", w.Code, w.Body)
+	}
+	var fresh string
+	for _, c := range w.Result().Cookies() {
+		switch c.Name {
+		case guidedCookie:
+			fresh = c.Value
+		default:
+			t.Fatalf("resume set cookie %q: no session may exist", c.Name)
+		}
+	}
+	if fresh == "" || fresh == stale {
+		t.Fatal("resume gave no fresh setup credential")
+	}
+	for _, table := range []string{"sessions", "mfa_tokens", "issued_tokens"} {
+		if n := count(t, ps, `SELECT COUNT(*) FROM `+table+` WHERE user_id=?`, a.holder().ID); n != 0 {
+			t.Fatalf("resume left %d rows in %s", n, table)
+		}
+	}
+	a.setup = fresh
+	if w := a.status(); w.Code != http.StatusOK {
+		t.Fatalf("the fresh credential: %d %s", w.Code, w.Body)
+	}
+	if w := (&guidedBrowser{t: t, ps: ps, setup: stale}).status(); w.Code != http.StatusUnauthorized {
+		t.Fatalf("the lapsed credential works again: %d", w.Code)
+	}
+	// It is the same holder's remaining steps: another holder's credential is another account.
+	if w := other.status(); w.Code != http.StatusOK || strings.Contains(w.Body.String(), a.address) {
+		t.Fatalf("the other holder: %d %s", w.Code, w.Body)
+	}
+	if w := a.post("recovery/start", map[string]any{"kind": "email", "contact": "alt@outside.example.org"}); w.Code != http.StatusOK {
+		t.Fatalf("a step on the resumed credential: %d %s", w.Code, w.Body)
+	}
+}
+
+// A completed holder signs in normally: no setup credential, a session as ever.
+func TestGuidedCompletedHolderSignsInNormally(t *testing.T) {
+	ps, sink := newGuidedSuite(t)
+	b := startGuided(t, ps, "resumedone")
+	b.verifyContact(sink, "email", "alt@outside.example.org", "alt@outside.example.org")
+	a := newTestAuthenticator(t, "Z3VpZGVkLXJlc3VtZQ")
+	b.enrolPasskey(a)
+	b.assert(a, 0x05, http.StatusOK)
+	u := b.holder()
+	if done := b.must("keyring", keyringBody(u.ID, b.org["id"].(string))); done["completed"] != true {
+		t.Fatalf("not completed: %v", done)
+	}
+	w := login(t, ps.srv, b.address, "first chosen phrase for resumedone")
+	if strings.Contains(w.Body.String(), "guidedSetup") {
+		t.Fatalf("a completed holder was sent to setup: %s", w.Body)
+	}
+}
+
+// Creating a challenge (pairing code, approval push, passkey ceremony) slides the setup
+// credential's expiry and refreshes its cookie; a lapsed credential gets invalid_setup.
+func TestGuidedChallengeCreationExtendsSetup(t *testing.T) {
+	ps, _ := newGuidedSuite(t)
+	b := startGuided(t, ps, "extend")
+	soon := func(d time.Duration) {
+		t.Helper()
+		if _, err := rawDB(t, ps).Exec(`UPDATE webauthn_challenges SET expires_at=? WHERE purpose='guided_onboarding_session' AND user_id=?`, time.Now().UTC().Add(d), b.holder().ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"kyauth/pair", "passkey/begin", "passkey/assert/begin"} {
+		soon(time.Minute)
+		w := b.post(path, map[string]any{})
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		if n := count(t, ps, `SELECT COUNT(*) FROM webauthn_challenges WHERE purpose='guided_onboarding_session' AND user_id=? AND expires_at>?`, b.holder().ID, time.Now().UTC().Add(5*time.Minute)); n != 1 {
+			t.Fatalf("%s did not slide the setup credential", path)
+		}
+		if got := w.Result().Cookies(); len(got) != 1 || got[0].Name != guidedCookie || got[0].Value != b.setup || got[0].MaxAge <= 0 {
+			t.Fatalf("%s: cookie %+v", path, got)
+		}
+	}
+	soon(-time.Second)
+	if w := b.post("kyauth/pair", map[string]any{}); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "invalid_setup") {
+		t.Fatalf("a lapsed credential made a challenge: %d %s", w.Code, w.Body)
+	}
+}

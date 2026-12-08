@@ -184,7 +184,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   };
 
   const handleAuthStep = (resp: ReturnType<typeof parseAuthStep>) => {
-    if (resp.mfaRequired) {
+    if (resp.guidedSetup) {
+      // A pending account resumes its unfinished setup; it gets no session.
+      window.location.assign('/onboarding');
+    } else if (resp.mfaRequired) {
       setMfaRequired(true);
       setMfaToken(resp.mfaToken ?? '');
       setMfaMethods(resp.mfaMethods);

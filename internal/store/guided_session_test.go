@@ -1,0 +1,127 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+)
+
+// A setup credential slides with use, stops at the cap from creation, never revives once
+// expired, and a resume replaces it with one that works only for a pending guided holder.
+func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	if _, _, err := s.SetSuiteEmailDomains([]string{"mail.example.test"}, &AuditEvent{Action: "test", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	grant := strings.Repeat("a", 64)
+	org, err := lifecycle(s, "create", func(tx *sql.Tx, at time.Time) (*PlatformOrg, error) {
+		_, o, err := s.Platform().CreateGuidedOrg(tx, at, testCaller, NewGuidedOrg{
+			NewOrg: NewOrg{
+				Name: "Guided slide", HomeRegion: "us-east-2", Plan: "personal", MaxSeats: 1, StorageBytes: 10 << 30,
+				HolderEmail: "slide@mail.example.test", HolderName: "Test Holder", HolderMailboxAddress: "slide@mail.example.test",
+				BillingRef: "guided-slide", Revision: 1,
+			}, OnboardingGrantHash: crypto.HashSHA256(grant), OnboardingDeadline: rowTime().Add(29 * time.Minute).Unix(),
+		}, "guided-slide")
+		return o, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := org.AccountHolderUserID
+	if ok, err := s.GuidedResumable(ctx, user); err != nil || ok {
+		t.Fatalf("resumable before the credential step: %v %v", ok, err)
+	}
+	if _, err := s.ResumeGuided(ctx, user); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("resume before the credential step: %v", err)
+	}
+	setup, err := s.RegisterGuidedCredential(ctx, user, grant, 1, 1, []byte("record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// expiresIn reports whether the credential expires between lo and hi from now.
+	expiresIn := func(raw string, lo, hi time.Duration) bool {
+		t.Helper()
+		now := time.Now().UTC()
+		return count(t, s, `SELECT COUNT(*) FROM webauthn_challenges WHERE challenge=? AND purpose=? AND expires_at>? AND expires_at<=?`,
+			crypto.HashSHA256(raw), guidedSessionPurpose, now.Add(lo), now.Add(hi)) == 1
+	}
+	live := func(raw string) bool {
+		t.Helper()
+		ok, err := s.GuidedSetupLive(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	age := func(created, left time.Duration) {
+		t.Helper()
+		exec(`UPDATE users SET guided_credential_at=? WHERE id=?`, time.Now().Add(-created).Unix(), user)
+		exec(`UPDATE webauthn_challenges SET expires_at=? WHERE user_id=? AND purpose=?`, time.Now().UTC().Add(left), user, guidedSessionPurpose)
+	}
+	if !expiresIn(setup, 9*time.Minute, GuidedSessionTTL) {
+		t.Fatal("the first credential does not get the sliding window")
+	}
+
+	// (The deadline is at most 30 minutes out, so the test ages guided_credential_at instead.)
+	// Sliding: use 20 minutes in extends the credential to a full window from now.
+	age(20*time.Minute, time.Minute)
+	if err := s.ExtendGuidedSession(ctx, setup); err != nil || !expiresIn(setup, 9*time.Minute, GuidedSessionTTL) {
+		t.Fatalf("slide: %v", err)
+	}
+	// The cap: at 55 minutes the window stops at 60 minutes from creation, and stays there.
+	age(55*time.Minute, time.Minute)
+	for range 2 {
+		if err := s.ExtendGuidedSession(ctx, setup); err != nil || !expiresIn(setup, 4*time.Minute, 5*time.Minute) {
+			t.Fatalf("cap: %v", err)
+		}
+	}
+	// A step's rotation obeys the same cap.
+	age(58*time.Minute, time.Minute)
+	completed, next, err := s.ApplyGuidedSetupStep(ctx, setup, func(*sql.Tx, time.Time, OrgID, string) error { return nil })
+	if err != nil || completed || !expiresIn(next, time.Minute, 2*time.Minute) {
+		t.Fatalf("rotation past the cap: %v %v", completed, err)
+	}
+	if live(setup) {
+		t.Fatal("the rotated credential still works")
+	}
+	setup = next
+	// Expired stays refused, by every entry.
+	age(30*time.Minute, -time.Second)
+	if err := s.ExtendGuidedSession(ctx, setup); !errors.Is(err, ErrNotFound) || live(setup) {
+		t.Fatalf("extend revived an expired credential: %v", err)
+	}
+	if _, _, err := s.ApplyGuidedSetupStep(ctx, setup, func(*sql.Tx, time.Time, OrgID, string) error { return nil }); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("step on an expired credential: %v", err)
+	}
+
+	// Resume: the holder is back with a fresh credential and a fresh cap; the old one is gone.
+	if ok, err := s.GuidedResumable(ctx, user); err != nil || !ok {
+		t.Fatalf("resumable: %v %v", ok, err)
+	}
+	fresh, err := s.ResumeGuided(ctx, user)
+	if err != nil || !live(fresh) || live(setup) || !expiresIn(fresh, 9*time.Minute, GuidedSessionTTL) {
+		t.Fatalf("resume: %v", err)
+	}
+	if _, err := newSessionFor(s, user); err == nil {
+		t.Fatal("a resumed holder obtained a normal session")
+	}
+	// Not for another account.
+	if _, err := s.ResumeGuided(ctx, "someone-else"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("resume for another user: %v", err)
+	}
+}
