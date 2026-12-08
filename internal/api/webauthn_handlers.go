@@ -203,7 +203,11 @@ func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Requ
 	})
 	noPassword := false
 	if err == nil {
-		noPassword, err = h.hasNoPassword(user)
+		var lookupErr error
+		if noPassword, lookupErr = h.hasNoPassword(user); lookupErr != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
 	}
 	if err != nil || (noPassword && !reg.UserVerified()) {
 		h.audit.Observe("mfa.passkey_enrol", user.ID, user.Username, user.ID, "user",
