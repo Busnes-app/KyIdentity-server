@@ -783,3 +783,28 @@ func TestGuidedChallengeCreationExtendsSetup(t *testing.T) {
 		t.Fatalf("a lapsed credential made a challenge: %d %s", w.Code, w.Body)
 	}
 }
+
+// A proved contact and factor are never replaced through a setup credential, and once a
+// factor is proved the password alone no longer resumes setup.
+func TestGuidedProvedStepsStayAndPasswordNoLongerResumes(t *testing.T) {
+	ps, sink := newGuidedSuite(t)
+	b := startGuided(t, ps, "provedstay")
+	b.verifyContact(sink, "email", "alt@outside.example.org", "alt@outside.example.org")
+	if w := b.post("recovery/start", map[string]string{"kind": "email", "contact": "mine@outside.example.org"}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "step_order") {
+		t.Fatalf("a verified contact was replaced: %d %s", w.Code, w.Body)
+	}
+	a := newTestAuthenticator(t, "Z3VpZGVkLXByb3ZlZA")
+	b.enrolPasskey(a)
+	for _, path := range []string{"passkey/begin", "kyauth/pair"} {
+		if w := b.post(path, map[string]any{}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "step_order") {
+			t.Fatalf("%s after a proved factor: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if _, err := rawDB(t, ps).Exec(`UPDATE webauthn_challenges SET expires_at=? WHERE purpose='guided_onboarding_session' AND user_id=?`, time.Now().UTC().Add(-time.Minute), b.holder().ID); err != nil {
+		t.Fatal(err)
+	}
+	w := login(t, ps.srv, b.address, "first chosen phrase for provedstay")
+	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "guidedSetup") || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("the password alone resumed a holder with a proved factor: %d %s", w.Code, w.Body)
+	}
+}

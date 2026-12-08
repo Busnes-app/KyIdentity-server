@@ -124,4 +124,13 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 	if _, err := s.ResumeGuided(ctx, "someone-else"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("resume for another user: %v", err)
 	}
+	// Once a factor is proved the password no longer resumes setup.
+	exec(`INSERT INTO webauthn_credentials(id,user_id,credential_id,public_key_spki,sign_count,name,created_at,signed_in_at) VALUES('fixture-factor',?,'fixture-credential','fixture-key',0,'fixture',?,?)`, user, time.Now(), time.Now())
+	exec(`UPDATE users SET guided_factor_id='fixture-factor',guided_factor_bit=4 WHERE id=?`, user)
+	if ok, err := s.GuidedResumable(ctx, user); err != nil || ok {
+		t.Fatalf("resumable after a factor: %v %v", ok, err)
+	}
+	if _, err := s.ResumeGuided(ctx, user); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("resume after a factor: %v", err)
+	}
 }

@@ -41,13 +41,13 @@ func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
 	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(g.status)))
 	step := s.middleware.RateLimit("guided_step", 30, 0.5)
 	for path, fn := range map[string]func(http.ResponseWriter, *http.Request, string, *store.GuidedState){
-		"recovery/start":        g.recoveryStart,
-		"recovery/verify":       g.recoveryVerify,
-		"passkey/begin":         g.extending(g.passkeyBegin),
-		"passkey/finish":        g.passkeyFinish,
+		"recovery/start":        g.recoveryOpen(g.recoveryStart),
+		"recovery/verify":       g.recoveryOpen(g.recoveryVerify),
+		"passkey/begin":         g.factorOpen(g.extending(g.passkeyBegin)),
+		"passkey/finish":        g.factorOpen(g.passkeyFinish),
 		"passkey/assert/begin":  g.extending(g.assertBegin),
 		"passkey/assert/finish": g.assertFinish,
-		"kyauth/pair":           g.extending(g.kyauthPair),
+		"kyauth/pair":           g.factorOpen(g.extending(g.kyauthPair)),
 		"kyauth/challenge":      g.extending(g.kyauthChallenge),
 		"kyauth/finish":         g.kyauthFinish,
 		"keyring":               g.keyring,
@@ -108,6 +108,31 @@ func (g guidedHandler) setup(fn func(http.ResponseWriter, *http.Request, string,
 		}
 		fn(w, r, cookie.Value, st)
 	})
+}
+
+type guidedStep = func(http.ResponseWriter, *http.Request, string, *store.GuidedState)
+
+// recoveryOpen and factorOpen refuse a step that would replace a proved contact or
+// factor with new material: a setup credential finishes the missing steps. Proving the
+// factor already held again stays allowed.
+func (g guidedHandler) recoveryOpen(fn guidedStep) guidedStep {
+	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+		if st.Recovery {
+			guidedStepError(w, store.ErrGuidedOrder)
+			return
+		}
+		fn(w, r, setup, st)
+	}
+}
+
+func (g guidedHandler) factorOpen(fn guidedStep) guidedStep {
+	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+		if st.Factor {
+			guidedStepError(w, store.ErrGuidedOrder)
+			return
+		}
+		fn(w, r, setup, st)
+	}
 }
 
 // extending slides the setup credential's expiry before a step that creates a challenge

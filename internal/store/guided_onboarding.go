@@ -298,12 +298,16 @@ func (s *Store) ExtendGuidedSession(ctx context.Context, raw string) error {
 	return tx.Commit()
 }
 
+// guidedResumable: a password alone resumes only a holder who has not proved a second
+// factor. Once one is proved, the password is no longer enough to reach the setup steps.
+const guidedResumable = `guided_credential_at>0 AND guided_factor_id IS NULL`
+
 // GuidedResumable reports whether userID is a pending guided holder who finished the
-// credential step and is still inside the onboarding deadline.
+// credential step, has no proved factor yet and is still inside the onboarding deadline.
 func (s *Store) GuidedResumable(ctx context.Context, userID string) (bool, error) {
 	now := rowTime()
 	var ok bool
-	err := s.rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND `+guidedEligible+` AND guided_credential_at>0)`, userID, now.Unix()).Scan(&ok)
+	err := s.rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND `+guidedEligible+` AND `+guidedResumable+`)`, userID, now.Unix()).Scan(&ok)
 	return ok, err
 }
 
@@ -319,7 +323,7 @@ func (s *Store) ResumeGuided(ctx context.Context, userID string) (string, error)
 		now := rowTime()
 		var org string
 		var deadline int64
-		err := tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND guided_credential_at>0 AND `+guidedEligible+` RETURNING org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)`,
+		err := tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND `+guidedResumable+` AND `+guidedEligible+` RETURNING org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)`,
 			now.Unix(), now, userID, now.Unix()).Scan(&org, &deadline)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -364,6 +368,18 @@ func (s *Store) GuidedSetupState(ctx context.Context, raw string) (*GuidedState,
 	return &st, err
 }
 
+// guidedOpenTx is ErrGuidedOrder when the step's proof (a users column) is already set.
+func guidedOpenTx(tx *sql.Tx, org OrgID, user, column string) error {
+	var done bool
+	if err := tx.QueryRow(`SELECT `+column+` IS NOT NULL FROM users WHERE org_id=? AND id=?`, org.id, user).Scan(&done); err != nil {
+		return err
+	}
+	if done {
+		return ErrGuidedOrder
+	}
+	return nil
+}
+
 func guidedStepAudit(tx *sql.Tx, now time.Time, org OrgID, user, action string, details map[string]any) error {
 	return orgAuditTx(tx, org.id, &AuditEvent{ActorID: user, TargetID: user, TargetType: "user", Action: action, Outcome: "success"}, details, now)
 }
@@ -372,6 +388,9 @@ func guidedStepAudit(tx *sql.Tx, now time.Time, org OrgID, user, action string, 
 // It is not the factor until GuidedPasskeyProvedTx records a fresh assertion with it.
 // Credentials are scoped through user_id; webauthn_credentials has no org_id column.
 func GuidedPasskeyRegisteredTx(tx *sql.Tx, now time.Time, org OrgID, user string, c *WebAuthnCredential) error {
+	if err := guidedOpenTx(tx, org, user, "guided_factor_id"); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO webauthn_credentials
  (id,user_id,credential_id,public_key_spki,sign_count,name,backup_eligible,backup_state,created_at,self_enrolled)
  VALUES (?,?,?,?,?,?,?,?,?,TRUE)`, c.ID, user, c.CredentialID, c.PublicKeySPKI, c.SignCount, c.Name, c.BackupEligible, c.BackupState, now); err != nil {
@@ -411,8 +430,8 @@ func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeI
 }
 
 func setGuidedFactorTx(tx *sql.Tx, now time.Time, org OrgID, user, id string, bit int) error {
-	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,updated_at=? WHERE org_id=? AND id=?`, id, bit, now, org.id, user)
-	if err := keyringAffected(res, err, ErrNotFound); err != nil {
+	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,updated_at=? WHERE org_id=? AND id=? AND (guided_factor_id IS NULL OR guided_factor_id=?)`, id, bit, now, org.id, user, id)
+	if err := keyringAffected(res, err, ErrGuidedOrder); err != nil {
 		return err
 	}
 	return guidedStepAudit(tx, now, org, user, "onboarding.factor_proved", map[string]any{"factor": map[int]string{2: "kyauth", 4: "passkey"}[bit]})
