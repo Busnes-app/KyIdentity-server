@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 const covPasskeyOp = "POST /api/user/passkeys/register/finish"
@@ -175,5 +177,38 @@ func TestPasskeyLoginRefusesMalformedCeremony(t *testing.T) {
 	}
 	if failures != 2 {
 		t.Fatalf("refused ceremonies audited %d times, want 2", failures)
+	}
+}
+
+// An OPAQUE account keeps its password in opaque_records and has an empty password_hash. It
+// is not a passwordless account: only an account with neither asks the passkey to sign in.
+func TestPasskeyRegistrationSignInNeedsNoPassword(t *testing.T) {
+	t.Parallel()
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE users SET password_hash='' WHERE id=?`, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func() bool {
+		rr := f.post(t, "/api/user/passkeys/register/begin", map[string]string{}, mintStepUp(t, f.srv, f.cookie.Value, covPasskeyOp))
+		var begun struct {
+			SignIn bool `json:"signIn"`
+		}
+		if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &begun) != nil {
+			t.Fatalf("begin: %d %s", rr.Code, rr.Body.String())
+		}
+		return begun.SignIn
+	}
+	if !signIn() {
+		t.Fatal("an account with no password at all must enrol a sign-in passkey")
+	}
+	registerFixturePassword(t, f.srv, f.user.ID, "an-opaque-password-1")
+	if signIn() {
+		t.Fatal("an OPAQUE account has a password; its passkey is a second factor")
 	}
 }

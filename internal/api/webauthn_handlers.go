@@ -103,6 +103,11 @@ func (h *WebAuthnHandler) BeginRegistration(w http.ResponseWriter, r *http.Reque
 		exclude = append(exclude, c.CredentialID)
 	}
 
+	noPassword, err := h.hasNoPassword(user)
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(beginRegistrationResponse{
 		Challenge:  challenge,
@@ -111,7 +116,7 @@ func (h *WebAuthnHandler) BeginRegistration(w http.ResponseWriter, r *http.Reque
 		UserHandle: base64.RawURLEncoding.EncodeToString([]byte(user.ID)),
 		Username:   user.Username,
 		Exclude:    exclude,
-		SignIn:     user.PasswordHash == "",
+		SignIn:     noPassword,
 	})
 }
 
@@ -120,6 +125,15 @@ type finishRegistrationRequest struct {
 	AttestationObject string `json:"attestationObject"`
 	ClientDataJSON    string `json:"clientDataJSON"`
 	Name              string `json:"name"`
+}
+
+// hasNoPassword is true when the account has neither a legacy hash nor an OPAQUE record.
+func (h *WebAuthnHandler) hasNoPassword(user *store.User) (bool, error) {
+	if user.PasswordHash != "" {
+		return false, nil
+	}
+	has, err := h.store.HasOpaqueRecord(user.ID)
+	return !has, err
 }
 
 func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +201,15 @@ func (h *WebAuthnHandler) FinishRegistration(w http.ResponseWriter, r *http.Requ
 		Origin:            h.origin,
 		RPID:              h.rpID,
 	})
-	if err != nil || (user.PasswordHash == "" && !reg.UserVerified()) {
+	noPassword := false
+	if err == nil {
+		var lookupErr error
+		if noPassword, lookupErr = h.hasNoPassword(user); lookupErr != nil {
+			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+			return
+		}
+	}
+	if err != nil || (noPassword && !reg.UserVerified()) {
 		h.audit.Observe("mfa.passkey_enrol", user.ID, user.Username, user.ID, "user",
 			h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "verification_failed"})
 		http.Error(w, `{"error":"invalid_credential","error_description":"Passkey registration could not be verified"}`, http.StatusBadRequest)
