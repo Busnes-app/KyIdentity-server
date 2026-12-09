@@ -57,8 +57,8 @@ func TestLauncherLaunchURLResolution(t *testing.T) {
 	want := []string{
 		"custom:wiki Wiki https://wiki.example.test -1",
 		"client:KyNotes KyNotes https://notes.example.test/api/auth/oidc/login 0",
+		"client:kypost KyPost https://mail.example.test/api/auth/oidc/login 0",
 		"client:explicit explicit https://explicit.example.test/start 0",
-		"client:kypost kypost https://mail.example.test/api/auth/oidc/login 0",
 		"client:native native com.example.app:/cb 0",
 		"client:plain plain https://plain.example.test 0",
 	}
@@ -179,21 +179,21 @@ func TestSuiteAppsFiltersPerUser(t *testing.T) {
 		want                        []string
 	}{
 		{"user with both", "kycalendar", "cal-secret", "?sub=" + both.ID, []string{
-			"devapp http://localhost:8080",
 			"kycalendar https://cal.example.test/api/sso/kysignon/login",
 			"kypost https://mail.example.test/api/auth/oidc/login",
+			"devapp http://localhost:8080",
 		}},
 		{"user lacks the caller", "kycalendar", "cal-secret", "?sub=" + postOnly.ID, []string{}},
 		{"user has the caller", "kypost", "post-secret", "?sub=" + postOnly.ID, []string{
-			"devapp http://localhost:8080",
 			"kypost https://mail.example.test/api/auth/oidc/login",
+			"devapp http://localhost:8080",
 		}},
 		{"unknown user", "kypost", "post-secret", "?sub=nobody", []string{}},
 		{"empty sub", "kypost", "post-secret", "?sub=", []string{}},
 		{"no sub", "kypost", "post-secret", "", []string{
-			"devapp http://localhost:8080",
 			"kycalendar https://cal.example.test/api/sso/kysignon/login",
 			"kypost https://mail.example.test/api/auth/oidc/login",
+			"devapp http://localhost:8080",
 			"pub https://pub.example.test",
 		}},
 	}
@@ -396,7 +396,7 @@ func TestLauncherNameAndAudience(t *testing.T) {
 		t.Fatalf("everyday launcher %v", got)
 	}
 	// No administrator roles on the console, so KyIdentity administrators count.
-	if got := names(launcherCards(t, srv, adminCookie)); got["kymessage"] != "kymessage" || got["kymessage-chat"] != "KyMessages" {
+	if got := names(launcherCards(t, srv, adminCookie)); got["kymessage"] != "KyMessages" || got["kymessage-chat"] != "KyMessages" {
 		t.Fatalf("admin launcher %v", got)
 	}
 

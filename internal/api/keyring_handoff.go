@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -139,10 +140,7 @@ func (h *OAuthHandler) KeyringHandoffDetails(w http.ResponseWriter, r *http.Requ
 	if wrappers == nil {
 		wrappers = []store.KeyringWrapperInfo{}
 	}
-	appName := ctx.client.LauncherName
-	if appName == "" {
-		appName = ctx.client.ClientName
-	}
+	appName := clientDisplayName(config.HostedBuild, *ctx.client)
 	if appName == "" {
 		appName = ctx.client.ID
 	}

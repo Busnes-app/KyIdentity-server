@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -102,7 +103,7 @@ func (h *SuiteHandler) Apps(w http.ResponseWriter, r *http.Request, caller *stor
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}
-	apps, err := launcherApps(h.store, h.issuerURL, func(key string) bool { return keys[key] }, admin, regions)
+	apps, err := launcherApps(h.store, config.HostedBuild, h.issuerURL, func(key string) bool { return keys[key] }, admin, regions)
 	if err != nil {
 		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return

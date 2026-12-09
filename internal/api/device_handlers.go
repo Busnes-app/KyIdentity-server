@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -544,7 +544,7 @@ func clientLaunchURL(client store.OAuthClient, issuer string) string {
 // admin holds its client ID (nil for no viewer). The launcher and the suite directory both
 // read it; neither audience nor name changes access. regions (orgRegionOrigins, nil for none)
 // moves a regioned client to the viewer's home-region origin, and drops it without one.
-func launcherApps(st *store.Store, issuer string, allow func(key string) bool, admin map[string]bool, regions map[string]string) ([]store.Application, error) {
+func launcherApps(st *store.Store, hosted bool, issuer string, allow func(key string) bool, admin map[string]bool, regions map[string]string) ([]store.Application, error) {
 	customApps, err := st.ListApplications()
 	if err != nil {
 		return nil, err
@@ -583,7 +583,7 @@ func launcherApps(st *store.Store, issuer string, allow func(key string) bool, a
 			Source:      "client",
 			Key:         "client:" + client.ID,
 			ID:          client.ID,
-			Name:        cmp.Or(client.LauncherName, client.ClientName),
+			Name:        clientDisplayName(hosted, client),
 			URL:         launchURL,
 			IconName:    launcherIconName(client.IconName, client.ID, client.ClientName),
 			Description: client.Description,
@@ -620,7 +620,7 @@ func (h *DeviceHandler) ListApplications(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
-	result, err := launcherApps(h.store, h.issuerURL, func(key string) bool { return allowed[key] }, admin, regions)
+	result, err := launcherApps(h.store, config.HostedBuild, h.issuerURL, func(key string) bool { return allowed[key] }, admin, regions)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
