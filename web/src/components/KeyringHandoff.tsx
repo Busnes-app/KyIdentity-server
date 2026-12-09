@@ -23,7 +23,7 @@ import { CodeNotVerified } from './CodeNotVerified';
 type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'redirecting' | 'retry' | 'restart' | 'fatal';
 
 // Hosted builds create each app's first key silently and never rotate it (see docs/KEYRING.md).
-const hosted = profile === 'krotri';
+const hosted = profile !== 'ky';
 
 function ringContextFrom(details: KeyringHandoffDetails, versionOverride?: string): RingContext {
   return {
