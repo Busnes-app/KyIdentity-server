@@ -14,7 +14,7 @@ const name = JSON.parse(readFileSync(new URL(`./src/ky-ui/brand-build${suffix}.j
 // server's Integrity-Policy header the browser refuses a script whose bytes changed.
 // The WASM runtime is injected as a script at run time, so its hash is a build constant.
 const runtimeSRI = (() => {
-  try { return 'sha384-' + createHash('sha384').update(readFileSync(new URL('./.pq/wasm_exec.js', import.meta.url))).digest('base64'); } catch { return ''; }
+  try { return 'sha384-' + createHash('sha384').update(readFileSync(new URL('./.pq/wasm_exec.js', import.meta.url))).digest('base64'); } catch (e) { if (process.argv.includes('build')) throw new Error('web/.pq/wasm_exec.js is missing: run build-pq.mjs first', { cause: e }); return ''; }
 })();
 
 const sri = {

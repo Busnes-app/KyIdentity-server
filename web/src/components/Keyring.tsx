@@ -12,7 +12,7 @@ import { claimTransfer, credentialBytes, fetchWrapper, loadRing, readTransfer, r
 import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
-import { names } from '../brand';
+import { names, profile } from '../brand';
 import { CodeNotVerified } from './CodeNotVerified';
 
 type Kit = { kind: 'setup' | 'rotate'; code: string };
@@ -397,7 +397,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
     {revoke && <Modal title={revoke.kind === 'prf' ? 'Revoke keyring passkey' : 'Revoke trusted browser'} onClose={() => { if (!busy) setRevoke(undefined); }}>
       <div className="modal-body">
         <p>{names.account} will stop delivering this wrapper. Use another trusted browser or your Emergency Kit to regain access.</p>
-        {revoke.kind === 'device' && <p>Revoking a trusted browser also signs out every other browser session, including this account in your apps. Sign in again where you need it.</p>}
+        {profile !== 'ky' && revoke.kind === 'device' && <p>Revoking a trusted browser also signs out every other browser session, including this account in your apps. Sign in again where you need it.</p>}
         {feedback}
         <div className="modal-footer"><button type="button" className="primary-btn danger" disabled={busy} onClick={() => void run(() => revokeWrapper(revoke))}>Revoke access</button></div>
       </div>
