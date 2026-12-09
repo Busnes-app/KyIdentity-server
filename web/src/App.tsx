@@ -29,6 +29,7 @@ import { AccountLinkView } from './components/AccountLinkView';
 import { HostedPasskeySignup } from './components/HostedPasskeySignup';
 import { PasswordChangeRequired } from './components/PasswordChangeRequired';
 import { LicenseFooter } from './components/LicenseFooter';
+import { LegalFooter } from './components/LegalFooter';
 import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
@@ -199,6 +200,7 @@ export const App: React.FC = () => {
           </React.Fragment>
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />
+        <LegalFooter />
       </main>
     </div>
   );
