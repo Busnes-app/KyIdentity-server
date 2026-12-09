@@ -146,8 +146,8 @@ func TestMultiTenantSuiteIsScopedByOrg(t *testing.T) {
 	meA, _, groupA := suiteOrgFixture(t, db, db.Org(orgA), "a")
 	meB, _, groupB := suiteOrgFixture(t, db, db.Org(orgB), "b")
 	for _, c := range []struct{ path, header, want string }{
-		{"/api/suite/apps?sub=" + meA.ID, orgB.String(), `{"apps":[{"id":"kycalendar","name":"kycalendar","url":"https://cal.example.test/api/sso/kysignon/login"}]}`},
-		{"/api/suite/apps?sub=" + meB.ID, "", `{"apps":[{"id":"kycalendar","name":"kycalendar","url":"https://cal.example.test/api/sso/kysignon/login"},{"id":"kypost","name":"kypost","url":"https://mail.example.test/api/auth/oidc/login"}]}`},
+		{"/api/suite/apps?sub=" + meA.ID, orgB.String(), `{"apps":[{"id":"kycalendar","name":"KyCalendar","url":"https://cal.example.test/api/sso/kysignon/login"}]}`},
+		{"/api/suite/apps?sub=" + meB.ID, "", `{"apps":[{"id":"kycalendar","name":"KyCalendar","url":"https://cal.example.test/api/sso/kysignon/login"},{"id":"kypost","name":"KyPost","url":"https://mail.example.test/api/auth/oidc/login"}]}`},
 		{"/api/suite/people?q=al&sub=" + meA.ID, orgB.String(), `{"people":[{"sub":"a-me","name":"Al Me","email":"a-me@example.test"},{"sub":"a-other","name":"Al Other","email":"a-other@example.test"}]}`},
 		{"/api/suite/people?email=b-other@example.test&sub=" + meA.ID, "", `{"people":[]}`},
 		{"/api/suite/groups?org_id=" + orgA.String(), orgB.String(), `{"groups":[{"id":"` + groupA + `","name":"a team","slug":"a-team","state":"active","members":["a-me","a-other"]}]}`},
