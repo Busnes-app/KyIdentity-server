@@ -270,10 +270,12 @@ func (o *OrgStore) RevokeKeyringWrapper(p KeyringSession, id string, signOutOthe
 		if !signOutOthers || kind != "device" {
 			return nil
 		}
-		if _, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, p.UserID, p.SessionID); err != nil {
+		n, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, p.UserID, p.SessionID)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, p.UserID, p.SessionID)
+		setAuditDetails(audit, map[string]any{"sessions_revoked": n})
+		_, err = tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, p.UserID, p.SessionID)
 		return err
 	})
 }

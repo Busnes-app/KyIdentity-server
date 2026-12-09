@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,22 @@ func (p *provisionFixture) appRows() int {
 	return n
 }
 
+// rawScan runs a read-only query on a fresh raw connection, `?` placeholders on either database.
+func (p *provisionFixture) rawScan(q string, args []any, dest ...any) error {
+	p.t.Helper()
+	raw, err := store.OpenRawForTest(p.f.srv.cfg.DBPath)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer raw.Close()
+	if store.OnPostgresTest() {
+		for i := 1; strings.Contains(q, "?"); i++ {
+			q = strings.Replace(q, "?", "$"+strconv.Itoa(i), 1)
+		}
+	}
+	return raw.QueryRow(q, args...).Scan(dest...)
+}
+
 func (p *provisionFixture) audited(action string) int {
 	p.t.Helper()
 	raw, err := store.OpenRawForTest(p.f.srv.cfg.DBPath)
@@ -231,18 +248,22 @@ func TestCompleteDerivesDelivered(t *testing.T) {
 		name    string
 		headers func(p *provisionFixture, id string) [][2]string
 		want    bool
+		revoked bool // the app slot was revoked before the handoff completes
 	}{
-		{"no evidence", func(*provisionFixture, string) [][2]string { return nil }, false},
-		{"forged header", func(*provisionFixture, string) [][2]string { return [][2]string{{"X-Ky-Delivered", "true"}} }, false},
+		{"capability but revoked slot", func(p *provisionFixture, _ string) [][2]string {
+			return [][2]string{{"X-Ky-Keyring-Device", p.capability}}
+		}, false, true},
+		{"no evidence", func(*provisionFixture, string) [][2]string { return nil }, false, false},
+		{"forged header", func(*provisionFixture, string) [][2]string { return [][2]string{{"X-Ky-Delivered", "true"}} }, false, false},
 		{"unknown capability", func(*provisionFixture, string) [][2]string {
 			return [][2]string{{"X-Ky-Keyring-Device", kb64('x', 32)}}
-		}, false},
+		}, false, false},
 		{"device capability", func(p *provisionFixture, _ string) [][2]string {
 			return [][2]string{{"X-Ky-Keyring-Device", p.capability}}
-		}, true},
+		}, true, false},
 		{"step-up for this route", func(p *provisionFixture, id string) [][2]string {
 			return [][2]string{{StepUpHeader, p.f.grant(p.t, "POST /api/user/keyring/handoff/"+id+"/complete")}}
-		}, true},
+		}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -252,6 +273,13 @@ func TestCompleteDerivesDelivered(t *testing.T) {
 			id := p.handoff()
 			if w := p.provision(id, 1, [2]string{"X-Ky-Keyring-Device", p.capability}); w.Code != 204 {
 				t.Fatalf("provision: %d %s", w.Code, w.Body.String())
+			}
+			if tc.revoked {
+				op := "PUT " + keyringPath + "/apps/kypost"
+				if w := p.do("PUT", keyringPath+"/apps/kypost", map[string]any{"keyring_version": p.ring, "key_version": 2, "sealed": ""},
+					[2]string{StepUpHeader, p.f.grant(t, op)}); w.Code != 204 {
+					t.Fatalf("revoke: %d", w.Code)
+				}
 			}
 			w := p.do("POST", "/api/user/keyring/handoff/"+id+"/complete?delivered=true", map[string]any{"delivered": true}, tc.headers(p, id)...)
 			if w.Code != 200 {
@@ -267,7 +295,11 @@ func TestCompleteDerivesDelivered(t *testing.T) {
 			}
 			claims := idTokenClaims(t, tokens.IDToken)
 			got, _ := claims["keyring_handoff"].(map[string]any)
-			if got == nil || got["delivered"] != tc.want || got["key_version"] != float64(1) || got["keyring_version"] != p.ring ||
+			wantVersion := float64(1)
+			if tc.revoked {
+				wantVersion = 2
+			}
+			if got == nil || got["delivered"] != tc.want || got["key_version"] != wantVersion || got["keyring_version"] != p.ring ||
 				got["org_id"] != p.f.store.DefaultOrg().ID().String() || claims["org_id"] != got["org_id"] {
 				t.Fatalf("keyring_handoff = %v, want delivered=%v", got, tc.want)
 			}
@@ -349,6 +381,18 @@ func TestWrapperRevokeSignsOutOtherSessions(t *testing.T) {
 		p, cleanup := newProvisionFixture(t, tc.tenancy)
 		p.initKeyring()
 		other := newSession(t, p.f.store, p.f.user, timeIn(24))
+		otherID := sessionIDFor(t, p.f.store, other)
+		c, _ := p.f.store.GetOAuthClientByID("kypost")
+		c.BackchannelLogoutURI = "https://mail.example/backchannel"
+		if err := p.f.store.UpdateOAuthClient(c); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.f.store.EnsureClientSession("kypost", otherID, p.f.user.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.f.store.RecordIssuedToken(&store.IssuedToken{JTI: uuid.NewString(), UserID: p.f.user.ID, ClientID: "kypost", SessionID: otherID, ExpiresAt: timeIn(1)}); err != nil {
+			t.Fatal(err)
+		}
 		w := p.do("DELETE", keyringPath+"/wrappers/"+p.device, nil,
 			[2]string{StepUpHeader, p.f.grant(t, "DELETE "+keyringPath+"/wrappers/"+p.device)})
 		if w.Code != 204 {
@@ -360,6 +404,20 @@ func TestWrapperRevokeSignsOutOtherSessions(t *testing.T) {
 		s, _ := p.f.store.GetSessionByTokenHash(crypto.HashSHA256(other), 24*time.Hour)
 		if (s == nil) != tc.signOut {
 			t.Fatalf("%q: other session alive=%v, want signed out=%v", tc.tenancy, s != nil, tc.signOut)
+		}
+		var live, queued int
+		if err := p.rawScan(`SELECT (SELECT count(*) FROM issued_tokens WHERE session_id=? AND revoked_at IS NULL),
+ (SELECT count(*) FROM logout_deliveries WHERE user_id=? AND client_id='kypost' AND status='queued')`, []any{otherID, p.f.user.ID}, &live, &queued); err != nil {
+			t.Fatal(err)
+		}
+		if wantLive, wantQueued := map[bool]int{true: 0, false: 1}[tc.signOut], map[bool]int{true: 1, false: 0}[tc.signOut]; live != wantLive || queued != wantQueued {
+			t.Fatalf("%q: other session's live tokens=%d queued logouts=%d, signOut=%v", tc.tenancy, live, queued, tc.signOut)
+		}
+		if tc.signOut {
+			var details string
+			if err := p.rawScan(`SELECT details_json FROM audit_events WHERE action='keyring.wrapper_revoked'`, nil, &details); err != nil || !strings.Contains(details, `"sessions_revoked":1`) {
+				t.Fatalf("audit details = %q (%v)", details, err)
+			}
 		}
 		if tc.signOut {
 			// A passkey wrapper's revocation leaves the other sessions alone.
@@ -384,3 +442,66 @@ func TestWrapperRevokeSignsOutOtherSessions(t *testing.T) {
 }
 
 func timeIn(hours int) time.Time { return time.Now().UTC().Add(time.Duration(hours) * time.Hour) }
+
+// With the capability but no app key at all (Continue without key on a first open), delivered is false.
+func TestCompleteWithoutAppKeyIsNotDelivered(t *testing.T) {
+	t.Parallel()
+	p, cleanup := newProvisionFixture(t, "multi")
+	defer cleanup()
+	p.initKeyring()
+	id := p.handoff()
+	w := p.do("POST", "/api/user/keyring/handoff/"+id+"/complete", nil, [2]string{"X-Ky-Keyring-Device", p.capability})
+	var done struct{ Code string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &done) != nil {
+		t.Fatalf("complete: %d %s", w.Code, w.Body.String())
+	}
+	tokens, err := p.f.srv.oauthEngine.ExchangeAuthorizationCode(done.Code, "kypost", "", "https://mail.example/cb", p.verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := idTokenClaims(t, tokens.IDToken)["keyring_handoff"].(map[string]any)
+	if got == nil || got["delivered"] != false || got["key_version"] != float64(0) {
+		t.Fatalf("keyring_handoff = %v", got)
+	}
+}
+
+// A user who may not use the client gets 403 and no row.
+func TestProvisionAppRefusesInaccessibleClient(t *testing.T) {
+	t.Parallel()
+	p, cleanup := newProvisionFixture(t, "multi")
+	defer cleanup()
+	p.initKeyring()
+	id := p.handoff()
+	rows, _, err := p.f.store.ListAppRecords("kypost", 100, 0)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("app records: %v", err)
+	}
+	for _, a := range rows {
+		if err := p.f.store.SetAppPolicy(a.ID, "assigned_only", true, a.Revision, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := p.provision(id, 1, [2]string{"X-Ky-Keyring-Device", p.capability}); w.Code != 403 || p.appRows() != 0 {
+		t.Fatalf("inaccessible client: %d rows=%d", w.Code, p.appRows())
+	}
+}
+
+// A 409 must not burn the step-up grant: it is spent in the insert's own transaction.
+func TestProvisionAppConflictKeepsStepUpGrant(t *testing.T) {
+	t.Parallel()
+	p, cleanup := newProvisionFixture(t, "multi")
+	defer cleanup()
+	p.initKeyring()
+	id := p.handoff()
+	if w := p.provision(id, 1, [2]string{"X-Ky-Keyring-Device", p.capability}); w.Code != 204 {
+		t.Fatalf("provision: %d", w.Code)
+	}
+	grant := p.f.grant(t, "POST /api/user/keyring/handoff/"+id+"/provision-app")
+	if w := p.provision(id, 1, [2]string{StepUpHeader, grant}); w.Code != 409 {
+		t.Fatalf("second provision: %d", w.Code)
+	}
+	var unused int
+	if err := p.rawScan(`SELECT count(*) FROM step_up_tokens WHERE operation LIKE '%provision-app' AND used_at IS NULL`, nil, &unused); err != nil || unused != 1 {
+		t.Fatalf("unspent grants after the 409 = %d (%v)", unused, err)
+	}
+}

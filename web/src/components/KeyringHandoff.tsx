@@ -137,9 +137,9 @@ export function KeyringHandoff({ user }: { user: User }) {
 
   // Completes the interaction and redirects. A failure never throws: it wipes all key
   // material and leaves a stage with working controls (see HandoffRecovery).
-  const finish = async (build: (done: KeyringHandoffCompletion) => Promise<string> | string) => {
+  const finish = async (build: (done: KeyringHandoffCompletion) => Promise<string> | string, withCapability = true) => {
     setStage('redirecting');
-    const outcome = await finishHandoff(() => completeHandoff(interaction, capabilityRef.current), build);
+    const outcome = await finishHandoff(() => completeHandoff(interaction, withCapability ? capabilityRef.current : undefined), build);
     clearSecrets();
     if (outcome.kind === 'redirect') {
       window.location.replace(outcome.target);
@@ -476,7 +476,8 @@ export function KeyringHandoff({ user }: { user: User }) {
   };
 
   const continueWithoutKey = () => {
-    void run(() => finish(done => buildHandoffRedirectURL(done.redirect_uri, done.code, done.state)));
+    // No key is delivered on this path, so it never presents the capability.
+    void run(() => finish(done => buildHandoffRedirectURL(done.redirect_uri, done.code, done.state), false));
   };
 
   const handleCancel = () => {

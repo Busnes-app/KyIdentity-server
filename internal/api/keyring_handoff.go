@@ -282,11 +282,15 @@ func (h *OAuthHandler) KeyringHandoffCancel(w http.ResponseWriter, r *http.Reque
 // handoffEvidence reads the delivery evidence the request carries: the device capability
 // header and a step-up grant bound to this exact route. The client never states the result.
 func (h *OAuthHandler) handoffEvidence(r *http.Request, ctx *keyringHandoffContext) (bool, error) {
-	var grant *store.KeyringGrant
-	if raw := r.Header.Get(StepUpHeader); raw != "" {
-		grant = &store.KeyringGrant{Hash: crypto.HashSHA256(raw), Operation: r.Method + " " + r.URL.Path}
+	return orgStore(r).KeyringDeliveryEvidence(store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}, keyringDeviceHash(r), handoffGrant(r))
+}
+
+func handoffGrant(r *http.Request) *store.KeyringGrant {
+	raw := r.Header.Get(StepUpHeader)
+	if raw == "" {
+		return nil
 	}
-	return orgStore(r).KeyringDeliveryEvidence(store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}, keyringDeviceHash(r), grant)
+	return &store.KeyringGrant{Hash: crypto.HashSHA256(raw), Operation: r.Method + " " + r.URL.Path}
 }
 
 // keyringClaim is the claim the code will carry. Delivered is true only on evidence.
@@ -340,18 +344,21 @@ func (h *OAuthHandler) KeyringHandoffProvisionApp(w http.ResponseWriter, r *http
 		writeHandoffError(w, http.StatusForbidden, "Access to this application is not permitted")
 		return
 	}
-	delivered, err := h.handoffEvidence(r, ctx)
-	if err != nil {
+	// The capability, else a step-up grant spent in the insert's own transaction.
+	session := store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}
+	grant := handoffGrant(r)
+	if device, err := orgStore(r).KeyringDeliveryEvidence(session, keyringDeviceHash(r), nil); err != nil {
 		keyringError(w, err)
 		return
-	}
-	if !delivered {
+	} else if device {
+		grant = nil
+	} else if grant == nil {
 		keyringError(w, store.ErrKeyringStepUp)
 		return
 	}
 	pending := h.audit.Prepare("keyring.app_key_provisioned", ctx.user.ID, "", ctx.client.ID, "keyring", h.middleware.ClientIP(r), r.UserAgent(), "success",
 		map[string]any{"source": "handoff_auto", "key_version": 1})
-	if err := orgStore(r).ProvisionKeyringAppKey(store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}, body.Ring, ctx.client.ID, body.Sealed, pending.Row); err != nil {
+	if err := orgStore(r).ProvisionKeyringAppKey(session, body.Ring, ctx.client.ID, body.Sealed, grant, pending.Row); err != nil {
 		keyringError(w, err)
 		return
 	}

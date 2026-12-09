@@ -64,15 +64,9 @@ func (o *OrgStore) ApproveKeyringTransfer(p KeyringSession, id, device, deviceHa
 func (o *OrgStore) ClaimKeyringTransfer(p KeyringSession, id string, audit *AuditEvent) (KeyringTransferResponse, error) {
 	var response KeyringTransferResponse
 	err := o.keyringTx(p, nil, audit, func(tx *sql.Tx, now time.Time) error {
-		err := tx.QueryRow(`DELETE FROM keyring_transfers WHERE org_id=? AND user_id=? AND id=?
+		return tx.QueryRow(`DELETE FROM keyring_transfers WHERE org_id=? AND user_id=? AND id=?
  AND request_session=? AND expires_at>? AND sealed<>'' RETURNING sender_key,sealed`,
 			o.org, p.UserID, id, p.SessionID, now.Unix()).Scan(&response.SenderKey, &response.Sealed)
-		if err != nil {
-			return err
-		}
-		// The approving device held the keyring: this session's handoff may count it as delivery.
-		_, err = tx.Exec(`UPDATE sessions SET keyring_claimed_at=? WHERE id=? AND user_id=?`, now.Unix(), p.SessionID, p.UserID)
-		return err
 	})
 	return response, err
 }

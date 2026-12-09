@@ -47,7 +47,10 @@ data is the UTF-8 encoding of the compact JSON array below (ECMAScript
   sent on `POST /api/user/keyring/handoff/{id}/complete` and `.../provision-app`. In combination with the
   correct user session it grants delivery of ciphertext, authorizes the `provision-app` insert of an app's
   first key, and lets the server set `delivered` in the ID token's `keyring_handoff` claim (hosted only).
-  It never reads or writes the device secret.
+  It never reads or writes the device secret. A KYT2 claim is not delivery evidence, because it is not bound
+  to the handoff.
+- Every response carries `Integrity-Policy: blocked-destinations=(script)`. Module workers (`opaque.worker`,
+  `pow.worker`) are not covered by the script integrity policy; that is within the documented pre-KyVerify limit.
 - The printable recovery key is `KYR1-` followed by 64 uppercase hex digits
   grouped in eight groups of eight. The browser requires confirmation of the
   key before initialization or rotation. Rotation changes only this wrapper.

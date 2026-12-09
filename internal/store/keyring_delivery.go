@@ -16,15 +16,11 @@ type KeyringClaim struct {
 	Delivered  bool
 }
 
-// keyringClaimWindow is how long a claimed KYT2 transfer counts as delivery evidence.
-const keyringClaimWindow = 60 * time.Second
-
 var keyringDeliveryColumns = [][3]string{
 	{"authorization_codes", "keyring_handoff", "BOOLEAN NOT NULL DEFAULT 0"},
 	{"authorization_codes", "keyring_version", "TEXT NOT NULL DEFAULT ''"},
 	{"authorization_codes", "keyring_key_version", "INTEGER NOT NULL DEFAULT 0"},
 	{"authorization_codes", "keyring_delivered", "BOOLEAN NOT NULL DEFAULT 0"},
-	{"sessions", "keyring_claimed_at", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrateKeyringDelivery(tx *sql.Tx) error {
@@ -59,15 +55,14 @@ func migrateKeyringDeliveryPostgres(tx *sql.Tx) error {
 }
 
 // KeyringDeliveryEvidence reports whether this session has shown the user holds the
-// keyring: an active device wrapper whose capability hash matches, a KYT2 transfer this
-// session claimed within the last minute, or a single-use step-up grant for this
-// operation. A step-up grant is spent only when the other two fail.
+// keyring: an active device wrapper whose capability hash matches, or a single-use
+// step-up grant for this operation (spent only when the capability fails). A KYT2
+// claim is not evidence: it is not bound to the handoff.
 func (o *OrgStore) KeyringDeliveryEvidence(p KeyringSession, deviceHash string, grant *KeyringGrant) (bool, error) {
 	ok := false
-	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, now time.Time) error {
-		return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM keyring_wrappers WHERE org_id=? AND user_id=? AND kind='device' AND ?<>'' AND device_hash=?)
- OR EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND keyring_claimed_at>?)`,
-			o.org, p.UserID, deviceHash, deviceHash, p.SessionID, p.UserID, now.Add(-keyringClaimWindow).Unix()).Scan(&ok)
+	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
+		return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM keyring_wrappers WHERE org_id=? AND user_id=? AND kind='device' AND ?<>'' AND device_hash=?)`,
+			o.org, p.UserID, deviceHash, deviceHash).Scan(&ok)
 	})
 	if err != nil || ok || grant == nil {
 		return ok, err
@@ -84,7 +79,8 @@ func ignoreStepUp(err error) error {
 }
 
 // KeyringHandoffClaim reads the versions a handoff delivers: the keyring's and the
-// app's (0 with no app key).
+// app's (0 with no app key). Delivered holds only with a live app key: never with no
+// key or a revoked slot.
 func (o *OrgStore) KeyringHandoffClaim(p KeyringSession, client string, delivered bool) (KeyringClaim, error) {
 	c := KeyringClaim{Handoff: true, Delivered: delivered}
 	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
@@ -97,15 +93,17 @@ func (o *OrgStore) KeyringHandoffClaim(p KeyringSession, client string, delivere
 			return err
 		}
 		c.KeyVersion = k.Version
+		c.Delivered = delivered && k.Version > 0 && k.Sealed != ""
 		return nil
 	})
 	return c, err
 }
 
 // ProvisionKeyringAppKey inserts an app's first key. It never overwrites, rotates or
-// un-revokes: an existing row, even a revoked one, is ErrKeyringConflict.
-func (o *OrgStore) ProvisionKeyringAppKey(p KeyringSession, ring, client, sealed string, audit *AuditEvent) error {
-	return o.keyringTx(p, nil, audit, func(tx *sql.Tx, _ time.Time) error {
+// un-revokes: an existing row, even a revoked one, is ErrKeyringConflict. A step-up
+// grant is spent in the same transaction, so a conflict leaves it unspent.
+func (o *OrgStore) ProvisionKeyringAppKey(p KeyringSession, ring, client, sealed string, grant *KeyringGrant, audit *AuditEvent) error {
+	return o.keyringTx(p, grant, audit, func(tx *sql.Tx, _ time.Time) error {
 		if err := o.keyringVersionTx(tx, p.UserID, ring); err != nil {
 			return err
 		}
