@@ -41,6 +41,9 @@ type PlatformHandler struct {
 	mailer func() (func(to, subject, body string) error, error)
 	// smsSink is the test SMS sink, when configured (KYIDENTITY_SMS_SENDER=sink).
 	smsSink *sms.Sink
+	// activationSink answers a .test recipient's activation link in the response and never
+	// mails it (KYIDENTITY_ACTIVATION_SINK; staging and e2e builds only).
+	activationSink bool
 }
 
 type platformTokenKey struct{}
@@ -64,7 +67,8 @@ func newPlatformHandler(s *Server) http.Handler { return newPlatformAPI(s).route
 func newPlatformAPI(s *Server) *PlatformHandler {
 	key := s.cfg.EncryptionKey
 	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key,
-		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID, admission: s.admission, smsSink: s.smsSink}
+		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID, admission: s.admission, smsSink: s.smsSink,
+		activationSink: s.cfg.ActivationSink}
 	h.mailer = func() (func(to, subject, body string) error, error) {
 		settings, err := s.mailSource()
 		if err != nil || settings == nil {
@@ -252,6 +256,7 @@ func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req
 			log.Printf("platform api: write failed: %q", err.Error())
 		}
 		h.observe(r, tok, org, "platform.refused", "denied", map[string]any{"error": code, "method": r.Method, "path": r.URL.Path})
+		w.Header().Del(activationURLHeader)
 		platformError(w, status, code, extra)
 		return false
 	}
@@ -353,6 +358,7 @@ func (h *PlatformHandler) createOrg(passkey bool) http.HandlerFunc {
 			hash := crypto.HashSHA256(canonicalJSON(req))
 			status, org, inv, err := h.store.Platform().CreateOrg(tx, now, h.caller(r), req, hash)
 			invite = inv
+			h.exposeLink(w, inv)
 			return status, org, err
 		})
 		if fresh && invite != nil && !passkey {
@@ -387,6 +393,10 @@ func inviteMailBody(issuer string, inv *store.Invite) string {
 }
 
 func (h *PlatformHandler) mailInvite(r *http.Request, send func(to, subject, body string) error, inv *store.Invite) {
+	if h.sinkRecipient(inv) {
+		h.observe(r, platformTokenFrom(r), r.PathValue("id"), "platform.activation_link_captured", "success", map[string]any{"user_id": inv.UserID})
+		return
+	}
 	if err := send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
 		h.observe(r, platformTokenFrom(r), "", "platform.invite_delivery", "failure", map[string]any{"user_id": inv.UserID, "error": err.Error()})
 	}
@@ -690,6 +700,7 @@ func (h *PlatformHandler) addMember(w http.ResponseWriter, r *http.Request) {
 		}
 		status, res, inv, notice, err := h.store.Platform().AddMember(tx, now, h.caller(r), r.PathValue("id"), req.Email, req.Name, req.MailboxAddress)
 		m.invite, m.notice = inv, notice
+		h.exposeLink(w, inv)
 		return status, res, err
 	})
 	h.deliver(fresh, r, &m)
@@ -708,6 +719,7 @@ func (h *PlatformHandler) resendInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		res, inv, _, err := h.store.Platform().ResendInvite(tx, now, h.caller(r), r.PathValue("id"), r.PathValue("user_id"))
 		m.invite = inv
+		h.exposeLink(w, inv)
 		return http.StatusOK, res, err
 	})
 	h.deliver(fresh, r, &m)
@@ -735,4 +747,25 @@ func (h *PlatformHandler) removeMember(w http.ResponseWriter, r *http.Request) {
 		return http.StatusOK, res, err
 	})
 	h.deliver(fresh, r, &m)
+}
+
+// activationURLHeader carries a .test recipient's activation link on the create answer.
+// It is never stored, so an idempotent replay does not repeat it; resend-invite issues a
+// fresh link.
+const activationURLHeader = "X-Activation-Url"
+
+// sinkRecipient: the sink is on and the address is under the reserved .test namespace
+// (RFC 2606), which no real mailbox can have. Any other address is mailed as before.
+func (h *PlatformHandler) sinkRecipient(inv *store.Invite) bool {
+	if !h.activationSink || inv == nil {
+		return false
+	}
+	at := strings.LastIndexByte(inv.Email, '@')
+	return at >= 0 && strings.HasSuffix(strings.ToLower(inv.Email[at+1:]), ".test")
+}
+
+func (h *PlatformHandler) exposeLink(w http.ResponseWriter, inv *store.Invite) {
+	if h.sinkRecipient(inv) {
+		w.Header().Set(activationURLHeader, h.issuerURL+"/activate?token="+inv.Raw)
+	}
 }

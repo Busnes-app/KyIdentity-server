@@ -155,3 +155,32 @@ func TestMultiTenantGatePushRelays(t *testing.T) {
 		t.Fatalf("direct FCM: cfg %+v, err %v", cfg, err)
 	}
 }
+
+// The activation sink starts at the staging issuer and refuses production, through Load.
+func TestHostedActivationSinkOnlyAtStaging(t *testing.T) {
+	for issuer, ok := range map[string]bool{
+		"https://id.staging.krotri.app":      true,
+		"https://id.krotri.app":              false,
+		"https://id.staging.krotri.app.evil": false,
+	} {
+		env := hostedEnv(t)
+		env["KYIDENTITY_ISSUER_URL"] = issuer
+		env[ActivationSinkEnv] = ActivationSinkValue
+		withEnv(t, env)
+		cfg, err := Load()
+		if ok && (err != nil || !cfg.ActivationSink) {
+			t.Fatalf("%s: %v, want the sink on", issuer, err)
+		}
+		if !ok && (err == nil || cfg != nil) {
+			t.Fatalf("%s: started with the sink on", issuer)
+		}
+	}
+	// Without the switch, staging has no sink.
+	env := hostedEnv(t)
+	env["KYIDENTITY_ISSUER_URL"] = "https://id.staging.krotri.app"
+	env[ActivationSinkEnv] = ""
+	withEnv(t, env)
+	if cfg, err := Load(); err != nil || cfg.ActivationSink {
+		t.Fatalf("sink on without the switch: %v", err)
+	}
+}

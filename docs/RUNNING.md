@@ -380,6 +380,18 @@ the recovery outage alert, and an accepted one keeps its Twilio operation ID. Ot
 sent on request, and the log names only the delivery and operation IDs. KyIdentity does not read
 Twilio's bounce and spam reports; an operator handles them, see [Native Twilio Email](VERIFY-RECOVERY.md#native-twilio-email-transport-boundary-not-rollout-approval).
 
+### Activation-link sink (staging load tests)
+
+`KYIDENTITY_ACTIVATION_SINK=test-recipients` lets a load-test kit create accounts without
+mail. It starts only in the hosted build with the issuer exactly `https://id.staging.krotri.app`
+(host compared case-folded), or in the end-to-end build with a `.test` issuer. Any other
+value, issuer, or build (production `id.krotri.app` included) refuses to start. For a recipient
+whose domain ends in `.test` (RFC 2606), org create, member add and resend-invite skip Twilio
+and answer with the link in the `X-Activation-Url` header; it is never stored, so an
+idempotent replay omits it (resend-invite issues a fresh one). Every other recipient is mailed
+as before. The header rides the platform listener's existing `orgs:write` and `members:write`
+tokens, and each capture is audited as `platform.activation_link_captured`.
+
 ### Recovery SMS
 
 Guided hosted signup and password reset can send codes by SMS (#347). `KYIDENTITY_SMS_SENDER`
