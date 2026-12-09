@@ -91,7 +91,7 @@ Add `POST /api/user/keyring/handoff/{id}/provision-app`, bound to the `kyidentit
 
 Today `/complete` and `DELETE` allow 30 burst, 0.5/s per IP (`server.go:348-350`); five apps cost five `/complete` and up to five `provision-app` writes per user. **Decision:** keep the hosted IP ceilings, give `provision-app` the `/complete` ceiling, **measure** on the test cell first, and raise them only on `429`s. No route moves to `RateLimitExemptible`; single-tenant ceilings stay (golden tests).
 
-Audit (never log `kh`, `keyring_pk`, `code`, `nonce`, `seed` or subkeys): `keyring.app_key_provisioned` (new; `actor=user_id`, `target=client_id`, `meta={"source":"handoff_auto","key_version":1}`).
+Audit (never log `kh`, `keyring_pk`, `code`, `nonce`, `seed` or subkeys): `keyring.app_key_provisioned` (`actor=user_id`, `target=client_id`, `meta={"source":"handoff_auto","key_version":1}`).
 
 **Docs:** amend `docs/KEYRING.md:44-47`, which says the capability is sent only for its own envelope fetch or transfer approval: it is also sent on `/complete` and `provision-app`, and its "grants delivery of ciphertext only" line (`:47`) becomes false: the capability also authorizes the `provision-app` insert and sets `delivered`.
 
