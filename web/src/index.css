@@ -2023,3 +2023,11 @@ details.settings-section > :not(summary) { margin: 0 1.25rem 1rem; }
     font-size: 12pt;
   }
 }
+
+/* Legal footer: last child of the main column, at its bottom when content is short (ky-ui 0.19.3 shell.css; drop on the next sync). */
+.ky-content:has(> .ky-legal-footer) { display: flex; flex-direction: column; padding-bottom: 0; }
+.ky-content > .ky-legal-footer { margin-block-start: auto; }
+@media (max-width: 720px) {
+  .ky-app:has(> .ky-content > .ky-legal-footer) { display: flex; flex-direction: column; min-height: 100dvh; }
+  .ky-app > .ky-content:has(> .ky-legal-footer) { flex: 1; }
+}
