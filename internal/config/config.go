@@ -166,7 +166,10 @@ type Config struct {
 	Email *EmailConfig
 	// SMSSender selects no sender, the .test-only sink, or deployment-configured Twilio Verify.
 	SMSSender string
-	Verify    *sms.Config
+	// ActivationSink returns activation links for .test recipients instead of mailing them
+	// (KYIDENTITY_ACTIVATION_SINK=test-recipients). Staging and e2e builds only.
+	ActivationSink bool
+	Verify         *sms.Config
 	// DomainResolver is KYIDENTITY_DOMAIN_RESOLVER, the host:port of the validating DNS
 	// resolver custom-domain proofs use (multi-tenant only). Empty means no proof can pass.
 	DomainResolver string
@@ -306,6 +309,10 @@ func Load() (*Config, error) {
 		return nil, errors.New("this is a hosted build: KYIDENTITY_ISSUER_URL must be https://" + strings.Join(hostedIssuerHosts, " or https://"))
 	}
 	smsSender, err := loadSMSSender(issuer)
+	if err != nil {
+		return nil, err
+	}
+	activationSink, err := loadActivationSink(issuer, HostedBuild, multiTenantBuild)
 	if err != nil {
 		return nil, err
 	}
@@ -581,6 +588,7 @@ func Load() (*Config, error) {
 		HostedSMTP:                 hostedSMTP,
 		Email:                      email,
 		SMSSender:                  smsSender,
+		ActivationSink:             activationSink,
 		Verify:                     verify,
 		DomainResolver:             domainResolver,
 	}, nil
@@ -976,4 +984,32 @@ func loadSMSSender(issuer *url.URL) (string, error) {
 	default:
 		return "", errors.New(`KYIDENTITY_SMS_SENDER must be empty, "sink" or "twilio"`)
 	}
+}
+
+// ActivationSinkEnv switches the activation-link sink on, with ActivationSinkValue.
+const (
+	ActivationSinkEnv   = "KYIDENTITY_ACTIVATION_SINK"
+	ActivationSinkValue = "test-recipients"
+	stagingIssuerHost   = "id.staging.krotri.app"
+)
+
+// loadActivationSink reads KYIDENTITY_ACTIVATION_SINK. It starts only for the hosted
+// build at exactly the staging issuer, or the end-to-end build at a .test issuer; every
+// other build or issuer, production included, refuses to start.
+func loadActivationSink(issuer *url.URL, hosted, multiTenant bool) (bool, error) {
+	v := os.Getenv(ActivationSinkEnv)
+	if v == "" {
+		return false, nil
+	}
+	if v != ActivationSinkValue {
+		return false, errors.New(ActivationSinkEnv + ` must be empty or "` + ActivationSinkValue + `"`)
+	}
+	host := strings.ToLower(issuer.Hostname())
+	switch {
+	case hosted && host == stagingIssuerHost && hostedIssuer(issuer):
+		return true, nil
+	case !hosted && multiTenant && strings.HasSuffix(host, ".test"):
+		return true, nil
+	}
+	return false, errors.New(ActivationSinkEnv + " is for the staging cell (hosted build, " + stagingIssuerHost + ") and .test end-to-end builds only")
 }
