@@ -361,6 +361,24 @@ func TestWrapperRevokeSignsOutOtherSessions(t *testing.T) {
 		if (s == nil) != tc.signOut {
 			t.Fatalf("%q: other session alive=%v, want signed out=%v", tc.tenancy, s != nil, tc.signOut)
 		}
+		if tc.signOut {
+			// A passkey wrapper's revocation leaves the other sessions alone.
+			prf := uuid.NewString()
+			add := p.do("POST", keyringPath+"/wrappers", map[string]any{"keyring_version": p.ring,
+				"wrapper": map[string]string{"id": prf, "kind": "prf", "sealed": p.sealed, "credential_id": kb64('p', 16)}},
+				[2]string{StepUpHeader, p.f.grant(t, "POST "+keyringPath+"/wrappers")})
+			if add.Code != 204 {
+				t.Fatalf("add prf wrapper: %d %s", add.Code, add.Body.String())
+			}
+			keep := newSession(t, p.f.store, p.f.user, timeIn(24))
+			if w := p.do("DELETE", keyringPath+"/wrappers/"+prf, nil,
+				[2]string{StepUpHeader, p.f.grant(t, "DELETE "+keyringPath+"/wrappers/"+prf)}); w.Code != 204 {
+				t.Fatalf("revoke prf wrapper: %d", w.Code)
+			}
+			if s, _ := p.f.store.GetSessionByTokenHash(crypto.HashSHA256(keep), 24*time.Hour); s == nil {
+				t.Fatal("revoking a passkey wrapper signed out another session")
+			}
+		}
 		cleanup()
 	}
 }

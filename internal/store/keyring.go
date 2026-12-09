@@ -257,19 +257,23 @@ func (o *OrgStore) AddKeyringWrapper(p KeyringSession, version string, w Keyring
 	})
 }
 
-// RevokeKeyringWrapper deletes a wrapper. With signOutOthers (hosted) it also ends every
+// RevokeKeyringWrapper deletes a wrapper. With signOutOthers (hosted) and a device wrapper it also ends every
 // other session of the user, with back-channel logout, in the same transaction: a lost
 // browser's cached app keys are wiped at each app, not just its wrapper.
 func (o *OrgStore) RevokeKeyringWrapper(p KeyringSession, id string, signOutOthers bool, grant KeyringGrant, audit *AuditEvent) error {
 	return o.keyringTx(p, &grant, audit, func(tx *sql.Tx, now time.Time) error {
-		res, err := tx.Exec(`DELETE FROM keyring_wrappers WHERE org_id=? AND user_id=? AND id=? AND kind<>'recovery'`, o.org, p.UserID, id)
-		if err := keyringAffected(res, err, sql.ErrNoRows); err != nil || !signOutOthers {
+		var kind string
+		if err := tx.QueryRow(`DELETE FROM keyring_wrappers WHERE org_id=? AND user_id=? AND id=? AND kind<>'recovery' RETURNING kind`, o.org, p.UserID, id).Scan(&kind); err != nil {
 			return err
+		}
+		// Only a trusted browser's device wrapper ends the other sessions (§5.4); a passkey does not.
+		if !signOutOthers || kind != "device" {
+			return nil
 		}
 		if _, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, p.UserID, p.SessionID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, p.UserID, p.SessionID)
+		_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, p.UserID, p.SessionID)
 		return err
 	})
 }
