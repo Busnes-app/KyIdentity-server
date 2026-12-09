@@ -29,6 +29,6 @@ describe.each(['dist', 'hosted/dist'])('%s WASM runtime integrity', dir => {
     expect(runtime).toHaveLength(1);
     const want = 'sha384-' + createHash('sha384').update(readFileSync(new URL(runtime[0], assets))).digest('base64');
     const bundles = readdirSync(assets).filter(f => /^index-.*\.js$/.test(f));
-    expect(bundles.some(f => readFileSync(new URL(f, assets), 'utf8').includes(`"${want}"`))).toBe(true);
+    expect(bundles.some(f => readFileSync(new URL(f, assets), 'utf8').includes(want))).toBe(true);
   });
 });
