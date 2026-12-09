@@ -20,6 +20,7 @@ type OAuthHandler struct {
 	audit       *audit.Logger
 	middleware  *MiddlewareManager
 	discovery   oauth.OIDCConfiguration
+	multiTenant bool // hosted: provision-app exists
 }
 
 func NewOAuthHandler(s *store.Store, oauthEngine *oauth.Engine, audit *audit.Logger, mm *MiddlewareManager) *OAuthHandler {
@@ -239,8 +240,10 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	code, err := h.oauthEngine.CreateAuthorizationCodeForInteraction(
-		clientID, session.ID, redirectURI, grantedScope, codeChallenge, codeChallengeMethod, nonce, requirements, interactionHash)
+	// A keyring_pk flow that skips the handoff page (no keyring for this account) still
+	// gets the claim, never delivered.
+	code, err := h.oauthEngine.CreateKeyringAuthorizationCode(
+		clientID, session.ID, redirectURI, grantedScope, codeChallenge, codeChallengeMethod, nonce, requirements, interactionHash, store.KeyringClaim{Handoff: keyringPK != ""})
 	if err != nil {
 		if errors.Is(err, store.ErrAppAuthentication) || errors.Is(err, store.ErrAuthorizationInteraction) {
 			redirectError(w, r, redirectURI, state, "login_required", "Application requirements changed; restart sign-in")

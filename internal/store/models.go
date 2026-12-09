@@ -257,11 +257,12 @@ type OAuthClient struct {
 }
 
 type AuthorizationCode struct {
-	AuthenticationAppID          string     `json:"-"`
-	AuthenticationPolicyRevision int        `json:"-"`
-	RoleRevision                 int        `json:"-"`
-	InteractionHash              string     `json:"-"`
-	AuthenticationExpiresAt      *time.Time `json:"-"`
+	AuthenticationAppID          string       `json:"-"`
+	AuthenticationPolicyRevision int          `json:"-"`
+	RoleRevision                 int          `json:"-"`
+	InteractionHash              string       `json:"-"`
+	Keyring                      KeyringClaim `json:"-"`
+	AuthenticationExpiresAt      *time.Time   `json:"-"`
 	AuthenticationEvidence
 	SessionID           string     `json:"-"`
 	ID                  string     `json:"id"`

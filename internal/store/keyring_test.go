@@ -206,7 +206,7 @@ func TestKeyringTransferSingleClaimExpiryRevocationAndRestore(t *testing.T) {
 
 	id = request()
 	approve(id)
-	if err := o.RevokeKeyringWrapper(sender, device.ID, keyringTestGrant(t, s, sender, "revoke"), nil); err != nil {
+	if err := o.RevokeKeyringWrapper(sender, device.ID, false, keyringTestGrant(t, s, sender, "revoke"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := o.ClaimKeyringTransfer(receiver, id, nil); !errors.Is(err, sql.ErrNoRows) {

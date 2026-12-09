@@ -108,7 +108,7 @@ func TestPerClientSigningAlgAndDiscovery(t *testing.T) {
 	ev := store.AuthenticationEvidence{PrimaryAuthenticatedAt: &now}
 
 	// Third-party client gets RS256 tokens + RS256 logout token.
-	rsResp, err := eng.tokenResponse(u, rsClient.ID, sess.ID, "openid profile email", ev, "n1", "jti-rs", exp, now)
+	rsResp, err := eng.tokenResponse(u, rsClient.ID, sess.ID, "openid profile email", ev, "n1", "jti-rs", exp, now, nil)
 	if err != nil {
 		t.Fatalf("tokenResponse(RS256): %v", err)
 	}
@@ -127,7 +127,7 @@ func TestPerClientSigningAlgAndDiscovery(t *testing.T) {
 	}
 
 	// PQ Ky client gets ML-DSA-65 tokens + ML-DSA-65 logout token, verifiable using JWKS AKP pubkey.
-	pqResp, err := eng.tokenResponse(u, pqClient.ID, sess.ID, "openid profile email", ev, "n2", "jti-pq", exp, now)
+	pqResp, err := eng.tokenResponse(u, pqClient.ID, sess.ID, "openid profile email", ev, "n2", "jti-pq", exp, now, nil)
 	if err != nil {
 		t.Fatalf("tokenResponse(ML-DSA-65): %v", err)
 	}
@@ -177,7 +177,7 @@ func TestPerClientSigningAlgAndDiscovery(t *testing.T) {
 		t.Fatalf("LoadOrCreateRSAKey: %v", err)
 	}
 	rsaOnlyEng := NewEngine(s, rsaOnlyKM, "https://id.example.com")
-	if _, err := rsaOnlyEng.tokenResponse(u, pqClient.ID, sess.ID, "openid", ev, "n3", "jti-fail", exp, now); err == nil {
+	if _, err := rsaOnlyEng.tokenResponse(u, pqClient.ID, sess.ID, "openid", ev, "n3", "jti-fail", exp, now, nil); err == nil {
 		t.Fatal("RSA-only engine must refuse to issue tokens for ML-DSA-65 client instead of downgrading to RS256")
 	}
 }

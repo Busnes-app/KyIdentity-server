@@ -42,6 +42,7 @@ export const ringPaths = {
   transfer: (id: string) => base + '/transfers/' + id,
   handoff: (id: string) => base + '/handoff/' + encodeURIComponent(id),
   handoffComplete: (id: string) => base + '/handoff/' + encodeURIComponent(id) + '/complete',
+  handoffProvision: (id: string) => base + '/handoff/' + encodeURIComponent(id) + '/provision-app',
 };
 
 function field(value: unknown, name: string) {
@@ -147,12 +148,21 @@ export function loadHandoff(id: string) {
   });
 }
 
-export function completeHandoff(id: string) {
+// The capability proves this browser holds an active device wrapper; the server, not the
+// browser, decides from it whether the key was delivered.
+export function completeHandoff(id: string, capability?: string) {
   return apiJson(ringPaths.handoffComplete(id), (value): KeyringHandoffCompletion => ({
     redirect_uri: field(value, 'redirect_uri'),
     code: field(value, 'code'),
     state: field(value, 'state'),
-  }), { method: 'POST' });
+  }), { method: 'POST', headers: capability ? { 'X-Ky-Keyring-Device': capability } : undefined });
+}
+
+/** Creates the app's first key (v1) with no prompt. 403: no proof of delivery; 409: a key or revoked slot exists. */
+export function provisionApp(id: string, payload: KeyringAppKey & Pick<RingContext, 'keyring_version'>, capability: string) {
+  return apiRequest(ringPaths.handoffProvision(id), {
+    method: 'POST', body: JSON.stringify(payload), headers: { 'X-Ky-Keyring-Device': capability },
+  });
 }
 
 export function cancelHandoff(id: string) {

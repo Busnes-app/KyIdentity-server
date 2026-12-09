@@ -8,6 +8,7 @@ import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
 import { createPasskey, getPasskeyAssertion, isPasskeySupported } from '../webauthn';
 import { AuthFrame, AuthHeadingContext } from './AuthFrame';
+import { CodeNotVerified } from './CodeNotVerified';
 import { AccountLinkView } from './AccountLinkView';
 import { downloadKit } from './Keyring';
 import { brandLine, names, profile, suite } from '../brand';
@@ -41,6 +42,7 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
       {grant && !registered
         ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />
         : <AuthFrame>
+          <CodeNotVerified />
           {view === 'checking' && <p role="status">Checking your setup…</p>}
           {view === 'unavailable' && (
             <div className="ky-auth-step">

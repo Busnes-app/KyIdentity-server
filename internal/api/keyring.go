@@ -269,7 +269,7 @@ func (h keyringHandler) getWrapper(w http.ResponseWriter, r *http.Request, a key
 func (h keyringHandler) revokeWrapper(w http.ResponseWriter, r *http.Request, a keyringAccount) {
 	id := r.PathValue("id")
 	p := h.audit(r, "wrapper_revoked", id)
-	keyringWritten(w, p, a.org.RevokeKeyringWrapper(a.login, id, a.grant, p.Row))
+	keyringWritten(w, p, a.org.RevokeKeyringWrapper(a.login, id, h.s.cfg.Tenancy == "multi", a.grant, p.Row))
 }
 
 func (h keyringHandler) rotateRecovery(w http.ResponseWriter, r *http.Request, a keyringAccount) {
@@ -307,6 +307,12 @@ func (h keyringHandler) putApp(w http.ResponseWriter, r *http.Request, a keyring
 	if !keyringID(body.Ring) || body.Version < 1 || body.Version > 2147483647 || body.Sealed == nil ||
 		(*body.Sealed != "" && keyringBase64(*body.Sealed, 60, 60) == nil) {
 		keyringInvalid(w)
+		return
+	}
+	// Nothing re-wraps stored app envelopes when key_version rises, so hosted rotation is off;
+	// revoking (empty sealed) stays allowed.
+	if h.s.cfg.Tenancy == "multi" && body.Version > 1 && *body.Sealed != "" {
+		keyringError(w, store.ErrKeyringConflict)
 		return
 	}
 	client := r.PathValue("client")

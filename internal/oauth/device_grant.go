@@ -267,7 +267,7 @@ func (e *Engine) PollDeviceCode(raw, clientID, ip, userAgent string) (*TokenResp
 		return nil, d, err
 	}
 	d.SessionID = sess.ID
-	resp, err := e.tokenResponse(user, clientID, sess.ID, d.Scope, d.AuthenticationEvidence, "", access.JTI, exp, now)
+	resp, err := e.tokenResponse(user, clientID, sess.ID, d.Scope, d.AuthenticationEvidence, "", access.JTI, exp, now, nil)
 	if err != nil {
 		return nil, d, fmt.Errorf("device grant tokens: %w", err)
 	}
