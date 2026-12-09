@@ -20,6 +20,8 @@ export function loadPQ(): Promise<PQ> {
     await new Promise<void>((resolve, reject) => {
       const script = document.createElement('script');
       script.src = runtimeURL;
+      // Integrity-Policy blocks a script without a matching hash.
+      if (__PQ_RUNTIME_SRI__) { script.integrity = __PQ_RUNTIME_SRI__; script.crossOrigin = 'anonymous'; }
       script.onload = () => resolve();
       script.onerror = () => reject(new Error('Could not load keyring cryptography. Reload and try again.'));
       document.head.append(script);

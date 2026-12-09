@@ -257,10 +257,20 @@ func (o *OrgStore) AddKeyringWrapper(p KeyringSession, version string, w Keyring
 	})
 }
 
-func (o *OrgStore) RevokeKeyringWrapper(p KeyringSession, id string, grant KeyringGrant, audit *AuditEvent) error {
-	return o.keyringTx(p, &grant, audit, func(tx *sql.Tx, _ time.Time) error {
+// RevokeKeyringWrapper deletes a wrapper. With signOutOthers (hosted) it also ends every
+// other session of the user, with back-channel logout, in the same transaction: a lost
+// browser's cached app keys are wiped at each app, not just its wrapper.
+func (o *OrgStore) RevokeKeyringWrapper(p KeyringSession, id string, signOutOthers bool, grant KeyringGrant, audit *AuditEvent) error {
+	return o.keyringTx(p, &grant, audit, func(tx *sql.Tx, now time.Time) error {
 		res, err := tx.Exec(`DELETE FROM keyring_wrappers WHERE org_id=? AND user_id=? AND id=? AND kind<>'recovery'`, o.org, p.UserID, id)
-		return keyringAffected(res, err, sql.ErrNoRows)
+		if err := keyringAffected(res, err, sql.ErrNoRows); err != nil || !signOutOthers {
+			return err
+		}
+		if _, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, p.UserID, p.SessionID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, p.UserID, p.SessionID)
+		return err
 	})
 }
 

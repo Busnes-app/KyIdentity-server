@@ -208,6 +208,7 @@ func (s *Server) routes() *http.ServeMux {
 	scimH := NewSCIMHandler(s.store, s.audit, s.middleware, s.cfg.IssuerURL)
 	sessH := NewSessionHandler(s.store, s.audit, s.middleware)
 	oauthH := NewOAuthHandler(s.store, s.oauthEngine, s.audit, s.middleware)
+	oauthH.multiTenant = s.cfg.Tenancy == "multi"
 	backupH := newBackupHandler(s.cfg, s.store, s.audit, s.middleware, s.work)
 	webauthnH := NewWebAuthnHandler(s.store, s.audit, s.mfaEngine, s.middleware, s.cfg.RPID, s.cfg.Origin)
 
@@ -347,6 +348,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/auth/authorization/cancel", s.middleware.RateLimit("authorization_cancel", 20, 1)(http.HandlerFunc(oauthH.CancelInteraction)))
 	mux.Handle("GET /api/user/keyring/handoff/{id}", authM(s.middleware.RateLimit("keyring_handoff_read", 60, 2)(http.HandlerFunc(oauthH.KeyringHandoffDetails))))
 	mux.Handle("POST /api/user/keyring/handoff/{id}/complete", authM(s.middleware.RateLimit("keyring_handoff_write", 30, 0.5)(http.HandlerFunc(oauthH.KeyringHandoffComplete))))
+	mux.Handle("POST /api/user/keyring/handoff/{id}/provision-app", authM(s.middleware.RateLimit("keyring_handoff_provision", 30, 0.5)(http.HandlerFunc(oauthH.KeyringHandoffProvisionApp))))
 	mux.Handle("DELETE /api/user/keyring/handoff/{id}", authM(s.middleware.RateLimit("keyring_handoff_write", 30, 0.5)(http.HandlerFunc(oauthH.KeyringHandoffCancel))))
 	mux.Handle("GET /oauth/authorize", s.middleware.OptionalAuth(http.HandlerFunc(oauthH.Authorize)))
 	mux.Handle("GET /oauth/logout", s.middleware.OptionalAuth(s.middleware.RateLimit("oauth_logout", 30, 1.0)(http.HandlerFunc(oauthH.EndSession))))

@@ -43,8 +43,11 @@ data is the UTF-8 encoding of the compact JSON array below (ECMAScript
 - A device holds a non-extractable HKDF key in that browser's IndexedDB and an
   independent random 32-byte device access capability. Send the capability as
   `X-Ky-Keyring-Device` only for its own envelope fetch or transfer approval.
-  Register SHA-256 of the UTF-8 encoded capability in lowercase hex as `device_hash`. A capability grants
-  delivery of ciphertext only, in combination with the correct user session.
+  Register SHA-256 of the UTF-8 encoded capability in lowercase hex as `device_hash`. The capability is also
+  sent on `POST /api/user/keyring/handoff/{id}/complete` and `.../provision-app`. In combination with the
+  correct user session it grants delivery of ciphertext, authorizes the `provision-app` insert of an app's
+  first key, and lets the server set `delivered` in the ID token's `keyring_handoff` claim (hosted only).
+  It never reads or writes the device secret.
 - The printable recovery key is `KYR1-` followed by 64 uppercase hex digits
   grouped in eight groups of eight. The browser requires confirmation of the
   key before initialization or rotation. Rotation changes only this wrapper.

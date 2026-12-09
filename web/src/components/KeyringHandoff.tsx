@@ -11,15 +11,19 @@ import { createKeyringDevice, findKeyringDevice, forgetKeyringDevice } from '../
 import { getKeyringPasskey, keyringPRFAvailable } from '../keyringPRF';
 import {
   cancelHandoff, claimTransfer, completeHandoff, credentialBytes, fetchWrapper,
-  finishHandoff, loadHandoff, restartURL, ringPaths, saveAppKey, writeRing,
+  finishHandoff, loadHandoff, provisionApp, restartURL, ringPaths, saveAppKey, writeRing,
 } from '../keyringAPI';
 import type { KeyringHandoffCompletion, KeyringHandoffDetails, WrapperInfo } from '../keyringAPI';
 import type { User } from '../types';
 import { AuthFrame } from './AuthFrame';
 import { isCancelled, useStepUp } from './StepUpPrompt';
-import { names } from '../brand';
+import { names, profile } from '../brand';
+import { CodeNotVerified } from './CodeNotVerified';
 
-type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'redirecting' | 'retry' | 'restart' | 'fatal';
+type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'redirecting' | 'retry' | 'restart' | 'fatal';
+
+// Hosted builds create each app's first key silently and never rotate it (see docs/KEYRING.md).
+const hosted = profile === 'krotri';
 
 function ringContextFrom(details: KeyringHandoffDetails, versionOverride?: string): RingContext {
   return {
@@ -86,6 +90,8 @@ export function KeyringHandoff({ user }: { user: User }) {
   const setupRootRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const setupRecoveryRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const transferRef = useRef<PendingTransfer | null>(null);
+  // This browser's device capability, once a device wrapper unlocked or was created here.
+  const capabilityRef = useRef<string | undefined>(undefined);
   transferRef.current = pendingTransfer;
   const stepUp = useStepUp();
 
@@ -133,7 +139,7 @@ export function KeyringHandoff({ user }: { user: User }) {
   // material and leaves a stage with working controls (see HandoffRecovery).
   const finish = async (build: (done: KeyringHandoffCompletion) => Promise<string> | string) => {
     setStage('redirecting');
-    const outcome = await finishHandoff(() => completeHandoff(interaction), build);
+    const outcome = await finishHandoff(() => completeHandoff(interaction, capabilityRef.current), build);
     clearSecrets();
     if (outcome.kind === 'redirect') {
       window.location.replace(outcome.target);
@@ -146,8 +152,46 @@ export function KeyringHandoff({ user }: { user: User }) {
     setStage(outcome.kind);
   };
 
+  // Hosted first open: create v1 with the device capability and no prompt. False means the
+  // server wants proof it did not get (403/404): fall back to the step-up screen.
+  const autoProvision = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>, context: RingContext) => {
+    const capability = capabilityRef.current;
+    if (!hosted || !capability) return false;
+    const wrapped = await newWrappedAppKey({ context, client: current.client_id, version: 1 }, root);
+    try {
+      await provisionApp(interaction, { keyring_version: context.keyring_version, key_version: 1, sealed: wrapped.sealed }, capability);
+    } catch (err) {
+      wrapped.subkey.fill(0);
+      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) return false;
+      if (err instanceof ApiError && err.status === 409) {
+        // A key was committed meanwhile, or the slot is revoked: read it once, never retry.
+        const fresh = await loadHandoff(interaction);
+        if (fresh.app_key && fresh.app_key.sealed !== '') {
+          const subkey = await unwrapAppKey({ context, client: fresh.client_id, version: fresh.app_key.key_version }, root, fresh.app_key.sealed);
+          root.fill(0);
+          await finishWithSubkey(fresh, context, fresh.app_key.key_version, subkey);
+        } else {
+          root.fill(0);
+          setStage('locked');
+        }
+        return true;
+      }
+      throw err;
+    }
+    root.fill(0);
+    await finishWithSubkey(current, context, 1, wrapped.subkey);
+    return true;
+  };
+
   const deliverOrProvision = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>, context: RingContext) => {
     const appKey = current.app_key;
+    // A revoked slot is permanently locked at launch: no re-provision, no rotation.
+    if (hosted && appKey && appKey.sealed === '') {
+      root.fill(0);
+      setStage('locked');
+      return;
+    }
+    if (!appKey && await autoProvision(current, root, context)) return;
     if (appKey && appKey.sealed !== '') {
       let subkey: Uint8Array<ArrayBuffer>;
       try {
@@ -193,6 +237,7 @@ export function KeyringHandoff({ user }: { user: User }) {
           if (info) {
             try {
               const sealed = await fetchWrapper(info, local.capability);
+              capabilityRef.current = local.capability;
               const root = await unwrapRoot({ context, id: info.id, kind: 'device' }, local.secret, sealed);
               if (!active) { root.fill(0); return; }
               await deliverOrProvision(loaded, root, context);
@@ -240,11 +285,13 @@ export function KeyringHandoff({ user }: { user: User }) {
     if (!trustBrowser) return;
     try {
       const created = await createKeyringDevice(context, root);
+      capabilityRef.current = created.device.capability;
       try {
         const token = await stepUp.requestGrant(`Trust this browser for ${user.username}'s suite keyring`, `POST ${ringPaths.wrappers}`);
         await writeRing(ringPaths.wrappers, 'POST', { keyring_version: context.keyring_version, wrapper: created.wrapper }, token);
       } catch (err) {
         await forgetKeyringDevice(created.device.id).catch(() => {});
+        capabilityRef.current = undefined;
         if (!isCancelled(err)) throw err;
       }
     } catch (err) {
@@ -454,6 +501,7 @@ export function KeyringHandoff({ user }: { user: User }) {
   return <AuthFrame>
     {stepUp.stepUpPrompt}
     <h2>{details ? `Continue to ${details.app_name}` : 'Suite keyring'}</h2>
+    <CodeNotVerified />
 
     {error && <div className="alert-box error" role="alert"><p>{error}</p></div>}
 
@@ -463,6 +511,16 @@ export function KeyringHandoff({ user }: { user: User }) {
 
     {(stage === 'retry' || stage === 'restart' || stage === 'fatal') && (
       <HandoffRecovery stage={stage === 'retry' ? 'retry' : 'restart'} busy={busy} restart={restart} onRetry={retry} onCancel={handleCancel} />
+    )}
+
+    {stage === 'locked' && details && (
+      <>
+        <p><strong>{details.app_name}</strong> is locked: its encryption key was revoked and cannot be replaced.</p>
+        <div className="action-row" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={continueWithoutKey}>Continue without encryption key</button>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={handleCancel}>Cancel sign-in</button>
+        </div>
+      </>
     )}
 
     {stage === 'provision_app' && details && (

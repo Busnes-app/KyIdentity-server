@@ -13,6 +13,7 @@ import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names } from '../brand';
+import { CodeNotVerified } from './CodeNotVerified';
 
 type Kit = { kind: 'setup' | 'rotate'; code: string };
 type LocalDevice = Awaited<ReturnType<typeof findKeyringDevice>>;
@@ -305,6 +306,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
   return <div className="settings-page security-page">
     <div className="settings-section">
       <div className="section-header"><div className="section-title-wrap"><h2>Suite keyring</h2></div></div>
+      <CodeNotVerified />
       {feedback}
       {notice && <p role="status" className="alert-box">{notice}</p>}
       {!ring && !error && <p role="status">Loading keyring…</p>}
@@ -395,6 +397,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
     {revoke && <Modal title={revoke.kind === 'prf' ? 'Revoke keyring passkey' : 'Revoke trusted browser'} onClose={() => { if (!busy) setRevoke(undefined); }}>
       <div className="modal-body">
         <p>{names.account} will stop delivering this wrapper. Use another trusted browser or your Emergency Kit to regain access.</p>
+        {revoke.kind === 'device' && <p>Revoking a trusted browser also signs out every other browser session, including this account in your apps. Sign in again where you need it.</p>}
         {feedback}
         <div className="modal-footer"><button type="button" className="primary-btn danger" disabled={busy} onClick={() => void run(() => revokeWrapper(revoke))}>Revoke access</button></div>
       </div>

@@ -300,6 +300,9 @@ func (m *MiddlewareManager) SecurityHeaders(next http.Handler) http.Handler {
 		// avoids making the server an SSRF proxy or permitting active external content.
 		csp := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
 		w.Header().Set("Content-Security-Policy", csp)
+		// Pages that handle keys must not run a script whose bytes differ from its index.html
+		// integrity hash (Vite SRI); until KyVerify this limits a tampered bundle, it does not detect one.
+		w.Header().Set("Integrity-Policy", "blocked-destinations=(script)")
 
 		next.ServeHTTP(w, r)
 	})

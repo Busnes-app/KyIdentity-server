@@ -1266,3 +1266,17 @@ func TestForwardedHeaderLinesAreReadAsOneChain(t *testing.T) {
 		t.Errorf("ClientIP = %q, want 203.0.113.8 from the edge's own line", got)
 	}
 }
+
+// Pages that handle keys refuse a script without its integrity hash.
+func TestIntegrityPolicyBlocksUnhashedScripts(t *testing.T) {
+	t.Parallel()
+	srv, _, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	for _, path := range []string{"/keyring-handoff", "/onboarding", "/api/auth/me"} {
+		rec := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := rec.Header().Get("Integrity-Policy"); got != "blocked-destinations=(script)" {
+			t.Fatalf("%s Integrity-Policy=%q", path, got)
+		}
+	}
+}

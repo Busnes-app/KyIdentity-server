@@ -3,7 +3,8 @@ import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, fetchCSRF } from '../api';
-import { cancelHandoff, finishHandoff } from '../keyringAPI';
+import { cancelHandoff, completeHandoff, finishHandoff, provisionApp } from '../keyringAPI';
+import { CodeNotVerified } from './CodeNotVerified';
 import { buildHandoffErrorURL } from '../keyringCrypto';
 import { HandoffRecovery } from './KeyringHandoff';
 
@@ -86,5 +87,29 @@ describe('keyring handoff completion failures', () => {
     expect(init.method).toBe('DELETE');
     const target = new URL(buildHandoffErrorURL(cancelled.redirect_uri, cancelled.state, 'access_denied', 'cancelled'));
     expect(target.searchParams.get('error')).toBe('access_denied');
+  });
+
+  it('sends the device capability on complete and provision-app, and only there', async () => {
+    const fetch = vi.fn((path: string) => Promise.resolve(new Response(JSON.stringify(
+      path === '/api/auth/csrf' ? { csrfToken: 'csrf' } : done,
+    ), { status: 200 })));
+    vi.stubGlobal('fetch', fetch);
+    await fetchCSRF(true);
+    fetch.mockClear();
+
+    await completeHandoff('ix-1', 'cap');
+    await completeHandoff('ix-1');
+    await provisionApp('ix-1', { keyring_version: 'r', key_version: 1, sealed: 's' }, 'cap');
+    const calls = fetch.mock.calls as unknown as [string, RequestInit][];
+    const header = (i: number) => new Headers(calls[i][1].headers).get('X-Ky-Keyring-Device');
+    expect(calls.map(c => c[0])).toEqual([
+      '/api/user/keyring/handoff/ix-1/complete', '/api/user/keyring/handoff/ix-1/complete', '/api/user/keyring/handoff/ix-1/provision-app',
+    ]);
+    expect([header(0), header(1), header(2)]).toEqual(['cap', null, 'cap']);
+    expect(JSON.parse(String(calls[2][1].body))).toEqual({ keyring_version: 'r', key_version: 1, sealed: 's' });
+  });
+
+  it('every key page shows the unverified-code notice', () => {
+    expect(renderToStaticMarkup(CodeNotVerified())).toBe('<p class="alert-box" role="note">Code not verified: you&#x27;re trusting Ky&#x27;s server for this page.</p>');
   });
 });

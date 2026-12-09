@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -55,6 +56,18 @@ func exportScope(scope string) string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// keyringClaims is the keyring_handoff ID-token claim for a code issued by a keyring
+// handoff, in multi-tenant mode only: a single-tenant token never changes. delivered
+// came from the server's own evidence check when the code was issued.
+func (e *Engine) keyringClaims(user *store.User, k store.KeyringClaim) map[string]any {
+	if !e.multiTenant || !k.Handoff {
+		return nil
+	}
+	return map[string]any{"keyring_handoff": map[string]any{
+		"org_id": user.Org().String(), "keyring_version": k.Version, "key_version": k.KeyVersion, "delivered": k.Delivered,
+	}}
 }
 
 // SetMultiTenant turns on the org_id claim. Call it before serving.
@@ -240,6 +253,12 @@ func (e *Engine) CreateAuthorizationCodeWithNonce(clientID, sessionID, redirectU
 }
 
 func (e *Engine) CreateAuthorizationCodeForInteraction(clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string) (string, error) {
+	return e.CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce, requirements, interactionHash, store.KeyringClaim{})
+}
+
+// CreateKeyringAuthorizationCode is CreateAuthorizationCodeForInteraction for a keyring
+// handoff: the code remembers the server-derived claim its ID token will carry.
+func (e *Engine) CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string, keyring store.KeyringClaim) (string, error) {
 	client, err := e.store.GetOAuthClientByID(clientID)
 	if err != nil {
 		return "", err
@@ -296,6 +315,7 @@ func (e *Engine) CreateAuthorizationCodeForInteraction(clientID, sessionID, redi
 		CodeChallenge:          challenge,
 		CodeChallengeMethod:    method,
 		Nonce:                  nonce,
+		Keyring:                keyring,
 		ExpiresAt:              time.Now().UTC().Add(AuthorizationCodeTTL),
 	}
 	if requirements.MaxAge != nil {
@@ -449,7 +469,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 	if err := e.store.RecordIssuedToken(issued); err != nil {
 		return nil, fmt.Errorf("failed to record issued token: %w", err)
 	}
-	resp, err := e.tokenResponse(user, clientID, authCode.SessionID, authCode.Scope, authCode.AuthenticationEvidence, authCode.Nonce, accessJTI, exp, now)
+	resp, err := e.tokenResponse(user, clientID, authCode.SessionID, authCode.Scope, authCode.AuthenticationEvidence, authCode.Nonce, accessJTI, exp, now, e.keyringClaims(user, authCode.Keyring))
 	if err != nil {
 		return nil, err
 	}
@@ -668,7 +688,7 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 
 // tokenResponse signs an access token already registered under accessJTI and, for the
 // openid scope, an ID token describing the login that established sessionID.
-func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time) (*TokenResponse, error) {
+func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, extra ...map[string]any) (*TokenResponse, error) {
 	access := map[string]any{
 		"iss":       e.issuerURL,
 		"sub":       user.ID,
@@ -717,6 +737,9 @@ func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope stri
 			claims["export_only"] = true
 		}
 		addAuthenticationClaims(claims, evidence)
+		for _, more := range extra {
+			maps.Copy(claims, more)
+		}
 		if nonce != "" {
 			claims["nonce"] = nonce
 		}
