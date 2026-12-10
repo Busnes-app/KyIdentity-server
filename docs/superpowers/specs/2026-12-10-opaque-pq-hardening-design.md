@@ -140,6 +140,21 @@ third-party clients.
 
 A compromised seed is removed at once. Pages still pinning it fail closed and reload.
 
+**Replicas.** Every setting here goes into `replicaShared` (`internal/config/replica.go:32-35`),
+so `TestEveryConfigFieldIsClassified` covers it and replicas that disagree refuse to start:
+
+- `KYIDENTITY_OPAQUE_PQ`. One replica on `optional` beside one on `required` would accept the
+  classical form on one and refuse it on the other.
+- `KYIDENTITY_OPAQUE_PQ_ENROL_DAYS`.
+- The hosted KEM key set, compared by its list of `kid`s. The seeds themselves are never
+  compared or logged. Replicas holding different sets would answer `pq_key_unknown` at
+  random.
+
+The hosted seed file is like the other keys under `KYIDENTITY_REPLICATED` (`AGENTS.md:102`):
+it is loaded from outside the data directory and **never generated**. A hosted start with the
+file missing refuses and names the variable to set. The self-hosted key is derived from the
+encryption key, which replicas already share, so it needs no new file.
+
 ### 2.4 Properties that must not get worse
 
 - **Fake records and enumeration.**
@@ -183,10 +198,16 @@ A compromised seed is removed at once. Pages still pinning it fail closed and re
     never uses the classical form.
   - **Step 2 is enforced by the record, not by the form of the request.** Once a record has
     a `pq_public_key`, or once the enrolment deadline has passed (§3.3), a classical
-    `login/finish` or `step-up/finish` fails with `invalid_credentials`, exactly as a wrong
-    password does. The refusal happens at finish, not at start, so `login/start` stays
-    uniform. Under `optional`, the classical form therefore serves only records that have
-    not enrolled yet, and only until the deadline (G14).
+    `login/finish` or `step-up/finish` never signs in. The refusal happens at finish, not at
+    start, so `login/start` stays uniform. Under `optional`, the classical form therefore
+    serves only records that have not enrolled yet, and only until the deadline (G14).
+    - **A wrong or forged KE3** gets `invalid_credentials` and counts as a failed sign-in,
+      as today.
+    - **A KE3 that verifies** gets `400 pq_required`, with no session, MFA token or setup
+      credential. The caller proved the password, so the lockout reservation is handed back
+      as for a proven password (`auth_handlers.go:224`). A stale tab or old script then
+      reloads or updates instead of burning lockout budget. This answer says only that the
+      record is enrolled, and only to a caller who already completed KE3.
 
 ## 3. Step 2: PQ client authentication
 
@@ -266,8 +287,8 @@ G14).
     (`internal/store/legacy_passwords.go:28-30`, `:140`). A restart, a replica or a later
     config change never moves it.
   - **The length:** `KYIDENTITY_OPAQUE_PQ_ENROL_DAYS`, default 90. A value outside 30–180
-    refuses startup, like `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. It goes into the replica
-    config fingerprint, so replicas can't disagree.
+    refuses startup, like `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. Replicas must agree on it
+    (§2.3, "Replicas").
   - **Deadline = anchor + length.** It is set per deployment, and it never starts under
     `optional`. So for hosted, phase 1 (`optional`, §7) doesn't use up the 90 days. The
     clock starts at phase 2.
@@ -373,7 +394,7 @@ the 0.2–1 s Argon2id already in the flow (OPAQUE §2.1). The one-time cost is 
 | Phase | What changes | Who notices |
 |---|---|---|
 | 0 | ky-primitives `SealExport`/`OpenExport` and pqwasm bindings, with vectors | Nobody |
-| 1 | KyIdentity release: step 1 and step 2 code, `KYIDENTITY_OPAQUE_PQ=optional` everywhere (hosted refuses `off` and warns at every start). Hosted and self-hosted bundles send the PQ form. Records start enrolling PQ keys. An enrolled record is refused on the classical form from then on (§2.4). | Nobody. A page loaded before the deploy still works under `optional`. |
+| 1 | KyIdentity release: step 1 and step 2 code, `KYIDENTITY_OPAQUE_PQ=optional` everywhere (hosted refuses `off` and warns at every start). Hosted and self-hosted bundles send the PQ form. Records start enrolling PQ keys. An enrolled record is refused on the classical form from then on (§2.4). | A page loaded before the deploy keeps working until its user's record enrolls through a new page. After that, the old page gets `pq_required` with the right password and needs a reload. Classical scripts get the same once their account has enrolled. |
 | 2 | The first KyIdentity release tagged after PR D merges and a staging Playwright sign-in passes (Q7) compiles hosted's default to `required`, and refuses `optional` on hosted. The first `required` start stores the deadline anchor (§3.3). | A page loaded before the deploy, and any third-party client |
 | 3 | Hosted deadline: records without a PQ key need a reset | Users who didn't sign in within 90 days |
 | 4 | Self-hosted default becomes `required` one release later; its first `required` start stores that install's anchor. `optional` stays available for one more release as an escape hatch, but enrolled records are refused on the classical form throughout (§2.4). | Self-hosters with scripts using bare OPAQUE |
@@ -421,9 +442,10 @@ and passes with it.
 | G11 | The registration proof is checked, and the key is stored in the record's transaction | A registration with a bad proof is stored, or a record lands without its key |
 | G12 | The client fails closed: no `frame2`, or a `kid` mismatch, is an error, never a classical retry | A web test sees a classical `login/start` after a stripped answer |
 | G13 | The session key mix: both sides equal, different from the bare OPAQUE key | The Go client and server keys match the bare key |
-| G14 | Step 2 follows the record: under `optional`, a classical `login/finish` or `step-up/finish` on an enrolled record, or on any record after the deadline, is `invalid_credentials` | With `optional`, one PQ sign-in enrols a key, then a classical start and finish with the right password signs in |
+| G14 | Step 2 follows the record: under `optional`, a classical `login/finish` or `step-up/finish` on an enrolled record, or on any record after the deadline, never signs in. It is `pq_required` (attempt released) when KE3 verifies, otherwise `invalid_credentials` | With `optional`, one PQ sign-in enrols a key, then a classical start and finish with the right password signs in, or a wrong KE3 gets `pq_required` |
 | G15 | The hosted build refuses `off`, warns under `optional`, and from phase 2 refuses `optional` | A `kyhosted` config test loads with `KYIDENTITY_OPAQUE_PQ=off`, or the unset default differs from §2.4 |
 | G16 | The deadline anchor is written once, at the first `required` start, and never moves | A restart, a second replica or a changed setting moves the stored anchor |
+| G17 | Replicas agree on the PQ mode, the enrolment days and the hosted `kid` set, and a hosted replica never generates a KEM seed | Two replicas with different modes or `kid` sets both start, or a replicated hosted start without the seed file mints one |
 
 **Downgrade-refusal tests** are G1, G2, G4, G12, G14 and G15, on SQLite and PostgreSQL, together with
 the cross-implementation test (OPAQUE §2.3) run through the PQ layer.
@@ -435,7 +457,7 @@ Each PR is off the default branch, with at most two layers.
 | PR | Repo | Content | Size |
 |---|---|---|---|
 | A | ky-primitives | `xwing.SealExport`/`OpenExport` (Go `crypto/hpke` `Export`), pqwasm bindings, vectors | ~150 lines |
-| B | KyIdentity-server | Step 1: frames, KEM keyring (hosted key file, self-hosted derived key, `pq-key` route), `KYIDENTITY_OPAQUE_PQ` with the hosted startup rules, Worker and Go client, G1–G5, G10, G12, G13, G15, vectors | ~1,100 lines |
+| B | KyIdentity-server | Step 1: frames, KEM keyring (hosted key file, self-hosted derived key, `pq-key` route), `KYIDENTITY_OPAQUE_PQ` with the hosted startup rules and replica classification, Worker and Go client, G1–G5, G10, G12, G13, G15, G17, vectors | ~1,100 lines |
 | C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, enrolment, the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16 | ~850 lines |
 | D | ky-cells | Demo kit speaks the PQ layer | ~80 lines |
 
