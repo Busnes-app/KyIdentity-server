@@ -5,7 +5,7 @@ go 1.27.0
 toolchain go1.27.3
 
 require (
-	github.com/Busnes-app/ky-primitives v0.13.2-0.20261202181421-28b56c45b98e
+	github.com/Busnes-app/ky-primitives v0.13.2-0.20261210040157-8f003c11af92
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/bytemare/opaque v0.18.0
 	github.com/fxamacker/cbor/v2 v2.10.0
@@ -16,7 +16,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/nyaruka/phonenumbers/v2 v2.1.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.64.0

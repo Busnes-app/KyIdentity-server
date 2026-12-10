@@ -3,11 +3,13 @@ package api
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 	"github.com/Busnes-app/ky-primitives/xwing"
 )
 
@@ -21,11 +23,12 @@ type xwingWireContext struct {
 func (c xwingWireContext) prefix(kind string) []any {
 	return []any{"ky-keyring/1", kind, c.Issuer, c.Org, c.User, c.Ring}
 }
+
 func wireJSON(t *testing.T, fields []any) []byte {
 	t.Helper()
-	b, err := json.Marshal(fields)
+	b, err := keyringhandoff.MarshalTranscript(fields...)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("keyringhandoff.MarshalTranscript rejected %#v: %v", fields, err)
 	}
 	return b
 }
@@ -56,6 +59,30 @@ func TestKeyringXwingWire(t *testing.T) {
 			Redirect string `json:"redirect_uri"`
 			Nonce    string
 		}
+		NativeSpecialChars struct {
+			Context   xwingWireContext `json:"context"`
+			Seed      string           `json:"seed"`
+			Recipient string           `json:"recipient"`
+			Msg       string           `json:"msg"`
+			AADHex    string           `json:"aad_hex"`
+			InfoHex   string           `json:"info_hex"`
+			Payload   struct {
+				SenderKey string `json:"sender_key"`
+				Sealed    string `json:"sealed"`
+			} `json:"payload"`
+			TamperedSealed string `json:"tampered_sealed"`
+			Handoff        struct {
+				Client   string `json:"client"`
+				Version  int    `json:"version"`
+				Code     string `json:"code"`
+				Redirect string `json:"redirect_uri"`
+				Nonce    string `json:"nonce"`
+			} `json:"handoff"`
+		} `json:"native_special_chars"`
+		InvalidTranscripts []struct {
+			Name    string `json:"name"`
+			WTF8Hex string `json:"wtf8_hex"`
+		} `json:"invalid_transcripts"`
 	}
 	if err = json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
@@ -110,6 +137,44 @@ func TestKeyringXwingWire(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("native-special-chars-canonical-transcript", func(t *testing.T) {
+		ns := v.NativeSpecialChars
+		nsPriv, err := xwing.FromSeed(decode(ns.Seed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nsAAD := wireJSON(t, append(ns.Context.prefix("handoff-xwing/2"), ns.Handoff.Client, ns.Handoff.Version, ns.Handoff.Code, ns.Handoff.Redirect, ns.Recipient, ns.Handoff.Nonce))
+		nsInfo := append([]byte("kyidentity/keyring-handoff/2\x00"), nsAAD...)
+		if got := hex.EncodeToString(nsAAD); got != ns.AADHex {
+			t.Fatalf("canonical AAD mismatch:\ngot  %s\nwant %s", got, ns.AADHex)
+		}
+		if got := hex.EncodeToString(nsInfo); got != ns.InfoHex {
+			t.Fatalf("canonical info mismatch:\ngot  %s\nwant %s", got, ns.InfoHex)
+		}
+		plain, err := xwing.Open(nsPriv, nsInfo, nsAAD, decode(ns.Payload.Sealed))
+		if err != nil || !bytes.Equal(plain, decode(ns.Msg)) {
+			t.Fatalf("native special chars open failed: %v", err)
+		}
+		if _, err := xwing.Open(nsPriv, nsInfo, nsAAD, decode(ns.TamperedSealed)); err == nil {
+			t.Fatal("tampered native special chars packet opened")
+		}
+	})
+
+	t.Run("reject-lone-surrogates", func(t *testing.T) {
+		if len(v.InvalidTranscripts) == 0 {
+			t.Fatal("missing invalid_transcripts")
+		}
+		for _, tc := range v.InvalidTranscripts {
+			rawBad, err := hex.DecodeString(tc.WTF8Hex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := keyringhandoff.MarshalTranscript("ok", string(rawBad)); err == nil {
+				t.Fatalf("accepted lone surrogate %s", tc.Name)
+			}
+		}
+	})
 }
 
 func TestKeyringXwingKeyValidation(t *testing.T) {

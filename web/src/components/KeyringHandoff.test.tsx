@@ -3,10 +3,10 @@ import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, fetchCSRF } from '../api';
-import { cancelHandoff, completeHandoff, finishHandoff, provisionApp } from '../keyringAPI';
+import { cancelHandoff, completeHandoff, finishHandoff, loadHandoff, provisionApp } from '../keyringAPI';
 import { CodeNotVerified } from './CodeNotVerified';
 import { buildHandoffErrorURL } from '../keyringCrypto';
-import { HandoffRecovery } from './KeyringHandoff';
+import { HandoffRecovery, NativeFallback, NativeReady } from './KeyringHandoff';
 
 const done = { redirect_uri: 'https://app.example.test/callback', code: 'code-1', state: 'st' };
 
@@ -111,5 +111,60 @@ describe('keyring handoff completion failures', () => {
 
   it('every key page shows the unverified-code notice', () => {
     expect(renderToStaticMarkup(CodeNotVerified())).toBe('<p class="alert-box" role="note">Code not verified: you&#x27;re trusting Ky&#x27;s server for this page.</p>');
+  });
+
+  it('renders native tap-to-continue, 55s fallback anchor, expired timeout, and native restart anchor', () => {
+    const onContinue = vi.fn();
+    const onCancel = vi.fn();
+    const readyTree = NativeReady({ appName: 'Krotri Chat', busy: false, onContinue, onCancel });
+    button(readyTree, 'Continue to Krotri Chat')?.props.onClick();
+    button(readyTree, 'Cancel sign-in')?.props.onClick();
+    expect(onContinue).toHaveBeenCalledOnce();
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    const target = 'https://chat.krotri.app/auth/android/callback?code=c1&state=s1#kh=abc';
+    const timedHtml = renderToStaticMarkup(NativeFallback({
+      state: { kind: 'timed', target, appName: 'Krotri Chat', actionLabel: 'Open Krotri Chat', remainingSec: 55 },
+    }));
+    expect(timedHtml).toContain('href="https://chat.krotri.app/auth/android/callback?code=c1&amp;state=s1#kh=abc"');
+    expect(timedHtml).toContain('55s');
+
+    const expiredHtml = renderToStaticMarkup(NativeFallback({
+      state: { kind: 'expired', appName: 'Krotri Chat' },
+    }));
+    expect(expiredHtml).not.toContain('href=');
+    expect(expiredHtml).toContain('Sign-in timed out');
+
+    const nativeRestartHtml = renderToStaticMarkup(HandoffRecovery({
+      stage: 'restart',
+      busy: false,
+      restart: 'https://chat.krotri.app/auth/android/callback?error=server_error&state=s1',
+      nativeCallback: true,
+      appName: 'Krotri Chat',
+      onRetry: vi.fn(),
+      onCancel: vi.fn(),
+    }));
+    expect(nativeRestartHtml).toContain('<a class="primary-btn" href="https://chat.krotri.app/auth/android/callback?error=server_error&amp;state=s1">Return to Krotri Chat</a>');
+  });
+
+  it('loadHandoff parses native_callback boolean', async () => {
+    const pk = 'A'.repeat(1622);
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({
+      issuer: 'https://id.krotri.app',
+      org_id: 'org-1',
+      user_id: 'usr-1',
+      keyring_version: '26142ca4-a93c-4dc3-b314-dad35b7fb82f',
+      client_id: 'kymessages',
+      app_name: 'Krotri Chat',
+      redirect_uri: 'https://chat.krotri.app/auth/android/callback',
+      state: 'st-1',
+      keyring_pk: pk,
+      nonce: 'n-1',
+      wrappers: [],
+      app_key: null,
+      native_callback: true,
+    }), { status: 200 }))));
+    const loaded = await loadHandoff('ix-native');
+    expect(loaded.native_callback).toBe(true);
   });
 });

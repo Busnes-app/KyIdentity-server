@@ -144,6 +144,7 @@ func (h *OAuthHandler) KeyringHandoffDetails(w http.ResponseWriter, r *http.Requ
 	if appName == "" {
 		appName = ctx.client.ID
 	}
+	expiresInMS := max(int64(0), time.Until(ctx.interaction.ExpiresAt).Milliseconds())
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"issuer":          h.oauthEngine.GetOIDCConfiguration().Issuer,
@@ -158,6 +159,8 @@ func (h *OAuthHandler) KeyringHandoffDetails(w http.ResponseWriter, r *http.Requ
 		"keyring_version": st.Version,
 		"wrappers":        wrappers,
 		"app_key":         appKey,
+		"native_callback": isNativeAppLinkRedirectURI(ctx.redirectURI),
+		"expires_in_ms":   expiresInMS,
 	})
 }
 
