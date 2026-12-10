@@ -304,9 +304,18 @@ session's `enc` or KE2 fails. The server always does both checks, in constant or
 - hybridsig `Verify` against the stored key, or against the sent key when the record has
   none.
 
-Fake records verify against the sent key too, so every path does the same work. A sign-in
-succeeds only if KE3 verifies, the signature verifies, and the sent key equals the stored
-key when one is stored. A wrong KE3, or a bad signature or key, is today's
+Fake records verify against the sent key too, so every path does the same work.
+
+**The one sign-in rule.** KE3 must always verify. The signature is **required** when any of
+these holds:
+
+- the request uses the PQ form;
+- the record has a key;
+- the deadline has passed.
+
+When it is required, it must verify, and the sent key must equal the stored key when one is
+stored. The only sign-in without a signature is a classical finish on a keyless record,
+under `optional`, before the deadline (§2.4, §3.3). A wrong KE3, or a bad signature or key, is today's
 `invalid_credentials`, the same as a wrong password (`auth_handlers.go:218-222`). A finish
 that can't satisfy step 2 at all follows the single rule in §2.4 (G14): a classical finish
 on a record that has a key, or a keyless record after the deadline. Such a finish gets
@@ -466,9 +475,9 @@ the 0.2–1 s Argon2id already in the flow (OPAQUE §2.1). The one-time cost is 
 |---|---|---|
 | 0 | ky-primitives `SealExport`/`OpenExport` and pqwasm bindings, with vectors | Nobody |
 | 1 | KyIdentity release: step 1 and step 2 code, `KYIDENTITY_OPAQUE_PQ=optional` everywhere (hosted refuses `off` and warns at every start). Hosted and self-hosted bundles send the PQ form. Records start enrolling PQ keys. An enrolled record is refused on the classical form from then on (§2.4). | A page loaded before the deploy keeps working until its user's record enrolls through a new page. After that, the old page gets `pq_required` with the right password and needs a reload. Classical scripts get the same once their account has enrolled. |
-| 2 | The first KyIdentity release tagged after PR D merges and a staging Playwright sign-in passes (Q7) compiles hosted's default to `required`, and refuses `optional` on hosted. The first `required` start stores the deadline anchor (§3.3). | A page loaded before the deploy, and any third-party client |
+| 2 | The first KyIdentity release tagged after PR D merges and a staging Playwright sign-in passes (Q7) compiles hosted's default to `required`, and refuses `optional` on hosted. The mode is a replica-shared setting (§2.3), so the runbook is: run `kyidentity accept-replica-config` with the new release's configuration, then roll the pods. New pods that start before the accept exit, which is the intended fail-closed behaviour. The replica check runs right after the store opens and before anything touches shared state (`AGENTS.md:103`), so the first `required` start can store the deadline anchor (§3.3) only after the fingerprint was accepted. | A page loaded before the deploy, and any third-party client |
 | 3 | Hosted deadline: records without a PQ key need a reset | Users who didn't sign in within 90 days |
-| 4 | Self-hosted default becomes `required` one release later; its first `required` start stores that install's anchor. `optional` stays available for one more release for classical scripts, but enrolled records are refused on the classical form throughout. The only rollback is `off`, which suspends step 2 (§2.4). | Self-hosters with scripts using bare OPAQUE |
+| 4 | Self-hosted default becomes `required` one release later (replicated installs run `accept-replica-config` first, as in phase 2); its first `required` start stores that install's anchor. `optional` stays available for one more release for classical scripts, but enrolled records are refused on the classical form throughout. The only rollback is `off`, which suspends step 2 (§2.4). | Self-hosters with scripts using bare OPAQUE |
 
 **What breaks for old clients, and how they're told:**
 
@@ -505,7 +514,7 @@ and passes with it.
 | G3 | `frame3`'s key derives from this handle's `n` and this session's exporter | A `frame3` from session A opens on handle B (key replaced by a constant) |
 | G4 | An unknown or retired `kid` is refused, with no classical fallback | A stale `kid` signs in |
 | G5 | `frame1`'s AAD binds the username and purpose | Alice's `frame1` replayed as Bob's starts a sign-in for Bob |
-| G6 | Signature required and checked against the stored key | A valid KE3 with a bad signature signs in |
+| G6 | The one sign-in rule (§3.2): the signature is required for the PQ form, for a record with a key, and after the deadline, and is checked against the stored key; a classical keyless finish under `optional` before the deadline still signs in | A valid KE3 with a bad signature signs in, or the classical keyless sign-in the rollout needs is refused |
 | G7 | The sent key must equal the stored key | Another key with its own valid signature signs in |
 | G8 | Enrolment only after KE3, the signature **and** every later factor and refusal check pass, written in the session's transaction | A bad KE3 with a good signature stores a key; or, on an MFA account, a correct KE3 with a foreign key and no completed MFA leaves `pq_public_key` set, and the owner's next sign-in fails |
 | G9 | After the deadline, a record without a key is refused | A keyless record signs in after the deadline |
