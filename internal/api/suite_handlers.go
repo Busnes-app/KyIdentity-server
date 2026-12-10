@@ -412,6 +412,39 @@ func (h *SuiteHandler) Erased(w http.ResponseWriter, r *http.Request, caller *st
 	suiteJSON(w, http.StatusOK, body)
 }
 
+// StorageRead answers the pool of the sub's org and its usage across every app, for the
+// account footer. GET /api/suite/storage?sub=, multi-tenant only. The org comes from the
+// user row, never the request; any sub that may not open the caller, or whose org the
+// caller is not told about, answers the same 404.
+func (h *SuiteHandler) StorageRead(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
+	notFound := func() { suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"}) }
+	sub := r.URL.Query().Get("sub")
+	if !h.multiTenant || sub == "" {
+		notFound()
+		return
+	}
+	user, err := h.store.PrincipalByID(sub)
+	var keys map[string]bool
+	if err == nil && user != nil {
+		keys, err = h.store.LauncherAppAccess(sub)
+	}
+	var pool, used int64
+	ok := false
+	if err == nil && keys["client:"+caller.ID] {
+		pool, used, ok, err = h.store.SuiteOrgStorage(caller.ID, user.Org())
+	}
+	if err != nil {
+		log.Printf("suite storage read: internal error: %v", err)
+		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+	if !ok {
+		notFound()
+		return
+	}
+	suiteJSON(w, http.StatusOK, map[string]int64{"pool_bytes": pool, "used_bytes": used})
+}
+
 // Usage report bounds (docs/SUITE-DIRECTORY.md, "Storage pool").
 const (
 	suiteStorageMaxBody    = 64 << 10
