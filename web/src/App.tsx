@@ -34,8 +34,6 @@ import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
 import { RefreshCw } from 'lucide-react';
-import { dismissTwoStepPrompt, showTwoStepPrompt } from './twoStepPrompt';
-import { names } from './brand';
 
 /** An export-only session sees its export screen on every path but the keyring handoff,
  * which it may read to open an app's export (Vault keyring design §5.4). */
@@ -46,7 +44,6 @@ export function exportOnlyPage(user: User, path: string, exportScreen: React.Rea
 export const App: React.FC = () => {
   const [session, updateSession] = useReducer(nextSession, { kind: 'signedOut' });
   const currentUser = session.kind === 'signedIn' ? session.user : null;
-  const [, forceRender] = useReducer((n: number) => n + 1, 0);
   const [loading, setLoading] = useState(true);
   const [activeTab, setTab] = useState(() => tabFromHash(window.location.hash));
   const [groupUser, setGroupUser] = useState<User | null>(null);
@@ -142,7 +139,7 @@ export const App: React.FC = () => {
 
   if (currentUser.enrollment?.restricted) return <main className="ky-content">
     {logoutAlert}
-    <div role="status" className="alert-box"><div><h1>Complete MFA enrollment</h1><p>This session can only set up account security. Permitted methods: {currentUser.enrollment.allowedMethods.map(m=>m==='webauthn'?'passkey':m.toUpperCase()).join(', ')}.</p><p>After enrolling, sign out and sign in with a permitted factor to continue.</p><button className="secondary-btn" onClick={handleLogout}>Sign out and sign in again</button></div></div>
+    <div role="status" className="alert-box"><div><h1>Complete MFA enrollment</h1><p>Your account needs a second factor before you can use it.{currentUser.enrollment.allowedMethods.includes('webauthn') && ' A passkey is the quickest.'}</p><p>This session can only set up account security. Permitted methods: {currentUser.enrollment.allowedMethods.map(m=>m==='webauthn'?'passkey':m.toUpperCase()).join(', ')}.</p><p>After enrolling, sign out and sign in with a permitted factor to continue.</p><button className="secondary-btn" onClick={handleLogout}>Sign out and sign in again</button></div></div>
     <DeviceSettings user={currentUser} onUserUpdate={checkSession}/>
   </main>;
 
@@ -172,7 +169,6 @@ export const App: React.FC = () => {
       <main className="ky-content">
         {logoutAlert}
         {currentUser.enrollment?.required && !currentUser.enrollment.enrolled && <div role="status" className="alert-box"><p>Enroll a permitted MFA factor by {new Date(currentUser.enrollment.deadline*1000).toLocaleString()}. <button className="secondary-btn" onClick={()=>setActiveTab('settings/account')}>Set up MFA</button></p></div>}
-        {showTwoStepPrompt(currentUser.id, currentUser.twoStepPrompt) && <div role="status" className="alert-box"><p>Protect your account with two-step sign-in. Add a passkey or {names.auth}, so a stolen password alone can't get into your account. <button className="secondary-btn" onClick={()=>setActiveTab('settings/account')}>Turn on two-step sign-in</button> <button className="secondary-btn" onClick={()=>{ dismissTwoStepPrompt(currentUser.id); forceRender(); }}>Not now</button></p></div>}
         {activeTab === 'dashboard' && (
           <UserDashboard
             user={currentUser}

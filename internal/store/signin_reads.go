@@ -161,9 +161,8 @@ func (s *Store) SessionSubject(tokenHash string, idleTTL time.Duration) (*Sessio
 
 // AccountFacts is what Me shows beside the profile, read in one statement.
 type AccountFacts struct {
-	MFAMethods []string // ListUserMFAMethods' types, plus webauthn for a passkey; nil when none
-	// LegacyRecovery is HasLegacyRecoveryCodes; TwoStepPrompt is TwoStepPrompt.
-	LegacyRecovery, TwoStepPrompt bool
+	MFAMethods     []string // ListUserMFAMethods' types, plus webauthn for a passkey; nil when none
+	LegacyRecovery bool     // HasLegacyRecoveryCodes
 	// Guided is the account's hosted_guided flag: RecoveryNotice is always empty without it.
 	Guided bool
 }
@@ -179,8 +178,8 @@ func (o *OrgStore) AccountFacts(userID string) (AccountFacts, error) {
 	var passkey bool
 	err := o.s.rdb.QueryRow(`SELECT (SELECT `+agg+` FROM mfa_methods WHERE user_id=?),
  EXISTS(SELECT 1 FROM webauthn_credentials c JOIN users pu ON pu.id=c.user_id WHERE pu.org_id=? AND pu.id=?), `+legacyRecoveryCodesSQL+`,
- COALESCE((SELECT hosted_guided FROM users WHERE org_id=? AND id=?), FALSE), `+twoStepPromptSQL,
-		userID, o.org, userID, userID, o.org, userID, o.org, userID).Scan(&methods, &passkey, &f.LegacyRecovery, &f.Guided, &f.TwoStepPrompt)
+ COALESCE((SELECT hosted_guided FROM users WHERE org_id=? AND id=?), FALSE)`,
+		userID, o.org, userID, userID, o.org, userID).Scan(&methods, &passkey, &f.LegacyRecovery, &f.Guided)
 	if methods.String != "" {
 		f.MFAMethods = strings.Split(methods.String, ",")
 	}

@@ -375,10 +375,9 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	if err := recordFirstPaymentTx(tx, id, req.FirstPaymentCompletedAt, now); err != nil {
 		return 0, nil, nil, err
 	}
-	if TwoStepRequired(req.Plan) {
-		if _, err := tx.Exec(`UPDATE enrollment_policies SET required=TRUE, grace_seconds=0, revision=revision+1 WHERE scope=?`, "org:"+id); err != nil {
-			return 0, nil, nil, err
-		}
+	// Every hosted org requires a second factor with no grace (owner, 10 Dec 2026).
+	if _, err := tx.Exec(`UPDATE enrollment_policies SET required=TRUE, grace_seconds=0, revision=revision+1 WHERE scope=?`, "org:"+id); err != nil {
+		return 0, nil, nil, err
 	}
 	actor := c.audit("", id, "org", now)
 	if err := checkNamesTx(tx, id, provisionalName("org-create", req.BillingRef, email), actor, NameClaim{Field: nameOrg, Value: strings.TrimSpace(req.Name)}); err != nil {
@@ -566,15 +565,6 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 		details["plan"] = plan
 		if _, err := tx.Exec(`UPDATE orgs SET name=?,plan=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, name, plan, now, id); err != nil {
 			return nil, err
-		}
-	}
-	// Into Business: a second factor is now required. Out of it the policy stays as it
-	// is, and the org's administrator may relax it.
-	if plan != o.Plan && TwoStepRequired(plan) {
-		if changed, err := requireTwoStepTx(tx, id); err != nil {
-			return nil, err
-		} else if changed {
-			details["two_step_required"] = true
 		}
 	}
 	if req.MaxSeats != nil || req.StorageBytes != nil || req.StoragePerSeatBytes != nil {

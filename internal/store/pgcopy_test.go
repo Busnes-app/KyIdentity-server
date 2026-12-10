@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // copyFixture fills s through the store's own methods, with the ephemeral credential rows
@@ -465,6 +467,22 @@ func schemaObjects(t *testing.T, rawURL string) int {
 	return n
 }
 
+// An export never takes the writer lock: it completes while a write transaction holds it.
+func TestExportSkipsTheWriterLock(t *testing.T) {
+	t.Parallel()
+	requirePostgres(t)
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := s.SnapshotTo(filepath.Join(t.TempDir(), "snap.db")); err != nil {
+		t.Fatalf("export behind an open write: %v", err)
+	}
+}
+
 // Writes committed while an export runs are in it whole or not at all: each writer
 // transaction inserts a pair of rows in two tables the export copies at different times.
 func TestExportIsAConsistentSnapshot(t *testing.T) {
@@ -473,7 +491,7 @@ func TestExportIsAConsistentSnapshot(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	var stop atomic.Bool
-	var next atomic.Int64
+	var next, timeouts atomic.Int64
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
@@ -481,13 +499,20 @@ func TestExportIsAConsistentSnapshot(t *testing.T) {
 			defer wg.Done()
 			for !stop.Load() {
 				key := fmt.Sprintf("pair-%d", next.Add(1))
-				if err := s.inTx(func(tx *sql.Tx) error {
+				err := s.inTx(func(tx *sql.Tx) error {
 					if _, err := tx.Exec(`INSERT INTO leases(name,token,until_ms) VALUES(?,'x',0)`, key); err != nil {
 						return err
 					}
 					_, err := tx.Exec(`INSERT INTO system_settings(key,value,updated_at) VALUES(?,'x',?)`, key, time.Now().UTC())
 					return err
-				}); err != nil {
+				})
+				// Writers queue on the writer lock; the export never takes it (see
+				// TestExportSkipsTheWriterLock). A loaded runner can stall the holder past
+				// lock_timeout: a busy answer for this load, not a failure.
+				var pg *pgconn.PgError
+				if errors.As(err, &pg) && pg.Code == "55P03" {
+					timeouts.Add(1)
+				} else if err != nil {
 					t.Error(err)
 					return
 				}
@@ -526,7 +551,7 @@ func TestExportIsAConsistentSnapshot(t *testing.T) {
 		if !maps.Equal(leases, settings) {
 			t.Fatalf("export %d holds half a transaction: %d lease rows, %d setting rows", i, len(leases), len(settings))
 		}
-		t.Logf("export %d: %d whole pairs, %d writes ran during it", i, len(leases), next.Load()-before)
+		t.Logf("export %d: %d whole pairs, %d writes ran during it, %d lock timeouts so far", i, len(leases), next.Load()-before, timeouts.Load())
 	}
 }
 

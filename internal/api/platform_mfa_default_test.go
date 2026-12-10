@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// An org billing creates gets its plan's two-step policy (owner, 5 Dec 2026, replacing
-// D14's 14-day grace for every plan): the suite's family org is prompted, not required.
-func TestPlatformOrgTwoStepFollowsPlan(t *testing.T) {
+// An org billing creates requires a second factor with no grace, whatever its plan (owner,
+// 10 Dec 2026): the suite's family org included.
+func TestPlatformOrgRequiresTwoStep(t *testing.T) {
 	t.Parallel()
 	ps := newPlatformSuite(t)
 	ps.create("mfa1", "mfa1@example.test")
@@ -16,7 +16,7 @@ func TestPlatformOrgTwoStepFollowsPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := ps.db.Org(u.Org()).OrgEnrollmentPolicies()
-	if err != nil || len(p) != 1 || p[0].Required {
+	if err != nil || len(p) != 1 || !p[0].Required || p[0].GraceSeconds != 0 {
 		t.Fatalf("org policy: %+v %v", p, err)
 	}
 }

@@ -37,42 +37,28 @@ func orgPolicy(t *testing.T, s *Store, org string) EnrollmentPolicy {
 	return p[0]
 }
 
-// Owner, 5 Dec 2026: Business (and any plan we do not know) requires a second factor with
-// no grace; Personal, Couple and Family are prompted, not required.
-func TestHostedTwoStepByPlan(t *testing.T) {
+// Owner, 10 Dec 2026: every hosted plan, an unknown one included, requires a second
+// factor with no grace, and a plan change never relaxes it.
+func TestHostedTwoStepEveryPlan(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
 	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct {
-		plan     string
-		required bool
-	}{{"business", true}, {"personal", false}, {"couple", false}, {"family", false}, {"something-new", true}} {
-		org, holder := planOrg(t, s, "p-"+c.plan, c.plan)
-		p := orgPolicy(t, s, org.ID)
-		if p.Required != c.required || p.Required && p.GraceSeconds != 0 {
-			t.Fatalf("%s: policy %+v", c.plan, p)
+	for _, plan := range []string{"business", "personal", "couple", "family", "something-new"} {
+		org, holder := planOrg(t, s, "p-"+plan, plan)
+		if p := orgPolicy(t, s, org.ID); !p.Required || p.GraceSeconds != 0 {
+			t.Fatalf("%s: policy %+v", plan, p)
 		}
 		st, err := s.SessionEnrollmentStatus(holder.ID, "")
-		if err != nil || st.Required != c.required || c.required && st.Deadline > time.Now().Unix() {
-			t.Fatalf("%s: holder status %+v %v", c.plan, st, err)
-		}
-		prompt, err := (&OrgStore{s: s, org: org.ID}).TwoStepPrompt(holder.ID)
-		if err != nil || prompt == c.required {
-			t.Fatalf("%s: prompt %v %v", c.plan, prompt, err)
+		if err != nil || !st.Required || st.Deadline > time.Now().Unix() {
+			t.Fatalf("%s: holder status %+v %v", plan, st, err)
 		}
 	}
-
-	// A family org moving to Business is required from then on; moving back leaves it.
-	org, holder := planOrg(t, s, "upgrade", "family")
-	if _, err := s.db.Exec(`INSERT INTO issued_tokens(jti,user_id,client_id,expires_at) VALUES('jti-up',?,'app',?)`, holder.ID, time.Now().UTC().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	patch := func(key, plan string) {
-		t.Helper()
-		next, err := lifecycle(s, key, func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+	org, _ := planOrg(t, s, "moves", "business")
+	for _, plan := range []string{"family", "personal"} {
+		next, err := lifecycle(s, "to-"+plan, func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 			o, _, err := s.Platform().PatchOrg(tx, now, testCaller, org.ID, OrgPatch{Revision: org.Revision + 1, Plan: &plan})
 			return o, err
 		})
@@ -80,65 +66,43 @@ func TestHostedTwoStepByPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 		org = next
-	}
-	patch("to-business", "business")
-	if p := orgPolicy(t, s, org.ID); !p.Required || p.GraceSeconds != 0 {
-		t.Fatalf("upgrade policy %+v", p)
-	}
-	if n := count(t, s, `SELECT COUNT(*) FROM issued_tokens WHERE jti='jti-up' AND revoked_at IS NULL`); n != 0 {
-		t.Fatal("the upgrade left an OAuth grant live")
-	}
-	if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='platform.org_updated' AND details_json LIKE '%two_step_required%'`); n != 1 {
-		t.Fatalf("upgrade audit rows %d", n)
-	}
-	if st, _ := s.SessionEnrollmentStatus(holder.ID, ""); !st.Required || st.Deadline > time.Now().Unix() {
-		t.Fatalf("holder after upgrade %+v", st)
-	}
-	patch("to-family", "family")
-	if p := orgPolicy(t, s, org.ID); !p.Required {
-		t.Fatalf("downgrade relaxed the policy %+v", p)
+		if p := orgPolicy(t, s, org.ID); !p.Required || p.GraceSeconds != 0 {
+			t.Fatalf("plan change to %s relaxed the policy %+v", plan, p)
+		}
 	}
 }
 
-// A Business org's administrator cannot switch two-step off or give it a grace period; a
-// family org's can.
-func TestBusinessTwoStepCannotBeRelaxed(t *testing.T) {
+// No hosted org's administrator can switch two-step off or give it a grace period.
+func TestHostedTwoStepCannotBeRelaxed(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
 	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
-	biz, _ := planOrg(t, s, "biz", "business")
-	p := orgPolicy(t, s, biz.ID)
-	for _, change := range []func(*EnrollmentPolicy){
-		func(p *EnrollmentPolicy) { p.Required = false },
-		func(p *EnrollmentPolicy) { p.GraceSeconds = 86400 },
-	} {
-		q := p
-		change(&q)
-		if err := s.SetEnrollmentPolicy(q, "", nil); !errors.Is(err, ErrEnrollmentPolicy) {
-			t.Fatalf("business relaxed: %+v %v", q, err)
+	for _, plan := range []string{"business", "personal", "couple", "family"} {
+		org, _ := planOrg(t, s, "r-"+plan, plan)
+		p := orgPolicy(t, s, org.ID)
+		for _, change := range []func(*EnrollmentPolicy){
+			func(p *EnrollmentPolicy) { p.Required = false },
+			func(p *EnrollmentPolicy) { p.GraceSeconds = 86400 },
+		} {
+			q := p
+			change(&q)
+			if err := s.SetEnrollmentPolicy(q, "", nil); !errors.Is(err, ErrEnrollmentPolicy) {
+				t.Fatalf("%s relaxed: %+v %v", plan, q, err)
+			}
 		}
-	}
-	if got := orgPolicy(t, s, biz.ID); !got.Required || got.GraceSeconds != 0 || got.Revision != p.Revision {
-		t.Fatalf("business policy changed %+v", got)
-	}
-	fam, _ := planOrg(t, s, "fam", "family")
-	q := orgPolicy(t, s, fam.ID)
-	q.Required = true
-	if err := s.SetEnrollmentPolicy(q, "", nil); errors.Is(err, ErrEnrollmentPolicy) {
-		t.Fatalf("family policy refused: %v", err)
-	}
-	q = orgPolicy(t, s, fam.ID)
-	q.GraceSeconds = 86400
-	if err := s.SetEnrollmentPolicy(q, "", nil); errors.Is(err, ErrEnrollmentPolicy) {
-		t.Fatalf("family grace refused: %v", err)
+		if got := orgPolicy(t, s, org.ID); !got.Required || got.GraceSeconds != 0 || got.Revision != p.Revision {
+			t.Fatalf("%s policy changed %+v", plan, got)
+		}
 	}
 }
 
-// Schema version 40 moves existing hosted orgs to the plan default and keeps an
-// administrator's explicit consumer choice; a self-hosted database is left alone.
+// Schema version 40 moved existing hosted orgs to the 5 Dec plan default and kept an
+// administrator's explicit consumer choice. Version 43 then requires every live hosted org
+// with no grace, ends members' OAuth grants and changes nothing when run again. A
+// self-hosted database is left alone by both.
 func TestHostedTwoStepMigration(t *testing.T) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
@@ -183,7 +147,8 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		set("couple-chosen-off", "couple", false, 0, 3)
 		set("unknown", "", false, 0, 1)
 		// A Business org whose TOTP-only policy conflicts with a passkey-only group policy
-		// one of its members falls under: left as it is, and the server still starts.
+		// one of its members falls under. Version 40 leaves it as it is and the server still
+		// starts; version 43 widens both policies to every factor and requires it.
 		conflict, err := CreateOrgForTest(s, customerKind)
 		if err != nil {
 			t.Fatal(err)
@@ -223,6 +188,9 @@ func TestHostedTwoStepMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		migrations = saved
+		for migrations[len(migrations)-1].version > 40 {
+			migrations = migrations[:len(migrations)-1]
+		}
 		s, err = New(path)
 		if err != nil {
 			t.Fatal(err)
@@ -232,8 +200,13 @@ func TestHostedTwoStepMigration(t *testing.T) {
 			got[name] = orgPolicy(t, s, o.String())
 		}
 		if !multi {
-			for name := range orgs {
-				if b, g := before[name], got[name]; b.Required != g.Required || b.GraceSeconds != g.GraceSeconds || b.Revision != g.Revision {
+			s.Close()
+			migrations = saved
+			if s, err = New(path); err != nil {
+				t.Fatal(err)
+			}
+			for name, o := range orgs {
+				if b, g := before[name], orgPolicy(t, s, o.String()); b.Required != g.Required || b.GraceSeconds != g.GraceSeconds || b.Revision != g.Revision {
 					t.Fatalf("self-hosted %s changed: %+v -> %+v", name, b, g)
 				}
 			}
@@ -251,6 +224,191 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		if st, err := s.SessionEnrollmentStatus(member.ID, ""); err != nil || !st.Required || st.Deadline > time.Now().Unix() {
 			t.Fatalf("business member keeps a grace: %+v %v", st, err)
 		}
+		famMember := &User{ID: "fam-" + orgs["family-default"].String()[:8], Username: "fam-" + orgs["family-default"].String()[:8], DisplayName: "F",
+			Email: "f-" + orgs["family-default"].String()[:8] + "@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}
+		if err := s.Org(orgs["family-default"]).CreateUser(famMember); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO issued_tokens(jti,user_id,client_id,expires_at) VALUES('jti-fam2',?,'app',?)`, famMember.ID, time.Now().UTC().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		migrations = saved
+		if s, err = New(path); err != nil {
+			t.Fatal(err)
+		}
+		for name, o := range orgs {
+			if g := orgPolicy(t, s, o.String()); !g.Required || g.GraceSeconds != 0 {
+				t.Fatalf("version 43 left %s optional: %+v", name, g)
+			}
+		}
+		if g := orgPolicy(t, s, conflict.String()); len(g.AllowedMethods) != 3 {
+			t.Fatalf("conflicting org policy not widened: %+v", g)
+		}
+		if g, err := s.GroupEnrollmentPolicy("keys-" + c); err != nil || !g.Required || len(g.AllowedMethods) != 3 {
+			t.Fatalf("conflicting group policy not widened: %+v %v", g, err)
+		}
+		requireFactorOnly(t, s, grouped.ID, 3)
+		if st, err := s.SessionEnrollmentStatus(famMember.ID, ""); err != nil || !st.Required || st.Deadline > time.Now().Unix() {
+			t.Fatalf("family member keeps a grace: %+v %v", st, err)
+		}
+		if n := count(t, s, `SELECT COUNT(*) FROM issued_tokens WHERE jti='jti-fam2' AND revoked_at IS NULL`); n != 0 {
+			t.Fatal("version 43 left a family member's OAuth grant live")
+		}
+		// Run twice: nothing moves.
+		after := map[string]EnrollmentPolicy{}
+		for name, o := range orgs {
+			after[name] = orgPolicy(t, s, o.String())
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrateRequireTwoStep(tx); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		for name, o := range orgs {
+			if g, a := orgPolicy(t, s, o.String()), after[name]; g.Required != a.Required || g.GraceSeconds != a.GraceSeconds || g.Revision != a.Revision {
+				t.Fatalf("second run moved %s: %+v -> %+v", name, a, g)
+			}
+		}
 		s.Close()
 	}
+}
+
+// requireFactorOnly checks that user must enroll from allowed factors and that a session
+// signed in with TOTP has full access only when TOTP is one of them.
+func requireFactorOnly(t *testing.T, s *Store, user string, allowed int) {
+	t.Helper()
+	if err := s.SetMFAMethod(&MFAMethod{ID: "totp-" + user, UserID: user, MethodType: "totp", EncryptedSecret: "test"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	for _, sess := range []struct {
+		id     string
+		factor bool
+	}{{"pw-" + user, false}, {"totp-" + user, true}} {
+		ev := AuthenticationEvidence{PrimaryAuthenticatedAt: &at}
+		if sess.factor {
+			ev.FactorAuthenticatedAt, ev.FactorMethod = &at, "totp"
+		}
+		if err := s.CreateSession(&Session{ID: sess.id, UserID: user, SessionTokenHash: sess.id, ExpiresAt: at.Add(time.Hour), AuthenticationEvidence: ev}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.SessionEnrollmentStatus(user, sess.id)
+		if err != nil || !st.Required || len(st.AllowedMethods) != allowed {
+			t.Fatalf("%s: %+v %v", sess.id, st, err)
+		}
+		if want := !sess.factor || allowed == 0; st.Restricted != want {
+			t.Fatalf("%s: restricted=%v, want %v (%+v)", sess.id, st.Restricted, want, st)
+		}
+	}
+}
+
+// A hosted org can't reach a state where its policies share no factor: whichever of the
+// org and group policies is set second is refused, and the org stays required.
+func TestHostedTwoStepConflictingPoliciesRefused(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	for i, orgFirst := range []bool{true, false} {
+		ref := []string{"cf-org", "cf-group"}[i]
+		org, holder := planOrg(t, s, ref, "family")
+		o := &OrgStore{s: s, org: org.ID}
+		if err := o.CreateGroup(&Group{ID: ref + "-g", Name: ref + "-g"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.SetGroupMembershipForSession(ref+"-g", holder.ID, true, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		orgScope, groupScope := "org:"+org.ID, "group:"+ref+"-g"
+		setOrg := func() error {
+			p := orgPolicy(t, s, org.ID)
+			p.AllowedMethods = []string{"totp"}
+			return s.SetEnrollmentPolicy(p, "", nil)
+		}
+		setGroup := func() error {
+			p, err := s.GroupEnrollmentPolicy(ref + "-g")
+			if err != nil {
+				return err
+			}
+			p.Required, p.AllowedMethods = true, []string{"webauthn"}
+			return s.SetEnrollmentPolicy(p, "", nil)
+		}
+		// The first policy is seeded directly: a store edit needs an administrator session.
+		seed, seedScope, second := `UPDATE enrollment_policies SET allowed_mask=1 WHERE scope=?`, orgScope, setGroup
+		if !orgFirst {
+			seed, seedScope, second = `UPDATE enrollment_policies SET required=TRUE,allowed_mask=4 WHERE scope=?`, groupScope, setOrg
+		}
+		if _, err := s.db.Exec(seed, seedScope); err != nil {
+			t.Fatal(err)
+		}
+		if err := second(); !errors.Is(err, ErrEnrollmentPolicy) {
+			t.Fatalf("%s: conflicting policy accepted: %v", ref, err)
+		}
+		if p := orgPolicy(t, s, org.ID); !p.Required || p.GraceSeconds != 0 {
+			t.Fatalf("%s: org relaxed %+v", ref, p)
+		}
+		if st, err := s.SessionEnrollmentStatus(holder.ID, ""); err != nil || !st.Required || len(st.AllowedMethods) != 1 {
+			t.Fatalf("%s: holder %+v %v", ref, st, err)
+		}
+	}
+}
+
+// A conflict version 43 can't widen away still leaves the org required: its members get
+// only the enrollment session, never a password-only full one. Only the platform-wide
+// policies can cause one, for an administrator; a customer org has none, so the test
+// makes one with SQL.
+func TestRequireTwoStepFailsClosed(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	org, err := CreateOrgForTest(s, customerKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := org.String()[:8]
+	admin := &User{ID: "adm-" + c, Username: "adm-" + c, DisplayName: "A", Email: "a-" + c + "@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := s.Org(org).CreateUser(admin); err != nil {
+		t.Fatal(err)
+	}
+	promote := `DROP TRIGGER users_staff_admin_update; UPDATE users SET role='admin' WHERE id='` + admin.ID + `'`
+	if s.postgres {
+		promote = `ALTER TABLE users DISABLE TRIGGER users_staff_admin_update; UPDATE users SET role='admin' WHERE id='` + admin.ID + `'; ALTER TABLE users ENABLE TRIGGER users_staff_admin_update`
+	}
+	for _, q := range []string{
+		promote,
+		`INSERT INTO enrollment_policies(scope) VALUES('org:` + org.String() + `') ON CONFLICT DO NOTHING`,
+		`UPDATE enrollment_policies SET required=FALSE,grace_seconds=0 WHERE scope='org:` + org.String() + `'`,
+		`UPDATE enrollment_policies SET required=TRUE,allowed_mask=1 WHERE scope='organization'`,
+		`UPDATE enrollment_policies SET required=TRUE,allowed_mask=4 WHERE scope='administrators'`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := requireTwoStepTx(tx, org.String(), true); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if p := orgPolicy(t, s, org.String()); !p.Required || p.GraceSeconds != 0 {
+		t.Fatalf("org left optional: %+v", p)
+	}
+	requireFactorOnly(t, s, admin.ID, 0)
 }

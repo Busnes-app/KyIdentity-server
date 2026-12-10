@@ -167,8 +167,12 @@ func (o *OrgStore) keyringTxAs(principal string, p KeyringSession, grant *Keyrin
 			return ErrKeyringDenied
 		}
 		if grant != nil {
+			// In a hosted org the grant must have proved a real second factor, as erasure's
+			// does: never the password alone, whatever the org's enrollment policy says.
 			res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=?
- AND operation=? AND used_at IS NULL AND expires_at>?`, now, grant.Hash, p.UserID, p.SessionID, grant.Operation, now)
+ AND operation=? AND used_at IS NULL AND expires_at>?
+ AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`'))`,
+				now, grant.Hash, p.UserID, p.SessionID, grant.Operation, now, o.org)
 			if err := keyringAffected(res, err, ErrKeyringStepUp); err != nil {
 				return err
 			}
