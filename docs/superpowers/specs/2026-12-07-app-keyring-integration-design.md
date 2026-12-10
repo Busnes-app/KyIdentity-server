@@ -141,7 +141,7 @@ Before, compromising `id.krotri.app` could hijack sign-ins but did not expose ex
 1. **Notice.** Pages that handle keys (KyIdentity `/onboarding`, `/keyring-handoff`, Settings → Suite keyring, every wired app page) show *"Code not verified: you're trusting <suite>'s server for this page"* (Drive `EncryptedDrive.tsx:23-25`).
 2. **CSP, SRI, `Integrity-Policy`.** KyIdentity's CSP already has no third-party or `unsafe-*` scripts. Add Vite SRI and `Integrity-Policy: blocked-destinations=(script)` on KyIdentity and every RP.
 3. **Transport.** Seed deleted in `finally`; `#kh=` stripped before the router mounts; binding single-use, 60 s; the cache holds a non-extractable `CryptoKey`.
-4. **Flow starts.** POST only, URL origin and own-`keyring_pk` check in the SPA, `keyring_pk` rejected on GET (§1.1).
+4. **Flow starts.** POST only, URL origin and own-`keyring_pk` check in the SPA, `keyring_pk` rejected on GET (§1.1). KyIdentity accepts `keyring_pk` on any authorize URL, so an RP whose callback redirects onward must also give every non-keyring flow an explicit empty fragment (amendment, 10 Dec; Vault's case is in `2026-12-10-vault-keyring-unlock-design.md` §2.1).
 
 ### 5.4 Residual risks, by app
 
