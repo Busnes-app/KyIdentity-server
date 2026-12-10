@@ -415,3 +415,24 @@ func setOrgLimitsTx(tx *sql.Tx, org string, l OrgLimits, ack bool, now time.Time
 	return map[string]any{"max_seats": l.MaxSeats, "storage_bytes": l.StorageBytes,
 		"storage_per_seat_bytes": l.StoragePerSeatBytes, "pool_bytes": o.pool, "used_bytes": used, "storage_over_pool_ack": ack}, nil
 }
+
+// SuiteOrgStorage is the pool of an org the client's app is told about and the bytes every
+// app reports for it (GET /api/suite/storage). ok is false for any other org.
+func (s *Store) SuiteOrgStorage(clientID string, org OrgID) (pool, used int64, ok bool, err error) {
+	app, err := s.suiteAppID(clientID)
+	if err != nil || app == "" || org.id == "" {
+		return 0, 0, false, err
+	}
+	var storage, perSeat, seats int64
+	err = s.rdb.QueryRow(`SELECT o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,
+ (SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT) FROM org_storage WHERE org_id=o.id)
+ FROM orgs o WHERE o.id=? AND o.kind='`+customerKind+`' AND o.status<>'deleted' AND `+suiteOrgVisibleSQL, org.id, app).
+		Scan(&storage, &perSeat, &seats, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, false, nil
+	}
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return PoolBytes(storage, perSeat, seats), used, true, nil
+}

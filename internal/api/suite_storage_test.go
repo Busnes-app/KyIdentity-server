@@ -105,13 +105,87 @@ func TestSuiteStorage(t *testing.T) {
 	}
 }
 
+func suiteStorageGet(t *testing.T, srv *Server, user, pass, query string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/suite/storage"+query, nil)
+	if user != "" {
+		req.SetBasicAuth(user, pass)
+	}
+	rr := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rr, req)
+	return rr.Code, strings.TrimSpace(rr.Body.String())
+}
+
+// GET /api/suite/storage?sub=: the pool of the sub's own org, computed per seat, and the
+// bytes every app reports for it. The org comes from the user row; a sub the caller may
+// not serve, or whose org the caller is not told about, reads as not found.
+func TestSuiteStorageRead(t *testing.T) {
+	t.Parallel()
+	srv, db, orgA, orgB, cleanup := multiSuite(t)
+	defer cleanup()
+	gib := int64(1) << 30
+	// orgA is a Business-style pool, 30 GiB per seat; orgB a flat 20 GiB.
+	for org, l := range map[store.OrgID]store.OrgLimits{
+		orgA: {MaxSeats: 3, StoragePerSeatBytes: 30 * gib},
+		orgB: {MaxSeats: 2, StorageBytes: 20 * gib},
+	} {
+		if err := db.Platform().SetOrgLimits(org, l, false, &store.AuditEvent{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meA, _, _ := suiteOrgFixture(t, db, db.Org(orgA), "a")
+	meB, _, _ := suiteOrgFixture(t, db, db.Org(orgB), "b")
+	gone := &store.User{ID: "b-gone", Username: "b-gone", Email: "b-gone@example.test", PasswordHash: "x", Role: "user", Status: "disabled"}
+	if err := db.Org(orgB).CreateUser(gone); err != nil {
+		t.Fatal(err)
+	}
+	for _, rep := range []struct {
+		client, secret string
+		org            store.OrgID
+		used           int64
+	}{{"kycalendar", "cal-secret", orgA, gib}, {"kycalendar", "cal-secret", orgB, 2 * gib}, {"kypost", "post-secret", orgB, 3 * gib}} {
+		if code, body := suiteStoragePost(t, srv, rep.client, rep.secret, fmt.Sprintf(`{"reports":[{"org_id":%q,"used_bytes":%d,"seq":1,"want_bytes":0}]}`, rep.org, rep.used)); code != http.StatusOK {
+			t.Fatalf("report: %d %s", code, body)
+		}
+	}
+	notFound := `{"error":"not_found"}`
+	for _, c := range []struct {
+		name, client, secret, query string
+		code                        int
+		want                        string
+	}{
+		{"per-seat pool", "kycalendar", "cal-secret", "?sub=" + meA.ID, 200, fmt.Sprintf(`{"pool_bytes":%d,"used_bytes":%d}`, 90*gib, gib)},
+		{"every app's usage", "kycalendar", "cal-secret", "?sub=" + meB.ID, 200, fmt.Sprintf(`{"pool_bytes":%d,"used_bytes":%d}`, 20*gib, 5*gib)},
+		{"second app", "kypost", "post-secret", "?sub=" + meB.ID, 200, fmt.Sprintf(`{"pool_bytes":%d,"used_bytes":%d}`, 20*gib, 5*gib)},
+		{"org the caller is not told about", "kypost", "post-secret", "?sub=" + meA.ID, 404, notFound},
+		{"disabled sub", "kycalendar", "cal-secret", "?sub=" + gone.ID, 404, notFound},
+		{"unknown sub", "kycalendar", "cal-secret", "?sub=nobody", 404, notFound},
+		{"org id as sub", "kycalendar", "cal-secret", "?sub=" + orgB.String(), 404, notFound},
+		{"no sub", "kycalendar", "cal-secret", "", 404, notFound},
+		{"wrong secret", "kycalendar", "wrong", "?sub=" + meA.ID, 401, `{"error":"invalid_client"}`},
+		{"no credentials", "", "", "?sub=" + meA.ID, 401, `{"error":"invalid_client"}`},
+	} {
+		if code, body := suiteStorageGet(t, srv, c.client, c.secret, c.query); code != c.code || body != c.want {
+			t.Errorf("%s: %d %s, want %d %s", c.name, code, body, c.code, c.want)
+		}
+	}
+}
+
 // A single-tenant install has no pool: 404, the same as an unknown route.
 func TestSingleTenantHasNoSuiteStorage(t *testing.T) {
 	t.Parallel()
-	srv, _, cleanup := suiteFixture(t)
+	srv, db, cleanup := suiteFixture(t)
 	defer cleanup()
 	code, body := suiteStoragePost(t, srv, "kycalendar", "cal-secret", `{"reports":[{"org_id":"`+store.DefaultOrgID+`","used_bytes":0,"seq":1,"want_bytes":0}]}`)
 	if code != http.StatusNotFound || body != `{"error":"not_found"}` {
 		t.Fatalf("storage: %d %s", code, body)
+	}
+	me := &store.User{ID: "st-me", Username: "st-me", Email: "st-me@example.test", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := db.DefaultOrg().CreateUser(me); err != nil {
+		t.Fatal(err)
+	}
+	allowTestAppAccess(t, db, "kycalendar")
+	if code, body := suiteStorageGet(t, srv, "kycalendar", "cal-secret", "?sub="+me.ID); code != http.StatusNotFound || body != `{"error":"not_found"}` {
+		t.Fatalf("storage read: %d %s", code, body)
 	}
 }

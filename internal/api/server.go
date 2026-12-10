@@ -372,6 +372,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/suite/v1/org-domains/{id}/miss", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("GET /api/suite/erased", suiteH.Authenticate(suiteH.Erased))
 	mux.Handle("POST /api/suite/storage", suiteH.Authenticate(suiteH.Storage))
+	mux.Handle("GET /api/suite/storage", suiteH.Authenticate(suiteH.StorageRead))
 
 	// Active Directory agent (docs/ACTIVE-DIRECTORY.md): Bearer agent token, one connector's queue.
 	adAgentH := &ADAgentHandler{store: s.store}
