@@ -152,9 +152,12 @@ to the app or plaintext keys to the server.
    `interaction_required`; duplicate or invalid values return `invalid_request`.
 2. After normal authentication, MFA enrollment, password-change and
    `effective_app_access` checks succeed, KyIdentity checks whether the account
-   is eligible for a suite keyring. Administrators, staff, export-only and
-   workstation sessions bypass the handoff silently and receive a normal OAuth
-   code redirect. Eligible member sessions are redirected (`302`,
+   is eligible for a suite keyring. Administrators, staff and workstation
+   sessions bypass the handoff silently and receive a normal OAuth code
+   redirect. An export-only member session gets the handoff only when the app
+   has a live key, and the page is read-only there: trusted-browser, passkey PRF
+   or `KYR1` unlock, no trust, transfer, setup, provisioning or step-up, and the
+   code's `delivered` is always false. Eligible member sessions are redirected (`302`,
    `Cache-Control: no-store`) to `/keyring-handoff?interaction=<raw>` bound to
    the `kyidentity_authorization_browser` cookie and the active session
    (ten-minute TTL).

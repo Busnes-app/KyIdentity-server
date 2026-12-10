@@ -132,18 +132,32 @@ type KeyringGrant struct {
 	Operation string
 }
 
-const keyringPrincipalSQL = ` FROM users u JOIN orgs o ON o.id=u.org_id
+const keyringMemberSQL = ` FROM users u JOIN orgs o ON o.id=u.org_id
  JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access m ON m.id=s.id AND m.allowed
  WHERE u.org_id=? AND u.id=? AND u.role='user' AND u.status='active' AND NOT u.pending
  AND NOT u.password_change_required AND (u.ends_at IS NULL OR u.ends_at>unixepoch())
- AND o.status='active' AND o.kind IN ('default','customer') AND NOT s.export_only AND s.expires_at>?`
+ AND o.kind IN ('default','customer') AND s.expires_at>?`
+
+const keyringPrincipalSQL = keyringMemberSQL + ` AND o.status='active' AND NOT s.export_only`
+
+// keyringReaderSQL also admits an export-only session, for reads only: its handoff page
+// unwraps an existing key and writes nothing (Vault keyring design §5.4).
+var keyringReaderSQL = keyringMemberSQL + ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
 
 func (o *OrgStore) keyringTx(p KeyringSession, grant *KeyringGrant, audit *AuditEvent, run func(*sql.Tx, time.Time) error) error {
+	return o.keyringTxAs(keyringPrincipalSQL, p, grant, audit, run)
+}
+
+func (o *OrgStore) keyringReadTx(p KeyringSession, run func(*sql.Tx, time.Time) error) error {
+	return o.keyringTxAs(keyringReaderSQL, p, nil, nil, run)
+}
+
+func (o *OrgStore) keyringTxAs(principal string, p KeyringSession, grant *KeyringGrant, audit *AuditEvent, run func(*sql.Tx, time.Time) error) error {
 	return o.s.auditedTxInOrg("", o.org, audit, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		var allowed bool
 		limits := o.s.sessionLimits(tx)
-		err := tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+`
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1`+principal+`
  AND s.id=? AND s.workstation_client_id IS NULL AND s.last_active_at>? AND s.created_at>?)`,
 			o.org, p.UserID, now, p.SessionID, now.Add(-limits.IdleTTL()), now.Add(-limits.AbsoluteTTL())).Scan(&allowed)
 		if err != nil {
@@ -177,7 +191,7 @@ func keyringAffected(res sql.Result, err, missing error) error {
 
 func (o *OrgStore) KeyringStatus(p KeyringSession) (KeyringStatus, error) {
 	out := KeyringStatus{Wrappers: []KeyringWrapperInfo{}}
-	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
+	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
 		err := tx.QueryRow(`SELECT version FROM keyrings WHERE org_id=? AND user_id=?`, o.org, p.UserID).Scan(&out.Version)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -234,7 +248,7 @@ func (o *OrgStore) InitializeKeyring(p KeyringSession, version string, device, r
 
 func (o *OrgStore) KeyringWrapper(p KeyringSession, id, deviceHash string) (KeyringWrapper, error) {
 	var w KeyringWrapper
-	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
+	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
 		return tx.QueryRow(`SELECT id,kind,credential_id,sealed FROM keyring_wrappers WHERE org_id=? AND user_id=? AND id=?
  AND (kind<>'device' OR device_hash=?)`, o.org, p.UserID, id, deviceHash).Scan(&w.ID, &w.Kind, &w.CredentialID, &w.Sealed)
 	})
@@ -304,7 +318,7 @@ func keyringAppKeyTx(tx *sql.Tx, org, user, client string) (KeyringAppKey, error
 
 func (o *OrgStore) KeyringAppKey(p KeyringSession, client string) (KeyringAppKey, error) {
 	var out KeyringAppKey
-	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
+	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
 		if err := keyringCheckApp(tx, p.UserID, client); err != nil {
 			return err
 		}

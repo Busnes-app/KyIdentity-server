@@ -157,11 +157,19 @@ func enrollmentRouteAllowed(method, path string) bool {
 }
 
 // An export-only session (tenancy design, Views) may see who it is, list the apps it can
-// open to export from, and leave. /oauth/authorize takes no RequireAuth, and the store
-// gates its codes and tokens.
-func exportRouteAllowed(method, path string) bool {
-	switch method + " " + path {
-	case "GET /api/auth/me", "POST /api/auth/logout", "GET /api/user/applications", "GET /api/user/org-export", "GET /api/user/org-export/status":
+// open to export from, read a keyring handoff to an app (Vault keyring design §5.4), and
+// leave. /oauth/authorize takes no RequireAuth, and the store gates its codes and tokens.
+// pattern is the mux's registered pattern (r.Pattern), never the path, so a path ID cannot
+// match by accident; "" (a caller outside the mux) matches nothing. The method must be the
+// pattern's own: the mux also routes HEAD to a GET pattern.
+func exportRouteAllowed(method, pattern string) bool {
+	if !strings.HasPrefix(pattern, method+" ") {
+		return false
+	}
+	switch pattern {
+	case "GET /api/auth/me", "POST /api/auth/logout", "GET /api/user/applications", "GET /api/user/org-export", "GET /api/user/org-export/status",
+		"GET /api/user/keyring/handoff/{id}", "POST /api/user/keyring/handoff/{id}/complete", "DELETE /api/user/keyring/handoff/{id}",
+		"GET /api/user/keyring/wrappers/{id}":
 		return true
 	}
 	return false
