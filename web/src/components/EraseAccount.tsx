@@ -230,6 +230,8 @@ type ExportDownloadState =
   | { readonly kind: 'error'; readonly message: string; readonly retryOffset: number; readonly priorPages: number };
 
 export function HolderExportLink({ deadline, initialContinuation }: { deadline: number; initialContinuation?: OrgExportContinuation }) {
+  // The whole org's directory and audit log: each download spends a grant with a factor.
+  const { requestGrant, stepUpPrompt } = useStepUp();
   const [download, setDownload] = useState<ExportDownloadState>(() => {
     if (!initialContinuation) return { kind: 'idle' };
     if (initialContinuation.kind === 'complete') return { kind: 'complete', pagesDownloaded: 1 };
@@ -237,9 +239,16 @@ export function HolderExportLink({ deadline, initialContinuation }: { deadline: 
   });
 
   const downloadPage = async (offset: number, priorPages: number) => {
+    let grant: string;
+    try {
+      grant = await requestGrant('Enter your password and a second factor to download the organisation export.', 'GET /api/user/org-export');
+    } catch (err) {
+      if (!isCancelled(err)) setDownload({ kind: 'error', message: errorMessage(err, 'Could not confirm your identity.'), retryOffset: offset, priorPages });
+      return;
+    }
     setDownload({ kind: 'downloading', offset });
     try {
-      const data = await apiRequest(orgExportUrl(offset));
+      const data = await apiRequest(orgExportUrl(offset), { stepUpToken: grant });
       const continuation = parseOrgExportContinuation(data);
       triggerJsonDownload(data, orgExportFilename(offset));
       const pagesDownloaded = priorPages + 1;
@@ -257,6 +266,7 @@ export function HolderExportLink({ deadline, initialContinuation }: { deadline: 
 
   return (
     <div className="alert-box" role="status">
+      {stepUpPrompt}
       <div>
         <p>Your organisation is scheduled for permanent deletion on {new Date(deadline * 1000).toLocaleString()}. As account holder, you can download the organisation’s directory, memberships, assignments and audit log. App content is exported from each app separately.</p>
         <div className="action-row">

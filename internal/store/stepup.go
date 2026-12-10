@@ -148,9 +148,21 @@ func (s *Store) CancelStepUp(hash, userID, sessionID string) error {
 }
 
 func (s *Store) ConsumeStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
+	return s.consumeStepUpToken(hash, userID, sessionID, operation, "")
+}
+
+// ConsumeFactorStepUpToken is ConsumeStepUpToken for a grant that, in a hosted (customer)
+// org, must have proved a real second factor, as Erase's and the keyring's do: never the
+// password alone or a recovery code. Elsewhere any grant for the operation is spent.
+func (s *Store) ConsumeFactorStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
+	return s.consumeStepUpToken(hash, userID, sessionID, operation, `
+ AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS (SELECT 1 FROM users fu JOIN orgs fo ON fo.id = fu.org_id WHERE fu.id = step_up_tokens.user_id AND fo.kind = '`+customerKind+`'))`)
+}
+
+func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor string) (bool, error) {
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`UPDATE step_up_tokens SET used_at = ? WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
- AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`, now, hash, userID, sessionID, operation, now, now)
+ AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`+factor, now, hash, userID, sessionID, operation, now, now)
 	if err != nil {
 		return false, err
 	}

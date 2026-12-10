@@ -405,7 +405,7 @@ func (s *Server) routes() *http.ServeMux {
 	// stolen cookie answers it. The grant costs the password plus an enrolled factor,
 	// binds to this session and operation, and authorizes exactly one change.
 	s.adminRoutes = []adminRoute{
-		{"GET", "/api/admin/org/export", permAdmin, orgRoute, false, s.middleware.RateLimit("org_export", 5, 0.1)(http.HandlerFunc(adminH.ExportOrg))},
+		{"GET", "/api/admin/org/export", permAdmin, orgRoute, true, s.middleware.RateLimit("org_export", 5, 0.1)(http.HandlerFunc(adminH.ExportOrg))},
 		{"POST", "/api/admin/org/resume", permAdmin, orgRoute, true, http.HandlerFunc(adminH.ResumeRestoredOrg)},
 		{"GET", "/api/admin/audit-by-actor", permAdmin, crossOrgRoute, false, http.HandlerFunc(adminH.AuditByActor)},
 		{"GET", "/api/admin/org/limits", permAdmin, orgRoute, false, http.HandlerFunc(adminH.OrgLimits)},
@@ -510,7 +510,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"DELETE", "/api/admin/applications/{id}", permAdmin, platformRoute, false, http.HandlerFunc(adminH.DeleteApplication)},
 		{"POST", "/api/admin/icons", permAdmin, platformRoute, false, s.middleware.RateLimit("icon_upload", 20, 0.1)(http.HandlerFunc(adminH.UploadIcon))},
 		{"GET", "/api/admin/audit-events", permRead, orgRoute, false, s.middleware.RateLimit("audit_list", 60, 1)(http.HandlerFunc(adminH.ListAuditEvents))},
-		{"GET", "/api/admin/audit-events/export", permRead, orgRoute, false, s.middleware.RateLimit("audit_export", 5, 0.1)(http.HandlerFunc(adminH.ExportAuditEvents))},
+		{"GET", "/api/admin/audit-events/export", permRead, orgRoute, true, s.middleware.RateLimit("audit_export", 5, 0.1)(http.HandlerFunc(adminH.ExportAuditEvents))},
 		{"GET", "/api/admin/alerts", permRead, orgRoute, false, http.HandlerFunc(alertH.List)},
 		{"POST", "/api/admin/alerts/{id}/acknowledge", permAdmin, orgRoute, false, http.HandlerFunc(alertH.Acknowledge)},
 		{"GET", "/api/admin/alerts/settings", permRead, platformRoute, false, http.HandlerFunc(alertH.GetSettings)},

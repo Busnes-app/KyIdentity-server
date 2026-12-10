@@ -109,9 +109,14 @@ func (f *wsFixture) start() (deviceCode, userCode string) {
 	return deviceCode, userCode
 }
 
+// decide approves with a step-up grant that proved a factor; a denial carries none.
 func (f *wsFixture) decide(cookie, userCode string, approve bool) *httptest.ResponseRecorder {
 	f.t.Helper()
-	return f.browser(cookie, "/api/device/decision", fmt.Sprintf(`{"userCode":%q,"approve":%t}`, userCode, approve))
+	body := fmt.Sprintf(`{"userCode":%q,"approve":%t}`, userCode, approve)
+	if !approve {
+		return f.browser(cookie, "/api/device/decision", body)
+	}
+	return adminRequestWithStepUp(f.t, f.srv, "POST", "/api/device/decision", cookie, body, mintFactorStepUp(f.t, f.srv, cookie, "POST /api/device/decision", "totp"))
 }
 
 // poll polls as a client that waited its interval.
@@ -270,6 +275,12 @@ func TestDeviceGrantRefusals(t *testing.T) {
 	newClient(t, f.db, "spa", []string{"https://spa.test/cb"}, []string{"openid"})
 	if status, body := f.form("/oauth/device_authorization", url.Values{"client_id": {"spa"}}); status != 400 || body["error"] != "unauthorized_client" {
 		t.Fatalf("non-workstation client: %d %v", status, body)
+	}
+
+	// Approving signs a computer in as the user: it needs a step-up grant (gap 14).
+	_, userCode := f.start()
+	if rr := f.browser(cookie, "/api/device/decision", fmt.Sprintf(`{"userCode":%q,"approve":true}`, userCode)); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "step_up_required") {
+		t.Fatalf("approval without a grant: %d %s", rr.Code, rr.Body.String())
 	}
 
 	// Another client cannot redeem this app's code.

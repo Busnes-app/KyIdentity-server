@@ -73,6 +73,14 @@ func TestStaffAuditByActorAndOrgLimits(t *testing.T) {
 			t.Fatal(p, res.Code)
 		}
 	}
+	// The org export hands over a customer's directory and audit log: it spends a step-up
+	// grant (gap 9).
+	if res := staffRequest(t, srv, "GET", "/api/admin/org/export", admin, customer.String(), "", false); res.Code != 403 || !strings.Contains(res.Body.String(), "step_up_required") {
+		t.Fatal("org export without a grant", res.Code, res.Body.String())
+	}
+	if res := staffRequest(t, srv, "GET", "/api/admin/org/export", admin, customer.String(), "", true); res.Code != 200 {
+		t.Fatal("org export with a grant", res.Code, res.Body.String())
+	}
 	body := `{"max_seats":2,"storage_bytes":1073741824,"storage_per_seat_bytes":1073741824}`
 	res = staffRequest(t, srv, "PUT", "/api/admin/org/limits", admin, customer.String(), body, false)
 	if res.Code != 403 || !strings.Contains(res.Body.String(), "step_up_required") {
@@ -190,7 +198,7 @@ func TestHolderDirectoryExportOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := newSession(t, ps.db, u, time.Now().UTC().Add(time.Hour))
-	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, ""); rr.Code != 404 {
+	if rr := adminRequestWithStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, "", mintFactorStepUp(t, ps.srv, cookie, "GET /api/user/org-export", "totp")); rr.Code != 404 {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
 	code, _, body = ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/schedule-deletion", "exp-delete", `{"revision":2,"grace_days":7}`)
@@ -198,8 +206,17 @@ func TestHolderDirectoryExportOverHTTP(t *testing.T) {
 		t.Fatal(code, body)
 	}
 	cookie = newSession(t, ps.db, u, time.Now().UTC().Add(time.Hour))
-	for _, path := range []string{"/api/user/org-export/status", "/api/user/org-export", "/api/user/org-export?audit_offset=0"} {
-		rr := adminRequestNoStepUp(t, ps.srv, "GET", path, cookie, "")
+	// The export spends a grant that proved a factor (gap 10): the password alone is refused
+	// (recovery codes too: TestFactorStepUpGrant). The route allows five calls in a burst.
+	if rr := adminRequestWithStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, "", mintFactorStepUp(t, ps.srv, cookie, "GET /api/user/org-export", "")); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "step_up_required") {
+		t.Fatalf("org export on the password alone: %d %s", rr.Code, rr.Body.String())
+	}
+	for i, path := range []string{"/api/user/org-export/status", "/api/user/org-export?audit_offset=0"} {
+		grant := ""
+		if i > 0 {
+			grant = mintFactorStepUp(t, ps.srv, cookie, "GET /api/user/org-export", "webauthn")
+		}
+		rr := adminRequestWithStepUp(t, ps.srv, "GET", path, cookie, "", grant)
 		if rr.Code != http.StatusOK {
 			t.Fatal(path, rr.Code, rr.Body.String())
 		}

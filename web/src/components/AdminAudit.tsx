@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { AuditEvent } from '../types';
-import { apiJson, errorMessage } from '../api';
+import { apiDownload, apiJson, errorMessage } from '../api';
+import { isCancelled, useStepUp } from './StepUpPrompt';
 import { parseAuditPage } from '../parsers';
 import { instantFromLocal, localZone } from '../instant';
 import {
@@ -55,6 +56,18 @@ export const AdminAudit: React.FC = () => {
     return () => clearTimeout(timer);
   }, [filter, applied]);
   const query = auditQuery(applied);
+  // An export hands over the whole filtered log, so it spends a step-up grant.
+  const { requestGrant, stepUpPrompt } = useStepUp();
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportAs = async (format: 'csv' | 'jsonl') => {
+    setExportError(null);
+    try {
+      const grant = await requestGrant('Confirm your identity to export the audit log.', 'GET /api/admin/audit-events/export');
+      await apiDownload(`/api/admin/audit-events/export?format=${format}&${query}`, `audit-events.${format}`, grant);
+    } catch (err) {
+      if (!isCancelled(err)) setExportError(errorMessage(err, 'Could not export the audit log.'));
+    }
+  };
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | null>(null);
@@ -183,6 +196,7 @@ export const AdminAudit: React.FC = () => {
 
   return (
     <div className="admin-page">
+      {stepUpPrompt}
       <div className="page-header">
         <div>
           <h1 className="page-title">Audit log</h1>
@@ -222,9 +236,10 @@ export const AdminAudit: React.FC = () => {
       <section className="settings-section">
         <div className="section-header"><div className="section-title-wrap"><h2>Filter</h2></div>
           <div className="action-buttons-wrap">
-            <a className="secondary-btn sm" href={`/api/admin/audit-events/export?format=csv&${query}`} download>Export CSV</a>
-            <a className="secondary-btn sm" href={`/api/admin/audit-events/export?format=jsonl&${query}`} download>Export JSONL</a>
+            <button type="button" className="secondary-btn sm" onClick={() => void exportAs('csv')}>Export CSV</button>
+            <button type="button" className="secondary-btn sm" onClick={() => void exportAs('jsonl')}>Export JSONL</button>
           </div></div>
+        {exportError && <p className="text-sm" role="alert">{exportError}</p>}
         <p className="text-muted text-sm">Exports carry the same filter as this page, at most 50,000 rows, with credential-shaped details redacted; each export is itself audited.</p>
         <div className="form-row">
           <div className="form-group flex-1"><label className="form-label" htmlFor="audit-actor">Actor (id or username)</label><input id="audit-actor" className="form-input" maxLength={200} value={filter.actor} onChange={e => { setFilter({ ...filter, actor: e.target.value }) }} /></div>

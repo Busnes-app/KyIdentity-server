@@ -143,6 +143,20 @@ export async function logout(): Promise<boolean> {
 }
 
 /** An error carrying the server's status and machine-readable code. */
+/** Downloads a file route that spends a step-up grant (an export), as filename. */
+export async function apiDownload(path: string, filename: string, stepUpToken: string): Promise<void> {
+  const headers = new Headers({ 'X-KyIdentity-StepUp': stepUpToken });
+  if (staffOrg && path.startsWith('/api/admin/')) headers.set('X-Ky-Org', staffOrg);
+  const res = await fetch(path, { headers, credentials: 'same-origin' });
+  if (!res.ok) throw new ApiError(res.status, parseBody(await res.text()));
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | undefined;
