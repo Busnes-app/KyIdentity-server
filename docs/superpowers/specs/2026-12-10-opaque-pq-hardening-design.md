@@ -98,10 +98,19 @@ key, and the recorded `register/finish` gives the record that key unlocks. That 
 whole offline attack in one capture. `legacy/finish` carries the old Argon2id output H, which
 a recorder could crack offline even without a quantum computer.
 
-**State.** The server keeps the two exporter outputs it needs at finish (`finish`,
-`session`) and `n` with the OPAQUE state. The OPAQUE state is already sealed under the
-encryption key in `opaque_logins` (`opaque_handlers.go:307-315`). It grows from 128 bytes to
-about 224 bytes. Only `state` grows, so no schema change is needed.
+**State.** At `login/start` (and step-up start) the server computes everything finish will
+need and seals it with the OPAQUE state:
+
+- the two exporter outputs `finish` and `session`;
+- `n`;
+- the step 2 transcript hash
+  `T = SHA-256(enc ‖ KE1 ‖ handle ‖ n ‖ KE2 ‖ kind ‖ aad)` (§3.2), from the values it
+  received and sent itself.
+
+The OPAQUE state is already sealed under the encryption key in `opaque_logins`
+(`opaque_handlers.go:307-315`). It grows from 128 bytes to about 256 bytes. Only `state`
+grows, so no schema change is needed. **At finish, the server takes `T` only from this
+sealed state, never from the client** (G19).
 
 **The session key mix.** Both sides compute
 `session_key' = HKDF-Extract(salt = Export("…session", 32), IKM = OPAQUE session_key)`.
@@ -257,8 +266,14 @@ legacy upgrade, and every one stores its record through `putOpaqueRecordTx`
 onboarding, recovery tickets and the self-hosted upgrade.
 
 1. The client derives the key from the new `export_key`.
-2. It sends `pqPublicKey` and `pqProof`, a signature over the registration record and
-   context, label `kyidentity/opaque-register/1`. Both travel inside the sealed frame.
+2. It sends `pqPublicKey` and `pqProof`, label `kyidentity/opaque-register/1`. Both travel
+   inside the sealed frame. The proof signs
+   `SHA-256(record ‖ registrationContext ‖ authority kind)`. The server rebuilds this at
+   finish only from values it already holds: the record bytes it is about to store, the
+   sealed `registrationContext` it issued at start and checks with
+   `openRegistrationContext` (`opaque_handlers.go:51-62`), and the authority kind it routed
+   on. Registration stays stateless. The proof shows possession of the key, and the stored
+   record is what it binds to.
 3. The server verifies the proof and stores the public key in a new column,
    `opaque_records.pq_public_key`, in the same transaction as the record. This is a new
    migration; merged ones are never edited.
@@ -270,11 +285,13 @@ old record.
 `kyidentity/opaque-login/1`:
 
 ```
-msg = SHA-256(enc ‖ KE1 ‖ handle ‖ n ‖ KE2 ‖ kind ‖ aad)
+msg = T = SHA-256(enc ‖ KE1 ‖ handle ‖ n ‖ KE2 ‖ kind ‖ aad)
 ```
 
 `frame3` carries `KE3 ‖ sig ‖ pqPublicKey`. `enc` binds the signature to this KEM session,
-and `n` and KE2 make it fresh. The server always does both checks, in constant order:
+and `n` and KE2 make it fresh. The client computes `T` from what it sent and received. The
+server verifies against the `T` it sealed at start (§2.2), so a signature over another
+session's `enc` or KE2 fails. The server always does both checks, in constant order:
 
 - `LoginFinish` on KE3, as today;
 - hybridsig `Verify` against the stored key, or against the sent key when the record has
@@ -282,10 +299,12 @@ and `n` and KE2 make it fresh. The server always does both checks, in constant o
 
 Fake records verify against the sent key too, so every path does the same work. A sign-in
 succeeds only if KE3 verifies, the signature verifies, and the sent key equals the stored
-key when one is stored. Each failure is today's `invalid_credentials`, the same as a wrong
-password (`auth_handlers.go:218-222`). A classical finish (no `frame3`, so no signature) on
-a record that has a key, or on any record after the deadline, fails the same way (§2.4,
-G14).
+key when one is stored. A wrong KE3, or a bad signature or key, is today's
+`invalid_credentials`, the same as a wrong password (`auth_handlers.go:218-222`). A finish
+that can't satisfy step 2 at all follows the single rule in §2.4 (G14): a classical finish
+on a record that has a key, or a keyless record after the deadline. Such a finish gets
+`pq_required` or `reset_required` with the attempt released when KE3 verifies, and
+`invalid_credentials` otherwise.
 
 ### 3.3 Migration (Q4)
 
@@ -464,6 +483,7 @@ and passes with it.
 | G15 | The hosted build refuses `off`, warns under `optional`, and from phase 2 refuses `optional`. Self-hosted `off` warns and writes its audit row | A `kyhosted` config test loads with `KYIDENTITY_OPAQUE_PQ=off`, or the unset default differs from §2.4, or a self-hosted `off` start writes no audit row |
 | G16 | The deadline anchor is written once, at the first `required` start, and never moves | A restart, a second replica or a changed setting moves the stored anchor |
 | G17 | Replicas agree on the PQ mode, the enrolment days and the hosted `kid` set, and a hosted replica never generates a KEM seed | Two replicas with different modes or `kid` sets both start, or a replicated hosted start without the seed file mints one |
+| G19 | The sign-in signature is checked against the transcript hash `T` sealed at start, never one built from client data | A `frame3` signed over another start's `enc` or KE2 (a second `login/start` on the same account) signs in when `T` is taken from the client |
 
 **Downgrade-refusal tests** are G1, G2, G4, G12, G14 and G15, on SQLite and PostgreSQL, together with
 the cross-implementation test (OPAQUE §2.3) run through the PQ layer.
@@ -476,7 +496,7 @@ Each PR is off the default branch, with at most two layers.
 |---|---|---|---|
 | A | ky-primitives | `xwing.SealExport`/`OpenExport` (Go `crypto/hpke` `Export`), pqwasm bindings, vectors | ~150 lines |
 | B | KyIdentity-server | Step 1: frames, KEM keyring (hosted key file, self-hosted derived key, `pq-key` route), `KYIDENTITY_OPAQUE_PQ` with the hosted startup rules and replica classification, Worker and Go client, G1–G5, G10, G12, G13, G15, G17, vectors | ~1,100 lines |
-| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, enrolment, the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16 | ~850 lines |
+| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, the sealed transcript hash, enrolment, the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16, G19 | ~850 lines |
 | D | ky-cells | Demo kit speaks the PQ layer | ~80 lines |
 
 The `web/dist` and `web/hosted/dist` rebuilds in B and C use CI's Node version.
