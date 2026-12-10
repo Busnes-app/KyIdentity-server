@@ -19,13 +19,13 @@ The build starts on the recommended defaults until the owner answers.
 | Q1 | Who holds the hosted KEM private key? | (a) One hosted-wide X-Wing key per key version, generated offline, its seed in every cell's secret store. (b) One key per cell; the bundle pins a map, and the client must know its cell before sign-in. (c) Derived from each cell's encryption key, like the OPAQUE keys (`internal/opaque/opaque.go:56-58`); it can't be pinned at build time. | **(a).** The client doesn't know its cell before sign-in, and (c) can't be pinned. A leaked seed exposes recorded sign-ins in every cell, but those are also under the X25519MLKEM768 TLS that step 0 gives. |
 | Q2 | Does self-hosted get step 1? | (a) Yes, with a key derived per install from the encryption key and served to the page (trust on each page load). (b) Hosted only. | **(a)**, as `optional` in the first release and `required` one release later (§7). It closes passive harvest, which is the main threat. It doesn't stop an active attacker who can also change the JavaScript (OPAQUE §10). |
 | Q3 | Signature for step 2 | (a) `ky-primitives/hybridsig`, ML-DSA-65 + Ed25519, both must verify. (b) ML-DSA-65 alone. | **(a).** KyIdentity already signs with it: AD password entries (`internal/adpass/adpass.go:201`) and paired-device keys for push and device assertions (`internal/crypto/crypto.go:270-281`). ML-DSA-65 alone saves 96 bytes and about 0.08 ms of verification (§6). |
-| Q4 | Existing OPAQUE records (no PQ key yet) | (a) Enrol the PQ key at the next sign-in, authorised by the classical proof. After a deadline, records without a key need a reset. (b) Force a reset for everyone when step 2 turns on. | **(a)**, with a 90-day deadline from when step 2 turns on for that deployment. The enrolment window is when (ii) stays open (§4.5). |
+| Q4 | Existing OPAQUE records (no PQ key yet) | (a) Enrol the PQ key at the next sign-in, authorised by the classical proof. After a deadline, records without a key need a reset. (b) Force a reset for everyone when step 2 turns on. | **(a)**, with a 90-day deadline from the deployment's first `required` start, stored once (§3.3). The enrolment window is when (ii) stays open. |
 | Q5 | Sign-in page weight | (a) Load the existing `pq.wasm` on the sign-in page: 6.2 MB, 1.7 MB gzipped, measured below, cached after the first load. (b) First build a smaller Wasm with only X-Wing and hybridsig in ky-primitives. | **(a)** now, (b) as a later size cut. The keyring pages already load the same file (`web/src/pqCrypto.ts:15-38`). |
 | Q6 | KEM key rotation | (a) Yearly and on suspected compromise, with a 30-day overlap. (b) Only on compromise. | **(a).** |
-| Q7 | When does hosted go `required`? | (a) After launch, once the ky-cells demo kit speaks the PQ layer and a staging run passes. (b) Before launch. | **(a)**, as the brief says. |
+| Q7 | When does hosted go `required`? | (a) After launch, once the ky-cells demo kit speaks the PQ layer and a staging run passes. (b) Before launch. | **(a)**, as the brief says: the first release tagged after PR D merges and the staging run passes. Until then, hosted runs `optional` and refuses `off` (§2.4). |
 
-**Size estimate.** About 2,100–2,400 changed lines with tests, in four PRs (§9): ky-primitives
-(~150 lines), KyIdentity step 1 (~1,100), KyIdentity step 2 (~800), and the ky-cells demo kit
+**Size estimate.** About 2,150–2,450 changed lines with tests, in four PRs (§9): ky-primitives
+(~150 lines), KyIdentity step 1 (~1,100), KyIdentity step 2 (~850), and the ky-cells demo kit
 (~80). Roughly four worker runs. The extra server CPU per sign-in is about 0.53 ms on a
 2.5 GHz i5-6500T (§6). The estimated effect on the ~40 sign-ins/s per-cell ceiling is
 1–3 sign-ins/s (§6).
@@ -160,9 +160,17 @@ A compromised seed is removed at once. Pages still pinning it fail closed and re
 - **DoS.** The X-Wing open runs inside the handler, after the login gate, PoW and limits
   (`server.go:250`). An unauthenticated caller can't make the server decapsulate more often
   than it can start a sign-in today. Measured cost: 0.18 ms (§6).
-- **Downgrade.** One setting, `KYIDENTITY_OPAQUE_PQ` = `off` | `optional` | `required`. The
-  hosted build forces `required`, as the legacy window is compiled out under `kyhosted`
-  (OPAQUE §4.1).
+- **Downgrade.** One setting, `KYIDENTITY_OPAQUE_PQ` = `off` | `optional` | `required`.
+  - **Hosted (`kyhosted` build):**
+    - Startup refuses `off`. It accepts only `optional` and `required`, and logs a warning
+      at every start while running `optional`.
+    - The compiled default is `optional` in the release that ships PR B and PR C. It becomes
+      `required` in the first KyIdentity release tagged after PR D (ky-cells kit) merges
+      and the staging sign-in passes (phase 2, §7). From that release on, the hosted build
+      refuses `optional` too. This mirrors how the legacy window is compiled out under
+      `kyhosted` (OPAQUE §4.1).
+  - **Self-hosted:** the default is `optional` for one release, then `required` (§7). `off`
+    stays available.
   - Under `required`, a classical `ke1`, `ke3`, `registrationRequest` or
     `registrationRecord` field gets `400 pq_required` before any OPAQUE work. Every route
     already decodes with `DisallowUnknownFields` (`auth_handlers.go:89-90`).
@@ -173,6 +181,12 @@ A compromised seed is removed at once. Pages still pinning it fail closed and re
     404 and the self-hosted page uses the classical form. An active attacker could fake that
     404, which is the self-hosted limit in §10. The hosted bundle has a compiled pin and
     never uses the classical form.
+  - **Step 2 is enforced by the record, not by the form of the request.** Once a record has
+    a `pq_public_key`, or once the enrolment deadline has passed (§3.3), a classical
+    `login/finish` or `step-up/finish` fails with `invalid_credentials`, exactly as a wrong
+    password does. The refusal happens at finish, not at start, so `login/start` stays
+    uniform. Under `optional`, the classical form therefore serves only records that have
+    not enrolled yet, and only until the deadline (G14).
 
 ## 3. Step 2: PQ client authentication
 
@@ -233,7 +247,9 @@ and `n` and KE2 make it fresh. The server always does both checks, in constant o
 Fake records verify against the sent key too, so every path does the same work. A sign-in
 succeeds only if KE3 verifies, the signature verifies, and the sent key equals the stored
 key when one is stored. Each failure is today's `invalid_credentials`, the same as a wrong
-password (`auth_handlers.go:218-222`).
+password (`auth_handlers.go:218-222`). A classical finish (no `frame3`, so no signature) on
+a record that has a key, or on any record after the deadline, fails the same way (§2.4,
+G14).
 
 ### 3.3 Migration (Q4)
 
@@ -243,10 +259,24 @@ password (`auth_handlers.go:218-222`).
 - **The window.** A thief who can already break skU could enrol their own key during this
   window. That is (ii) still open. It can't be avoided without a reset, and it needs a
   working quantum computer during the window.
-- **The deadline.** `KYIDENTITY_OPAQUE_PQ_ENROL_UNTIL` defaults to the day step 2 turns on
-  plus 90 days. After it, a record without a key fails like a wrong password, and the user
-  needs a reset link (OPAQUE §7). The admin dashboard counts records without a key, as it
-  counts legacy accounts (OPAQUE §4.3 step 5).
+- **The deadline.** It has one anchor, stored once and shared by every replica:
+  - **The anchor:** `opaque_pq_required_since` in `system_settings`. The first start running
+    `KYIDENTITY_OPAQUE_PQ=required` writes it with `INSERT … ON CONFLICT DO NOTHING`, the
+    way the legacy window stores `legacy_passwords_since`
+    (`internal/store/legacy_passwords.go:28-30`, `:140`). A restart, a replica or a later
+    config change never moves it.
+  - **The length:** `KYIDENTITY_OPAQUE_PQ_ENROL_DAYS`, default 90. A value outside 30–180
+    refuses startup, like `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. It goes into the replica
+    config fingerprint, so replicas can't disagree.
+  - **Deadline = anchor + length.** It is set per deployment, and it never starts under
+    `optional`. So for hosted, phase 1 (`optional`, §7) doesn't use up the 90 days. The
+    clock starts at phase 2.
+  - **After the deadline:**
+    - a record without a key fails like a wrong password, and the user needs a reset link
+      (OPAQUE §7);
+    - a registration without a key is refused.
+  - The admin dashboard counts records without a key, as it counts legacy accounts
+    (OPAQUE §4.3 step 5).
 - **The self-hosted legacy upgrade** (`internal/store/legacy_passwords.go:16-20`) registers a
   new OPAQUE record, so it gets a key on the same path. The legacy route isn't on hosted.
 - **Hosted user count.** OPAQUE §4.1 said hosted had no real users on 1 Dec. **Unverified**
@@ -343,10 +373,10 @@ the 0.2–1 s Argon2id already in the flow (OPAQUE §2.1). The one-time cost is 
 | Phase | What changes | Who notices |
 |---|---|---|
 | 0 | ky-primitives `SealExport`/`OpenExport` and pqwasm bindings, with vectors | Nobody |
-| 1 | KyIdentity release: step 1 and step 2 code, `KYIDENTITY_OPAQUE_PQ=optional` everywhere. Hosted and self-hosted bundles send the PQ form. Records start enrolling PQ keys. | Nobody. A page loaded before the deploy still works under `optional`. |
-| 2 | Hosted switches to `required` after the ky-cells kit is updated and a staging Playwright sign-in passes (Q7). The enrolment deadline starts. | A page loaded before the deploy, and any third-party client |
+| 1 | KyIdentity release: step 1 and step 2 code, `KYIDENTITY_OPAQUE_PQ=optional` everywhere (hosted refuses `off` and warns at every start). Hosted and self-hosted bundles send the PQ form. Records start enrolling PQ keys. An enrolled record is refused on the classical form from then on (§2.4). | Nobody. A page loaded before the deploy still works under `optional`. |
+| 2 | The first KyIdentity release tagged after PR D merges and a staging Playwright sign-in passes (Q7) compiles hosted's default to `required`, and refuses `optional` on hosted. The first `required` start stores the deadline anchor (§3.3). | A page loaded before the deploy, and any third-party client |
 | 3 | Hosted deadline: records without a PQ key need a reset | Users who didn't sign in within 90 days |
-| 4 | Self-hosted default becomes `required` one release later. `optional` stays for one more release as an escape hatch. | Self-hosters with scripts using bare OPAQUE |
+| 4 | Self-hosted default becomes `required` one release later; its first `required` start stores that install's anchor. `optional` stays available for one more release as an escape hatch, but enrolled records are refused on the classical form throughout (§2.4). | Self-hosters with scripts using bare OPAQUE |
 
 **What breaks for old clients, and how they're told:**
 
@@ -391,8 +421,11 @@ and passes with it.
 | G11 | The registration proof is checked, and the key is stored in the record's transaction | A registration with a bad proof is stored, or a record lands without its key |
 | G12 | The client fails closed: no `frame2`, or a `kid` mismatch, is an error, never a classical retry | A web test sees a classical `login/start` after a stripped answer |
 | G13 | The session key mix: both sides equal, different from the bare OPAQUE key | The Go client and server keys match the bare key |
+| G14 | Step 2 follows the record: under `optional`, a classical `login/finish` or `step-up/finish` on an enrolled record, or on any record after the deadline, is `invalid_credentials` | With `optional`, one PQ sign-in enrols a key, then a classical start and finish with the right password signs in |
+| G15 | The hosted build refuses `off`, warns under `optional`, and from phase 2 refuses `optional` | A `kyhosted` config test loads with `KYIDENTITY_OPAQUE_PQ=off`, or the unset default differs from §2.4 |
+| G16 | The deadline anchor is written once, at the first `required` start, and never moves | A restart, a second replica or a changed setting moves the stored anchor |
 
-**Downgrade-refusal tests** are G1, G2, G4 and G12, on SQLite and PostgreSQL, together with
+**Downgrade-refusal tests** are G1, G2, G4, G12, G14 and G15, on SQLite and PostgreSQL, together with
 the cross-implementation test (OPAQUE §2.3) run through the PQ layer.
 
 ## 9. PRs
@@ -402,8 +435,8 @@ Each PR is off the default branch, with at most two layers.
 | PR | Repo | Content | Size |
 |---|---|---|---|
 | A | ky-primitives | `xwing.SealExport`/`OpenExport` (Go `crypto/hpke` `Export`), pqwasm bindings, vectors | ~150 lines |
-| B | KyIdentity-server | Step 1: frames, KEM keyring (hosted key file, self-hosted derived key, `pq-key` route), `KYIDENTITY_OPAQUE_PQ`, Worker and Go client, G1–G5, G10, G12, G13, vectors | ~1,100 lines |
-| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, enrolment and deadline, dashboard count, G6–G9, G11 | ~800 lines |
+| B | KyIdentity-server | Step 1: frames, KEM keyring (hosted key file, self-hosted derived key, `pq-key` route), `KYIDENTITY_OPAQUE_PQ` with the hosted startup rules, Worker and Go client, G1–G5, G10, G12, G13, G15, vectors | ~1,100 lines |
+| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, enrolment, the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16 | ~850 lines |
 | D | ky-cells | Demo kit speaks the PQ layer | ~80 lines |
 
 The `web/dist` and `web/hosted/dist` rebuilds in B and C use CI's Node version.
