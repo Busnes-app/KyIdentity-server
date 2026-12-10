@@ -229,3 +229,76 @@ func TestKeyringTransferSingleClaimExpiryRevocationAndRestore(t *testing.T) {
 		t.Fatal("user deletion retained keyring ciphertext")
 	}
 }
+
+// In a hosted org every keyring write spends only a step-up grant that proved a real second
+// factor: a password-only grant is refused and left unspent, whatever the enrollment policy.
+func TestHostedKeyringWritesNeedARealFactor(t *testing.T) {
+	t.Parallel()
+	s, _ := newStoreWithUser(t, "user")
+	tenant, err := CreateOrgForTest(s, customerKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := s.Org(tenant)
+	u := &User{ID: "hosted", Username: "hosted", Email: "hosted@example.test", Role: "user", Status: "active", PasswordHash: "hash"}
+	if err := o.CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	p := keyringTestSession(t, s, u.ID)
+	grant := func(op, factor string) KeyringGrant {
+		t.Helper()
+		g := keyringTestGrant(t, s, p, op)
+		if _, err := s.db.Exec(`UPDATE step_up_tokens SET factor_method=? WHERE token_hash=?`, factor, g.Hash); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	version, device, recovery := uuid.NewString(), keyringTestWrapper("device"), keyringTestWrapper("recovery")
+	writes := []struct {
+		op  string
+		run func(KeyringGrant) error
+	}{
+		{"POST /api/user/keyring", func(g KeyringGrant) error { return o.InitializeKeyring(p, version, device, recovery, g, nil) }},
+		{"POST /api/user/keyring/wrappers", func(g KeyringGrant) error {
+			prf := keyringTestWrapper("prf")
+			prf.CredentialID = "credential"
+			return o.AddKeyringWrapper(p, version, prf, g, nil)
+		}},
+		{"PUT /api/user/keyring/recovery", func(g KeyringGrant) error {
+			return o.RotateKeyringRecovery(p, version, recovery.ID, keyringTestWrapper("recovery"), g, nil)
+		}},
+		{"DELETE /api/user/keyring/wrappers/" + device.ID, func(g KeyringGrant) error { return o.RevokeKeyringWrapper(p, device.ID, false, g, nil) }},
+		{"PUT /api/user/keyring/apps/notes", func(g KeyringGrant) error {
+			return o.PutKeyringAppKey(p, version, "notes", KeyringAppKey{Version: 1}, g, nil)
+		}},
+		{"POST /api/user/keyring/handoff/h/provision-app", func(g KeyringGrant) error {
+			return o.ProvisionKeyringAppKey(p, version, "notes", "sealed", &g, nil)
+		}},
+		{"POST /api/user/keyring/transfers/t/approve", func(g KeyringGrant) error {
+			return o.ApproveKeyringTransfer(p, "t", device.ID, device.DeviceHash, KeyringTransferResponse{}, g, nil)
+		}},
+		{"POST /api/user/keyring/handoff/h/complete", func(g KeyringGrant) error {
+			if ok, err := o.KeyringDeliveryEvidence(p, "", &g); err != nil || !ok {
+				return ErrKeyringStepUp
+			}
+			return nil
+		}},
+	}
+	for i, w := range writes {
+		for _, factor := range []string{"", "recovery"} {
+			g := grant(w.op, factor)
+			if err := w.run(g); !errors.Is(err, ErrKeyringStepUp) {
+				t.Fatalf("%s: a %q grant was accepted: %v", w.op, factor, err)
+			}
+			if n := countRows(t, s, `SELECT count(*) FROM step_up_tokens WHERE token_hash='`+g.Hash+`' AND used_at IS NULL`); n != 1 {
+				t.Fatalf("%s: the refused grant was spent", w.op)
+			}
+		}
+		// The first four, and the delivery evidence, then succeed with a real factor.
+		if i < 4 || i == len(writes)-1 {
+			if err := w.run(grant(w.op, []string{"totp", "push", "webauthn"}[i%3])); err != nil {
+				t.Fatalf("%s with a real factor: %v", w.op, err)
+			}
+		}
+	}
+}

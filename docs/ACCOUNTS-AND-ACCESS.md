@@ -52,6 +52,14 @@ was mailed, records the address as verified; the first sign-in then goes through
 required factor enrollment before app access. Only the link activates a pending
 account: an administrator never sets a password, and flipping its status alone is refused.
 
+**Hosted accounts hold a second factor (owner, 10 Dec 2026).** On the hosted (multi-tenant)
+platform every org, whatever its plan, requires a passkey, a six-digit code or KyAuth
+approval with no grace, and its administrator cannot relax that. A member without one
+signs in only to the enrollment session, so a new account enrolls before it reaches the
+dashboard or any app. Recovery codes never count as the factor. Keyring changes there
+need a step-up that proved the factor. A self-hosted install has no such rule: its
+operator's enrollment policies decide.
+
 **Given passwords (data from before OPAQUE).** A password the account's owner did not choose,
 which an earlier release let a bootstrap setting or an administrator set, must be replaced
 at the next sign-in. No release with OPAQUE sets one. Sign-in, MFA included, succeeds but opens only **Choose a new
