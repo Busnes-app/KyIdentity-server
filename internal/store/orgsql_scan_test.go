@@ -227,6 +227,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.ClaimDueSyncEvents":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.ClaimHR":                                 "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"Store.consumeStepUpToken":                      "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
+	"Store.HasValidFactorStepUpToken":               "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
 	"Store.CountSCIMConnectorGroups":                "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"Store.CountSCIMConnectorUsers":                 "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"Store.CreateAuthorizationCode":                 "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",

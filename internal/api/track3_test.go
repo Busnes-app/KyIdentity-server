@@ -385,7 +385,10 @@ func TestHolderExportStepUpInExportOnlySession(t *testing.T) {
 	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &grant) != nil || grant.StepUpToken == "" {
 		t.Fatalf("step-up in an export-only session: %d %s", rr.Code, rr.Body.String())
 	}
-	if rr := adminRequestWithStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, "", grant.StepUpToken); rr.Code != 200 {
-		t.Fatalf("export with the grant: %d %s", rr.Code, rr.Body.String())
+	// One step-up covers every page of the download.
+	for _, page := range []string{"/api/user/org-export", "/api/user/org-export?audit_offset=1"} {
+		if rr := adminRequestWithStepUp(t, ps.srv, "GET", page, cookie, "", grant.StepUpToken); rr.Code != 200 {
+			t.Fatalf("%s with the grant: %d %s", page, rr.Code, rr.Body.String())
+		}
 	}
 }

@@ -252,9 +252,9 @@ func TestMFATokenNotIssuedAfterThePasswordChanged(t *testing.T) {
 	}
 }
 
-// ConsumeFactorStepUpToken: in a hosted (customer) org only a grant that proved a real
-// factor is spent; a password-only or recovery-code grant is refused and left unspent.
-// Outside customer orgs any grant for the operation is spent.
+// ConsumeFactorStepUpToken and HasValidFactorStepUpToken: in a hosted (customer) org only a
+// grant that proved a real factor counts; a password-only or recovery-code grant is refused
+// and left unspent. Outside customer orgs any grant for the operation counts.
 func TestFactorStepUpGrant(t *testing.T) {
 	t.Parallel()
 	s, local := newStoreWithUser(t, "user")
@@ -283,6 +283,9 @@ func TestFactorStepUpGrant(t *testing.T) {
 		spent        bool
 	}{{hosted.ID, "", false}, {hosted.ID, "recovery", false}, {hosted.ID, "totp", true}, {hosted.ID, "push", true}, {hosted.ID, "webauthn", true}, {local.ID, "", true}} {
 		hash, session := grant(c.user, c.factor)
+		if ok, err := s.HasValidFactorStepUpToken(hash, c.user, session, "GET /x"); err != nil || ok != c.spent {
+			t.Fatalf("%s %q: checked %v, want %v (%v)", c.user, c.factor, ok, c.spent, err)
+		}
 		if spent, err := s.ConsumeFactorStepUpToken(hash, c.user, session, "GET /x"); err != nil || spent != c.spent {
 			t.Fatalf("%s %q: spent %v, want %v (%v)", c.user, c.factor, spent, c.spent, err)
 		}

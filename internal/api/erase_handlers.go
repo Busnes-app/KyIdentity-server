@@ -155,8 +155,9 @@ func (h *EraseHandler) ExportOrg(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	// The whole org's directory and audit log: a grant that proved a factor, as Erase.
-	if err := consumeFactorStepUp(h.store, r); err != nil {
+	// The whole org's directory and audit log: a grant that proved a factor, as Erase. It is
+	// checked, not spent, so one step-up covers every page of the download.
+	if err := checkFactorStepUp(h.store, r); err != nil {
 		writeStepUpError(w, err)
 		return
 	}

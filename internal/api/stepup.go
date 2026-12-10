@@ -40,27 +40,34 @@ func requireStepUp(s *store.Store, r *http.Request) error {
 // consumeStepUp spends the grant carried on this request. Every mutating account-security
 // operation calls this, so one re-authentication authorizes exactly one change.
 func consumeStepUp(s *store.Store, r *http.Request) error {
-	return spendStepUp(s.ConsumeStepUpToken, r)
+	return useStepUp(s.ConsumeStepUpToken, r)
+}
+
+// checkFactorStepUp checks, without spending it, a grant that proved a factor in a hosted
+// org (store.HasValidFactorStepUpToken): for a paged read.
+func checkFactorStepUp(s *store.Store, r *http.Request) error {
+	return useStepUp(s.HasValidFactorStepUpToken, r)
 }
 
 // consumeFactorStepUp spends a grant that, in a hosted org, proved a real second factor
 // (store.ConsumeFactorStepUpToken).
 func consumeFactorStepUp(s *store.Store, r *http.Request) error {
-	return spendStepUp(s.ConsumeFactorStepUpToken, r)
+	return useStepUp(s.ConsumeFactorStepUpToken, r)
 }
 
-func spendStepUp(consume func(hash, userID, sessionID, operation string) (bool, error), r *http.Request) error {
+// useStepUp runs check (spend or check) on the grant this request carries for its route.
+func useStepUp(check func(hash, userID, sessionID, operation string) (bool, error), r *http.Request) error {
 	user := GetUserFromContext(r.Context())
 	sess := GetSessionFromContext(r.Context())
 	raw := r.Header.Get(StepUpHeader)
 	if user == nil || sess == nil || raw == "" {
 		return errStepUpRequired
 	}
-	spent, err := consume(crypto.HashSHA256(raw), user.ID, sess.ID, stepUpOperation(r.Method+" "+r.URL.Path))
+	ok, err := check(crypto.HashSHA256(raw), user.ID, sess.ID, stepUpOperation(r.Method+" "+r.URL.Path))
 	if err != nil {
 		return err
 	}
-	if !spent {
+	if !ok {
 		return errStepUpRequired
 	}
 	return nil
