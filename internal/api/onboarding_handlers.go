@@ -59,10 +59,24 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	if kind == "activation" {
 		ttl = ActivationTTL
 	}
+	org := h.store.Org(u.Org())
+	// The sink is decided on the address read in the issuing transaction, not on u: a
+	// change to a real address in between falls back to mail and returns no token.
+	var raw, recipient string
 	var settings *mail.Settings
-	sink := send && kind == "activation" && h.activationSink && isTestAddress(u.Email)
-	if send && !sink {
-		var err error
+	var err error
+	if send && kind == "activation" && h.activationSink && isTestAddress(u.Email) {
+		pending := h.audit.Prepare("admin.account_link_issued", actor.ID, actor.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind, "delivery": "sink"})
+		raw, err = org.IssueManualTokenIf(u.ID, kind, ttl, pending.Row, isTestAddress)
+		if err == nil {
+			pending.Committed()
+			return map[string]any{"kind": kind, "delivery": "sink", "expiresAt": time.Now().UTC().Add(ttl), "link": h.link(kind, raw)}, nil // the link rides a header, see AdminIssueLink
+		}
+		if !errors.Is(err, store.ErrAddressChanged) {
+			return nil, err
+		}
+	}
+	if send {
 		if settings, err = h.mailSource(); err != nil {
 			return nil, err
 		}
@@ -73,14 +87,9 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	delivery := "manual"
 	if settings != nil {
 		delivery = "email"
-	} else if sink {
-		delivery = "sink"
 	}
 	pending := h.audit.Prepare("admin.account_link_issued", actor.ID, actor.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind, "delivery": delivery})
-	org := h.store.Org(u.Org())
-	var raw, recipient string
-	var err error
-	if send && !sink {
+	if send {
 		raw, recipient, err = org.IssueAccountTokenToEmail(u.ID, kind, ttl, pending.Row)
 	} else {
 		raw, err = org.IssueAccountToken(u.ID, kind, "manual", ttl, pending.Row)
@@ -91,7 +100,7 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	pending.Committed()
 	out := map[string]any{"kind": kind, "delivery": delivery, "expiresAt": time.Now().UTC().Add(ttl)}
 	if settings == nil {
-		out["link"] = h.link(kind, raw) // the sink's link rides a header, see AdminIssueLink
+		out["link"] = h.link(kind, raw)
 		return out, nil
 	}
 	if err := settings.Send(recipient, h.subject(kind), h.body(u, kind, raw)); err != nil {

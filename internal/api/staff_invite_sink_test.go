@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -30,12 +32,18 @@ type httpAnswer struct {
 	header, body string
 }
 
+// sinkOrgs builds the server from a config with ActivationSink on, so the tests cross the
+// config-to-handler wiring in routes.
+func sinkOrgs(t *testing.T) (*Server, *store.Store, store.OrgID, store.OrgID) {
+	t.Helper()
+	return staffCredentialOrgsWithMail(t, "", func(c *config.Config) { c.ActivationSink = true })
+}
+
 // With the sink on, a staff invite to a .test address answers the link in the header, mails
 // nothing (the relay is unreachable, so any send would fail) and the link activates.
 func TestStaffInviteSink(t *testing.T) {
 	t.Parallel()
-	srv, db, customer, staff := staffCredentialOrgs(t)
-	srv.onboarding.activationSink = true
+	srv, db, customer, staff := sinkOrgs(t)
 	a := staffInvite(t, srv, db, customer, staff, "load.one@load.test")
 	prefix := srv.cfg.IssuerURL + "/activate?token="
 	if a.code != http.StatusOK || !strings.HasPrefix(a.header, prefix) || strings.Contains(a.body, "token=") || !strings.Contains(a.body, `"delivery":"sink"`) {
@@ -60,7 +68,7 @@ func TestStaffInviteSinkOffMails(t *testing.T) {
 	if srv.cfg.ActivationSink || srv.onboarding.activationSink {
 		t.Fatal("the sink is on by default")
 	}
-	if a := staffInvite(t, srv, db, customer, staff, "load.two@load.test"); a.code != http.StatusBadRequest || a.header != "" || strings.Contains(a.body, "token=") {
+	if a := staffInvite(t, srv, db, customer, staff, "load.two@load.test"); a.code != http.StatusBadRequest || a.header != "" || !strings.Contains(a.body, "mail_not_configured") {
 		t.Fatalf("sink off: %d %q %s", a.code, a.header, a.body)
 	}
 }
@@ -68,8 +76,7 @@ func TestStaffInviteSinkOffMails(t *testing.T) {
 // The sink never answers a reset link.
 func TestStaffResetIgnoresSink(t *testing.T) {
 	t.Parallel()
-	srv, db, customer, staff := staffCredentialOrgs(t)
-	srv.onboarding.activationSink = true
+	srv, db, customer, staff := sinkOrgs(t)
 	admin := newSession(t, db, newOrgUser(t, db, staff, "admin"), time.Now().Add(time.Hour))
 	member := newOrgUser(t, db, customer, "user")
 	rr := staffCall(t, srv, http.MethodPost, "/api/admin/users/"+member.ID+"/reset-link", admin, customer.String(), `{}`)
@@ -105,5 +112,35 @@ func TestAdminCreateUserNoFreeSeat(t *testing.T) {
 	body := covRefused(t, rr, http.StatusConflict, "seat_limit")
 	if body["error_description"] == "" {
 		t.Fatal("no message")
+	}
+}
+
+// The address is re-read in the issuing transaction: a SCIM change to a real address after
+// the handler's read gets no sink token, only the mail path (unconfigured here, so refused).
+func TestStaffInviteSinkRaceRealAddress(t *testing.T) {
+	t.Parallel()
+	srv, db, customer, staff := sinkOrgs(t)
+	admin := newOrgUser(t, db, staff, "admin")
+	stale := newOrgUser(t, db, customer, "user")
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE users SET pending=TRUE, email='load.race@load.test' WHERE id=?`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	stale.Email, stale.Pending = "load.race@load.test", true // what the handler read
+	if _, err := raw.Exec(`UPDATE users SET email='owner@example.org' WHERE id=?`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	out, err := srv.onboarding.issue(req, admin, stale, "activation", true)
+	if !errors.Is(err, errMailNotConfigured) || out != nil {
+		t.Fatalf("a token for a real address came back: %v %v", out, err)
+	}
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM account_tokens WHERE user_id=?`, stale.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("tokens written: %d %v", n, err)
 	}
 }

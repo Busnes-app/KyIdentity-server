@@ -41,17 +41,27 @@ func (s *Store) migrateOnboarding() error {
 // token is returned once and never stored.
 // Another org's user is ErrNotFound, as an ineligible one is.
 func (o *OrgStore) IssueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent) (string, error) {
-	raw, _, err := o.issueAccountToken(userID, kind, delivery, ttl, audit)
+	raw, _, err := o.issueAccountToken(userID, kind, delivery, ttl, audit, nil)
+	return raw, err
+}
+
+// ErrAddressChanged means the recorded address no longer satisfies the caller's check.
+var ErrAddressChanged = errors.New("store: recorded address changed")
+
+// IssueManualTokenIf issues a hand-over token only if accept approves the address read in
+// the issuing transaction; otherwise nothing is written and the error is ErrAddressChanged.
+func (o *OrgStore) IssueManualTokenIf(userID, kind string, ttl time.Duration, audit *AuditEvent, accept func(email string) bool) (string, error) {
+	raw, _, err := o.issueAccountToken(userID, kind, "manual", ttl, audit, accept)
 	return raw, err
 }
 
 // IssueAccountTokenToEmail returns an email-delivered token and the recorded address
 // read in the issuing transaction. Callers do not choose the recipient.
 func (o *OrgStore) IssueAccountTokenToEmail(userID, kind string, ttl time.Duration, audit *AuditEvent) (string, string, error) {
-	return o.issueAccountToken(userID, kind, "email", ttl, audit)
+	return o.issueAccountToken(userID, kind, "email", ttl, audit, nil)
 }
 
-func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent) (string, string, error) {
+func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent, accept func(string) bool) (string, string, error) {
 	// An owned account the upstream marks inactive, or a local override holds down, gets
 	// no activation link: redeeming it could only produce a disabled account.
 	eligible := `SELECT email FROM users WHERE org_id=? AND id=? AND pending AND NOT hosted_passkey AND NOT hosted_guided AND (source_connector_id IS NULL OR (source_active AND NOT locally_disabled)) AND ` + orgActiveSQL("users")
@@ -71,6 +81,9 @@ func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Dur
 		}
 		if err != nil {
 			return err
+		}
+		if accept != nil && !accept(email) {
+			return ErrAddressChanged
 		}
 		if err := expireAccountTokensTx(tx, now, `user_id=? AND kind=?`, userID, kind); err != nil {
 			return err
