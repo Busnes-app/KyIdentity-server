@@ -142,8 +142,7 @@ export async function logout(): Promise<boolean> {
   }
 }
 
-/** An error carrying the server's status and machine-readable code. */
-/** Downloads a file route that spends a step-up grant (an export), as filename. */
+/** Downloads a file route that needs a step-up grant (an export), as filename. */
 export async function apiDownload(path: string, filename: string, stepUpToken: string): Promise<void> {
   const headers = new Headers({ 'X-KyIdentity-StepUp': stepUpToken });
   if (staffOrg && path.startsWith('/api/admin/')) headers.set('X-Ky-Org', staffOrg);
@@ -157,6 +156,7 @@ export async function apiDownload(path: string, filename: string, stepUpToken: s
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
+/** An error carrying the server's status and machine-readable code. */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | undefined;
