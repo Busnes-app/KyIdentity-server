@@ -125,13 +125,17 @@ func TestNativeAppLinkCallbackRendersTapPageOnAllServerRedirects(t *testing.T) {
 					t.Fatalf("handoff details: %d %s", dResp.Code, dResp.Body.String())
 				}
 				var body struct {
-					NativeCallback bool `json:"native_callback"`
+					NativeCallback bool  `json:"native_callback"`
+					ExpiresInMS    int64 `json:"expires_in_ms"`
 				}
 				if err := json.Unmarshal(dResp.Body.Bytes(), &body); err != nil {
 					t.Fatal(err)
 				}
 				if body.NativeCallback != tc.wantNative {
 					t.Fatalf("native_callback=%v, want %v", body.NativeCallback, tc.wantNative)
+				}
+				if body.ExpiresInMS <= 0 || body.ExpiresInMS > int64(keyringHandoffTTL.Milliseconds()) {
+					t.Fatalf("expires_in_ms=%d out of range (0, %d]", body.ExpiresInMS, keyringHandoffTTL.Milliseconds())
 				}
 			})
 		}

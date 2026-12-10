@@ -6,11 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
+	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 	"github.com/Busnes-app/ky-primitives/xwing"
 )
 
@@ -25,71 +24,11 @@ func (c xwingWireContext) prefix(kind string) []any {
 	return []any{"ky-keyring/1", kind, c.Issuer, c.Org, c.User, c.Ring}
 }
 
-// canonicalWireJSON matches ECMAScript JSON.stringify UTF-8 bytes (and ky-primitives/keyringhandoff
-// MarshalTranscript): never escapes `/`, `&`, `<`, `>`, non-ASCII, U+2028, or U+2029, and rejects
-// invalid UTF-8 / lone UTF-16 surrogates (unlike encoding/json.Marshal).
-func canonicalWireJSON(fields []any) ([]byte, bool) {
-	const hexChars = "0123456789abcdef"
-	out := make([]byte, 0, 256)
-	out = append(out, '[')
-	for i, field := range fields {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		switch v := field.(type) {
-		case string:
-			if !utf8.ValidString(v) {
-				return nil, false
-			}
-			out = append(out, '"')
-			for j := 0; j < len(v); {
-				b := v[j]
-				if b < utf8.RuneSelf {
-					switch b {
-					case '"':
-						out = append(out, '\\', '"')
-					case '\\':
-						out = append(out, '\\', '\\')
-					case '\b':
-						out = append(out, '\\', 'b')
-					case '\f':
-						out = append(out, '\\', 'f')
-					case '\n':
-						out = append(out, '\\', 'n')
-					case '\r':
-						out = append(out, '\\', 'r')
-					case '\t':
-						out = append(out, '\\', 't')
-					default:
-						if b < 0x20 {
-							out = append(out, '\\', 'u', '0', '0', hexChars[b>>4], hexChars[b&0x0f])
-						} else {
-							out = append(out, b)
-						}
-					}
-					j++
-					continue
-				}
-				_, size := utf8.DecodeRuneInString(v[j:])
-				out = append(out, v[j:j+size]...)
-				j += size
-			}
-			out = append(out, '"')
-		case int:
-			out = strconv.AppendInt(out, int64(v), 10)
-		default:
-			return nil, false
-		}
-	}
-	out = append(out, ']')
-	return out, true
-}
-
 func wireJSON(t *testing.T, fields []any) []byte {
 	t.Helper()
-	b, ok := canonicalWireJSON(fields)
-	if !ok {
-		t.Fatalf("canonicalWireJSON rejected %#v", fields)
+	b, err := keyringhandoff.MarshalTranscript(fields...)
+	if err != nil {
+		t.Fatalf("keyringhandoff.MarshalTranscript rejected %#v: %v", fields, err)
 	}
 	return b
 }
@@ -231,7 +170,7 @@ func TestKeyringXwingWire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := canonicalWireJSON([]any{"ok", string(rawBad)}); ok {
+			if _, err := keyringhandoff.MarshalTranscript("ok", string(rawBad)); err == nil {
 				t.Fatalf("accepted lone surrogate %s", tc.Name)
 			}
 		}

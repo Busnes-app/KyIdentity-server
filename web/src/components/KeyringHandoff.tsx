@@ -158,6 +158,7 @@ export function KeyringHandoff({ user }: { user: User }) {
   const setupRootRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const setupRecoveryRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const nativeSubkeyRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
+  const interactionDeadlineMsRef = useRef<number | null>(null);
   const transferRef = useRef<PendingTransfer | null>(null);
   // This browser's device capability, once a device wrapper unlocked or was created here.
   const capabilityRef = useRef<string | undefined>(undefined);
@@ -190,8 +191,23 @@ export function KeyringHandoff({ user }: { user: User }) {
     return () => window.clearInterval(id);
   }, [nativeFallback?.kind]);
 
-  const navigateOrFallback = (target: string, appName: string, timed: boolean, actionLabel: string) => {
-    if (details?.native_callback) {
+  useEffect(() => {
+    if (stage !== 'ready_native' || !nativePending) return;
+    const deadline = interactionDeadlineMsRef.current ?? (Date.now() + nativePending.details.expires_in_ms);
+    const remaining = Math.max(0, deadline - Date.now());
+    const pendingDetails = nativePending.details;
+    const id = window.setTimeout(() => {
+      clearSecrets();
+      setNativePending(null);
+      setRestart(restartURL(pendingDetails));
+      setError('This sign-in expired before you continued. Return to the app to try again.');
+      setStage('restart');
+    }, remaining);
+    return () => window.clearTimeout(id);
+  }, [stage, nativePending]);
+
+  const navigateOrFallback = (target: string, appName: string, timed: boolean, actionLabel: string, nativeCallback = details?.native_callback ?? false) => {
+    if (nativeCallback) {
       setNativeFallback(timed
         ? { kind: 'timed', target, appName, actionLabel, remainingSec: NATIVE_FALLBACK_TTL_SEC }
         : { kind: 'untimed', target, appName, actionLabel });
@@ -207,6 +223,16 @@ export function KeyringHandoff({ user }: { user: User }) {
     subkey: Uint8Array<ArrayBuffer>,
   ) => {
     if (current.native_callback) {
+      const deadline = interactionDeadlineMsRef.current ?? (Date.now() + current.expires_in_ms);
+      if (deadline <= Date.now()) {
+        subkey.fill(0);
+        clearSecrets();
+        setNativePending(null);
+        setRestart(restartURL(current));
+        setError('This sign-in expired before you continued. Return to the app to try again.');
+        setStage('restart');
+        return;
+      }
       // Hold the unwrapped subkey in memory and mint the 60 s OAuth code on user tap (tap-js).
       nativeSubkeyRef.current?.fill(0);
       nativeSubkeyRef.current = new Uint8Array(subkey);
@@ -239,14 +265,19 @@ export function KeyringHandoff({ user }: { user: User }) {
 
   // Completes the interaction and redirects. A failure never throws: it wipes all key
   // material and leaves a stage with working controls (see HandoffRecovery).
-  const finish = async (build: (done: KeyringHandoffCompletion) => Promise<string> | string, withCapability = true, nativeAppName?: string) => {
+  const finish = async (
+    build: (done: KeyringHandoffCompletion) => Promise<string> | string,
+    withCapability = true,
+    nativeAppName?: string,
+    nativeCallback?: boolean,
+  ) => {
     setStage('redirecting');
     const outcome = await finishHandoff(() => completeHandoff(interaction, withCapability ? capabilityRef.current : undefined), build);
     clearSecrets();
     setNativePending(null);
     if (outcome.kind === 'redirect') {
       const appName = nativeAppName ?? details?.app_name ?? 'the app';
-      navigateOrFallback(outcome.target, appName, true, `Open ${appName}`);
+      navigateOrFallback(outcome.target, appName, true, `Open ${appName}`, nativeCallback ?? details?.native_callback ?? false);
       return;
     }
     setPendingTransfer(null);
@@ -278,7 +309,7 @@ export function KeyringHandoff({ user }: { user: User }) {
             key_version: pending.keyVersion,
             keyring_version: pending.context.keyring_version,
           });
-        }, true, pending.details.app_name);
+        }, true, pending.details.app_name, pending.details.native_callback);
       } finally {
         subkeyCopy.fill(0);
       }
@@ -299,6 +330,7 @@ export function KeyringHandoff({ user }: { user: User }) {
       if (err instanceof ApiError && err.status === 409) {
         // A key was committed meanwhile, or the slot is revoked: read it once, never retry.
         const fresh = await loadHandoff(interaction);
+        interactionDeadlineMsRef.current = Date.now() + fresh.expires_in_ms;
         if (fresh.app_key && fresh.app_key.sealed !== '') {
           const subkey = await unwrapAppKey({ context, client: fresh.client_id, version: fresh.app_key.key_version }, root, fresh.app_key.sealed);
           root.fill(0);
@@ -352,6 +384,7 @@ export function KeyringHandoff({ user }: { user: User }) {
       try {
         const [loaded, prfOk] = await Promise.all([loadHandoff(interaction), keyringPRFAvailable().catch(() => false)]);
         if (!active) return;
+        interactionDeadlineMsRef.current = Date.now() + loaded.expires_in_ms;
         setDetails(loaded);
         setPrfAvailable(prfOk);
 
