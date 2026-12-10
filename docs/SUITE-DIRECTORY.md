@@ -558,8 +558,10 @@ authentication, rate limit and `no-store`; multi-tenant only.
   may not open the calling app, an organisation `/api/suite/orgs` does not list for the
   app, the staff organisation, and every single-tenant install. All answer the same.
 - It reads only; reports, grants and `over_since` are unchanged. Fetch it when the page
-  loads its session (and cache it briefly if you like): it is a display figure, never a
-  write check. Use the report's grant for that.
+  loads its session and cache it for about 60 s per organisation. An app that already
+  reports storage skips the read: it shows `pool_bytes` and `org_used_bytes` from its last
+  `POST /api/suite/storage` answer. Either way it is a display figure, never a write
+  check. Use the report's grant for that.
 
 ### Home regions
 
