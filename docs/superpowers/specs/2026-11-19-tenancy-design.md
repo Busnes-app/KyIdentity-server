@@ -480,7 +480,9 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
     `require_two_step`).** Every hosted org, Personal, Couple and Family included, gets
     Business's policy: required, no grace, not relaxable; the `twoStepPrompt` field and
     its web prompt are gone. Version 43 applies it to existing orgs and ends their
-    members' OAuth grants, as a policy edit does. Keyring writes in a customer org spend
+    members' OAuth grants, as a policy edit does; an org whose org and group policies
+    share no factor has them widened to every factor first, so none stays optional.
+    Keyring writes in a customer org spend
     only a step-up grant whose `factor_method` is `totp`, `push` or `webauthn`, as
     erasure does. Self-hosted: unchanged.
   - **Attestation capped at `none`.** In multi-tenant mode a `tee` or `strongbox` device
