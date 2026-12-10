@@ -3,7 +3,7 @@ import { Access, User } from '../types';
 import { LicenseFooter } from './LicenseFooter';
 import { useBranding } from '../branding';
 import { Shield, LayoutGrid, Settings, Users, UsersRound, RefreshCw, Key, FileText, Archive, LogOut, Mail, Database, Inbox, Bell, ChevronRight, AppWindow, Palette, Globe } from 'lucide-react';
-import { names } from '../brand';
+import { names, profile } from '../brand';
 
 interface SidebarProps {
   user: User;
@@ -73,9 +73,10 @@ function adminSections(a: Access | undefined): Section[] {
   return ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => allowed(tab))]).filter(([, items]) => items.length > 0);
 }
 
-function roleLabel(user: User): string {
+function roleLabel(user: User): string | null {
   if (user.role === 'admin') return 'Administrator';
-  return adminSections(user.access).length > 0 ? 'Delegated administrator' : 'Everyday account';
+  if (adminSections(user.access).length > 0) return 'Delegated administrator';
+  return profile === 'krotri' ? null : 'Everyday account';
 }
 
 // Launcher management is reached from App connections, and every Settings tab from Settings.
@@ -84,6 +85,7 @@ const sectionOf = (sections: Section[], tab: string) => sections.find(([, items]
 
 export const Sidebar: React.FC<SidebarProps> = ({ user, activeTab, setActiveTab, onLogout }) => {
   const admin = adminSections(user.access);
+  const role = roleLabel(user);
   // Fifteen rows do not fit 1440x900 with labels, so administration sections fold on desktop,
   // one open at a time (the current item's). Phones show every item in the tab row.
   const current = sectionOf(admin, activeTab);
@@ -132,7 +134,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ user, activeTab, setActiveTab,
         <div className="ky-user">
           <div className="ky-user-copy">
             <p className="ky-user-name">{user.username}</p>
-            <p className="ky-user-role">{roleLabel(user)}</p>
+            {role && <p className="ky-user-role">{role}</p>}
           </div>
           <div className="ky-user-actions">
             <SignOut onLogout={onLogout} />

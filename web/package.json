@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc -b && KY_BRAND=ky vite build && KY_BRAND=krotri vite build",
     "preview": "vite preview",
-    "test": "vitest run && KY_BRAND=krotri vitest run src/brand.test.ts",
+    "test": "vitest run && KY_BRAND=krotri vitest run src/brand.test.ts src/components/Sidebar.test.tsx",
     "test:watch": "vitest",
     "prebuild": "node src/ky-ui/check-vendor.mjs && node build-pq.mjs",
     "pretest": "node src/ky-ui/check-vendor.mjs && node build-pq.mjs",

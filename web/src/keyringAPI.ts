@@ -19,6 +19,8 @@ export type KeyringHandoffDetails = RingContext & {
   nonce: string;
   wrappers: WrapperInfo[];
   app_key: KeyringAppKey | null;
+  native_callback: boolean;
+  expires_in_ms: number;
 };
 
 export type KeyringHandoffCompletion = {
@@ -131,6 +133,11 @@ export function loadHandoff(id: string) {
       app_key = { key_version: Number(value.app_key.key_version), sealed: value.app_key.sealed };
     }
 
+    const rawExpires = value.expires_in_ms;
+    const expires_in_ms = typeof rawExpires === 'number' && Number.isFinite(rawExpires) && rawExpires >= 0
+      ? Math.min(Math.floor(rawExpires), 600_000)
+      : 600_000;
+
     return {
       issuer,
       org_id,
@@ -144,6 +151,8 @@ export function loadHandoff(id: string) {
       nonce,
       wrappers: value.wrappers.map(wrapperInfo),
       app_key,
+      native_callback: value.native_callback === true,
+      expires_in_ms,
     };
   });
 }

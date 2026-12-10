@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Sidebar } from './Sidebar';
+import { names, profile } from '../brand';
 import type { Access, User } from '../types';
 
 const none: Access = { admin: false, helpdesk: false, auditor: false, appOwner: [] };
@@ -47,16 +48,23 @@ describe('sidebar', () => {
   });
 
   it('names the user over their role with an icon-only Sign out', () => {
+    expect(render(admin, 'dashboard')).toContain('<p class="ky-user-role">Administrator</p>');
     const html = render({ ...admin, role: 'user', access: none }, 'dashboard');
     expect(sections(html)).toEqual(['Your account']);
-    expect(html).toContain('<p class="ky-user-name">admin</p><p class="ky-user-role">Everyday account</p>');
+    if (profile === 'krotri') {
+      expect(html).toContain('<p class="ky-user-name">admin</p></div>');
+      expect(html).not.toContain('ky-user-role');
+      expect(html).not.toContain('Everyday account');
+    } else {
+      expect(html).toContain('<p class="ky-user-name">admin</p><p class="ky-user-role">Everyday account</p>');
+    }
     const signOut = /<button type="button" class="ky-icon-button" aria-label="Sign out" title="Sign out"><svg[^>]*lucide-log-out[^>]*>[\s\S]*?<\/svg><\/button>/;
     expect(html).toMatch(new RegExp(`class="ky-user-actions">${signOut.source}</div>`));
     expect(html).not.toContain('<span>Sign out</span>');
     // Phones: the same button in the header, and no Settings gear (KyIdentity keeps the nav item).
     expect(html).toMatch(new RegExp(`class="ky-mobile-actions">${signOut.source}</div>`));
     expect(html).not.toContain('aria-label="Settings"');
-    expect(html).toMatch(/<div class="ky-brand"><img[^>]*width="28"[^>]*\/><span>KyIdentity<\/span><\/div>/);
+    expect(html).toMatch(new RegExp(`<div class="ky-brand"><img[^>]*width="28"[^>]*\\/><span>${names.account}</span></div>`));
     expect(html).not.toContain('ID Authority');
   });
 });

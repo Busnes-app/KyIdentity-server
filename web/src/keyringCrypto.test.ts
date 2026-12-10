@@ -229,4 +229,17 @@ describe('X-Wing compatibility and rollout', () => {
     expect(await openHandoffKey(v.handoff, pending.privateKey, v.payload)).toEqual(decodeKeyringBytes(v.msg, 32));
     expect(await openHandoffKey(v.handoff, pending.privateKey, v.go_payload)).toEqual(decodeKeyringBytes(v.msg, 32));
   });
+
+  it('opens native special-character Android callback vector and rejects unpaired UTF-16 surrogates', async () => {
+    const ns = wireFixture.native_special_chars;
+    const binding: HandoffBinding = { ...ns.handoff, context: ns.context };
+    const priv = decodeKeyringBytes(ns.seed, 32);
+    expect(await openHandoffKey(binding, priv, ns.payload)).toEqual(decodeKeyringBytes(ns.msg, 32));
+    await expect(openHandoffKey(binding, priv, { ...ns.payload, sealed: ns.tampered_sealed })).rejects.toThrow();
+
+    for (const tc of wireFixture.invalid_transcripts) {
+      const bad = String.fromCharCode(...tc.utf16_code_units);
+      await expect(sealHandoffKey({ ...binding, nonce: bad }, newKeyringSecret())).rejects.toThrow(/surrogate/i);
+    }
+  });
 });

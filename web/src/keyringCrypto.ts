@@ -47,7 +47,27 @@ export function keyringScope(c: RingContext) {
   return [c.issuer, c.org_id, c.user_id, c.keyring_version];
 }
 
+function hasLoneSurrogate(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xD800 && c <= 0xDBFF) {
+      if (i + 1 >= s.length) return true;
+      const next = s.charCodeAt(i + 1);
+      if (next < 0xDC00 || next > 0xDFFF) return true;
+      i += 1;
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function transcript(parts: (string | number)[]) {
+  for (const part of parts) {
+    if (typeof part === 'string' && hasLoneSurrogate(part)) {
+      throw new Error('Invalid transcript string: unpaired UTF-16 surrogate.');
+    }
+  }
   return utf8.encode(JSON.stringify(parts));
 }
 

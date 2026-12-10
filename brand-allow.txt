@@ -6,4 +6,5 @@ web/src/pow\.ts:KyIdentity-PoW  # protocol header, never shown
 web/vite\.config\.ts:^const (profile|suffix) = .*'krotri'  # the build profile ID that KY_BRAND selects (ky-ui README "Brand"), not copy
 web/src/vite-env\.d\.ts:^declare const __KY_BRAND__: 'ky' \| 'krotri';$  # the build profile ID type, not copy
 web/src/components/GuidedOnboarding\.tsx:^const HEADING = profile === 'krotri'  # the build profile ID, not copy
+web/src/components/Sidebar\.tsx:^\s+return profile === 'krotri' \? null : 'Everyday account';$  # the build profile ID, not copy
 web/vite\.config\.ts:transformIndexHtml: html => html\.replaceAll\(/\\bKyIdentity  # replaces the source name with the build's

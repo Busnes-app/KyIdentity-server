@@ -20,7 +20,21 @@ import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 import { CodeNotVerified } from './CodeNotVerified';
 
-type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'redirecting' | 'retry' | 'restart' | 'fatal';
+type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'ready_native' | 'native_fallback' | 'redirecting' | 'retry' | 'restart' | 'fatal';
+
+type NativePending = {
+  kind: 'subkey';
+  details: KeyringHandoffDetails;
+  context: RingContext;
+  keyVersion: number;
+};
+
+type NativeFallbackState =
+  | { kind: 'timed'; target: string; appName: string; actionLabel: string; remainingSec: number }
+  | { kind: 'expired'; appName: string }
+  | { kind: 'untimed'; target: string; appName: string; actionLabel: string };
+
+const NATIVE_FALLBACK_TTL_SEC = 55;
 
 // Hosted builds create each app's first key silently and never rotate it (see docs/KEYRING.md).
 const hosted = profile !== 'ky';
@@ -44,10 +58,12 @@ function downloadKit(text: string) {
 }
 
 /** Controls after a failed completion: retry or cancel before it was consumed, restart after. */
-export function HandoffRecovery({ stage, busy, restart, onRetry, onCancel }: {
+export function HandoffRecovery({ stage, busy, restart, nativeCallback = false, appName, onRetry, onCancel }: {
   stage: 'retry' | 'restart';
   busy: boolean;
   restart: string | null;
+  nativeCallback?: boolean;
+  appName?: string;
   onRetry: () => void;
   onCancel: () => void;
 }) {
@@ -56,10 +72,60 @@ export function HandoffRecovery({ stage, busy, restart, onRetry, onCancel }: {
       <button type="button" className="primary-btn" disabled={busy} onClick={onRetry}>Try again</button>
       <button type="button" className="secondary-btn" disabled={busy} onClick={onCancel}>Cancel sign-in</button>
     </> : <>
-      {restart && <button type="button" className="primary-btn" onClick={() => window.location.replace(restart)}>Restart sign-in</button>}
+      {restart && (nativeCallback
+        ? <a className="primary-btn" href={restart}>Return to {appName ?? 'the app'}</a>
+        : <button type="button" className="primary-btn" onClick={() => window.location.replace(restart)}>Restart sign-in</button>)}
       <a className="secondary-btn" href="/">Back to {names.account}</a>
     </>}
   </div>;
+}
+
+/** Tap-to-continue gate for native Android callbacks (mints the 60 s code on tap). */
+export function NativeReady({ appName, busy, onContinue, onCancel }: {
+  appName: string;
+  busy: boolean;
+  onContinue: () => void;
+  onCancel: () => void;
+}) {
+  return <>
+    <p>Your encryption key is unlocked. Tap below to return to <strong>{appName}</strong>.</p>
+    <div className="action-row" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+      <button type="button" className="primary-btn" disabled={busy} onClick={onContinue}>
+        {busy ? 'Opening app…' : `Continue to ${appName}`}
+      </button>
+      <button type="button" className="secondary-btn" disabled={busy} onClick={onCancel}>
+        Cancel sign-in
+      </button>
+    </div>
+  </>;
+}
+
+/** Synchronous <a href> fallback if tap-js navigation stayed inside Custom Tabs. */
+export function NativeFallback({ state }: { state: NativeFallbackState }) {
+  switch (state.kind) {
+    case 'expired':
+      return <div className="alert-box error" role="alert">
+        <p>Sign-in timed out. Return to <strong>{state.appName}</strong> and try again.</p>
+      </div>;
+    case 'timed':
+      return <>
+        <p>If <strong>{state.appName}</strong> did not open automatically, tap below within {state.remainingSec}s.</p>
+        <div className="action-row" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <a className="primary-btn" href={state.target}>{state.actionLabel}</a>
+        </div>
+      </>;
+    case 'untimed':
+      return <>
+        <p>Tap below to return to <strong>{state.appName}</strong>.</p>
+        <div className="action-row" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <a className="primary-btn" href={state.target}>{state.actionLabel}</a>
+        </div>
+      </>;
+    default: {
+      const _exhaustive: never = state;
+      return _exhaustive;
+    }
+  }
 }
 
 /**
@@ -82,6 +148,8 @@ export function KeyringHandoff({ user }: { user: User }) {
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [restart, setRestart] = useState<string | null>(null);
+  const [nativePending, setNativePending] = useState<NativePending | null>(null);
+  const [nativeFallback, setNativeFallback] = useState<NativeFallbackState | null>(null);
   const [error, setError] = useState<string | null>(
     interaction ? null : 'This sign-in link is missing its handoff token. Return to the application and sign in again.',
   );
@@ -89,6 +157,8 @@ export function KeyringHandoff({ user }: { user: User }) {
   const rootRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const setupRootRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const setupRecoveryRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
+  const nativeSubkeyRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
+  const interactionDeadlineMsRef = useRef<number | null>(null);
   const transferRef = useRef<PendingTransfer | null>(null);
   // This browser's device capability, once a device wrapper unlocked or was created here.
   const capabilityRef = useRef<string | undefined>(undefined);
@@ -102,10 +172,49 @@ export function KeyringHandoff({ user }: { user: User }) {
     setupRootRef.current = undefined;
     setupRecoveryRef.current?.fill(0);
     setupRecoveryRef.current = undefined;
+    nativeSubkeyRef.current?.fill(0);
+    nativeSubkeyRef.current = undefined;
     wipeTransfer(transferRef.current);
   };
 
   useEffect(() => () => { clearSecrets(); }, []);
+
+  useEffect(() => {
+    if (nativeFallback?.kind !== 'timed') return;
+    const id = window.setInterval(() => {
+      setNativeFallback(prev => {
+        if (prev?.kind !== 'timed') return prev;
+        if (prev.remainingSec <= 1) return { kind: 'expired', appName: prev.appName };
+        return { ...prev, remainingSec: prev.remainingSec - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [nativeFallback?.kind]);
+
+  useEffect(() => {
+    if (stage !== 'ready_native' || !nativePending) return;
+    const deadline = interactionDeadlineMsRef.current ?? (Date.now() + nativePending.details.expires_in_ms);
+    const remaining = Math.max(0, deadline - Date.now());
+    const pendingDetails = nativePending.details;
+    const id = window.setTimeout(() => {
+      clearSecrets();
+      setNativePending(null);
+      setRestart(restartURL(pendingDetails));
+      setError('This sign-in expired before you continued. Return to the app to try again.');
+      setStage('restart');
+    }, remaining);
+    return () => window.clearTimeout(id);
+  }, [stage, nativePending]);
+
+  const navigateOrFallback = (target: string, appName: string, timed: boolean, actionLabel: string, nativeCallback = details?.native_callback ?? false) => {
+    if (nativeCallback) {
+      setNativeFallback(timed
+        ? { kind: 'timed', target, appName, actionLabel, remainingSec: NATIVE_FALLBACK_TTL_SEC }
+        : { kind: 'untimed', target, appName, actionLabel });
+      setStage('native_fallback');
+    }
+    window.location.replace(target);
+  };
 
   const finishWithSubkey = async (
     current: KeyringHandoffDetails,
@@ -113,6 +222,25 @@ export function KeyringHandoff({ user }: { user: User }) {
     keyVersion: number,
     subkey: Uint8Array<ArrayBuffer>,
   ) => {
+    if (current.native_callback) {
+      const deadline = interactionDeadlineMsRef.current ?? (Date.now() + current.expires_in_ms);
+      if (deadline <= Date.now()) {
+        subkey.fill(0);
+        clearSecrets();
+        setNativePending(null);
+        setRestart(restartURL(current));
+        setError('This sign-in expired before you continued. Return to the app to try again.');
+        setStage('restart');
+        return;
+      }
+      // Hold the unwrapped subkey in memory and mint the 60 s OAuth code on user tap (tap-js).
+      nativeSubkeyRef.current?.fill(0);
+      nativeSubkeyRef.current = new Uint8Array(subkey);
+      subkey.fill(0);
+      setNativePending({ kind: 'subkey', details: current, context, keyVersion });
+      setStage('ready_native');
+      return;
+    }
     try {
       await finish(async done => {
         const sealed = await sealHandoffKey({
@@ -137,12 +265,19 @@ export function KeyringHandoff({ user }: { user: User }) {
 
   // Completes the interaction and redirects. A failure never throws: it wipes all key
   // material and leaves a stage with working controls (see HandoffRecovery).
-  const finish = async (build: (done: KeyringHandoffCompletion) => Promise<string> | string, withCapability = true) => {
+  const finish = async (
+    build: (done: KeyringHandoffCompletion) => Promise<string> | string,
+    withCapability = true,
+    nativeAppName?: string,
+    nativeCallback?: boolean,
+  ) => {
     setStage('redirecting');
     const outcome = await finishHandoff(() => completeHandoff(interaction, withCapability ? capabilityRef.current : undefined), build);
     clearSecrets();
+    setNativePending(null);
     if (outcome.kind === 'redirect') {
-      window.location.replace(outcome.target);
+      const appName = nativeAppName ?? details?.app_name ?? 'the app';
+      navigateOrFallback(outcome.target, appName, true, `Open ${appName}`, nativeCallback ?? details?.native_callback ?? false);
       return;
     }
     setPendingTransfer(null);
@@ -150,6 +285,35 @@ export function KeyringHandoff({ user }: { user: User }) {
     setError(errorMessage(outcome.error, 'Could not complete sign-in.'));
     if (outcome.kind === 'restart') setRestart(outcome.restart);
     setStage(outcome.kind);
+  };
+
+  const completeNativeTap = () => {
+    const pending = nativePending;
+    const held = nativeSubkeyRef.current;
+    if (!pending || !held) return;
+    const subkeyCopy = new Uint8Array(held);
+    void run(async () => {
+      try {
+        await finish(async done => {
+          const sealed = await sealHandoffKey({
+            context: pending.context,
+            client: pending.details.client_id,
+            version: pending.keyVersion,
+            code: done.code,
+            redirect_uri: done.redirect_uri,
+            recipient_key: pending.details.keyring_pk,
+            nonce: pending.details.nonce,
+          }, subkeyCopy);
+          return buildHandoffRedirectURL(done.redirect_uri, done.code, done.state, {
+            ...sealed,
+            key_version: pending.keyVersion,
+            keyring_version: pending.context.keyring_version,
+          });
+        }, true, pending.details.app_name, pending.details.native_callback);
+      } finally {
+        subkeyCopy.fill(0);
+      }
+    });
   };
 
   // Hosted first open: create v1 with the device capability and no prompt. False means the
@@ -166,6 +330,7 @@ export function KeyringHandoff({ user }: { user: User }) {
       if (err instanceof ApiError && err.status === 409) {
         // A key was committed meanwhile, or the slot is revoked: read it once, never retry.
         const fresh = await loadHandoff(interaction);
+        interactionDeadlineMsRef.current = Date.now() + fresh.expires_in_ms;
         if (fresh.app_key && fresh.app_key.sealed !== '') {
           const subkey = await unwrapAppKey({ context, client: fresh.client_id, version: fresh.app_key.key_version }, root, fresh.app_key.sealed);
           root.fill(0);
@@ -219,6 +384,7 @@ export function KeyringHandoff({ user }: { user: User }) {
       try {
         const [loaded, prfOk] = await Promise.all([loadHandoff(interaction), keyringPRFAvailable().catch(() => false)]);
         if (!active) return;
+        interactionDeadlineMsRef.current = Date.now() + loaded.expires_in_ms;
         setDetails(loaded);
         setPrfAvailable(prfOk);
 
@@ -487,12 +653,15 @@ export function KeyringHandoff({ user }: { user: User }) {
       }
       const cancelled = await cancelHandoff(interaction);
       clearSecrets();
-      window.location.replace(buildHandoffErrorURL(
+      setNativePending(null);
+      const target = buildHandoffErrorURL(
         cancelled.redirect_uri,
         cancelled.state,
         'access_denied',
         'Keyring handoff was cancelled',
-      ));
+      );
+      const appName = details?.app_name ?? 'the app';
+      navigateOrFallback(target, appName, false, `Return to ${appName}`);
     });
   };
 
@@ -508,10 +677,26 @@ export function KeyringHandoff({ user }: { user: User }) {
 
     {stage === 'loading' && <p>Unlocking your encryption key…</p>}
 
+    {stage === 'ready_native' && details && (
+      <NativeReady appName={details.app_name} busy={busy} onContinue={completeNativeTap} onCancel={handleCancel} />
+    )}
+
+    {stage === 'native_fallback' && nativeFallback && (
+      <NativeFallback state={nativeFallback} />
+    )}
+
     {stage === 'redirecting' && <p>Completing sign-in to <strong>{details?.app_name ?? 'the application'}</strong>…</p>}
 
     {(stage === 'retry' || stage === 'restart' || stage === 'fatal') && (
-      <HandoffRecovery stage={stage === 'retry' ? 'retry' : 'restart'} busy={busy} restart={restart} onRetry={retry} onCancel={handleCancel} />
+      <HandoffRecovery
+        stage={stage === 'retry' ? 'retry' : 'restart'}
+        busy={busy}
+        restart={restart}
+        nativeCallback={details?.native_callback === true}
+        appName={details?.app_name}
+        onRetry={retry}
+        onCancel={handleCancel}
+      />
     )}
 
     {stage === 'locked' && details && (
