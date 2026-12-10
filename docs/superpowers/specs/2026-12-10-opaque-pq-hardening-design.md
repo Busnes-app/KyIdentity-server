@@ -336,7 +336,21 @@ on a record that has a key, or a keyless record after the deadline. Such a finis
   - The admin dashboard counts records without a key, as it counts legacy accounts
     (OPAQUE §4.3 step 5).
 - **The self-hosted legacy upgrade** (`internal/store/legacy_passwords.go:16-20`) registers a
-  new OPAQUE record, so it gets a key on the same path. The legacy route isn't on hosted.
+  new OPAQUE record, but it stores the record in a later request than the one that brings
+  it. The key travels with the record:
+  - `legacy/upgrade` receives the record and its `registrationContext`, and checks both
+    against the sealed ticket (`internal/api/legacy_handlers.go:310-318`). With them, inside
+    its sealed frame, it now also receives `pqPublicKey` and `pqProof`. **The proof is
+    verified there**, over `SHA-256(record ‖ registrationContext ‖ "legacy")`, the same
+    rule as §3.2 step 2 with the authority kind `legacy`.
+  - The verified public key is staged in the same sealed `legacyTicket`
+    (`legacy_handlers.go:91-99`), as a new field beside `Record`, which is set at `:349`.
+    So it rides in the MFA token's `legacy_upgrade` column or in the mailed-code ticket,
+    exactly as the record does today, and nobody can swap one without the other.
+  - The later request that stores the record (session creation after MFA, or
+    `legacy/verify`) passes both to `putOpaqueRecordTx` in one transaction. A ticket with a
+    record but no key is refused when the setting is `required`, or after the deadline (G11).
+  - The legacy route isn't on hosted.
 - **Hosted user count.** OPAQUE §4.1 said hosted had no real users on 1 Dec. **Unverified**
   today, so the deadline still applies.
 
@@ -476,7 +490,7 @@ and passes with it.
 | G8 | Enrolment only after KE3 **and** the signature verify | A bad KE3 with a good signature stores a key |
 | G9 | After the deadline, a record without a key is refused | A keyless record signs in after the deadline |
 | G10 | Uniform answers: `frame2` length and error order match for real, fake, locked and refused accounts | The extended shape-and-size test sees a difference |
-| G11 | The registration proof is checked, and the key is stored in the record's transaction | A registration with a bad proof is stored, or a record lands without its key |
+| G11 | The registration proof is checked (at `register/finish`, or at `legacy/upgrade` for the legacy path), and the key is stored in the record's transaction, staged in the same sealed ticket on the legacy path | A registration with a bad proof is stored, or a record lands without its key |
 | G12 | The client fails closed: no `frame2`, or a `kid` mismatch, is an error, never a classical retry | A web test sees a classical `login/start` after a stripped answer |
 | G13 | The session key mix: both sides equal, different from the bare OPAQUE key | The Go client and server keys match the bare key |
 | G14 | Step 2 follows the record: under `optional`, a classical `login/finish` or `step-up/finish` on an enrolled record, or on any record after the deadline, never signs in. It is `pq_required`, or `reset_required` for a keyless record after the deadline, with the attempt released, when KE3 verifies, and `invalid_credentials` otherwise | With `optional`, one PQ sign-in enrols a key, then a classical start and finish with the right password signs in; a wrong KE3 gets `pq_required`; or a keyless record after the deadline signs in on either form |
