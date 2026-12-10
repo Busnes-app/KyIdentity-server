@@ -16,7 +16,22 @@ import (
 // call performs a browser request as the holder of cookie, with the CSRF pair set.
 func call(t *testing.T, srv *Server, cookie, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
+	return callWithStepUp(t, srv, cookie, method, path, "")
+}
+
+// stepUpCall is call with a fresh step-up grant for the route (its path without the query).
+func stepUpCall(t *testing.T, srv *Server, cookie, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	route, _, _ := strings.Cut(path, "?")
+	return callWithStepUp(t, srv, cookie, method, path, mintStepUp(t, srv, cookie, method+" "+route))
+}
+
+func callWithStepUp(t *testing.T, srv *Server, cookie, method, path, grant string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(method, path, nil)
+	if grant != "" {
+		req.Header.Set(StepUpHeader, grant)
+	}
 	req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: cookie})
 	csrf := srv.middleware.IssueCSRFToken(cookie)
 	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})

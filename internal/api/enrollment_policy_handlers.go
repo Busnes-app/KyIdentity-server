@@ -157,11 +157,13 @@ func enrollmentRouteAllowed(method, path string) bool {
 }
 
 // An export-only session (tenancy design, Views) may see who it is, list the apps it can
-// open to export from, and leave. /oauth/authorize takes no RequireAuth, and the store
+// open to export from, step up for the org export, and leave. /oauth/authorize takes no RequireAuth, and the store
 // gates its codes and tokens.
 func exportRouteAllowed(method, path string) bool {
 	switch method + " " + path {
-	case "GET /api/auth/me", "POST /api/auth/logout", "GET /api/user/applications", "GET /api/user/org-export", "GET /api/user/org-export/status":
+	case "GET /api/auth/me", "POST /api/auth/logout", "GET /api/user/applications", "GET /api/user/org-export", "GET /api/user/org-export/status",
+		// The org export spends a step-up grant; a grant authorizes only its own operation.
+		"GET /api/auth/step-up/methods", "POST /api/auth/step-up/start", "POST /api/auth/step-up", "POST /api/auth/step-up/finish", "POST /api/auth/step-up/cancel":
 		return true
 	}
 	return false

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { ApiError, apiJson, apiRequest, errorMessage, isRecord, isStepUpRequired } from '../api';
 import { parseLauncher } from '../parsers';
@@ -230,6 +230,10 @@ type ExportDownloadState =
   | { readonly kind: 'error'; readonly message: string; readonly retryOffset: number; readonly priorPages: number };
 
 export function HolderExportLink({ deadline, initialContinuation }: { deadline: number; initialContinuation?: OrgExportContinuation }) {
+  // The whole org's directory and audit log needs a grant with a factor. The server checks
+  // it without spending it, so one step-up covers every page while it lasts.
+  const { requestGrant, stepUpPrompt } = useStepUp();
+  const grantRef = useRef<string | null>(null);
   const [download, setDownload] = useState<ExportDownloadState>(() => {
     if (!initialContinuation) return { kind: 'idle' };
     if (initialContinuation.kind === 'complete') return { kind: 'complete', pagesDownloaded: 1 };
@@ -237,9 +241,19 @@ export function HolderExportLink({ deadline, initialContinuation }: { deadline: 
   });
 
   const downloadPage = async (offset: number, priorPages: number) => {
+    let grant = grantRef.current;
+    if (!grant) {
+      try {
+        grant = await requestGrant('Enter your password and a second factor to download the organisation export.', 'GET /api/user/org-export');
+      } catch (err) {
+        if (!isCancelled(err)) setDownload({ kind: 'error', message: errorMessage(err, 'Could not confirm your identity.'), retryOffset: offset, priorPages });
+        return;
+      }
+      grantRef.current = grant;
+    }
     setDownload({ kind: 'downloading', offset });
     try {
-      const data = await apiRequest(orgExportUrl(offset));
+      const data = await apiRequest(orgExportUrl(offset), { stepUpToken: grant });
       const continuation = parseOrgExportContinuation(data);
       triggerJsonDownload(data, orgExportFilename(offset));
       const pagesDownloaded = priorPages + 1;
@@ -249,6 +263,7 @@ export function HolderExportLink({ deadline, initialContinuation }: { deadline: 
         setDownload({ kind: 'partial', pagesDownloaded, truncatedSections: continuation.truncatedSections, nextAuditOffset: continuation.nextAuditOffset });
       }
     } catch (err) {
+      if (isStepUpRequired(err)) grantRef.current = null; // expired: Try again asks once more
       setDownload({ kind: 'error', message: errorMessage(err, 'Could not download the organisation export.'), retryOffset: offset, priorPages });
     }
   };
@@ -257,6 +272,7 @@ export function HolderExportLink({ deadline, initialContinuation }: { deadline: 
 
   return (
     <div className="alert-box" role="status">
+      {stepUpPrompt}
       <div>
         <p>Your organisation is scheduled for permanent deletion on {new Date(deadline * 1000).toLocaleString()}. As account holder, you can download the organisation’s directory, memberships, assignments and audit log. App content is exported from each app separately.</p>
         <div className="action-row">
