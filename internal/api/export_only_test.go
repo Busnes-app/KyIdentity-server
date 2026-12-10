@@ -71,7 +71,7 @@ func TestExportOnlySessionOverHTTP(t *testing.T) {
 		t.Fatalf("applications: %d %s", rr.Code, rr.Body.String())
 	}
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/user/devices"}, {"GET", "/api/user/sessions"}, {"POST", "/api/auth/step-up"},
+		{"GET", "/api/user/devices"}, {"GET", "/api/user/sessions"},
 		{"GET", "/api/user/erase"}, {"POST", "/api/user/devices/pairing-token"}, {"GET", "/api/admin/users"},
 	} {
 		rr := adminRequestNoStepUp(t, srv, c.method, c.path, cookie, "{}")

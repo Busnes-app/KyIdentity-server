@@ -355,3 +355,37 @@ func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testi
 		t.Fatal(code, out)
 	}
 }
+
+// The holder of an org scheduled for deletion signs in to an export-only session, steps up
+// with the password and a TOTP code there, and downloads the org export with that grant.
+func TestHolderExportStepUpInExportOnlySession(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	id := ps.create("xs", "xs@example.test")["id"].(string)
+	u := ps.activate("xs@example.test")
+	secret, _, err := ps.srv.mfaEngine.GenerateTOTPSecret(u.Username, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.srv.mfaEngine.SaveUserTOTP(u.ID, secret, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/schedule-deletion", "xs-delete", `{"revision":2,"grace_days":7}`); code != 200 {
+		t.Fatal(code, body)
+	}
+	cookie := newSession(t, ps.db, u, time.Now().UTC().Add(time.Hour))
+	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/auth/me", cookie, ""); !strings.Contains(rr.Body.String(), `"exportOnly":true`) {
+		t.Fatalf("not an export-only session: %s", rr.Body.String())
+	}
+	body, _ := json.Marshal(map[string]string{"password": "correct-horse-battery", "method": "totp", "code": testTOTPCode(t, secret), "operation": "GET /api/user/org-export"})
+	rr := adminRequestNoStepUp(t, ps.srv, "POST", "/api/auth/step-up", cookie, string(body))
+	var grant struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &grant) != nil || grant.StepUpToken == "" {
+		t.Fatalf("step-up in an export-only session: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := adminRequestWithStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, "", grant.StepUpToken); rr.Code != 200 {
+		t.Fatalf("export with the grant: %d %s", rr.Code, rr.Body.String())
+	}
+}
