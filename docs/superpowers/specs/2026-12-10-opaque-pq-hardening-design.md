@@ -147,7 +147,14 @@ third-party clients.
    server doesn't hold gets `400 pq_key_unknown`, and the client reloads the page once. It
    never falls back to the classical path.
 
-A compromised seed is removed at once. Pages still pinning it fail closed and reload.
+Steps 1 and 3 each change the `kid` set, which is part of the replica fingerprint (below).
+So each is rolled out like any shared-setting change: the operator runs
+`kyidentity accept-replica-config` for the new set (`AGENTS.md:103`), then rolls the pods.
+Pods with the new set that start before that exit until it is accepted. This is the intended
+fail-closed behaviour, and the runbook says so.
+
+A compromised seed is removed at once, by the same accept-and-roll step without waiting for
+the overlap. Pages still pinning it fail closed and reload.
 
 **Self-hosted: no separate rotation.** The self-hosted seed is derived from the encryption
 key under a fixed label and exists only in memory. Anyone who can read it, from the key file
@@ -308,9 +315,22 @@ on a record that has a key, or a keyless record after the deadline. Such a finis
 
 ### 3.3 Migration (Q4)
 
-- **Enrolment.** A record with an empty `pq_public_key` gets the sent key stored in the
-  transaction that completes the sign-in, and only after KE3 and the signature both
-  verified. `login/start` never says whether a record has a key.
+- **Enrolment happens only after every factor passes.** The server can't check that a sent
+  key really comes from `export_key`. So anyone who completes KE3 with a phished password
+  could otherwise bind their own key and lock the owner out. The rule:
+  - At `login/finish`, a keyless record's sent key is verified against the signature and
+    then only **staged**, never stored.
+  - If the sign-in goes on to MFA, the key is staged in the sealed MFA token. That is a new
+    `mfa_tokens` column, beside `legacy_upgrade` (`internal/store/legacy_passwords.go:52`),
+    added by a new migration.
+  - It is written to `opaque_records.pq_public_key` only in the transaction that creates the
+    session, after every factor and refusal check has passed.
+  - It is never written on the `second_factor_required`, pending guided-setup or MFA-pending
+    answers (`internal/api/auth_handlers.go:224-231`), nor at step-up. An abandoned MFA step
+    leaves the record keyless, and the owner's next sign-in enrols normally.
+  - The write is conditional on the column still being empty, so two racing sign-ins can't
+    replace a stored key.
+  - `login/start` never says whether a record has a key.
 - **The window.** A thief who can already break skU could enrol their own key during this
   window. That is (ii) still open. It can't be avoided without a reset, and it needs a
   working quantum computer during the window.
@@ -487,7 +507,7 @@ and passes with it.
 | G5 | `frame1`'s AAD binds the username and purpose | Alice's `frame1` replayed as Bob's starts a sign-in for Bob |
 | G6 | Signature required and checked against the stored key | A valid KE3 with a bad signature signs in |
 | G7 | The sent key must equal the stored key | Another key with its own valid signature signs in |
-| G8 | Enrolment only after KE3 **and** the signature verify | A bad KE3 with a good signature stores a key |
+| G8 | Enrolment only after KE3, the signature **and** every later factor and refusal check pass, written in the session's transaction | A bad KE3 with a good signature stores a key; or, on an MFA account, a correct KE3 with a foreign key and no completed MFA leaves `pq_public_key` set, and the owner's next sign-in fails |
 | G9 | After the deadline, a record without a key is refused | A keyless record signs in after the deadline |
 | G10 | Uniform answers: `frame2` length and error order match for real, fake, locked and refused accounts | The extended shape-and-size test sees a difference |
 | G11 | The registration proof is checked (at `register/finish`, or at `legacy/upgrade` for the legacy path), and the key is stored in the record's transaction, staged in the same sealed ticket on the legacy path | A registration with a bad proof is stored, or a record lands without its key |
@@ -510,7 +530,7 @@ Each PR is off the default branch, with at most two layers.
 |---|---|---|---|
 | A | ky-primitives | `xwing.SealExport`/`OpenExport` (Go `crypto/hpke` `Export`), pqwasm bindings, vectors | ~150 lines |
 | B | KyIdentity-server | Step 1: frames, KEM keyring (hosted key file, self-hosted derived key, `pq-key` route), `KYIDENTITY_OPAQUE_PQ` with the hosted startup rules and replica classification, Worker and Go client, G1–G5, G10, G12, G13, G15, G17, vectors | ~1,100 lines |
-| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, the sealed transcript hash, enrolment, the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16, G18 | ~850 lines |
+| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, the sealed transcript hash, enrolment staged through MFA (new `mfa_tokens` column), the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16, G18 | ~850 lines |
 | D | ky-cells | Demo kit speaks the PQ layer | ~80 lines |
 
 The `web/dist` and `web/hosted/dist` rebuilds in B and C use CI's Node version.
