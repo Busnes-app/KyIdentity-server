@@ -209,8 +209,8 @@ func TestSessionSubjectMatchesTheSingleReads(t *testing.T) {
 	check("suspended org", "h1", false)
 }
 
-// Me's one read answers what ListUserMFAMethods, HasLegacyRecoveryCodes and TwoStepPrompt
-// answer, and an account it calls unguided has no RecoveryNotice.
+// Me's one read answers what ListUserMFAMethods and HasLegacyRecoveryCodes answer, and an
+// account it calls unguided has no RecoveryNotice.
 func TestAccountFactsMatchTheSingleReads(t *testing.T) {
 	s, u, admin := enrollmentFixture(t)
 	check := func(step string, user *User) {
@@ -232,14 +232,13 @@ func TestAccountFactsMatchTheSingleReads(t *testing.T) {
 		slices.Sort(types)
 		slices.Sort(got)
 		legacy, _ := s.HasLegacyRecoveryCodes(user.ID)
-		prompt, _ := org.TwoStepPrompt(user.ID)
 		notice, _ := org.RecoveryNotice(user.ID)
 		var guided bool
 		if err := s.db.QueryRow(`SELECT hosted_guided FROM users WHERE id=?`, user.ID).Scan(&guided); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(got, types) || (f.MFAMethods == nil) != (types == nil) || f.LegacyRecovery != legacy || f.TwoStepPrompt != prompt || f.Guided != guided || !f.Guided && notice != "" {
-			t.Fatalf("%s: %+v; single reads %v legacy %v prompt %v guided %v notice %q", step, f, types, legacy, prompt, guided, notice)
+		if !slices.Equal(got, types) || (f.MFAMethods == nil) != (types == nil) || f.LegacyRecovery != legacy || f.Guided != guided || !f.Guided && notice != "" {
+			t.Fatalf("%s: %+v; single reads %v legacy %v guided %v notice %q", step, f, types, legacy, guided, notice)
 		}
 	}
 	check("no factor", u)

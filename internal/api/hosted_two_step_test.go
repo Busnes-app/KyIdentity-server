@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -54,79 +55,89 @@ func enrollTOTP(t *testing.T, srv *Server, browser func(string, string, any) *ht
 	return proof
 }
 
-// A hosted Business member without a second factor signs in only to the enrollment
-// session: no apps, no OAuth, nothing but enrolling. After enrolling, a sign-in with the
-// factor is a normal session.
-func TestHostedBusinessRequiresSecondFactorAtSignIn(t *testing.T) {
+// Owner, 10 Dec 2026: a hosted member on any plan without a second factor signs in only
+// to the enrollment session, straight after signing up: no apps, no OAuth, nothing but
+// enrolling. After enrolling, a sign-in with the factor is a normal session.
+func TestHostedEveryPlanRequiresSecondFactorAtSignIn(t *testing.T) {
 	t.Parallel()
 	ps := planSuite(t)
 	newClient(t, ps.db, "app", []string{"https://app.example/cb"}, []string{"openid"})
-	addr := ps.planHolder("biz", "business")
-	browser := interactionBrowser(t, ps.srv)
-	r := browser("POST", "/api/auth/login", map[string]string{"username": addr, "password": "correct-horse-battery"})
-	if r.Code != 200 || !strings.Contains(r.Body.String(), `"restricted":true`) {
-		t.Fatal("business sign-in without a factor was not restricted", r.Code, r.Body.String())
-	}
-	cookie := sessionCookie(r)
-	if cookie == nil {
-		t.Fatal("missing enrollment session")
-	}
-	for _, route := range []struct{ method, path string }{{"GET", "/api/user/applications"}, {"POST", "/api/user/recovery-codes"}} {
-		if r := browser(route.method, route.path, nil); r.Code != 403 || !strings.Contains(r.Body.String(), "enrollment_required") {
-			t.Fatal("restricted route escaped", route, r.Code, r.Body.String())
-		}
-	}
-	q := appAuthQuery("app")
-	q.Set("prompt", "none")
-	r = browser("GET", "/oauth/authorize?"+q.Encode(), nil)
-	if target, _ := url.Parse(r.Header().Get("Location")); target == nil || target.Query().Get("error") != "interaction_required" {
-		t.Fatal("restricted OAuth escaped", r.Header().Get("Location"))
-	}
-	if r := browser("GET", "/api/auth/me", nil); r.Code != 200 || strings.Contains(r.Body.String(), "twoStepPrompt") {
-		t.Fatal("business me", r.Code, r.Body.String())
-	}
-	proof := enrollTOTP(t, ps.srv, browser, cookie.Value)
-	r = browser("POST", "/api/auth/login", map[string]string{"username": addr, "password": "correct-horse-battery"})
-	var step LoginResponse
-	if err := json.Unmarshal(r.Body.Bytes(), &step); err != nil || !step.MFARequired {
-		t.Fatal(r.Body.String())
-	}
-	r = browser("POST", "/api/auth/mfa/totp/verify", map[string]string{"mfaToken": step.MFAToken, "code": proof})
-	if r.Code != 200 || !strings.Contains(r.Body.String(), `"restricted":false`) {
-		t.Fatal("compliant sign-in failed", r.Code, r.Body.String())
-	}
-	if r := browser("GET", "/api/user/applications", nil); r.Code != 200 {
-		t.Fatal("enrolled business member denied", r.Code, r.Body.String())
-	}
-}
-
-// Personal, Couple and Family members sign in normally and are told to add a second
-// factor until they have one.
-func TestHostedConsumerPlansArePromptedNotForced(t *testing.T) {
-	t.Parallel()
-	ps := planSuite(t)
-	for _, plan := range []string{"personal", "couple", "family"} {
-		addr := ps.planHolder("c-"+plan, plan)
+	for _, plan := range []string{"business", "personal", "couple", "family"} {
+		addr := ps.planHolder("p-"+plan, plan) // signup: the activation link sets the password
 		browser := interactionBrowser(t, ps.srv)
 		r := browser("POST", "/api/auth/login", map[string]string{"username": addr, "password": "correct-horse-battery"})
-		if r.Code != 200 || !strings.Contains(r.Body.String(), `"restricted":false`) {
-			t.Fatal(plan, "sign-in", r.Code, r.Body.String())
+		if r.Code != 200 || !strings.Contains(r.Body.String(), `"restricted":true`) {
+			t.Fatal(plan, "sign-in without a factor was not restricted", r.Code, r.Body.String())
 		}
 		cookie := sessionCookie(r)
-		if r := browser("GET", "/api/user/applications", nil); r.Code != 200 {
-			t.Fatal(plan, "apps", r.Code, r.Body.String())
+		if cookie == nil {
+			t.Fatal(plan, "missing enrollment session")
 		}
-		if r := browser("GET", "/api/auth/me", nil); r.Code != 200 || !strings.Contains(r.Body.String(), `"twoStepPrompt":true`) {
-			t.Fatal(plan, "no prompt", r.Body.String())
+		for _, route := range []struct{ method, path string }{{"GET", "/api/user/applications"}, {"POST", "/api/user/recovery-codes"}, {"GET", "/api/user/keyring"}} {
+			if r := browser(route.method, route.path, nil); r.Code != 403 || !strings.Contains(r.Body.String(), "enrollment_required") {
+				t.Fatal(plan, "restricted route escaped", route, r.Code, r.Body.String())
+			}
 		}
-		enrollTOTP(t, ps.srv, browser, cookie.Value)
+		q := appAuthQuery("app")
+		q.Set("prompt", "none")
+		r = browser("GET", "/oauth/authorize?"+q.Encode(), nil)
+		if target, _ := url.Parse(r.Header().Get("Location")); target == nil || target.Query().Get("error") != "interaction_required" {
+			t.Fatal(plan, "restricted OAuth escaped", r.Header().Get("Location"))
+		}
 		if r := browser("GET", "/api/auth/me", nil); r.Code != 200 || strings.Contains(r.Body.String(), "twoStepPrompt") {
-			t.Fatal(plan, "prompt after enrolling", r.Body.String())
+			t.Fatal(plan, "me", r.Code, r.Body.String())
+		}
+		proof := enrollTOTP(t, ps.srv, browser, cookie.Value)
+		r = browser("POST", "/api/auth/login", map[string]string{"username": addr, "password": "correct-horse-battery"})
+		var step LoginResponse
+		if err := json.Unmarshal(r.Body.Bytes(), &step); err != nil || !step.MFARequired {
+			t.Fatal(plan, r.Body.String())
+		}
+		r = browser("POST", "/api/auth/mfa/totp/verify", map[string]string{"mfaToken": step.MFAToken, "code": proof})
+		if r.Code != 200 || !strings.Contains(r.Body.String(), `"restricted":false`) {
+			t.Fatal(plan, "compliant sign-in failed", r.Code, r.Body.String())
+		}
+		if r := browser("GET", "/api/user/applications", nil); r.Code != 200 {
+			t.Fatal(plan, "enrolled member denied", r.Code, r.Body.String())
 		}
 	}
 }
 
-// Self-hosted: no prompt, no requirement, the same /me keys as before.
+// An app asking for password assurance (acr_values=…password) with a fresh sign-in
+// (prompt=login or max_age=0) never gets a session, or a code, without the account's
+// second factor.
+func TestPasswordACRNeverSkipsTheFactor(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := newUser(t, db, "user")
+	newClient(t, db, "notes", []string{"https://app.example/cb"}, []string{"openid"})
+	browser := interactionBrowser(t, srv)
+	r := browser("POST", "/api/auth/login", map[string]string{"username": u.Username, "password": "correct-horse-battery"})
+	enrollTOTP(t, srv, browser, sessionCookie(r).Value)
+	for _, fresh := range [][2]string{{"prompt", "login"}, {"max_age", "0"}} {
+		q := appAuthQuery("notes")
+		q.Set("acr_values", oauth.PasswordACR)
+		q.Set(fresh[0], fresh[1])
+		r := browser("GET", "/oauth/authorize?"+q.Encode(), nil)
+		location, _ := url.Parse(r.Header().Get("Location"))
+		raw := location.Query().Get("interaction")
+		if raw == "" {
+			t.Fatal(fresh, "fresh sign-in reused the session", location)
+		}
+		r = browser("POST", "/api/auth/login", map[string]string{"username": u.Username, "password": "correct-horse-battery", "interaction": raw})
+		var step LoginResponse
+		if err := json.Unmarshal(r.Body.Bytes(), &step); err != nil || !step.MFARequired || sessionCookie(r) != nil {
+			t.Fatal(fresh, "password alone finished the sign-in", r.Code, r.Body.String())
+		}
+		r = browser("GET", "/oauth/authorize?interaction="+raw, nil)
+		if location, _ := url.Parse(r.Header().Get("Location")); location != nil && location.Query().Get("code") != "" {
+			t.Fatal(fresh, "a code was issued on the password alone", location)
+		}
+	}
+}
+
+// Self-hosted: no requirement, the same /me keys as before.
 func TestSelfHostedTwoStepUnchanged(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)

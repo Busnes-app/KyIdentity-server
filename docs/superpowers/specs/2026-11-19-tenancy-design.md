@@ -475,6 +475,14 @@ read pool and every worker would need a bypass role. Deferred (open question 6).
     required. A plan change into Business enforces it and ends the org's OAuth grants; out
     of Business the policy stays for the administrator. Guided setup still requires its
     own factor. Self-hosted: unchanged.
+    *Superseded 10 Dec 2026 by "Two-step sign-in on every plan" below.*
+  - **Two-step sign-in on every plan (owner, 10 Dec 2026; schema version 43
+    `require_two_step`).** Every hosted org, Personal, Couple and Family included, gets
+    Business's policy: required, no grace, not relaxable; the `twoStepPrompt` field and
+    its web prompt are gone. Version 43 applies it to existing orgs and ends their
+    members' OAuth grants, as a policy edit does. Keyring writes in a customer org spend
+    only a step-up grant whose `factor_method` is `totp`, `push` or `webauthn`, as
+    erasure does. Self-hosted: unchanged.
   - **Attestation capped at `none`.** In multi-tenant mode a `tee` or `strongbox` device
     signs on single factor, as an unattested one does, until the attestation plan has run on
     real hardware.
