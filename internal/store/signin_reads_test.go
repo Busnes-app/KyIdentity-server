@@ -258,3 +258,25 @@ func TestAccountFactsMatchTheSingleReads(t *testing.T) {
 	}
 	check("three factors, a legacy code, guided", u)
 }
+
+// A passkey lives in webauthn_credentials, not mfa_methods: Me still counts it as a factor.
+func TestAccountFactsCountAPasskey(t *testing.T) {
+	s, u, _ := enrollmentFixture(t)
+	org := s.Org(u.Org())
+	f, err := org.AccountFacts(u.ID)
+	if err != nil || f.MFAMethods != nil {
+		t.Fatalf("no passkey: %v %v", f.MFAMethods, err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO webauthn_credentials(id,user_id,credential_id,public_key_spki,sign_count,name,created_at) VALUES('pk',?,'pk-cred','pk-key',0,'pk',?)`, u.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = org.AccountFacts(u.ID); err != nil || !slices.Equal(f.MFAMethods, []string{"webauthn"}) {
+		t.Fatalf("passkey only: %v %v", f.MFAMethods, err)
+	}
+	if err := s.SetMFAMethod(&MFAMethod{ID: "pk-totp", UserID: u.ID, MethodType: "totp", EncryptedSecret: "x"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = org.AccountFacts(u.ID); err != nil || !slices.Equal(f.MFAMethods, []string{"totp", "webauthn"}) {
+		t.Fatalf("passkey and totp: %v %v", f.MFAMethods, err)
+	}
+}
