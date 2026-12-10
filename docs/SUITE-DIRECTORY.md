@@ -540,6 +540,27 @@ client, never a body field.
   two byte figures. Reports themselves are not audited. Nothing is ever deleted: over the
   pool, refuse new stored content and keep reads, deletes and exports working.
 
+### Storage pool read: `GET /api/suite/storage?sub=`
+
+The account footer shows the signed-in user's organisation pool, the same in every app.
+The app's server asks with the user's `sub`; the browser never calls KyIdentity. Same
+authentication, rate limit and `no-store`; multi-tenant only.
+
+```json
+{"pool_bytes": 96636764160, "used_bytes": 1073741824}
+```
+
+- The organisation is the `sub`'s own, from its user row; no organisation is named in the
+  request. `pool_bytes` is the computed size (`storage_bytes + storage_per_seat_bytes ×
+  max_seats`, so a Business pool is per seat); `used_bytes` is the sum every app last
+  reported for it, the same total `org_used_bytes` gives in a report's result.
+- `404 {"error":"not_found"}` for a missing `sub`, an unknown or disabled user, a user who
+  may not open the calling app, an organisation `/api/suite/orgs` does not list for the
+  app, the staff organisation, and every single-tenant install. All answer the same.
+- It reads only; reports, grants and `over_since` are unchanged. Fetch it when the page
+  loads its session (and cache it briefly if you like): it is a display figure, never a
+  write check. Use the report's grant for that.
+
 ### Home regions
 
 Each organisation lives in one region of every multi-region app (tenancy design, "Home
