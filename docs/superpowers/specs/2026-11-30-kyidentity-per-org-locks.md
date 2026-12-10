@@ -195,7 +195,7 @@ a round trip that holds the request's admission slot and one pool connection
   status again and then the factors, delegations, legacy codes, reset notice and two-step
   prompt one by one. `SessionSubject` is the first three in one statement, same predicates
   (`sessionOrgSQL`, the idle, absolute and expiry limits); the status rides on the request
-  context to `Me`. `AccountFacts` is the factors, legacy codes, two-step prompt and the
+  context to `Me`. `AccountFacts` is the factors, legacy codes and the
   account's `hosted_guided` flag in one statement; `RecoveryNotice` runs only for a guided
   account, the only kind it can find (`TestSessionSubjectMatchesTheSingleReads`,
   `TestAccountFactsMatchTheSingleReads`). A failed `AccountFacts` read now fails `/me`

@@ -171,10 +171,6 @@ func TestOrgEnrollmentIsolation(t *testing.T) {
 	}
 	a, _ := CreateOrgForTest(s, "customer")
 	b, _ := CreateOrgForTest(s, "customer")
-	// A plan whose administrator may choose the grace (Business may not; hosted_two_step.go).
-	if _, err := s.db.Exec(`UPDATE orgs SET plan='family' WHERE id IN (?,?)`, a.String(), b.String()); err != nil {
-		t.Fatal(err)
-	}
 	member := func(org OrgID) *User {
 		u := &User{ID: uuid.NewString(), Username: uuid.NewString(), Email: uuid.NewString() + "@test.example", Role: "user", Status: "active"}
 		if err := s.Org(org).CreateUser(u); err != nil {
@@ -190,7 +186,7 @@ func TestOrgEnrollmentIsolation(t *testing.T) {
 	p := ps[0]
 	p.Required = true
 	p.AllowedMethods = []string{"totp"}
-	p.GraceSeconds = 100
+	p.GraceSeconds = 0 // a hosted org may not have a grace (hosted_two_step.go)
 	preview, err := s.PreviewEnrollmentPolicy(p, "admin-session")
 	if err != nil || preview.Affected != 1 {
 		t.Fatal(preview, err)
@@ -205,16 +201,6 @@ func TestOrgEnrollmentIsolation(t *testing.T) {
 	other, err := s.SessionEnrollmentStatus(ub.ID, "")
 	if err != nil || other.Required {
 		t.Fatal(other, err)
-	}
-	deadline := status.Deadline
-	p.Revision++
-	p.GraceSeconds = 5000
-	if err := s.SetEnrollmentPolicy(p, "admin-session", nil); err != nil {
-		t.Fatal(err)
-	}
-	status, _ = s.SessionEnrollmentStatus(ua.ID, "")
-	if status.Deadline != deadline {
-		t.Fatal("extended deadline")
 	}
 	fresh := member(a)
 	status, _ = s.SessionEnrollmentStatus(fresh.ID, "")

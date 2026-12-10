@@ -7,20 +7,13 @@ import (
 	"strings"
 )
 
-// Hosted two-step sign-in by plan (owner, 5 Dec 2026). Business orgs require a second
-// factor at sign-in, with no grace: a member without one gets only the enrollment session.
-// Personal, Couple and Family orgs are prompted (Me's twoStepPrompt) but not forced. A plan
-// this list does not know fails closed: required. Self-hosted installs have no customer orgs.
-const promptedPlansSQL = `('personal','couple','family')`
+// Hosted two-step sign-in (owner, 10 Dec 2026): every hosted org requires a second factor
+// with no grace, whatever its plan; a member without one gets only the enrollment session.
+// This replaced the 5 Dec rule that only prompted Personal, Couple and Family members.
+// Self-hosted installs have no customer orgs and keep the operator's own policy.
 
-// TwoStepRequired reports whether a hosted org on plan must hold a second factor.
-func TwoStepRequired(plan string) bool {
-	switch plan {
-	case "personal", "couple", "family":
-		return false
-	}
-	return true
-}
+// promptedPlansSQL is the 5 Dec rule's consumer plans. Only schema version 40 reads it.
+const promptedPlansSQL = `('personal','couple','family')`
 
 // requireTwoStepTx makes org's enrollment policy required with no grace, drops the
 // member deadlines it had (a missing deadline is due now) and ends their OAuth grants as a
@@ -56,14 +49,14 @@ func requireTwoStepTx(tx *sql.Tx, org string) (changed bool, err error) {
 	return true, nil
 }
 
-// twoStepPolicyAllowed refuses an org policy that would let a member of a Business (or
-// unknown-plan) hosted org sign in without a second factor.
+// twoStepPolicyAllowed refuses an org policy that would let a member of a hosted org sign
+// in without a second factor.
 func twoStepPolicyAllowed(tx *sql.Tx, p EnrollmentPolicy) error {
 	if !strings.HasPrefix(p.Scope, "org:") || p.Required && p.GraceSeconds == 0 {
 		return nil
 	}
 	var forced bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`' AND plan NOT IN `+promptedPlansSQL+`)`, strings.TrimPrefix(p.Scope, "org:")).Scan(&forced); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`')`, strings.TrimPrefix(p.Scope, "org:")).Scan(&forced); err != nil {
 		return err
 	}
 	if forced {
@@ -81,7 +74,29 @@ func migrateHostedTwoStep(tx *sql.Tx) error {
 	if err := tx.QueryRow(`SELECT ` + orgEnrollmentEnabled).Scan(&multi); err != nil || !multi {
 		return err
 	}
-	orgs, err := scanStrings(tx.Query(`SELECT id FROM orgs WHERE kind='` + customerKind + `' AND status<>'deleted' AND plan NOT IN ` + promptedPlansSQL + ` ORDER BY id`))
+	if err := requireTwoStepOrgsTx(tx, `plan NOT IN `+promptedPlansSQL); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE enrollment_policies SET required=FALSE,revision=revision+1 WHERE required AND revision=2
+ AND scope IN (SELECT 'org:'||id FROM orgs WHERE kind='` + customerKind + `' AND plan IN ` + promptedPlansSQL + `)`)
+	return err
+}
+
+// migrateRequireTwoStep (schema version 43) makes every live hosted org required with no
+// grace, as CreateOrg now does: the Personal, Couple and Family orgs version 40 left
+// prompted, and any whose administrator relaxed it. Members' OAuth grants end, as a policy
+// edit does. Running it again changes nothing. Single-tenant databases: no change.
+func migrateRequireTwoStep(tx *sql.Tx) error {
+	var multi bool
+	if err := tx.QueryRow(`SELECT ` + orgEnrollmentEnabled).Scan(&multi); err != nil || !multi {
+		return err
+	}
+	return requireTwoStepOrgsTx(tx, `TRUE`)
+}
+
+// requireTwoStepOrgsTx runs requireTwoStepTx for each live customer org matching where.
+func requireTwoStepOrgsTx(tx *sql.Tx, where string) error {
+	orgs, err := scanStrings(tx.Query(`SELECT id FROM orgs WHERE kind='` + customerKind + `' AND status<>'deleted' AND ` + where + ` ORDER BY id`))
 	if err != nil {
 		return err
 	}
@@ -104,19 +119,5 @@ func migrateHostedTwoStep(tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err = tx.Exec(`UPDATE enrollment_policies SET required=FALSE,revision=revision+1 WHERE required AND revision=2
- AND scope IN (SELECT 'org:'||id FROM orgs WHERE kind='` + customerKind + `' AND plan IN ` + promptedPlansSQL + `)`)
-	return err
+	return nil
 }
-
-// TwoStepPrompt reports whether Me should prompt this member to add a second factor: a
-// hosted consumer-plan member with no factor enrolled. Never true on a self-hosted install.
-func (o *OrgStore) TwoStepPrompt(userID string) (bool, error) {
-	var yes bool
-	err := o.s.rdb.QueryRow(`SELECT `+twoStepPromptSQL, o.org, userID).Scan(&yes)
-	return yes, err
-}
-
-// twoStepPromptSQL is TwoStepPrompt's answer; its arguments are the org, then the user.
-const twoStepPromptSQL = `EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='` + customerKind + `' AND plan IN ` + promptedPlansSQL + ` AND ` + orgEnrollmentEnabled + `)
- AND NOT EXISTS(SELECT 1 FROM enrolled_factors WHERE user_id=?)`
