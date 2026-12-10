@@ -110,7 +110,7 @@ need and seals it with the OPAQUE state:
 The OPAQUE state is already sealed under the encryption key in `opaque_logins`
 (`opaque_handlers.go:307-315`). It grows from 128 bytes to about 256 bytes. Only `state`
 grows, so no schema change is needed. **At finish, the server takes `T` only from this
-sealed state, never from the client** (G19).
+sealed state, never from the client** (G18).
 
 **The session key mix.** Both sides compute
 `session_key' = HKDF-Extract(salt = Export("…session", 32), IKM = OPAQUE session_key)`.
@@ -483,7 +483,7 @@ and passes with it.
 | G15 | The hosted build refuses `off`, warns under `optional`, and from phase 2 refuses `optional`. Self-hosted `off` warns and writes its audit row | A `kyhosted` config test loads with `KYIDENTITY_OPAQUE_PQ=off`, or the unset default differs from §2.4, or a self-hosted `off` start writes no audit row |
 | G16 | The deadline anchor is written once, at the first `required` start, and never moves | A restart, a second replica or a changed setting moves the stored anchor |
 | G17 | Replicas agree on the PQ mode, the enrolment days and the hosted `kid` set, and a hosted replica never generates a KEM seed | Two replicas with different modes or `kid` sets both start, or a replicated hosted start without the seed file mints one |
-| G19 | The sign-in signature is checked against the transcript hash `T` sealed at start, never one built from client data | A `frame3` signed over another start's `enc` or KE2 (a second `login/start` on the same account) signs in when `T` is taken from the client |
+| G18 | The sign-in signature is checked against the transcript hash `T` sealed at start, never one built from client data | A `frame3` signed over another start's `enc` or KE2 (a second `login/start` on the same account) signs in when `T` is taken from the client |
 
 **Downgrade-refusal tests** are G1, G2, G4, G12, G14 and G15, on SQLite and PostgreSQL, together with
 the cross-implementation test (OPAQUE §2.3) run through the PQ layer.
@@ -496,7 +496,7 @@ Each PR is off the default branch, with at most two layers.
 |---|---|---|---|
 | A | ky-primitives | `xwing.SealExport`/`OpenExport` (Go `crypto/hpke` `Export`), pqwasm bindings, vectors | ~150 lines |
 | B | KyIdentity-server | Step 1: frames, KEM keyring (hosted key file, self-hosted derived key, `pq-key` route), `KYIDENTITY_OPAQUE_PQ` with the hosted startup rules and replica classification, Worker and Go client, G1–G5, G10, G12, G13, G15, G17, vectors | ~1,100 lines |
-| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, the sealed transcript hash, enrolment, the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16, G19 | ~850 lines |
+| C | KyIdentity-server, stacked on B | Step 2: migration `opaque_records.pq_public_key`, registration proof, sign-in signature, record-based enforcement on both forms, the sealed transcript hash, enrolment, the stored deadline anchor, dashboard count, G6–G9, G11, G14, G16, G18 | ~850 lines |
 | D | ky-cells | Demo kit speaks the PQ layer | ~80 lines |
 
 The `web/dist` and `web/hosted/dist` rebuilds in B and C use CI's Node version.
