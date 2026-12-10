@@ -2,23 +2,28 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
 )
 
 // exportOnlyHandoff is a hosted member with a keyring and a live kypost key whose org is
 // then scheduled for deletion, so the same session is export-only (Vault keyring design
-// §5.4, test 16).
-func exportOnlyHandoff(t *testing.T) *provisionFixture {
+// §5.4, test 16). Each before step runs while the session is still an ordinary one.
+func exportOnlyHandoff(t *testing.T, before ...func(*provisionFixture)) *provisionFixture {
 	t.Helper()
 	p, cleanup := newProvisionFixture(t, "multi")
 	t.Cleanup(cleanup)
 	p.initKeyring()
 	if w := p.provision(p.handoff(), 1, [2]string{"X-Ky-Keyring-Device", p.capability}); w.Code != 204 {
 		t.Fatalf("provision: %d %s", w.Code, w.Body.String())
+	}
+	for _, step := range before {
+		step(p)
 	}
 	org := p.f.store.DefaultOrg().ID()
 	if err := store.SetAccountHolderForTest(p.f.store, org, p.f.user.ID); err != nil {
@@ -125,6 +130,105 @@ func TestExportOnlyKeyringHandoff(t *testing.T) {
 
 	if w := p.do("DELETE", "/api/user/keyring/handoff/"+p.handoff(), nil); w.Code != 200 {
 		t.Fatalf("cancel: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Test 16(a): a fresh browser in an export-only session unlocks with KYR1 or a PRF passkey
+// and gets its app key, all through the real handler and store: the handoff page reads
+// the wrapper list and the app key's ciphertext, the browser reads the one wrapper it
+// opens, and complete issues the code. No device capability is sent, nothing is written,
+// and the code says delivered=false. (The unwrap itself runs in the browser; the web
+// suite's 16(a) and (b) drive it.)
+func TestExportOnlyFreshBrowserUnlock(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"recovery", "prf"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			prfID, prfSealed, credential := uuid.NewString(), kb64('q', 60), kb64('p', 16)
+			p := exportOnlyHandoff(t, func(p *provisionFixture) {
+				add := p.do("POST", keyringPath+"/wrappers", map[string]any{"keyring_version": p.ring,
+					"wrapper": map[string]string{"id": prfID, "kind": "prf", "sealed": prfSealed, "credential_id": credential}},
+					[2]string{StepUpHeader, p.f.grant(t, "POST "+keyringPath+"/wrappers")})
+				if add.Code != 204 {
+					t.Fatalf("add prf wrapper: %d %s", add.Code, add.Body.String())
+				}
+			})
+			snapshot := func() string {
+				var wrappers, apps, transfers int
+				var version string
+				if err := p.rawScan(`SELECT (SELECT count(*) FROM keyring_wrappers), (SELECT count(*) FROM keyring_app_keys),
+ (SELECT count(*) FROM keyring_transfers), (SELECT version FROM keyrings WHERE user_id=?)`, []any{p.f.user.ID},
+					&wrappers, &apps, &transfers, &version); err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprint(wrappers, apps, transfers, version)
+			}
+			before := snapshot()
+			id := p.handoff()
+			base := "/api/user/keyring/handoff/" + id
+
+			// The page: the wrapper list and the app key's ciphertext.
+			w := p.do("GET", base, nil)
+			var details struct {
+				KeyringVersion string `json:"keyring_version"`
+				Wrappers       []struct {
+					ID, Kind     string
+					CredentialID string `json:"credential_id"`
+				}
+				AppKey *struct {
+					KeyVersion int    `json:"key_version"`
+					Sealed     string `json:"sealed"`
+				} `json:"app_key"`
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &details) != nil || details.KeyringVersion != p.ring ||
+				details.AppKey == nil || details.AppKey.KeyVersion != 1 || details.AppKey.Sealed != p.sealed {
+				t.Fatalf("handoff read: %d %s", w.Code, w.Body.String())
+			}
+			want, sealed := "", p.sealed
+			for _, wr := range details.Wrappers {
+				if wr.Kind == kind {
+					want = wr.ID
+				}
+				if wr.Kind == "prf" && (wr.ID != prfID || wr.CredentialID != credential) {
+					t.Fatalf("prf wrapper listed as %+v", wr)
+				}
+			}
+			if kind == "prf" {
+				sealed = prfSealed
+			}
+			if want == "" {
+				t.Fatalf("no %s wrapper in %s", kind, w.Body.String())
+			}
+
+			// The browser opens that one wrapper, with no device capability.
+			w = p.do("GET", keyringPath+"/wrappers/"+want, nil)
+			var got struct{ ID, Kind, Sealed string }
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != want || got.Kind != kind || got.Sealed != sealed {
+				t.Fatalf("%s wrapper read: %d %s", kind, w.Code, w.Body.String())
+			}
+			// A fresh browser cannot read the device wrapper.
+			if w := p.do("GET", keyringPath+"/wrappers/"+p.device, nil); w.Code == 200 {
+				t.Fatalf("device wrapper without its capability: %d %s", w.Code, w.Body.String())
+			}
+
+			w = p.do("POST", base+"/complete", map[string]any{})
+			var done struct{ Code string }
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &done) != nil || done.Code == "" {
+				t.Fatalf("complete: %d %s", w.Code, w.Body.String())
+			}
+			tokens, err := p.f.srv.oauthEngine.ExchangeAuthorizationCode(done.Code, "kypost", "", "https://mail.example/cb", p.verifier)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claims := idTokenClaims(t, tokens.IDToken)
+			claim, _ := claims["keyring_handoff"].(map[string]any)
+			if claims["export_only"] != true || claim == nil || claim["delivered"] != false || claim["key_version"] != float64(1) || claim["keyring_version"] != p.ring {
+				t.Fatalf("claims = %v", claims)
+			}
+			if after := snapshot(); after != before {
+				t.Fatalf("keyring rows changed: %s -> %s", before, after)
+			}
+		})
 	}
 }
 
