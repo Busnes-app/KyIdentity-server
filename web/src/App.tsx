@@ -34,7 +34,6 @@ import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
 import { RefreshCw } from 'lucide-react';
-import { names } from './brand';
 
 export const App: React.FC = () => {
   const [session, updateSession] = useReducer(nextSession, { kind: 'signedOut' });
@@ -134,7 +133,7 @@ export const App: React.FC = () => {
 
   if (currentUser.enrollment?.restricted) return <main className="ky-content">
     {logoutAlert}
-    <div role="status" className="alert-box"><div><h1>Complete MFA enrollment</h1><p>Your account needs a second factor before you can use it. A passkey is the quickest; a six-digit code app or {names.auth} also works.</p><p>This session can only set up account security. Permitted methods: {currentUser.enrollment.allowedMethods.map(m=>m==='webauthn'?'passkey':m.toUpperCase()).join(', ')}.</p><p>After enrolling, sign out and sign in with a permitted factor to continue.</p><button className="secondary-btn" onClick={handleLogout}>Sign out and sign in again</button></div></div>
+    <div role="status" className="alert-box"><div><h1>Complete MFA enrollment</h1><p>Your account needs a second factor before you can use it.{currentUser.enrollment.allowedMethods.includes('webauthn') && ' A passkey is the quickest.'}</p><p>This session can only set up account security. Permitted methods: {currentUser.enrollment.allowedMethods.map(m=>m==='webauthn'?'passkey':m.toUpperCase()).join(', ')}.</p><p>After enrolling, sign out and sign in with a permitted factor to continue.</p><button className="secondary-btn" onClick={handleLogout}>Sign out and sign in again</button></div></div>
     <DeviceSettings user={currentUser} onUserUpdate={checkSession}/>
   </main>;
 
