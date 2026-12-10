@@ -158,6 +158,7 @@ func (h *OAuthHandler) KeyringHandoffDetails(w http.ResponseWriter, r *http.Requ
 		"keyring_version": st.Version,
 		"wrappers":        wrappers,
 		"app_key":         appKey,
+		"native_callback": isNativeAppLinkRedirectURI(ctx.redirectURI),
 	})
 }
 

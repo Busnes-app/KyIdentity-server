@@ -19,6 +19,7 @@ export type KeyringHandoffDetails = RingContext & {
   nonce: string;
   wrappers: WrapperInfo[];
   app_key: KeyringAppKey | null;
+  native_callback: boolean;
 };
 
 export type KeyringHandoffCompletion = {
@@ -144,6 +145,7 @@ export function loadHandoff(id: string) {
       nonce,
       wrappers: value.wrappers.map(wrapperInfo),
       app_key,
+      native_callback: value.native_callback === true,
     };
   });
 }

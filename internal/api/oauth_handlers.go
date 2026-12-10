@@ -64,6 +64,14 @@ func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, c
 		q.Set("state", state)
 	}
 	target.RawQuery = q.Encode()
+	if isNativeAppLinkRedirectURI(redirectURI) {
+		detail := description
+		if detail == "" {
+			detail = "Sign-in could not be completed. Tap below to return to the app."
+		}
+		writeNativeCallbackPage(w, target, "Return to app", detail, "Return to app")
+		return
+	}
 	http.Redirect(w, r, target.String(), http.StatusFound)
 }
 
@@ -274,6 +282,10 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	targetURL.RawQuery = params.Encode()
 
+	if isNativeAppLinkRedirectURI(redirectURI) {
+		writeNativeCallbackPage(w, targetURL, "Continue to app", "Tap below to finish signing in.", "Continue to app")
+		return
+	}
 	http.Redirect(w, r, targetURL.String(), http.StatusFound)
 }
 
