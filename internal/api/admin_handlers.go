@@ -142,6 +142,10 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusConflict, "user_exists", message)
 			return
 		}
+		if errors.Is(err, store.ErrSeatLimit) {
+			writeAPIError(w, http.StatusConflict, "seat_limit", "The org has no free seat; remove a member or raise the seat limit")
+			return
+		}
 		if writeNameError(w, err) {
 			return
 		}

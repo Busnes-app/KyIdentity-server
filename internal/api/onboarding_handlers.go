@@ -32,7 +32,10 @@ type OnboardingHandler struct {
 	encryptionKey []byte
 	mailSource    mail.Source
 	multiTenant   bool
-	background    sync.WaitGroup // forgot-password work after the answer; tests wait on it
+	// activationSink answers a .test recipient's activation link instead of mailing it
+	// (KYIDENTITY_ACTIVATION_SINK; staging and e2e builds only).
+	activationSink bool
+	background     sync.WaitGroup // forgot-password work after the answer; tests wait on it
 }
 
 func NewOnboardingHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, issuerURL string, encryptionKey []byte) *OnboardingHandler {
@@ -57,7 +60,8 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 		ttl = ActivationTTL
 	}
 	var settings *mail.Settings
-	if send {
+	sink := send && kind == "activation" && h.activationSink && isTestAddress(u.Email)
+	if send && !sink {
 		var err error
 		if settings, err = h.mailSource(); err != nil {
 			return nil, err
@@ -69,15 +73,17 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	delivery := "manual"
 	if settings != nil {
 		delivery = "email"
+	} else if sink {
+		delivery = "sink"
 	}
 	pending := h.audit.Prepare("admin.account_link_issued", actor.ID, actor.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"kind": kind, "delivery": delivery})
 	org := h.store.Org(u.Org())
 	var raw, recipient string
 	var err error
-	if send {
+	if send && !sink {
 		raw, recipient, err = org.IssueAccountTokenToEmail(u.ID, kind, ttl, pending.Row)
 	} else {
-		raw, err = org.IssueAccountToken(u.ID, kind, delivery, ttl, pending.Row)
+		raw, err = org.IssueAccountToken(u.ID, kind, "manual", ttl, pending.Row)
 	}
 	if err != nil {
 		return nil, err
@@ -85,7 +91,7 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 	pending.Committed()
 	out := map[string]any{"kind": kind, "delivery": delivery, "expiresAt": time.Now().UTC().Add(ttl)}
 	if settings == nil {
-		out["link"] = h.link(kind, raw)
+		out["link"] = h.link(kind, raw) // the sink's link rides a header, see AdminIssueLink
 		return out, nil
 	}
 	if err := settings.Send(recipient, h.subject(kind), h.body(u, kind, raw)); err != nil {
@@ -140,6 +146,10 @@ func (h *OnboardingHandler) AdminIssueLink(kind string) http.HandlerFunc {
 			log.Printf("issue %s link: %v", kind, err)
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		default:
+			if out["delivery"] == "sink" {
+				w.Header().Set(activationURLHeader, out["link"].(string))
+				delete(out, "link")
+			}
 			writeGroupJSON(w, out)
 		}
 	}

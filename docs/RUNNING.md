@@ -392,6 +392,12 @@ idempotent replay omits it (resend-invite issues a fresh one). Every other recip
 as before. The header rides the platform listener's existing `orgs:write` and `members:write`
 tokens, and each capture is audited as `platform.activation_link_captured`.
 
+The admin activation-link route (`POST /api/admin/users/{id}/activation-link`) uses the same
+sink. A staff request for a customer org always mails; with the sink on and a `.test`
+recipient it mails nothing and answers the link in `X-Activation-Url` (delivery `sink`), so a
+staff administrator with step-up can add test members without a mail relay. A reset link, any
+other recipient, and any build whose config refused the sink are mailed as before.
+
 ### Recovery SMS
 
 Guided hosted signup and password reset can send codes by SMS (#347). `KYIDENTITY_SMS_SENDER`
