@@ -147,7 +147,8 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		set("couple-chosen-off", "couple", false, 0, 3)
 		set("unknown", "", false, 0, 1)
 		// A Business org whose TOTP-only policy conflicts with a passkey-only group policy
-		// one of its members falls under: left as it is, and the server still starts.
+		// one of its members falls under. Version 40 leaves it as it is and the server still
+		// starts; version 43 widens both policies to every factor and requires it.
 		conflict, err := CreateOrgForTest(s, customerKind)
 		if err != nil {
 			t.Fatal(err)
@@ -239,11 +240,17 @@ func TestHostedTwoStepMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, o := range orgs {
-			g := orgPolicy(t, s, o.String())
-			if want := name != "conflict"; g.Required != want || want && g.GraceSeconds != 0 {
-				t.Fatalf("version 43 %s: %+v", name, g)
+			if g := orgPolicy(t, s, o.String()); !g.Required || g.GraceSeconds != 0 {
+				t.Fatalf("version 43 left %s optional: %+v", name, g)
 			}
 		}
+		if g := orgPolicy(t, s, conflict.String()); len(g.AllowedMethods) != 3 {
+			t.Fatalf("conflicting org policy not widened: %+v", g)
+		}
+		if g, err := s.GroupEnrollmentPolicy("keys-" + c); err != nil || !g.Required || len(g.AllowedMethods) != 3 {
+			t.Fatalf("conflicting group policy not widened: %+v %v", g, err)
+		}
+		requireFactorOnly(t, s, grouped.ID, 3)
 		if st, err := s.SessionEnrollmentStatus(famMember.ID, ""); err != nil || !st.Required || st.Deadline > time.Now().Unix() {
 			t.Fatalf("family member keeps a grace: %+v %v", st, err)
 		}
@@ -272,4 +279,136 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		}
 		s.Close()
 	}
+}
+
+// requireFactorOnly checks that user must enroll from allowed factors and that a session
+// signed in with TOTP has full access only when TOTP is one of them.
+func requireFactorOnly(t *testing.T, s *Store, user string, allowed int) {
+	t.Helper()
+	if err := s.SetMFAMethod(&MFAMethod{ID: "totp-" + user, UserID: user, MethodType: "totp", EncryptedSecret: "test"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	for _, sess := range []struct {
+		id     string
+		factor bool
+	}{{"pw-" + user, false}, {"totp-" + user, true}} {
+		ev := AuthenticationEvidence{PrimaryAuthenticatedAt: &at}
+		if sess.factor {
+			ev.FactorAuthenticatedAt, ev.FactorMethod = &at, "totp"
+		}
+		if err := s.CreateSession(&Session{ID: sess.id, UserID: user, SessionTokenHash: sess.id, ExpiresAt: at.Add(time.Hour), AuthenticationEvidence: ev}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.SessionEnrollmentStatus(user, sess.id)
+		if err != nil || !st.Required || len(st.AllowedMethods) != allowed {
+			t.Fatalf("%s: %+v %v", sess.id, st, err)
+		}
+		if want := !sess.factor || allowed == 0; st.Restricted != want {
+			t.Fatalf("%s: restricted=%v, want %v (%+v)", sess.id, st.Restricted, want, st)
+		}
+	}
+}
+
+// A hosted org can't reach a state where its policies share no factor: whichever of the
+// org and group policies is set second is refused, and the org stays required.
+func TestHostedTwoStepConflictingPoliciesRefused(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	for i, orgFirst := range []bool{true, false} {
+		ref := []string{"cf-org", "cf-group"}[i]
+		org, holder := planOrg(t, s, ref, "family")
+		o := &OrgStore{s: s, org: org.ID}
+		if err := o.CreateGroup(&Group{ID: ref + "-g", Name: ref + "-g"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.SetGroupMembershipForSession(ref+"-g", holder.ID, true, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		orgScope, groupScope := "org:"+org.ID, "group:"+ref+"-g"
+		setOrg := func() error {
+			p := orgPolicy(t, s, org.ID)
+			p.AllowedMethods = []string{"totp"}
+			return s.SetEnrollmentPolicy(p, "", nil)
+		}
+		setGroup := func() error {
+			p, err := s.GroupEnrollmentPolicy(ref + "-g")
+			if err != nil {
+				return err
+			}
+			p.Required, p.AllowedMethods = true, []string{"webauthn"}
+			return s.SetEnrollmentPolicy(p, "", nil)
+		}
+		// The first policy is seeded directly: a store edit needs an administrator session.
+		seed, seedScope, second := `UPDATE enrollment_policies SET allowed_mask=1 WHERE scope=?`, orgScope, setGroup
+		if !orgFirst {
+			seed, seedScope, second = `UPDATE enrollment_policies SET required=TRUE,allowed_mask=4 WHERE scope=?`, groupScope, setOrg
+		}
+		if _, err := s.db.Exec(seed, seedScope); err != nil {
+			t.Fatal(err)
+		}
+		if err := second(); !errors.Is(err, ErrEnrollmentPolicy) {
+			t.Fatalf("%s: conflicting policy accepted: %v", ref, err)
+		}
+		if p := orgPolicy(t, s, org.ID); !p.Required || p.GraceSeconds != 0 {
+			t.Fatalf("%s: org relaxed %+v", ref, p)
+		}
+		if st, err := s.SessionEnrollmentStatus(holder.ID, ""); err != nil || !st.Required || len(st.AllowedMethods) != 1 {
+			t.Fatalf("%s: holder %+v %v", ref, st, err)
+		}
+	}
+}
+
+// A conflict version 43 can't widen away still leaves the org required: its members get
+// only the enrollment session, never a password-only full one. Only the platform-wide
+// policies can cause one, for an administrator; a customer org has none, so the test
+// makes one with SQL.
+func TestRequireTwoStepFailsClosed(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	org, err := CreateOrgForTest(s, customerKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := org.String()[:8]
+	admin := &User{ID: "adm-" + c, Username: "adm-" + c, DisplayName: "A", Email: "a-" + c + "@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := s.Org(org).CreateUser(admin); err != nil {
+		t.Fatal(err)
+	}
+	promote := `DROP TRIGGER users_staff_admin_update; UPDATE users SET role='admin' WHERE id='` + admin.ID + `'`
+	if s.postgres {
+		promote = `ALTER TABLE users DISABLE TRIGGER users_staff_admin_update; UPDATE users SET role='admin' WHERE id='` + admin.ID + `'; ALTER TABLE users ENABLE TRIGGER users_staff_admin_update`
+	}
+	for _, q := range []string{
+		promote,
+		`INSERT INTO enrollment_policies(scope) VALUES('org:` + org.String() + `') ON CONFLICT DO NOTHING`,
+		`UPDATE enrollment_policies SET required=FALSE,grace_seconds=0 WHERE scope='org:` + org.String() + `'`,
+		`UPDATE enrollment_policies SET required=TRUE,allowed_mask=1 WHERE scope='organization'`,
+		`UPDATE enrollment_policies SET required=TRUE,allowed_mask=4 WHERE scope='administrators'`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := requireTwoStepTx(tx, org.String(), true); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if p := orgPolicy(t, s, org.String()); !p.Required || p.GraceSeconds != 0 {
+		t.Fatalf("org left optional: %+v", p)
+	}
+	requireFactorOnly(t, s, admin.ID, 0)
 }
