@@ -63,7 +63,7 @@ func exportOnlyRefused(w interface {
 // Test 16(d): an export-only session reads and completes or cancels a handoff, and every
 // keyring write stays refused. It may step up (for the org export, #426), but no grant can
 // open a keyring write: those routes are refused here and the store refuses them too (16(f)).
-// The claim it gets is never delivered.
+// A trusted-device capability can still prove delivery (16(c)).
 func TestExportOnlyKeyringHandoff(t *testing.T) {
 	t.Parallel()
 	p := exportOnlyHandoff(t)
@@ -110,7 +110,6 @@ func TestExportOnlyKeyringHandoff(t *testing.T) {
 		}
 	}
 
-	// The device capability is no delivery evidence for an export-only session.
 	w = p.do("POST", base+"/complete", map[string]any{}, [2]string{"X-Ky-Keyring-Device", p.capability})
 	var done struct{ Code string }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &done) != nil {
@@ -122,7 +121,7 @@ func TestExportOnlyKeyringHandoff(t *testing.T) {
 	}
 	claims := idTokenClaims(t, tokens.IDToken)
 	got, _ := claims["keyring_handoff"].(map[string]any)
-	if claims["export_only"] != true || got == nil || got["delivered"] != false || got["key_version"] != float64(1) || got["keyring_version"] != p.ring {
+	if claims["export_only"] != true || got == nil || got["delivered"] != true || got["key_version"] != float64(1) || got["keyring_version"] != p.ring {
 		t.Fatalf("claims = %v", claims)
 	}
 	if n := p.appRows(); n != 1 {
