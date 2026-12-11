@@ -157,13 +157,21 @@ func enrollmentRouteAllowed(method, path string) bool {
 }
 
 // An export-only session (tenancy design, Views) may see who it is, list the apps it can
-// open to export from, step up for the org export, and leave. /oauth/authorize takes no RequireAuth, and the store
-// gates its codes and tokens.
-func exportRouteAllowed(method, path string) bool {
-	switch method + " " + path {
+// open to export from, step up for the org export, read a keyring handoff to an app (Vault
+// keyring design §5.4), and leave. /oauth/authorize takes no RequireAuth, and the store gates
+// its codes and tokens. pattern is the mux's registered pattern (r.Pattern), never the path,
+// so a path ID cannot match by accident; "" (a caller outside the mux) matches nothing. The
+// method must be the pattern's own: the mux also routes HEAD to a GET pattern.
+func exportRouteAllowed(method, pattern string) bool {
+	if !strings.HasPrefix(pattern, method+" ") {
+		return false
+	}
+	switch pattern {
 	case "GET /api/auth/me", "POST /api/auth/logout", "GET /api/user/applications", "GET /api/user/org-export", "GET /api/user/org-export/status",
 		// The org export spends a step-up grant; a grant authorizes only its own operation.
-		"GET /api/auth/step-up/methods", "POST /api/auth/step-up/start", "POST /api/auth/step-up", "POST /api/auth/step-up/finish", "POST /api/auth/step-up/cancel":
+		"GET /api/auth/step-up/methods", "POST /api/auth/step-up/start", "POST /api/auth/step-up", "POST /api/auth/step-up/finish", "POST /api/auth/step-up/cancel",
+		"GET /api/user/keyring/handoff/{id}", "POST /api/user/keyring/handoff/{id}/complete", "DELETE /api/user/keyring/handoff/{id}",
+		"GET /api/user/keyring/wrappers/{id}":
 		return true
 	}
 	return false

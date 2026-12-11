@@ -83,7 +83,7 @@ func ignoreStepUp(err error) error {
 // key or a revoked slot.
 func (o *OrgStore) KeyringHandoffClaim(p KeyringSession, client string, delivered bool) (KeyringClaim, error) {
 	c := KeyringClaim{Handoff: true, Delivered: delivered}
-	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
+	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
 		err := tx.QueryRow(`SELECT version FROM keyrings WHERE org_id=? AND user_id=?`, o.org, p.UserID).Scan(&c.Version)
 		if err != nil && err != sql.ErrNoRows {
 			return err

@@ -136,11 +136,14 @@ export function NativeFallback({ state }: { state: NativeFallbackState }) {
  * authorization code, and returns it strictly in the callback URL fragment.
  */
 export function KeyringHandoff({ user }: { user: User }) {
+  // An export-only session only reads (Vault keyring design §5.4): it unlocks with a trusted
+  // browser, KYR1 or a PRF passkey and never trusts this browser, sets up, provisions or steps up.
+  const exportOnly = user.enrollment?.exportOnly === true;
   const interaction = useRef(new URLSearchParams(window.location.search).get('interaction') ?? '').current;
   const [stage, setStage] = useState<Stage>(interaction ? 'loading' : 'fatal');
   const [details, setDetails] = useState<KeyringHandoffDetails | null>(null);
   const [prfAvailable, setPrfAvailable] = useState(false);
-  const [trustBrowser, setTrustBrowser] = useState(true);
+  const [trustBrowser, setTrustBrowser] = useState(!exportOnly);
   const [recoveryInput, setRecoveryInput] = useState('');
   const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer | null>(null);
   const [setupCode, setSetupCode] = useState<string | null>(null);
@@ -350,8 +353,9 @@ export function KeyringHandoff({ user }: { user: User }) {
 
   const deliverOrProvision = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>, context: RingContext) => {
     const appKey = current.app_key;
-    // A revoked slot is permanently locked at launch: no re-provision, no rotation.
-    if (hosted && appKey && appKey.sealed === '') {
+    // A revoked slot is permanently locked at launch: no re-provision, no rotation. An
+    // export-only session never provisions, so a missing key locks it too.
+    if (hosted && appKey?.sealed === '' || exportOnly && !appKey?.sealed) {
       root.fill(0);
       setStage('locked');
       return;
@@ -389,7 +393,7 @@ export function KeyringHandoff({ user }: { user: User }) {
         setPrfAvailable(prfOk);
 
         if (loaded.keyring_version === '') {
-          setStage('setup_keyring');
+          setStage(exportOnly ? 'locked' : 'setup_keyring');
           return;
         }
 
@@ -468,7 +472,7 @@ export function KeyringHandoff({ user }: { user: User }) {
   const handleUnlockedRoot = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>) => {
     const context = ringContextFrom(current);
     try {
-      await maybeTrustThisBrowser(context, root);
+      if (!exportOnly) await maybeTrustThisBrowser(context, root);
       await deliverOrProvision(current, root, context);
     } catch (err) {
       if (rootRef.current !== root) root.fill(0);
@@ -701,7 +705,9 @@ export function KeyringHandoff({ user }: { user: User }) {
 
     {stage === 'locked' && details && (
       <>
-        <p><strong>{details.app_name}</strong> is locked: its encryption key was revoked and cannot be replaced.</p>
+        <p><strong>{details.app_name}</strong> is locked: {exportOnly
+          ? 'this export session can only use an encryption key that already exists.'
+          : 'its encryption key was revoked and cannot be replaced.'}</p>
         <div className="action-row" style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           <button type="button" className="secondary-btn" disabled={busy} onClick={continueWithoutKey}>Continue without encryption key</button>
           <button type="button" className="secondary-btn" disabled={busy} onClick={handleCancel}>Cancel sign-in</button>
@@ -799,10 +805,10 @@ export function KeyringHandoff({ user }: { user: User }) {
           Unlock your suite keyring to sign in to <strong>{details.app_name}</strong> as <strong>{user.username}</strong>.
         </p>
 
-        <label className="form-checkbox" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0.75rem 0' }}>
+        {!exportOnly && <label className="form-checkbox" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: '0.75rem 0' }}>
           <input type="checkbox" checked={trustBrowser} disabled={busy} onChange={e => setTrustBrowser(e.target.checked)} />
           <span>Trust this browser for future sign-ins</span>
-        </label>
+        </label>}
 
         {hasPRF && (
           <div style={{ marginBottom: '1rem' }}>
@@ -812,7 +818,7 @@ export function KeyringHandoff({ user }: { user: User }) {
           </div>
         )}
 
-        <div style={{ marginBottom: '1rem' }}>
+        {!exportOnly && <div style={{ marginBottom: '1rem' }}>
           {!pendingTransfer ? (
             <button type="button" className="secondary-btn" style={{ width: '100%' }} disabled={busy} onClick={startTransfer}>
               Approve from another trusted browser
@@ -831,7 +837,7 @@ export function KeyringHandoff({ user }: { user: User }) {
               </div>
             </div>
           )}
-        </div>
+        </div>}
 
         {hasRecovery && (
           <form onSubmit={unlockWithRecovery} style={{ marginBottom: '1rem' }}>

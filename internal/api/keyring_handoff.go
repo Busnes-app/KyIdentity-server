@@ -282,6 +282,30 @@ func (h *OAuthHandler) KeyringHandoffCancel(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+// keyringHandoffDue reports whether authorize shows the handoff page. An export-only
+// session only reads (Vault keyring design §5.4), so it sees the page only when this app
+// has a live key to deliver; otherwise it gets its code at once, as before.
+func (h *OAuthHandler) keyringHandoffDue(org *store.OrgStore, login store.KeyringSession, client string) (bool, error) {
+	st, err := org.KeyringStatus(login)
+	if errors.Is(err, store.ErrKeyringDenied) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if exportOnly, err := h.store.SessionExportOnly(login.SessionID); err != nil || !exportOnly {
+		return err == nil, err
+	}
+	if st.Version == "" {
+		return false, nil
+	}
+	app, err := org.KeyringAppKey(login, client)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrKeyringDenied) {
+		return false, nil
+	}
+	return err == nil && app.Sealed != "", err
+}
+
 // handoffEvidence reads the delivery evidence the request carries: the device capability
 // header and a step-up grant bound to this exact route. The client never states the result.
 func (h *OAuthHandler) handoffEvidence(r *http.Request, ctx *keyringHandoffContext) (bool, error) {
@@ -296,14 +320,12 @@ func handoffGrant(r *http.Request) *store.KeyringGrant {
 	return &store.KeyringGrant{Hash: crypto.HashSHA256(raw), Operation: r.Method + " " + r.URL.Path}
 }
 
-// keyringClaim is the claim the code will carry. Delivered is true only on evidence.
+// keyringClaim is the claim the code will carry. Delivered is true only on evidence, which
+// an export-only session can never give: it reads the versions, never delivered.
 func (h *OAuthHandler) keyringClaim(r *http.Request, ctx *keyringHandoffContext) (store.KeyringClaim, error) {
 	delivered, err := h.handoffEvidence(r, ctx)
 	if err != nil && !errors.Is(err, store.ErrKeyringDenied) {
 		return store.KeyringClaim{}, err
-	}
-	if err != nil {
-		return store.KeyringClaim{Handoff: true}, nil
 	}
 	claim, err := orgStore(r).KeyringHandoffClaim(store.KeyringSession{UserID: ctx.user.ID, SessionID: ctx.session.ID}, ctx.client.ID, delivered)
 	if errors.Is(err, store.ErrKeyringDenied) {

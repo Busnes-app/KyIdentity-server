@@ -101,6 +101,9 @@ const mocks = vi.hoisted(() => ({
   unwrapRoot: vi.fn(),
   unwrapAppKey: vi.fn(),
   sealHandoffKey: vi.fn(),
+  createKeyringDevice: vi.fn(),
+  getKeyringPasskey: vi.fn(),
+  requestGrant: vi.fn(),
 }));
 
 vi.mock('react', async () => {
@@ -119,17 +122,17 @@ vi.mock('./AuthFrame', () => ({
 
 vi.mock('./StepUpPrompt', () => ({
   isCancelled: () => false,
-  useStepUp: () => ({ stepUpPrompt: null, requestGrant: vi.fn() }),
+  useStepUp: () => ({ stepUpPrompt: null, requestGrant: mocks.requestGrant }),
 }));
 
 vi.mock('../keyringDevice', () => ({
-  createKeyringDevice: vi.fn(),
+  createKeyringDevice: mocks.createKeyringDevice,
   findKeyringDevice: mocks.findKeyringDevice,
   forgetKeyringDevice: mocks.forgetKeyringDevice,
 }));
 
 vi.mock('../keyringPRF', () => ({
-  getKeyringPasskey: vi.fn(),
+  getKeyringPasskey: mocks.getKeyringPasskey,
   keyringPRFAvailable: mocks.keyringPRFAvailable,
 }));
 
@@ -203,11 +206,11 @@ function findElement(node: ReactNode, match: (el: ReactElement<Record<string, un
   return findElement(node.props.children as ReactNode, match);
 }
 
-function mountHandoff() {
+function mountHandoff(user = testUser) {
   let latest: ReactNode = null;
   const renderNow = () => {
     hooks.beginRender();
-    latest = KeyringHandoff({ user: testUser });
+    latest = KeyringHandoff({ user });
     hooks.commitEffects();
   };
   hooks.setRerender(renderNow);
@@ -412,5 +415,140 @@ describe('KeyringHandoff native tap-to-continue component flow (0b)', () => {
     await flushMicrotasks();
     expect(mocks.completeHandoff).not.toHaveBeenCalled();
     expect(mocks.sealHandoffKey).not.toHaveBeenCalled();
+  });
+});
+
+// Vault keyring design §5.4, test 16 (a)-(c): an export-only session's handoff page only
+// reads. The real keyring API runs against a fetch spy that records every request.
+describe('KeyringHandoff export-only mode', () => {
+  const exportUser = { ...testUser, enrollment: { required: false, allowedMethods: [], deadline: 0, enrolled: false, restricted: false, exportOnly: true } };
+  const ids = { device: '26142ca4-a93c-4dc3-b314-dad35b7fb820', recovery: '26142ca4-a93c-4dc3-b314-dad35b7fb821', prf: '26142ca4-a93c-4dc3-b314-dad35b7fb822' };
+  const credential = 'A'.repeat(22);
+  const base = '/api/user/keyring';
+  let calls: string[];
+  let replaceSpy: ReturnType<typeof vi.fn>;
+  let details: Record<string, unknown>;
+
+  beforeEach(async () => {
+    hooks.reset();
+    vi.clearAllMocks();
+    const api = await vi.importActual<typeof import('../keyringAPI')>('../keyringAPI');
+    mocks.loadHandoff.mockImplementation(api.loadHandoff);
+    mocks.fetchWrapper.mockImplementation(api.fetchWrapper);
+    mocks.completeHandoff.mockImplementation(api.completeHandoff);
+    mocks.cancelHandoff.mockImplementation(api.cancelHandoff);
+    mocks.provisionApp.mockImplementation(api.provisionApp);
+    replaceSpy = vi.fn();
+    vi.stubGlobal('window', { location: { search: '?interaction=ix-1', replace: replaceSpy } });
+    details = {
+      ...makeDetails({ client_id: 'kyvault', app_name: 'Krotri Vault', redirect_uri: 'https://vault.krotri.app/identity/connect/oidc-signin', native_callback: false }),
+      wrappers: [{ kind: 'device', id: ids.device }, { kind: 'recovery', id: ids.recovery }, { kind: 'prf', id: ids.prf, credential_id: credential }],
+    };
+    calls = [];
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (path !== '/api/auth/csrf') calls.push(`${method} ${path}`);
+      const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      if (path === '/api/auth/csrf') return json({ csrfToken: 'csrf' });
+      if (method === 'GET' && path === `${base}/handoff/ix-1`) return json(details);
+      const wrapper = /^\/api\/user\/keyring\/wrappers\/(.+)$/.exec(path);
+      if (method === 'GET' && wrapper) {
+        const kind = Object.entries(ids).find(([, id]) => id === wrapper[1])?.[0];
+        return json({ id: wrapper[1], kind, sealed: 'C'.repeat(80), ...(kind === 'prf' ? { credential_id: credential } : {}) });
+      }
+      if (method === 'POST' && path === `${base}/handoff/ix-1/complete`) return json({ redirect_uri: 'https://vault.krotri.app/identity/connect/oidc-signin', code: 'c1', state: 'st-1' });
+      if (method === 'DELETE' && path === `${base}/handoff/ix-1`) return json({ redirect_uri: 'https://vault.krotri.app/identity/connect/oidc-signin', state: 'st-1' });
+      return Promise.resolve(new Response('{"error":"export_only"}', { status: 403 }));
+    }));
+    mocks.keyringPRFAvailable.mockResolvedValue(false);
+    mocks.findKeyringDevice.mockResolvedValue(undefined);
+    mocks.getKeyringPasskey.mockResolvedValue({} as CryptoKey);
+    mocks.createKeyringDevice.mockResolvedValue({ device: { id: ids.device, capability: 'new-cap' }, wrapper: { id: ids.device, kind: 'device', sealed: 'C'.repeat(80) } });
+    mocks.requestGrant.mockResolvedValue('grant');
+    mocks.unwrapRoot.mockImplementation(async () => new Uint8Array(32).fill(0x11));
+    mocks.unwrapAppKey.mockImplementation(async () => new Uint8Array(32).fill(0x5a));
+    mocks.sealHandoffKey.mockResolvedValue({ sealed: 'sealed-kh', sender_key: 'xwing:1' });
+  });
+
+  afterEach(() => {
+    hooks.reset();
+    vi.unstubAllGlobals();
+  });
+
+  const button = (tree: ReactNode, text: string) =>
+    findElement(tree, el => el.type === 'button' && el.props.children === text)?.props.onClick as (() => void) | undefined;
+
+  // Only the handoff read, one wrapper read and complete; no step-up, no write; the key leaves in the fragment.
+  const expectReadOnlyDelivery = (wrapper: string) => {
+    expect(calls).toEqual([`GET ${base}/handoff/ix-1`, `GET ${base}/wrappers/${wrapper}`, `POST ${base}/handoff/ix-1/complete`]);
+    expect(mocks.requestGrant).not.toHaveBeenCalled();
+    expect(mocks.createKeyringDevice).not.toHaveBeenCalled();
+    expect(replaceSpy).toHaveBeenCalledOnce();
+    expect(new URL(replaceSpy.mock.calls[0][0] as string).hash).toContain('kh=sealed-kh');
+  };
+
+  it('(a) unlocks with KYR1 on a fresh browser, with no trust option and no transfer', async () => {
+    const mounted = mountHandoff(exportUser);
+    await flushMicrotasks();
+    const html = mounted.html();
+    expect(html).toContain('Unlock with Emergency Kit');
+    expect(html).not.toContain('Trust this browser');
+    expect(html).not.toContain('Approve from another trusted browser');
+
+    const { formatRecoveryKey, newKeyringSecret } = await vi.importActual<typeof import('../keyringCrypto')>('../keyringCrypto');
+    const input = findElement(mounted.tree(), el => el.props.id === 'handoff-recovery');
+    (input!.props.onChange as (e: unknown) => void)({ target: { value: formatRecoveryKey(newKeyringSecret()) } });
+    await flushMicrotasks();
+    const form = findElement(mounted.tree(), el => el.type === 'form');
+    (form!.props.onSubmit as (e: unknown) => void)({ preventDefault: () => {} });
+    await flushMicrotasks(60);
+    expectReadOnlyDelivery(ids.recovery);
+  });
+
+  it('(b) unlocks with a PRF passkey on a fresh browser', async () => {
+    mocks.keyringPRFAvailable.mockResolvedValue(true);
+    const mounted = mountHandoff(exportUser);
+    await flushMicrotasks();
+    expect(mounted.html()).not.toContain('Trust this browser');
+    button(mounted.tree(), 'Unlock with passkey')!();
+    await flushMicrotasks(60);
+    expect(mocks.getKeyringPasskey).toHaveBeenCalledOnce();
+    expectReadOnlyDelivery(ids.prf);
+  });
+
+  it('(c) unlocks on a trusted browser with its device wrapper', async () => {
+    mocks.findKeyringDevice.mockResolvedValue({ id: ids.device, capability: 'dev-cap', secret: {} as CryptoKey });
+    mountHandoff(exportUser);
+    await flushMicrotasks(60);
+    expectReadOnlyDelivery(ids.device);
+  });
+
+  it('shows the locked state with Cancel, never setup or provisioning', async () => {
+    const ready = details;
+    for (const [change, trusted] of [[{ keyring_version: '', wrappers: [] }, false], [{ app_key: null }, true], [{ app_key: { key_version: 2, sealed: '' } }, true]] as const) {
+      hooks.reset();
+      calls = [];
+      details = { ...ready, ...change };
+      mocks.findKeyringDevice.mockResolvedValue(trusted ? { id: ids.device, capability: 'dev-cap', secret: {} as CryptoKey } : undefined);
+      const mounted = mountHandoff(exportUser);
+      await flushMicrotasks(60);
+      const html = mounted.html();
+      expect(html).toContain('is locked');
+      expect(html).not.toContain('Set up suite keyring');
+      expect(html).not.toContain('Enable encryption for');
+      expect(calls).toEqual(trusted ? [`GET ${base}/handoff/ix-1`, `GET ${base}/wrappers/${ids.device}`] : [`GET ${base}/handoff/ix-1`]);
+      button(mounted.tree(), 'Cancel sign-in')!();
+      await flushMicrotasks();
+      expect(calls.at(-1)).toBe(`DELETE ${base}/handoff/ix-1`);
+    }
+    expect(mocks.requestGrant).not.toHaveBeenCalled();
+    expect(mocks.provisionApp).not.toHaveBeenCalled();
+  });
+
+  it('an ordinary session still offers trust and transfer', async () => {
+    const mounted = mountHandoff();
+    await flushMicrotasks();
+    expect(mounted.html()).toContain('Trust this browser');
+    expect(mounted.html()).toContain('Approve from another trusted browser');
   });
 });
