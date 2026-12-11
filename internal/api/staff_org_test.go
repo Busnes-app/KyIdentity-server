@@ -29,7 +29,8 @@ func staffRequest(t *testing.T, srv *Server, method, path, cookie, org, body str
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-CSRF-Token", csrf)
 	if stepUp {
-		req.Header.Set(StepUpHeader, mintStepUp(t, srv, cookie, method+" "+path))
+		route, _, _ := strings.Cut(path, "?")
+		req.Header.Set(StepUpHeader, mintStepUp(t, srv, cookie, method+" "+route))
 	}
 	req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: cookie})
 	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})

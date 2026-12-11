@@ -148,9 +148,36 @@ func (s *Store) CancelStepUp(hash, userID, sessionID string) error {
 }
 
 func (s *Store) ConsumeStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
+	return s.consumeStepUpToken(hash, userID, sessionID, operation, "")
+}
+
+// ConsumeFactorStepUpToken is ConsumeStepUpToken for a grant that, in a hosted (customer)
+// org, must have proved a real second factor, as Erase's and the keyring's do: never the
+// password alone or a recovery code. Elsewhere any grant for the operation is spent.
+func (s *Store) ConsumeFactorStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
+	return s.consumeStepUpToken(hash, userID, sessionID, operation, factorGrantSQL)
+}
+
+// HasValidFactorStepUpToken checks, without spending it, a live grant that would satisfy
+// ConsumeFactorStepUpToken. For a read that pages (the org export): one step-up covers
+// the pages for the grant's few minutes, in this session only.
+func (s *Store) HasValidFactorStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
+	now := time.Now().UTC()
+	var ok bool
+	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
+ AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`+factorGrantSQL+`)`,
+		hash, userID, sessionID, operation, now, now).Scan(&ok)
+	return ok, err
+}
+
+// factorGrantSQL narrows step_up_tokens to grants that proved a real factor in a customer org.
+const factorGrantSQL = `
+ AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS (SELECT 1 FROM users fu JOIN orgs fo ON fo.id = fu.org_id WHERE fu.id = step_up_tokens.user_id AND fo.kind = '` + customerKind + `'))`
+
+func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor string) (bool, error) {
 	now := time.Now().UTC()
 	res, err := s.db.Exec(`UPDATE step_up_tokens SET used_at = ? WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
- AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`, now, hash, userID, sessionID, operation, now, now)
+ AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`+factor, now, hash, userID, sessionID, operation, now, now)
 	if err != nil {
 		return false, err
 	}

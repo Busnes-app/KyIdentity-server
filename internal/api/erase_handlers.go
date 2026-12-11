@@ -155,6 +155,12 @@ func (h *EraseHandler) ExportOrg(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	// The whole org's directory and audit log: a grant that proved a factor, as Erase. It is
+	// checked, not spent, so one step-up covers every page of the download.
+	if err := checkFactorStepUp(h.store, r); err != nil {
+		writeStepUpError(w, err)
+		return
+	}
 	u := GetUserFromContext(r.Context())
 	event := h.audit.Prepare("account.org_exported", u.ID, u.Username, u.Org().String(), "org", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	data, err := orgStore(r).ExportOrg(r.Context(), u.ID, event.Row, store.OrgExportOptions{AuditOffset: auditOffset})

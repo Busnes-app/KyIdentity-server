@@ -73,6 +73,14 @@ func TestStaffAuditByActorAndOrgLimits(t *testing.T) {
 			t.Fatal(p, res.Code)
 		}
 	}
+	// The org export hands over a customer's directory and audit log: it spends a step-up
+	// grant (gap 9).
+	if res := staffRequest(t, srv, "GET", "/api/admin/org/export", admin, customer.String(), "", false); res.Code != 403 || !strings.Contains(res.Body.String(), "step_up_required") {
+		t.Fatal("org export without a grant", res.Code, res.Body.String())
+	}
+	if res := staffRequest(t, srv, "GET", "/api/admin/org/export", admin, customer.String(), "", true); res.Code != 200 {
+		t.Fatal("org export with a grant", res.Code, res.Body.String())
+	}
 	body := `{"max_seats":2,"storage_bytes":1073741824,"storage_per_seat_bytes":1073741824}`
 	res = staffRequest(t, srv, "PUT", "/api/admin/org/limits", admin, customer.String(), body, false)
 	if res.Code != 403 || !strings.Contains(res.Body.String(), "step_up_required") {
@@ -190,7 +198,7 @@ func TestHolderDirectoryExportOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := newSession(t, ps.db, u, time.Now().UTC().Add(time.Hour))
-	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, ""); rr.Code != 404 {
+	if rr := adminRequestWithStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, "", mintFactorStepUp(t, ps.srv, cookie, "GET /api/user/org-export", "totp")); rr.Code != 404 {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
 	code, _, body = ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/schedule-deletion", "exp-delete", `{"revision":2,"grace_days":7}`)
@@ -198,8 +206,17 @@ func TestHolderDirectoryExportOverHTTP(t *testing.T) {
 		t.Fatal(code, body)
 	}
 	cookie = newSession(t, ps.db, u, time.Now().UTC().Add(time.Hour))
-	for _, path := range []string{"/api/user/org-export/status", "/api/user/org-export", "/api/user/org-export?audit_offset=0"} {
-		rr := adminRequestNoStepUp(t, ps.srv, "GET", path, cookie, "")
+	// The export spends a grant that proved a factor (gap 10): the password alone is refused
+	// (recovery codes too: TestFactorStepUpGrant). The route allows five calls in a burst.
+	if rr := adminRequestWithStepUp(t, ps.srv, "GET", "/api/user/org-export", cookie, "", mintFactorStepUp(t, ps.srv, cookie, "GET /api/user/org-export", "")); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "step_up_required") {
+		t.Fatalf("org export on the password alone: %d %s", rr.Code, rr.Body.String())
+	}
+	for i, path := range []string{"/api/user/org-export/status", "/api/user/org-export?audit_offset=0"} {
+		grant := ""
+		if i > 0 {
+			grant = mintFactorStepUp(t, ps.srv, cookie, "GET /api/user/org-export", "webauthn")
+		}
+		rr := adminRequestWithStepUp(t, ps.srv, "GET", path, cookie, "", grant)
 		if rr.Code != http.StatusOK {
 			t.Fatal(path, rr.Code, rr.Body.String())
 		}
@@ -336,5 +353,42 @@ func TestStaffResumeRefusesBillingSuspensionAndPreservesBillingRevision(t *testi
 	code, afterBilling, out := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/suspend", "post-staff-suspend", `{"revision":4,"reason":"payment"}`)
 	if code != 200 || afterBilling["status"] != "suspended" {
 		t.Fatal(code, out)
+	}
+}
+
+// The holder of an org scheduled for deletion signs in to an export-only session, steps up
+// with the password and a TOTP code there, and downloads the org export with that grant.
+func TestHolderExportStepUpInExportOnlySession(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	id := ps.create("xs", "xs@example.test")["id"].(string)
+	u := ps.activate("xs@example.test")
+	secret, _, err := ps.srv.mfaEngine.GenerateTOTPSecret(u.Username, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.srv.mfaEngine.SaveUserTOTP(u.ID, secret, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/schedule-deletion", "xs-delete", `{"revision":2,"grace_days":7}`); code != 200 {
+		t.Fatal(code, body)
+	}
+	cookie := newSession(t, ps.db, u, time.Now().UTC().Add(time.Hour))
+	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/auth/me", cookie, ""); !strings.Contains(rr.Body.String(), `"exportOnly":true`) {
+		t.Fatalf("not an export-only session: %s", rr.Body.String())
+	}
+	body, _ := json.Marshal(map[string]string{"password": "correct-horse-battery", "method": "totp", "code": testTOTPCode(t, secret), "operation": "GET /api/user/org-export"})
+	rr := adminRequestNoStepUp(t, ps.srv, "POST", "/api/auth/step-up", cookie, string(body))
+	var grant struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &grant) != nil || grant.StepUpToken == "" {
+		t.Fatalf("step-up in an export-only session: %d %s", rr.Code, rr.Body.String())
+	}
+	// One step-up covers every page of the download.
+	for _, page := range []string{"/api/user/org-export", "/api/user/org-export?audit_offset=1"} {
+		if rr := adminRequestWithStepUp(t, ps.srv, "GET", page, cookie, "", grant.StepUpToken); rr.Code != 200 {
+			t.Fatalf("%s with the grant: %d %s", page, rr.Code, rr.Body.String())
+		}
 	}
 }

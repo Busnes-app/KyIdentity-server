@@ -916,6 +916,12 @@ func TestIssuedCSRFTokenIsAccepted(t *testing.T) {
 // standing in for the operator re-entering their password and authenticator code.
 func mintStepUp(t *testing.T, srv *Server, sessionToken, operation string) string {
 	t.Helper()
+	return mintFactorStepUp(t, srv, sessionToken, operation, "")
+}
+
+// mintFactorStepUp is mintStepUp for a grant that proved factor ("" for the password alone).
+func mintFactorStepUp(t *testing.T, srv *Server, sessionToken, operation, factor string) string {
+	t.Helper()
 	sess, err := srv.store.GetSessionByTokenHash(crypto.HashSHA256(sessionToken), time.Hour)
 	if err != nil || sess == nil {
 		t.Fatalf("no live session behind the test cookie: %v", err)
@@ -926,7 +932,7 @@ func mintStepUp(t *testing.T, srv *Server, sessionToken, operation string) strin
 	}
 	if err := srv.store.CreateStepUpToken(&store.StepUpToken{
 		ID: uuid.New().String(), UserID: sess.UserID, SessionID: sess.ID,
-		Operation: stepUpOperation(operation), TokenHash: crypto.HashSHA256(raw), ExpiresAt: time.Now().UTC().Add(StepUpTTL),
+		Operation: stepUpOperation(operation), TokenHash: crypto.HashSHA256(raw), FactorMethod: factor, ExpiresAt: time.Now().UTC().Add(StepUpTTL),
 	}, nil); err != nil {
 		t.Fatalf("CreateStepUpToken: %v", err)
 	}
