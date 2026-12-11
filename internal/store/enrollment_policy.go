@@ -262,6 +262,12 @@ func preserveCompliantEnrollmentTx(tx *sql.Tx, userID string, wasCompliant bool)
 // changeEnrollmentDevice runs one device write with its audit row, returning
 // sql.ErrNoRows when it matched no device.
 func (s *Store) changeEnrollmentDevice(userID string, audit *AuditEvent, query string, args ...any) error {
+	return s.changeEnrollmentDeviceTx(userID, audit, nil, query, args...)
+}
+
+// changeEnrollmentDeviceTx is changeEnrollmentDevice plus after, run in the same
+// transaction once the statement has matched.
+func (s *Store) changeEnrollmentDeviceTx(userID string, audit *AuditEvent, after func(*sql.Tx) error, query string, args ...any) error {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return err
@@ -282,6 +288,11 @@ func (s *Store) changeEnrollmentDevice(userID string, audit *AuditEvent, query s
 		return err
 	} else if n == 0 {
 		return sql.ErrNoRows
+	}
+	if after != nil {
+		if err = after(tx); err != nil {
+			return err
+		}
 	}
 	if err = syncPushMethodTx(tx, userID); err != nil {
 		return err

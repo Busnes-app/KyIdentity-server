@@ -16,6 +16,9 @@ import (
 // PlatformEventsSecretSetting holds the sealed signing secret.
 const PlatformEventsSecretSetting = "platform_events_secret"
 
+// SealPlatformEvents is the Seal purpose of that secret; its row is the setting key.
+const SealPlatformEvents = "platform_events_secret"
+
 // PlatformEvent is a queued delivery.
 type PlatformEvent struct {
 	ID, OrgID, Type, Payload, ClaimToken string
@@ -27,7 +30,7 @@ func (s *Store) SetPlatformEventsSecret(secret string, key []byte, audit *AuditE
 	if len(secret) < 32 {
 		return InputError("the secret must be at least 32 characters")
 	}
-	sealed, err := crypto.EncryptAESGCM(key, []byte(secret))
+	sealed, err := crypto.Seal(key, SealPlatformEvents, PlatformEventsSecretSetting, []byte(secret))
 	if err != nil {
 		return err
 	}
@@ -42,7 +45,23 @@ func (s *Store) PlatformEventsSecret(key []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return crypto.DecryptAESGCM(key, sealed)
+	if crypto.IsSealed(sealed) {
+		return crypto.Open(key, SealPlatformEvents, PlatformEventsSecretSetting, sealed)
+	}
+	// The old unscoped form: read once, rewrite sealed. Compare-and-set, so a newer
+	// secret stored meanwhile is never overwritten.
+	plain, err := crypto.DecryptAESGCM(key, sealed)
+	if err != nil {
+		return nil, err
+	}
+	resealed, err := crypto.Seal(key, SealPlatformEvents, PlatformEventsSecretSetting, plain)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.db.Exec(`UPDATE system_settings SET value = ? WHERE key = ? AND value = ?`, resealed, PlatformEventsSecretSetting, sealed); err != nil {
+		return nil, err
+	}
+	return plain, nil
 }
 
 // ClaimPlatformEvent leases the oldest due event, or returns nil.

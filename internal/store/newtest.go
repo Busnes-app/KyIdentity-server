@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -20,6 +21,14 @@ import (
 // schema in one transaction instead of one transaction per migration. Tests about
 // migrations call New. Outside test binaries and for an existing path, it is New.
 func NewTest(dbPath string) (*Store, error) {
+	s, err := newTest(dbPath)
+	if s != nil && testing.Testing() {
+		s.sealKey = bytes.Repeat([]byte{7}, 32) // so tests may store push_auth
+	}
+	return s, err
+}
+
+func newTest(dbPath string) (*Store, error) {
 	if !testing.Testing() || dbPath == ":memory:" {
 		return New(dbPath)
 	}
