@@ -183,6 +183,14 @@ func (h *OAuthHandler) DeviceDecision(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Approving signs a computer in as this user: a grant that proved a factor (hosted).
+	// Denying needs none.
+	if *req.Approve {
+		if err := consumeFactorStepUp(h.store, r); err != nil {
+			writeStepUpError(w, err)
+			return
+		}
+	}
 	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
 	action := "device_grant.denied"
 	if *req.Approve {

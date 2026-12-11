@@ -760,8 +760,12 @@ func (h *PlatformHandler) sinkRecipient(inv *store.Invite) bool {
 	if !h.activationSink || inv == nil {
 		return false
 	}
-	at := strings.LastIndexByte(inv.Email, '@')
-	return at >= 0 && strings.HasSuffix(strings.ToLower(inv.Email[at+1:]), ".test")
+	return isTestAddress(inv.Email)
+}
+
+func isTestAddress(email string) bool {
+	at := strings.LastIndexByte(email, '@')
+	return at >= 0 && strings.HasSuffix(strings.ToLower(email[at+1:]), ".test")
 }
 
 func (h *PlatformHandler) exposeLink(w http.ResponseWriter, inv *store.Invite) {

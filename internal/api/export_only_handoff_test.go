@@ -61,7 +61,9 @@ func exportOnlyRefused(w interface {
 }
 
 // Test 16(d): an export-only session reads and completes or cancels a handoff, and every
-// keyring write and step-up stays refused. The claim it gets is never delivered.
+// keyring write stays refused. It may step up (for the org export, #426), but no grant can
+// open a keyring write: those routes are refused here and the store refuses them too (16(f)).
+// The claim it gets is never delivered.
 func TestExportOnlyKeyringHandoff(t *testing.T) {
 	t.Parallel()
 	p := exportOnlyHandoff(t)
@@ -100,7 +102,6 @@ func TestExportOnlyKeyringHandoff(t *testing.T) {
 		{"POST", keyringPath, map[string]any{}},
 		{"POST", keyringPath + "/transfers", map[string]any{}},
 		{"PUT", keyringPath + "/apps/kypost", map[string]any{"keyring_version": p.ring, "key_version": 2, "sealed": ""}},
-		{"POST", "/api/auth/step-up/start", map[string]any{}},
 		{"GET", keyringPath, nil},
 		{"GET", keyringPath + "/apps/kypost", nil},
 	} {

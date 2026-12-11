@@ -3,6 +3,7 @@ import { apiJson, apiRequest, errorMessage, logout } from '../api';
 import { parseDeviceCodeView } from '../parsers';
 import type { DeviceCodeView, User } from '../types';
 import { AuthFrame } from './AuthFrame';
+import { isCancelled, useStepUp } from './StepUpPrompt';
 
 type Step = { kind: 'enter' } | { kind: 'confirm'; view: DeviceCodeView } | { kind: 'done'; approved: boolean };
 
@@ -28,8 +29,17 @@ export function DeviceApproval({ user }: { user: User }) {
     e.preventDefault();
     void run(async () => setStep({ kind: 'confirm', view: await apiJson('/api/device/lookup', parseDeviceCodeView, { method: 'POST', body: JSON.stringify({ userCode: code }) }) }));
   };
+  // Approving signs the computer in as this user, so it spends a step-up grant.
+  const { requestGrant, stepUpPrompt } = useStepUp();
   const decide = (approve: boolean) => void run(async () => {
-    await apiRequest('/api/device/decision', { method: 'POST', body: JSON.stringify({ userCode: code, approve }) });
+    let stepUpToken: string | undefined;
+    if (approve) {
+      try { stepUpToken = await requestGrant('Confirm it is you before this computer signs in.', 'POST /api/device/decision'); } catch (err) {
+        if (isCancelled(err)) return;
+        throw err;
+      }
+    }
+    await apiRequest('/api/device/decision', { method: 'POST', stepUpToken, body: JSON.stringify({ userCode: code, approve }) });
     setStep({ kind: 'done', approved: approve });
   });
   const signInAgain = () => void run(async () => {
@@ -37,6 +47,7 @@ export function DeviceApproval({ user }: { user: User }) {
   });
 
   return <AuthFrame>
+    {stepUpPrompt}
     <h2>Sign in on a computer</h2>
     {error && <div className="alert-box error" role="alert"><p>{error.text}</p>
       {error.reauth && <button type="button" className="secondary-btn" disabled={busy} onClick={signInAgain}>Sign out and sign in again</button>}</div>}

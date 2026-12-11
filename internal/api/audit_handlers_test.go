@@ -51,11 +51,15 @@ func TestAuditSearchAndExport(t *testing.T) {
 	if res := call(t, srv, auditorCookie, "GET", "/api/admin/audit-events?from=2030-01-01T00:00:00Z&to=2020-01-01T00:00:00Z"); res.Code != http.StatusBadRequest {
 		t.Fatalf("empty range accepted: %d", res.Code)
 	}
-	if res := call(t, srv, auditorCookie, "GET", "/api/admin/audit-events/export?format=xlsx"); res.Code != http.StatusBadRequest {
+	// Exports hand over the whole log: each spends a step-up grant (gap 9).
+	if res := call(t, srv, auditorCookie, "GET", "/api/admin/audit-events/export?format=csv"); res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "step_up_required") {
+		t.Fatalf("audit export without a grant: %d %s", res.Code, res.Body.String())
+	}
+	if res := stepUpCall(t, srv, auditorCookie, "GET", "/api/admin/audit-events/export?format=xlsx"); res.Code != http.StatusBadRequest {
 		t.Fatalf("unknown format accepted: %d", res.Code)
 	}
 
-	csvRes := call(t, srv, auditorCookie, "GET", "/api/admin/audit-events/export?format=csv&action=oauth.")
+	csvRes := stepUpCall(t, srv, auditorCookie, "GET", "/api/admin/audit-events/export?format=csv&action=oauth.")
 	if csvRes.Code != http.StatusOK || !strings.HasPrefix(csvRes.Header().Get("Content-Type"), "text/csv") || !strings.Contains(csvRes.Header().Get("Content-Disposition"), "attachment") {
 		t.Fatalf("csv export: %d %v", csvRes.Code, csvRes.Header())
 	}
@@ -74,7 +78,7 @@ func TestAuditSearchAndExport(t *testing.T) {
 		t.Fatalf("export headers: %v", csvRes.Header())
 	}
 
-	jsonl := call(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl")
+	jsonl := stepUpCall(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl")
 	lines := strings.Split(strings.TrimSpace(jsonl.Body.String()), "\n")
 	if jsonl.Code != http.StatusOK || len(lines) < 4 || strings.Contains(jsonl.Body.String(), `"refreshToken":"abc"`) {
 		t.Fatalf("jsonl export: %d lines=%d %s", jsonl.Code, len(lines), jsonl.Body.String())
@@ -123,7 +127,7 @@ func TestAuditExportMarksIncompleteOutput(t *testing.T) {
 	// Row bound: three rows, then the marker.
 	auditExportMaxRows = 3
 	defer func() { auditExportMaxRows = 50000 }()
-	res := call(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl&action=oauth.")
+	res := stepUpCall(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl&action=oauth.")
 	m := lastLine(res.Body.String())
 	if res.Code != http.StatusOK || m["_export"] != "incomplete" || m["reason"] != "limit" || m["rows"] != float64(3) || res.Header().Get("X-KySignOn-Export-Truncated") != "true" {
 		t.Fatalf("limit marker = %v (%d)", m, res.Code)
@@ -131,7 +135,7 @@ func TestAuditExportMarksIncompleteOutput(t *testing.T) {
 	if lines := strings.Split(strings.TrimSpace(res.Body.String()), "\n"); len(lines) != 4 {
 		t.Fatalf("expected 3 rows plus a marker, got %d lines", len(lines))
 	}
-	csvRes := call(t, srv, admin, "GET", "/api/admin/audit-events/export?format=csv&action=oauth.")
+	csvRes := stepUpCall(t, srv, admin, "GET", "/api/admin/audit-events/export?format=csv&action=oauth.")
 	records, err := csv.NewReader(strings.NewReader(csvRes.Body.String())).ReadAll()
 	if err != nil || len(records) != 5 || records[4][0] != "_export" || records[4][3] != "limit" {
 		t.Fatalf("csv marker rows = %d %v: %v", len(records), err, records)
@@ -141,7 +145,7 @@ func TestAuditExportMarksIncompleteOutput(t *testing.T) {
 	_, exact, _ := db.DefaultOrg().SearchAuditEvents(store.AuditFilter{Limit: 1})
 	oldest, _, _ := db.DefaultOrg().SearchAuditEvents(store.AuditFilter{Limit: 1, Offset: exact - 1})
 	auditExportMaxRows = exact
-	res = call(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl")
+	res = stepUpCall(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl")
 	m = lastLine(res.Body.String())
 	if res.Code != http.StatusOK || m["_export"] != "incomplete" || m["reason"] != "limit" || m["id"] != "_export" || m["action"] != "incomplete" {
 		t.Fatalf("exact-bound marker = %v (%d)", m, res.Code)
@@ -153,7 +157,7 @@ func TestAuditExportMarksIncompleteOutput(t *testing.T) {
 	// Deadline already passed: nothing streams, the marker says timeout.
 	auditExportTimeout = 0
 	defer func() { auditExportTimeout = 30 * time.Second }()
-	res = call(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl&action=oauth.")
+	res = stepUpCall(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl&action=oauth.")
 	auditExportTimeout = 30 * time.Second
 	if res.Code != http.StatusOK && res.Code != http.StatusInternalServerError {
 		t.Fatalf("timeout export: %d %s", res.Code, res.Body.String())
@@ -166,6 +170,7 @@ func TestAuditExportMarksIncompleteOutput(t *testing.T) {
 	// A client that refuses the bytes: the completion row is a failure, not a success.
 	req := httptest.NewRequest("GET", "/api/admin/audit-events/export?format=csv&action=oauth.", nil)
 	req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: admin})
+	req.Header.Set(StepUpHeader, mintStepUp(t, srv, admin, "GET /api/admin/audit-events/export"))
 	fw := &failingWriter{ResponseRecorder: *httptest.NewRecorder()}
 	srv.httpServer.Handler.ServeHTTP(fw, req)
 	events, _, _ := db.DefaultOrg().SearchAuditEvents(store.AuditFilter{Action: "admin.audit_exported", Limit: 5})
@@ -229,7 +234,7 @@ func TestStaffAuditListKeepsConsecutivePagesStable(t *testing.T) {
 	if len(reads) != 4 {
 		t.Fatalf("expected a stored audit event for each of the four reads, got %d", len(reads))
 	}
-	export := get("/api/admin/audit-events/export?format=jsonl&action=staff.read").Body.String()
+	export := staffRequest(t, srv, http.MethodGet, "/api/admin/audit-events/export?format=jsonl&action=staff.read", admin, org.String(), "", true).Body.String()
 	for _, event := range reads {
 		if !strings.Contains(export, `"id":"`+event.ID+`"`) {
 			t.Fatalf("export omitted read %s", event.ID)
@@ -284,7 +289,7 @@ func TestStaffMutationAuditUsesSelectedOrg(t *testing.T) {
 			checkEvent(t, body.Events[0])
 		})
 		t.Run(tc.action+"/export", func(t *testing.T) {
-			rr := staffRequest(t, srv, http.MethodGet, "/api/admin/audit-events/export?format=jsonl&"+filter, cookie, customer.String(), "", false)
+			rr := staffRequest(t, srv, http.MethodGet, "/api/admin/audit-events/export?format=jsonl&"+filter, cookie, customer.String(), "", true)
 			var e store.AuditEvent
 			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &e) != nil {
 				t.Fatalf("customer audit export: %d %s", rr.Code, rr.Body)
