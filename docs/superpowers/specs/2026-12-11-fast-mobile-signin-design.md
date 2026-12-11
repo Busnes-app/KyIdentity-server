@@ -1,0 +1,670 @@
+# Fast Mobile Re-Sign-In for Krotri's Android Apps
+
+**Status:** Draft for council review (2026-12-11). Docs-only design specification; no production code changes in this PR.  
+**Request (owner, 11 Dec 2026):** With hosted native device sessions capped at **14 d idle / 30 d max** (owner decision, post #17017), *"if we are going to force regular logins to the mobile apps, it needs to be fast."*  
+**Owner choices (all four adopted):**
+1. **Passkey-first re-auth (launch):** Custom Tab at `id.krotri.app` goes straight to the platform passkey prompt for the hinted account; password + second factor stays as fallback; offer passkey enrolment after first successful mobile sign-in; UV passkey satisfies both factors under KyIdentity #425.
+2. **Pre-expiry warning banner (launch):** Quiet inline banner a few days before the 30-day `hard_expires_at` cap so the cap never interrupts mid-task.
+3. **One re-sign-in renews all Krotri apps on the phone (launch):** Align native expiry across Chat, Notes, Mail, and Drive on one device; re-auth in any app renews the others cleanly without weakening the 30-day cap or merging app keys/sessions.
+4. **Krotri Auth as a sign-in broker (after launch):** Design sketch only, marked *"After launch: separate spec and council"*; no build plan.
+
+**Builds on (and must fit without loosening):**
+- [Keyring Wave 3: Android Apps on the Suite Keyring](2026-12-10-keyring-wave3-native-design.md) (`Tier 1/2/3`, Custom Tabs allow-list, verified `https://` App Links, `tap-js` / `writeNativeCallbackPage`, `setUnlockedDeviceRequired(true)`).
+- Hosted session ceiling (owner decision 11 Dec 2026, audit `2026-12-11-session-lifetimes.md`, post #17017): web **8 h idle / 24 h max**, native devices **14 d idle / 30 d max**, access tokens **15 min**, OIDC refresh **8 h idle / 24 h max**, remember-me **off**, export-only **1 h**. **This spec fits those caps and never loosens any of them.**
+- KyIdentity #425 (`923d6fea`, `internal/store/hosted_two_step.go`, schema v43): mandatory second factor on every hosted customer org with `grace_seconds = 0`.
+
+**Audited baselines (`origin/<default>`, verified 2026-12-11):**
+
+| Component | Repo | Ref | Commit |
+|---|---|---|---|
+| Krotri Account / IdP | `Busnes-app/KyIdentity-server` | `origin/master` | `31ea6ca3` |
+| Chat server | `Busnes-app/KyMessages-Native` | `origin/main` | `9b2166f` |
+| Notes server | `Busnes-app/KyNotes-server` | `origin/master` | `9f4a245` |
+| Mail server | `Busnes-app/KyPost-Server` | `origin/main` | `c3e6671c` |
+| Drive server | `Busnes-app/kydrive-server` | `origin/master` | `8255a3f` |
+| Notes Android | `Busnes-app/KyNotes-for-Android` | `origin/feat/keyring-w3-native` (PR #15; `origin/main` @ `2476265`) | `bc1fdaf` |
+| Chat Android | `Busnes-app/KyMessages-for-Android` | `origin/main` (post #17/#18/#20) | `29a37a1` |
+| Mail Android | `Busnes-app/KyPost-for-Android` | `origin/main` | `975bc0fb` |
+| Drive Android | `Busnes-app/KyDrive-for-Android` | `origin/main` | `4149cf1` |
+| Krotri Auth Android | `Busnes-app/KyAuth-android` | `origin/main` | `30f10f1` |
+
+Anything not directly verified in these checkouts or on real Android hardware is explicitly marked **unverified**.
+
+---
+
+## Scope & Out of Scope
+
+- **In scope (launch — Pillars 1–3):**
+  - Hosted multi-tenant Krotri mode only (`KYIDENTITY_TENANCY=multi` / `multi` tenancy mode across servers; hosted Krotri Android origins `{chat,notes,mail,drive}.krotri.app` and `*.staging.krotri.app`).
+  - `KyIdentity-server` + `KyMessages-Native`, `KyNotes-server`, `KyPost-Server`, `kydrive-server` + the four Android apps (`KyMessages-for-Android`, `KyNotes-for-Android`, `KyPost-for-Android`, `KyDrive-for-Android`).
+  - **Self-hosted / single-tenant invariant:** Self-hosted installs stay byte-identical. Every new endpoint returns `404` outside hosted multi-tenant mode, and single-tenant golden tests remain unchanged.
+- **In scope as sketch only (after launch — Pillar 4):**
+  - Design sketch for Krotri Auth (`KyAuth-android`) as an optional sign-in broker (§8). Explicitly no build plan, no schema commitment, and no sizing.
+- **Out of scope:**
+  - Changing any hosted session ceiling (`8 h / 24 h` web, `14 d / 30 d` native, `15 min` access, `1 h` export-only, remember-me off).
+  - Desktop apps (Electron, `KyPost-for-Linux`, `KyPost-for-Mac`, `kydrive-desktop`), iOS apps, Vault Android, Calendar Android, and the Drive Android E2EE Vault client (separate spec).
+  - Allowing Krotri Auth or any app to hold the Suite Root Key (SRK).
+
+---
+
+## 1. Architecture Summary
+
+Wave 3 (`2026-12-10-keyring-wave3-native-design.md` §4) established a three-tier fail-closed lifecycle on Android:
+- **Tier 1 (Confirmed revocation / sign-out / account change):** wipe cached subkey, Keystore alias, device credentials, and local E2EE/decrypted stores.
+- **Tier 2 (Other verified-origin `401`):** wipe cached subkey, Keystore alias, and dead token; keep unsynced local stores until re-auth confirms the account.
+- **Tier 3 (Explicit `401 session_expired` / `device_expired`):** keep the scope-bound Keystore-wrapped subkey and local stores intact; re-authenticate only.
+
+With native sessions capped at **14 d idle / 30 d max**, Tier 3 becomes a routine monthly event. This spec turns that monthly event from four password+2FA logins across four staggered dates into **one 3–5 second passkey tap per phone per 30 days**:
+
+1. **Passkey-first re-auth (§2):** The expiring app passes its stored account address as `login_hint` and uses a session-only re-auth mode (omitting `keyring_pk` while its Keystore-wrapped subkey is healthy) so Custom Tabs opens `id.krotri.app` straight into the platform passkey prompt, skips `/keyring-handoff` (never demanding `KYR1` if browser site data was cleared), and returns via the existing `writeNativeCallbackPage` tap-to-continue App Link.
+2. **Pre-expiry warning banner (§3):** Every app server returns `hard_expires_at`, `idle_expires_at`, and `server_now` on native exchange and on a foreground session-status read. At `≤ 5 days` before `hard_expires_at` (after checking whether another app on the phone already renewed), each app displays a quiet, non-modal banner with plain one-sentence-per-line copy.
+3. **Shared per-device sign-in anchor with rotating one-shot renewal (§4):** KyIdentity binds one opaque `mobile_sign_in_anchors` row (`anchor_id`, `generation`, `auth_at`, `hard_cap_at = auth_at + 30d`, `warm_until = auth_at + 8h`) to an HttpOnly non-credential browser cookie (`kyidentity_device_anchor`) scoped to `(org_id, user_id)`. Re-signing in on any one app advances `generation` and `hard_cap_at`; the other three apps on that phone silently rotate their own separate credentials against the server-verified anchor on next foreground open—with **zero extra prompts, zero Custom Tab flashes, mandatory secret rotation with reuse revocation, and zero loosening of the 30-day hard cap or 14-day idle cap**.
+4. **Krotri Auth broker sketch (§8):** Deferred until after launch as a separate spec and council.
+
+---
+
+## 2. Pillar 1: Passkey-First Re-Auth & Post-Sign-In Enrolment (Launch)
+
+### 2.1 Reusing and Extending `/api/auth/hosted-passkey/login/*`
+
+`KyIdentity-server@31ea6ca3` already implements hosted passwordless passkey login in `internal/api/hosted_passkey.go:86-170` (`POST /api/auth/hosted-passkey/login/begin` and `POST /api/auth/hosted-passkey/login/finish`, mounted only in multi-tenant mode at `internal/api/server.go:278-286`) and client wrapper `web/src/hostedPasskey.ts:5-13`.
+
+**Current gap verified in code:**
+- `internal/store/hosted_passkey.go:117` defines:
+  ```sql
+  hosted_passkey AND status='active' AND NOT pending AND NOT password_change_required AND password_hash='' AND role='user'
+  ```
+  Both `Store.HostedPasskeyUser(address)` (`:120-122`) and the atomic session-creation guard `sess.ProvenHostedPasskey` (`internal/store/store.go:1274-1278`) require `hosted_passkey = TRUE AND password_hash = ''`. Today, a hosted member who signed up with an OPAQUE password and later enrolled a passkey cannot use `/api/auth/hosted-passkey/login/*`.
+- `WebAuthnHandler.BeginRegistration` (`internal/api/webauthn_handlers.go:119`) sets `SignIn: noPassword`, so `web/src/webauthn.ts:62-64` requests `{ userVerification: 'preferred', residentKey: 'preferred' }` for password accounts instead of `{ userVerification: 'required', residentKey: 'required' }`, and `FinishRegistration` (`:212`) enforces `reg.UserVerified()` only when `noPassword` is true.
+
+**Surgical changes in hosted multi-tenant mode (single-tenant unchanged):**
+1. **Eligibility predicate (`hostedPasskeySignInUser`):** In hosted multi-tenant mode, `/api/auth/hosted-passkey/login/*` and `sess.ProvenHostedPasskey` admit any account matching:
+   - `status = 'active'`
+   - `NOT pending`
+   - `NOT password_change_required` (a forced password reset can never be bypassed with a passkey)
+   - `role = 'user'` (dedicated staff/org `admin` accounts keep password + 2FA)
+   - belongs to a live customer org (`orgs.kind = 'customer'`, with active or export-only org status still enforced atomically by `CreateSessionForInteraction` at `internal/store/store.go:1267-1268`)
+   - has at least one row in `webauthn_credentials`
+   - org/group enrollment policy permits WebAuthn (`(enrollment_requirements.allowed_mask & 4) <> 0`)
+   - Note: `IsHostedPasskeyOnly` (`internal/store/hosted_passkey.go:124-128`, used by `hostedStepUp` in `internal/api/stepup_handlers.go:65-70`) stays restricted to passwordless-only accounts so password-holding accounts keep existing step-up rules unless explicitly widened.
+2. **Anti-enumeration preserved on `/begin`:** `POST /api/auth/hosted-passkey/login/begin` continues returning `{ challenge, rpId, allowCredentials: [] }` (`hosted_passkey.go:100-109`) for **every** address—whether the account exists, has a passkey, has WebAuthn disallowed by policy, or does not exist. For ineligible or unknown addresses, it issues a 32-byte random dummy challenge that is never stored in `webauthn_challenges`, keeping responses byte- and timing-indistinguishable.
+3. **Verification & account binding on `/finish`:** `POST /api/auth/hosted-passkey/login/finish` continues requiring:
+   - valid single-use `hosted_authenticate` challenge consumed before signature verification (`spendHostedChallenge`, `:131`)
+   - exact `req.UserHandle == base64url(u.ID)` (`:127`) when `address` is provided (pinning the assertion to the hinted/entered account!)
+   - **optional address-less discoverable login:** when the user taps *"Switch account"* (clearing the address field) and completes a discoverable passkey ceremony, `finishHostedPasskeyLogin` may resolve `u` from `req.UserHandle` (decoded UUID) using the exact same `hostedPasskeySignInUser` predicate and `ConsumeWebAuthnChallenge` check (`user_id = ''` pre-bound discoverable challenge with a 3-minute TTL, single-use) so switching accounts on a shared phone works cleanly without typing an email.
+   - cryptographic assertion verification (`webauthn.VerifyAssertion`) **AND mandatory `assertion.UserVerified() == true`** (`:154`).
+   - account lockout check (`IsAccountLocked` for `(u.ID, rateLimitIP)`): refuses locked accounts with the same generic `invalid_credential` / `account_locked` handling, and respects user disable/credential-version checks atomically in `CreateSessionForInteraction`.
+   - calls `auth.respondWithSession(w, r, u, store.AuthenticationEvidence{PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "webauthn"}, interactionHash, cred.ID)` (`:167-169`).
+4. **Discoverable + UV registration default in hosted mode:** In multi-tenant hosted mode, `BeginRegistration` (`webauthn_handlers.go:119`) sets `SignIn: true` for all `role='user'` accounts so `web/src/webauthn.ts:62-63` requests `{ userVerification: 'required', residentKey: 'required' }`. `FinishRegistration` (`:212`) enforces `reg.UserVerified() == true` for hosted sign-in passkeys (returning `401 invalid_credential` with *"Use a passkey with device verification"* if an authenticator clears `UV`). Touch-only non-UV FIDO2 keys remain usable as a second factor *after* OPAQUE password verification if self-hosted or enrolled under a non-hosted flow, never for passwordless sign-in.
+
+### 2.2 How a User-Verifying Passkey Meets KyIdentity #425 ("Second Factor Required")
+
+KyIdentity #425 (`923d6fea`, `internal/store/hosted_two_step.go`, schema v43) enforces that every hosted customer org requires a second factor with `grace_seconds = 0`: an account with only a password receives a restricted enrollment-only session (`restricted: true`) that cannot access apps, OAuth, or the keyring (`TestHostedEveryPlanRequiresSecondFactorAtSignIn`, `internal/api/hosted_two_step_test.go:61-104`).
+
+A user-verifying FIDO2/WebAuthn passkey meets #425 on both cryptographic and code-enforcement grounds:
+
+1. **Two distinct factors proven in one phishing-resistant ceremony (NIST SP 800-63B AAL2 multi-factor cryptographic authenticator):**
+   - **Factor 1 — Possession:** Proof of private-key possession bound to `rpId = "id.krotri.app"` and `origin = "https://id.krotri.app"` over a single-use 256-bit server challenge. Resistant to credential stuffing, server DB leaks, and adversary-in-the-middle phishing.
+   - **Factor 2 — Inherence or Knowledge:** Local user verification on the authenticator (Android Class 3 biometric fingerprint/face, device PIN/passcode via Keyguard, or FIDO2 key PIN), attested by the `UV` bit (`0x04`) inside the signed `authenticatorData` (`assertion.UserVerified() == true`).
+   - **Strict fail-closed rule:** An assertion with `UV = 0` (`!assertion.UserVerified()`) is **always refused** by `finishHostedPasskeyLogin` (`internal/api/hosted_passkey.go:154`). A possession-only tap never creates a session.
+2. **Exact enforcement inside KyIdentity #425's existing SQL and OIDC machinery:**
+   - **Enrolled factor view (`enrolled_factors`):** Inserting a `webauthn_credentials` row registers factor bit `4` (`webauthn`), counted as an enrolled second factor by `/api/auth/me` (PR #418, `e4d34300`, `internal/store/signin_reads.go`) and `enrollment_requirements`.
+   - **Session evidence:** `finishHostedPasskeyLogin` sets `PrimaryAuthenticatedAt = &now`, `FactorAuthenticatedAt = &now`, `FactorMethod = "webauthn"`.
+   - **SQL admission gate (`mfa_session_access`, `internal/store/enrollment_policy.go:319-325`):** Evaluates `primary_authenticated_at IS NOT NULL AND factor_authenticated_at IS NOT NULL AND (4 & r.allowed_mask) <> 0 AND EXISTS(SELECT 1 FROM enrolled_factors WHERE user_id = sess.user_id AND bit = 4)`. A UV passkey login satisfies every clause and clears `enrollment_only`—and automatically fails closed if an org/group admin excluded WebAuthn from `allowed_mask`!
+   - **OIDC claims (`internal/oauth/authentication.go:18-42`):** Because `PrimaryAuthenticatedAt.Equal(*FactorAuthenticatedAt)`, `passkeyOnly(e)` is `true`: KyIdentity emits **`acr = "urn:kysignon:acr:mfa"`** and **`amr = ["urn:kysignon:amr:webauthn", "mfa"]`**, explicitly **omitting `"pwd"`**. Any client with `RequiresPassword` (e.g., macOS XCreds workstation login, `internal/oauth/oauth.go:488-490`) therefore never accepts a passkey-only session as password proof, while every Krotri app requiring `MFAACR` or `Factor: "mfa"` / `"passkey"` (`internal/store/app_authentication.go:51-75`) accepts it natively.
+
+### 2.3 `login_hint` and Passkey-First Custom Tab UX
+
+Today `KyIdentity-server/internal/api/oauth_handlers.go` does not read `login_hint`, and `InteractionDetails` (`internal/api/authorization_interactions.go:161-180`) only populates `username` when `i.UserID != ""` (an active browser session). Because a mobile Tier 3 re-auth happens after `kyidentity_session` (8 h idle / 24 h max) has already expired, `i.UserID` is always empty.
+
+**End-to-end `login_hint` contract:**
+1. **Android → App server (`POST <native-start-route>`):** On proactive pre-expiry renewal or Tier 3 re-auth (when the app holds a known account address from its stored profile), Android includes optional `"login_hint": "<address>"` in the JSON body. Omitted on fresh sign-in or after Tier 1 wipe.
+2. **App server validation & forwarding:** App server validates `login_hint` syntactically only (trimmed, length `1..254`, printable ASCII `0x21..0x7E`, no whitespace or control characters; reject malformed values with `400 invalid_request`; **never query the user database on unauthenticated `/native/start`** so `login_hint` cannot become a user-existence oracle). App server appends `login_hint=<encoded>` to the returned `authorize_url`.
+3. **Android authorize-URL pin (`assertNativeAuthorizeUrl`):** If Android sent `login_hint`, `KeyringProtocol.assertNativeAuthorizeUrl` verifies that `authorize_url` contains the exact matching single `login_hint` query parameter (aborting with `invalid_authorize_url` on mismatch or tampering).
+4. **KyIdentity `/oauth/authorize` & `InteractionDetails`:**
+   - `Authorize` (`oauth_handlers.go`) validates optional single-valued `login_hint` with the same strict ASCII syntax rule (`≤ 254` chars, printable non-whitespace; malformed → `redirectError(..., "invalid_request", ...)`).
+   - `beginInteraction` already saves `q.Encode()` in `authorization_interactions.request`.
+   - `GET /api/auth/authorization/{id}` (`InteractionDetails`, `authorization_interactions.go:145-181`) adds two fields:
+     - `loginHint`: sanitized `q.Get("login_hint")` when `i.UserID == ""` (never DB-queried; purely echoed from the interaction's own request).
+     - `nativeCallback`: `isNativeAppLinkRedirectURI(q.Get("redirect_uri"))`.
+   - **Safety distinction:** Authenticated `username` (from live `i.UserID`) stays `readOnly` in `LoginView.tsx:443`. Untrusted `loginHint` is **editable** via an explicit *"Switch account"* link and is never trusted for authorization.
+5. **Passkey-first rendering in `LoginView.tsx`:**
+   - When `nativeCallback == true && hostedPasskey && isPasskeySupported() && (loginHint || username)` (and `!interactionDetails.requiresPassword` — i.e., normal Krotri apps):
+     - Render the **passkey-first card** showing the app name (`interactionDetails.appName`) and hinted address (`loginHint`), with primary button **"Continue with passkey"** and secondary links **"Use password instead"** and **"Switch account"**.
+     - On mount, automatically fire `hostedPasskeyLogin({ address: loginHint, interaction })` (`POST /api/auth/hosted-passkey/login/begin` → `navigator.credentials.get({ publicKey: { challenge, rpId, allowCredentials: [], userVerification: 'required' } })`) so Android Credential Manager presents the biometric sheet immediately with zero extra taps.
+     - **Browser auto-trigger caveat (unverified on device):** W3C WebAuthn permits `navigator.credentials.get()` on page load without user activation in top-level documents, and Chromium Custom Tabs typically open Credential Manager directly; however, **auto-trigger behavior across Chrome 158, Firefox 147, and the remaining 7 Wave 3 allow-listed Custom Tabs browsers is unverified on hardware** and is a mandatory device-test item (§10.2). If a browser rejects with `NotAllowedError` / `AbortError` (no user gesture or user dismissed the sheet), `LoginView` stays quietly on the passkey-first card (no scary red error banner on dismissal) so a single tap on **"Continue with passkey"** retries with transient user activation, or **"Use password instead"** switches immediately to the OPAQUE password form (already pre-filled with `loginHint`, followed by existing KyAuth push approval / TOTP / security key 2FA!).
+   - **Wrong-account passkey guard:** Because `hostedPasskeyLogin` sends `address: loginHint`, `finishHostedPasskeyLogin` checks `req.UserHandle == base64url(u.ID)`. If the user accidentally selects a different Krotri account's passkey in the Android sheet while re-authenticating `alice@krotri.app`, KyIdentity refuses with `401 invalid_credential` and the UI displays *"That passkey belongs to a different account. Try again, or tap Switch account."*—preventing accidental Tier 1 wipes of Alice's local encrypted data.
+
+### 2.4 Session-Only Tier 3 Re-Auth (Avoiding Unnecessary `KYR1` Prompts)
+
+A critical interaction with Wave 3 emerges when a user clears Chrome site data or switches their default browser between Day 1 and Day 30:
+- On Day 1, the Android app received `#kh=` and cached its 32-byte E2EE app subkey inside Android Keystore (`noBackupFilesDir/keyring-subkey.bin`, `setUnlockedDeviceRequired(true)`).
+- On Day 30 (or during proactive banner renewal on Day 27), **Tier 3 keeps that cached Keystore subkey intact**.
+- If the app always sent `keyring_pk` on Tier 3 re-auth, KyIdentity would route through `/keyring-handoff`. If the browser's IndexedDB device wrapper was cleared (or the user switched from Chrome to Firefox), `/keyring-handoff` would demand the user's 28-character `KYR1` Emergency Kit—even though the Android app **already has the valid subkey in Keystore**.
+
+**Solution — Optional `mode: "reauth"` (session-only) on `POST <native-start-route>`:**
+- When Android has a **healthy, scope-verified cached subkey in Keystore** AND is performing a Tier 3 re-auth or proactive pre-expiry renewal:
+  - Android sends `POST <native-start-route>` with `{ code_challenge, code_challenge_method: "S256", mode: "reauth", login_hint }` (**omitting `keyring_pk`**; no X-Wing seed generated).
+  - App server stores `sso_native_flows` with `keyring_pk_hash = ''` (mode `reauth`), omits `keyring_pk` from `authorize_url`, and returns `{ authorize_url, state }`.
+  - KyIdentity `/oauth/authorize` sees `keyring_pk == ""`, skips `/keyring-handoff` completely after passkey verification, mints the 60 s authorization code, and renders its existing strict-CSP `writeNativeCallbackPage` (`internal/api/oauth_handlers.go:285-288`, `internal/api/native_callback.go:43-67`: **"Continue to \<App\>"** synchronous `<a href>` link — zero JS needed!).
+  - Android receives `code` + `state` in `KeyringCallbackActivity` (same verified App Link + constant-time `state` check, expecting no `#kh=` fragment) and calls `POST <native-exchange-route>` with `{ code, state, code_verifier, mode: "reauth", ... }`.
+  - **Per-app exchange safety invariant:**
+    - **Chat, Notes, Mail:** Exchange verifies PKCE `S256`, exchanges `code` at KyIdentity, verifies `iss`, `aud`, `sub`, `nonce`, `org_id`, SSO logout fences, and `amr`/`acr` MFA claims, and mints a fresh native credential (or rotates the existing Notes/Mail device secret) with the new `anchor_id`, `anchor_gen`, `hard_expires_at`, and `idle_expires_at`. No `keyring_binding` or first-write allowance (`sso_device_key_setup` / `InitialKeyUntil`) is granted when `keyring_pk` was omitted!
+    - **Drive (`kydrive-server`):** Preserves Wave 3's `delivered`-only first-mint invariant (`MintNativeDevice` requires `claims.Keyring.Delivered == true`). For `mode: "reauth"`, Drive requires the existing non-revoked `vault-android` `device_id` plus a valid **`KyDrive-Signature`** proving possession of the already-enrolled TEE `DeviceSigningKey` (and matching `user_id` + `org_id` from the fresh ID token), rotating that existing device row's `kyd_` secret and expiry without minting a brand-new unverified device!
+  - **Account-switch fail-closed safety net on Android:** Before accepting a `mode: "reauth"` exchange response, `KeyringLifecycle` compares `(issuer, org_id, user_id)` against the cached subkey's AAD scope (`sameAccount`). If they differ, Android **immediately triggers Tier 1 wipe** (destroying the old subkey, Keystore alias, credentials, and local E2EE stores) and starts a full Wave 3 `#kh=` sign-in flow for the new account.
+  - **Keystore invalidation / Tier 2 fallback:** Whenever the cached subkey is missing, corrupted, or invalidated (`KeyPermanentlyInvalidatedException`, or after Tier 2 `401`), Android **never** uses `mode: "reauth"`—it always runs the full Wave 3 `#kh=` flow with `keyring_pk`.
+
+### 2.5 Offering Passkey Enrolment After First Successful Mobile Sign-In
+
+Users who sign in for the first time on mobile with OPAQUE password + TOTP/KyAuth push should be offered one-tap passkey setup immediately—while they are already authenticated inside `id.krotri.app` Custom Tabs—so their next 30-day renewal takes 3 seconds instead of 20.
+
+**Trigger conditions (all must hold):**
+1. Native Android OIDC interaction (`isNativeAppLinkRedirectURI(redirectURI) == true`).
+2. User just completed a **fresh interactive password + real second factor** (`totp` or `push`; **never** `recovery`, **never** password-only, **never** a reused warm session, **never** a passkey sign-in).
+3. Account is active, `!enrollment.Restricted`, `!passwordChangeRequired`, `!exportOnly`, and `(enrollment_requirements.allowed_mask & 4) != 0` (org/group policy permits WebAuthn).
+4. `len(user.WebAuthnCredentials) < maxPasskeysPerUser` (`10`, `webauthn_handlers.go:25`).
+5. Browser supports WebAuthn (`isPasskeySupported()`) and has not stored a local dismissal flag (`localStorage` key `krotri:passkey-offer-dismissed:<sha256(userId)>` within the last 30 days).
+
+**Preserving KyIdentity's operation-bound step-up invariant (zero step-up bypass):**
+- `BeginRegistration` (`webauthn_handlers.go:78`) and `FinishRegistration` (`:155`) MUST continue requiring a valid operation-bound `X-KyIdentity-StepUp` grant (`POST /api/user/mfa/webauthn/register/finish`).
+- Inside `CreateSessionForInteraction` (`internal/store/store.go:1255-1326`), when the trigger conditions (1)–(4) hold for that exact fresh `totp`/`push` sign-in, KyIdentity atomically inserts **one** standard `step_up_tokens` row with:
+  - `user_id = sess.UserID`, `session_id = sess.ID`
+  - `operation = "POST /api/user/mfa/webauthn/register/finish"` (cannot authorize TOTP changes, passkey deletion, password change, or keyring writes!)
+  - `factor_method = evidence.FactorMethod` (`"totp"` or `"push"`)
+  - `expires_at = now + StepUpTTL` (`5 minutes`, `internal/api/stepup.go:14`)
+- `respondWithSession` returns the raw single-use `enrollStepUpToken` inside the `Cache-Control: no-store` HTTPS `LoginResponse` JSON (omitted whenever trigger conditions do not hold). `LoginView` holds it in React component memory only (never `localStorage`, `sessionStorage`, cookie, or URL).
+- Before redirecting to `/oauth/authorize?interaction=...`, `LoginView` renders the optional `PasskeyOffer` card:
+  - **Save passkey:** calls `POST /api/user/mfa/webauthn/register/begin` + `navigator.credentials.create` (`residentKey: 'required'`, `userVerification: 'required'`, `excludeCredentials` populated so an already-synced passkey on that phone reports cleanly instead of creating a duplicate!) + `POST /api/user/mfa/webauthn/register/finish` with `X-KyIdentity-StepUp: <enrollStepUpToken>`, wipes `enrollStepUpToken` from memory in `finally`, and redirects to `/oauth/authorize?interaction=...` (continuing seamlessly into `/keyring-handoff` → `"Continue to Krotri <App>"`).
+  - **Not now:** wipes `enrollStepUpToken` from memory, records the 30-day per-user-hash dismissal in `localStorage`, and redirects immediately to `/oauth/authorize?interaction=...`.
+  - **Enrolling later:** Each Android app's Settings screen includes a quiet row (*"Passkey sign-in — Sign in faster with fingerprint or face"*) that opens `https://id.krotri.app/settings#security` in the allow-listed Custom Tabs browser, using the standard `StepUpPrompt` flow.
+
+---
+
+## 3. Pillar 2: Pre-Expiry Warning Banner (Launch)
+
+### 3.1 Server Source of Truth (`hard_expires_at`, `idle_expires_at`, `server_now`)
+
+Android device clocks can be skewed manually or by timezone/NTP drift. The app server is always the sole authority on expiry:
+
+1. **Fields returned on every hosted multi-tenant native session (UTC RFC 3339, `Cache-Control: no-store`; omitted in single-tenant mode):**
+   ```json
+   {
+     "hard_expires_at": "2027-01-10T14:00:00Z",
+     "idle_expires_at": "2026-12-25T14:00:00Z",
+     "server_now": "2026-12-11T14:00:00Z",
+     "login_hint": "alice@krotri.app",
+     "anchor_bound": true
+   }
+   ```
+   - `hard_expires_at`: absolute expiry of this native credential (`≤ anchor.auth_at + 30d`). Never moves forward on normal API traffic; moves forward only on interactive re-auth or verified anchor-backed rotation (§4).
+   - `idle_expires_at`: sliding 14-day idle deadline (`min(last_active + 14d, hard_expires_at)`).
+   - `server_now`: server UTC clock when the response was generated.
+   - `login_hint`: user's Krotri sign-in address from the verified ID token (stored encrypted alongside the session metadata so Tier 3 re-auth can pass it back to `/native/start`).
+   - `anchor_bound`: `true` when this native credential is bound to a KyIdentity `mobile_anchor`.
+
+2. **Two delivery points per app server:**
+   - **At sign-in / rotation:** returned directly in `POST <native-exchange-route>` AND `POST <anchor-renew-route>` so the app immediately knows its exact cap even offline.
+   - **On foreground status sync (throttled to at most once per hour, or immediately on foreground resume when `remaining <= 5 days`):**
+     - **Chat (`KyMessages-Native`):** existing `GET /api/auth/me` (`internal/api/server.go:499`, already accepts native `Bearer kyn_`) — add nested `"native_session": { hard_expires_at, idle_expires_at, server_now, anchor_bound }` for hosted native Bearer sessions.
+     - **Notes (`KyNotes-server`):** add lightweight read-only `GET /api/v1/devices/self/session` (`RequireDevice`, `Cache-Control: no-store`; verified in `NotesKeyringAdapters.kt:88` that `KyNotes-server` has no device-authenticated `/me` route today).
+     - **Mail (`KyPost-Server`):** add lightweight read-only `GET /api/auth/native/session` (`withMailAuth`, `Cache-Control: no-store`; keeps `GET /api/auth/me` cookie-only under `withSelfAuth`).
+     - **Drive (`kydrive-server`):** existing `GET /api/vault/account` (`internal/api/vault.go:22,172-179`, already authenticated by `vaultDevice`: `Bearer kyd_` + `KyDrive-Signature`) — add `hard_expires_at`, `idle_expires_at`, `server_now`, `anchor_bound`.
+
+3. **Clock-skew-safe local countdown on Android:**
+   - Whenever the app receives `{ hard_expires_at, server_now }`, it persists `(hardExpiresAtMs, serverNowMs)` alongside `syncedElapsedMs = SystemClock.elapsedRealtime()` (and `syncedWallMs = System.currentTimeMillis()` as fallback across reboots, refreshed on the next foreground network call).
+   - Remaining time while online/same boot:
+     `remainingMs = (hardExpiresAtMs - serverNowMs) - max(0, SystemClock.elapsedRealtime() - syncedElapsedMs)`.
+   - After a device reboot before network is reachable, fall back conservatively to `hardExpiresAtMs - System.currentTimeMillis()` until the first foreground status read re-anchors `elapsedRealtime()`.
+
+### 3.2 Banner Trigger, Anchor Pre-Check, and Snooze Behaviour
+
+- **Warning window:** `0 < remaining <= 5 days` (recommended default; see Owner Question Q3).
+- **Pre-banner silent anchor check:** When `remaining <= 5 days` on foreground open and `anchor_bound == true`, the app first calls its foreground session-status check (which triggers `anchor-renew` if another Krotri app on the phone already re-signed in, §4.4). Only if `remaining` is **still** `≤ 5 days` after that check does the banner appear. Result: apps 2–4 never flicker a stale warning banner after App 1 renews.
+- **Non-blocking placement:** Quiet inline surface banner at the top of the app's main screen (above the conversation list / note list / inbox / drive root). Never a modal dialog, never steals focus from a compose/edit screen, never interrupts an active call or upload.
+- **Snooze rule:**
+  - `remaining > 24 h` (Days 25–29): includes a secondary **"Later"** action that hides the banner for **24 hours** (stored locally per `(origin, hard_expires_at)`).
+  - `remaining <= 24 h` (final day): **"Later"** is hidden so the quiet inline banner remains visible until the user taps **"Sign in again now"** or the cap arrives.
+
+### 3.3 Copy (Plain, One Sentence Per Line)
+
+All user-facing copy follows Krotri's plain-language and one-sentence-per-line rule (zero jargon: never say *"OIDC"*, *"hard cap"*, *"token"*, *"Tier 3"*, or *"anchor"*):
+
+| Surface / State | Heading | Body (one sentence per line) | Actions |
+|---|---|---|---|
+| **Pre-expiry banner (`2–5 days` left)** | *(inline, no heading)* | `Your sign-in expires in {N} days.`<br>`Sign in again now so you are not interrupted later.` | Primary: `Sign in again now`<br>Secondary: `Later` |
+| **Pre-expiry banner (`1–23 hours` left)** | *(inline, no heading)* | `Your sign-in expires in {H} hours.`<br>`Sign in again now so you are not interrupted.` | Primary: `Sign in again now` |
+| **Pre-expiry banner (`< 1 hour` left)** | *(inline, no heading)* | `Your sign-in expires in less than an hour.`<br>`Sign in again now so you are not interrupted.` | Primary: `Sign in again now` |
+| **Tier 3 expired screen (keys kept)** | `Sign in again` | `Your sign-in expired for your security.`<br>`Your encrypted data is still on this phone.` | Primary: `Sign in again` |
+| **Custom Tab passkey-first screen** | `Sign in to {AppName}` | `Confirm with your fingerprint, face, or screen lock.`<br>`{loginHint}` | Primary: `Continue with passkey`<br>Links: `Use password instead` · `Switch account` |
+| **Custom Tab post-first-signin passkey offer** | `Sign in faster next time` | `Save a passkey on this phone.`<br>`Next time you will only need your fingerprint or face.` | Primary: `Save passkey`<br>Secondary: `Not now` |
+| **Settings row (optional later enrolment)** | `Passkey sign-in` | `Sign in faster with your fingerprint, face, or screen lock.` | Action: `Set up passkey` |
+
+---
+
+## 4. Pillar 3: One Re-Sign-In Renews All Krotri Apps on the Phone (Launch)
+
+### 4.1 Design Comparison (Why Shared Anchor + Rotating Renewal Wins)
+
+| Option | UX on Apps 2, 3, 4 | Aligned Expiry Date? | Keeps Keys & Sessions Separate? | Preserves 14 d Idle & 30 d Cap? | Verdict |
+|---|---|---|---|---|---|
+| **Option A (Selected): Shared per-device sign-in anchor at KyIdentity + rotating one-shot renewal** | **0 taps, 0 prompts, 0 Custom Tab flashes.** Foreground open silently rotates credential in ~150–300 ms. | **Yes** — all 4 apps align to `anchor.hard_cap_at` (`auth_at + 30d`). | **Yes** — zero shared tokens, zero shared keys, zero Android cross-app IPC. | **Yes** — `hard_expires_at <= auth_at + 30d`, mandatory rotation + reuse revocation, expired/idle apps renew only inside `≤ 8 h` warm window. | **Selected** |
+| **Option B (Rejected): Warm Custom Tab on next open of each app** | **Bad UX:** Wave 3 spike proved Chrome 158 and Firefox 147 block non-gesture App Link redirects (`2026-12-10-keyring-wave3-native-design.md` §2.2), so opening Apps 2, 3, 4 would still flash a full-screen Custom Tab and require a manual *"Continue to Krotri \<App\>"* tap on each app. Apps opened > 8 h later would miss the warm cookie and re-prompt for full login. | No (staggered by install date unless anchor also added). | Yes | Yes | Rejected |
+| **Option C (Rejected): Shared Android `AccountManager` / `ContentProvider` / `sharedUserId`** | Zero taps, but `sharedUserId` is deprecated (API 29+) and breaks per-app isolation; an Android broker belongs in Krotri Auth (optional, post-launch, §8). | Requires local sync | Weakens app isolation | Needs server enforcement anyway | Rejected |
+
+### 4.2 KyIdentity Data Model & Cookie (`mobile_sign_in_anchors`)
+
+Add one org-scoped table in `KyIdentity-server` (next schema migration, v44 at `31ea6ca3`, SQLite + PostgreSQL):
+
+```sql
+CREATE TABLE mobile_sign_in_anchors (
+    id                TEXT PRIMARY KEY,          -- random UUID (anchor_id)
+    org_id            TEXT NOT NULL,             -- owning org (orgsql-scoped)
+    user_id           TEXT NOT NULL,             -- owning user
+    token_hash        TEXT NOT NULL UNIQUE,      -- SHA-256(raw cookie token)
+    generation        INTEGER NOT NULL DEFAULT 1,-- monotonically increments ONLY on fresh interactive MFA/passkey login
+    factor_method     TEXT NOT NULL,             -- verified factor ('webauthn', 'totp', or 'push'); never 'recovery' or ''
+    auth_at           BIGINT NOT NULL,           -- UTC unix seconds of last interactive MFA/passkey login on this anchor
+    hard_cap_at       BIGINT NOT NULL,           -- auth_at + 30d (strictly <= auth_at + 30*86400)
+    warm_until        BIGINT NOT NULL,           -- auth_at + 8h (matches hosted web idle ceiling)
+    latest_session_id TEXT NOT NULL,             -- KyIdentity sessions.id of that interactive login (for sid while < 24h)
+    revoked_at        BIGINT,                    -- NULL while live; set atomically on logout/revoke/password-change/disable
+    created_at        BIGINT NOT NULL,
+    updated_at        BIGINT NOT NULL
+);
+CREATE INDEX idx_mobile_anchors_user ON mobile_sign_in_anchors(org_id, user_id, revoked_at);
+```
+
+**Browser correlation cookie (`kyidentity_device_anchor`):**
+- Set by `KyIdentity-server` only in hosted multi-tenant mode during a **native Android callback** (`isNativeAppLinkRedirectURI(redirectURI)`) login.
+- Value: 32 random bytes hex (`64` chars), stored hashed (`SHA-256`) in `mobile_sign_in_anchors.token_hash`.
+- Attributes: `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=31536000` (1 year; rotated whenever a new anchor is created).
+- **Non-credential invariant:** `kyidentity_device_anchor` **NEVER authenticates any request**, never mints a session, and never bypasses login or MFA. It is purely an opaque correlation key identifying *"this phone's Custom Tabs browser"* for the authenticated `(org_id, user_id)`.
+- **Per-user cap:** At most **20 live anchors per user** (evicting oldest `updated_at` beyond 20) to bound table growth if a user clears cookies repeatedly.
+
+### 4.3 Anchor Lifecycle & ID Token Claim
+
+1. **On fresh interactive MFA / UV-passkey login for a native Android OIDC interaction:**
+   - Inside the login transaction (`CreateSessionForInteraction`), KyIdentity reads `kyidentity_device_anchor` from the request cookie (if present) and looks up `mobile_sign_in_anchors` matching `(token_hash, org_id = user.Org(), user_id = user.ID, revoked_at IS NULL)`.
+   - **If a live matching anchor exists:** atomically update it:
+     - `generation = generation + 1`
+     - `factor_method = evidence.FactorMethod` (`"webauthn"`, `"totp"`, or `"push"`; recovery-code sign-ins never create or advance an anchor)
+     - `auth_at = now`
+     - `hard_cap_at = now + 30d`
+     - `warm_until = now + 8h`
+     - `latest_session_id = sess.ID`
+     - `updated_at = now`
+   - **If no cookie, expired/revoked anchor, or cookie belongs to a different `(org_id, user_id)` (shared phone!):** ignore any foreign anchor completely, insert a brand-new `mobile_sign_in_anchors` row (`id = uuid.NewString()`, `generation = 1`, `auth_at = now`, `hard_cap_at = now + 30d`, `warm_until = now + 8h`, `latest_session_id = sess.ID`), and overwrite `kyidentity_device_anchor` with the new random token.
+   - Store `anchor_id` and `anchor_generation` on the `authorization_codes` row minted for this native flow.
+2. **On warm-session OIDC authorization (browser already had a live `kyidentity_session`, no new interactive login):**
+   - Look up the live `mobile_sign_in_anchors` row matching `(cookie token_hash, org_id, user_id, revoked_at IS NULL, hard_cap_at > now)`.
+   - **Do NOT increment `generation` and do NOT extend `hard_cap_at` or `warm_until`!** Simply attach the existing `(anchor_id, generation)` to the `authorization_codes` row. (If the browser had no live anchor yet—e.g., user signed in on web first, then opened a native app within 8 h—create a new anchor with `auth_at = sess.PrimaryAuthenticatedAt`, `hard_cap_at = sess.PrimaryAuthenticatedAt + 30d`, `warm_until = sess.PrimaryAuthenticatedAt + 8h` so the cap still counts strictly from the actual interactive sign-in time!)
+3. **ID Token claim (`mobile_anchor`, native Android callbacks in hosted multi-tenant mode only):**
+   When `ExchangeAuthorizationCode` mints an ID token (`internal/oauth/oauth.go:718-749`) for a code carrying an `anchor_id`, include:
+   ```json
+   "mobile_anchor": {
+     "id": "550e8400-e29b-41d4-a716-446655440000",
+     "generation": 2,
+     "auth_at": 1799395200,
+     "hard_cap_at": 1801987200
+   }
+   ```
+   Every app server reads `claims.MobileAnchor` at `/native/exchange`, stores `anchor_id` and `anchor_gen` on its native session/device row, and sets:
+   - `hard_expires_at = min(now + 30d, claims.MobileAnchor.HardCapAt)`
+   - `idle_expires_at = min(now + 14d, hard_expires_at)`
+   Result: every Krotri app on the same phone aligns to the exact same `hard_expires_at`.
+
+### 4.4 Server-to-Server Anchor Verification & Rotating One-Shot Renewal
+
+**KyIdentity endpoint (hosted multi-tenant only; `404` in single-tenant):**
+- `POST /api/suite/mobile-anchor/verify` (`Cache-Control: no-store`, confidential OAuth client Basic Auth `client_id:client_secret` verified via existing constant-time client auth, rate-limited per client).
+- Request body: `{ "anchor_id": "<uuid>", "sub": "<user_id>", "min_generation": 2 }`.
+- KyIdentity checks atomically in one read (+ `EnsureClientSession` write if valid):
+  1. Caller is an enabled confidential client with `ClientAccessAllowed(sub, client_id)`.
+  2. User is `status = 'active'`, `!password_change_required`, org is `status = 'active'` (never `export_only` or `suspended`).
+  3. `mobile_sign_in_anchors` row exists for `(id = anchor_id, org_id = user.org_id, user_id = sub)` with `revoked_at IS NULL`.
+  4. The anchor's persisted `factor_method` (`'webauthn'`, `'totp'`, or `'push'`) still satisfies live `enrollment_requirements` and `enrolled_factors` (mirroring `forwardEnrollment.permits` in `internal/store/forward_auth.go:301-328`, which explicitly handles evidence that outlives its 24 h `sessions` row!). If an admin narrowed `allowed_mask` or removed the user's enrolled factor, `verify` fails closed (`active: false`).
+  5. `anchor.generation >= min_generation`, `anchor.hard_cap_at > now`, and `anchor.hard_cap_at <= anchor.auth_at + 30d`.
+  6. If `anchor.latest_session_id` still exists in `sessions` (within the 24 h web ceiling), call `EnsureClientSession(client_id, anchor.latest_session_id, sub)` (`internal/store/client_sessions.go:29-51`) to return the client-scoped `sid` so single-session back-channel logout covers the renewed app session too. If `latest_session_id` has already expired and been swept (> 24 h, relevant under Owner Question Q2's default for still-live apps), return `sid: ""` — subject-scoped back-channel logout (`sub` + `sso_issued_at < cutoff`, emitted on every user-wide revocation) continues to revoke every device on that phone.
+- Response (`200 OK`):
+  - If active and advanced: `{ "active": true, "generation": 2, "auth_at": 1799395200, "hard_cap_at": 1801987200, "warm_until": 1799424000, "sid": "<client-sid>" }`.
+  - If unchanged (`generation < min_generation`): `{ "active": true, "unchanged": true }` (never leaks timestamps of another user).
+  - If revoked, missing, expired, or access denied: `{ "active": false, "revoked": <bool> }` (never returns `404` vs `403` for cross-org probing; `revoked: true` only when the row belonged to `(org_id, sub)` and `revoked_at IS NOT NULL`).
+
+**Per-app rotating renewal endpoint (`POST <anchor-renew-route>`):**
+- **Chat:** `POST /api/sso/kyidentity/native/anchor-renew` (`Authorization: Bearer kyn_...`)
+- **Notes:** `POST /api/v1/auth/native/oidc/anchor-renew` (`X-Kynotes-Device-Id` + `X-Kynotes-Device-Secret`)
+- **Mail:** `POST /api/auth/native/oidc/anchor-renew` (`X-Kypost-Device-Id` + `X-Kypost-Device-Secret`)
+- **Drive:** `POST /api/sso/kysignon/native/anchor-renew` (`Authorization: Bearer kyd_...` + mandatory **`KyDrive-Signature`** from TEE `DeviceSigningKey`, restricted to `platform == "vault-android"`)
+
+**Exact server admission & rotation rules (identical across all four app servers):**
+1. **Authenticate credential in constant time** (secret hash + Drive `KyDrive-Signature`). Unknown ID or wrong secret → generic `401`.
+2. **Reuse detection check (BEFORE expiry check):** If the presented credential hash matches a **`rotated`** tombstone (already consumed by a prior `anchor-renew`), **immediately revoke the active successor session/device family** (Tier 1 tombstone `session_revoked` / `device_revoked`), emit a high-severity audit event (`auth.native_anchor_reuse_detected`), and return `401 session_revoked` / `401 device_revoked`.
+3. **Revocation non-resurrection check:** If the credential is revoked (`revoked_at != NULL` / in `session_revocations` / `RevokedNativeDevices`), immediately return `401 session_revoked` / `401 device_revoked`. An anchor NEVER resurrects a revoked device!
+4. **Anchor eligibility check:** Must have non-empty `anchor_id` and `anchor_gen >= 1`. Rate-limit per device (`5/min`) and per IP prefix.
+5. **Call KyIdentity `POST /api/suite/mobile-anchor/verify`** with `{ anchor_id, sub: sso_subject, min_generation: anchor_gen + 1 }`.
+   - If `revoked == true`: revoke this local credential (Tier 1) and return `401 session_revoked` / `device_revoked`.
+   - If `!active` or `unchanged`: return `409 anchor_not_advanced` (if credential is still live) or `401 session_expired` (if credential is expired), telling Android to stay on banner / fall back to passkey-first Custom Tab.
+6. **Window enforcement (preserving BOTH 14 d idle AND 30 d hard cap):**
+   - Let `isExpired = (now >= idle_expires_at || now >= hard_expires_at)`.
+   - If `isExpired`: **REQUIRE `now <= anchor.warm_until` (≤ 8 h after the interactive sign-in on this phone)** AND `now - hard_expires_at <= 100d` (inside tombstone retention). If `now > anchor.warm_until`, refuse with `401 session_expired` so idle-expired or long-expired apps cannot silently revive days later!
+   - If `!isExpired` (app is still live and active within 14 d idle, e.g. Days 26–30): admit whenever `anchor.generation > device.anchor_gen` (see Owner Question Q2 for the stricter `now <= warm_until`-only alternative).
+7. **Atomic rotation transaction:**
+   - Mint a **brand-new random credential secret/token** (never keep the old secret alive!).
+   - Record the old secret hash in a 100-day **`rotated` tombstone** pointing to the new session/device ID (for step 2 reuse detection).
+   - Update the session/device row (or insert successor + link) with:
+     - `anchor_gen = anchor.generation`
+     - `hard_expires_at = min(now + 30d, anchor.hard_cap_at)` (strictly `<= anchor.auth_at + 30d`!)
+     - `idle_expires_at = min(now + 14d, hard_expires_at)`
+     - `sso_issued_at = anchor.auth_at` (never `now`, so subject-scoped back-channel logout cutoffs `sso_issued_at < cutoff` / `created < cutoff` always revoke anchor-renewed devices!)
+     - `sso_sid = anchor.sid` (when non-empty; otherwise cleared so stale pre-rotation `sid` is not retained)
+     - **Chat-specific invariant (`KyMessages-Native`):** set `auth_time = anchor.auth_at` (NEVER `now`), so `anchor-renew` can never spoof `e2eeFresh` for a destructive `PUT /api/v1/keys/master` reset!
+   - Return `200 OK` (`Cache-Control: no-store`) with the new credential secret/token plus `{ hard_expires_at, idle_expires_at, server_now, anchor_bound: true }`.
+8. **Android atomic swap:** Android writes the new credential atomically into its Keystore-backed storage (temp file → `fsync` → rename) before clearing the in-memory old secret. If the app crashes mid-response before persisting the new secret, the next launch presenting the old secret hits step 2 reuse detection (fail-closed) and falls cleanly into a 3-second passkey re-auth.
+
+### 4.5 Revocation Cascade
+
+KyIdentity atomically executes `UPDATE mobile_sign_in_anchors SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL` inside the same database transaction as:
+- Sign out everywhere (`RevokeAllSessions`)
+- Revoking a trusted keyring browser (owner 9 Dec rule: ends every session)
+- Password change / reset (`ChangePassword`, `RedeemAccountToken`)
+- Account disable / deletion / org suspension
+- Admin MFA reset or removal of last compliant factor
+- Backup restore (`internal/store/restore.go` `restoredCleared` list clears `mobile_sign_in_anchors` alongside `sessions` and `forward_sessions`, so a restored backup never revives old mobile anchors)
+
+Combined with existing back-channel logout (revoking every app's native credential by `sso_sid`/`sso_subject` with 100-day tombstones), a revoked user or revoked phone cannot use any anchor to renew any app.
+
+---
+
+## 5. User Flows Per Case, With Timings
+
+Timings assume normal mobile LTE/5G RTT (~60–100 ms per HTTPS call to `*.krotri.app`) and on-device biometric confirmation (~1–2 s). Browser auto-trigger timings are estimates pending real-device verification (§10.2).
+
+| Case | Scenario | Taps | User Typing | Estimated Time | Keyring `#kh=` Needed? |
+|---|---|---|---|---|---|
+| **Case 1** | Proactive pre-expiry banner (Day 26–30), passkey enrolled, App 1 | **2 taps** (banner + "Continue to App") + fingerprint *(3 taps if browser requires tap for passkey)* | **0** | **~3–5 s** | No (`mode: "reauth"`, subkey kept) |
+| **Case 2** | Tier 3 expired (past 14 d idle or 30 d max), passkey enrolled, App 1 | **2 taps** ("Sign in again" + "Continue to App") + fingerprint | **0** | **~3–5 s** | No (`mode: "reauth"`, subkey kept) |
+| **Case 3** | Apps 2, 3, 4 opened after App 1 re-signed in (active or ≤ 8 h warm) | **0 taps** | **0** | **~150–300 ms** (background on open) | No (rotating `anchor-renew`, subkey kept) |
+| **Case 4** | Fallback: no passkey, passkey dismissed, or org disallows WebAuthn (OPAQUE password + KyAuth push or TOTP) | 3–4 taps | Password + 2-digit push match or 6-digit TOTP | **~12–20 s** | No on Tier 3 (`mode: "reauth"`); Yes on first sign-in |
+| **Case 5** | First-ever mobile sign-in (password + 2FA) + passkey enrolment offer | 4–5 taps + biometric enrolment | Address + Password + 2FA | **~20–30 s** (one-time) | Yes (full Wave 3 `#kh=`) |
+| **Case 6** | Tier 3 re-auth after user cleared Chrome site data or switched Custom Tabs browser | **2–3 taps** + fingerprint | **0** | **~4–6 s** | No (`mode: "reauth"` skips `/keyring-handoff`, **zero `KYR1` prompt**; binds new anchor) |
+| **Case 7** | User switches accounts during Tier 3 re-auth OR credential was revoked (Tier 1) | 3–4 taps | 0 (passkey) or password+2FA | **~5–10 s** | Yes (Tier 1 wipes old account, restarts full Wave 3 `#kh=` for new account) |
+
+### Detailed Step-by-Step Walkthroughs
+
+- **Cases 1 & 2 (Passkey-First Tier 3 / Banner Re-Auth on App 1 — ~3–5 s):**
+  1. `t = 0.0 s`: User taps **"Sign in again now"** (banner) or **"Sign in again"** (Tier 3 screen). App verifies `DomainVerificationManager` (`DOMAIN_STATE_VERIFIED` + `isLinkHandlingAllowed`) and calls `POST <native-start-route>` with `{ code_challenge, code_challenge_method: "S256", mode: "reauth", login_hint: "alice@krotri.app" }` (~100 ms).
+  2. `t = 0.2 s`: App validates `authorize_url` (including exact `login_hint` match) and opens the allow-listed Custom Tab (`id.krotri.app/oauth/authorize?...` → `302 /login?interaction=...`, ~200 ms).
+  3. `t = 0.5 s`: `LoginView` loads `InteractionDetails` (`nativeCallback: true, loginHint: "alice@krotri.app"`), calls `POST /api/auth/hosted-passkey/login/begin`, and triggers `navigator.credentials.get({ userVerification: "required" })` (~150 ms).
+  4. `t = 0.7–2.5 s`: Android Credential Manager prompts fingerprint/face. User confirms.
+  5. `t = 2.6 s`: `POST /api/auth/hosted-passkey/login/finish` verifies signature + `UV=1` + `userHandle == alice`, advances `mobile_sign_in_anchors` (`gen += 1, hard_cap_at = now + 30d, warm_until = now + 8h`), sets `kyidentity_session` (8 h / 24 h), redirects to `/oauth/authorize?interaction=...`.
+  6. `t = 2.8 s`: Because `keyring_pk` was omitted (`mode: "reauth"`), KyIdentity skips `/keyring-handoff`, mints the 60 s code carrying `mobile_anchor`, and renders `writeNativeCallbackPage` (**"Continue to Krotri \<App\>"**).
+  7. `t = 3.5 s`: User taps **"Continue to Krotri \<App\>"** → verified App Link returns `code` + `state` to `KeyringCallbackActivity` → `POST <native-exchange-route>` (~150 ms) verifies `sameAccount`, stores fresh credential + `hard_expires_at = Day + 30`, dismisses banner/lock screen. App is live with existing Keystore subkey intact.
+
+- **Case 3 (Apps 2, 3, 4 Silent Renewal on Same Phone — ~150–300 ms, 0 Taps):**
+  1. `t = 0.0 s`: User opens Notes (or Mail, or Drive) later that day (or on Days 26–30 while still live).
+  2. `t = 0.05 s`: On foreground open, app sees either `remaining <= 5 d` (live) or receives `401 session_expired` (Tier 3 expired). Because `anchor_bound == true`, app calls `POST <anchor-renew-route>` using its existing (or just-expired Tier 3) credential.
+  3. `t = 0.15 s`: App server calls KyIdentity `POST /api/suite/mobile-anchor/verify` (~60 ms internal cluster RTT), confirms `generation` advanced (and `now <= warm_until` if expired), atomically rotates the app's credential secret, tombstones the old secret as `rotated`, updates `hard_expires_at = anchor.hard_cap_at` and `sso_sid = anchor.sid`, and returns `200 OK`.
+  4. `t = 0.25 s`: App atomically persists the rotated credential + new `hard_expires_at`. User lands straight in their notes/inbox/files with **zero banners, zero prompts, zero Custom Tabs**.
+
+- **Case 4 (Password + KyAuth Push / TOTP Fallback — ~12–20 s):**
+  1. User dismisses the passkey sheet or taps **"Use password instead"** on `LoginView` (or has no passkey enrolled / org policy disallows WebAuthn).
+  2. `LoginView` shows the standard OPAQUE password form with `loginHint` pre-filled. User enters password (or autofills from Krotri Vault / password manager), completes existing KyAuth 2-digit push approval (`POST /api/auth/mfa/push/poll` → `/finish`) or 6-digit TOTP (`POST /api/auth/mfa/totp/verify`).
+  3. Same anchor advancement (`gen += 1`) and `writeNativeCallbackPage` return as Case 1/2. If eligible (§2.5), `PasskeyOffer` invites one-tap passkey creation before returning to the app.
+
+---
+
+## 6. Server Changes (KyIdentity and Each App)
+
+All server changes below are gated to **hosted multi-tenant mode**; single-tenant/self-hosted routes, schemas, and golden responses stay unchanged.
+
+### 6.1 `KyIdentity-server`
+
+| Area | File(s) | Exact Change |
+|---|---|---|
+| **Schema (v44)** | `internal/store/migrations.go`, `pg_schema.go`, `restore.go`, new `internal/store/mobile_anchors.go` | Add `mobile_sign_in_anchors` table (SQLite + PG, cleared on backup restore in `restore.go` `restoredCleared`) and nullable `anchor_id`/`anchor_generation` columns on `authorization_codes`. Update `shipped_migrations_test.go` when merged. |
+| **Passkey eligibility & UV** | `internal/store/hosted_passkey.go`, `internal/store/store.go:1274`, `internal/api/hosted_passkey.go`, `internal/api/webauthn_handlers.go:119,212` | Extend `HostedPasskeyUser` & `ProvenHostedPasskey` to all active non-pending non-`password_change_required` `role='user'` members in customer orgs whose `enrollment_requirements.allowed_mask & 4 != 0` and who hold a `webauthn_credentials` row. Keep `/begin` uniform anti-enumeration. Support optional address-less discoverable `/finish` via `userHandle`. Set `SignIn: true` and require `reg.UserVerified()` on hosted passkey registration. Enforce `IsAccountLocked` on `/finish`. |
+| **`login_hint` & `nativeCallback`** | `internal/api/oauth_handlers.go`, `internal/api/authorization_interactions.go:145-181` | Validate optional single-valued `login_hint` (printable non-whitespace ASCII, `≤ 254` chars) at `/oauth/authorize`; return editable `loginHint` (never DB-queried) and `nativeCallback` from `GET /api/auth/authorization/{id}`. Allow `mode: "reauth"` flows without `keyring_pk` to use existing `writeNativeCallbackPage` (`oauth_handlers.go:285-288`). |
+| **Post-first-signin passkey grant** | `internal/api/auth_handlers.go:463-561`, `internal/store/store.go:1255-1326` | On fresh native-callback `totp`/`push` sign-in meeting §2.5 rules, atomically insert one normal 5-min `step_up_tokens` row scoped strictly to `POST /api/user/mfa/webauthn/register/finish` and return `enrollStepUpToken` in `LoginResponse` (`Cache-Control: no-store`). |
+| **Anchor issuance, verify & revocation** | `internal/store/mobile_anchors.go`, `internal/api/mobile_anchor_handlers.go`, `internal/oauth/oauth.go:718-749`, `internal/api/server.go` | Manage `kyidentity_device_anchor` HttpOnly cookie on native callbacks; emit `mobile_anchor` claim in ID token; mount `POST /api/suite/mobile-anchor/verify` (confidential client Basic Auth, multi-tenant only, calls `EnsureClientSession`); revoke user's anchors inside `revokeSessionGrantsTx` / `RevokeAllSessions` / disable / password change / MFA reset. |
+| **Web UI (`id.krotri.app`)** | `web/src/components/LoginView.tsx`, new `web/src/components/PasskeyOffer.tsx`, `web/src/hostedPasskey.ts`, `web/src/webauthn.ts` | Passkey-first card when `nativeCallback && hostedPasskey && isPasskeySupported()`, auto-trigger on mount with silent dismissal handling, *"Continue with passkey"* / *"Use password instead"* / *"Switch account"* controls, post-signin `PasskeyOffer` card using `enrollStepUpToken`, rebuild committed `web/dist` with CI's pinned Node version. |
+
+### 6.2 App Servers (Chat, Notes, Mail, Drive)
+
+Every app server builds cleanly on top of its Wave 3 native OIDC PR and its hosted session-ceiling PR (`14 d idle / 30 d max`), adding five uniform capabilities:
+
+1. Accept optional `login_hint` (syntactically validated, no DB lookup) and `mode: "reauth"` (omitting `keyring_pk`) on `POST <native-start-route>`.
+2. Parse `claims.MobileAnchor` on `POST <native-exchange-route>`, clamp `hard_expires_at = min(now + 30d, anchor.hard_cap_at)` and `idle_expires_at = min(now + 14d, hard_expires_at)`, persist `(anchor_id, anchor_gen)`, and return `{ hard_expires_at, idle_expires_at, server_now, login_hint, anchor_bound }` (suppressing `keyring_binding` / first-write allowances when `mode == "reauth"`).
+3. Expose `{ hard_expires_at, idle_expires_at, server_now, anchor_bound }` on the foreground device-authenticated status route.
+4. Add `POST <anchor-renew-route>` calling KyIdentity `POST /api/suite/mobile-anchor/verify`, enforcing non-revocation, `warm_until` (≤ 8 h) on expired credentials, atomic secret rotation, and 100-day `rotated` tombstones with family-revoking reuse detection.
+5. Keep self-hosted / single-tenant mode returning `404` on all new routes with zero changes to single-tenant behavior.
+
+| App Server | Migration / State Addition | Foreground Status Route | Anchor-Renew Route | App-Specific Safety Constraint |
+|---|---|---|---|---|
+| **`KyMessages-Native`** | Next migration: `sessions.anchor_id`, `sessions.anchor_gen`, `session_revocations.kind` (`revoked` vs `rotated`, `successor_session_id`) | Existing `GET /api/auth/me` (add `native_session` object for hosted `kyn_` Bearer) | `POST /api/sso/kyidentity/native/anchor-renew` (`Bearer kyn_`) | Set `auth_time = anchor.auth_at` (never `now`) so `anchor-renew` never spoofs `e2eeFresh` on `PUT /api/v1/keys/master`. |
+| **`KyNotes-server`** | Next SQLite+PG migration: `devices.anchor_id`, `devices.anchor_gen`, `rotated_device_secrets(secret_hash, device_id, expires_at)` (100 d) | New `GET /api/v1/devices/self/session` (`RequireDevice`, `no-store`) | `POST /api/v1/auth/native/oidc/anchor-renew` (`X-Kynotes-Device-Id/Secret`) | `mode: "reauth"` never grants `sso_device_key_setup` (insert-only `PUT /api/v1/me/identity` still requires `#kh=` + `delivered`). `resolveSession` stays strictly cookie-only. |
+| **`KyPost-Server`** | Extend `state.NativeDevice` (`AnchorID`, `AnchorGen`) + separate `RotatedNativeSecrets` 100 d list (preserving live-only `NativeDevices` readers) | New `GET /api/auth/native/session` (`withMailAuth`, `no-store`) | `POST /api/auth/native/oidc/anchor-renew` (`X-Kypost-Device-Id/Secret`) | `mode: "reauth"` mints no `kyp_setup_…` token and grants no `InitialKeyUntil`. `GET /api/auth/me` stays cookie-only (`withSelfAuth`). |
+| **`kydrive-server`** | Drive schema (`schema.go` + `schema_postgres.go`): `drive_devices.anchor_id`, `anchor_gen`, `drive_rotated_tokens(token_hash, device_id, expires_at)` (100 d) | Existing `GET /api/vault/account` (`vaultDevice`, `internal/api/vault.go:172`) | `POST /api/sso/kysignon/native/anchor-renew` (`Bearer kyd_` + `KyDrive-Signature`) | Both `mode: "reauth"` exchange and `anchor-renew` require valid **`KyDrive-Signature`** from the existing non-revoked `vault-android` `DeviceSigningKey`, preserving `delivered`-only first mint (`MintNativeDevice`). |
+
+---
+
+## 7. Android Changes Per App
+
+All four Android apps follow the exact Wave 3 `KeyringLifecycle` + `KeyringProtocol` architecture established in `KyNotes-for-Android` (`bc1fdaf`) and `KyMessages-for-Android` (`29a37a1`).
+
+### 7.1 Shared Pattern Across All Four Apps
+
+1. **Session expiry metadata store (encrypted alongside session credentials in `noBackupFilesDir`):**
+   - Store `hardExpiresAtMs`, `idleExpiresAtMs`, `serverNowMs`, `syncedElapsedMs`, `syncedWallMs`, `loginHint`, `anchorBound`, and `bannerSnoozedUntilMs` (keyed by `(origin, hardExpiresAtMs)`).
+   - Wipe completely on Tier 1 revocation or explicit sign-out; keep `loginHint` and cached subkey on Tier 3 `session_expired`.
+2. **Foreground pre-expiry sync & silent anchor renewal (`KeyringLifecycle`):**
+   - On foreground resume (throttled to 1/hour normally; immediate when `remainingMs <= 5 days`):
+     - If `remainingMs <= 5 days && anchorBound`, call `POST <anchor-renew-route>` once (or inspect foreground status route first).
+     - On `200 OK`: atomically persist rotated credential + updated `hardExpiresAtMs` (`fsync` + rename) before replacing in-memory token; clear any banner state.
+     - On `401 session_revoked` / `device_revoked`: immediately escalate to **Tier 1 wipe**.
+     - On `409 anchor_not_advanced` or transient error: keep current credential and evaluate banner visibility.
+3. **Tier 3 auto-recovery before Custom Tabs:**
+   - When any API call returns explicit `401 session_expired` / `device_expired` (Tier 3) and `anchorBound == true`, `KeyringLifecycle` attempts **one** automatic `POST <anchor-renew-route>` before surfacing the Tier 3 re-auth screen.
+   - If App 1 re-signed in within the last 8 hours, `anchor-renew` succeeds in ~150–300 ms and transparently retries the failed foreground load—the user never sees an expiry screen!
+   - If `anchor-renew` returns `401 session_expired` (anchor not warm / not advanced), show the Tier 3 **"Sign in again"** screen with keys and local data intact.
+4. **Session-only `mode: "reauth"` Custom Tab flow:**
+   - When the user taps **"Sign in again now"** (banner) or **"Sign in again"** (Tier 3 screen) AND `vault.hasValidSubkey()` is true:
+     - Call `POST <native-start-route>` with `{ code_challenge, code_challenge_method: "S256", mode: "reauth", login_hint }` (no X-Wing seed generated).
+     - Validate `authorize_url` in `KeyringProtocol.assertNativeAuthorizeUrl` (verifying `login_hint` matches sent value, `keyring_pk` absent, exact issuer origin, exact App Link `redirect_uri`, `S256`, no `prompt=none`).
+     - Open the same cert-pinned allow-listed Custom Tabs browser (`androidx.browser:browser`).
+     - On verified App Link callback: verify `sameAccount` on `/native/exchange` response; if same account, persist rotated credential + new `hardExpiresAtMs` and keep Keystore subkey; if different account, execute **Tier 1 wipe** and start full Wave 3 `#kh=` flow.
+5. **Pre-expiry banner & Settings shortcut:**
+   - Non-blocking inline banner on the main screen with exact copy from §3.3 (24 h snooze on Days 25–29; persistent on final 24 h).
+   - Settings row (*"Passkey sign-in"*) launching `https://id.krotri.app/settings#security` in the allow-listed Custom Tabs browser.
+
+### 7.2 Per-App Touchpoints
+
+| Android Repo | Key Touchpoints | App-Specific Notes |
+|---|---|---|
+| **`KyMessages-for-Android`** (`29a37a1`) | `core/keyring/KeyringProtocol.kt`, `core/keyring/lifecycle/KeyringLifecycle.kt`, `core/AuthApi.kt`, main chat list UI, `SettingsScreen` | Keep `UnreadPollJobService.kt` non-unlocked-required credential cleanly rotated atomically on `anchor-renew`; preserve `fresh: true` (`prompt=login&max_age=0`) on `403 reauthentication_required` for master-key reset. |
+| **`KyNotes-for-Android`** (`bc1fdaf`) | `core/keyring/KeyringProtocol.kt`, `core/keyring/lifecycle/KeyringLifecycle.kt`, `keyring/NotesKeyringAdapters.kt`, `ui/AppShell.kt`, Settings | `NotesKeyringAdapters.kt` wires `GET /api/v1/devices/self/session` and `POST /api/v1/auth/native/oidc/anchor-renew`; never invoke `/api/v1/sync/pending` before `Ready`. |
+| **`KyPost-for-Android`** (`975bc0fb`, post-Wave-3 `3b`) | Wave 3 keyring coordinator, `SecurePairingStore`, inbox top banner, Settings | Keep Custom Tabs launched with `FLAG_ACTIVITY_NEW_TASK` (outside KyPost's `FLAG_SECURE` mail task, per Wave 3 §9.2 & `SECURITY.md:194-200`). `EnrollmentVault` biometric/credential gate on the PGP key remains untouched on `mode: "reauth"` / `anchor-renew`. |
+| **`KyDrive-for-Android`** (`4149cf1`, post-Wave-3 `4b`) | Wave 3 keyring coordinator, `DeviceSigningKey.kt`, `Session.kt`, `core/Api.kt`, root drive banner, Settings | Sign both `mode: "reauth"` exchange and `POST /api/sso/kysignon/native/anchor-renew` with TEE `DeviceSigningKey` (`KyDrive-Signature`). |
+
+---
+
+## 8. Pillar 4: Krotri Auth as a Sign-In Broker
+
+> **After launch: separate spec and council. No build plan.**  
+> This section is a directional design sketch only. Nothing below is scheduled for launch, no code or schema changes are authorized by this document, and Krotri Auth (`KyAuth-android`) remains strictly optional (owner decision, 4 Dec 2026) so Custom Tabs + passkey remains the universal path.
+
+### 8.1 Existing Foundation & Why It Cannot Be Used As-Is
+
+`KyAuth-android@30f10f1` (`org.kysecurity.authenticator`) already ships:
+- `signon/TrustedConsumers.kt` (signing-cert-pinned allow-list checked via `AccountManager.KEY_CALLER_UID` / `Binder.getCallingUid()`)
+- `signon/KyIdentityAuthenticator.kt` (`AbstractAccountAuthenticator` with `customTokens = true`, `ORIGIN_OPTION`, `CNF_OPTION` key-thumbprint binding)
+- `signon/DeviceAssertion.kt` + `signon/TokenClient.kt` signing RFC 7523 `jwt-bearer` assertions exchanged at KyIdentity `POST /oauth/token` (`internal/api/oauth_handlers.go:293-325`, `internal/oauth/device_assertion.go:251-375`).
+
+Two launch invariants prevent reusing `device_assertion.go` directly today:
+1. `device_assertion.go` emits single-factor `acr = "urn:kysignon:acr:device"` (`internal/oauth/authentication_request.go:17`), which does **not** satisfy hosted Krotri's mandatory two-factor rule (#425) unless gated by a live hardware-backed biometric/credential UV check on the device key.
+2. Krotri Auth **never holds the SRK or any app E2EE subkey** (`docs/KEYRING.md:9-10`, Wave 3 §Scope). A future Krotri Auth broker therefore handles **Tier 3 session renewal only** (when the calling app already holds its Keystore-wrapped subkey); initial `#kh=` SRK unwrap remains in `id.krotri.app` Custom Tabs.
+
+### 8.2 Sketch: Verified App-to-App Intents
+
+- A calling Krotri app detects installed Krotri Auth by pinned `(packageName = "org.kysecurity.authenticator", signingCertSha256)` and invokes a dedicated explicit Activity / bound `AccountManager.getAuthToken` (`customTokens = true`) request carrying `{ origin, cnf_jkt (calling app's ephemeral or TEE key thumbprint), nonce, mode: "tier3_reauth" }`.
+- Krotri Auth resolves the caller UID via `Binder.getCallingUid()` / `KEY_CALLER_UID` and verifies `(packageName, signingCertSha256)` against `TrustedConsumers.kt` (failing closed if `hasMultipleSigners()` unless every signer is pinned).
+- **1:1 caller-to-client binding:** Krotri Auth derives `target_client_id` strictly from its pinned `packageName → client_id` map (`org.kysecurity.notes → kynotes`, `org.kysecurity.messages → kymessages`, `org.kysecurity.mail → kypost`, `org.kysecurity.drive → kydrive`)—never trusting a caller-supplied `client_id`.
+
+### 8.3 Sketch: Per-App Token Issuance
+
+- Krotri Auth prompts Android `BiometricPrompt` (`BIOMETRIC_STRONG or DEVICE_CREDENTIAL`) unlocking a dedicated auth-bound StrongBox/TEE signing key (`setUserAuthenticationRequired(true)`, per-use auth `timeout = 0`), proving live user verification + hardware device possession in one tap.
+- Krotri Auth signs an RFC 7523 assertion containing `{ sub, device_id, uv_at, target_client_id, cnf_jkt, nonce }` and posts it to a new KyIdentity broker endpoint (to be designed in the separate spec).
+- KyIdentity verifies the paired `native_devices` key, `uv_at` freshness, active org/user status, and `ClientAccessAllowed(sub, target_client_id)`, and returns a **single-use, 60-second, `aud = target_client_id`, `cnf_jkt`-bound authorization grant** (never a shared token across apps, never an SRK).
+- Krotri Auth returns that grant via `ActivityResult` / `AccountAuthenticatorResponse` strictly to the verified caller UID. The calling app presents the grant + proof of `cnf` key possession to its own app server's confidential exchange endpoint to mint that app's own native session (still strictly capped at **14 d idle / 30 d max**).
+- Optionally, one UV approval in Krotri Auth could also advance the phone's `mobile_sign_in_anchors` generation so apps 2–4 renew cleanly via §4.
+
+### 8.4 Sketch: Revocation
+
+- Unpairing Krotri Auth in `id.krotri.app` (or sign-out everywhere, password change, MFA reset, user disable) revokes `native_devices` and triggers back-channel logout for every app session minted under that broker device (`sso_sid` / `broker_device_id`), causing Tier 1 wipe across all four apps.
+- Revoking a single app's native device/session stays isolated to that app and never revokes Krotri Auth or the other three apps.
+
+### 8.5 Sketch: Threat Model
+
+- **Rogue app impersonating another Krotri app:** Blocked by `Binder.getCallingUid()` + signing-cert pinning + 1:1 `packageName → target_client_id` mapping; a compromised Chat binary cannot request a Mail grant.
+- **Cross-app grant replay:** Blocked by `aud = target_client_id`, single-use 60 s lifetime, and `cnf_jkt` proof-of-possession checked by the target app server.
+- **Stolen unlocked phone:** `setUserAuthenticationRequired(true)` + `BiometricPrompt` prevents silent background minting; an attacker who knows the device PIN faces the same OS-level boundary as Android passkeys (§9.1).
+- **Compromised Krotri Auth:** Holds zero SRK and zero app E2EE keys; unpairing kills broker authority and cascades back-channel logout.
+
+---
+
+## 9. Threat Model
+
+### 9.1 Stolen Unlocked Phone
+
+Honest boundary analysis (no security theatre):
+- **While the phone is unlocked and in the thief's hand (within active session):** All four apps whose `setUserAuthenticationRequired` is `false` (Chat, Notes, Drive by default per Wave 3 D1) already hold unlocked session credentials and Keystore-wrapped subkeys (`setUnlockedDeviceRequired(true)` protects against offline/locked extraction, not an already-unlocked screen). Mail's `EnrollmentVault` (`setUserAuthenticationRequired(true)`) and users who enable the Wave 3 D1 Settings toggle (*"Require device lock for encryption key"*) still gate E2EE key unwrap on biometric/PIN.
+- **When a session expires (or hits the 30-day cap) on a stolen unlocked phone:**
+  - **Thief does NOT know the device PIN/passcode:** Passkey `userVerification: 'required'` triggers Android BiometricPrompt / Keyguard. Without the owner's fingerprint/face or device PIN, the thief **cannot** complete passkey re-auth, cannot advance `mobile_sign_in_anchors`, and cannot renew any app once its session expires (or once the owner revokes remotely).
+  - **Thief DOES know the device PIN (e.g., shoulder-surfed before theft):** Android Credential Manager permits device PIN fallback for platform passkeys (`UV=1`). **Passkey re-auth does NOT stop an attacker who holds both the physical phone AND its device PIN**—they can pass `UV=1` on the phone's synced/platform passkey until the owner revokes the passkey/sessions from another device. Mitigations: (1) users who want password+TOTP protection against a PIN-knowing thief can decline passkey enrolment or use a hardware security key with a separate FIDO2 PIN; (2) signing out everywhere or revoking the passkey at `id.krotri.app` from another device immediately sets `mobile_sign_in_anchors.revoked_at`, revokes all four apps via back-channel logout, and triggers Tier 1 wipe on next network contact.
+
+### 9.2 Passkey Sync (`backup_eligible` / Cloud-Synced Passkeys)
+
+Android Credential Manager syncs platform passkeys by default to the user's chosen credential provider (Google Password Manager, Bitwarden, Proton Pass, 1Password, or Krotri Vault).
+- **Risk:** If an attacker compromises the user's third-party cloud password manager (e.g., Google account) AND obtains the recovery PIN/key for that cloud keychain, the attacker gains a synced passkey for `id.krotri.app` with `UV=1` on their own device.
+- **Blast radius & separation from E2EE data:**
+  - A stolen synced passkey lets the attacker sign in to `id.krotri.app` and obtain OIDC sessions (same as stealing both password and cloud-synced TOTP seed).
+  - **It does NOT automatically yield E2EE data on a new device** unless the user also enabled WebAuthn PRF keyring wrapping on that same synced passkey: without the trusted browser's IndexedDB device wrapper or the user's 28-character `KYR1` Emergency Kit, `/keyring-handoff` cannot unwrap the SRK (`docs/KEYRING.md`).
+  - Existing `KyIdentity-server` code already records `backup_eligible` and `backup_state` on `webauthn_credentials` (`internal/api/webauthn_handlers.go:229,237-238`) and updates `backup_state` on every assertion (`hosted_passkey.go:159`), providing full audit visibility.
+- **Launch posture:** Allow synced passkeys at launch (blocking them would break Android's default passkey UX for consumers and cause lockout on phone loss), while explicitly documenting the trade-off and tracking an optional Business-org policy (`require_device_bound_passkeys`) as post-launch work (Owner Question Q4).
+
+### 9.3 Shared Per-Device Sign-In Anchor (`mobile_sign_in_anchors`)
+
+| Threat | Attack Vector | Mitigation |
+|---|---|---|
+| **Off-device leak of one app's bearer/device secret (`S1`)** | Malware/dump leaks Chat's `kyn_` token `S1` on Day 1. Without rotation, if Alice keeps renewing Notes every month on anchor `A1`, `S1` could stay valid past 30 days. | **Mandatory atomic secret rotation on every `anchor-renew` + 100-day `rotated` tombstones with reuse detection (§4.4).** When Alice's phone renews first, `S1` dies immediately; if the attacker races and rotates `S1 → S2` first, Alice's next request with `S1` triggers immediate Tier 1 revocation of the entire session family (`S2` killed). Moreover, expired/idle-expired tokens can only renew during `now <= warm_until` (≤ 8 h). |
+| **Stolen `kyidentity_device_anchor` cookie** | Attacker copies the HttpOnly cookie off a device or backup. | Cookie is **never an auth credential** and grants zero access. Binding an app or advancing `generation` requires a full verified interactive UV-passkey or password+2FA login for the exact `(org_id, user_id)` owning that anchor. |
+| **Shared phone (Alice → Bob)** | Bob signs in on the same phone browser that holds Alice's `kyidentity_device_anchor` cookie. | KyIdentity scopes every anchor lookup to `(token_hash, org_id, user_id)`. Bob's login ignores Alice's anchor, creates a new anchor for Bob, and overwrites the cookie. Zero cross-user or cross-org leakage. |
+| **Resurrecting a single revoked app** | Alice revokes Drive on her stolen/old phone, then re-signs into Chat on the same anchor. | Every app server checks its own local `revoked_at` / revocation tombstone **before** calling KyIdentity. A Tier 1 revoked credential can **never** call `anchor-renew` (`401 device_revoked`). |
+| **Stale anchor after sign-out everywhere / disable / MFA reset** | User revokes sessions at `id.krotri.app`, then an app calls `anchor-renew` before back-channel logout lands. | KyIdentity sets `mobile_sign_in_anchors.revoked_at = now` inside the same revocation transaction, AND `POST /api/suite/mobile-anchor/verify` re-checks user active status, org active status, `ClientAccessAllowed`, and `revoked_at IS NULL`, returning `revoked: true` so the app immediately performs Tier 1 wipe. |
+| **Spoofing `e2eeFresh` on Chat** | Using `anchor-renew` to bypass Chat's `auth_time` freshness check on `PUT /api/v1/keys/master`. | `KyMessages-Native` sets `auth_time = anchor.auth_at` (never `now`) on `anchor-renew`; destructive master-key reset still requires `fresh: true` (`prompt=login&max_age=0`). |
+| **Amplification / DoS against `/api/suite/mobile-anchor/verify`** | Compromised phone spamming `anchor-renew`. | Requires authenticated (or Tier-3 verified) app credential, rate-limited `5/min` per device + per IP prefix on app server, confidential client Basic Auth + per-client rate limit on KyIdentity, and app clients only probe on foreground resume when `remaining <= 5d` or on `401 session_expired`. |
+
+### 9.4 Other Protocol Threats
+
+| Threat | Mitigation |
+|---|---|
+| **Account-existence oracle via `login_hint` or `/hosted-passkey/login/begin`** | App server `/native/start` and KyIdentity `InteractionDetails` never query the DB for `login_hint` (syntax validation + echo only). `/hosted-passkey/login/begin` always returns `{ challenge, rpId, allowCredentials: [] }` with a dummy random challenge for unknown/ineligible addresses. |
+| **`UV=0` touch-only security key bypassing #425** | `finishHostedPasskeyLogin` (`hosted_passkey.go:154`) and hosted `FinishRegistration` (`webauthn_handlers.go:212`) fail closed whenever `!UserVerified()`. |
+| **Misuse of `enrollStepUpToken`** | Single-use, 5-min `step_up_tokens` row strictly bound to `(user_id, session_id, operation = "POST /api/user/mfa/webauthn/register/finish")`, minted only after fresh `totp`/`push` native sign-in, never persisted to disk/cookie, consumed atomically by `consumeFactorStepUp`. Cannot authorize any other mutation. |
+| **Session-only `mode: "reauth"` skipping `#kh=` on account switch or Drive first mint** | Android checks `sameAccount` (`issuer`, `org_id`, `user_id`) against cached subkey AAD before accepting a `mode: "reauth"` response; any mismatch triggers immediate Tier 1 wipe + full Wave 3 `#kh=` flow. `mode: "reauth"` never grants Notes/Mail first-write allowances and requires existing TEE `KyDrive-Signature` on Drive. |
+
+---
+
+## 10. Test Plan & Mandatory Revert Proofs
+
+### 10.1 Test Layers
+
+1. **KyIdentity Go tests (SQLite + PostgreSQL 17, `-race`):**
+   - Passkey eligibility for OPAQUE-password hosted users (`role='user'`, customer org), refusal for `role='admin'`, `password_change_required`, suspended org, disallowed `allowed_mask`, `UV=0` assertion, `userHandle` mismatch, and single-tenant `404`.
+   - Anti-enumeration parity on `/api/auth/hosted-passkey/login/begin` (unknown address, password-only without passkey, eligible user with passkey → identical response shape, empty `allowCredentials`).
+   - `login_hint` validation & `InteractionDetails` echo (no DB query), `enrollStepUpToken` strict operation/session/factor scoping.
+   - `mobile_sign_in_anchors` lifecycle: creation, generation increment ONLY on fresh interactive login (not warm session), cross-user cookie isolation, 20-anchor cap, `POST /api/suite/mobile-anchor/verify` (active, unchanged, revoked, access-denied, export-only refused, single-tenant `404`), atomic revocation on sign-out-everywhere / disable / password change / MFA reset.
+2. **KyIdentity Vitest tests (`web/src/`):**
+   - `LoginView`: passkey-first mount with `loginHint`, silent dismissal fallback to button + password form, *"Switch account"* clearing hint, `PasskeyOffer` shown only when `enrollStepUpToken` present and not dismissed, `enrollStepUpToken` cleared in `finally`.
+3. **App server Go tests (SQLite + PostgreSQL 17 across Chat, Notes, Mail, Drive):**
+   - `mode: "reauth"` + `login_hint` validation, `hard_expires_at` / `idle_expires_at` / `server_now` responses on exchange and foreground status routes, `anchor-renew` rotation + `rotated` reuse-detection family revocation, `warm_until` (≤ 8 h) enforcement on expired credentials, non-resurrection of Tier 1 revoked credentials, Chat `auth_time = anchor.auth_at`, Drive `KyDrive-Signature` check, single-tenant golden tests unchanged.
+4. **Android JVM unit tests (all 4 repos):**
+   - `KeyringProtocol.assertNativeAuthorizeUrl` with `login_hint` & `mode: "reauth"`, clock-skew monotonic countdown (`elapsedRealtime` + reboot fallback), banner trigger/snooze state machine, pre-banner anchor sync, Tier 3 auto-try `anchor-renew` → transparent recovery vs fallback to passkey-first Custom Tab, account-switch mismatch → Tier 1 wipe + full `#kh=`.
+5. **Real-device verification matrix (Moto G Play 2024 API 34 + CI emulator API 37 — currently UNVERIFIED, required before production rollout):**
+   - Auto-trigger `navigator.credentials.get()` vs 1-tap button on page load across Chrome 158, Firefox 147, and all other Wave 3 allow-listed Custom Tabs browsers.
+   - Passkey creation (`navigator.credentials.create` with `residentKey: 'required'`, `userVerification: 'required'`) inside Custom Tabs across Android Credential Manager providers (Google Password Manager, Bitwarden/KeePassDX).
+   - End-to-end 2-app staging flow (Chat + Notes on same Moto device): Tier 3 expiry on both → passkey re-sign-in in Chat (~3–5 s) → open Notes → silent `anchor-renew` with 0 taps and 0 banners.
+
+### 10.2 Mandatory RED → GREEN Revert Proofs
+
+Every implementation PR must record a RED → GREEN revert proof (reverting the single guard fails the test; restoring passes) for each property it owns:
+
+| # | Safety Property / Guard | Repo(s) | Automated Proof |
+|---|---|---|---|
+| 1 | **`UV=0` passkey refusal (#425)** | `KyIdentity-server` | `TestHostedPasskeyRequiresUV`: assertion with `UV=0` (and hosted registration with `UV=0`) returns `401 invalid_credential` and mints no session. |
+| 2 | **Org policy `allowed_mask` & `password_change_required` gate** | `KyIdentity-server` | `TestHostedPasskeyRespectsPolicyAndForcedReset`: passkey login refused when WebAuthn bit `4` is cleared in `allowed_mask`, when `password_change_required=true`, or for `role='admin'`. |
+| 3 | **`/begin` & `login_hint` anti-enumeration** | `KyIdentity-server`, all 4 app servers | `TestPasskeyBeginAndLoginHintNoOracle`: unknown address, user without passkey, and user with passkey yield identical HTTP 200 `{allowCredentials: []}` shape; `/native/start` makes zero user-table reads. |
+| 4 | **`enrollStepUpToken` strict scoping** | `KyIdentity-server` | `TestEnrollStepUpTokenScopedOnlyToPasskeyRegister`: token minted on fresh `totp`/`push` native login works once on `POST /api/user/mfa/webauthn/register/finish`, is rejected (`403`) on `DELETE /api/user/mfa/webauthn/{id}`, TOTP enable, keyring write, and password change, and is never minted on `recovery` or warm-session reuse. |
+| 5 | **Anchor never advances without fresh interactive login** | `KyIdentity-server` | `TestMobileAnchorNotExtendedByWarmSession`: warm-session OIDC authorize reuses existing `generation` and `hard_cap_at` unchanged; `hard_cap_at` never exceeds `auth_at + 30d`. |
+| 6 | **Cross-user phone anchor isolation** | `KyIdentity-server` | `TestMobileAnchorCrossUserIsolated`: User B signing in with User A's `kyidentity_device_anchor` cookie gets a new anchor and never sees or extends User A's anchor. |
+| 7 | **Anchor revocation cascade** | `KyIdentity-server` | `TestMobileAnchorRevokedOnLogoutDisableReset`: sign-out everywhere, password change, disable, and MFA reset stamp `revoked_at` and make `/api/suite/mobile-anchor/verify` answer `{active: false, revoked: true}`. |
+| 8 | **Mandatory secret rotation & reuse family revocation** | All 4 app servers | `TestAnchorRenewRotatesAndRevokesOnReuse`: successful `anchor-renew` invalidates old secret; replaying the old `rotated` secret revokes the live successor family and returns `401 session_revoked`/`device_revoked`. |
+| 9 | **Expired/idle credential requires `≤ 8 h` warm anchor** | All 4 app servers | `TestAnchorRenewRefusesColdExpiredCredential`: an idle-expired (> 14 d) or cap-expired (> 30 d) credential succeeds when `now <= warm_until` and fails (`401 session_expired`) when `now > warm_until`. |
+| 10 | **Tier 1 revoked credential never resurrected by anchor** | All 4 app servers | `TestAnchorRenewRefusesRevokedDevice`: a locally revoked credential returns `401 device_revoked`/`session_revoked` even when the anchor advanced. |
+| 11 | **No first-write / Drive mint bypass on `mode: "reauth"`, Chat `auth_time` preserved** | Notes, Mail, Drive, Chat servers | `TestReauthModeGrantsNoFirstWriteOrUnsignedDrive`: `mode: "reauth"` grants no Notes/Mail setup allowance, refuses unsigned Drive reauth, and Chat `anchor-renew` preserves `auth_time = anchor.auth_at`. |
+| 12 | **Android account-switch fail-closed & single-tenant parity** | All 4 Android apps + all 5 servers | Android: `mode: "reauth"` returning a different `(org_id, user_id)` executes Tier 1 wipe + full `#kh=` restart. Servers: all new routes return `404` in single-tenant mode and golden tests stay green. |
+
+---
+
+## 11. Work Items & Size Estimates (Launch Only)
+
+Pillar 4 (Krotri Auth broker) is intentionally excluded from this build plan (§8). Each repo's PR branches directly from its default branch (after Wave 3 and session-ceiling PRs land in that repo; zero deep cross-PR stacks).
+
+| # | Repo | Scope | Estimate | Dependencies |
+|---|---|---|---|---|
+| **F1** | `KyIdentity-server` | Migration v44 (`mobile_sign_in_anchors`, `authorization_codes.anchor_*`), generalized hosted UV passkey login + `UV=1` registration default, `login_hint` + `nativeCallback` on authorize/interaction, `enrollStepUpToken`, `kyidentity_device_anchor` cookie + `mobile_anchor` ID token claim + `POST /api/suite/mobile-anchor/verify` + revocation cascade, `LoginView` passkey-first UI + `PasskeyOffer` + Node dist rebuild, full SQLite/PG/Vitest tests & revert proofs 1–7. | **~1,100 LOC, 2–2.5 days** | Hosted session-ceiling PR (`sedge-three`) |
+| **F2a** | `KyMessages-Native` | `login_hint` + `mode: "reauth"` on `/native/start` & `/native/exchange`, `hard_expires_at`/`idle_expires_at`/`server_now` on exchange & `GET /api/auth/me`, `anchor_id`/`anchor_gen` migration, `POST /api/sso/kyidentity/native/anchor-renew` (rotation + reuse detection + `auth_time = anchor.auth_at`), revert proofs 3, 8–12. | **~450 LOC, 1 day** | Chat session-ceiling PR (`bryony-two`), F1 wire contract |
+| **F2b** | `KyMessages-for-Android` | Expiry metadata + monotonic countdown, quiet pre-expiry banner (copy §3.3 + 24 h snooze), foreground & Tier-3 `anchor-renew` atomic swap, `mode: "reauth"` + `login_hint` flow, account-switch Tier 1 guard, Settings passkey link, JUnit + Moto device verification. | **~650 LOC, 1–1.5 days** | F2a + F1 on staging |
+| **F3a** | `KyNotes-server` | `login_hint` + `mode: "reauth"` on `/native/oidc/start` & `exchange`, `hard_expires_at`/`idle_expires_at`/`server_now` on exchange & new `GET /api/v1/devices/self/session`, SQLite+PG migration (`anchor_id`, `anchor_gen`, `rotated_device_secrets`), `POST /api/v1/auth/native/oidc/anchor-renew`, revert proofs 3, 8–12. | **~500 LOC, 1 day** | Notes session-ceiling PR (`yarrow-three`), F1 wire contract |
+| **F3b** | `KyNotes-for-Android` | Same shared Android pattern wired into `NotesKeyringAdapters.kt`, `KeyringLifecycle.kt`, `AppShell.kt` banner, Settings passkey link, JUnit + Moto 2-app (Chat + Notes) anchor verification. | **~600 LOC, 1 day** | Wave 3 Notes #15 + F3a |
+| **F4a** | `KyPost-Server` | `login_hint` + `mode: "reauth"` on `/api/auth/native/oidc/start` & `exchange`, `hard_expires_at`/`idle_expires_at`/`server_now` on exchange & new `GET /api/auth/native/session` (`withMailAuth`), `NativeDevice` anchor fields + `RotatedNativeSecrets` 100 d list, `POST /api/auth/native/oidc/anchor-renew`, revert proofs 3, 8–12. | **~500 LOC, 1 day** | Wave 3 Mail `3a` + Mail session-ceiling PR (`teasel-three`) |
+| **F4b** | `KyPost-for-Android` | Same shared Android pattern preserving `FLAG_ACTIVITY_NEW_TASK` + `EnrollmentVault` biometric gate, inbox banner, Settings passkey link, JUnit + Moto check. | **~600 LOC, 1 day** | Wave 3 Mail `3b` + F4a |
+| **F5a** | `kydrive-server` | `login_hint` + `mode: "reauth"` (requiring existing `KyDrive-Signature`) on `/api/sso/kysignon/native/start` & `exchange`, `hard_expires_at`/`idle_expires_at`/`server_now` on exchange & `GET /api/vault/account`, drive schema anchor fields + `drive_rotated_tokens`, `POST /api/sso/kysignon/native/anchor-renew` (`Bearer kyd_` + `KyDrive-Signature`), revert proofs 3, 8–12. | **~500 LOC, 1 day** | Wave 3 Drive `4a` + Drive session-ceiling PR (`vetch-two`) |
+| **F5b** | `KyDrive-for-Android` | Same shared Android pattern signing `reauth` and `anchor-renew` with TEE `DeviceSigningKey`, root banner, Settings passkey link, JUnit tests. | **~500 LOC, 0.5–1 day** | Wave 3 Drive `4b` + F5a |
+| **Total** | **9 PRs (5 server + 4 Android)** | **Launch Pillars 1–3 (Pillar 4 excluded)** | **~5,400 LOC, 9.5–11 worker-days** | — |
+
+---
+
+## 12. Open Owner Questions
+
+1. **Q1 — Generalize hosted UV passkey login to all hosted `role='user'` accounts (not just passwordless-signup accounts) and require `UV=1` + `residentKey='required'` on newly enrolled hosted passkeys?**
+   - **Recommendation: Yes.** Without this, existing OPAQUE-password Krotri accounts cannot use passkey-first mobile re-auth even after enrolling a passkey. Dedicated `role='admin'` accounts remain on password + 2FA, `password_change_required` is still enforced, and `UV=0` assertions remain strictly refused.
+2. **Q2 — For still-live, non-idle-expired apps (e.g., Days 26–30), should `anchor-renew` run whenever `anchor.generation` advanced, or strictly only within the `≤ 8 h` `warm_until` window?**
+   - **Recommendation: Allow still-live apps to rotate whenever `anchor.generation` advanced, while strictly requiring `now <= warm_until` (≤ 8 h) for any idle-expired or cap-expired credential.** This guarantees a user who re-signs into Chat on Day 28 and opens Drive on Day 30 still signs in truly once per month, while keeping every credential strictly rotated with reuse revocation and never reviving idle-expired apps after 8 hours. *(Stricter alternative: require `now <= warm_until` for live apps too, trading an occasional 3-second passkey tap on apps not opened that day for a hard 8-hour ceiling on all anchor rotations.)*
+3. **Q3 — Pre-expiry warning banner lead time and snooze rule?**
+   - **Recommendation: Show starting at `≤ 5 days` before `hard_expires_at`, with a 24-hour "Later" snooze on Days 25–29 and a persistent non-blocking inline banner on the final 24 hours.** Five days gives weekday/weekend flexibility without feeling naggy; 24-hour snooze keeps it quiet while ensuring it never interrupts mid-task.
+4. **Q4 — Accept cloud-synced passkeys (`backup_eligible = true`, e.g., Google Password Manager / Bitwarden / Krotri Vault) for hosted passkey-first sign-in at launch?**
+   - **Recommendation: Yes at launch** (recording `backup_eligible`/`backup_state` in audit logs), and add an optional Business-org policy (`require_device_bound_passkeys`) post-launch. Blocking synced passkeys at launch would break Android's default passkey flow and risk account lockout on lost phones; E2EE SRK custody (`KYR1`) stays separate from passkey sync.
+5. **Q5 — Use session-only `mode: "reauth"` (omitting `keyring_pk`) when the Android app already holds a healthy Keystore-wrapped subkey?**
+   - **Recommendation: Yes.** It eliminates surprise `KYR1` Emergency Kit prompts if the user cleared Chrome site data or switched Custom Tabs browsers while keeping `sameAccount` fail-closed (account mismatch triggers Tier 1 wipe + full `#kh=`) and requiring existing `KyDrive-Signature` on Drive.
+
+---
+
+## Trust boundary
+
+*Written by the spec agent as a design-time boundary statement; no human review has occurred yet.*
+
+- **What this design trusts:**
+  1. `KyIdentity-server` (`https://id.krotri.app`) and its TLS-pinned allow-listed Custom Tabs browser session for WebAuthn verification (`UV=1`, origin/RPID binding), `#425` policy enforcement (`mfa_session_access`, `enrolled_factors`), `mobile_sign_in_anchors` state, and confidential-client verification on `POST /api/suite/mobile-anchor/verify`.
+  2. Verified `https://` Android App Links (`DOMAIN_STATE_VERIFIED` + `isLinkHandlingAllowed()` against cert-pinned `/.well-known/assetlinks.json`) and PKCE `S256` for returning OIDC `code`s to the exact signed Krotri APK.
+  3. Android Keystore (StrongBox/TEE, `setUnlockedDeviceRequired(true)`) for holding each app's cached 32-byte subkey and Drive's `DeviceSigningKey`, and Android Credential Manager / Keyguard for enforcing local biometric/PIN user verification (`UV=1`).
+  4. Each confidential app server for authenticating its own native credentials in constant time, enforcing 100-day revocation and rotation tombstones, and honouring KyIdentity's `hard_cap_at` and `warm_until` ceilings.
+- **What this design must never allow:**
+  1. Creating a hosted session from a `UV=0` passkey assertion, a `password_change_required` account, a `role='admin'` account via hosted passkey login, or an org/group whose `allowed_mask` excludes WebAuthn (`bit 4`).
+  2. Treating `kyidentity_device_anchor` or `login_hint` as an authentication credential or an unauthenticated account-existence oracle.
+  3. Extending any native session's `hard_expires_at` past `anchor.auth_at + 30d`, extending an anchor without a fresh interactive MFA/UV-passkey login, reviving a Tier 1 revoked device/session via `anchor-renew`, or reviving an idle-expired/cap-expired credential past `warm_until` (8 h).
+  4. Keeping an old credential secret valid after `anchor-renew` or failing to revoke the successor session family upon reuse of a `rotated` secret.
+  5. Allowing `mode: "reauth"` to grant Notes/Mail first-write key-setup allowances, mint a new Drive device without `delivered` / `KyDrive-Signature`, spoof Chat `e2eeFresh` (`auth_time`), or retain a previous account's Keystore subkey when `(org_id, user_id)` changes.
+  6. Spending `enrollStepUpToken` on any route other than `POST /api/user/mfa/webauthn/register/finish`, or minting it from a recovery-code or warm-session login.
+  7. Sharing E2EE subkeys, session secrets, or SRK custody across apps, or altering single-tenant / self-hosted behaviour.
+- **Tests that must fail if any boundary above breaks:**
+  - Every boundary above is pinned to a mandatory RED → GREEN revert proof in §10.2 (tests #1–#12: `TestHostedPasskeyRequiresUV`, `TestHostedPasskeyRespectsPolicyAndForcedReset`, `TestPasskeyBeginAndLoginHintNoOracle`, `TestEnrollStepUpTokenScopedOnlyToPasskeyRegister`, `TestMobileAnchorNotExtendedByWarmSession`, `TestMobileAnchorCrossUserIsolated`, `TestMobileAnchorRevokedOnLogoutDisableReset`, `TestAnchorRenewRotatesAndRevokesOnReuse`, `TestAnchorRenewRefusesColdExpiredCredential`, `TestAnchorRenewRefusesRevokedDevice`, `TestReauthModeGrantsNoFirstWriteOrUnsignedDrive`, plus Android account-switch Tier 1 and single-tenant `404` parity tests).
