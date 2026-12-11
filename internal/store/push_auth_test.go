@@ -219,3 +219,24 @@ func TestClearKeylessTargetSparesARefreshedEndpoint(t *testing.T) {
 		t.Fatalf("refreshed endpoint cleared: %+v", got)
 	}
 }
+
+// Pairing the same device again keeps the stored row's id; the secret must open under it.
+func TestPushAuthSurvivesRepairingThroughAPairingToken(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	livePairingTokens(t, s, u.ID, "pin", "pin2")
+	first, m := pairingDevice(u.ID, "key-1")
+	first.PushAuth = plainAuth
+	if ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+"pin", first, m, pairingAudit("p1")); err != nil || !ok {
+		t.Fatalf("pair %v %v", ok, err)
+	}
+	again, m2 := pairingDevice(u.ID, "key-2")
+	again.ID, again.PushAuth = "a-new-id", "cmVwYWlyZWQ"
+	if ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+"pin2", again, m2, pairingAudit("p2")); err != nil || !ok {
+		t.Fatalf("re-pair %v %v", ok, err)
+	}
+	got, err := s.GetNativeDevice(first.ID)
+	if err != nil || got == nil || got.PushAuth != "cmVwYWlyZWQ" {
+		t.Fatalf("after re-pair: %+v, %v", got, err)
+	}
+}

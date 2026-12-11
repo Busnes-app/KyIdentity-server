@@ -1918,16 +1918,27 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 	if err != nil {
 		return false, err
 	}
-	sealedAuth, err := s.sealPushAuthTx(tx, dev)
+	sealedAuth, err := s.sealPushAuth(dev.ID, dev.PushAuth)
 	if err != nil {
 		return false, err
 	}
+	var storedID string
 	// RETURNING: on re-pairing the conflict keeps the stored row's id and created_at.
 	if err := tx.QueryRow(nativeDeviceUpsert+`
 		RETURNING id, created_at
-	`, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt).Scan(&dev.ID, &dev.CreatedAt); err != nil {
+	`, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt).Scan(&storedID, &dev.CreatedAt); err != nil {
 		return false, err
 	}
+	if storedID != dev.ID && dev.PushAuth != "" { // re-pair: the row keeps its id, so reseal under it
+		resealed, err := s.sealPushAuth(storedID, dev.PushAuth)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`UPDATE native_devices SET push_auth = ? WHERE id = ?`, resealed, storedID); err != nil {
+			return false, err
+		}
+	}
+	dev.ID = storedID
 
 	method.CreatedAt = now
 	if _, err := tx.Exec(`
@@ -2027,11 +2038,24 @@ func (s *Store) UpsertNativeDevice(dev *NativeDevice) error {
 	if err != nil {
 		return err
 	}
-	sealedAuth, err := s.sealPushAuthTx(s.db, dev)
+	sealedAuth, err := s.sealPushAuth(dev.ID, dev.PushAuth)
 	if err != nil {
 		return err
 	}
-	return s.changeEnrollmentDevice(dev.UserID, nil, nativeDeviceUpsert, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt)
+	// A re-pair keeps the stored row's id: reseal under it in the same transaction.
+	reseal := func(tx *sql.Tx) error {
+		var id string
+		if err := tx.QueryRow(`SELECT id FROM native_devices WHERE user_id = ? AND device_identifier = ?`, dev.UserID, dev.DeviceIdentifier).Scan(&id); err != nil || id == dev.ID {
+			return err
+		}
+		resealed, err := s.sealPushAuth(id, dev.PushAuth)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE native_devices SET push_auth = ? WHERE id = ?`, nullIfEmpty(resealed), id)
+		return err
+	}
+	return s.changeEnrollmentDeviceTx(dev.UserID, nil, reseal, nativeDeviceUpsert, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt)
 }
 
 func (s *Store) ListUserNativeDevices(userID string) ([]NativeDevice, error) {

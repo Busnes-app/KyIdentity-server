@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 
@@ -11,10 +10,6 @@ import (
 // SealPushAuthPurpose seals native_devices.push_auth (the RFC 8291 Web Push auth secret),
 // bound to the device ID.
 const SealPushAuthPurpose = "push_auth"
-
-type rowQuerier interface {
-	QueryRow(query string, args ...any) *sql.Row
-}
 
 // SealPushAuth sets the key push_auth is sealed under and seals every row still holding
 // the plaintext form. Per row and compare-and-set, so a rerun, or a crash halfway, only
@@ -63,17 +58,6 @@ func (s *Store) sealPushAuth(deviceID, plain string) (string, error) {
 		return "", errors.New("push_auth: no encryption key set, refusing to store it in the clear")
 	}
 	return crypto.Seal(s.sealKey, SealPushAuthPurpose, deviceID, []byte(plain))
-}
-
-// sealPushAuthTx seals dev's secret for the row an upsert will write: a re-pair keeps the
-// stored row's ID, not dev.ID.
-func (s *Store) sealPushAuthTx(q rowQuerier, dev *NativeDevice) (string, error) {
-	id := dev.ID
-	err := q.QueryRow(`SELECT id FROM native_devices WHERE user_id = ? AND device_identifier = ?`, dev.UserID, dev.DeviceIdentifier).Scan(&id)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	return s.sealPushAuth(id, dev.PushAuth)
 }
 
 // openPushAuth reads a stored value. Once a key is set plaintext is refused, not read
