@@ -206,6 +206,11 @@ func TestExportOnlyFreshBrowserUnlock(t *testing.T) {
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != want || got.Kind != kind || got.Sealed != sealed {
 				t.Fatalf("%s wrapper read: %d %s", kind, w.Code, w.Body.String())
 			}
+			// The same session still cannot write: adding this browser's wrapper is refused.
+			if w := p.do("POST", keyringPath+"/wrappers", map[string]any{"keyring_version": p.ring,
+				"wrapper": map[string]string{"id": uuid.NewString(), "kind": "prf", "sealed": prfSealed, "credential_id": kb64('r', 16)}}); !exportOnlyRefused(w, w.Body.String()) {
+				t.Fatalf("wrapper write: %d %s, want 403 export_only", w.Code, w.Body.String())
+			}
 			// A fresh browser cannot read the device wrapper.
 			if w := p.do("GET", keyringPath+"/wrappers/"+p.device, nil); w.Code == 200 {
 				t.Fatalf("device wrapper without its capability: %d %s", w.Code, w.Body.String())
