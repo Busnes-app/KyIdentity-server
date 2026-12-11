@@ -190,6 +190,13 @@ func main() {
 	if err := dbStore.SealLegacySecrets(cfg.EncryptionKey); err != nil {
 		log.Fatalf("Sealing legacy secrets failed, refusing to start: %v", err)
 	}
+	if err := dbStore.SealPushAuth(cfg.EncryptionKey); err != nil {
+		log.Fatalf("Sealing push auth secrets failed, refusing to start: %v", err)
+	}
+	// Rewrites an old-format platform events secret sealed; none set is fine.
+	if _, err := dbStore.PlatformEventsSecret(cfg.EncryptionKey); err != nil && !errors.Is(err, store.ErrNotFound) {
+		log.Fatalf("Sealing the platform events secret failed, refusing to start: %v", err)
+	}
 
 	// Paired systems on a shared container network need private callbacks; on a public
 	// deployment allowing them turns an attacker-chosen callback into an SSRF primitive.

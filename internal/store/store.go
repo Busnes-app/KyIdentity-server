@@ -45,6 +45,9 @@ type Store struct {
 	idle      map[*sql.DB]int
 	// path is what New was given; tests open more handles on it as replicas.
 	path string
+	// sealKey is the master key push_auth is sealed under (SetSealKey); nil refuses to
+	// store one.
+	sealKey []byte
 }
 
 var ErrLastActiveAdmin = errors.New("cannot remove the last active administrator")
@@ -1915,10 +1918,14 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 	if err != nil {
 		return false, err
 	}
+	sealedAuth, err := s.sealPushAuthTx(tx, dev)
+	if err != nil {
+		return false, err
+	}
 	// RETURNING: on re-pairing the conflict keeps the stored row's id and created_at.
 	if err := tx.QueryRow(nativeDeviceUpsert+`
 		RETURNING id, created_at
-	`, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, dev.PushAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt).Scan(&dev.ID, &dev.CreatedAt); err != nil {
+	`, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt).Scan(&dev.ID, &dev.CreatedAt); err != nil {
 		return false, err
 	}
 
@@ -2020,7 +2027,11 @@ func (s *Store) UpsertNativeDevice(dev *NativeDevice) error {
 	if err != nil {
 		return err
 	}
-	return s.changeEnrollmentDevice(dev.UserID, nil, nativeDeviceUpsert, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, dev.PushAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt)
+	sealedAuth, err := s.sealPushAuthTx(s.db, dev)
+	if err != nil {
+		return err
+	}
+	return s.changeEnrollmentDevice(dev.UserID, nil, nativeDeviceUpsert, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt)
 }
 
 func (s *Store) ListUserNativeDevices(userID string) ([]NativeDevice, error) {
@@ -2049,6 +2060,9 @@ func (s *Store) listNativeDevices(clause string, args ...any) ([]NativeDevice, e
 			return nil, err
 		}
 		if err := dev.setAttestation(attestedAt, serials); err != nil {
+			return nil, err
+		}
+		if dev.PushAuth, err = s.openPushAuth(dev.ID, dev.PushAuth); err != nil {
 			return nil, err
 		}
 		if pubKey.Valid {
@@ -2099,6 +2113,9 @@ func (s *Store) GetNativeDevice(deviceID string) (*NativeDevice, error) {
 	if err := dev.setAttestation(attestedAt, serials); err != nil {
 		return nil, err
 	}
+	if dev.PushAuth, err = s.openPushAuth(dev.ID, dev.PushAuth); err != nil {
+		return nil, err
+	}
 	if pubKey.Valid {
 		dev.PublicKey = pubKey.String
 	}
@@ -2111,6 +2128,10 @@ func (s *Store) GetNativeDevice(deviceID string) (*NativeDevice, error) {
 // UpdateNativeDevicePushToken atomically rejects duplicate or older signed refreshes and
 // commits the new push target with its audit record.
 func (s *Store) UpdateNativeDevicePushToken(deviceID, transport, pushToken, p256dh, auth string, issuedAtMS int64, seenAt time.Time, audit *AuditEvent) (bool, error) {
+	auth, err := s.sealPushAuth(deviceID, auth)
+	if err != nil {
+		return false, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
@@ -2184,10 +2205,30 @@ func (s *Store) DeleteNativeDevice(deviceID, userID string, audit *AuditEvent) e
 // ClearNativeDevicePushToken forgets the push target the provider reported gone, unless a
 // refresh already replaced any part of it (endpoint or keys).
 func (s *Store) ClearNativeDevicePushToken(stale NativeDevice) error {
-	_, err := s.db.Exec(`UPDATE native_devices SET push_token = '', push_p256dh = NULL, push_auth = NULL
-		WHERE id = ? AND user_id = ? AND push_token = ? AND COALESCE(push_p256dh, '') = ? AND COALESCE(push_auth, '') = ?`,
-		stale.ID, stale.UserID, stale.PushToken, stale.PushP256dh, stale.PushAuth)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var stored string
+	err = tx.QueryRow(`SELECT COALESCE(push_auth, '') FROM native_devices
+		WHERE id = ? AND user_id = ? AND push_token = ? AND COALESCE(push_p256dh, '') = ?`,
+		stale.ID, stale.UserID, stale.PushToken, stale.PushP256dh).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if plain, err := s.openPushAuth(stale.ID, stored); err != nil || plain != stale.PushAuth {
+		return err
+	}
+	// The stored blob is the compare-and-set: a refresh in between changes it.
+	if _, err := tx.Exec(`UPDATE native_devices SET push_token = '', push_p256dh = NULL, push_auth = NULL
+		WHERE id = ? AND COALESCE(push_auth, '') = ?`, stale.ID, stored); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {

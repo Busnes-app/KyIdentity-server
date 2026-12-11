@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -732,6 +733,7 @@ func TestRecordIssuedTokenChecksAttestedLevel(t *testing.T) {
 func TestClearPushTokenSparesARefreshedTarget(t *testing.T) {
 	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone",
 		PushTransport: PushTransportUnifiedPush, PushToken: "https://push.example.net/old", PushP256dh: "k", PushAuth: "a"}
 	if err := s.UpsertNativeDevice(dev); err != nil {
@@ -760,6 +762,7 @@ func TestClearPushTokenSparesARefreshedTarget(t *testing.T) {
 func TestClearPushTokenSparesRotatedKeys(t *testing.T) {
 	t.Parallel()
 	s, u := newStoreWithUser(t, "user")
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone",
 		PushTransport: PushTransportUnifiedPush, PushToken: "https://push.example.net/up", PushP256dh: "k", PushAuth: "a"}
 	if err := s.UpsertNativeDevice(dev); err != nil {
@@ -788,6 +791,7 @@ func TestNativeDeviceCHECKsWidenForLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := createTestUser(t, s)
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	old := strings.NewReplacer(", 'linux')", ")", ", 'ubuntupush')", ")").Replace(nativeDevicesSchema)
 	if _, err := s.db.Exec(`CREATE TEMP TABLE c AS SELECT * FROM native_devices; DROP TABLE native_devices;` + old + `INSERT INTO native_devices SELECT * FROM c; DROP TABLE c;`); err != nil {
 		t.Fatal(err)
@@ -815,6 +819,7 @@ func TestNativeDeviceCHECKsWidenForLinux(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		s.sealKey = bytes.Repeat([]byte{7}, 32)
 		got, err := s.GetNativeDevice("phone")
 		if err != nil || got.PushToken != dev.PushToken || got.PushP256dh != "k" || got.PushAuth != "a" || got.PushTokenUpdatedAtMS != 7 ||
 			!got.IsMFAApprover || !got.CanSignOn || got.PublicKey != "pk" || got.Platform != "android" {
