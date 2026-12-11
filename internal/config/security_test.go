@@ -286,6 +286,19 @@ func TestSessionTimeoutConfiguration(t *testing.T) {
 			t.Fatalf("out-of-bounds session timeouts %v accepted", absurd)
 		}
 	}
+	// Single-tenant keeps 7d / 24h; multi-tenant caps at 24h / 8h.
+	if !ValidSessionLimitsForTenancy(7*24*time.Hour, 24*time.Hour, false) {
+		t.Fatal("single-tenant 7d/24h rejected")
+	}
+	if !ValidSessionLimitsForTenancy(24*time.Hour, 8*time.Hour, true) {
+		t.Fatal("multi-tenant 24h/8h rejected")
+	}
+	if ValidSessionLimitsForTenancy(24*time.Hour+time.Second, 8*time.Hour, true) {
+		t.Fatal("multi-tenant >24h absolute accepted")
+	}
+	if ValidSessionLimitsForTenancy(24*time.Hour, 8*time.Hour+time.Second, true) {
+		t.Fatal("multi-tenant >8h idle accepted")
+	}
 }
 
 func TestLoadDerivesWebAuthnRelyingParty(t *testing.T) {

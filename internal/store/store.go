@@ -1318,6 +1318,14 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, sess.UserID)); err != nil {
 		return err
 	}
+	if sess.Enrollment.ExportOnly {
+		if capAt := now.Add(ExportOnlySessionTTL); capAt.Before(sess.ExpiresAt) {
+			if _, err := tx.Exec(`UPDATE sessions SET expires_at=? WHERE id=?`, capAt, id); err != nil {
+				return err
+			}
+			sess.ExpiresAt = capAt
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -1332,9 +1340,9 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 // session never outlives a suspension or a scheduled deletion.
 func (s *Store) GetSessionByTokenHash(tokenHash string, idleTTL time.Duration) (*Session, error) {
 	now := time.Now().UTC()
-	query := `SELECT id, user_id, session_token_hash, ip_address, user_agent, expires_at, created_at, last_active_at, primary_authenticated_at, factor_authenticated_at, factor_method FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND ` + sessionOrgSQL("sessions")
+	query := `SELECT id, user_id, session_token_hash, ip_address, user_agent, expires_at, created_at, last_active_at, primary_authenticated_at, factor_authenticated_at, factor_method FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND ` + sessionOrgSQL("sessions") + ` AND ` + exportOnlyAgeSQL("sessions")
 	sess := &Session{}
-	err := s.rdb.QueryRow(query, tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL())).Scan(&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt, &sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod)
+	err := s.rdb.QueryRow(query, tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL()), now.Add(-ExportOnlySessionTTL)).Scan(&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt, &sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -2751,8 +2759,22 @@ func (s *Store) CreateOAuthClient(c *OAuthClient, audit *AuditEvent) error {
 		c.PostLogoutRedirectURIsJSON = "[]"
 	}
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
-		_, err := tx.Exec(query, c.ID, c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.CreatedAt, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg)
-		return err
+		if _, err := tx.Exec(query, c.ID, c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.CreatedAt, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg); err != nil {
+			return err
+		}
+		if c.ID == "kyvault" && c.ClientType == "confidential" {
+			multi, err := isMultiTenant(tx)
+			if err != nil {
+				return err
+			}
+			if multi {
+				if _, err := tx.Exec(`UPDATE app_registry SET auth_refresh_idle=?, auth_refresh_lifetime=? WHERE client_id=? AND auth_refresh_idle=0 AND auth_refresh_lifetime=0`,
+					HostedMaxRefreshIdle, HostedMaxRefreshLifetime, c.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 }
 

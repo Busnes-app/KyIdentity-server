@@ -31,19 +31,33 @@ const (
 	MaxRefreshIdle     = 24 * 60 * 60
 	MinRefreshLifetime = 15 * 60
 	MaxRefreshLifetime = 7 * 24 * 60 * 60
+	// Hosted (multi-tenant) refresh token ceilings: 8 h idle / 24 h absolute.
+	HostedMaxRefreshIdle     = 8 * 60 * 60
+	HostedMaxRefreshLifetime = 24 * 60 * 60
 )
+
+// MaxRefreshBounds returns the upper bounds on refresh idle and absolute lifetime (seconds).
+func MaxRefreshBounds(multiTenant bool) (idle, lifetime int64) {
+	if multiTenant {
+		return HostedMaxRefreshIdle, HostedMaxRefreshLifetime
+	}
+	return MaxRefreshIdle, MaxRefreshLifetime
+}
 
 func (p AppAuthenticationPolicy) RefreshEnabled() bool { return p.RefreshLifetime > 0 }
 
-func (p AppAuthenticationPolicy) Valid() bool {
+func (p AppAuthenticationPolicy) Valid() bool { return p.ValidForTenancy(false) }
+
+func (p AppAuthenticationPolicy) ValidForTenancy(multiTenant bool) bool {
+	maxIdle, maxLifetime := MaxRefreshBounds(multiTenant)
 	return (p.Mode == "reuse" || p.Mode == "fresh" || p.Mode == "max_age") &&
 		(p.Factor == "password" || p.Factor == "mfa" || p.Factor == "passkey") &&
 		p.PrimaryMaxAge >= 0 && p.PrimaryMaxAge <= 2147483647 && p.FactorMaxAge >= 0 && p.FactorMaxAge <= 2147483647 &&
 		((p.Mode == "max_age" && p.PrimaryMaxAge > 0) || (p.Mode != "max_age" && p.PrimaryMaxAge == 0)) &&
 		(p.Factor != "password" || p.FactorMaxAge == 0) &&
 		((p.RefreshIdle == 0 && p.RefreshLifetime == 0) ||
-			(p.RefreshIdle >= MinRefreshIdle && p.RefreshIdle <= MaxRefreshIdle && p.RefreshLifetime >= MinRefreshLifetime &&
-				p.RefreshLifetime <= MaxRefreshLifetime && p.RefreshIdle <= p.RefreshLifetime))
+			(p.RefreshIdle >= MinRefreshIdle && p.RefreshIdle <= maxIdle && p.RefreshLifetime >= MinRefreshLifetime &&
+				p.RefreshLifetime <= maxLifetime && p.RefreshIdle <= p.RefreshLifetime))
 }
 
 // EvidenceReason checks only proof, not whether the request completed a fresh
@@ -150,6 +164,13 @@ func (s *Store) SetAppAuthenticationPolicy(id string, p AppAuthenticationPolicy,
 		return err
 	}
 	defer tx.Rollback()
+	multi, err := isMultiTenant(tx)
+	if err != nil {
+		return err
+	}
+	if !p.ValidForTenancy(multi) {
+		return ErrAppAuthentication
+	}
 	a, err := lockAppRecord(tx, id, revision)
 	if err != nil {
 		return err

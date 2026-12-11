@@ -48,15 +48,15 @@ of sender-constraining by client secret.
 
 ## Defaults and bounds
 
-| Timer | Default | Bounds | Set by |
-|---|---|---|---|
-| Session absolute | 24h | 1h – 7d | admin (global), `KYIDENTITY_SESSION_TTL` seeds it |
-| Session idle | 8h | 5m – 24h, ≤ absolute | admin (global), `KYIDENTITY_SESSION_IDLE_TTL` seeds it |
-| Refresh tokens for an app | off | on only for confidential clients | admin, per app |
-| Refresh idle | 1h when enabled | 5m – 24h, ≤ refresh lifetime | admin, per app |
-| Refresh lifetime (absolute) | 24h when enabled | 15m – 7d | admin, per app |
-| Access token | 15m | fixed | — |
-| App re-auth (`max_age` mode, factor age) | none (`reuse`) | existing policy bounds | admin, per app |
+| Timer | Default | Bounds (single-tenant) | Hosted ceiling (`multi`) | Set by |
+|---|---|---|---|---|
+| Session absolute | 24h | 1h – 7d | 1h – 24h (1h export-only) | admin (global), `KYIDENTITY_SESSION_TTL` seeds it |
+| Session idle | 8h | 5m – 24h, ≤ absolute | 5m – 8h, ≤ absolute | admin (global), `KYIDENTITY_SESSION_IDLE_TTL` seeds it |
+| Refresh tokens for an app | off (`kyvault` on in hosted mode) | on only for confidential clients | on only for confidential clients | admin, per app |
+| Refresh idle | 1h when enabled (8h for hosted `kyvault`) | 5m – 24h, ≤ refresh lifetime | 5m – 8h, ≤ refresh lifetime | admin, per app |
+| Refresh lifetime (absolute) | 24h when enabled | 15m – 7d | 15m – 24h | admin, per app |
+| Access token | 15m | fixed | 15m (fixed) | — |
+| App re-auth (`max_age` mode, factor age) | none (`reuse`) | existing policy bounds | existing policy bounds | admin, per app |
 
 Refresh is opt-in per app: an app that never asks for it, and existing installations,
 see no change. The global and per-app settings use the existing step-up, revision and

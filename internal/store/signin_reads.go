@@ -142,10 +142,10 @@ func (s *Store) SessionSubject(tokenHash string, idleTTL time.Duration) (*Sessio
  COALESCE((SELECT `+exportOnlyNowSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser),FALSE)
  FROM (SELECT id AS sid, user_id AS suser, session_token_hash AS shash, ip_address AS sip, user_agent AS sua, expires_at AS sexp, created_at AS screated,
   last_active_at AS sactive, primary_authenticated_at AS sprimary, factor_authenticated_at AS sfactor, factor_method AS smethod
-  FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND `+sessionOrgSQL("sessions")+`) s
+  FROM sessions WHERE session_token_hash = ? AND expires_at > ? AND last_active_at > ? AND created_at > ? AND workstation_client_id IS NULL AND `+sessionOrgSQL("sessions")+` AND `+exportOnlyAgeSQL("sessions")+`) s
  JOIN users ON users.id=s.suser
  LEFT JOIN (SELECT user_id AS ruser, required AS rreq, allowed_mask AS rmask, due_at AS rdue FROM enrollment_requirements) r ON r.ruser=users.id`,
-		tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL())),
+		tokenHash, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL()), now.Add(-ExportOnlySessionTTL)),
 		&sess.ID, &sess.UserID, &sess.SessionTokenHash, &sess.IPAddress, &sess.UserAgent, &sess.ExpiresAt, &sess.CreatedAt, &sess.LastActiveAt,
 		&sess.PrimaryAuthenticatedAt, &sess.FactorAuthenticatedAt, &sess.FactorMethod,
 		&required, &mask, &due, &st.Enrolled, &st.Restricted, &st.ExportOnly))

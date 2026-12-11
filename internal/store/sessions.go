@@ -25,7 +25,7 @@ func (o *OrgStore) ListUserSessions(userID string, idleTTL time.Duration) ([]Ses
 	s := o.s
 	now := time.Now().UTC()
 	// Workstation sessions have their own sliding expiry and no browser limits.
-	rows, err := s.db.Query(`SELECT id, user_id, ip_address, user_agent, expires_at, created_at, last_active_at, factor_method, COALESCE(workstation_client_id,''), COALESCE((SELECT client_name FROM oauth_clients c WHERE c.id=sessions.workstation_client_id),'') FROM sessions WHERE user_id=? AND user_id IN (SELECT id FROM users WHERE org_id=?) AND expires_at>? AND (workstation_client_id IS NOT NULL OR (last_active_at>? AND created_at>?)) ORDER BY last_active_at DESC`, userID, o.org, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL()))
+	rows, err := s.db.Query(`SELECT id, user_id, ip_address, user_agent, expires_at, created_at, last_active_at, factor_method, COALESCE(workstation_client_id,''), COALESCE((SELECT client_name FROM oauth_clients c WHERE c.id=sessions.workstation_client_id),'') FROM sessions WHERE user_id=? AND user_id IN (SELECT id FROM users WHERE org_id=?) AND expires_at>? AND (workstation_client_id IS NOT NULL OR (last_active_at>? AND created_at>? AND `+exportOnlyAgeSQL("sessions")+`)) ORDER BY last_active_at DESC`, userID, o.org, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL()), now.Add(-ExportOnlySessionTTL))
 	if err != nil {
 		return nil, err
 	}

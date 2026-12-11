@@ -16,6 +16,7 @@ const (
 	DeviceCodeTTLMax       = 900
 	DeviceCodeTTLDefault   = 300
 	OfflineWindowMax       = 30 * 24 * 3600
+	HostedOfflineWindowMax = 30 * 24 * 3600
 	OfflineWindowDefault   = 7 * 24 * 3600
 	DeviceCodeInterval     = 5
 	maxPendingDeviceCodes  = 1000
@@ -65,7 +66,16 @@ type WorkstationSettings struct {
 
 // ValidWorkstationSettings reports whether the admin-set values are in range.
 func ValidWorkstationSettings(ttl, window int) bool {
-	return ttl >= DeviceCodeTTLMin && ttl <= DeviceCodeTTLMax && window >= 0 && window <= OfflineWindowMax
+	return ValidWorkstationSettingsForTenancy(ttl, window, false)
+}
+
+// ValidWorkstationSettingsForTenancy reports whether ttl and offline window are in range for the mode.
+func ValidWorkstationSettingsForTenancy(ttl, window int, multiTenant bool) bool {
+	maxWindow := OfflineWindowMax
+	if multiTenant {
+		maxWindow = HostedOfflineWindowMax
+	}
+	return ttl >= DeviceCodeTTLMin && ttl <= DeviceCodeTTLMax && window >= 0 && window <= maxWindow
 }
 
 func migrateWorkstationLogin(tx *sql.Tx) error {
@@ -243,6 +253,13 @@ func (s *Store) UpdateWorkstationApp(clientID string, set WorkstationSettings, a
 		redirects = xcredsRedirectsJSON
 	}
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
+		multi, err := isMultiTenant(tx)
+		if err != nil {
+			return err
+		}
+		if !ValidWorkstationSettingsForTenancy(ttl, window, multi) {
+			return InputError("device code lifetime or offline window out of range")
+		}
 		var was bool
 		if err := tx.QueryRow(`SELECT require_password FROM workstation_apps WHERE client_id=?`, clientID).Scan(&was); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound

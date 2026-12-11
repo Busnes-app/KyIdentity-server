@@ -22,7 +22,8 @@ Macs: `docs/superpowers/specs/2026-11-19-workstation-macos-design.md`.
    assigned-only, so nobody else can approve a code for it. The same group names go into
    `pam_allow_groups`, so a desktop also refuses everyone else.
 3. **Edit settings.** Turn on **Allow device sign-in**. Choose the code lifetime (2-15 minutes,
-   default 5) and the offline window (0-30 days, default 7).
+   default 5) and the offline window (0-30 days, default 7; in hosted multi-tenant mode,
+   both the offline window and sliding session lifetime are capped at 30 days).
 4. **On each desktop**, install Himmelblau 5.0 or a nightly build (`himmelblau`,
    `nss-himmelblau`, `pam-himmelblau`). Stable 4.0.x, through 4.0.9, lacks the fix
    [#1886](https://github.com/himmelblau-idm/himmelblau/pull/1886) for

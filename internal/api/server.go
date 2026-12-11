@@ -204,7 +204,7 @@ func (s *Server) routes() *http.ServeMux {
 	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.mailSource)
 	alertH := NewAlertHandler(s.store, s.audit, s.middleware)
 	attestationH := NewAttestationHandler(s.store, s.audit, s.middleware)
-	sessionSettingsH := &SessionSettingsHandler{store: s.store, audit: s.audit, middleware: s.middleware}
+	sessionSettingsH := &SessionSettingsHandler{store: s.store, audit: s.audit, middleware: s.middleware, multiTenant: s.cfg.Tenancy == "multi"}
 	networksH := &RateLimitNetworksHandler{store: s.store, audit: s.audit, middleware: s.middleware}
 	scimH := NewSCIMHandler(s.store, s.audit, s.middleware, s.cfg.IssuerURL)
 	sessH := NewSessionHandler(s.store, s.audit, s.middleware)

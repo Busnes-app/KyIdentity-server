@@ -53,7 +53,10 @@ func (h *AdminHandler) proxyAppInput(w http.ResponseWriter, r *http.Request, cre
 		return fail("Host must not be KyIdentity's own host")
 	case !store.ValidLoginHeader(req.LoginHeader):
 		return fail("Login header must be a plain header name (letters, digits, hyphens) that is not a transport, forwarding or Ky header")
-	case req.SessionSeconds < store.MinForwardSession || req.SessionSeconds > store.MaxForwardSession:
+	case req.SessionSeconds < store.MinForwardSession || req.SessionSeconds > store.MaxForwardSessionForTenancy(h.multiTenant):
+		if h.multiTenant {
+			return fail("Session length must be between 5 minutes and 24 hours")
+		}
 		return fail("Session length must be between 5 minutes and 7 days")
 	case len(req.Bypass) > 20:
 		return fail("At most 20 bypass paths")

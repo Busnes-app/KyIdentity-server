@@ -19,7 +19,7 @@ Design and threat model: [superpowers/specs/2026-11-15-forward-auth-design.md](s
    - **Exact host,** such as `grafana.example.com`. Wildcards, ports and paths are not allowed.
    - **Login header.** The default is `X-Ky-User`. See "How the app takes the sign-in" below.
    - **Bypass path prefixes,** if any. They are empty by default.
-   - **Session length.** The default is 12 hours. You can set 5 minutes to 7 days.
+   - **Session length.** The default is 12 hours. You can set 5 minutes to 7 days (capped at 24 hours in hosted multi-tenant mode).
 2. Copy the **edge secret**. It is shown once and only its hash is stored. If you lose it, use
    **Replace secret**; the old secret stops working within 30 seconds.
 3. On **App connections**, use **Manage access** to assign users and groups. A new proxy app

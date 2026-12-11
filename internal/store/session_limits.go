@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -11,6 +12,17 @@ import (
 )
 
 const sessionLimitsKey = "session_limits"
+
+// ErrSessionLimits reports session limits outside the allowed bounds for the install's tenancy mode.
+var ErrSessionLimits = errors.New("session limits are out of bounds")
+
+func isMultiTenant(q settingsQuerier) (bool, error) {
+	mode, err := getSetting(q, TenancySetting)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return mode == "multi", err
+}
 
 // SessionLimits are the browser session's absolute and idle lifetimes, in seconds. Every
 // session lookup and refresh applies the current values, so a shorter limit also ends
@@ -23,6 +35,9 @@ type SessionLimits struct {
 func (l SessionLimits) AbsoluteTTL() time.Duration { return time.Duration(l.Absolute) * time.Second }
 func (l SessionLimits) IdleTTL() time.Duration     { return time.Duration(l.Idle) * time.Second }
 func (l SessionLimits) Valid() bool                { return config.ValidSessionLimits(l.AbsoluteTTL(), l.IdleTTL()) }
+func (l SessionLimits) ValidForTenancy(multiTenant bool) bool {
+	return config.ValidSessionLimitsForTenancy(l.AbsoluteTTL(), l.IdleTTL(), multiTenant)
+}
 
 // sessionLimitsRefresh bounds how long a replica keeps applying limits another replica has
 // since changed. The change itself ends over-limit sessions in the database at once; only
@@ -46,6 +61,10 @@ func (s *Store) loadSessionLimits(q settingsQuerier, seed SessionLimits) error {
 }
 
 func storedSessionLimits(q settingsQuerier, seed SessionLimits) (SessionLimits, error) {
+	multi, err := isMultiTenant(q)
+	if err != nil {
+		return SessionLimits{}, err
+	}
 	l := seed
 	raw, err := getSetting(q, sessionLimitsKey)
 	if err == nil {
@@ -53,8 +72,8 @@ func storedSessionLimits(q settingsQuerier, seed SessionLimits) (SessionLimits, 
 	} else if errors.Is(err, ErrNotFound) {
 		err = nil
 	}
-	if err == nil && !l.Valid() {
-		err = errors.New("stored session limits are out of bounds")
+	if err == nil && !l.ValidForTenancy(multi) {
+		err = fmt.Errorf("%w: stored session limits are out of bounds", ErrSessionLimits)
 	}
 	return l, err
 }
@@ -84,8 +103,12 @@ func (s *Store) sessionLimits(q settingsQuerier) SessionLimits {
 // families, so relaxing the limits later can never revive one. It reports how many
 // sessions it ended.
 func (s *Store) SetSessionLimits(l SessionLimits, audit *AuditEvent) (int64, error) {
-	if !l.Valid() {
-		return 0, errors.New("session limits are out of bounds")
+	multi, err := isMultiTenant(s.db)
+	if err != nil {
+		return 0, err
+	}
+	if !l.ValidForTenancy(multi) {
+		return 0, ErrSessionLimits
 	}
 	raw, err := json.Marshal(l)
 	if err != nil {
@@ -94,6 +117,13 @@ func (s *Store) SetSessionLimits(l SessionLimits, audit *AuditEvent) (int64, err
 	var ended int64
 	cached := s.SessionLimits()
 	if err := s.auditedTx(audit, func(tx *sql.Tx) error {
+		txMulti, err := isMultiTenant(tx)
+		if err != nil {
+			return err
+		}
+		if !l.ValidForTenancy(txMulti) {
+			return ErrSessionLimits
+		}
 		// The stored limits, not this replica's cache: another replica may have just changed them.
 		old, err := storedSessionLimits(tx, cached)
 		if err != nil {

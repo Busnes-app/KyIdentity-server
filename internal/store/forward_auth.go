@@ -49,11 +49,20 @@ func migrateForwardAuthPostgres(tx *sql.Tx) error {
 }
 
 const (
-	ForwardCodeTTL        = 60 * time.Second
-	DefaultForwardSession = 12 * 60 * 60
-	MinForwardSession     = 5 * 60
-	MaxForwardSession     = 7 * 24 * 60 * 60
+	ForwardCodeTTL          = 60 * time.Second
+	DefaultForwardSession   = 12 * 60 * 60
+	MinForwardSession       = 5 * 60
+	MaxForwardSession       = 7 * 24 * 60 * 60
+	HostedMaxForwardSession = 24 * 60 * 60
 )
+
+// MaxForwardSessionForTenancy returns the forward-auth session upper bound in seconds.
+func MaxForwardSessionForTenancy(multiTenant bool) int64 {
+	if multiTenant {
+		return HostedMaxForwardSession
+	}
+	return MaxForwardSession
+}
 
 var (
 	ErrForwardCode   = errors.New("forward code invalid, spent, expired or not bound to this browser")
@@ -120,6 +129,16 @@ func (s *Store) CreateProxyApp(card *Application, p *ProxyApp, audit *AuditEvent
 }
 
 func createProxyAppTx(tx *sql.Tx, card *Application, p *ProxyApp) error {
+	multi, err := isMultiTenant(tx)
+	if err != nil {
+		return err
+	}
+	if p.SessionSeconds < MinForwardSession || p.SessionSeconds > MaxForwardSessionForTenancy(multi) {
+		if multi {
+			return InputError("Session length must be between 5 minutes and 24 hours")
+		}
+		return InputError("Session length must be between 5 minutes and 7 days")
+	}
 	bypass, err := json.Marshal(p.Bypass)
 	if err != nil {
 		return err
@@ -147,6 +166,16 @@ func (s *Store) UpdateProxyApp(p *ProxyApp, audit *AuditEvent) error {
 }
 
 func updateProxyAppTx(tx *sql.Tx, p *ProxyApp) error {
+	multi, err := isMultiTenant(tx)
+	if err != nil {
+		return err
+	}
+	if p.SessionSeconds < MinForwardSession || p.SessionSeconds > MaxForwardSessionForTenancy(multi) {
+		if multi {
+			return InputError("Session length must be between 5 minutes and 24 hours")
+		}
+		return InputError("Session length must be between 5 minutes and 7 days")
+	}
 	bypass, err := json.Marshal(p.Bypass)
 	if err != nil {
 		return err
@@ -383,6 +412,13 @@ func (s *Store) RedeemForwardCode(codeHash, host, nonceHash, sessionHash string,
 	if !access.Permits(e, now) {
 		return "", nil, errors.Join(ErrForwardDenied, tx.Commit())
 	}
+	multi, err := isMultiTenant(tx)
+	if err != nil {
+		return "", nil, err
+	}
+	if maxSec := MaxForwardSessionForTenancy(multi); app.SessionSeconds > maxSec {
+		app.SessionSeconds = maxSec
+	}
 	if _, err = tx.Exec(`INSERT INTO forward_sessions(hash,application_id,host,user_id,session_id,primary_at,factor_at,factor_method,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		sessionHash, c.AppID, host, c.UserID, c.SessionID, unixOrNil(e.PrimaryAuthenticatedAt), unixOrNil(e.FactorAuthenticatedAt), e.FactorMethod,
 		now.Unix(), now.Unix()+app.SessionSeconds); err != nil {
@@ -409,12 +445,13 @@ type ForwardSession struct {
 // ForwardSessionFor reads the session for a cookie hash on host, or nil when there is no
 // live one bound to that host. Groups are the user's live groups assigned to the app.
 func (s *Store) ForwardSessionFor(hash, host string) (*ForwardSession, error) {
+	now := time.Now().UTC().Unix()
 	fs := &ForwardSession{}
 	var primary, factor sql.NullInt64
 	var expires int64
 	err := s.db.QueryRow(`SELECT f.application_id,f.user_id,u.username,u.email,f.expires_at,f.primary_at,f.factor_at,f.factor_method
  FROM forward_sessions f JOIN proxy_apps p ON p.application_id=f.application_id JOIN users u ON u.id=f.user_id
- WHERE f.hash=? AND f.host=? AND p.host=? AND f.expires_at>?`, hash, host, host, time.Now().UTC().Unix()).
+ WHERE f.hash=? AND f.host=? AND p.host=? AND f.expires_at>? AND (NOT `+orgEnrollmentEnabled+` OR f.created_at>?)`, hash, host, host, now, now-HostedMaxForwardSession).
 		Scan(&fs.AppID, &fs.UserID, &fs.Username, &fs.Email, &expires, &primary, &factor, &fs.Evidence.FactorMethod)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -34,12 +34,30 @@ const (
 	MaxSessionTTL     = 7 * 24 * time.Hour
 	MinSessionIdleTTL = 5 * time.Minute
 	MaxSessionIdleTTL = 24 * time.Hour
+	// Hosted (multi-tenant) browser session ceilings.
+	HostedMaxSessionTTL     = 24 * time.Hour
+	HostedMaxSessionIdleTTL = 8 * time.Hour
 )
+
+// MaxSessionLimits returns the upper bounds on browser session lifetimes for the mode.
+func MaxSessionLimits(multiTenant bool) (absolute, idle time.Duration) {
+	if multiTenant {
+		return HostedMaxSessionTTL, HostedMaxSessionIdleTTL
+	}
+	return MaxSessionTTL, MaxSessionIdleTTL
+}
 
 // ValidSessionLimits reports whether absolute and idle are within bounds, idle no longer
 // than absolute.
 func ValidSessionLimits(absolute, idle time.Duration) bool {
-	return absolute >= MinSessionTTL && absolute <= MaxSessionTTL && idle >= MinSessionIdleTTL && idle <= MaxSessionIdleTTL && idle <= absolute
+	return ValidSessionLimitsForTenancy(absolute, idle, false)
+}
+
+// ValidSessionLimitsForTenancy reports whether absolute and idle are within bounds for
+// single-tenant or hosted multi-tenant mode, idle no longer than absolute.
+func ValidSessionLimitsForTenancy(absolute, idle time.Duration, multiTenant bool) bool {
+	maxAbs, maxIdle := MaxSessionLimits(multiTenant)
+	return absolute >= MinSessionTTL && absolute <= maxAbs && idle >= MinSessionIdleTTL && idle <= maxIdle && idle <= absolute
 }
 
 // MinBackupDepositInterval is the shortest deposit schedule accepted: each run snapshots the
@@ -453,6 +471,9 @@ func Load() (*Config, error) {
 		}
 	default:
 		return nil, fmt.Errorf("KYIDENTITY_TENANCY must be single or multi, not %q", tenancy)
+	}
+	if tenancy == "multi" && !ValidSessionLimitsForTenancy(sessionTTL, sessionIdleTTL, true) {
+		return nil, fmt.Errorf("KYIDENTITY_SESSION_TTL must be %v to %v and KYIDENTITY_SESSION_IDLE_TTL %v to %v in multi-tenant mode", MinSessionTTL, HostedMaxSessionTTL, MinSessionIdleTTL, HostedMaxSessionIdleTTL)
 	}
 	platformListen := os.Getenv("KYIDENTITY_PLATFORM_LISTEN")
 	if platformListen != "" {

@@ -169,12 +169,37 @@ func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *Is
 	if revoked || !tokenExpires.After(now) || !f.ExpiresAt.After(now) {
 		return nil, ErrRefreshInvalid
 	}
+	multi, err := isMultiTenant(tx)
+	if err != nil {
+		return nil, err
+	}
 	// The session's current limits apply; a refresh then counts as activity.
 	var res sql.Result
 	if slideTo.IsZero() {
 		limits := s.sessionLimits(tx)
-		res, err = tx.Exec(`UPDATE sessions SET last_active_at=? WHERE id=? AND last_active_at>? AND created_at>? AND workstation_client_id IS NULL`, now, f.SessionID, now.Add(-limits.IdleTTL()), now.Add(-limits.AbsoluteTTL()))
+		if multi {
+			if maxIdle := time.Duration(HostedMaxRefreshIdle) * time.Second; f.Idle > maxIdle {
+				f.Idle = maxIdle
+			}
+		}
+		res, err = tx.Exec(`UPDATE sessions SET last_active_at=? WHERE id=? AND expires_at>? AND last_active_at>? AND created_at>? AND workstation_client_id IS NULL AND NOT `+exportOnlyNowSQL("sessions"), now, f.SessionID, now, now.Add(-limits.IdleTTL()), now.Add(-limits.AbsoluteTTL()))
 	} else {
+		if multi {
+			var createdAt time.Time
+			if err = tx.QueryRow(`SELECT created_at FROM sessions WHERE id=? AND expires_at>? AND workstation_client_id=?`, f.SessionID, now, clientID).Scan(&createdAt); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, ErrRefreshInvalid
+				}
+				return nil, err
+			}
+			capAt := createdAt.Add(time.Duration(HostedOfflineWindowMax) * time.Second)
+			if capAt.Before(slideTo) {
+				slideTo = capAt
+			}
+			if !slideTo.After(now) {
+				return nil, ErrRefreshInvalid
+			}
+		}
 		res, err = tx.Exec(`UPDATE sessions SET last_active_at=?, expires_at=? WHERE id=? AND expires_at>? AND workstation_client_id=?`, now, slideTo, f.SessionID, now, clientID)
 		if err == nil {
 			_, err = tx.Exec(`UPDATE issued_tokens SET expires_at=? WHERE jti=?`, slideTo, f.JTI)

@@ -3,7 +3,12 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"time"
 )
+
+// ExportOnlySessionTTL is the absolute lifetime ceiling for export-only sessions in
+// deletion-scheduled organisations.
+const ExportOnlySessionTTL = time.Hour
 
 // The org gate and the export-only session (tenancy design, Views and the Delete
 // everything amendment). A session is created only for a user whose org is active, or, in
@@ -43,6 +48,11 @@ func sessionOrgSQL(s string) string {
 // user's org is still not active, so a resumed org's sessions are whole again.
 func exportOnlyNowSQL(s string) string {
 	return `(` + s + `.export_only AND EXISTS(SELECT 1 FROM users eu JOIN orgs eo ON eo.id=eu.org_id WHERE eu.id=` + s + `.user_id AND eo.status<>'active'))`
+}
+
+// exportOnlyAgeSQL enforces the 1-hour absolute cap on active export-only sessions.
+func exportOnlyAgeSQL(s string) string {
+	return `(NOT ` + exportOnlyNowSQL(s) + ` OR ` + s + `.created_at > ?)`
 }
 
 func migrateExportOnly(tx *sql.Tx) error {

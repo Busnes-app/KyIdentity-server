@@ -539,7 +539,11 @@ func (e *Engine) workstationCodeTokens(code *store.AuthorizationCode, user *stor
 func (e *Engine) workstationSessionEnd(ws *store.WorkstationApp, userID string, ev store.AuthenticationEvidence, now time.Time) (time.Time, error) {
 	end := now.Add(AccessTokenTTL)
 	if ws.OfflineWindow > 0 {
-		end = now.Add(time.Duration(ws.OfflineWindow) * time.Second)
+		window := ws.OfflineWindow
+		if e.multiTenant && window > store.HostedOfflineWindowMax {
+			window = store.HostedOfflineWindowMax
+		}
+		end = now.Add(time.Duration(window) * time.Second)
 	}
 	if until, err := e.store.AccessEndsAt(userID, ws.ClientID); err != nil {
 		return end, err
@@ -571,8 +575,23 @@ func (e *Engine) newRefreshFamily(code *store.AuthorizationCode, policy store.Ap
 	if session == nil {
 		return nil, errors.New("active session required")
 	}
-	end := now.Add(time.Duration(policy.RefreshLifetime) * time.Second)
-	for _, at := range []*time.Time{&session.ExpiresAt, code.AuthenticationExpiresAt} {
+	idle := time.Duration(policy.RefreshIdle) * time.Second
+	lifetime := time.Duration(policy.RefreshLifetime) * time.Second
+	if e.multiTenant {
+		if maxIdle := time.Duration(store.HostedMaxRefreshIdle) * time.Second; idle > maxIdle {
+			idle = maxIdle
+		}
+		if maxLife := time.Duration(store.HostedMaxRefreshLifetime) * time.Second; lifetime > maxLife {
+			lifetime = maxLife
+		}
+	}
+	end := now.Add(lifetime)
+	bounds := []*time.Time{&session.ExpiresAt, code.AuthenticationExpiresAt}
+	if !session.CreatedAt.IsZero() {
+		sessionCap := session.CreatedAt.Add(e.store.SessionLimits().AbsoluteTTL())
+		bounds = append(bounds, &sessionCap)
+	}
+	for _, at := range bounds {
 		if at != nil && at.Before(end) {
 			end = *at
 		}
@@ -586,7 +605,7 @@ func (e *Engine) newRefreshFamily(code *store.AuthorizationCode, policy store.Ap
 		JTI: uuid.New().String(), UserID: code.UserID, ClientID: code.ClientID, SessionID: code.SessionID, Scope: code.Scope,
 		AuthenticationEvidence: code.AuthenticationEvidence,
 		Policy:                 store.AppPolicyBinding{AppID: code.AuthenticationAppID, AuthRevision: code.AuthenticationPolicyRevision, RoleRevision: code.RoleRevision},
-		Idle:                   time.Duration(policy.RefreshIdle) * time.Second, ExpiresAt: end,
+		Idle:                   idle, ExpiresAt: end,
 	}, nil
 }
 
@@ -646,7 +665,11 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 	access := &store.IssuedToken{JTI: uuid.New().String(), ExpiresAt: exp}
 	var family *store.RefreshFamily
 	if ws != nil {
-		slide := now.Add(time.Duration(ws.OfflineWindow) * time.Second)
+		window := ws.OfflineWindow
+		if e.multiTenant && window > store.HostedOfflineWindowMax {
+			window = store.HostedOfflineWindowMax
+		}
+		slide := now.Add(time.Duration(window) * time.Second)
 		if end, err := e.store.AccessEndsAt(peek.UserID, clientID); err != nil {
 			return nil, userID, err
 		} else if end != nil && end.Before(slide) {
