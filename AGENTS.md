@@ -300,6 +300,7 @@ For Verify configuration, country policy, attempt fences or security notices, re
 [VERIFY-RECOVERY.md](docs/VERIFY-RECOVERY.md). `internal/sms/verify.go` supplies typed
 SMS/Voice custom codes; provider Check is post-commit reconciliation, never local authority.
 `TestVerify*`, `TestCountryPolicy`, `TestVoice*` and the guided browser fixture cover this boundary.
+`KYIDENTITY_ACTIVATION_SINK` (`loadActivationSink`, staging/e2e only) also governs `OnboardingHandler.issue`: a `.test` activation link is answered in `X-Activation-Url`, never mailed (`TestStaffInviteSink*`).
 `KYIDENTITY_SMS_SENDER=sink` is test-only (`loadSMSSender`). `TestGuidedOnboardingEndToEnd`
 and `TestGuidedSMSAndKyAuth` drive every step and both resets over HTTP, and
 `TestRecoverySendBudgets` checks the owner's caps. `restoredCleared` includes `recovery_proofs` and
