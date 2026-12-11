@@ -2,11 +2,17 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 )
 
 // migrateHostedSessionCeiling (schema version 44) enforces the hosted multi-tenant
 // session/token ceilings on existing rows:
+//   - clamps any stored session_limits above 24 h absolute / 8 h idle and ends browser
+//     sessions already beyond the clamped limits so upgraded cells start cleanly;
 //   - enables 8 h idle / 24 h absolute refresh tokens for the confidential kyvault client
 //     when refresh is currently off;
 //   - clamps any existing app refresh policy above 8 h / 24 h;
@@ -19,6 +25,28 @@ import (
 func migrateHostedSessionCeiling(tx *sql.Tx) error {
 	var multi bool
 	if err := tx.QueryRow(`SELECT ` + orgEnrollmentEnabled).Scan(&multi); err != nil || !multi {
+		return err
+	}
+	now := rowTime()
+	if raw, err := getSetting(tx, sessionLimitsKey); err == nil {
+		var old SessionLimits
+		if err := json.Unmarshal([]byte(raw), &old); err != nil {
+			return err
+		}
+		clamped := clampHostedSessionLimits(old)
+		if clamped != old {
+			b, err := json.Marshal(clamped)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE system_settings SET value=?, updated_at=CURRENT_TIMESTAMP WHERE key=?`, string(b), sessionLimitsKey); err != nil {
+				return err
+			}
+			if _, err := revokeSessionsTx(tx, now, `workstation_client_id IS NULL AND (last_active_at<=? OR created_at<=?)`, now.Add(-clamped.IdleTTL()), now.Add(-clamped.AbsoluteTTL())); err != nil {
+				return err
+			}
+		}
+	} else if !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	res, err := tx.Exec(`UPDATE app_registry
@@ -50,7 +78,6 @@ func migrateHostedSessionCeiling(tx *sql.Tx) error {
 	if _, err := tx.Exec(`UPDATE forward_sessions SET expires_at=created_at+? WHERE expires_at>created_at+?`, HostedMaxForwardSession, HostedMaxForwardSession); err != nil {
 		return err
 	}
-	now := rowTime()
 	rows, err := tx.Query(`SELECT id, created_at, expires_at FROM platform_tokens WHERE revoked_at IS NULL AND expires_at>?`, now)
 	if err != nil {
 		return err
@@ -85,4 +112,27 @@ func migrateHostedSessionCeiling(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func clampHostedSessionLimits(l SessionLimits) SessionLimits {
+	minAbs := int64(config.MinSessionTTL / time.Second)
+	maxAbs := int64(config.HostedMaxSessionTTL / time.Second)
+	minIdle := int64(config.MinSessionIdleTTL / time.Second)
+	maxIdle := int64(config.HostedMaxSessionIdleTTL / time.Second)
+	if l.Absolute > maxAbs {
+		l.Absolute = maxAbs
+	}
+	if l.Absolute < minAbs {
+		l.Absolute = minAbs
+	}
+	if l.Idle > maxIdle {
+		l.Idle = maxIdle
+	}
+	if l.Idle > l.Absolute {
+		l.Idle = l.Absolute
+	}
+	if l.Idle < minIdle {
+		l.Idle = minIdle
+	}
+	return l
 }

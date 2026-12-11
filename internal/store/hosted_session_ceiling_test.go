@@ -30,19 +30,19 @@ func TestHostedSessionLimitsRefusalAndSingleUnchanged(t *testing.T) {
 				t.Errorf("SetSessionLimits(%+v) accepted in multi mode", bad)
 			}
 		}
-		// Stored over-ceiling setting must also be refused by LoadSessionLimits.
+		// Stored over-ceiling setting must also be refused by LoadSessionLimits,
+		// while SetSessionLimits can still replace it with valid limits.
 		if err := s.SetSetting(sessionLimitsKey, `{"absolute":172800,"idle":43200}`); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.LoadSessionLimits(SessionLimits{Absolute: 24 * 3600, Idle: 8 * 3600}); err == nil {
 			t.Fatal("LoadSessionLimits accepted stored 48h/12h limits in multi mode")
 		}
-		// Clear stored setting and confirm ceiling and shorter values work.
-		if _, err := s.db.Exec(`DELETE FROM system_settings WHERE key=?`, sessionLimitsKey); err != nil {
-			t.Fatal(err)
+		if _, err := s.SetSessionLimits(SessionLimits{Absolute: 24 * 3600, Idle: 8 * 3600}, nil); err != nil {
+			t.Fatalf("SetSessionLimits failed to replace over-ceiling stored limits: %v", err)
 		}
 		if err := s.LoadSessionLimits(SessionLimits{Absolute: 24 * 3600, Idle: 8 * 3600}); err != nil {
-			t.Fatalf("LoadSessionLimits(24h/8h): %v", err)
+			t.Fatalf("LoadSessionLimits(24h/8h) after recovery: %v", err)
 		}
 		if _, err := s.SetSessionLimits(SessionLimits{Absolute: 12 * 3600, Idle: 4 * 3600}, nil); err != nil {
 			t.Fatalf("SetSessionLimits(12h/4h): %v", err)
@@ -368,8 +368,20 @@ func TestMigrateHostedSessionCeiling(t *testing.T) {
 		if err := s.CreateProxyApp(card, &ProxyApp{ID: card.ID, Host: "grafana.test", LoginHeader: "X-Ky-User", Bypass: []string{}, SessionSeconds: MaxForwardSession, SecretHash: "h"}, nil); err != nil {
 			t.Fatal(err)
 		}
+		// Seed over-ceiling session_limits (48h / 12h) and two sessions (one beyond 24h, one fresh).
+		if err := s.SetSetting(sessionLimitsKey, `{"absolute":172800,"idle":43200}`); err != nil {
+			t.Fatal(err)
+		}
 		u := createTestUserNamed(t, s, "proxyuser")
 		now := time.Now().UTC()
+		if _, err := s.db.Exec(`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES(?,?,?,?,?,?,?,?)`,
+			"stale-sess", u.ID, "stale-tok", "127.0.0.1", "ua", now.Add(23*time.Hour), now.Add(-25*time.Hour), now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES(?,?,?,?,?,?,?,?)`,
+			"fresh-sess", u.ID, "fresh-tok", "127.0.0.1", "ua", now.Add(23*time.Hour), now.Add(-time.Hour), now); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := s.db.Exec(`INSERT INTO forward_sessions(hash,application_id,host,user_id,session_id,created_at,expires_at) VALUES(?,?,?,?,?,?,?)`,
 			"fs-hash", card.ID, "grafana.test", u.ID, "s1", now.Unix(), now.Unix()+MaxForwardSession); err != nil {
 			t.Fatal(err)
@@ -398,6 +410,19 @@ func TestMigrateHostedSessionCeiling(t *testing.T) {
 			if err := s.inTx(migrateHostedSessionCeiling); err != nil {
 				t.Fatal(err)
 			}
+		}
+		// Stored session_limits clamped to 24h / 8h, LoadSessionLimits succeeds, stale session revoked, fresh kept.
+		if err := s.LoadSessionLimits(SessionLimits{Absolute: 24 * 3600, Idle: 8 * 3600}); err != nil {
+			t.Fatalf("LoadSessionLimits after migration 44 failed: %v", err)
+		}
+		if got := s.SessionLimits(); got != (SessionLimits{Absolute: 24 * 3600, Idle: 8 * 3600}) {
+			t.Fatalf("session_limits after migration 44 = %+v, want 24h/8h", got)
+		}
+		if got, err := s.GetSessionByTokenHash("stale-tok", 8*time.Hour); err != nil || got != nil {
+			t.Fatalf("stale-sess survived migration 44: %+v %v", got, err)
+		}
+		if got, err := s.GetSessionByTokenHash("fresh-tok", 8*time.Hour); err != nil || got == nil {
+			t.Fatalf("fresh-sess lost in migration 44: %+v %v", got, err)
 		}
 		// kyvault enabled at 8h / 24h.
 		if p, err := s.ClientAuthenticationPolicy("kyvault"); err != nil || p.RefreshIdle != HostedMaxRefreshIdle || p.RefreshLifetime != HostedMaxRefreshLifetime {
@@ -454,8 +479,14 @@ func TestMigrateHostedSessionCeiling(t *testing.T) {
 		if err := s.CreateProxyApp(card, &ProxyApp{ID: card.ID, Host: "grafana.test", LoginHeader: "X-Ky-User", Bypass: []string{}, SessionSeconds: MaxForwardSession, SecretHash: "h"}, nil); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.SetSetting(sessionLimitsKey, `{"absolute":172800,"idle":43200}`); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.inTx(migrateHostedSessionCeiling); err != nil {
 			t.Fatal(err)
+		}
+		if err := s.LoadSessionLimits(SessionLimits{Absolute: 24 * 3600, Idle: 8 * 3600}); err != nil || s.SessionLimits() != (SessionLimits{Absolute: 172800, Idle: 43200}) {
+			t.Fatalf("single session_limits touched: %+v %v", s.SessionLimits(), err)
 		}
 		if p, err := s.ClientAuthenticationPolicy("kyvault"); err != nil || p.RefreshIdle != 0 || p.RefreshLifetime != 0 {
 			t.Fatalf("single kyvault touched: %+v %v", p, err)

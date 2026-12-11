@@ -125,11 +125,28 @@ func (s *Store) SetSessionLimits(l SessionLimits, audit *AuditEvent) (int64, err
 			return ErrSessionLimits
 		}
 		// The stored limits, not this replica's cache: another replica may have just changed them.
+		// If an older stored setting was out of bounds, still allow overwriting it with valid limits.
 		old, err := storedSessionLimits(tx, cached)
+		if errors.Is(err, ErrSessionLimits) {
+			if rawOld, rerr := getSetting(tx, sessionLimitsKey); rerr == nil {
+				if jerr := json.Unmarshal([]byte(rawOld), &old); jerr != nil {
+					old = cached
+				}
+			} else {
+				old = cached
+			}
+			err = nil
+		}
 		if err != nil {
 			return err
 		}
-		strict := SessionLimits{Absolute: min(old.Absolute, l.Absolute), Idle: min(old.Idle, l.Idle)}
+		strict := SessionLimits{Absolute: l.Absolute, Idle: l.Idle}
+		if old.Absolute > 0 && old.Absolute < strict.Absolute {
+			strict.Absolute = old.Absolute
+		}
+		if old.Idle > 0 && old.Idle < strict.Idle {
+			strict.Idle = old.Idle
+		}
 		if _, err := tx.Exec(`INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
  ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP`, sessionLimitsKey, string(raw)); err != nil {
 			return err
