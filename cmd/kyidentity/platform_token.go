@@ -32,7 +32,7 @@ func runPlatformToken(args []string, out io.Writer) error {
 	fs.SetOutput(io.Discard)
 	name := fs.String("name", "", "")
 	scopes := fs.String("scopes", "", "")
-	days := fs.Int("days", 365, "")
+	days := fs.Int("days", int(store.HostedMaxPlatformTokenTTL/(24*time.Hour)), "")
 	id := fs.String("id", "", "")
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 		return errors.New(platformTokenUsage)
@@ -57,8 +57,9 @@ func platformToken(cfg *config.Config, action, name, scopes string, days int, id
 	enc := json.NewEncoder(out)
 	switch action {
 	case "create":
-		if days < 1 || time.Duration(days)*24*time.Hour > store.MaxPlatformTokenTTL {
-			return errors.New("--days must be 1 to 730")
+		maxDays := int(store.HostedMaxPlatformTokenTTL / (24 * time.Hour))
+		if days < 1 || days > maxDays {
+			return fmt.Errorf("--days must be 1 to %d", maxDays)
 		}
 		raw, t, err := s.Platform().CreatePlatformToken(name, strings.Split(scopes, ","), time.Duration(days)*24*time.Hour, audit)
 		if err != nil {

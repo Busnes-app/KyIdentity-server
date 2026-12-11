@@ -16,7 +16,7 @@ func (h *AdminHandler) SetAppAuthenticationPolicy(w http.ResponseWriter, r *http
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF || req.Policy == nil || !req.Policy.Valid() || req.Revision < 1 {
+	if err := decoder.Decode(&req); err != nil || decoder.Decode(new(any)) != io.EOF || req.Policy == nil || !req.Policy.ValidForTenancy(h.multiTenant) || req.Revision < 1 {
 		http.Error(w, `{"error":"invalid_request","error_description":"Choose a valid authentication mode, factor, ages and refresh lifetimes in seconds"}`, 400)
 		return
 	}

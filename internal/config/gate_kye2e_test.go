@@ -131,3 +131,34 @@ func TestMultiTenantGateReadsHostedSMTPFile(t *testing.T) {
 		t.Fatal("hosted SMTP settings were not loaded")
 	}
 }
+
+// Multi-tenant mode enforces the hosted browser session ceiling (24 h absolute, 8 h idle).
+func TestMultiTenantGateSessionLimits(t *testing.T) {
+	for _, c := range []struct {
+		name, ttl, idle, want string
+	}{
+		{"hosted ceiling accepted", "24h", "8h", ""},
+		{"shorter accepted", "12h", "4h", ""},
+		{"absolute over 24h refused", "25h", "8h", "24h"},
+		{"absolute 7d refused", "168h", "8h", "24h"},
+		{"idle over 8h refused", "24h", "9h", "8h"},
+		{"idle 24h refused", "24h", "24h", "8h"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := multiEnv(t)
+			env["KYIDENTITY_SESSION_TTL"] = c.ttl
+			env["KYIDENTITY_SESSION_IDLE_TTL"] = c.idle
+			withEnv(t, env)
+			cfg, err := Load()
+			if c.want == "" {
+				if err != nil || cfg.Tenancy != "multi" {
+					t.Fatalf("cfg %v, err %v", cfg, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+}

@@ -30,10 +30,13 @@ func TestPlatformTokenCommand(t *testing.T) {
 	for _, bad := range []struct {
 		scopes string
 		days   int
-	}{{"orgs:read,members:read", 30}, {"orgs:read", 0}, {"orgs:read", 731}} {
+	}{{"orgs:read,members:read", 30}, {"orgs:read", 0}, {"orgs:read", 91}, {"orgs:read", 731}} {
 		if err := platformToken(cfg, "create", "x", bad.scopes, bad.days, "", &bytes.Buffer{}); err == nil {
 			t.Errorf("create %v accepted", bad)
 		}
+	}
+	if err := platformToken(cfg, "create", "billing-max", "orgs:read", 90, "", &bytes.Buffer{}); err != nil {
+		t.Fatalf("create 90d rejected: %v", err)
 	}
 	out.Reset()
 	if err := platformToken(cfg, "list", "", "", 0, "", &out); err != nil || strings.Contains(out.String(), made.Token[20:]) || !strings.Contains(out.String(), made.ID) {
@@ -59,7 +62,7 @@ func TestPlatformTokenCommand(t *testing.T) {
 	}
 	defer raw.Close()
 	var n int
-	if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action IN ('platform.token_created','platform.token_listed','platform.token_revoked') AND org_id IS NULL AND details_json NOT LIKE ?`, "%"+made.Token[20:]+"%").Scan(&n); err != nil || n != 3 {
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action IN ('platform.token_created','platform.token_listed','platform.token_revoked') AND org_id IS NULL AND details_json NOT LIKE ?`, "%"+made.Token[20:]+"%").Scan(&n); err != nil || n != 4 {
 		t.Fatalf("audit rows: %d %v", n, err)
 	}
 }

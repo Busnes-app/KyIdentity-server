@@ -21,9 +21,18 @@ const (
 	ScopeMembersRead     = "members:read"
 	ScopeMembersWrite    = "members:write"
 	ScopeKyPostOrgBlocks = "kypost:org_blocks"
-	// MaxPlatformTokenTTL bounds a token's life; the CLI default is a year.
-	MaxPlatformTokenTTL = 2 * 365 * 24 * time.Hour
+	// MaxPlatformTokenTTL bounds a token's life; HostedMaxPlatformTokenTTL caps hosted mode at 90 days.
+	MaxPlatformTokenTTL       = 2 * 365 * 24 * time.Hour
+	HostedMaxPlatformTokenTTL = 90 * 24 * time.Hour
 )
+
+// MaxPlatformTokenTTLForTenancy returns the maximum platform token lifetime for the mode.
+func MaxPlatformTokenTTLForTenancy(multiTenant bool) time.Duration {
+	if multiTenant {
+		return HostedMaxPlatformTokenTTL
+	}
+	return MaxPlatformTokenTTL
+}
 
 var ErrInvalidScopes = errors.New("scopes must be from one family: orgs:read|write|delete, members:read|write, or kypost:org_blocks")
 
@@ -63,7 +72,14 @@ func validScopes(scopes []string) bool {
 // platform row written in the same transaction.
 func (p *PlatformStore) CreatePlatformToken(name string, scopes []string, ttl time.Duration, audit *AuditEvent) (string, *PlatformToken, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 100 || ttl <= 0 || ttl > MaxPlatformTokenTTL {
+	multi, err := isMultiTenant(p.s.db)
+	if err != nil {
+		return "", nil, err
+	}
+	if name == "" || len(name) > 100 || ttl <= 0 || ttl > MaxPlatformTokenTTLForTenancy(multi) {
+		if multi {
+			return "", nil, errors.New("a token needs a name of 1-100 characters and a lifetime of up to 90 days")
+		}
 		return "", nil, errors.New("a token needs a name of 1-100 characters and a lifetime of up to two years")
 	}
 	if !validScopes(scopes) {
@@ -81,7 +97,14 @@ func (p *PlatformStore) CreatePlatformToken(name string, scopes []string, ttl ti
 	now := rowTime()
 	t := &PlatformToken{ID: id, Name: name, Scopes: scopes, CreatedAt: now, ExpiresAt: now.Add(ttl)}
 	err = p.s.auditedTx(audit, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO platform_tokens(id,name,token_hash,scopes,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+		txMulti, err := isMultiTenant(tx)
+		if err != nil {
+			return err
+		}
+		if ttl > MaxPlatformTokenTTLForTenancy(txMulti) {
+			return errors.New("a token needs a name of 1-100 characters and a lifetime of up to 90 days")
+		}
+		_, err = tx.Exec(`INSERT INTO platform_tokens(id,name,token_hash,scopes,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
 			id, name, crypto.HashSHA256(raw), strings.Join(scopes, " "), t.CreatedAt, t.ExpiresAt)
 		if audit != nil {
 			audit.Action, audit.TargetID, audit.TargetType = "platform.token_created", id, "platform_token"
