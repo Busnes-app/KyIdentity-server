@@ -200,3 +200,22 @@ func TestPlatformEventsSecretSealedAndUpgraded(t *testing.T) {
 		t.Fatal("rewritten twice")
 	}
 }
+
+// A keyless (FCM) target has an empty auth secret; the endpoint alone must still guard the clear.
+func TestClearKeylessTargetSparesARefreshedEndpoint(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	if err := s.UpsertNativeDevice(&NativeDevice{ID: "d1", UserID: u.ID, DeviceName: "d1", DeviceIdentifier: "d1",
+		PushTransport: PushTransportUnifiedPush, PushToken: "https://push.example.net/old"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.UpdateNativeDevicePushToken("d1", PushTransportUnifiedPush, "https://push.example.net/new", "", "", 5, time.Now().UTC(), nil); err != nil || !ok {
+		t.Fatalf("refresh %v %v", ok, err)
+	}
+	if err := s.ClearNativeDevicePushToken(NativeDevice{ID: "d1", UserID: u.ID, PushToken: "https://push.example.net/old"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetNativeDevice("d1"); got.PushToken != "https://push.example.net/new" {
+		t.Fatalf("refreshed endpoint cleared: %+v", got)
+	}
+}

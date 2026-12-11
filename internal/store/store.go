@@ -2223,9 +2223,11 @@ func (s *Store) ClearNativeDevicePushToken(stale NativeDevice) error {
 	if plain, err := s.openPushAuth(stale.ID, stored); err != nil || plain != stale.PushAuth {
 		return err
 	}
-	// The stored blob is the compare-and-set: a refresh in between changes it.
+	// Endpoint, key and stored blob together are the compare-and-set: a refresh in
+	// between changes at least one, even for a keyless target.
 	if _, err := tx.Exec(`UPDATE native_devices SET push_token = '', push_p256dh = NULL, push_auth = NULL
-		WHERE id = ? AND COALESCE(push_auth, '') = ?`, stale.ID, stored); err != nil {
+		WHERE id = ? AND push_token = ? AND COALESCE(push_p256dh, '') = ? AND COALESCE(push_auth, '') = ?`,
+		stale.ID, stale.PushToken, stale.PushP256dh, stored); err != nil {
 		return err
 	}
 	return tx.Commit()
