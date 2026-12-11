@@ -320,8 +320,8 @@ func handoffGrant(r *http.Request) *store.KeyringGrant {
 	return &store.KeyringGrant{Hash: crypto.HashSHA256(raw), Operation: r.Method + " " + r.URL.Path}
 }
 
-// keyringClaim is the claim the code will carry. Delivered is true only on evidence, which
-// an export-only session can never give: it reads the versions, never delivered.
+// keyringClaim is the claim the code will carry. An export-only session can prove
+// delivery with a trusted-device capability, but it cannot spend a step-up grant.
 func (h *OAuthHandler) keyringClaim(r *http.Request, ctx *keyringHandoffContext) (store.KeyringClaim, error) {
 	delivered, err := h.handoffEvidence(r, ctx)
 	if err != nil && !errors.Is(err, store.ErrKeyringDenied) {

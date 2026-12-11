@@ -59,6 +59,9 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 	if err := o.PutKeyringAppKey(active, version, "vault", app, grant(active, "app"), nil); err != nil {
 		t.Fatal(err)
 	}
+	if ok, err := o.KeyringDeliveryEvidence(active, device.DeviceHash, nil); err != nil || !ok {
+		t.Fatalf("active trusted device: delivered=%t, err=%v", ok, err)
+	}
 	// A member's full session from before the org stopped being active.
 	member := keyringTestSession(t, s, "billed-kid")
 
@@ -88,8 +91,13 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 			err = fmt.Errorf("app key %+v", key)
 		}
 		out["KeyringAppKey"] = err
-		claim, err := o.KeyringHandoffClaim(p, "vault", false)
-		if err == nil && (claim.Version != version || claim.KeyVersion != 1 || claim.Delivered) {
+		delivered, err := o.KeyringDeliveryEvidence(p, device.DeviceHash, nil)
+		if err == nil && !delivered {
+			err = errors.New("trusted device not recognized")
+		}
+		out["KeyringDeliveryEvidence"] = err
+		claim, err := o.KeyringHandoffClaim(p, "vault", delivered)
+		if err == nil && (claim.Version != version || claim.KeyVersion != 1 || !claim.Delivered) {
 			err = fmt.Errorf("claim %+v", claim)
 		}
 		out["KeyringHandoffClaim"] = err
@@ -138,10 +146,9 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 			return err
 		},
 		"CancelKeyringTransfer": func(KeyringGrant) error { return o.CancelKeyringTransfer(p, uuid.NewString(), nil) },
-		// The step-up leg of the delivery evidence stays on the active policy: an export-only
-		// session can never show delivery.
+		// Without a trusted device, the fallback must not spend an export-only grant.
 		"KeyringDeliveryEvidence": func(g KeyringGrant) error {
-			ok, err := o.KeyringDeliveryEvidence(p, device.DeviceHash, &g)
+			ok, err := o.KeyringDeliveryEvidence(p, "", &g)
 			if err == nil && ok {
 				return errors.New("delivered")
 			}

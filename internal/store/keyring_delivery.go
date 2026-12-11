@@ -60,7 +60,7 @@ func migrateKeyringDeliveryPostgres(tx *sql.Tx) error {
 // claim is not evidence: it is not bound to the handoff.
 func (o *OrgStore) KeyringDeliveryEvidence(p KeyringSession, deviceHash string, grant *KeyringGrant) (bool, error) {
 	ok := false
-	err := o.keyringTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
+	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
 		return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM keyring_wrappers WHERE org_id=? AND user_id=? AND kind='device' AND ?<>'' AND device_hash=?)`,
 			o.org, p.UserID, deviceHash, deviceHash).Scan(&ok)
 	})
