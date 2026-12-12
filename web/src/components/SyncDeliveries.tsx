@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiJson, apiRequest, errorMessage } from '../api';
-import { parseFailingDeliveries, parseSyncDeliveries, parseSyncReadBack } from '../parsers';
+import { parseFailingDeliveries, parseSuccess, parseSyncDeliveries, parseSyncReadBack } from '../parsers';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import type { PairedSystem } from '../types';
 import { names } from '../brand';
@@ -53,6 +53,15 @@ export function SyncDeliveries({ system, onClose }: { system: PairedSystem; onCl
     } catch (err) { if (!isCancelled(err)) setMessage(errorMessage(err, 'Could not resume deliveries')); }
     finally { setBusy(false); }
   }
+  async function retryUser(userId: string) {
+    setBusy(true);
+    try {
+      await apiJson(`/api/admin/systems/${encodeURIComponent(system.id)}/provisioning/${encodeURIComponent(userId)}/retry`, parseSuccess, { method: 'POST' });
+      setMessage('Delivery re-queued.');
+      await refresh();
+    } catch (err) { setMessage(errorMessage(err, 'Could not retry delivery')); }
+    finally { setBusy(false); }
+  }
   return <section className="table-card" aria-label={`Deliveries for ${system.name}`} style={{ padding: '1rem', marginBottom: '1rem' }}>
     {stepUpPrompt}
     <h3>In-flight and blocked deliveries — {system.name}</h3>
@@ -73,12 +82,15 @@ export function SyncDeliveries({ system, onClose }: { system: PairedSystem; onCl
         </td></tr>)}</tbody></table>
     </>}
     <h3>Failing deliveries</h3>
-    <p>Removals retry every 30 minutes at most until delivered, with no step from you. Other work is given up after five attempts, then re-queued with a 30-minute backoff while it still matches what the directory wants.</p>
+    <p>Removals retry every 30 minutes at most during outages, with no step from you. Definitive 4xx refusals stop automatic retries immediately until an administrator resolves the cause and retries. Other exhausted work is re-queued with a 30-minute backoff while it still matches what the directory wants.</p>
     {failing.length === 0 ? <p>No failing deliveries.</p> :
-      <table className="admin-table"><thead><tr><th>Resource ID</th><th>Event</th><th>State</th><th>Attempts</th><th>Last error</th><th>Receiver answer</th></tr></thead>
+      <table className="admin-table"><thead><tr><th>Resource ID</th><th>Event</th><th>State</th><th>Attempts</th><th>Last error</th><th>Receiver answer</th><th>Actions</th></tr></thead>
         <tbody>{failing.map((f, i) => <tr key={i}><td>{f.userId}</td><td>{f.eventType}</td>
-          <td>{f.status === 'failed' ? 'Given up; re-queued by the next reconcile' : `Retrying${f.nextAttemptAt ? `, next ${new Date(f.nextAttemptAt).toLocaleString()}` : ''}`}
+          <td>{f.status === 'failed'
+            ? (f.refusedAt ? 'Stopped (permanent refusal)' : 'Given up; re-queued by the next reconcile')
+            : `Retrying${f.nextAttemptAt ? `, next ${new Date(f.nextAttemptAt).toLocaleString()}` : ''}`}
             {f.refusedAt && <><br />Refused since {new Date(f.refusedAt).toLocaleString()}</>}</td>
-          <td>{f.attempts}</td><td>{f.lastError}</td><td>{f.httpStatus ? `HTTP ${f.httpStatus}` : ''}{f.errorBody && <><br /><span className="cell-id">{f.errorBody}</span></>}</td></tr>)}</tbody></table>}
+          <td>{f.attempts}</td><td>{f.lastError}</td><td>{f.httpStatus ? `HTTP ${f.httpStatus}` : ''}{f.errorBody && <><br /><span className="cell-id">{f.errorBody}</span></>}</td>
+          <td>{f.status === 'failed' && f.eventType !== 'group.updated' && <button type="button" className="secondary-btn sm" disabled={busy} onClick={() => void retryUser(f.userId)}>Retry</button>}</td></tr>)}</tbody></table>}
   </section>;
 }

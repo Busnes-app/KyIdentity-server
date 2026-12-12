@@ -254,8 +254,8 @@ func (s *Store) applyMigration(m migration) error {
 // is not a migration: it corrects rows that can go wrong while the server runs, so it
 // must keep running after version 1 is recorded.
 func (s *Store) reconcileOnStart() error {
-	// Events whose connector is gone are dropped; exhausted legacy pending rows fail.
-	if err := s.reconcileSyncEvents(); err != nil {
+	// Events whose connector is gone are dropped; exhausted or refused legacy pending rows fail.
+	if err := s.reconcileSyncEvents(true); err != nil {
 		return err
 	}
 	tx, err := s.db.Begin()

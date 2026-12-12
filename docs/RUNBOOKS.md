@@ -61,9 +61,10 @@ Access was removed here but the far end still has the account.
 
 1. Read the alert. A connector whose deliveries are failing, given up, a removal still
    retrying after five attempts, or blocked past recovery raises one, and the alert names
-   the connector rather than the account. A removal keeps retrying at most 30 minutes
-   apart, so once the far end is back it arrives without a step from you, unless it is
-   queued behind an uncertain attempt (step 3).
+   the connector rather than the account. During a transient outage (5xx, 408, 429 or a
+   transport error) a removal keeps retrying at most 30 minutes apart, so once the far end
+   is back it arrives without a step from you, unless it is queued behind an uncertain
+   attempt (step 4).
 2. `GET /api/admin/systems/{id}/provisioning` shows what this connector still believes.
    `GET /api/admin/systems/{id}/deliveries` shows the attempts whose outcome is unknown;
    `GET /api/admin/systems/{id}/deliveries/failing` shows given-up work, refused work and
@@ -74,14 +75,16 @@ Access was removed here but the far end still has the account.
    definitively refused (4xx other than 408 and 429), a removal undelivered for an hour, or
    an attempt held past its recovery time. A later, unrelated delivery no longer sets it
    `active`; delivering or superseding the stuck work does.
-3. A removal the receiver refused is an operator task: retrying will not change the
-   answer. `GET /api/admin/directory-tasks` (Suite sync, "Refused removals") lists them
+3. A definitive refusal (4xx other than 408 and 429) stops automatic retries at once and
+   is not revived by reconciliation. A refused removal becomes an operator task:
+   `GET /api/admin/directory-tasks` (Suite sync, "Refused removals") lists them
    across connectors with the app, the user, the status, the body and when it was first
    refused. `kyidentity_directory_refused_removals` on the metrics listener counts them,
-   and every refused attempt logs `"event":"directory_removal_refused"` (IDs and status
+   and the refused attempt logs `"event":"directory_removal_refused"` (IDs and status
    only) for log alerting. Fix the cause at the far end; for example, KyPost answers 422
    to a removal of its only active administrator, so give it a second administrator that
-   KyIdentity provisions. The next retry (at most 30 minutes) then delivers and clears it.
+   KyIdentity provisions. Then click Retry in Refused removals (or `POST
+   /api/admin/systems/{id}/provisioning/{userId}/retry`) to deliver and clear the task.
 4. An "uncertain write" hold: when a create or update wrote its request but got no
    definitive answer (lost response, timeout, 202, 408, a 5xx other than 503), the worker
    keeps its `sync_delivery_attempts` row and never resends it on its own, because the far

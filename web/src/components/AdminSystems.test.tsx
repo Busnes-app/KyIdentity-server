@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { SystemRowActions } from './AdminSystems';
+import { RefusedRemovalsTable } from './RefusedRemovals';
 import { UrlCell } from './UrlCell';
 import type { PairedSystem } from '../types';
 
@@ -33,5 +34,24 @@ describe('url cell', () => {
   it('truncates one line and keeps every URL in the title', () => {
     const html = renderToStaticMarkup(<UrlCell values={['https://yard.urlxl.us:30443/api/sso/kyidentity/callback', 'https://yard.urlxl.com/cb']} />);
     expect(html).toBe('<span class="cell-stack"><span class="cell-truncate font-mono" title="https://yard.urlxl.us:30443/api/sso/kyidentity/callback\nhttps://yard.urlxl.com/cb">https://yard.urlxl.us:30443/api/sso/kyidentity/callback</span><span class="cell-meta">+1 more</span></span>');
+  });
+});
+
+describe('refused removals table', () => {
+  it('explains that automatic retries stopped and offers an operator Retry action', () => {
+    const html = renderToStaticMarkup(<RefusedRemovalsTable
+      tasks={[{
+        systemId: 'sys-1', systemName: 'KyPost', userId: 'u-1', username: 'admin', eventType: 'user.updated',
+        httpStatus: 422, errorBody: 'refusing to remove the last active admin', attempts: 1,
+        firstSeenAt: '2026-12-11T00:00:00Z', lastAttemptAt: '2026-12-11T00:00:00Z',
+      }]}
+      message=""
+      busyKey=""
+      onRetry={none}
+    />);
+    expect(html).toContain('automatic retries have stopped');
+    expect(html).toContain('HTTP 422');
+    expect(html).toContain('refusing to remove the last active admin');
+    expect(html).toMatch(/<button type="button" class="secondary-btn sm">Retry<\/button>/);
   });
 });

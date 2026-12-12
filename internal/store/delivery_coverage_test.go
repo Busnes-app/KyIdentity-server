@@ -89,6 +89,120 @@ func TestFinishSyncDeliveryBudgetAndFailingList(t *testing.T) {
 	}
 }
 
+// Guards the store-level terminal refusal rule and startup upgrade reconciliation:
+// a definitive 4xx answer forces status='failed' with next_attempt_at=NULL even if
+// the caller asked for pending, and reconcileSyncEvents(true) stops legacy pending
+// rows with refused_at set while leaving transient pending rows untouched.
+func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	u := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(events) != 1 {
+		t.Fatal(events, err)
+	}
+	if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	next := time.Now().UTC().Add(time.Hour)
+	if err := s.FinishSyncDeliveryAnswer(events[0], "pending", "receiver answered HTTP 422", 1, &next, 422, "last active admin"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListFailingSyncEvents("target")
+	if err != nil || len(got) != 1 || got[0].Status != "failed" || got[0].NextAttempt != nil || got[0].HTTPStatus != 422 || got[0].RefusedAt == nil {
+		t.Fatalf("refused answer not terminal: %+v %v", got, err)
+	}
+	// Reconciliation must neither revive nor drop a refused row at the current revision.
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListFailingSyncEvents("target")
+	if err != nil || len(got) != 1 || got[0].Status != "failed" || got[0].NextAttempt != nil {
+		t.Fatalf("reconcile changed refused row: %+v %v", got, err)
+	}
+	if claimed, err := s.ClaimDueSyncEvents(10, time.Minute); err != nil || len(claimed) != 0 {
+		t.Fatalf("refused row reclaimed after reconcile: %+v %v", claimed, err)
+	}
+
+	// Simulate an upgraded database with a legacy refused pending removal and a transient pending removal.
+	now := time.Now().UTC()
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-refused", SystemID: "target", UserID: "legacy-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 224}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=422, refused_at=?, next_attempt_at=? WHERE id='legacy-refused'`, now, now.Add(time.Hour))
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "transient-pending", SystemID: "target", UserID: "transient-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 10}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=503, next_attempt_at=? WHERE id='transient-pending'`, now.Add(-time.Second))
+
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var nextAt *time.Time
+	if err := s.db.QueryRow(`SELECT status, next_attempt_at FROM account_sync_events WHERE id='legacy-refused'`).Scan(&status, &nextAt); err != nil || status != "failed" || nextAt != nil {
+		t.Fatalf("legacy refused row = %q %v err=%v, want failed nil", status, nextAt, err)
+	}
+	if err := s.db.QueryRow(`SELECT status FROM account_sync_events WHERE id='transient-pending'`).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("transient removal changed to %q (err=%v)", status, err)
+	}
+}
+
+// Guards RetryProvisioning for failed stateless removals (user.deleted, user.erased,
+// group.deleted) and MFA resets: they re-enter pending in place so their event kind
+// is preserved, and stale failed user.updated rows for the deleted user are dropped.
+func TestRetryProvisioningRequeuesFailedStatelessEvents(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	_ = provisioningFixture(t, s, "target")
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		id, userID, eventType string
+	}{
+		{"del-ev", "gone-del", "user.deleted"},
+		{"erase-ev", "gone-erase", "user.erased"},
+		{"grp-ev", "gone-grp", "group.deleted"},
+		{"mfa-ev", "mfa-u", "user.mfa_reset"},
+	} {
+		if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: tc.id, SystemID: "target", UserID: tc.userID, EventType: tc.eventType, PayloadJSON: `{"active":false}`, Status: "failed", Attempts: 1}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `UPDATE account_sync_events SET last_http_status=422, refused_at=? WHERE id=?`, now, tc.id)
+	}
+	// Also plant a stale failed user.updated beside gone-del to confirm it is superseded.
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "stale-upd", SystemID: "target", UserID: "gone-del", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "failed", Attempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []string{"gone-del", "gone-erase", "gone-grp", "mfa-u"} {
+		if err := s.RetryProvisioning("target", uid, nil); err != nil {
+			t.Fatalf("RetryProvisioning(%s): %v", uid, err)
+		}
+	}
+	var stale int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM account_sync_events WHERE id='stale-upd'`).Scan(&stale); err != nil || stale != 0 {
+		t.Fatalf("stale user.updated survived deletion retry: %d %v", stale, err)
+	}
+	claimed, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 4 {
+		t.Fatalf("claimed = %+v, err=%v", claimed, err)
+	}
+	got := map[string]string{}
+	for _, ev := range claimed {
+		got[ev.UserID] = ev.EventType
+	}
+	for uid, want := range map[string]string{"gone-del": "user.deleted", "gone-erase": "user.erased", "gone-grp": "group.deleted", "mfa-u": "user.mfa_reset"} {
+		if got[uid] != want {
+			t.Fatalf("user %s eventType = %q, want %q", uid, got[uid], want)
+		}
+	}
+}
+
 func logoutRow(t *testing.T, s *Store, id, userID, status string) {
 	t.Helper()
 	now := time.Now().UTC()

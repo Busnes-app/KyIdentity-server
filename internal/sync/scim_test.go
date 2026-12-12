@@ -244,9 +244,16 @@ func TestSCIMConflictAndRetryAfter(t *testing.T) {
 			if len(events) != 0 {
 				t.Fatal("retry ignored backoff")
 			}
+			wantStatus := "pending"
+			if status == 409 {
+				wantStatus = "failed"
+			}
 			pending, err := s.GetPendingSyncEvents(10)
-			if err != nil || len(pending) != 1 || pending[0].Status != "pending" || strings.Contains(pending[0].LastError, "target-token") {
+			if err != nil || len(pending) != 1 || pending[0].Status != wantStatus || strings.Contains(pending[0].LastError, "target-token") {
 				t.Fatalf("bad failure record: %+v %v", pending, err)
+			}
+			if status == 409 && pending[0].NextAttempt != nil {
+				t.Fatal("permanent 409 conflict scheduled a retry")
 			}
 			if status == 429 && (pending[0].NextAttempt == nil || pending[0].NextAttempt.Before(before.Add(599*time.Second))) {
 				t.Fatal("Retry-After ignored")

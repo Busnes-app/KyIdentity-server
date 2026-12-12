@@ -340,7 +340,9 @@ const provisioningLossesSQL = `FROM sync_resource_state st JOIN paired_systems s
  WHERE st.kind='user' AND st.active AND s.status<>'disabled'
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
 
-const retryableProvisioningSQL = `status='failed' AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.org_id=account_sync_events.org_id AND a.event_id=account_sync_events.id)`
+const failedUnfencedSQL = `status='failed' AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.org_id=account_sync_events.org_id AND a.event_id=account_sync_events.id)`
+
+const retryableProvisioningSQL = failedUnfencedSQL + ` AND refused_at IS NULL`
 
 func reconcileOrgProvisioningTx(tx *sql.Tx, now time.Time, org string) error {
 	return reconcileResourcesTx(tx, now, org, nil)
@@ -398,7 +400,7 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []str
 	stateless := `event_type IN ('user.deleted','user.erased','user.mfa_reset')`
 	scope, args = repairScopeSQL("user_id", resources)
 	args = append([]any{org, org}, args...)
-	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND `+retryableProvisioningSQL+` AND NOT `+stateless+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
+	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND `+failedUnfencedSQL+` AND NOT `+stateless+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND `+retryableProvisioningSQL+` AND (`+stateless+` OR revision=`+current+`)

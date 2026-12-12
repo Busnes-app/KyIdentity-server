@@ -31,14 +31,20 @@ func (s *Store) migrateSyncDelivery() error {
 	if err != nil {
 		return err
 	}
-	return s.reconcileSyncEvents()
+	return s.reconcileSyncEvents(false)
 }
 
 // reconcileSyncEvents runs on every start (reconcileOnStart): it drops events whose
-// connector is gone and fails exhausted legacy pending rows.
-func (s *Store) reconcileSyncEvents() error {
+// connector is gone, fails exhausted legacy pending rows, and stops pending rows the
+// receiver definitively refused before this version made 4xx refusals terminal.
+func (s *Store) reconcileSyncEvents(withRefused bool) error {
 	if _, err := s.db.Exec(`DELETE FROM account_sync_events WHERE NOT EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`); err != nil {
 		return err
+	}
+	if withRefused {
+		if _, err := s.db.Exec(`UPDATE account_sync_events SET status='failed', next_attempt_at=NULL WHERE status='pending' AND refused_at IS NOT NULL`); err != nil {
+			return err
+		}
 	}
 	// Older versions left some exhausted work pending; pending now always means deliverable.
 	_, err := s.db.Exec(`UPDATE account_sync_events SET status='failed' WHERE status='pending' AND attempts>=? AND event_type<>'user.mfa_reset' AND NOT `+s.removalSQL(), SyncAttemptBudget)
@@ -101,7 +107,9 @@ func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, 
 // only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
 // hide a refused or overdue removal.
 func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, httpStatus int, body string) error {
-	if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
+	if status == "pending" && RefusedStatus(httpStatus) {
+		status, next = "failed", nil
+	} else if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
 		status = "failed"
 	}
 	tx, err := s.db.Begin()

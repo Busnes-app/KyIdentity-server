@@ -523,18 +523,22 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			}
 			attempts := ev.Attempts + 1
 			code, body := int(outcome.status.Load()), answerBody(derr)
-			if ev.Removal() && store.RefusedStatus(code) {
+			var remoteErr *scim.Error
+			if errors.As(derr, &remoteErr) && code == 0 {
+				code = remoteErr.Status
+			}
+			refused := store.RefusedStatus(code)
+			if ev.Removal() && refused {
 				// The fleet's log alerting matches this event; IDs only, no remote text.
 				log.Printf(`{"level":"ERROR","component":"sync","event":"directory_removal_refused","system_id":%q,"event_id":%q,"event_type":%q,"http_status":%d,"attempts":%d}`, ev.SystemID, ev.ID, ev.EventType, code, attempts)
 			}
-			if attempts >= store.SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
+			if refused || (attempts >= store.SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset") {
 				if serr := e.store.FinishSyncDeliveryAnswer(ev, "failed", deliveryError(derr), attempts, nil, code, body); serr != nil {
 					return serr
 				}
 			} else {
 				delay := retryDelay(ev.Attempts)
-				var remoteErr *scim.Error
-				if errors.As(derr, &remoteErr) {
+				if remoteErr != nil {
 					delay = min(max(delay, remoteErr.RetryAfter), 30*time.Minute)
 				}
 				next := time.Now().UTC().Add(delay)
