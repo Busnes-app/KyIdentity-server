@@ -53,7 +53,7 @@ func (r Resolver) TXT(ctx context.Context, name string) ([]string, Result) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	query, id, err := buildQuery(name)
+	query, id, qname, err := buildQuery(name)
 	if err != nil {
 		return nil, Temporary
 	}
@@ -64,33 +64,35 @@ func (r Resolver) TXT(ctx context.Context, name string) ([]string, Result) {
 	if err != nil {
 		return nil, Temporary
 	}
-	return parse(resp, id)
+	return parse(resp, id, qname)
 }
 
-func buildQuery(name string) ([]byte, uint16, error) {
+func buildQuery(name string) ([]byte, uint16, dnsmessage.Name, error) {
 	if !strings.HasSuffix(name, ".") {
 		name += "."
 	}
 	n, err := dnsmessage.NewName(name)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, dnsmessage.Name{}, err
 	}
 	var idb [2]byte
 	if _, err := rand.Read(idb[:]); err != nil {
-		return nil, 0, err
+		return nil, 0, dnsmessage.Name{}, err
 	}
 	id := binary.BigEndian.Uint16(idb[:])
 	var opt dnsmessage.ResourceHeader
 	if err := opt.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
-		return nil, 0, err
+		return nil, 0, dnsmessage.Name{}, err
 	}
+	// Request AD so the configured validating resolver enforces DNSSEC (bogus answers return
+	// SERVFAIL + EDE -> Bogus). Unsigned zones legitimately reply with AD=0.
 	msg := dnsmessage.Message{
 		Header:      dnsmessage.Header{ID: id, RecursionDesired: true, AuthenticData: true},
 		Questions:   []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}},
 		Additionals: []dnsmessage.Resource{{Header: opt, Body: &dnsmessage.OPTResource{}}},
 	}
 	b, err := msg.Pack()
-	return b, id, err
+	return b, id, n, err
 }
 
 func exchange(ctx context.Context, network, addr string, query []byte) ([]byte, error) {
@@ -130,13 +132,20 @@ func truncated(resp []byte) bool {
 	return err == nil && h.Truncated
 }
 
-func parse(resp []byte, id uint16) ([]string, Result) {
+const maxCNAMEHops = 8
+
+func equalDNSName(a, b dnsmessage.Name) bool {
+	return strings.EqualFold(a.String(), b.String())
+}
+
+func parse(resp []byte, id uint16, want dnsmessage.Name) ([]string, Result) {
 	var p dnsmessage.Parser
 	h, err := p.Start(resp)
 	if err != nil || !h.Response || h.ID != id {
 		return nil, Temporary
 	}
-	if err := p.SkipAllQuestions(); err != nil {
+	qs, err := p.AllQuestions()
+	if err != nil || len(qs) != 1 || !equalDNSName(qs[0].Name, want) || qs[0].Type != dnsmessage.TypeTXT || qs[0].Class != dnsmessage.ClassINET {
 		return nil, Temporary
 	}
 	switch h.RCode {
@@ -155,8 +164,43 @@ func parse(resp []byte, id uint16) ([]string, Result) {
 	if err != nil {
 		return nil, Temporary
 	}
+	cnames := map[string]dnsmessage.Name{}
+	for _, a := range answers {
+		if a.Header.Class != dnsmessage.ClassINET {
+			continue
+		}
+		cn, ok := a.Body.(*dnsmessage.CNAMEResource)
+		if !ok {
+			continue
+		}
+		owner := strings.ToLower(a.Header.Name.String())
+		if prev, exists := cnames[owner]; exists && !equalDNSName(prev, cn.CNAME) {
+			return nil, Temporary
+		}
+		cnames[owner] = cn.CNAME
+	}
+	target := want
+	seen := map[string]bool{strings.ToLower(target.String()): true}
+	for hops := 0; ; hops++ {
+		next, ok := cnames[strings.ToLower(target.String())]
+		if !ok {
+			break
+		}
+		if hops >= maxCNAMEHops {
+			return nil, Temporary
+		}
+		key := strings.ToLower(next.String())
+		if seen[key] {
+			return nil, Temporary
+		}
+		seen[key] = true
+		target = next
+	}
 	var out []string
 	for _, a := range answers {
+		if a.Header.Class != dnsmessage.ClassINET || !equalDNSName(a.Header.Name, target) {
+			continue
+		}
 		if txt, ok := a.Body.(*dnsmessage.TXTResource); ok {
 			out = append(out, strings.Join(txt.TXT, ""))
 		}

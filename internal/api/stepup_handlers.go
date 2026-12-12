@@ -97,9 +97,57 @@ type stepUpRequest struct {
 	Operation string `json:"operation"`
 }
 
-// stepUpPurpose binds a password proof to its session and the one operation it is for.
-func stepUpPurpose(sessionID, operation string) string {
-	return "step_up:" + sessionID + ":" + stepUpOperation(operation)
+// stepUpPurpose binds a password proof to its session and the one operation (and org) it is for.
+func stepUpPurpose(sessionID, boundOperation string) string {
+	return "step_up:" + sessionID + ":" + boundOperation
+}
+
+// stepUpTargetOrg resolves the X-Ky-Org header when operation names an org-scoped admin
+// route in multi-tenant mode, matching staffOrgRequest's validation.
+func (h *AuthHandler) stepUpTargetOrg(w http.ResponseWriter, r *http.Request, user *store.User, operation string) (string, bool) {
+	if h.orgStepUpScope == nil {
+		return "", true
+	}
+	scope := h.orgStepUpScope(operation)
+	if scope != orgRoute && scope != staffOrgRoute {
+		return "", true
+	}
+	staff, err := h.store.IsStaffOrg(user.Org())
+	if err != nil {
+		stepUpInternalError(w)
+		return "", false
+	}
+	if !staff {
+		writeForbidden(w)
+		return "", false
+	}
+	raw := r.Header.Get(OrgHeader)
+	if raw == "" {
+		writeAPIError(w, http.StatusBadRequest, "org_required", "Select an organisation.")
+		return "", false
+	}
+	org, customer, err := h.store.StaffOrg(raw)
+	if errors.Is(err, store.ErrNotFound) {
+		writeAPIError(w, http.StatusNotFound, "unknown_org", "No such organisation.")
+		return "", false
+	}
+	if err != nil {
+		stepUpInternalError(w)
+		return "", false
+	}
+	if scope == staffOrgRoute && customer {
+		writeAPIError(w, http.StatusForbidden, "customer_credentials_protected", "Select the staff organisation: this setting never applies to a customer organisation.")
+		return "", false
+	}
+	return org.String(), true
+}
+
+func stepUpAuditDetails(base map[string]any, operation, targetOrg string) map[string]any {
+	base["operation"] = operation
+	if targetOrg != "" {
+		base["org_id"] = targetOrg
+	}
+	return base
 }
 
 // StepUpStart is the first half of a password step-up: the OPAQUE KE1 for the signed-in
@@ -136,14 +184,20 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 		stepUpInternalError(w)
 		return
 	}
-	if user.PasswordChangeRequired && !passwordChangeOperationAllowed(stepUpOperation(req.Operation)) {
+	op := stepUpOperation(req.Operation)
+	if user.PasswordChangeRequired && !passwordChangeOperationAllowed(op) {
 		writePasswordChangeRequired(w)
 		return
 	}
-	if enrollment.Restricted && !enrollmentOperationAllowed(stepUpOperation(req.Operation)) {
+	if enrollment.Restricted && !enrollmentOperationAllowed(op) {
 		http.Error(w, `{"error":"enrollment_required"}`, 403)
 		return
 	}
+	targetOrg, ok := h.stepUpTargetOrg(w, r, user, op)
+	if !ok {
+		return
+	}
+	boundOp := stepUpBoundOperation(op, targetOrg)
 	// Count the attempt now: the answer alone tells the client whether its guess was right.
 	// A proof that finishes hands it back.
 	source := h.middleware.rateLimitIP(r)
@@ -157,10 +211,10 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	if locked || attempts == 0 {
-		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
+		h.stepUpLocked(w, r, op)
 		return
 	}
-	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID, req.Operation), ke1, store.OpaquePressure{})
+	handle, ke2, err := p.start(user, user.Username, stepUpPurpose(sess.ID, boundOp), ke1, store.OpaquePressure{})
 	if errors.Is(err, opaque.ErrInput) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
@@ -198,17 +252,23 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		stepUpInternalError(w)
 		return
 	}
-	if user.PasswordChangeRequired && !passwordChangeOperationAllowed(stepUpOperation(req.Operation)) {
+	op := stepUpOperation(req.Operation)
+	if user.PasswordChangeRequired && !passwordChangeOperationAllowed(op) {
 		writePasswordChangeRequired(w)
 		return
 	}
-	if enrollment.Restricted && !enrollmentOperationAllowed(stepUpOperation(req.Operation)) {
+	if enrollment.Restricted && !enrollmentOperationAllowed(op) {
 		http.Error(w, `{"error":"enrollment_required"}`, 403)
 		return
 	}
+	targetOrg, ok := h.stepUpTargetOrg(w, r, user, op)
+	if !ok {
+		return
+	}
+	boundOp := stepUpBoundOperation(op, targetOrg)
 	var valid bool
 	if !hosted {
-		proof, err := p.finish(store.Rates{}, req.Handle, stepUpPurpose(sess.ID, req.Operation), ke3)
+		proof, err := p.finish(store.Rates{}, req.Handle, stepUpPurpose(sess.ID, boundOp), ke3)
 		if err != nil && !errors.Is(err, opaque.ErrAuth) {
 			stepUpInternalError(w)
 			return
@@ -232,18 +292,18 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		return
 	}
 	if locked {
-		h.stepUpLocked(w, r, stepUpOperation(req.Operation))
+		h.stepUpLocked(w, r, op)
 		return
 	}
 	primaryAt := time.Now().UTC()
-	req.Operation = stepUpOperation(req.Operation)
-	methods, err := h.stepUpMethods(user.ID, req.Operation)
+	req.Operation = op
+	methods, err := h.stepUpMethods(user.ID, op)
 	if err != nil {
 		stepUpInternalError(w)
 		return
 	}
 	if len(methods) > 0 && !slices.Contains(methods, req.Method) {
-		h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "mfa_required", "method": req.Method, "operation": req.Operation})
+		h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", stepUpAuditDetails(map[string]any{"reason": "mfa_required", "method": req.Method}, op, targetOrg))
 		http.Error(w, `{"error":"mfa_required","error_description":"Choose an enrolled factor; recovery codes only authorize replacement factor enrollment"}`, 400)
 		return
 	}
@@ -260,10 +320,10 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 	if sess.ExpiresAt.Before(expires) {
 		expires = sess.ExpiresAt
 	}
-	grant := &store.StepUpToken{ID: uuid.NewString(), UserID: user.ID, SessionID: sess.ID, TokenHash: crypto.HashSHA256(raw), Operation: req.Operation, FactorMethod: req.Method, ExpiresAt: expires}
+	grant := &store.StepUpToken{ID: uuid.NewString(), UserID: user.ID, SessionID: sess.ID, TokenHash: crypto.HashSHA256(raw), Operation: boundOp, FactorMethod: req.Method, ExpiresAt: expires}
 	switch req.Method {
 	case "totp", "recovery":
-		att, ok := h.reserveStepUpFactor(w, r, req.Operation)
+		att, ok := h.reserveStepUpFactor(w, r, op)
 		if !ok {
 			return
 		}
@@ -283,7 +343,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 			return
 		}
 	case "push", "webauthn":
-		c := &store.StepUpChallenge{TokenHash: grant.TokenHash, UserID: user.ID, SessionID: sess.ID, Operation: req.Operation, Method: req.Method, PrimaryAuthenticatedAt: primaryAt, ExpiresAt: expires}
+		c := &store.StepUpChallenge{TokenHash: grant.TokenHash, UserID: user.ID, SessionID: sess.ID, Operation: boundOp, Method: req.Method, PrimaryAuthenticatedAt: primaryAt, ExpiresAt: expires}
 		response := map[string]any{"kind": "challenge", "challengeToken": raw, "method": req.Method, "expiresAt": expires}
 		if req.Method == "push" {
 			challenge, err := h.mfaEngine.CreatePushChallenge(user.ID, "step_up")
@@ -310,7 +370,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 			}
 			response["passkey"] = beginLoginResponse{Challenge: c.Proof, RPID: wh.rpID, AllowCredentials: ids}
 		}
-		issued := h.audit.Prepare("auth.step_up_challenge", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"reason": "challenge_issued", "method": req.Method, "operation": req.Operation})
+		issued := h.audit.Prepare("auth.step_up_challenge", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", stepUpAuditDetails(map[string]any{"reason": "challenge_issued", "method": req.Method}, op, targetOrg))
 		if err := h.store.CreateStepUpChallenge(c, issued.Row); err != nil {
 			stepUpInternalError(w)
 			return
@@ -319,7 +379,7 @@ func (h *AuthHandler) RequestStepUp(w http.ResponseWriter, r *http.Request, wh *
 		writeStepUpJSON(w, response)
 		return
 	}
-	event := h.audit.Prepare("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"method": req.Method, "operation": req.Operation, "recovery": req.Method == "recovery"})
+	event := h.audit.Prepare("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", stepUpAuditDetails(map[string]any{"method": req.Method, "recovery": req.Method == "recovery"}, op, targetOrg))
 	if err := h.store.CreateStepUpToken(grant, event.Row); err != nil {
 		stepUpInternalError(w)
 		return
@@ -355,13 +415,14 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		stepUpInternalError(w)
 		return
 	}
+	op, targetOrg := splitStepUpOperation(c.Operation)
 	if locked {
-		h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "account_locked", "method": c.Method, "operation": c.Operation})
+		h.audit.Observe("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", stepUpAuditDetails(map[string]any{"reason": "account_locked", "method": c.Method}, op, targetOrg))
 		http.Error(w, `{"error":"account_locked"}`, 429)
 		return
 	}
 	// Enrollment may have changed since the password step. A removed method cannot finish.
-	methods, err := h.stepUpMethods(user.ID, c.Operation)
+	methods, err := h.stepUpMethods(user.ID, op)
 	if err != nil {
 		stepUpInternalError(w)
 		return
@@ -390,7 +451,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		http.Error(w, `{"error":"push_denied","error_description":"Approval was denied or expired; restart re-authentication"}`, 400)
 		return
 	case "webauthn":
-		att, ok := h.reserveStepUpFactor(w, r, c.Operation)
+		att, ok := h.reserveStepUpFactor(w, r, op)
 		if !ok {
 			return
 		}
@@ -409,7 +470,7 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		return
 	}
 	grant := &store.StepUpToken{ID: uuid.NewString(), UserID: user.ID, SessionID: sess.ID, TokenHash: c.TokenHash, Operation: c.Operation, FactorMethod: c.Method, ExpiresAt: c.ExpiresAt}
-	event := h.audit.Prepare("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"method": c.Method, "operation": c.Operation})
+	event := h.audit.Prepare("auth.step_up", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", stepUpAuditDetails(map[string]any{"method": c.Method}, op, targetOrg))
 	completed, err := h.store.CompleteStepUpChallenge(c, grant, event.Row)
 	if err != nil {
 		stepUpInternalError(w)

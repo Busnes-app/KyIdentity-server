@@ -919,6 +919,12 @@ func mintStepUp(t *testing.T, srv *Server, sessionToken, operation string) strin
 	return mintFactorStepUp(t, srv, sessionToken, operation, "")
 }
 
+// mintStepUpForOrg issues a fresh single-use step-up grant bound to org when non-empty.
+func mintStepUpForOrg(t *testing.T, srv *Server, sessionToken, operation, org string) string {
+	t.Helper()
+	return mintFactorStepUp(t, srv, sessionToken, stepUpBoundOperation(operation, org), "")
+}
+
 // mintFactorStepUp is mintStepUp for a grant that proved factor ("" for the password alone).
 func mintFactorStepUp(t *testing.T, srv *Server, sessionToken, operation, factor string) string {
 	t.Helper()
@@ -930,9 +936,10 @@ func mintFactorStepUp(t *testing.T, srv *Server, sessionToken, operation, factor
 	if err != nil {
 		t.Fatal(err)
 	}
+	op, boundOrg := splitStepUpOperation(operation)
 	if err := srv.store.CreateStepUpToken(&store.StepUpToken{
 		ID: uuid.New().String(), UserID: sess.UserID, SessionID: sess.ID,
-		Operation: stepUpOperation(operation), TokenHash: crypto.HashSHA256(raw), FactorMethod: factor, ExpiresAt: time.Now().UTC().Add(StepUpTTL),
+		Operation: stepUpBoundOperation(op, boundOrg), TokenHash: crypto.HashSHA256(raw), FactorMethod: factor, ExpiresAt: time.Now().UTC().Add(StepUpTTL),
 	}, nil); err != nil {
 		t.Fatalf("CreateStepUpToken: %v", err)
 	}
