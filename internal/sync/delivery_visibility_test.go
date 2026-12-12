@@ -423,7 +423,7 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 }
 
 // Transient and unlisted 4xx statuses (408, 423 Locked, 425 Too Early, 429, bare
-// 401/403/409, generic unlisted 4xx like 418/421, and 422 with a transient error code)
+// 401/403, generic unlisted 4xx like 418/421, and 422 with a transient error code)
 // keep retrying removals automatically, honour Retry-After, and deliver once cleared.
 func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
 	for _, tc := range []struct {
@@ -439,7 +439,7 @@ func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
 		{name: "425 Too Early", code: 425, retryAfter: "120", minWait: 115 * time.Second},
 		{name: "429 Retry-After seconds", code: 429, retryAfter: "600", minWait: 595 * time.Second},
 		{name: "429 Retry-After HTTP-date", code: 429, retryAfterDate: 10 * time.Minute, minWait: 590 * time.Second},
-		{name: "409 bare conflict", code: 409, body: "concurrent modification"},
+		{name: "409 transient code", code: 409, body: `{"code":"concurrent_modification"}`},
 		{name: "401 bare unauthorized", code: 401, body: "Invalid directory signature"},
 		{name: "403 bare forbidden", code: 403, body: "blocked by proxy"},
 		{name: "418 generic 4xx", code: 418, body: "generic 4xx"},
@@ -492,7 +492,7 @@ func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
 }
 
 // Retrying a refused active user.updated must keep sending user.updated (never forcing
-// user.created). A suite webhook 409 Conflict (create conflict or permanent conflict) must
+// user.created). A suite webhook 409 Conflict (prose or coded) must
 // never count as delivery of an update or clear the outage alert until the update itself
 // is actually accepted and applied.
 func TestRetryRefusedActiveUpdateDoesNotClearAlertOnCreateConflict(t *testing.T) {
@@ -605,11 +605,12 @@ func TestRetryRefusedActiveUpdateDoesNotClearAlertOnCreateConflict(t *testing.T)
 		t.Fatal("refused active update did not raise provisioning_outage alert")
 	}
 
-	// Retry #1: receiver returns bare 409 Conflict (create conflict). Must send user.updated,
-	// must NOT treat 409 as delivered, and must keep the outage alert raised.
+	// Retry #1: receiver answers 409 in prose, as KyMessage-Server does for a username
+	// conflict. Must send user.updated, stop retrying, never count as delivered, and keep
+	// the outage alert raised.
 	withLock(func() {
 		mu.updateCode = http.StatusConflict
-		mu.updateBody = `{"error":"user already exists"}`
+		mu.updateBody = `{"error":"directory username is held by another KyMessages account"}`
 	})
 	if err := s.RetryProvisioning(sys.ID, a.ID, nil); err != nil {
 		t.Fatal(err)
@@ -623,14 +624,14 @@ func TestRetryRefusedActiveUpdateDoesNotClearAlertOnCreateConflict(t *testing.T)
 			t.Fatalf("receiver state changed unexpectedly on 409: roles=%v name=%q", mu.roles[a.ID], mu.displayName[a.ID])
 		}
 	})
-	if got := outbox(t, s, sys.ID, a.ID); len(got) != 1 || got[0].eventType != "user.updated" || got[0].status != "pending" {
-		t.Fatalf("bare 409 on retried user.updated outbox = %+v, want 1 pending user.updated", got)
+	if got := outbox(t, s, sys.ID, a.ID); len(got) != 1 || got[0].eventType != "user.updated" || got[0].status != "failed" {
+		t.Fatalf("prose 409 on retried user.updated outbox = %+v, want 1 failed user.updated", got)
 	}
 	if connectorStatus(t, s, sys.ID) != "failing" {
-		t.Fatal("bare 409 on retried update cleared connector failing status")
+		t.Fatal("prose 409 on retried update cleared connector failing status")
 	}
 	if !outageOpen(t, s, sys.ID) {
-		t.Fatal("bare 409 on retried update cleared provisioning_outage alert")
+		t.Fatal("prose 409 on retried update cleared provisioning_outage alert")
 	}
 
 	// Retry #2: receiver returns 409 with permanent refusal code. Stops retrying, stays failed,
@@ -646,6 +647,25 @@ func TestRetryRefusedActiveUpdateDoesNotClearAlertOnCreateConflict(t *testing.T)
 	}
 	if !outageOpen(t, s, sys.ID) {
 		t.Fatal("permanent 409 on retried update cleared provisioning_outage alert")
+	}
+
+	// A full resync after the refused demotion must also send user.updated (never a
+	// user.created the receiver answers 409), and the 409 must leave it undelivered.
+	elapse(t, s)
+	if err := s.ResyncSystem(sys.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	withLock(func() {
+		if last := mu.events[len(mu.events)-1]; last != "user.updated" {
+			t.Fatalf("resync sent %q, want user.updated", last)
+		}
+	})
+	if got := outbox(t, s, sys.ID, a.ID); len(got) != 1 || got[0].eventType != "user.updated" || got[0].status != "failed" {
+		t.Fatalf("resync after refused demotion outbox = %+v, want 1 failed user.updated", got)
+	}
+	if !outageOpen(t, s, sys.ID) {
+		t.Fatal("resync 409 cleared provisioning_outage alert")
 	}
 
 	// Once the receiver accepts user.updated (still returning 409 to duplicate user.created),
@@ -675,5 +695,28 @@ func TestRetryRefusedActiveUpdateDoesNotClearAlertOnCreateConflict(t *testing.T)
 	}
 	if outageOpen(t, s, sys.ID) {
 		t.Fatal("provisioning_outage alert stayed open after update applied")
+	}
+}
+
+// A 409 on user.created is never proof of delivery: receivers use it for a username or org
+// conflict they did not apply, so the create stays undelivered and the connector failing.
+func TestCreateConflictIsNotDelivery(t *testing.T) {
+	e, s, sys, recv, _, _ := visibilityFixture(t)
+	recv.refuse.Store(http.StatusConflict)
+	recv.refuseAll.Store(true)
+	recv.body.Store(`{"error":"directory user org_id does not match existing KyMessages account"}`)
+	c := &store.User{ID: uuid.NewString(), Username: "casey", DisplayName: "Casey", Email: "casey@example.com", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := s.DefaultOrg().CreateUser(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DefaultOrg().SetAppAssignment(appRecordFor(t, s, sys.ID).ID, "users", c.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	if got := outbox(t, s, sys.ID, c.ID); len(got) != 1 || got[0].eventType != "user.created" || got[0].status != "failed" {
+		t.Fatalf("create 409 outbox = %+v, want 1 failed user.created", got)
+	}
+	if connectorStatus(t, s, sys.ID) != "failing" || !outageOpen(t, s, sys.ID) {
+		t.Fatal("create 409 was treated as delivered")
 	}
 }

@@ -640,14 +640,14 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	}
 	defer resp.Body.Close()
 
-	// Preserve suite webhook acknowledgments: already-gone deletion or deactivation,
-	// and a create the receiver already holds.
+	// Preserve the suite webhook acknowledgment of an already-gone deletion or deactivation.
+	// A 409 is never proof of delivery: receivers use it for a username or org conflict
+	// they did not apply.
 	var body struct{ Active *bool }
 	_ = json.Unmarshal(payload, &body)
 	inactive := body.Active != nil && !*body.Active
 	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent) ||
-		((eventType == "user.deleted" || eventType == "user.erased" || (eventType == "user.updated" && inactive)) && resp.StatusCode == http.StatusNotFound) ||
-		(eventType == "user.created" && resp.StatusCode == http.StatusConflict) {
+		((eventType == "user.deleted" || eventType == "user.erased" || (eventType == "user.updated" && inactive)) && resp.StatusCode == http.StatusNotFound) {
 		return nil
 	}
 

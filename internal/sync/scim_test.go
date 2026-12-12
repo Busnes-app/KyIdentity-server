@@ -217,7 +217,7 @@ func TestSCIMConflictAndRetryAfter(t *testing.T) {
 		body       string
 		wantStatus string
 	}{
-		{"409 bare retries", 409, `{"detail":"target-token"}`, "pending"},
+		{"409 transient code retries", 409, `{"code":"concurrent_modification","detail":"target-token"}`, "pending"},
 		{"409 uniqueness permanent", 409, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"status":"409","scimType":"uniqueness","detail":"target-token"}`, "failed"},
 		{"423 locked retries", 423, `{"detail":"target-token"}`, "pending"},
 		{"425 too early retries", 425, `{"detail":"target-token"}`, "pending"},

@@ -62,7 +62,7 @@ Access was removed here but the far end still has the account.
 1. Read the alert. A connector whose deliveries are failing, given up, a removal still
    retrying after five attempts, or blocked past recovery raises one, and the alert names
    the connector rather than the account. During a transient failure (408, 423, 425, 429,
-   bare 401/403/409, unlisted 4xx, 5xx, or a transport error) a removal keeps retrying at
+   bare 401/403, unlisted 4xx, 5xx, or a transport error) a removal keeps retrying at
    most 30 minutes apart, honouring `Retry-After`, so once the far end is back it arrives
    without a step from you, unless it is queued behind an uncertain attempt (step 4).
 2. `GET /api/admin/systems/{id}/provisioning` shows what this connector still believes.
@@ -72,9 +72,9 @@ Access was removed here but the far end still has the account.
    first 200 printable characters of a signed webhook's error body (`errorBody`; SCIM
    bodies are never stored, a bearer-token target may echo its token) and `refusedAt`.
    A connector shows `failing` while it holds stuck work: an undelivered event the receiver
-   permanently refused (explicit permanent statuses 400, 404, 410, 422, or 401/403/409 with
-   a permanent machine-readable code such as `last_admin` or `uniqueness`, unless a
-   transient error code overrides it), a removal undelivered for an hour, or an attempt
+   permanently refused (explicit permanent statuses 400, 404, 409, 410, 422, or 401/403 with
+   a permanent machine-readable code such as `revoked_token`, unless a transient error code
+   overrides it; a 409 is never read as delivery), a removal undelivered for an hour, or an attempt
    held past its recovery time. A later, unrelated delivery no longer sets it `active`;
    delivering or superseding the stuck work does.
 3. A permanent refusal stops automatic retries at once and is not revived by

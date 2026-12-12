@@ -92,8 +92,9 @@ func TestFinishSyncDeliveryBudgetAndFailingList(t *testing.T) {
 
 // Guards PermanentRefusal and ExtractErrorCode: explicit permanent statuses (400, 404,
 // 410, 422) and permanent machine-readable codes (including 409 last_admin and SCIM
-// uniqueness) stop retries; transient statuses (408, 423, 425, 429, 5xx), bare 401/403/409,
-// generic unlisted 4xx, and transient machine-readable codes keep retrying.
+// uniqueness) stop retries, and so does any 409, whose prose bodies (as KyMessage-Server and
+// KyMessages-Native send them) carry no code. Transient statuses (408, 423, 425, 429, 5xx),
+// bare 401/403, generic unlisted 4xx, and transient machine-readable codes keep retrying.
 func TestPermanentRefusalClassification(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -111,7 +112,9 @@ func TestPermanentRefusalClassification(t *testing.T) {
 		{"401 permanent code", 401, "", `{"code":"revoked_token"}`, true},
 		{"403 bare retries", 403, "", "forbidden by proxy", false},
 		{"403 permanent code", 403, "", `{"code":"insufficient_scope"}`, true},
-		{"409 bare retries", 409, "", "conflict", false},
+		{"409 bare is permanent", 409, "", "conflict", true},
+		{"409 KyMessage-Server username prose", 409, "", `{"error":"directory username is held by another KyMessages account"}`, true},
+		{"409 KyMessages-Native org prose", 409, "", `{"error":"directory user org_id does not match existing KyMessages account"}`, true},
 		{"409 last_admin code", 409, "", `{"code":"last_admin","error":"cannot remove last admin"}`, true},
 		{"409 last_admin error field", 409, "", `{"error":"LAST_ADMIN"}`, true},
 		{"409 scim uniqueness via errorCode", 409, "uniqueness", "", true},
@@ -143,7 +146,7 @@ func TestPermanentRefusalClassification(t *testing.T) {
 // Guards the store-level terminal refusal rule and startup upgrade reconciliation:
 // a permanent refusal forces status='failed' with next_attempt_at=NULL even if the caller
 // asked for pending, and reconcileSyncEvents(true) stops legacy permanent pending rows
-// while clearing stale refused_at markers left on transient rows (e.g. 423, 425, bare 409).
+// while clearing stale refused_at markers left on transient rows (e.g. 423, 425).
 func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -183,7 +186,7 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	// Simulate an upgraded pre-PR database (lacking RefusedDeliveryReconciledSetting) with
 	// legacy permanent pending rows (422, 409 last_admin), a legacy pending row stamped
 	// refused_at on transient 423, a transient 503 pending row, and legacy failed active
-	// updates that hit SyncAttemptBudget on transient statuses (423, bare 409, or 422 with
+	// updates that hit SyncAttemptBudget on transient statuses (423, or 422 with
 	// a transient code) vs permanent 422.
 	mustExec(t, s, `DELETE FROM system_settings WHERE key=?`, RefusedDeliveryReconciledSetting)
 	now := time.Now().UTC()
@@ -212,7 +215,7 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		body       string
 	}{
 		{"legacy-failed-423", "uf423", SyncAttemptBudget, 423, "locked"},
-		{"legacy-failed-bare-409", "uf409", SyncAttemptBudget, 409, "conflict"},
+		{"legacy-failed-409-prose", "uf409", SyncAttemptBudget, 409, `{"error":"directory username is held by another KyMessages account"}`},
 		{"legacy-failed-422-transient", "uf422t", SyncAttemptBudget, 422, `{"code":"temporarily_unavailable"}`},
 		{"legacy-failed-422-perm", "uf422p", SyncAttemptBudget, 422, "invalid user"},
 	} {
@@ -256,7 +259,7 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		wantRefuse bool
 	}{
 		{"legacy-failed-423", "pending", false},
-		{"legacy-failed-bare-409", "pending", false},
+		{"legacy-failed-409-prose", "failed", true},
 		{"legacy-failed-422-transient", "pending", false},
 		{"legacy-failed-422-perm", "failed", true},
 	} {

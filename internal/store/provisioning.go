@@ -138,8 +138,8 @@ type desiredState struct {
 	active                     bool
 	payload                    []byte
 	members                    string
-	// force sends even when the receiver already holds this state (resync); for users
-	// it sends user.created so a missing suite account is recreated.
+	// force sends even when the receiver already holds this state (resync of groups).
+	// Users already provisioned stay user.updated: a 409 never proves an update applied.
 	force bool
 	// deleted announces removal from the directory instead of an inactive profile.
 	deleted bool
@@ -550,7 +550,7 @@ func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 		if err != nil {
 			return err
 		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: u.ID, kind: "user", active: true, payload: payload, force: true}, now); err != nil {
+		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: u.ID, kind: "user", active: true, payload: payload}, now); err != nil {
 			return err
 		}
 	}

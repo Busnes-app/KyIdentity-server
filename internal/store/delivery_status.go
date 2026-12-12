@@ -157,9 +157,9 @@ func ExtractErrorCode(raw []byte) string {
 // automatic retries. Only explicit permanent-eligible statuses (400, 401, 403, 404, 409,
 // 410, 422) can be permanent; transient and unlisted statuses (408, 423, 425, 429, other
 // 4xx, 5xx) always keep retrying. Machine-readable receiver error codes take precedence
-// over bare status codes, and 401, 403, and 409 require a permanent machine-readable code
-// rather than failing on a bare status that may be transient (clock skew, secret rollover,
-// or an optimistic concurrency conflict).
+// over bare status codes. 401 and 403 require a permanent code (a bare one may be clock
+// skew or secret rollover). A 409 fails closed: receivers answer an unapplied username or
+// org conflict in prose, so only an explicit transient code keeps it retrying.
 func PermanentRefusal(status int, errorCode, body string) bool {
 	switch status {
 	case 400, 401, 403, 404, 409, 410, 422:
@@ -177,7 +177,7 @@ func PermanentRefusal(status int, errorCode, body string) bool {
 		return true
 	}
 	switch status {
-	case 400, 404, 410, 422:
+	case 400, 404, 409, 410, 422:
 		return true
 	default:
 		return false
