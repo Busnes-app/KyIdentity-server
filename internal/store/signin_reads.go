@@ -161,14 +161,15 @@ func (s *Store) SessionSubject(tokenHash string, idleTTL time.Duration) (*Sessio
 
 // AccountFacts is what Me shows beside the profile, read in one statement.
 type AccountFacts struct {
-	MFAMethods     []string // ListUserMFAMethods' types, plus webauthn for a passkey; nil when none
-	LegacyRecovery bool     // HasLegacyRecoveryCodes
+	MFAMethods      []string // ListUserMFAMethods' types, plus webauthn for a passkey; nil when none
+	LegacyRecovery  bool     // HasLegacyRecoveryCodes
+	KeyringEligible bool     // Set only for a hosted browser session.
 	// Guided is the account's hosted_guided flag: RecoveryNotice is always empty without it.
 	Guided bool
 }
 
 // AccountFacts reads the AccountFacts of the org's user.
-func (o *OrgStore) AccountFacts(userID string) (AccountFacts, error) {
+func (o *OrgStore) AccountFacts(userID, hostedSessionID string) (AccountFacts, error) {
 	agg := `group_concat(method_type, ',')`
 	if o.s.postgres {
 		agg = `string_agg(method_type, ',')`
@@ -176,10 +177,15 @@ func (o *OrgStore) AccountFacts(userID string) (AccountFacts, error) {
 	var f AccountFacts
 	var methods sql.NullString
 	var passkey bool
+	args := []any{userID, o.org, userID, userID, o.org, userID}
+	eligible := "FALSE"
+	if hostedSessionID != "" {
+		eligible = sessionKeyringEligibleSQL
+		args = append(args, hostedSessionID, time.Now().UTC())
+	}
 	err := o.s.rdb.QueryRow(`SELECT (SELECT `+agg+` FROM mfa_methods WHERE user_id=?),
  EXISTS(SELECT 1 FROM webauthn_credentials c JOIN users pu ON pu.id=c.user_id WHERE pu.org_id=? AND pu.id=?), `+legacyRecoveryCodesSQL+`,
- COALESCE((SELECT hosted_guided FROM users WHERE org_id=? AND id=?), FALSE)`,
-		userID, o.org, userID, userID, o.org, userID).Scan(&methods, &passkey, &f.LegacyRecovery, &f.Guided)
+ COALESCE((SELECT hosted_guided FROM users WHERE org_id=? AND id=?), FALSE), `+eligible, args...).Scan(&methods, &passkey, &f.LegacyRecovery, &f.Guided, &f.KeyringEligible)
 	if methods.String != "" {
 		f.MFAMethods = strings.Split(methods.String, ",")
 	}
