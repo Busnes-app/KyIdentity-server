@@ -153,15 +153,6 @@ func ExtractErrorCode(raw []byte) string {
 	return ""
 }
 
-func permanentEligibleStatus(status int) bool {
-	switch status {
-	case 400, 401, 403, 404, 409, 410, 422:
-		return true
-	default:
-		return false
-	}
-}
-
 // PermanentRefusal reports whether an HTTP answer is a permanent refusal that must stop
 // automatic retries. Only explicit permanent-eligible statuses (400, 401, 403, 404, 409,
 // 410, 422) can be permanent; transient and unlisted statuses (408, 423, 425, 429, other
@@ -170,7 +161,9 @@ func permanentEligibleStatus(status int) bool {
 // rather than failing on a bare status that may be transient (clock skew, secret rollover,
 // or an optimistic concurrency conflict).
 func PermanentRefusal(status int, errorCode, body string) bool {
-	if !permanentEligibleStatus(status) {
+	switch status {
+	case 400, 401, 403, 404, 409, 410, 422:
+	default:
 		return false
 	}
 	code := NormalizeKnownErrorCode(errorCode)

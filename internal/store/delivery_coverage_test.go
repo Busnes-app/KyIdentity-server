@@ -180,8 +180,12 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		t.Fatalf("refused row reclaimed after reconcile: %+v %v", claimed, err)
 	}
 
-	// Simulate an upgraded database with legacy permanent pending rows (422, 409 last_admin),
-	// a legacy row stamped refused_at on transient 423, and a transient 503 pending row.
+	// Simulate an upgraded pre-PR database (lacking RefusedDeliveryReconciledSetting) with
+	// legacy permanent pending rows (422, 409 last_admin), a legacy pending row stamped
+	// refused_at on transient 423, a transient 503 pending row, and legacy failed active
+	// updates that hit SyncAttemptBudget on transient statuses (423, bare 409, or 422 with
+	// a transient code) vs permanent 422.
+	mustExec(t, s, `DELETE FROM system_settings WHERE key=?`, RefusedDeliveryReconciledSetting)
 	now := time.Now().UTC()
 	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-refused", SystemID: "target", UserID: "legacy-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 224}); err != nil {
 		t.Fatal(err)
@@ -199,6 +203,30 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=503, next_attempt_at=? WHERE id='transient-pending'`, now.Add(-time.Second))
+
+	for _, seed := range []struct {
+		id         string
+		userID     string
+		attempts   int
+		httpStatus int
+		body       string
+	}{
+		{"legacy-failed-423", "uf423", SyncAttemptBudget, 423, "locked"},
+		{"legacy-failed-bare-409", "uf409", SyncAttemptBudget, 409, "conflict"},
+		{"legacy-failed-422-transient", "uf422t", SyncAttemptBudget, 422, `{"code":"temporarily_unavailable"}`},
+		{"legacy-failed-422-perm", "uf422p", SyncAttemptBudget, 422, "invalid user"},
+	} {
+		su := createTestUserNamed(t, s, seed.userID)
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", su.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `DELETE FROM account_sync_events WHERE system_id='target' AND user_id=?`, su.ID)
+		mustExec(t, s, `UPDATE sync_resource_state SET provisioned=TRUE, revision=1 WHERE system_id='target' AND resource_id=?`, su.ID)
+		if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: seed.id, SystemID: "target", UserID: su.ID, EventType: "user.updated", PayloadJSON: `{"active":true}`, Status: "failed", Attempts: seed.attempts, Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `UPDATE account_sync_events SET last_http_status=?, last_error_body=?, refused_at=? WHERE id=?`, seed.httpStatus, seed.body, now, seed.id)
+	}
 
 	if err := s.reconcileSyncEvents(true); err != nil {
 		t.Fatal(err)
@@ -219,39 +247,6 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT status FROM account_sync_events WHERE id='transient-pending'`).Scan(&status); err != nil || status != "pending" {
 		t.Fatalf("transient removal changed to %q (err=%v)", status, err)
 	}
-
-	// Legacy failed active updates that hit SyncAttemptBudget on transient statuses
-	// (423, bare 409, or 422 with a transient code) must have stale refused_at cleared
-	// on startup so reconciliation revives them, while permanent failed rows (422, or
-	// first-attempt 409 SCIM uniqueness whose body is never stored) keep refused_at.
-	for _, seed := range []struct {
-		id         string
-		userID     string
-		attempts   int
-		httpStatus int
-		body       string
-		wantRevive bool
-	}{
-		{"legacy-failed-423", "uf423", SyncAttemptBudget, 423, "locked", true},
-		{"legacy-failed-bare-409", "uf409", SyncAttemptBudget, 409, "conflict", true},
-		{"legacy-failed-422-transient", "uf422t", SyncAttemptBudget, 422, `{"code":"temporarily_unavailable"}`, true},
-		{"legacy-failed-422-perm", "uf422p", SyncAttemptBudget, 422, "invalid user", false},
-		{"scim-failed-409-uniqueness", "uscim409", 1, 409, "", false},
-	} {
-		su := createTestUserNamed(t, s, seed.userID)
-		if err := s.DefaultOrg().SetAppAssignment(app, "users", su.ID, true, nil); err != nil {
-			t.Fatal(err)
-		}
-		mustExec(t, s, `DELETE FROM account_sync_events WHERE system_id='target' AND user_id=?`, su.ID)
-		mustExec(t, s, `UPDATE sync_resource_state SET provisioned=TRUE, revision=1 WHERE system_id='target' AND resource_id=?`, su.ID)
-		if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: seed.id, SystemID: "target", UserID: su.ID, EventType: "user.updated", PayloadJSON: `{"active":true}`, Status: "failed", Attempts: seed.attempts, Revision: 1}); err != nil {
-			t.Fatal(err)
-		}
-		mustExec(t, s, `UPDATE account_sync_events SET last_http_status=?, last_error_body=?, refused_at=? WHERE id=?`, seed.httpStatus, seed.body, now, seed.id)
-	}
-	if err := s.reconcileSyncEvents(true); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.ReconcileProvisioning(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +259,6 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		{"legacy-failed-bare-409", "pending", false},
 		{"legacy-failed-422-transient", "pending", false},
 		{"legacy-failed-422-perm", "failed", true},
-		{"scim-failed-409-uniqueness", "failed", true},
 	} {
 		var st string
 		var ref sql.NullTime
@@ -274,6 +268,72 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		if st != want.wantStatus || ref.Valid != want.wantRefuse {
 			t.Fatalf("%s = status %q refused=%v, want %q refused=%v", want.id, st, ref.Valid, want.wantStatus, want.wantRefuse)
 		}
+	}
+
+	// After the one-time upgrade reclassification, a permanent SCIM refusal received on
+	// attempt SyncAttemptBudget (5) or later (e.g. 4 transient failures followed by 409
+	// scimType: uniqueness with an empty persisted body) must survive restart and never
+	// be revived by ReconcileProvisioning.
+	scimUser := createTestUserNamed(t, s, "scimlate409")
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", scimUser.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt < SyncAttemptBudget; attempt++ {
+		due, err := s.ClaimDueSyncEvents(10, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev *AccountSyncEvent
+		for i := range due {
+			if due[i].UserID == scimUser.ID {
+				ev = &due[i]
+				break
+			}
+		}
+		if ev == nil {
+			t.Fatalf("attempt %d: scimUser event not claimed", attempt)
+		}
+		if ok, err := s.BeginSyncDelivery(*ev, time.Minute); err != nil || !ok {
+			t.Fatalf("attempt %d begin: %v %v", attempt, ok, err)
+		}
+		past := time.Now().UTC().Add(-time.Second)
+		if err := s.FinishSyncDeliveryAnswer(*ev, "pending", "SCIM HTTP 503", attempt, &past, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+			t.Fatalf("attempt %d finish: %v", attempt, err)
+		}
+	}
+	due, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fifth *AccountSyncEvent
+	for i := range due {
+		if due[i].UserID == scimUser.ID {
+			fifth = &due[i]
+			break
+		}
+	}
+	if fifth == nil {
+		t.Fatal("attempt 5: scimUser event not claimed")
+	}
+	if ok, err := s.BeginSyncDelivery(*fifth, time.Minute); err != nil || !ok {
+		t.Fatalf("attempt 5 begin: %v %v", ok, err)
+	}
+	if err := s.FinishSyncDeliveryAnswer(*fifth, "failed", "SCIM HTTP 409", SyncAttemptBudget, nil, DeliveryAnswer{HTTPStatus: 409, ErrorCode: "uniqueness"}); err != nil {
+		t.Fatalf("attempt 5 finish: %v", err)
+	}
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	var lateStatus string
+	var lateRefused sql.NullTime
+	if err := s.db.QueryRow(`SELECT status, refused_at FROM account_sync_events WHERE id=?`, fifth.ID).Scan(&lateStatus, &lateRefused); err != nil {
+		t.Fatalf("query late SCIM 409: %v", err)
+	}
+	if lateStatus != "failed" || !lateRefused.Valid {
+		t.Fatalf("attempt-5 SCIM 409 uniqueness after restart = status %q refused=%v, want failed refused=true", lateStatus, lateRefused.Valid)
 	}
 }
 
