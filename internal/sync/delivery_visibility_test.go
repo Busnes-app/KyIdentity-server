@@ -720,3 +720,77 @@ func TestCreateConflictIsNotDelivery(t *testing.T) {
 		t.Fatal("create 409 was treated as delivered")
 	}
 }
+
+// lostAckReceiver holds every user already: a create gets 409 (no Idempotency-Key support),
+// an update gets updateCode.
+type lostAckReceiver struct {
+	updateCode int32
+	events     atomic.Value // []string
+	mu         chan struct{}
+}
+
+func (f *lostAckReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ev := r.Header.Get("X-KySignOn-Event-Type")
+	f.mu <- struct{}{}
+	got, _ := f.events.Load().([]string)
+	f.events.Store(append(got, ev))
+	<-f.mu
+	if ev == "user.created" {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"user already exists"}`))
+		return
+	}
+	w.WriteHeader(int(atomic.LoadInt32(&f.updateCode)))
+}
+
+func lostAckCreate(t *testing.T, updateCode int32) (*Engine, *store.Store, *store.PairedSystem, *store.User, *lostAckReceiver) {
+	t.Helper()
+	e, s, _, cleanup := setupTestSyncEngine(t)
+	t.Cleanup(cleanup)
+	recv := &lostAckReceiver{updateCode: updateCode, mu: make(chan struct{}, 1)}
+	srv := httptest.NewServer(recv)
+	t.Cleanup(srv.Close)
+	sys, _, err := e.CreateSystem(&CreateSystemRequest{Name: "KyMessages", SystemType: "suite_webhook", CallbackURL: srv.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &store.User{ID: uuid.NewString(), Username: "casey", DisplayName: "Casey", Email: "casey@example.com", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := s.DefaultOrg().CreateUser(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DefaultOrg().SetAppAssignment(appRecordFor(t, s, sys.ID).ID, "users", c.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	return e, s, sys, c, recv
+}
+
+// A create whose first answer was lost is refused as a duplicate (409), but the receiver
+// applies the same user as an update, so it holds the user: delivered, no alert.
+func TestLostAckCreateDeliversViaUpdate(t *testing.T) {
+	_, s, sys, c, recv := lostAckCreate(t, http.StatusOK)
+	if got, _ := recv.events.Load().([]string); len(got) != 2 || got[0] != "user.created" || got[1] != "user.updated" {
+		t.Fatalf("events = %v, want create then update", got)
+	}
+	if got := outbox(t, s, sys.ID, c.ID); len(got) != 0 {
+		t.Fatalf("lost-ack create not delivered: %+v", got)
+	}
+	if connectorStatus(t, s, sys.ID) != "active" || outageOpen(t, s, sys.ID) {
+		t.Fatal("lost-ack create left the connector failing or the alert open")
+	}
+}
+
+// A real conflict (the username belongs to another account): the update finds no such
+// user, so the create stays failed with the alert raised.
+func TestRealCreateConflictStaysFailedWhenUpdateIsNotFound(t *testing.T) {
+	_, s, sys, c, recv := lostAckCreate(t, http.StatusNotFound)
+	if got, _ := recv.events.Load().([]string); len(got) != 2 || got[1] != "user.updated" {
+		t.Fatalf("events = %v, want create then update", got)
+	}
+	if got := outbox(t, s, sys.ID, c.ID); len(got) != 1 || got[0].eventType != "user.created" || got[0].status != "failed" {
+		t.Fatalf("real conflict outbox = %+v, want 1 failed user.created", got)
+	}
+	if connectorStatus(t, s, sys.ID) != "failing" || !outageOpen(t, s, sys.ID) {
+		t.Fatal("real conflict was treated as delivered")
+	}
+}

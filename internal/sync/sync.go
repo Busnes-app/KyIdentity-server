@@ -604,6 +604,23 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	if !supportedSystemType(sys.SystemType) {
 		return errors.New("connector protocol requires administrator review")
 	}
+	err := e.postWebhook(ctx, sys, secret, eventID, eventType, userID, payload, false)
+	var refusal *receiverError
+	if eventType != "user.created" || !errors.As(err, &refusal) || refusal.status != http.StatusConflict {
+		return err
+	}
+	// A create whose first answer was lost is retried as a create and the receiver
+	// refuses the duplicate. It holds the user if it applies the same user as an update;
+	// a 409 alone is never delivery.
+	if e.postWebhook(ctx, sys, secret, eventID+":update", "user.updated", userID, payload, true) == nil {
+		return nil
+	}
+	return err
+}
+
+// postWebhook sends one signed suite webhook and returns nil only when the receiver
+// applied it. strict turns off the acknowledgment of an already-gone user on an update.
+func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secret, eventID, eventType, userID string, payload []byte, strict bool) error {
 	method, targetURL, isBodyRequired := resolveSCIMURL(sys, eventType, userID)
 
 	var bodyReader *bytes.Reader
@@ -647,7 +664,7 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	_ = json.Unmarshal(payload, &body)
 	inactive := body.Active != nil && !*body.Active
 	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent) ||
-		((eventType == "user.deleted" || eventType == "user.erased" || (eventType == "user.updated" && inactive)) && resp.StatusCode == http.StatusNotFound) {
+		(!strict && (eventType == "user.deleted" || eventType == "user.erased" || (eventType == "user.updated" && inactive)) && resp.StatusCode == http.StatusNotFound) {
 		return nil
 	}
 
