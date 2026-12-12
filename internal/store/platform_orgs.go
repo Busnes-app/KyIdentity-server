@@ -729,14 +729,22 @@ func (p *PlatformStore) DeleteOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 
 // TerminateOrg is the holder's immediate termination through billing (tenancy design,
 // "Immediate termination"): Delete everything's holder-alone transaction, members or not.
-// Without a grant, the caller must have checked the active holder's access token in tx.
-func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, grant string) (*PlatformOrg, error) {
+// Suspended orgs redeem a kyt_ grant; active orgs verify fresh real-factor step-up on the
+// holder's live portal token inside tx.
+func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, grant string, holder *HolderTokenProof) (*PlatformOrg, error) {
 	wantStatus := "active"
 	if grant != "" {
 		if err := consumeTerminationGrantTx(tx, now, id, grant); err != nil {
 			return nil, err
 		}
 		wantStatus = "suspended"
+	} else {
+		if holder == nil {
+			return nil, ErrHolderToken
+		}
+		if err := p.CheckHolderStepUp(tx, now, id, holder.UserID, holder.ClientID, holder.JTI); err != nil {
+			return nil, err
+		}
 	}
 	o, err := platformOrgTx(tx, id)
 	if err != nil {

@@ -37,7 +37,7 @@ func TestTerminationGrantRequiresCurrentSuspendedHolder(t *testing.T) {
 	now := rowTime()
 	try := func(grant string, at time.Time) error {
 		return s.inTx(func(tx *sql.Tx) error {
-			_, err := s.Platform().TerminateOrg(tx, at, PlatformCaller{}, "test-org", grant)
+			_, err := s.Platform().TerminateOrg(tx, at, PlatformCaller{}, "test-org", grant, nil)
 			return err
 		})
 	}
@@ -95,7 +95,7 @@ func TestTerminationGrantSingleUseAndRollback(t *testing.T) {
 		t.Fatalf("consume: %v", err)
 	}
 	err = s.inTx(func(tx *sql.Tx) error {
-		if _, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "proof-org", g.Raw); err != nil {
+		if _, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "proof-org", g.Raw, nil); err != nil {
 			return err
 		}
 		return rollback
@@ -114,5 +114,134 @@ func TestTerminationGrantSingleUseAndRollback(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM termination_grants WHERE org_id='proof-org'`); n != 0 {
 		t.Fatal("restore retained a grant")
+	}
+}
+
+func TestTerminateOrgStoreEnforcesHolderStepUp(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	erasureOrg(t, s, "active-org", nil)
+	now := rowTime()
+	if err := s.CreateOAuthClient(&OAuthClient{
+		ID: "portal", ClientName: "Portal", ClientType: "confidential",
+		RedirectURIsJSON: `["https://billing.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	tenancyExec(t, s, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='portal'`)
+	tenancyExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) SELECT 'active-org',id,TRUE FROM app_registry WHERE client_id='portal'`)
+	if err := s.CreateSession(&Session{
+		ID: "s-holder", UserID: "active-org-holder", SessionTokenHash: "h-s",
+		IPAddress: "127.0.0.1", UserAgent: "test", ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIssuedToken(&IssuedToken{
+		JTI: "jti-holder", UserID: "active-org-holder", ClientID: "portal",
+		SessionID: "s-holder", ExpiresAt: now.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nil holder proof on active org is refused as ErrHolderToken.
+	err := s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", nil)
+		return err
+	})
+	if !errors.Is(err, ErrHolderToken) {
+		t.Fatalf("nil holder proof: got %v, want ErrHolderToken", err)
+	}
+
+	// Plain session without fresh real-factor proof is refused as ErrStepUpRequired.
+	proof := &HolderTokenProof{UserID: "active-org-holder", ClientID: "portal", JTI: "jti-holder"}
+	err = s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", proof)
+		return err
+	})
+	if !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("plain holder session: got %v, want ErrStepUpRequired", err)
+	}
+
+	// Enrolled fresh real-factor session: a token issued before renewal stays refused,
+	// a rotated token from a stale refresh family stays refused, and a token issued after
+	// fresh MFA succeeds.
+	if err := s.SetMFAMethod(&MFAMethod{
+		ID: "m-1", UserID: "active-org-holder", MethodType: "totp", EncryptedSecret: "enc",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	freshAt := rowTime().Add(time.Second)
+	if _, err := s.db.Exec(`UPDATE sessions SET created_at=?, primary_authenticated_at=?, factor_authenticated_at=?, factor_method='totp' WHERE id='s-holder'`,
+		freshAt, freshAt, freshAt); err != nil {
+		t.Fatal(err)
+	}
+	// Earlier token jti-holder predates the renewal timestamps and must stay refused.
+	checkNow := freshAt.Add(2 * time.Second)
+	err = s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, checkNow, PlatformCaller{}, "active-org", "", proof)
+		return err
+	})
+	if !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("pre-renewal holder token: got %v, want ErrStepUpRequired", err)
+	}
+
+	// A token belonging to a stale refresh family stays refused even when its own
+	// issued_tokens.created_at is fresh (e.g. rotated after session renewal).
+	staleAt := checkNow.Add(-6 * time.Minute)
+	if err := s.CreateRefreshFamily(&RefreshFamily{
+		JTI: "fam-stale", UserID: "active-org-holder", ClientID: "portal", SessionID: "s-holder",
+		Scope: "openid", ExpiresAt: checkNow.Add(time.Hour), Idle: time.Hour,
+		AuthenticationEvidence: AuthenticationEvidence{
+			PrimaryAuthenticatedAt: &staleAt, FactorAuthenticatedAt: &staleAt, FactorMethod: "totp",
+		},
+	}, "", "rt-stale-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIssuedToken(&IssuedToken{
+		JTI: "jti-stale-refresh", UserID: "active-org-holder", ClientID: "portal",
+		SessionID: "s-holder", FamilyJTI: "fam-stale", ExpiresAt: checkNow.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	staleRefreshProof := &HolderTokenProof{UserID: "active-org-holder", ClientID: "portal", JTI: "jti-stale-refresh"}
+	err = s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, checkNow, PlatformCaller{}, "active-org", "", staleRefreshProof)
+		return err
+	})
+	if !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("stale refresh-family token: got %v, want ErrStepUpRequired", err)
+	}
+
+	// Fresh session + token issued after auth succeeds.
+	authAt := rowTime()
+	if err := s.CreateSession(&Session{
+		ID: "s-holder-mfa", UserID: "active-org-holder", SessionTokenHash: "h-s-mfa",
+		IPAddress: "127.0.0.1", UserAgent: "test", ExpiresAt: authAt.Add(time.Hour),
+		AuthenticationEvidence: AuthenticationEvidence{
+			PrimaryAuthenticatedAt: &authAt, FactorAuthenticatedAt: &authAt, FactorMethod: "totp",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIssuedToken(&IssuedToken{
+		JTI: "jti-holder-mfa", UserID: "active-org-holder", ClientID: "portal",
+		SessionID: "s-holder-mfa", ExpiresAt: authAt.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	freshProof := &HolderTokenProof{UserID: "active-org-holder", ClientID: "portal", JTI: "jti-holder-mfa"}
+	err = s.inTx(func(tx *sql.Tx) error {
+		o, err := s.Platform().TerminateOrg(tx, rowTime(), PlatformCaller{}, "active-org", "", freshProof)
+		if err != nil {
+			return err
+		}
+		if o.Status != "deleted" {
+			t.Fatalf("status=%s, want deleted", o.Status)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("fresh step-up terminate: %v", err)
 	}
 }

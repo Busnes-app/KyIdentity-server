@@ -168,12 +168,13 @@ func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
 	c.TrustedProxyCIDRs = []string{"10.0.0.1/32", "10.0.0.2/32"}
 	base := fingerprint(t, c, k)
 	for field, env := range map[string]string{
-		"TrustedProxyCIDRs": "TRUSTED_PROXY_CIDRS",
-		"ForwardedHeader":   "KYIDENTITY_FORWARDED_HEADER",
-		"PlatformEventsURL": "KYIDENTITY_PLATFORM_EVENTS_URL",
-		"SMSSender":         "KYIDENTITY_SMS_SENDER",
-		"Verify":            "KYIDENTITY_VERIFY_FILE",
-		"Email":             EmailKeySIDFileEnv,
+		"TrustedProxyCIDRs":        "TRUSTED_PROXY_CIDRS",
+		"ForwardedHeader":          "KYIDENTITY_FORWARDED_HEADER",
+		"PlatformEventsURL":        "KYIDENTITY_PLATFORM_EVENTS_URL",
+		"TerminationGrantsEnabled": "KYIDENTITY_TERMINATION_GRANTS_ENABLED",
+		"SMSSender":                "KYIDENTITY_SMS_SENDER",
+		"Verify":                   "KYIDENTITY_VERIFY_FILE",
+		"Email":                    EmailKeySIDFileEnv,
 	} {
 		if diff := DiffFingerprint(base, fingerprint(t, changed(t, c, field), k)); !slices.Equal(diff, []string{env}) {
 			t.Errorf("multi-tenant: changing %s reported %v, want [%s]", field, diff, env)

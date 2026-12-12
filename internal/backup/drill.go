@@ -3,9 +3,11 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/capsule"
@@ -37,9 +39,19 @@ func RunRestoreDrill(ctx context.Context, dataDir, serviceName, appVersion strin
 		if reqFiles := stringList(recipe["required_files"]); len(reqFiles) > 0 {
 			allFound := true
 			for _, pathStr := range reqFiles {
-				fullPath := filepath.Join(scratchDir, pathStr)
+				fullPath, err := drillPath(scratchDir, pathStr)
+				if err != nil {
+					allFound = false
+					result.Passed = false
+					result.Checks = append(result.Checks, CheckItem{
+						Name:    fmt.Sprintf("Required File: %s", pathStr),
+						Passed:  false,
+						Message: "Recipe path escapes scratch directory",
+					})
+					continue
+				}
 				fi, err := os.Stat(fullPath)
-				if err != nil || fi.Size() == 0 {
+				if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
 					allFound = false
 					result.Passed = false
 					result.Checks = append(result.Checks, CheckItem{
@@ -71,7 +83,25 @@ func RunRestoreDrill(ctx context.Context, dataDir, serviceName, appVersion strin
 			}
 			{
 				for _, dbRelPath := range sqlitePaths {
-					fullDBPath := filepath.Join(scratchDir, dbRelPath)
+					fullDBPath, err := drillPath(scratchDir, dbRelPath)
+					if err != nil {
+						result.Passed = false
+						result.Checks = append(result.Checks, CheckItem{
+							Name:    fmt.Sprintf("DB Integrity Check: %s", dbRelPath),
+							Passed:  false,
+							Message: "Recipe path escapes scratch directory",
+						})
+						continue
+					}
+					if fi, err := os.Stat(fullDBPath); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+						result.Passed = false
+						result.Checks = append(result.Checks, CheckItem{
+							Name:    fmt.Sprintf("SQLite Open: %s", dbRelPath),
+							Passed:  false,
+							Message: "Extracted database is missing or empty",
+						})
+						continue
+					}
 
 					db, err := sql.Open("sqlite", fullDBPath)
 					if err != nil {
@@ -146,6 +176,44 @@ func shortID(k RecoveryKey) string {
 	return id
 }
 
+var errRecipePathEscapes = errors.New("recipe path escapes scratch directory")
+
+// drillPath resolves rel inside root, refusing absolute paths, traversal, NUL/backslash/URI
+// characters, and any symlink component along the path.
+func drillPath(root, rel string) (string, error) {
+	if rel == "" || strings.ContainsAny(rel, "\\\x00?#") || !filepath.IsLocal(rel) {
+		return "", errRecipePathEscapes
+	}
+	cleanRel := filepath.Clean(rel)
+	if cleanRel == "." || cleanRel == ".." {
+		return "", errRecipePathEscapes
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Join(realRoot, cleanRel)
+	relCheck, err := filepath.Rel(realRoot, full)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", errRecipePathEscapes
+	}
+	cur := realRoot
+	for _, part := range strings.Split(cleanRel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				break
+			}
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", errRecipePathEscapes
+		}
+	}
+	return full, nil
+}
+
 func checkApplicationRecords(ctx context.Context, db *sql.DB, dbRelPath string, recipe map[string]interface{}, result *DrillResult) {
 	for _, table := range stringList(recipe["required_tables"]) {
 		{
@@ -217,8 +285,10 @@ func proveRestoreIsUsable(ctx context.Context, scratchDir string, recipe map[str
 	}
 
 	if secretPath, _ := recipe["secret_key_file"].(string); secretPath != "" {
-		data, err := os.ReadFile(filepath.Join(scratchDir, secretPath))
-		if err != nil || len(data) != config.KeyLength {
+		fullSecret, err := drillPath(scratchDir, secretPath)
+		if err != nil {
+			fail("Session Secret Restored", fmt.Sprintf("Recipe path %s escapes scratch directory", secretPath))
+		} else if data, err := os.ReadFile(fullSecret); err != nil || len(data) != config.KeyLength {
 			fail("Session Secret Restored",
 				fmt.Sprintf("%s is missing or not %d bytes; every session and CSRF token would be invalidated by a restore", secretPath, config.KeyLength))
 		} else {
@@ -238,8 +308,12 @@ func proveRestoreIsUsable(ctx context.Context, scratchDir string, recipe map[str
 		}
 		// LoadOrCreateRSAKey would generate a fresh key if the restored one were unreadable,
 		// which would turn this proof into a tautology, so the file is checked first.
-		full := filepath.Join(scratchDir, rsaPath)
-		if fi, err := os.Stat(full); err != nil || fi.Size() == 0 {
+		full, err := drillPath(scratchDir, rsaPath)
+		if err != nil {
+			fail("Token Signing", fmt.Sprintf("Recipe path %s escapes scratch directory", rsaPath))
+			return
+		}
+		if fi, err := os.Stat(full); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
 			fail("Token Signing", fmt.Sprintf("Restored signing key %s is missing or empty", rsaPath))
 			return
 		}
@@ -263,8 +337,12 @@ func proveRestoreIsUsable(ctx context.Context, scratchDir string, recipe map[str
 			return
 		}
 		if mldsaPath, _ := recipe["mldsa_key_file"].(string); mldsaPath != "" {
-			fullMLDSA := filepath.Join(scratchDir, mldsaPath)
-			if fi, err := os.Stat(fullMLDSA); err != nil || fi.Size() == 0 {
+			fullMLDSA, err := drillPath(scratchDir, mldsaPath)
+			if err != nil {
+				fail("Token Signing", fmt.Sprintf("Recipe path %s escapes scratch directory", mldsaPath))
+				return
+			}
+			if fi, err := os.Stat(fullMLDSA); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
 				fail("Token Signing", fmt.Sprintf("Restored ML-DSA-65 signing key %s is missing or empty", mldsaPath))
 				return
 			}
@@ -302,7 +380,12 @@ func proveSecretDecryption(ctx context.Context, scratchDir string, recipe map[st
 		fail("MFA Secret Decryption", "Recipe asks to prove decryption but names no encryption key")
 		return
 	}
-	key, err := os.ReadFile(filepath.Join(scratchDir, keyPath))
+	fullKey, err := drillPath(scratchDir, keyPath)
+	if err != nil {
+		fail("MFA Secret Decryption", fmt.Sprintf("Recipe path %s escapes scratch directory", keyPath))
+		return
+	}
+	key, err := os.ReadFile(fullKey)
 	if err != nil || len(key) != config.KeyLength {
 		fail("MFA Secret Decryption",
 			fmt.Sprintf("Restored capsule has no usable %s; every enrolled TOTP secret and paired-system token would be unreadable after a restore", keyPath))
@@ -314,7 +397,16 @@ func proveSecretDecryption(ctx context.Context, scratchDir string, recipe map[st
 		fail("MFA Secret Decryption", "Recipe asks to prove decryption but names no database")
 		return
 	}
-	db, err := sql.Open("sqlite", filepath.Join(scratchDir, dbPaths[0]))
+	fullDBPath, err := drillPath(scratchDir, dbPaths[0])
+	if err != nil {
+		fail("MFA Secret Decryption", fmt.Sprintf("Recipe path %s escapes scratch directory", dbPaths[0]))
+		return
+	}
+	if fi, err := os.Stat(fullDBPath); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+		fail("MFA Secret Decryption", fmt.Sprintf("Restored database %s is missing or empty", dbPaths[0]))
+		return
+	}
+	db, err := sql.Open("sqlite", fullDBPath)
 	if err != nil {
 		fail("MFA Secret Decryption", fmt.Sprintf("Could not open the restored database: %v", err))
 		return
