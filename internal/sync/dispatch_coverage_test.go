@@ -256,8 +256,9 @@ func TestDispatchOutcomeWriteFailureKeepsFence(t *testing.T) {
 		beforeClaim, afterClaim string
 	}{
 		{name: "delivered", code: 200},
-		{name: "retry", code: 400},
-		{name: "budget exhausted", code: 400, beforeClaim: `UPDATE account_sync_events SET attempts=4`},
+		{name: "retry", code: 503},
+		{name: "refused", code: 422},
+		{name: "budget exhausted", code: 503, beforeClaim: `UPDATE account_sync_events SET attempts=4`},
 		{name: "uncertain", code: 500},
 		{name: "disabled", afterClaim: `UPDATE paired_systems SET status='disabled'`},
 		{name: "secret unavailable", afterClaim: `UPDATE paired_systems SET hmac_secret_encrypted='not-sealed'`},

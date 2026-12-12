@@ -37,6 +37,9 @@ func (t *deliveryTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 	}
 	resp, err := t.base.RoundTrip(req)
+	if mutation && err != nil {
+		t.status.Store(0) // an unanswered fallback must not inherit the first request's status
+	}
 	if mutation && err == nil {
 		// 429 and 503 refuse the request before applying it; they back off like 4xx.
 		code := resp.StatusCode

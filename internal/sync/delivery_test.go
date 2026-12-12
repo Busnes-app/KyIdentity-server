@@ -86,7 +86,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDeliveryOutcomeClassification(t *testing.T) {
-	for _, code := range []int{200, 201, 204, 202, 400, 408, 409, 429, 500, 503} {
+	for _, code := range []int{200, 201, 204, 202, 400, 408, 409, 423, 425, 429, 500, 503} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
 			defer remote.Close()

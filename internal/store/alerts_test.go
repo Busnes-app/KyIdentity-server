@@ -655,10 +655,11 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	if _, err := s.db.Exec(`CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`); err != nil {
 		t.Fatal(err)
 	}
-	// And the recovery delivery tables the recovery_outage rule reads (versions 37 and 39).
+	// And the recovery delivery tables (versions 37 and 39) and refused_at (version 41).
 	for _, q := range []string{
 		`CREATE TABLE recovery_sends (channel TEXT, at BIGINT, outcome TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE recovery_outbox (notice BOOLEAN, expires_at BIGINT, queued_at BIGINT NOT NULL DEFAULT 0)`,
+		`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + colType,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -690,8 +691,8 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 		t.Fatalf("%d live alerts before the upgrade, want the outage, the login and the mail relay alert", n)
 	}
 	mailed := countRows(t, s, mail)
-	// The real recovery migrations create these tables themselves.
-	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox`); err != nil {
+	// The real recovery and delivery_status migrations create these themselves.
+	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox; ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

@@ -193,7 +193,7 @@ func TestResyncNeverProvisionsUnassignedUsers(t *testing.T) {
 	if err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := pendingFor(t, s, "target", assigned.ID); len(got) != 1 || got[0] != (queued{"user.created", 2, true}) {
+	if got := pendingFor(t, s, "target", assigned.ID); len(got) != 1 || got[0] != (queued{"user.updated", 2, true}) {
 		t.Fatal("resync of a held account", got)
 	}
 	if got := pendingFor(t, s, "target", other.ID); len(got) != 0 {
@@ -533,11 +533,12 @@ func TestResyncReplaysRemovals(t *testing.T) {
 		u    *User
 		want []queued
 	}{
-		{"active", kept, []queued{{"user.created", 3, true}}},
+		// A resync keeps a held account user.updated: a 409 never proves a create applied.
+		{"active", kept, []queued{{"user.updated", 3, true}}},
 		{"disabled", disabled, []queued{{"user.updated", 4, false}}},
 		{"unassigned", unassigned, []queued{{"user.updated", 4, false}}},
 		{"deleted", deleted, []queued{{"user.updated", 4, false}}},
-		{"reassigned", reassigned, []queued{{"user.created", 5, true}}},
+		{"reassigned", reassigned, []queued{{"user.updated", 5, true}}},
 		{"linked", linked, []queued{{"user.updated", 2, false}}},
 		{"never delivered", never, nil},
 	} {
