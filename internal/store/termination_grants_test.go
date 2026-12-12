@@ -129,12 +129,18 @@ func TestTerminateOrgStoreEnforcesHolderStepUp(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('s-holder','active-org-holder','h-s','127.0.0.1','test',?,?,?)`,
-		now.Add(time.Hour), now, now); err != nil {
+	tenancyExec(t, s, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='portal'`)
+	tenancyExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) SELECT 'active-org',id,TRUE FROM app_registry WHERE client_id='portal'`)
+	if err := s.CreateSession(&Session{
+		ID: "s-holder", UserID: "active-org-holder", SessionTokenHash: "h-s",
+		IPAddress: "127.0.0.1", UserAgent: "test", ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`INSERT INTO issued_tokens(jti,user_id,client_id,session_id,expires_at,created_at) VALUES('jti-holder','active-org-holder','portal','s-holder',?,?)`,
-		now.Add(15*time.Minute), now); err != nil {
+	if err := s.RecordIssuedToken(&IssuedToken{
+		JTI: "jti-holder", UserID: "active-org-holder", ClientID: "portal",
+		SessionID: "s-holder", ExpiresAt: now.Add(15 * time.Minute),
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,14 +164,29 @@ func TestTerminateOrgStoreEnforcesHolderStepUp(t *testing.T) {
 	}
 
 	// Enrolled fresh real-factor session succeeds.
-	if _, err := s.db.Exec(`INSERT INTO mfa_methods(id,user_id,method_type,encrypted_secret,created_at) VALUES('m-1','active-org-holder','totp','enc',?)`, now); err != nil {
+	if err := s.SetMFAMethod(&MFAMethod{
+		ID: "m-1", UserID: "active-org-holder", MethodType: "totp", EncryptedSecret: "enc",
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE sessions SET primary_authenticated_at=?,factor_authenticated_at=?,factor_method='totp' WHERE id='s-holder'`, now, now); err != nil {
+	if err := s.CreateSession(&Session{
+		ID: "s-holder-mfa", UserID: "active-org-holder", SessionTokenHash: "h-s-mfa",
+		IPAddress: "127.0.0.1", UserAgent: "test", ExpiresAt: now.Add(time.Hour),
+		AuthenticationEvidence: AuthenticationEvidence{
+			PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "totp",
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.RecordIssuedToken(&IssuedToken{
+		JTI: "jti-holder-mfa", UserID: "active-org-holder", ClientID: "portal",
+		SessionID: "s-holder-mfa", ExpiresAt: now.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	freshProof := &HolderTokenProof{UserID: "active-org-holder", ClientID: "portal", JTI: "jti-holder-mfa"}
 	err = s.inTx(func(tx *sql.Tx) error {
-		o, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", proof)
+		o, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", freshProof)
 		if err != nil {
 			return err
 		}
