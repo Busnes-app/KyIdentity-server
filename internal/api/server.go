@@ -199,6 +199,8 @@ func (s *Server) routes() *http.ServeMux {
 	adminH.multiTenant = s.cfg.Tenancy == "multi"
 	onboardH := NewOnboardingHandler(s.store, s.audit, s.middleware, s.cfg.IssuerURL, s.cfg.EncryptionKey)
 	onboardH.mailSource, onboardH.multiTenant = s.mailSource, s.cfg.Tenancy == "multi"
+	onboardH.terminationGrantsEnabled = s.cfg.TerminationGrantsEnabled
+	onboardH.portalClient = s.cfg.PlatformPortalClientID
 	onboardH.activationSink = s.cfg.ActivationSink
 	s.onboarding = onboardH
 	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.mailSource)

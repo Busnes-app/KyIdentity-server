@@ -37,6 +37,8 @@ type PlatformHandler struct {
 	oauth      *oauth.Engine
 	// portalClient is the OAuth client a member write's holder token must be issued to.
 	portalClient string
+	// terminationGrantsEnabled opts in suspended kyt_ redemption on /terminate.
+	terminationGrantsEnabled bool
 	// mailer returns the platform mail sender, nil when mail is not configured.
 	mailer func() (func(to, subject, body string) error, error)
 	// smsSink is the test SMS sink, when configured (KYIDENTITY_SMS_SENDER=sink).
@@ -67,7 +69,9 @@ func newPlatformHandler(s *Server) http.Handler { return newPlatformAPI(s).route
 func newPlatformAPI(s *Server) *PlatformHandler {
 	key := s.cfg.EncryptionKey
 	h := &PlatformHandler{store: s.store, middleware: s.middleware, issuerURL: s.cfg.IssuerURL, encKey: key,
-		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID, admission: s.admission, smsSink: s.smsSink,
+		oauth: s.oauthEngine, portalClient: s.cfg.PlatformPortalClientID,
+		terminationGrantsEnabled: s.cfg.TerminationGrantsEnabled,
+		admission:                s.admission, smsSink: s.smsSink,
 		activationSink: s.cfg.ActivationSink}
 	h.mailer = func() (func(to, subject, body string) error, error) {
 		settings, err := s.mailSource()
@@ -299,6 +303,12 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 		return http.StatusConflict, "org_erased", nil
 	case errors.Is(err, store.ErrHolderToken):
 		return http.StatusForbidden, "holder_token_invalid", nil
+	case errors.Is(err, store.ErrStepUpRequired):
+		return http.StatusForbidden, "fresh_mfa_required", map[string]any{
+			"prompt":       "login",
+			"required_acr": oauth.MFAACR,
+			"max_age":      int(store.HolderStepUpWindow.Seconds()),
+		}
 	case errors.Is(err, store.ErrAccountHolder):
 		return http.StatusConflict, "account_holder", nil
 	case errors.Is(err, store.ErrNotFound):
@@ -512,20 +522,23 @@ func (h *PlatformHandler) deleteOrg(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PlatformHandler) terminateOrg(w http.ResponseWriter, r *http.Request) {
-	terminate := func(w http.ResponseWriter, r *http.Request, grant string) {
+	terminate := func(w http.ResponseWriter, r *http.Request, grant string, holder *store.HolderTokenProof) {
 		h.writeBound(w, r, nil, grant, nil, func(tx *sql.Tx, now time.Time) (int, any, error) {
-			o, err := h.store.Platform().TerminateOrg(tx, now, h.caller(r), r.PathValue("id"), grant)
+			o, err := h.store.Platform().TerminateOrg(tx, now, h.caller(r), r.PathValue("id"), grant, holder)
 			return http.StatusOK, o, err
 		})
 	}
 	grant := r.Header.Get(holderHeader)
-	if strings.HasPrefix(grant, store.TerminationGrantPrefix) && len(grant) == len(store.TerminationGrantPrefix)+64 {
+	if h.terminationGrantsEnabled && strings.HasPrefix(grant, store.TerminationGrantPrefix) && len(grant) == len(store.TerminationGrantPrefix)+64 {
 		if h.allowHolderWrite(w, r) {
-			terminate(w, r, grant)
+			terminate(w, r, grant, nil)
 		}
 		return
 	}
-	h.holderWrite(func(w http.ResponseWriter, r *http.Request) { terminate(w, r, "") })(w, r)
+	h.holderWrite(func(w http.ResponseWriter, r *http.Request) {
+		ht, _ := r.Context().Value(holderKey{}).(holderToken)
+		terminate(w, r, "", &store.HolderTokenProof{UserID: ht.sub, ClientID: h.portalClient, JTI: ht.jti})
+	})(w, r)
 }
 
 // emailCheckLabel derives the sealing key from the events secret and is the AAD.

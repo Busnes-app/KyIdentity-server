@@ -25,13 +25,15 @@ const (
 
 // OnboardingHandler owns activation, password reset, password change and mail settings.
 type OnboardingHandler struct {
-	store         *store.Store
-	audit         *audit.Logger
-	middleware    *MiddlewareManager
-	issuerURL     string
-	encryptionKey []byte
-	mailSource    mail.Source
-	multiTenant   bool
+	store                    *store.Store
+	audit                    *audit.Logger
+	middleware               *MiddlewareManager
+	issuerURL                string
+	encryptionKey            []byte
+	mailSource               mail.Source
+	multiTenant              bool
+	terminationGrantsEnabled bool
+	portalClient             string
 	// activationSink answers a .test recipient's activation link instead of mailing it
 	// (KYIDENTITY_ACTIVATION_SINK; staging and e2e builds only).
 	activationSink bool
