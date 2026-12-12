@@ -31,14 +31,7 @@ func customerHandoffFixture(t *testing.T, client, callback string) (*provisionFi
 	}
 	user := newOrgUser(t, db, org, "user")
 	token := newSession(t, db, user, timeIn(1))
-	csrf := srv.middleware.IssueCSRFToken(token)
-	p := &provisionFixture{
-		t: t, cookies: map[string]*http.Cookie{},
-		ring: uuid.NewString(), device: uuid.NewString(),
-		capability: kb64('c', 32), sealed: kb64('s', 60),
-		f: &stepUpFixture{srv: srv, store: db, user: user, cookie: &http.Cookie{Name: "kyidentity_session", Value: token},
-			csrf: csrf, csrfCk: &http.Cookie{Name: "kyidentity_csrf", Value: csrf}},
-	}
+	p := calendarBrowserFixture(t, srv, db, user, token)
 	// Model a completed factor step-up for fixture setup. Handoff uses the device evidence.
 	const grant = "customer-fixture-step-up"
 	if err := db.CreateStepUpToken(&store.StepUpToken{ID: uuid.NewString(), UserID: user.ID,
@@ -51,13 +44,20 @@ func customerHandoffFixture(t *testing.T, client, callback string) (*provisionFi
 	return p, org
 }
 
-// Exercise Calendar's registered, confidential client through the member handoff.
-func TestHostedCalendarMemberKeyring(t *testing.T) {
-	t.Parallel()
-	const client = "kycalendar"
-	const callback = calendarTestCallback
-	p, org := customerHandoffFixture(t, client, callback)
-	db, user := p.f.store, p.f.user
+func calendarBrowserFixture(t *testing.T, srv *Server, db *store.Store, user *store.User, token string) *provisionFixture {
+	t.Helper()
+	csrf := srv.middleware.IssueCSRFToken(token)
+	return &provisionFixture{
+		t: t, cookies: map[string]*http.Cookie{},
+		ring: uuid.NewString(), device: uuid.NewString(),
+		capability: kb64('c', 32), sealed: kb64('s', 60),
+		f: &stepUpFixture{srv: srv, store: db, user: user, cookie: &http.Cookie{Name: "kyidentity_session", Value: token},
+			csrf: csrf, csrfCk: &http.Cookie{Name: "kyidentity_csrf", Value: csrf}},
+	}
+}
+
+func calendarRecipient(t *testing.T) string {
+	t.Helper()
 	vector, err := os.ReadFile("testdata/keyring_xwing.json")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,17 @@ func TestHostedCalendarMemberKeyring(t *testing.T) {
 	if err := json.Unmarshal(vector, &fixture); err != nil || fixture.Recipient == "" {
 		t.Fatal("missing X-Wing public key in handoff fixture")
 	}
-	q, verifier := testHandoffQuery(client, callback, fixture.Recipient)
+	return fixture.Recipient
+}
+
+// Exercise Calendar's registered, confidential client through the member handoff.
+func TestHostedCalendarMemberKeyring(t *testing.T) {
+	t.Parallel()
+	const client = "kycalendar"
+	const callback = calendarTestCallback
+	p, org := customerHandoffFixture(t, client, callback)
+	db, user := p.f.store, p.f.user
+	q, verifier := testHandoffQuery(client, callback, calendarRecipient(t))
 	denied := p.do("GET", "/oauth/authorize?"+q.Encode(), nil)
 	target, err := url.Parse(denied.Header().Get("Location"))
 	if err != nil || denied.Code != http.StatusFound || target.Query().Get("error") != "access_denied" {
@@ -94,7 +104,7 @@ func TestHostedCalendarMemberKeyring(t *testing.T) {
 		Key      string `json:"keyring_pk"`
 	}
 	if details.Code != 200 || json.Unmarshal(details.Body.Bytes(), &d) != nil ||
-		d.Client != client || d.Redirect != callback || d.Key != fixture.Recipient {
+		d.Client != client || d.Redirect != callback || d.Key != q.Get("keyring_pk") {
 		t.Fatal("handoff details do not match the Calendar authorization")
 	}
 	device := [2]string{"X-Ky-Keyring-Device", p.capability}

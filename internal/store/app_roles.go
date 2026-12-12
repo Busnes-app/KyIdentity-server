@@ -408,14 +408,19 @@ type AppClaims struct {
 	GroupsClaim bool
 }
 
+// appRoleHeldBy tests the direct and live group assignments of role row r.
+func appRoleHeldBy(user string) string {
+	return `EXISTS(SELECT 1 FROM app_role_user_assignments a WHERE a.role_id=r.id AND a.user_id=` + user + `)
+ OR EXISTS(SELECT 1 FROM app_role_group_assignments a JOIN live_group_memberships m ON m.group_id=a.group_id WHERE a.role_id=r.id AND m.user_id=` + user + `)`
+}
+
 func appClaimsTx(tx *sql.Tx, userID, appID string) (AppClaims, error) {
 	var c AppClaims
 	if err := tx.QueryRow(`SELECT legacy_role_claim, groups_claim FROM app_registry WHERE id=?`, appID).Scan(&c.LegacyRole, &c.GroupsClaim); err != nil {
 		return c, err
 	}
 	roles, err := scanStrings(tx.Query(`SELECT DISTINCT r.name FROM app_roles r WHERE r.app_id=? AND (
- EXISTS(SELECT 1 FROM app_role_user_assignments a WHERE a.role_id=r.id AND a.user_id=?)
- OR EXISTS(SELECT 1 FROM app_role_group_assignments a JOIN live_group_memberships m ON m.group_id=a.group_id WHERE a.role_id=r.id AND m.user_id=?))`, appID, userID, userID))
+ `+appRoleHeldBy("?")+`)`, appID, userID, userID))
 	if err != nil {
 		return c, err
 	}

@@ -191,6 +191,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	authH := NewAuthHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.SecureCookies)
+	authH.multiTenant = s.cfg.Tenancy == "multi"
 	authH.legacy = s.legacy
 	devH := NewDeviceHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.IssuerURL)
 	devH.multiTenant = s.cfg.Tenancy == "multi"

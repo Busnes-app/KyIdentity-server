@@ -44,7 +44,7 @@ describe('theme', () => {
   });
 
   it('opens Settings on the Appearance tab with its description', () => {
-    const user = { id: 'u', username: 'walter', role: 'user' } as User;
+    const user = { id: 'u', username: 'walter', role: 'user', keyringEligible: true } as User;
     const html = renderToStaticMarkup(createElement(Settings, { section: 'appearance', user, onUserUpdate: () => {} }));
     expect(html).toContain('<h1 class="ky-page-title">Settings</h1>');
     expect([...html.matchAll(/<a class="ky-nav-item" href="([^"]+)"( aria-current="page")?>([^<]+)</g)].map(m => [m[1], m[3], Boolean(m[2])])).toEqual([
