@@ -90,10 +90,60 @@ func TestFinishSyncDeliveryBudgetAndFailingList(t *testing.T) {
 	}
 }
 
+// Guards PermanentRefusal and ExtractErrorCode: explicit permanent statuses (400, 404,
+// 410, 422) and permanent machine-readable codes (including 409 last_admin and SCIM
+// uniqueness) stop retries; transient statuses (408, 423, 425, 429, 5xx), bare 401/403/409,
+// generic unlisted 4xx, and transient machine-readable codes keep retrying.
+func TestPermanentRefusalClassification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    int
+		errorCode string
+		body      string
+		want      bool
+	}{
+		{"400 bare", 400, "", "invalid SCIM User", true},
+		{"404 bare", 404, "", "not found", true},
+		{"410 bare", 410, "", "gone", true},
+		{"422 bare", 422, "", "cannot deactivate the last active admin", true},
+		{"401 bare retries", 401, "", "Invalid directory signature", false},
+		{"401 permanent code", 401, "", `{"code":"revoked_token"}`, true},
+		{"403 bare retries", 403, "", "forbidden by proxy", false},
+		{"403 permanent code", 403, "", `{"code":"insufficient_scope"}`, true},
+		{"409 bare retries", 409, "", "conflict", false},
+		{"409 last_admin code", 409, "", `{"code":"last_admin","error":"cannot remove last admin"}`, true},
+		{"409 last_admin error field", 409, "", `{"error":"LAST_ADMIN"}`, true},
+		{"409 scim uniqueness via errorCode", 409, "uniqueness", "", true},
+		{"409 transient code retries", 409, "", `{"code":"concurrent_modification"}`, false},
+		{"422 transient code overrides bare status", 422, "", `{"code":"temporarily_unavailable"}`, false},
+		{"408 timeout retries", 408, "", "", false},
+		{"423 locked retries", 423, "", `{"code":"last_admin"}`, false},
+		{"425 too early retries", 425, "", "", false},
+		{"429 rate limited retries", 429, "", "", false},
+		{"418 generic 4xx retries", 418, "", "teapot", false},
+		{"421 generic 4xx retries", 421, "", "", false},
+		{"451 generic 4xx retries", 451, "", "", false},
+		{"500 server error retries", 500, "", `{"code":"last_admin"}`, false},
+		{"503 server error retries", 503, "", "", false},
+		{"0 transport failure retries", 0, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PermanentRefusal(tc.status, tc.errorCode, tc.body); got != tc.want {
+				t.Fatalf("PermanentRefusal(%d, %q, %q) = %v, want %v", tc.status, tc.errorCode, tc.body, got, tc.want)
+			}
+		})
+	}
+	// Arbitrary or credential-like JSON values are never returned by ExtractErrorCode.
+	if got := ExtractErrorCode([]byte(`{"code":"secret-bearer-token","error":"secret-bearer-token"}`)); got != "" {
+		t.Fatalf("ExtractErrorCode leaked unknown value: %q", got)
+	}
+}
+
 // Guards the store-level terminal refusal rule and startup upgrade reconciliation:
-// a definitive 4xx answer forces status='failed' with next_attempt_at=NULL even if
-// the caller asked for pending, and reconcileSyncEvents(true) stops legacy pending
-// rows with refused_at set while leaving transient pending rows untouched.
+// a permanent refusal forces status='failed' with next_attempt_at=NULL even if the caller
+// asked for pending, and reconcileSyncEvents(true) stops legacy permanent pending rows
+// while clearing stale refused_at markers left on transient rows (e.g. 423, 425, bare 409).
 func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -111,7 +161,7 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	next := time.Now().UTC().Add(time.Hour)
-	if err := s.FinishSyncDeliveryAnswer(events[0], "pending", "receiver answered HTTP 422", 1, &next, 422, "last active admin"); err != nil {
+	if err := s.FinishSyncDeliveryAnswer(events[0], "pending", "receiver answered HTTP 422", 1, &next, DeliveryAnswer{HTTPStatus: 422, Body: "last active admin"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.ListFailingSyncEvents("target")
@@ -130,12 +180,21 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 		t.Fatalf("refused row reclaimed after reconcile: %+v %v", claimed, err)
 	}
 
-	// Simulate an upgraded database with a legacy refused pending removal and a transient pending removal.
+	// Simulate an upgraded database with legacy permanent pending rows (422, 409 last_admin),
+	// a legacy row stamped refused_at on transient 423, and a transient 503 pending row.
 	now := time.Now().UTC()
 	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-refused", SystemID: "target", UserID: "legacy-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 224}); err != nil {
 		t.Fatal(err)
 	}
 	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=422, refused_at=?, next_attempt_at=? WHERE id='legacy-refused'`, now, now.Add(time.Hour))
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-409-last-admin", SystemID: "target", UserID: "legacy-409-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 5}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=409, last_error_body='{"code":"last_admin"}', refused_at=?, next_attempt_at=? WHERE id='legacy-409-last-admin'`, now, now.Add(time.Hour))
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-423-locked", SystemID: "target", UserID: "legacy-423-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=423, refused_at=?, next_attempt_at=? WHERE id='legacy-423-locked'`, now, now.Add(-time.Second))
 	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "transient-pending", SystemID: "target", UserID: "transient-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 10}); err != nil {
 		t.Fatal(err)
 	}
@@ -144,11 +203,19 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	if err := s.reconcileSyncEvents(true); err != nil {
 		t.Fatal(err)
 	}
-	var status string
-	var nextAt *time.Time
-	if err := s.db.QueryRow(`SELECT status, next_attempt_at FROM account_sync_events WHERE id='legacy-refused'`).Scan(&status, &nextAt); err != nil || status != "failed" || nextAt != nil {
-		t.Fatalf("legacy refused row = %q %v err=%v, want failed nil", status, nextAt, err)
+	for _, id := range []string{"legacy-refused", "legacy-409-last-admin"} {
+		var status string
+		var nextAt *time.Time
+		if err := s.db.QueryRow(`SELECT status, next_attempt_at FROM account_sync_events WHERE id=?`, id).Scan(&status, &nextAt); err != nil || status != "failed" || nextAt != nil {
+			t.Fatalf("%s = %q %v err=%v, want failed nil", id, status, nextAt, err)
+		}
 	}
+	var lockedStatus string
+	var lockedRefused sql.NullTime
+	if err := s.db.QueryRow(`SELECT status, refused_at FROM account_sync_events WHERE id='legacy-423-locked'`).Scan(&lockedStatus, &lockedRefused); err != nil || lockedStatus != "pending" || lockedRefused.Valid {
+		t.Fatalf("legacy 423 row = %q refused=%v err=%v, want pending with cleared refused_at", lockedStatus, lockedRefused, err)
+	}
+	var status string
 	if err := s.db.QueryRow(`SELECT status FROM account_sync_events WHERE id='transient-pending'`).Scan(&status); err != nil || status != "pending" {
 		t.Fatalf("transient removal changed to %q (err=%v)", status, err)
 	}
@@ -233,7 +300,7 @@ func TestRetryProvisioningTransportFailureSurvivesRestart(t *testing.T) {
 			if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
 				t.Fatalf("begin 1: %v %v", ok, err)
 			}
-			if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, 422, "last active admin"); err != nil {
+			if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, DeliveryAnswer{HTTPStatus: 422, Body: "last active admin"}); err != nil {
 				t.Fatal(err)
 			}
 			// 2. Operator resolves the cause and clicks Retry.
@@ -249,7 +316,7 @@ func TestRetryProvisioningTransportFailureSurvivesRestart(t *testing.T) {
 				t.Fatalf("begin 2: %v %v", ok, err)
 			}
 			next := time.Now().UTC().Add(-time.Second)
-			if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, 0, ""); err != nil {
+			if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, DeliveryAnswer{}); err != nil {
 				t.Fatal(err)
 			}
 			// 4. Server restarts and runs startup reconciliation.
@@ -296,7 +363,7 @@ func TestRetryProvisioningGroupUpdated(t *testing.T) {
 	if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
 		t.Fatalf("begin 1: %v %v", ok, err)
 	}
-	if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, 422, "invalid group"); err != nil {
+	if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, DeliveryAnswer{HTTPStatus: 422, Body: "invalid group"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ReconcileProvisioning(); err != nil {
@@ -318,7 +385,7 @@ func TestRetryProvisioningGroupUpdated(t *testing.T) {
 		t.Fatalf("begin 2: %v %v", ok, err)
 	}
 	next := time.Now().UTC().Add(-time.Second)
-	if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, 0, ""); err != nil {
+	if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, DeliveryAnswer{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.reconcileSyncEvents(true); err != nil {

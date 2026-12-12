@@ -211,8 +211,19 @@ func TestSCIMUncertainCreateNeverRepeats(t *testing.T) {
 }
 
 func TestSCIMConflictAndRetryAfter(t *testing.T) {
-	for _, status := range []int{409, 429} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		wantStatus string
+	}{
+		{"409 bare retries", 409, `{"detail":"target-token"}`, "pending"},
+		{"409 uniqueness permanent", 409, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"status":"409","scimType":"uniqueness","detail":"target-token"}`, "failed"},
+		{"423 locked retries", 423, `{"detail":"target-token"}`, "pending"},
+		{"425 too early retries", 425, `{"detail":"target-token"}`, "pending"},
+		{"429 rate limited retries", 429, `{"detail":"target-token"}`, "pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e, s, u, cleanup := setupTestSyncEngine(t)
 			defer cleanup()
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -221,12 +232,12 @@ func TestSCIMConflictAndRetryAfter(t *testing.T) {
 					return
 				}
 				w.Header().Set("Retry-After", "600")
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(`{"detail":"target-token"}`))
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer srv.Close()
 			e.httpClient = srv.Client()
-			_, _, err := e.CreateSystem(&CreateSystemRequest{Name: "test", SystemType: "scim", CallbackURL: srv.URL, BearerToken: "target-token"}, nil)
+			sys, _, err := e.CreateSystem(&CreateSystemRequest{Name: "test", SystemType: "scim", CallbackURL: srv.URL, BearerToken: "target-token"}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -244,19 +255,20 @@ func TestSCIMConflictAndRetryAfter(t *testing.T) {
 			if len(events) != 0 {
 				t.Fatal("retry ignored backoff")
 			}
-			wantStatus := "pending"
-			if status == 409 {
-				wantStatus = "failed"
-			}
 			pending, err := s.GetPendingSyncEvents(10)
-			if err != nil || len(pending) != 1 || pending[0].Status != wantStatus || strings.Contains(pending[0].LastError, "target-token") {
+			if err != nil || len(pending) != 1 || pending[0].Status != tc.wantStatus || strings.Contains(pending[0].LastError, "target-token") {
 				t.Fatalf("bad failure record: %+v %v", pending, err)
 			}
-			if status == 409 && pending[0].NextAttempt != nil {
-				t.Fatal("permanent 409 conflict scheduled a retry")
-			}
-			if status == 429 && (pending[0].NextAttempt == nil || pending[0].NextAttempt.Before(before.Add(599*time.Second))) {
-				t.Fatal("Retry-After ignored")
+			if tc.wantStatus == "failed" {
+				if pending[0].NextAttempt != nil {
+					t.Fatal("permanent 409 uniqueness scheduled a retry")
+				}
+				failing, err := s.ListFailingSyncEvents(sys.ID)
+				if err != nil || len(failing) != 1 || failing[0].RefusedAt == nil || failing[0].ErrorBody != "" {
+					t.Fatalf("permanent SCIM refusal missing refused_at or leaked body: %+v %v", failing, err)
+				}
+			} else if pending[0].NextAttempt == nil || pending[0].NextAttempt.Before(before.Add(599*time.Second)) {
+				t.Fatalf("HTTP %d ignored Retry-After: %+v", tc.status, pending[0].NextAttempt)
 			}
 		})
 	}

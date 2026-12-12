@@ -21,10 +21,12 @@ import (
 // a body, as KyPost answers a removal of its last active administrator; others get 200.
 // With refuseAll set, active updates are refused too (e.g. demoting the last admin).
 type refusingReceiver struct {
-	refuse    atomic.Int32
-	refuseAll atomic.Bool
-	refusals  atomic.Int32
-	lastEvent atomic.Value
+	refuse     atomic.Int32
+	refuseAll  atomic.Bool
+	refusals   atomic.Int32
+	lastEvent  atomic.Value
+	body       atomic.Value // optional custom response body (string); defaults to refusalBody + padding
+	retryAfter atomic.Value // optional Retry-After header (string)
 }
 
 const refusalBody = "cannot deactivate the last active admin\x00\n"
@@ -35,7 +37,14 @@ func (f *refusingReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if code := int(f.refuse.Load()); code != 0 && (!body.Active || f.refuseAll.Load()) {
 		f.refusals.Add(1)
+		if ra, _ := f.retryAfter.Load().(string); ra != "" {
+			w.Header().Set("Retry-After", ra)
+		}
 		w.WriteHeader(code)
+		if custom, ok := f.body.Load().(string); ok && custom != "" {
+			_, _ = w.Write([]byte(custom))
+			return
+		}
 		_, _ = w.Write([]byte(refusalBody + strings.Repeat("x", 2000)))
 		return
 	}
@@ -245,22 +254,59 @@ func TestFreshRemovalFailureDoesNotPinConnector(t *testing.T) {
 	}
 }
 
-// Permanent 4xx refusals (409, 422, etc.) stop retrying on the first attempt for
-// removals (disable, delete, erase) and active updates alike, and are never revived by
-// reconciliation. Explicit operator retry re-queues them, preserving user.deleted and
-// user.erased event types, and stops again if the receiver still refuses.
+// Permanent refusals (explicit permanent statuses like 400/410/422, or 401/403/409 with
+// a permanent machine-readable code such as last_admin) stop retrying on the first attempt
+// for removals (disable, delete, erase) and active updates alike, alert the org admin via
+// provisioning_outage, and are never revived by reconciliation. Explicit operator retry
+// re-queues them, preserving user.deleted and user.erased event types, and stops again if
+// the receiver still refuses.
 func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		code       int32
+		body       string
 		trigger    func(t *testing.T, s *store.Store, sys *store.PairedSystem, a *store.User)
 		event      string
 		retryEvent string
 		removal    bool
 	}{
 		{
-			name: "disable 409",
+			name: "disable 409 last_admin",
 			code: 409,
+			body: `{"error":"cannot deactivate the last active admin","code":"last_admin"}`,
+			trigger: func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) {
+				setStatus(t, s, a, "disabled")
+			},
+			event:      "user.updated",
+			retryEvent: "user.updated",
+			removal:    true,
+		},
+		{
+			name: "disable 409 last_admin after long message",
+			code: 409,
+			body: `{"detail":"` + strings.Repeat("a", 250) + `","code":"last_admin"}`,
+			trigger: func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) {
+				setStatus(t, s, a, "disabled")
+			},
+			event:      "user.updated",
+			retryEvent: "user.updated",
+			removal:    true,
+		},
+		{
+			name: "disable 401 revoked_token",
+			code: 401,
+			body: `{"code":"revoked_token"}`,
+			trigger: func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) {
+				setStatus(t, s, a, "disabled")
+			},
+			event:      "user.updated",
+			retryEvent: "user.updated",
+			removal:    true,
+		},
+		{
+			name: "disable 400 bad request",
+			code: 400,
+			body: "invalid SCIM User",
 			trigger: func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) {
 				setStatus(t, s, a, "disabled")
 			},
@@ -281,8 +327,8 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 			removal:    true,
 		},
 		{
-			name: "erase 422",
-			code: 422,
+			name: "erase 410",
+			code: 410,
 			trigger: func(t *testing.T, s *store.Store, sys *store.PairedSystem, a *store.User) {
 				if err := s.DefaultOrg().DeleteUserWithSyncEvents(a.ID, nil); err != nil {
 					t.Fatal(err)
@@ -306,6 +352,9 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 			e, s, sys, recv, a, _ := visibilityFixture(t)
 			recv.refuse.Store(tc.code)
 			recv.refuseAll.Store(!tc.removal)
+			if tc.body != "" {
+				recv.body.Store(tc.body)
+			}
 			tc.trigger(t, s, sys, a)
 
 			dispatch(t, e)
@@ -325,6 +374,9 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 			}
 			if connectorStatus(t, s, sys.ID) != "failing" {
 				t.Fatal("connector not failing")
+			}
+			if !outageOpen(t, s, sys.ID) {
+				t.Fatal("permanent refusal did not open provisioning_outage alert")
 			}
 			wantTasks := 0
 			if tc.removal {
@@ -363,31 +415,73 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 			if connectorStatus(t, s, sys.ID) != "active" {
 				t.Fatal("connector did not return to active after delivery")
 			}
+			if outageOpen(t, s, sys.ID) {
+				t.Fatal("outage alert still open after delivery")
+			}
 		})
 	}
 }
 
-// 408 and 429 are transient, not permanent refusals: removals keep retrying automatically.
-func TestTransient4xxStatusesStillRetryRemoval(t *testing.T) {
-	for _, code := range []int32{408, 429} {
-		t.Run(http.StatusText(int(code)), func(t *testing.T) {
+// Transient and unlisted 4xx statuses (408, 423 Locked, 425 Too Early, 429, bare
+// 401/403/409, generic unlisted 4xx like 418/421, and 422 with a transient error code)
+// keep retrying removals automatically, honour Retry-After, and deliver once cleared.
+func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
+	httpDate := time.Now().UTC().Add(10 * time.Minute).Format(http.TimeFormat)
+	for _, tc := range []struct {
+		name       string
+		code       int32
+		body       string
+		retryAfter string
+		minWait    time.Duration
+	}{
+		{name: "408 Request Timeout", code: 408},
+		{name: "423 Locked", code: 423, body: `{"code":"resource_locked"}`, retryAfter: "180", minWait: 175 * time.Second},
+		{name: "425 Too Early", code: 425, retryAfter: "120", minWait: 115 * time.Second},
+		{name: "429 Retry-After seconds", code: 429, retryAfter: "600", minWait: 595 * time.Second},
+		{name: "429 Retry-After HTTP-date", code: 429, retryAfter: httpDate, minWait: 590 * time.Second},
+		{name: "409 bare conflict", code: 409, body: "concurrent modification"},
+		{name: "401 bare unauthorized", code: 401, body: "Invalid directory signature"},
+		{name: "403 bare forbidden", code: 403, body: "blocked by proxy"},
+		{name: "418 generic 4xx", code: 418, body: "generic 4xx"},
+		{name: "421 generic 4xx", code: 421, body: "misdirected"},
+		{name: "422 transient code overrides bare status", code: 422, body: `{"code":"temporarily_unavailable"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e, s, sys, recv, a, _ := visibilityFixture(t)
-			recv.refuse.Store(code)
+			recv.refuse.Store(tc.code)
+			if tc.body != "" {
+				recv.body.Store(tc.body)
+			}
+			if tc.retryAfter != "" {
+				recv.retryAfter.Store(tc.retryAfter)
+			}
 			setStatus(t, s, a, "disabled")
+
+			before := time.Now().UTC()
 			dispatch(t, e)
+			if tc.minWait > 0 {
+				pending, err := s.GetPendingSyncEvents(10)
+				if err != nil || len(pending) != 1 || pending[0].Status != "pending" || pending[0].NextAttempt == nil {
+					t.Fatalf("HTTP %d did not stay pending with next_attempt_at: %+v %v", tc.code, pending, err)
+				}
+				if pending[0].NextAttempt.Before(before.Add(tc.minWait)) {
+					t.Fatalf("HTTP %d ignored Retry-After %q: next=%s before+%s=%s", tc.code, tc.retryAfter, pending[0].NextAttempt, tc.minWait, before.Add(tc.minWait))
+				}
+			}
+
 			elapse(t, s)
 			dispatch(t, e)
 			if got := recv.refusals.Load(); got != 2 {
-				t.Fatalf("HTTP %d stopped retrying: %d hits, want 2", code, got)
+				t.Fatalf("HTTP %d stopped retrying: %d hits, want 2", tc.code, got)
 			}
 			if n, err := s.CountRefusedRemovals(); err != nil || n != 0 {
-				t.Fatalf("HTTP %d created a refused removal task: %d %v", code, n, err)
+				t.Fatalf("HTTP %d created a refused removal task: %d %v", tc.code, n, err)
 			}
 			recv.refuse.Store(0)
 			elapse(t, s)
 			dispatch(t, e)
 			if got := outbox(t, s, sys.ID, a.ID); len(got) != 0 {
-				t.Fatalf("removal not delivered once %d cleared: %+v", code, got)
+				t.Fatalf("removal not delivered once %d cleared: %+v", tc.code, got)
 			}
 		})
 	}

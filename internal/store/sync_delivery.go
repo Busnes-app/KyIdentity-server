@@ -35,18 +35,48 @@ func (s *Store) migrateSyncDelivery() error {
 }
 
 // reconcileSyncEvents runs on every start (reconcileOnStart): it drops events whose
-// connector is gone, fails exhausted legacy pending rows, and stops pending rows the
-// receiver definitively refused before this version made 4xx refusals terminal.
+// connector is gone, fails exhausted legacy pending rows, and stops pending rows whose
+// last answer is a permanent refusal while clearing stale refused_at markers left on
+// transient statuses (such as 423, 425, or bare 409) by older versions.
 func (s *Store) reconcileSyncEvents(withRefused bool) error {
 	if _, err := s.db.Exec(`DELETE FROM account_sync_events WHERE NOT EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`); err != nil {
 		return err
 	}
 	if withRefused {
-		// Definitive 4xx refusals stop retrying immediately; fail legacy pending rows
-		// that already had a refused attempt, while preserving explicit operator retries
-		// (attempts=0) queued before a restart.
-		if _, err := s.db.Exec(`UPDATE account_sync_events SET status='failed', next_attempt_at=NULL WHERE status='pending' AND refused_at IS NOT NULL AND attempts>0`); err != nil {
+		// Permanent refusals stop retrying immediately; preserve explicit operator retries
+		// (attempts=0) queued before a restart, and clear stale refused_at on rows whose
+		// last answer is transient so they continue retrying.
+		rows, err := s.db.Query(`SELECT id, COALESCE(last_http_status,0), last_error_body FROM account_sync_events WHERE status='pending' AND refused_at IS NOT NULL AND attempts>0`)
+		if err != nil {
 			return err
+		}
+		var failIDs, clearIDs []string
+		for rows.Next() {
+			var id, body string
+			var httpStatus int
+			if err := rows.Scan(&id, &httpStatus, &body); err != nil {
+				rows.Close()
+				return err
+			}
+			if PermanentRefusal(httpStatus, "", body) {
+				failIDs = append(failIDs, id)
+			} else {
+				clearIDs = append(clearIDs, id)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range failIDs {
+			if _, err := s.db.Exec(`UPDATE account_sync_events SET status='failed', next_attempt_at=NULL WHERE id=?`, id); err != nil {
+				return err
+			}
+		}
+		for _, id := range clearIDs {
+			if _, err := s.db.Exec(`UPDATE account_sync_events SET refused_at=NULL WHERE id=?`, id); err != nil {
+				return err
+			}
 		}
 	}
 	// Older versions left some exhausted work pending; pending now always means deliverable.
@@ -102,15 +132,15 @@ func (ev AccountSyncEvent) Removal() bool {
 // FinishSyncDelivery only releases the exact attempt whose HTTP outcome is known.
 // The event may have been removed by account deletion while the request ran.
 func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, attempts int, next *time.Time) error {
-	return s.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, 0, "")
+	return s.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, DeliveryAnswer{})
 }
 
 // FinishSyncDeliveryAnswer is FinishSyncDelivery that also records the receiver's HTTP
-// answer (0: none) and a bounded sanitised body. A delivery sets the connector active
-// only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
+// answer (status 0: none) and a bounded sanitised body. A delivery sets the connector
+// active only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
 // hide a refused or overdue removal.
-func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, httpStatus int, body string) error {
-	if status == "pending" && RefusedStatus(httpStatus) {
+func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, ans DeliveryAnswer) error {
+	if status == "pending" && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
 		status, next = "failed", nil
 	} else if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
 		status = "failed"
@@ -136,7 +166,7 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	if err != nil {
 		return err
 	}
-	if err = recordAnswerTx(tx, ev.ID, httpStatus, body, status == "delivered", now); err != nil {
+	if err = recordAnswerTx(tx, ev.ID, ans, status == "delivered", now); err != nil {
 		return err
 	}
 	if status == "delivered" {
