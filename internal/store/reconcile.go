@@ -812,7 +812,9 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 				return err
 			}
 		}
-		if err = queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: userID, kind: "user", active: desired, payload: payload, force: desired}, now); err != nil {
+		// Leave force unset so already-provisioned active users stay user.updated rather
+		// than forcing user.created (where a suite webhook's 409 Conflict counts as delivery).
+		if err = queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: userID, kind: "user", active: desired, payload: payload}, now); err != nil {
 			return err
 		}
 	}

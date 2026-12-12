@@ -344,7 +344,7 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 			code:       422,
 			trigger:    func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) { touch(t, s, a) },
 			event:      "user.updated",
-			retryEvent: "user.created",
+			retryEvent: "user.updated",
 			removal:    false,
 		},
 	} {
@@ -488,5 +488,192 @@ func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
 				t.Fatalf("removal not delivered once %d cleared: %+v", tc.code, got)
 			}
 		})
+	}
+}
+
+// Retrying a refused active user.updated must keep sending user.updated (never forcing
+// user.created). A suite webhook 409 Conflict (create conflict or permanent conflict) must
+// never count as delivery of an update or clear the outage alert until the update itself
+// is actually accepted and applied.
+func TestRetryRefusedActiveUpdateDoesNotClearAlertOnCreateConflict(t *testing.T) {
+	e, s, _, cleanup := setupTestSyncEngine(t)
+	defer cleanup()
+
+	mu := struct {
+		events      []string
+		exists      map[string]bool
+		displayName map[string]string
+		roles       map[string][]string
+		updateCode  int
+		updateBody  string
+	}{
+		exists:      map[string]bool{},
+		displayName: map[string]string{},
+		roles:       map[string][]string{},
+	}
+	guard := make(chan struct{}, 1)
+	withLock := func(fn func()) {
+		guard <- struct{}{}
+		defer func() { <-guard }()
+		fn()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evType := r.Header.Get("X-KySignOn-Event-Type")
+		var body SCIMUserResource
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		var status int
+		var respBody string
+		withLock(func() {
+			mu.events = append(mu.events, evType)
+			roleValues := make([]string, 0, len(body.Roles))
+			for _, role := range body.Roles {
+				roleValues = append(roleValues, role.Value)
+			}
+			switch evType {
+			case "user.created":
+				if mu.exists[body.ID] {
+					// Real suite webhook behavior: duplicate create conflicts without applying updates.
+					status = http.StatusConflict
+					respBody = `{"error":"user already exists"}`
+					return
+				}
+				mu.exists[body.ID] = true
+				mu.displayName[body.ID] = body.DisplayName
+				mu.roles[body.ID] = roleValues
+				status = http.StatusCreated
+			case "user.updated":
+				if mu.updateCode != 0 {
+					status = mu.updateCode
+					respBody = mu.updateBody
+					return
+				}
+				mu.displayName[body.ID] = body.DisplayName
+				mu.roles[body.ID] = roleValues
+				status = http.StatusOK
+			default:
+				status = http.StatusOK
+			}
+		})
+		w.WriteHeader(status)
+		if respBody != "" {
+			_, _ = w.Write([]byte(respBody))
+		}
+	}))
+	defer srv.Close()
+
+	sys, _, err := e.CreateSystem(&CreateSystemRequest{Name: "KyPost", SystemType: "suite_webhook", CallbackURL: srv.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appID := appRecordFor(t, s, sys.ID).ID
+	adminRole, err := s.CreateAppRole(appID, "admin", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := member(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(appID, "users", a.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DefaultOrg().SetAppRoleAssignment(appID, adminRole.ID, "users", a.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	if connectorStatus(t, s, sys.ID) != "active" {
+		t.Fatal("initial provisioning did not leave connector active")
+	}
+
+	// Refuse the demotion update with 422 (e.g. last active admin in KyPost).
+	withLock(func() {
+		mu.updateCode = http.StatusUnprocessableEntity
+		mu.updateBody = `{"code":"last_admin","error":"cannot demote last active admin"}`
+	})
+	if err := s.DefaultOrg().SetAppRoleAssignment(appID, adminRole.ID, "users", a.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DefaultOrg().EditUser(a.ID, nil, func(next *store.User) (bool, error) {
+		next.DisplayName = "Demoted Admin"
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	if got := outbox(t, s, sys.ID, a.ID); len(got) != 1 || got[0].eventType != "user.updated" || got[0].status != "failed" {
+		t.Fatalf("refused active update outbox = %+v, want 1 failed user.updated", got)
+	}
+	if !outageOpen(t, s, sys.ID) {
+		t.Fatal("refused active update did not raise provisioning_outage alert")
+	}
+
+	// Retry #1: receiver returns bare 409 Conflict (create conflict). Must send user.updated,
+	// must NOT treat 409 as delivered, and must keep the outage alert raised.
+	withLock(func() {
+		mu.updateCode = http.StatusConflict
+		mu.updateBody = `{"error":"user already exists"}`
+	})
+	if err := s.RetryProvisioning(sys.ID, a.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	withLock(func() {
+		if last := mu.events[len(mu.events)-1]; last != "user.updated" {
+			t.Fatalf("retry #1 sent %q, want user.updated", last)
+		}
+		if len(mu.roles[a.ID]) != 1 || mu.roles[a.ID][0] != "admin" || mu.displayName[a.ID] == "Demoted Admin" {
+			t.Fatalf("receiver state changed unexpectedly on 409: roles=%v name=%q", mu.roles[a.ID], mu.displayName[a.ID])
+		}
+	})
+	if got := outbox(t, s, sys.ID, a.ID); len(got) != 1 || got[0].eventType != "user.updated" || got[0].status != "pending" {
+		t.Fatalf("bare 409 on retried user.updated outbox = %+v, want 1 pending user.updated", got)
+	}
+	if connectorStatus(t, s, sys.ID) != "failing" {
+		t.Fatal("bare 409 on retried update cleared connector failing status")
+	}
+	if !outageOpen(t, s, sys.ID) {
+		t.Fatal("bare 409 on retried update cleared provisioning_outage alert")
+	}
+
+	// Retry #2: receiver returns 409 with permanent refusal code. Stops retrying, stays failed,
+	// and keeps the outage alert raised.
+	withLock(func() {
+		mu.updateCode = http.StatusConflict
+		mu.updateBody = `{"code":"last_admin","error":"cannot demote last active admin"}`
+	})
+	elapse(t, s)
+	dispatch(t, e)
+	if got := outbox(t, s, sys.ID, a.ID); len(got) != 1 || got[0].eventType != "user.updated" || got[0].status != "failed" {
+		t.Fatalf("permanent 409 on retried user.updated outbox = %+v, want 1 failed user.updated", got)
+	}
+	if !outageOpen(t, s, sys.ID) {
+		t.Fatal("permanent 409 on retried update cleared provisioning_outage alert")
+	}
+
+	// Once the receiver accepts user.updated (still returning 409 to duplicate user.created),
+	// operator retry delivers user.updated, applies the demotion and profile edit, and only
+	// then clears the connector and alert.
+	withLock(func() {
+		mu.updateCode = 0
+		mu.updateBody = ""
+	})
+	if err := s.RetryProvisioning(sys.ID, a.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	withLock(func() {
+		if last := mu.events[len(mu.events)-1]; last != "user.updated" {
+			t.Fatalf("final retry sent %q, want user.updated", last)
+		}
+		if len(mu.roles[a.ID]) != 0 || mu.displayName[a.ID] != "Demoted Admin" {
+			t.Fatalf("final retry did not apply demotion/profile update: roles=%v name=%q", mu.roles[a.ID], mu.displayName[a.ID])
+		}
+	})
+	if got := outbox(t, s, sys.ID, a.ID); len(got) != 0 {
+		t.Fatalf("outbox not drained after update applied: %+v", got)
+	}
+	if connectorStatus(t, s, sys.ID) != "active" {
+		t.Fatal("connector did not return to active after update applied")
+	}
+	if outageOpen(t, s, sys.ID) {
+		t.Fatal("provisioning_outage alert stayed open after update applied")
 	}
 }
