@@ -3,10 +3,12 @@ package sync
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -793,4 +795,186 @@ func TestRealCreateConflictStaysFailedWhenUpdateIsNotFound(t *testing.T) {
 	if connectorStatus(t, s, sys.ID) != "failing" || !outageOpen(t, s, sys.ID) {
 		t.Fatal("real conflict was treated as delivered")
 	}
+}
+
+// scriptedReceiver answers each event type as scripted (default 200) and records the events.
+type scriptedReceiver struct {
+	guard   chan struct{}
+	answers map[string]scriptedAnswer
+	events  []string
+}
+
+type scriptedAnswer struct {
+	code       int
+	body       string
+	retryAfter string
+}
+
+func (f *scriptedReceiver) set(answers map[string]scriptedAnswer) {
+	f.guard <- struct{}{}
+	defer func() { <-f.guard }()
+	f.answers, f.events = answers, nil
+}
+
+func (f *scriptedReceiver) seen() []string {
+	f.guard <- struct{}{}
+	defer func() { <-f.guard }()
+	return slices.Clone(f.events)
+}
+
+func (f *scriptedReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ev := r.Header.Get("X-KySignOn-Event-Type")
+	f.guard <- struct{}{}
+	f.events = append(f.events, ev)
+	a := f.answers[ev]
+	<-f.guard
+	if a.retryAfter != "" {
+		w.Header().Set("Retry-After", a.retryAfter)
+	}
+	if a.code == 0 {
+		a.code = http.StatusOK
+	}
+	w.WriteHeader(a.code)
+	_, _ = w.Write([]byte(a.body))
+}
+
+// scriptedSystem is a suite connector over a scriptedReceiver, holding one member user.
+func scriptedSystem(t *testing.T) (*Engine, *store.Store, *store.PairedSystem, *scriptedReceiver, *store.User) {
+	t.Helper()
+	e, s, _, cleanup := setupTestSyncEngine(t)
+	t.Cleanup(cleanup)
+	recv := &scriptedReceiver{guard: make(chan struct{}, 1)}
+	srv := httptest.NewServer(recv)
+	t.Cleanup(srv.Close)
+	sys, _, err := e.CreateSystem(&CreateSystemRequest{Name: "KyMessages", SystemType: "suite_webhook", CallbackURL: srv.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, s, sys, recv, member(t, s)
+}
+
+func assignMember(t *testing.T, s *store.Store, sys *store.PairedSystem, u *store.User) {
+	t.Helper()
+	if err := s.DefaultOrg().SetAppAssignment(appRecordFor(t, s, sys.ID).ID, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resyncAfter delivers the user, then scripts the receiver and dispatches a resync.
+func resyncAfter(t *testing.T, answers map[string]scriptedAnswer) (*store.Store, *store.PairedSystem, *store.User, *scriptedReceiver) {
+	t.Helper()
+	e, s, sys, recv, u := scriptedSystem(t)
+	assignMember(t, s, sys, u)
+	dispatch(t, e)
+	recv.set(answers)
+	if err := s.ResyncSystem(sys.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	return s, sys, u, recv
+}
+
+// createRefused queues a create the receiver refuses with 409, then dispatches it.
+func createRefused(t *testing.T, answers map[string]scriptedAnswer) (*store.Store, *store.PairedSystem, *store.User, *scriptedReceiver) {
+	t.Helper()
+	e, s, sys, recv, u := scriptedSystem(t)
+	recv.set(answers)
+	assignMember(t, s, sys, u)
+	dispatch(t, e)
+	return s, sys, u, recv
+}
+
+var conflict = scriptedAnswer{code: http.StatusConflict, body: `{"error":"user already exists"}`}
+
+// A receiver that lost an already-provisioned account answers the resync update with 404;
+// the same user is then delivered as a create, and only that create's 201 counts.
+func TestResyncRecreatesLostAccount(t *testing.T) {
+	s, sys, u, recv := resyncAfter(t, map[string]scriptedAnswer{"user.updated": {code: http.StatusNotFound}, "user.created": {code: http.StatusCreated}})
+	if got := recv.seen(); !slices.Equal(got, []string{"user.updated", "user.created"}) {
+		t.Fatalf("events = %v, want update then create", got)
+	}
+	if got := outbox(t, s, sys.ID, u.ID); len(got) != 0 {
+		t.Fatalf("lost account not recreated: %+v", got)
+	}
+	if connectorStatus(t, s, sys.ID) != "active" || outageOpen(t, s, sys.ID) {
+		t.Fatal("recreated account left the connector failing or the alert open")
+	}
+}
+
+// A 409 on the fallback create is not delivery, and the fallback is never chained.
+func TestLostAccountCreateConflictIsNotDelivery(t *testing.T) {
+	s, sys, u, recv := resyncAfter(t, map[string]scriptedAnswer{"user.updated": {code: http.StatusNotFound}, "user.created": conflict})
+	if got := recv.seen(); !slices.Equal(got, []string{"user.updated", "user.created"}) {
+		t.Fatalf("events = %v, want exactly update then create", got)
+	}
+	if got := outbox(t, s, sys.ID, u.ID); len(got) != 1 || got[0].eventType != "user.updated" || got[0].status != "failed" {
+		t.Fatalf("outbox = %+v, want 1 failed user.updated", got)
+	}
+	if connectorStatus(t, s, sys.ID) != "failing" || !outageOpen(t, s, sys.ID) {
+		t.Fatal("fallback create 409 was treated as delivered")
+	}
+}
+
+// The fallback's own answer classifies the delivery, whichever way the fallback runs.
+func TestFallbackAnswerClassifiesDelivery(t *testing.T) {
+	revoked := scriptedAnswer{code: http.StatusUnauthorized, body: `{"code":"revoked_token"}`}
+	limited := scriptedAnswer{code: http.StatusTooManyRequests, retryAfter: "600"}
+	for _, tc := range []struct {
+		name    string
+		run     func(*testing.T, map[string]scriptedAnswer) (*store.Store, *store.PairedSystem, *store.User, *scriptedReceiver)
+		first   string
+		fall    string
+		answer  scriptedAnswer
+		failed  bool
+		minWait time.Duration
+	}{
+		{"update then create 401 revoked_token", resyncAfter, "user.updated", "user.created", revoked, true, 0},
+		{"create then update 401 revoked_token", createRefused, "user.created", "user.updated", revoked, true, 0},
+		{"update then create 429 Retry-After", resyncAfter, "user.updated", "user.created", limited, false, 595 * time.Second},
+		{"create then update 429 Retry-After", createRefused, "user.created", "user.updated", limited, false, 595 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			firstAnswer := scriptedAnswer{code: http.StatusNotFound}
+			if tc.first == "user.created" {
+				firstAnswer = conflict
+			}
+			s, sys, u, recv := tc.run(t, map[string]scriptedAnswer{tc.first: firstAnswer, tc.fall: tc.answer})
+			if got := recv.seen(); !slices.Equal(got, []string{tc.first, tc.fall}) {
+				t.Fatalf("events = %v, want %s then %s", got, tc.first, tc.fall)
+			}
+			got := outbox(t, s, sys.ID, u.ID)
+			if len(got) != 1 || got[0].eventType != tc.first {
+				t.Fatalf("outbox = %+v, want 1 undelivered %s", got, tc.first)
+			}
+			if tc.failed != (got[0].status == "failed") {
+				t.Fatalf("status = %s, want failed=%v", got[0].status, tc.failed)
+			}
+			if got[0].wait < tc.minWait {
+				t.Fatalf("wait = %v, want at least %v", got[0].wait, tc.minWait)
+			}
+		})
+	}
+}
+
+// A fallback that gets no answer must not inherit the first request's status, or a
+// dropped connection would read as the receiver's permanent refusal.
+func TestTransportErrorClearsLastStatus(t *testing.T) {
+	tr := &deliveryTransport{base: failingTransport{}}
+	tr.status.Store(http.StatusNotFound)
+	req, err := http.NewRequest(http.MethodPost, "http://receiver.invalid/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.RoundTrip(req); err == nil {
+		t.Fatal("transport error expected")
+	}
+	if got := tr.status.Load(); got != 0 {
+		t.Fatalf("status after a transport error = %d, want 0", got)
+	}
+}
+
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection refused")
 }

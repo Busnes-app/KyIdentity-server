@@ -527,6 +527,10 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 				ErrorCode:  answerErrorCode(derr),
 				Body:       answerBody(derr),
 			}
+			var rerr *receiverError
+			if errors.As(derr, &rerr) {
+				ans.HTTPStatus = rerr.status // the returned refusal's own status, not the last fallback's
+			}
 			var remoteErr *scim.Error
 			if errors.As(derr, &remoteErr) {
 				if ans.HTTPStatus == 0 {
@@ -606,16 +610,28 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	}
 	err := e.postWebhook(ctx, sys, secret, eventID, eventType, userID, payload, false)
 	var refusal *receiverError
-	if eventType != "user.created" || !errors.As(err, &refusal) || refusal.status != http.StatusConflict {
+	if !errors.As(err, &refusal) {
 		return err
 	}
-	// A create whose first answer was lost is retried as a create and the receiver
-	// refuses the duplicate. It holds the user if it applies the same user as an update;
-	// a 409 alone is never delivery.
-	if e.postWebhook(ctx, sys, secret, eventID+":update", "user.updated", userID, payload, true) == nil {
-		return nil
+	// At most one fallback, never chained. A create the receiver already holds (409,
+	// e.g. a lost answer) must apply as an update; an update for an active user the
+	// receiver lost (404) must apply as a create. Only a 200/201/204 is delivery.
+	var kind, key string
+	switch {
+	case eventType == "user.created" && refusal.status == http.StatusConflict:
+		kind, key = "user.updated", eventID+":update"
+	case eventType == "user.updated" && refusal.status == http.StatusNotFound:
+		kind, key = "user.created", eventID+":create"
+	default:
+		return err
 	}
-	return err
+	fallback := e.postWebhook(ctx, sys, secret, key, kind, userID, payload, true)
+	var fr *receiverError
+	// A create's 409 stays the refusal (permanent) when the update finds no user: the username is held by another account.
+	if refusal.status == http.StatusConflict && errors.As(fallback, &fr) && fr.status == http.StatusNotFound {
+		return err
+	}
+	return fallback
 }
 
 // postWebhook sends one signed suite webhook and returns nil only when the receiver
