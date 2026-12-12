@@ -46,10 +46,10 @@ func (f AuditFilter) where(org string) (string, []any) {
 func (f AuditFilter) filters(clauses []string, args []any) (string, []any) {
 	if f.Actor != "" {
 		if systemActorIDs[f.Actor] {
-			clauses = append(clauses, "(a.actor_id=? OR u.username=? OR (COALESCE(a.actor_id, '')='' AND a.actor_username=?))")
-			args = append(args, f.Actor, f.Actor, f.Actor)
+			clauses = append(clauses, "(a.actor_id=? OR u.username=? OR sc.name=? OR pt.name=? OR (COALESCE(a.actor_id, '')='' AND a.actor_username=?))")
+			args = append(args, f.Actor, f.Actor, f.Actor, f.Actor, f.Actor)
 		} else {
-			clauses, args = append(clauses, "(a.actor_id=? OR u.username=?)"), append(args, f.Actor, f.Actor)
+			clauses, args = append(clauses, "(a.actor_id=? OR u.username=? OR sc.name=? OR pt.name=?)"), append(args, f.Actor, f.Actor, f.Actor, f.Actor)
 		}
 	}
 	if f.Target != "" {

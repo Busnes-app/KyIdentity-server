@@ -280,3 +280,33 @@ func TestAuditPrivacyUpgradeLegacyRead(t *testing.T) {
 		}
 	}
 }
+
+// Connector and platform-token actors read back under their labels, and filter by them.
+func TestAuditNonUserActorLabels(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := s.db.Exec(`INSERT INTO scim_connectors (id, name, status, created_at, updated_at) VALUES ('conn-1', 'HR sync', 'active', ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO platform_tokens (id, name, token_hash, scopes, created_at, expires_at) VALUES ('tok-1', 'billing', 'h1', 'orgs:read', ?, ?)`, now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{"conn-1", "tok-1"} {
+		if _, err := s.db.Exec(
+			`INSERT INTO audit_events (org_id, id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at)
+			 VALUES (?, ?, ?, '', 'label.check', 't', 'user', '', '', 'success', '{}', ?)`,
+			DefaultOrgID, "ev-"+actor, actor, now,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for label, id := range map[string]string{"HR sync": "ev-conn-1", "billing": "ev-tok-1"} {
+		rows, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Actor: label, Action: "label.check", Limit: 5})
+		if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].ActorUsername != label {
+			t.Fatalf("filter %q: %+v %v", label, rows, err)
+		}
+	}
+}
