@@ -208,6 +208,63 @@ func TestRetryProvisioningRequeuesFailedStatelessEvents(t *testing.T) {
 	}
 }
 
+// Guards the operator-retry → transport failure → restart boundary: re-queuing a
+// refused removal clears stale refusal metadata so a subsequent transport failure
+// (HTTP status 0) followed by startup reconciliation does not misclassify the
+// retried removal as a legacy refusal and stop offboarding.
+func TestRetryProvisioningTransportFailureSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"user.deleted", "user.erased", "group.deleted", "user.mfa_reset"} {
+		t.Run(eventType, func(t *testing.T) {
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			_ = provisioningFixture(t, s, "target")
+			if err := s.CreateAccountSyncEvent(&AccountSyncEvent{
+				ID: "ev", SystemID: "target", UserID: "gone-u", EventType: eventType,
+				PayloadJSON: `{"active":false}`, Status: "pending",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// 1. Initial attempt receives a definitive 422 refusal.
+			claimed, err := s.ClaimDueSyncEvents(10, time.Minute)
+			if err != nil || len(claimed) != 1 {
+				t.Fatalf("claim 1: %+v %v", claimed, err)
+			}
+			if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+				t.Fatalf("begin 1: %v %v", ok, err)
+			}
+			if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, 422, "last active admin"); err != nil {
+				t.Fatal(err)
+			}
+			// 2. Operator resolves the cause and clicks Retry.
+			if err := s.RetryProvisioning("target", "gone-u", nil); err != nil {
+				t.Fatal(err)
+			}
+			// 3. The retried attempt hits a transient transport failure (HTTP status 0).
+			claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+			if err != nil || len(claimed) != 1 {
+				t.Fatalf("claim 2: %+v %v", claimed, err)
+			}
+			if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+				t.Fatalf("begin 2: %v %v", ok, err)
+			}
+			next := time.Now().UTC().Add(-time.Second)
+			if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, 0, ""); err != nil {
+				t.Fatal(err)
+			}
+			// 4. Server restarts and runs startup reconciliation.
+			if err := s.reconcileSyncEvents(true); err != nil {
+				t.Fatal(err)
+			}
+			// The removal must still be pending and claimable, with no stale refusal metadata.
+			claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+			if err != nil || len(claimed) != 1 || claimed[0].EventType != eventType || claimed[0].Status != "pending" {
+				t.Fatalf("retried %s lost across restart after transport error: %+v %v", eventType, claimed, err)
+			}
+		})
+	}
+}
+
 func logoutRow(t *testing.T, s *Store, id, userID, status string) {
 	t.Helper()
 	now := time.Now().UTC()

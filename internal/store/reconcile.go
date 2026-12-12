@@ -750,7 +750,7 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 	now := time.Now().UTC()
 	var requeuedRemovals int64
 	if !desired {
-		res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=?
+		res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
  WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.deleted','user.erased','group.deleted')
  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID, userID)
 		if err != nil {
@@ -767,7 +767,7 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 			}
 		}
 	}
-	res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=?
+	res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
  WHERE system_id=? AND user_id=? AND status='failed' AND event_type='user.mfa_reset'
  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID, userID)
 	if err != nil {
@@ -781,7 +781,16 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 	if !desired && !held && requeuedRemovals == 0 && requeuedResets == 0 {
 		return sql.ErrNoRows
 	}
-	if desired || (held && requeuedRemovals == 0) {
+	queueState := desired || (held && requeuedRemovals == 0)
+	if queueState && !desired && requeuedResets > 0 {
+		// Only queue an inactive update alongside a retried MFA reset when a desired-state
+		// update is itself failed; otherwise retrying the reset alone avoids fabricating a
+		// duplicate removal ahead of it.
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.created','user.updated'))`, systemID, userID).Scan(&queueState); err != nil {
+			return err
+		}
+	}
+	if queueState {
 		payload := scimInactivePayload(userID)
 		if u != nil {
 			if payload, err = scimUserPayloadTx(tx, u, desired, systemID); err != nil {
