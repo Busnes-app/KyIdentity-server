@@ -107,9 +107,9 @@ replica at the next request, not only on the one that handled it. Removing an as
 changing a policy still takes up to 30 seconds.
 
 A bypass applies only when the raw path is the prefix or starts with the prefix followed by
-`/`. A path that contains `%`, `;`, `..`, `//` or a backslash is never bypassed; it gets the
-full check. **KyIdentity does not check bypass paths at all:** anyone can open them, and they
-carry no user headers.
+`/`. A path that contains `%`, `;`, `#`, `.` or `..` segments, `//` or a backslash is never
+bypassed; it gets the full check. **KyIdentity does not check bypass paths at all:** anyone
+can open them, and they carry no user headers.
 
 ## Sign-in flow
 

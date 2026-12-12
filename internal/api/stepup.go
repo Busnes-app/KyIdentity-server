@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -18,23 +19,27 @@ const StepUpHeader = "X-KyIdentity-StepUp"
 
 var errStepUpRequired = errors.New("step-up authentication required")
 
+const stepUpOrgSeparator = "\norg="
+
+// stepUpBoundOperation binds a step-up operation to the selected org when org is non-empty.
+// validStepUpOperation rejects newlines, so a client cannot forge the org suffix.
+func stepUpBoundOperation(operation, org string) string {
+	op := stepUpOperation(operation)
+	if org == "" {
+		return op
+	}
+	return op + stepUpOrgSeparator + org
+}
+
+func splitStepUpOperation(bound string) (op, org string) {
+	op, org, _ = strings.Cut(bound, stepUpOrgSeparator)
+	return op, org
+}
+
 // requireStepUp checks the grant carried on this request without spending it. Use for
 // read-only steps that should fail early rather than after the operator has done work.
 func requireStepUp(s *store.Store, r *http.Request) error {
-	user := GetUserFromContext(r.Context())
-	sess := GetSessionFromContext(r.Context())
-	raw := r.Header.Get(StepUpHeader)
-	if user == nil || sess == nil || raw == "" {
-		return errStepUpRequired
-	}
-	valid, err := s.HasValidStepUpToken(crypto.HashSHA256(raw), user.ID, sess.ID, stepUpOperation(r.Method+" "+r.URL.Path))
-	if err != nil {
-		return err
-	}
-	if !valid {
-		return errStepUpRequired
-	}
-	return nil
+	return useStepUp(s.HasValidStepUpToken, r)
 }
 
 // consumeStepUp spends the grant carried on this request. Every mutating account-security
@@ -63,7 +68,7 @@ func useStepUp(check func(hash, userID, sessionID, operation string) (bool, erro
 	if user == nil || sess == nil || raw == "" {
 		return errStepUpRequired
 	}
-	ok, err := check(crypto.HashSHA256(raw), user.ID, sess.ID, stepUpOperation(r.Method+" "+r.URL.Path))
+	ok, err := check(crypto.HashSHA256(raw), user.ID, sess.ID, stepUpBoundOperation(r.Method+" "+r.URL.Path, staffStepUpOrg(r)))
 	if err != nil {
 		return err
 	}

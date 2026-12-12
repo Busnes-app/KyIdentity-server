@@ -55,16 +55,16 @@ INSERT INTO org_domain_feed(id,revision) SELECT 1,COALESCE(MAX(revision),0) FROM
 	return err
 }
 
-// SuiteDomain is one binding in KyPost's feed. Proof is the TXT value KyPost matches
-// before it allocates or sends (design section 1, "Before use").
+// SuiteDomain is one binding in KyPost's feed. Proof is populated only on verified
+// bindings: KyPost matches it before it allocates or sends (design section 1, "Before use").
 type SuiteDomain struct {
 	ID         string `json:"id"`
 	Org        string `json:"org_id"`
 	HomeRegion string `json:"home_region"`
 	Domain     string `json:"domain"`
 	State      string `json:"state"`
-	ProofName  string `json:"proof_name"`
-	Proof      string `json:"proof"`
+	ProofName  string `json:"proof_name,omitempty"`
+	Proof      string `json:"proof,omitempty"`
 	Revision   int64  `json:"revision"`
 	// LapsedAt and ReleaseAt (unix seconds) let a cache rebuilt from since=0 enforce the
 	// 7-day receiving window and the release; absent when not set.
@@ -72,9 +72,11 @@ type SuiteDomain struct {
 	ReleaseAt int64 `json:"release_at,omitempty"`
 }
 
-// SuiteDomains lists bindings of the orgs KyPost is told about (as SuiteOrgs), every state
-// included, ordered by (revision, id) after the cursor. Only the kypost client is answered;
-// an erased org's rows are gone and its org.deleted tombstone in /api/suite/orgs ends them.
+// SuiteDomains lists bindings of the orgs KyPost is told about (as SuiteOrgs), ordered by
+// (revision, id) after the cursor. Contested pending reclaim claims (for a domain already
+// bound to another org) are omitted, and only verified bindings carry proof_name and proof.
+// Only the kypost client is answered; an erased org's rows are gone and its org.deleted
+// tombstone in /api/suite/orgs ends them.
 //
 // org, when set, limits the list to one org: KyPost reads it from since=0 when
 // /api/suite/orgs first shows that org enabled for it, since bindings made before then
@@ -90,6 +92,7 @@ func (p *PlatformStore) SuiteDomains(clientID, org string, afterRevision int64, 
 	rows, err := p.s.rdb.Query(`SELECT d.id,d.org_id,o.home_region,d.domain,d.state,d.token,d.revision,COALESCE(d.lapsed_at,0),COALESCE(d.release_at,0)
  FROM org_domains d JOIN orgs o ON o.id=d.org_id
  WHERE `+suiteOrgVisibleSQL+` AND (?='' OR d.org_id=?) AND (d.revision,d.id)>(?,?) AND (?<>'' OR d.revision>?)
+ AND (d.state<>'pending' OR NOT EXISTS(SELECT 1 FROM org_domains b WHERE b.domain=d.domain AND b.org_id<>d.org_id AND b.state IN ('verified','lapsed','releasing')))
  ORDER BY d.revision,d.id LIMIT ?`, app, org, org, afterRevision, afterID, afterID, afterRevision, limit)
 	if err != nil {
 		return nil, err
@@ -102,7 +105,9 @@ func (p *PlatformStore) SuiteDomains(clientID, org string, afterRevision int64, 
 		if err := rows.Scan(&d.ID, &d.Org, &d.HomeRegion, &d.Domain, &d.State, &token, &d.Revision, &d.LapsedAt, &d.ReleaseAt); err != nil {
 			return nil, err
 		}
-		d.ProofName, d.Proof = domainProofName(d.Domain), domainProofText(token)
+		if d.State == DomainVerified {
+			d.ProofName, d.Proof = domainProofName(d.Domain), domainProofText(token)
+		}
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -132,14 +137,14 @@ func (m DomainMailStatus) valid() bool {
 	return true
 }
 
-// suiteDomainTx is a binding KyPost may report on: of an org it is told about, in a cell
-// registered for it, and not removed.
+// suiteDomainTx is a bound domain KyPost may report on: of an org it is told about, in a
+// cell registered for it, and bound (verified, lapsed, or releasing; never pending or removed).
 func suiteDomainTx(tx *sql.Tx, clientID, id string) (org string, err error) {
 	if clientID != "kypost" {
 		return "", ErrNotFound
 	}
 	err = tx.QueryRow(`SELECT d.org_id FROM org_domains d JOIN orgs o ON o.id=d.org_id JOIN app_registry a ON a.client_id=?
- WHERE d.id=? AND d.state<>'removed' AND o.status<>'deleted' AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id))
+ WHERE d.id=? AND d.state IN ('verified','lapsed','releasing') AND o.status<>'deleted' AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id))
  AND EXISTS(SELECT 1 FROM client_region_origins r WHERE r.client_id=a.client_id AND r.region=o.home_region)`, clientID, id).Scan(&org)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
