@@ -49,6 +49,8 @@ data is the UTF-8 encoding of the compact JSON array below (ECMAScript
   first key, and lets the server set `delivered` in the ID token's `keyring_handoff` claim (hosted only).
   It never reads or writes the device secret. A KYT2 claim is not delivery evidence, because it is not bound
   to the handoff.
+- Hosted `provision-app` accepts only `key_version: 1` for an initial key. Any other version returns
+  `400 Bad Request`. A valid initial-key request for an existing or revoked slot returns `409 Conflict`.
 - Every response carries `Integrity-Policy: blocked-destinations=(script)`. Module workers (`opaque.worker`,
   `pow.worker`) are not covered by the script integrity policy; that is within the documented pre-KyVerify limit.
 - The printable recovery key is `KYR1-` followed by 64 uppercase hex digits
