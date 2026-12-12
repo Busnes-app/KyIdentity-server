@@ -101,6 +101,18 @@ func memberWriteTx(tx *sql.Tx, now time.Time, c PlatformCaller, org, holder stri
 // ErrHolderToken refuses a member write without a live access token of the org's holder.
 var ErrHolderToken = errors.New("the account holder's access token is not valid for this org")
 
+// ErrStepUpRequired refuses an active-org termination whose holder session lacks fresh
+// real-factor authentication evidence.
+var ErrStepUpRequired = errors.New("fresh second-factor authentication is required")
+
+// HolderTokenProof identifies a verified portal access token for a live holder check in tx.
+type HolderTokenProof struct {
+	UserID, ClientID, JTI string
+}
+
+// holderStepUpWindow matches the browser step-up lifetime (5 minutes).
+const holderStepUpWindow = 5 * time.Minute
+
 const holderTokenSQL = `
  AND o.kind='customer' AND o.account_holder_user_id=u.id
  AND EXISTS(SELECT 1 FROM issued_tokens t WHERE t.user_id=u.id AND t.client_id=? AND t.session_id=s.id AND t.jti=? AND t.revoked_at IS NULL AND t.expires_at>?)`
@@ -118,6 +130,34 @@ func (p *PlatformStore) CheckHolderToken(tx *sql.Tx, now time.Time, org, user, c
 	}
 	if !ok {
 		return ErrHolderToken
+	}
+	return nil
+}
+
+// CheckHolderStepUp enforces CheckHolderToken plus fresh real-factor authentication
+// evidence on the holder's interactive session: primary and factor proofs within
+// holderStepUpWindow, a real second factor (totp, push or webauthn — never password-only
+// or a recovery code) that is still enrolled on the account, and no workstation session.
+func (p *PlatformStore) CheckHolderStepUp(tx *sql.Tx, now time.Time, org, user, client, jti string) error {
+	var primary, factor *time.Time
+	var method, workstation string
+	var enrolled bool
+	err := tx.QueryRow(`SELECT s.primary_authenticated_at,s.factor_authenticated_at,s.factor_method,COALESCE(s.workstation_client_id,''),
+ EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=u.id AND f.bit=CASE s.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END)`+
+		keyringPrincipalSQL+holderTokenSQL,
+		org, user, now, client, jti, now).Scan(&primary, &factor, &method, &workstation, &enrolled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrHolderToken
+	}
+	if err != nil {
+		return err
+	}
+	cutoff := now.Add(-holderStepUpWindow)
+	if workstation != "" || !enrolled || factorBit(method) == 0 ||
+		primary == nil || factor == nil ||
+		primary.After(now) || factor.After(now) || factor.Before(*primary) ||
+		!primary.After(cutoff) || !factor.After(cutoff) {
+		return ErrStepUpRequired
 	}
 	return nil
 }

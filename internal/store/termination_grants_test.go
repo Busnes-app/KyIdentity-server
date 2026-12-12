@@ -37,7 +37,7 @@ func TestTerminationGrantRequiresCurrentSuspendedHolder(t *testing.T) {
 	now := rowTime()
 	try := func(grant string, at time.Time) error {
 		return s.inTx(func(tx *sql.Tx) error {
-			_, err := s.Platform().TerminateOrg(tx, at, PlatformCaller{}, "test-org", grant)
+			_, err := s.Platform().TerminateOrg(tx, at, PlatformCaller{}, "test-org", grant, nil)
 			return err
 		})
 	}
@@ -95,7 +95,7 @@ func TestTerminationGrantSingleUseAndRollback(t *testing.T) {
 		t.Fatalf("consume: %v", err)
 	}
 	err = s.inTx(func(tx *sql.Tx) error {
-		if _, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "proof-org", g.Raw); err != nil {
+		if _, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "proof-org", g.Raw, nil); err != nil {
 			return err
 		}
 		return rollback
@@ -114,5 +114,67 @@ func TestTerminationGrantSingleUseAndRollback(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM termination_grants WHERE org_id='proof-org'`); n != 0 {
 		t.Fatal("restore retained a grant")
+	}
+}
+
+func TestTerminateOrgStoreEnforcesHolderStepUp(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	erasureOrg(t, s, "active-org", nil)
+	now := rowTime()
+	if err := s.CreateOAuthClient(&OAuthClient{
+		ID: "portal", ClientName: "Portal", ClientType: "confidential",
+		RedirectURIsJSON: `["https://billing.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at) VALUES('s-holder','active-org-holder','h-s','127.0.0.1','test',?,?,?)`,
+		now.Add(time.Hour), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO issued_tokens(jti,user_id,client_id,session_id,expires_at,created_at) VALUES('jti-holder','active-org-holder','portal','s-holder',?,?)`,
+		now.Add(15*time.Minute), now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nil holder proof on active org is refused as ErrHolderToken.
+	err := s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", nil)
+		return err
+	})
+	if !errors.Is(err, ErrHolderToken) {
+		t.Fatalf("nil holder proof: got %v, want ErrHolderToken", err)
+	}
+
+	// Plain session without fresh real-factor proof is refused as ErrStepUpRequired.
+	proof := &HolderTokenProof{UserID: "active-org-holder", ClientID: "portal", JTI: "jti-holder"}
+	err = s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", proof)
+		return err
+	})
+	if !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("plain holder session: got %v, want ErrStepUpRequired", err)
+	}
+
+	// Enrolled fresh real-factor session succeeds.
+	if _, err := s.db.Exec(`INSERT INTO mfa_methods(id,user_id,method_type,encrypted_secret,created_at) VALUES('m-1','active-org-holder','totp','enc',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE sessions SET primary_authenticated_at=?,factor_authenticated_at=?,factor_method='totp' WHERE id='s-holder'`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	err = s.inTx(func(tx *sql.Tx) error {
+		o, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", proof)
+		if err != nil {
+			return err
+		}
+		if o.Status != "deleted" {
+			t.Fatalf("status=%s, want deleted", o.Status)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("fresh step-up terminate: %v", err)
 	}
 }

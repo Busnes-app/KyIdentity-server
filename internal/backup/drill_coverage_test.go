@@ -251,3 +251,127 @@ func sealedTOTP(t *testing.T, cfg *config.Config, userID string) string {
 	}
 	return c
 }
+
+func TestDrillRefusesEscapingRecipePaths(t *testing.T) {
+	cfg, st := instance(t)
+	payload, err := backup.CollectSealable(cfg, st, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	// Plant valid files outside scratchDir (in its parent dataDir) so any uncontained
+	// join would read real data and falsely pass the drill check.
+	outsideFiles := map[string][]byte{
+		"outside-secret.txt": []byte("top-secret-outside-scratch"),
+		"outside-secret.key": fileData(t, payload.Files, "data/secret.key"),
+		"outside-enc.key":    fileData(t, payload.Files, "data/encryption.key"),
+		"outside-rsa.key":    fileData(t, payload.Files, "data/jwt_rs256.key"),
+		"outside.db":         fileData(t, payload.Files, "data/kyidentity.db"),
+	}
+	for name, data := range outsideFiles {
+		if err := os.WriteFile(filepath.Join(dataDir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	absOutside := filepath.Join(dataDir, "outside-secret.txt")
+	baseFiles := []backup.File{
+		{Path: "data/a.txt", Data: []byte("a"), Mode: 0600},
+		{Path: "data/jwt_rs256.key", Data: fileData(t, payload.Files, "data/jwt_rs256.key"), Mode: 0600},
+		{Path: "data/encryption.key", Data: fileData(t, payload.Files, "data/encryption.key"), Mode: 0600},
+	}
+
+	cases := []struct {
+		name      string
+		recipe    map[string]any
+		wantCheck string
+		forbidOK  string
+	}{
+		{
+			name:      "required_files parent traversal",
+			recipe:    map[string]any{"required_files": []string{"../outside-secret.txt"}},
+			wantCheck: "Required File: ../outside-secret.txt",
+			forbidOK:  "Required Files",
+		},
+		{
+			name:      "required_files nested traversal",
+			recipe:    map[string]any{"required_files": []string{"data/../../outside-secret.txt"}},
+			wantCheck: "Required File: data/../../outside-secret.txt",
+			forbidOK:  "Required Files",
+		},
+		{
+			name:      "required_files absolute path",
+			recipe:    map[string]any{"required_files": []string{absOutside}},
+			wantCheck: "Required File: " + absOutside,
+			forbidOK:  "Required Files",
+		},
+		{
+			name:      "required_files dot",
+			recipe:    map[string]any{"required_files": []string{"."}},
+			wantCheck: "Required File: .",
+			forbidOK:  "Required Files",
+		},
+		{
+			name:      "required_files backslash",
+			recipe:    map[string]any{"required_files": []string{`..\outside-secret.txt`}},
+			wantCheck: `Required File: ..\outside-secret.txt`,
+			forbidOK:  "Required Files",
+		},
+		{
+			name:      "sqlite_paths integrity traversal",
+			recipe:    map[string]any{"check_sqlite_integrity": true, "sqlite_paths": []string{"../outside.db"}},
+			wantCheck: "DB Integrity Check: ../outside.db",
+		},
+		{
+			name:      "sqlite_paths URI query rejected",
+			recipe:    map[string]any{"check_sqlite_integrity": true, "sqlite_paths": []string{"data/kyidentity.db?mode=ro"}},
+			wantCheck: "DB Integrity Check: data/kyidentity.db?mode=ro",
+		},
+		{
+			name:      "secret_key_file traversal",
+			recipe:    map[string]any{"secret_key_file": "../outside-secret.key"},
+			wantCheck: "Session Secret Restored",
+		},
+		{
+			name:      "rsa_key_file traversal",
+			recipe:    map[string]any{"prove_token_signing": true, "rsa_key_file": "../outside-rsa.key"},
+			wantCheck: "Token Signing",
+		},
+		{
+			name:      "mldsa_key_file traversal",
+			recipe:    map[string]any{"prove_token_signing": true, "rsa_key_file": "data/jwt_rs256.key", "mldsa_key_file": "../outside-rsa.key"},
+			wantCheck: "Token Signing",
+		},
+		{
+			name:      "encryption_key_file traversal",
+			recipe:    map[string]any{"prove_secret_decryption": true, "encryption_key_file": "../outside-enc.key", "sqlite_paths": []string{"data/kyidentity.db"}},
+			wantCheck: "MFA Secret Decryption",
+		},
+		{
+			name:      "sqlite_paths decryption traversal",
+			recipe:    map[string]any{"prove_secret_decryption": true, "encryption_key_file": "data/encryption.key", "sqlite_paths": []string{"../outside.db"}},
+			wantCheck: "MFA Secret Decryption",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := backup.RunRestoreDrill(context.Background(), dataDir, config.DefaultAppName, "1.0.0", baseFiles, nil, tc.recipe, backup.RecoveryKey{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Passed {
+				t.Fatalf("escaping recipe passed drill: %+v", res.Checks)
+			}
+			checks := map[string]backup.CheckItem{}
+			for _, c := range res.Checks {
+				checks[c.Name] = c
+			}
+			if tc.forbidOK != "" {
+				if c, ok := checks[tc.forbidOK]; ok && c.Passed {
+					t.Fatalf("%s unexpectedly passed: %+v", tc.forbidOK, c)
+				}
+			}
+			mustFail(t, checks, tc.wantCheck, "escapes scratch directory")
+		})
+	}
+}
