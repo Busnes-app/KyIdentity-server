@@ -163,30 +163,76 @@ func TestTerminateOrgStoreEnforcesHolderStepUp(t *testing.T) {
 		t.Fatalf("plain holder session: got %v, want ErrStepUpRequired", err)
 	}
 
-	// Enrolled fresh real-factor session succeeds.
+	// Enrolled fresh real-factor session: a token issued before renewal stays refused,
+	// a rotated token from a stale refresh family stays refused, and a token issued after
+	// fresh MFA succeeds.
 	if err := s.SetMFAMethod(&MFAMethod{
 		ID: "m-1", UserID: "active-org-holder", MethodType: "totp", EncryptedSecret: "enc",
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
+	freshAt := rowTime().Add(time.Second)
+	if _, err := s.db.Exec(`UPDATE sessions SET created_at=?, primary_authenticated_at=?, factor_authenticated_at=?, factor_method='totp' WHERE id='s-holder'`,
+		freshAt, freshAt, freshAt); err != nil {
+		t.Fatal(err)
+	}
+	// Earlier token jti-holder predates the renewal timestamps and must stay refused.
+	checkNow := freshAt.Add(2 * time.Second)
+	err = s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, checkNow, PlatformCaller{}, "active-org", "", proof)
+		return err
+	})
+	if !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("pre-renewal holder token: got %v, want ErrStepUpRequired", err)
+	}
+
+	// A token belonging to a stale refresh family stays refused even when its own
+	// issued_tokens.created_at is fresh (e.g. rotated after session renewal).
+	staleAt := checkNow.Add(-6 * time.Minute)
+	if err := s.CreateRefreshFamily(&RefreshFamily{
+		JTI: "fam-stale", UserID: "active-org-holder", ClientID: "portal", SessionID: "s-holder",
+		Scope: "openid", ExpiresAt: checkNow.Add(time.Hour), Idle: time.Hour,
+		AuthenticationEvidence: AuthenticationEvidence{
+			PrimaryAuthenticatedAt: &staleAt, FactorAuthenticatedAt: &staleAt, FactorMethod: "totp",
+		},
+	}, "", "rt-stale-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIssuedToken(&IssuedToken{
+		JTI: "jti-stale-refresh", UserID: "active-org-holder", ClientID: "portal",
+		SessionID: "s-holder", FamilyJTI: "fam-stale", ExpiresAt: checkNow.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	staleRefreshProof := &HolderTokenProof{UserID: "active-org-holder", ClientID: "portal", JTI: "jti-stale-refresh"}
+	err = s.inTx(func(tx *sql.Tx) error {
+		_, err := s.Platform().TerminateOrg(tx, checkNow, PlatformCaller{}, "active-org", "", staleRefreshProof)
+		return err
+	})
+	if !errors.Is(err, ErrStepUpRequired) {
+		t.Fatalf("stale refresh-family token: got %v, want ErrStepUpRequired", err)
+	}
+
+	// Fresh session + token issued after auth succeeds.
+	authAt := rowTime()
 	if err := s.CreateSession(&Session{
 		ID: "s-holder-mfa", UserID: "active-org-holder", SessionTokenHash: "h-s-mfa",
-		IPAddress: "127.0.0.1", UserAgent: "test", ExpiresAt: now.Add(time.Hour),
+		IPAddress: "127.0.0.1", UserAgent: "test", ExpiresAt: authAt.Add(time.Hour),
 		AuthenticationEvidence: AuthenticationEvidence{
-			PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "totp",
+			PrimaryAuthenticatedAt: &authAt, FactorAuthenticatedAt: &authAt, FactorMethod: "totp",
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordIssuedToken(&IssuedToken{
 		JTI: "jti-holder-mfa", UserID: "active-org-holder", ClientID: "portal",
-		SessionID: "s-holder-mfa", ExpiresAt: now.Add(15 * time.Minute),
+		SessionID: "s-holder-mfa", ExpiresAt: authAt.Add(15 * time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	freshProof := &HolderTokenProof{UserID: "active-org-holder", ClientID: "portal", JTI: "jti-holder-mfa"}
 	err = s.inTx(func(tx *sql.Tx) error {
-		o, err := s.Platform().TerminateOrg(tx, now, PlatformCaller{}, "active-org", "", freshProof)
+		o, err := s.Platform().TerminateOrg(tx, rowTime(), PlatformCaller{}, "active-org", "", freshProof)
 		if err != nil {
 			return err
 		}

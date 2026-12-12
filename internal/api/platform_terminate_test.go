@@ -111,6 +111,17 @@ func TestPlatformTerminateDeletesTheOrgAtOnce(t *testing.T) {
 
 	now := time.Now().UTC()
 	setHolderSessionAuth(t, ps.srv.cfg.DBPath, holder.ID, holderSess, "totp", &now, &now, true)
+	// The token minted before the session gained fresh MFA stays refused.
+	if code, out, body := ps.callHolder(ps.billing, "POST", path, "t1-pre-mfa", "", good); code != 403 || out["error"] != "fresh_mfa_required" {
+		t.Fatalf("pre-mfa token after session upgrade: %d %s", code, body)
+	}
+	// A fresh token issued on the upgraded session succeeds.
+	freshJTI := "fresh-terminate-" + org
+	freshExp := time.Now().UTC().Add(15 * time.Minute)
+	if err := ps.db.RecordIssuedToken(&store.IssuedToken{JTI: freshJTI, UserID: holder.ID, ClientID: "portal", SessionID: holderSess, ExpiresAt: freshExp}); err != nil {
+		t.Fatal(err)
+	}
+	ps.holders[org] = ps.signAccess(holder.ID, "portal", freshJTI, org, freshExp)
 	code, out, body := ps.call(ps.billing, "POST", path, "t1", "")
 	if code != 200 || out["status"] != "deleted" {
 		t.Fatalf("terminate: %d %s", code, body)
@@ -365,6 +376,11 @@ func TestPlatformTerminateRecoversViaFreshOIDCReauth(t *testing.T) {
 		"max_age":    {"0"},
 		"acr_values": {oauth.MFAACR},
 	})
+	// The earlier token from before re-authentication must stay rejected even though the
+	// underlying browser session was renewed in place.
+	if code, out, body := ps.callHolder(ps.billing, "POST", path, "stale-after-reauth", "", staleTok); code != 403 || out["error"] != "fresh_mfa_required" {
+		t.Fatalf("stale portal token after reauth: got %d %s, want 403 fresh_mfa_required", code, body)
+	}
 	if code, out, body := ps.callHolder(ps.billing, "POST", path, "fresh-reauth", "", freshTok); code != 200 || out["status"] != "deleted" {
 		t.Fatalf("fresh OIDC reauth terminate: got %d %s, want 200 deleted", code, body)
 	}
