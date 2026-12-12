@@ -541,12 +541,41 @@ func (s *Store) RemoveOrgDomain(ctx context.Context, org, userID, id string, act
 // endBindingTx ends a binding. A release that expires keeps release_at on the row, which
 // is what makes a later claimant meet the released holder's record (bindTx); a staff
 // decision or the holder's own removal settles the domain and clears it (settleTx).
+// Ending a bound row reveals any remaining pending claims for that domain in SuiteDomains,
+// so their revisions advance for incremental cursors.
 func endBindingTx(tx *sql.Tx, org, id string, now time.Time) error {
+	var domain, prevState string
+	if err := tx.QueryRow(`SELECT domain,state FROM org_domains WHERE org_id=? AND id=?`, org, id).Scan(&domain, &prevState); err != nil {
+		return err
+	}
 	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='removed',ended_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id)
-	return err
+	if _, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id); err != nil {
+		return err
+	}
+	if prevState == DomainVerified || prevState == DomainLapsed || prevState == DomainReleasing {
+		return revealPendingDomainsTx(tx, domain)
+	}
+	return nil
+}
+
+// revealPendingDomainsTx advances revisions of pending claims on domains that just lost a
+// bound row, so incremental SuiteDomains readers whose cursor already passed those claims
+// receive them when they become visible.
+func revealPendingDomainsTx(tx *sql.Tx, domains ...string) error {
+	for _, domain := range domains {
+		pending, err := domainPairs(tx, `SELECT org_id,id FROM org_domains WHERE domain=? AND state='pending' ORDER BY id`, domain)
+		if err != nil {
+			return err
+		}
+		for _, p := range pending {
+			if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+` WHERE org_id=? AND id=?`, p[0], p[1]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func settleTx(tx *sql.Tx, org, id string) error {
@@ -745,10 +774,15 @@ func refuseBindingTx(tx *sql.Tx, r *domainRow, actor *AuditEvent, now time.Time)
 // bindTx binds a pending row whose proof matched, or starts the reclaim flow when another
 // org holds the same name.
 func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now time.Time) ([]DomainNotice, error) {
-	// The claimant must be eligible (plan cap, current admission) before anything,
-	// including another org's binding, changes.
+	// The claimant org and its account holder must still be active and eligible (plan cap,
+	// current admission) before anything, including another org's binding, changes.
 	var plan string
-	if err := tx.QueryRow(`SELECT plan FROM orgs WHERE id=?`, r.org).Scan(&plan); err != nil {
+	err := tx.QueryRow(`SELECT o.plan FROM orgs o JOIN users u ON u.id=o.account_holder_user_id AND u.org_id=o.id
+ WHERE o.id=? AND o.kind='customer' AND o.status='active' AND u.status='active' AND NOT u.pending`, r.org).Scan(&plan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrDomainsUnavailable
+	}
+	if err != nil {
 		return nil, err
 	}
 	bound, err := boundCountTx(tx, r.org)
@@ -896,8 +930,12 @@ func (s *Store) RecheckDomains(ctx context.Context, look TXTLookup, limit int) (
 	// Oldest check first, so a backlog over the limit never starves a binding.
 	due, err := domainPairs(tx, `SELECT org_id,id FROM (SELECT org_id,id,checked_at FROM org_domains WHERE state IN ('verified','lapsed') AND (checked_at<=? OR miss_at IS NOT NULL AND checked_at<=?)
  UNION ALL SELECT org_id,id,checked_at FROM org_domains WHERE state='releasing' AND checked_at<=?
- UNION ALL SELECT org_id,id,checked_at FROM org_domains d WHERE d.state='pending' AND d.reclaim_at IS NOT NULL AND d.checked_at<=?
- AND NOT EXISTS(SELECT 1 FROM org_domains o WHERE o.domain=d.domain AND o.org_id<>d.org_id AND o.state='releasing')) due
+ UNION ALL SELECT d.org_id,d.id,d.checked_at FROM org_domains d
+  JOIN orgs g ON g.id=d.org_id
+  JOIN users u ON u.id=g.account_holder_user_id AND u.org_id=g.id
+  WHERE d.state='pending' AND d.reclaim_at IS NOT NULL AND d.checked_at<=?
+  AND g.kind='customer' AND g.status='active' AND u.status='active' AND NOT u.pending
+  AND NOT EXISTS(SELECT 1 FROM org_domains o WHERE o.domain=d.domain AND o.org_id<>d.org_id AND o.state='releasing')) due
  ORDER BY checked_at,id LIMIT ?`, now.Add(-domainRecheck).Unix(), now.Add(-domainMissConfirm).Unix(), now.Add(-domainMissConfirm).Unix(), now.Add(-domainMissConfirm).Unix(), limit)
 	if err != nil {
 		return nil, err
@@ -949,9 +987,9 @@ func (s *Store) recheckOne(ctx context.Context, org, id string, look TXTLookup) 
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	notices, err := applyProofTx(tx, org, id, values, result, nil, now)
-	if errors.Is(err, ErrDomainLimit) || errors.Is(err, ErrDomainUnavailable) {
-		// A reclaim the plan or policy refuses stays pending for its holder to see; its
-		// check time still advances, so it waits its turn behind other bindings.
+	if errors.Is(err, ErrDomainLimit) || errors.Is(err, ErrDomainUnavailable) || errors.Is(err, ErrDomainsUnavailable) {
+		// A reclaim the plan, policy, or org status refuses stays pending; its check time
+		// still advances, so it waits its turn behind other bindings.
 		_ = tx.Rollback()
 		_, err := s.db.ExecContext(ctx, `UPDATE org_domains SET checked_at=? WHERE org_id=? AND id=? AND state='pending'`, now.Unix(), org, id)
 		return nil, err

@@ -101,6 +101,19 @@ func memberWriteTx(tx *sql.Tx, now time.Time, c PlatformCaller, org, holder stri
 // ErrHolderToken refuses a member write without a live access token of the org's holder.
 var ErrHolderToken = errors.New("the account holder's access token is not valid for this org")
 
+// ErrStepUpRequired refuses an active-org termination whose holder session lacks fresh
+// real-factor authentication evidence (resolved via OIDC fresh MFA re-authentication).
+var ErrStepUpRequired = errors.New("fresh second-factor authentication is required")
+
+// HolderTokenProof identifies a verified portal access token for a live holder check in tx.
+type HolderTokenProof struct {
+	UserID, ClientID, JTI string
+}
+
+// HolderStepUpWindow bounds how recent the holder's primary and second-factor login
+// proofs must be for an active-org termination (5 minutes).
+const HolderStepUpWindow = 5 * time.Minute
+
 const holderTokenSQL = `
  AND o.kind='customer' AND o.account_holder_user_id=u.id
  AND EXISTS(SELECT 1 FROM issued_tokens t WHERE t.user_id=u.id AND t.client_id=? AND t.session_id=s.id AND t.jti=? AND t.revoked_at IS NULL AND t.expires_at>?)`
@@ -118,6 +131,58 @@ func (p *PlatformStore) CheckHolderToken(tx *sql.Tx, now time.Time, org, user, c
 	}
 	if !ok {
 		return ErrHolderToken
+	}
+	return nil
+}
+
+// CheckHolderStepUp enforces CheckHolderToken plus fresh real-factor authentication
+// evidence bound to the presented token: primary and factor proofs within
+// HolderStepUpWindow, a real second factor (totp, push or webauthn — never password-only
+// or a recovery code) that is still enrolled on the account, and no workstation session.
+// Tokens minted before a session's in-place re-authentication are refused, and tokens
+// belonging to a refresh family are evaluated against the family's immutable auth evidence.
+func (p *PlatformStore) CheckHolderStepUp(tx *sql.Tx, now time.Time, org, user, client, jti string) error {
+	var sessCreated, tokenCreated time.Time
+	var sessPrimary, sessFactor, famPrimary, famFactor *time.Time
+	var sessMethod, famMethod, workstation, familyJTI, familyRow string
+	var enrolled bool
+	err := tx.QueryRow(`SELECT sess.created_at,sess.primary_authenticated_at,sess.factor_authenticated_at,sess.factor_method,
+ COALESCE(sess.workstation_client_id,''),t.created_at,COALESCE(t.family_jti,''),COALESCE(rf.jti,''),
+ rf.primary_authenticated_at,rf.factor_authenticated_at,COALESCE(rf.factor_method,''),
+ EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=t.user_id AND f.bit=CASE
+  WHEN COALESCE(t.family_jti,'')<>'' THEN CASE rf.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END
+  ELSE CASE sess.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END
+ END)
+ FROM issued_tokens t
+ JOIN sessions sess ON sess.id=t.session_id AND sess.user_id=t.user_id
+ LEFT JOIN refresh_families rf ON rf.jti=t.family_jti
+ WHERE t.jti=? AND t.user_id=? AND t.client_id=? AND t.revoked_at IS NULL AND t.expires_at>?
+ AND EXISTS(SELECT 1`+keyringPrincipalSQL+` AND s.id=t.session_id AND o.kind='customer' AND o.account_holder_user_id=u.id)`,
+		jti, user, client, now, org, user, now).Scan(
+		&sessCreated, &sessPrimary, &sessFactor, &sessMethod,
+		&workstation, &tokenCreated, &familyJTI, &familyRow,
+		&famPrimary, &famFactor, &famMethod, &enrolled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrHolderToken
+	}
+	if err != nil {
+		return err
+	}
+	primary, factor, method := sessPrimary, sessFactor, sessMethod
+	if familyJTI != "" {
+		if familyRow == "" {
+			return ErrStepUpRequired
+		}
+		primary, factor, method = famPrimary, famFactor, famMethod
+	}
+	cutoff := now.Add(-HolderStepUpWindow)
+	if workstation != "" || !enrolled || factorBit(method) == 0 ||
+		primary == nil || factor == nil ||
+		primary.After(now) || factor.After(now) || factor.Before(*primary) ||
+		!primary.After(cutoff) || !factor.After(cutoff) ||
+		tokenCreated.Before(*primary) || tokenCreated.Before(*factor) ||
+		(familyJTI == "" && tokenCreated.Before(sessCreated)) {
+		return ErrStepUpRequired
 	}
 	return nil
 }

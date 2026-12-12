@@ -30,7 +30,12 @@ func staffRequest(t *testing.T, srv *Server, method, path, cookie, org, body str
 	req.Header.Set("X-CSRF-Token", csrf)
 	if stepUp {
 		route, _, _ := strings.Cut(path, "?")
-		req.Header.Set(StepUpHeader, mintStepUp(t, srv, cookie, method+" "+route))
+		op := method + " " + route
+		bindOrg := ""
+		if srv.orgStepUpScope != nil && srv.orgStepUpScope(stepUpOperation(op)) != 0 {
+			bindOrg = org
+		}
+		req.Header.Set(StepUpHeader, mintStepUpForOrg(t, srv, cookie, op, bindOrg))
 	}
 	req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: cookie})
 	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})

@@ -178,7 +178,11 @@ type Config struct {
 	// OAuth client: a member write needs the account holder's access token issued to it
 	// (multi-tenant only). Empty refuses every member write.
 	PlatformPortalClientID string
-	HostedSMTP             string
+	// TerminationGrantsEnabled is KYIDENTITY_TERMINATION_GRANTS_ENABLED (default false):
+	// opts in POST /api/auth/termination/request and suspended kyt_ redemption when billing
+	// has a live redemption path (multi-tenant only; requires platform listener and portal client).
+	TerminationGrantsEnabled bool
+	HostedSMTP               string
 	// Email is the Twilio Email sender (KYIDENTITY_EMAIL_*_FILE), multi-tenant only. A hosted
 	// build requires it and refuses KYIDENTITY_HOSTED_SMTP_FILE.
 	Email *EmailConfig
@@ -539,6 +543,10 @@ func Load() (*Config, error) {
 	if platformPortalClient != "" && tenancy != "multi" {
 		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
 	}
+	terminationGrantsEnabled, err := loadTerminationGrantsEnabled(tenancy, platformListen, platformPortalClient)
+	if err != nil {
+		return nil, err
+	}
 	powEnabled, powBase, powCeiling, powBusy, powSpray, err := loadPoW()
 	if err != nil {
 		return nil, err
@@ -606,6 +614,7 @@ func Load() (*Config, error) {
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
+		TerminationGrantsEnabled:   terminationGrantsEnabled,
 		HostedSMTP:                 hostedSMTP,
 		Email:                      email,
 		SMSSender:                  smsSender,
@@ -613,6 +622,17 @@ func Load() (*Config, error) {
 		Verify:                     verify,
 		DomainResolver:             domainResolver,
 	}, nil
+}
+
+func loadTerminationGrantsEnabled(tenancy, platformListen, platformPortalClient string) (bool, error) {
+	enabled, err := loadBool("KYIDENTITY_TERMINATION_GRANTS_ENABLED")
+	if err != nil {
+		return false, err
+	}
+	if enabled && (tenancy != "multi" || platformListen == "" || platformPortalClient == "") {
+		return false, errors.New("KYIDENTITY_TERMINATION_GRANTS_ENABLED requires multi-tenant mode, KYIDENTITY_PLATFORM_LISTEN and KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID")
+	}
+	return enabled, nil
 }
 
 // LoadDatabaseURL reads KYIDENTITY_DATABASE_URL, or the file KYIDENTITY_DATABASE_URL_FILE
