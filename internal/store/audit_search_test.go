@@ -288,7 +288,7 @@ func TestAuditNonUserActorLabels(t *testing.T) {
 	defer cleanup()
 
 	now := time.Now().UTC().Truncate(time.Second)
-	if _, err := s.db.Exec(`INSERT INTO scim_connectors (id, name, status, created_at, updated_at) VALUES ('conn-1', 'HR sync', 'active', ?, ?)`, now, now); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO scim_connectors (org_id, id, name, status, created_at, updated_at) VALUES (?, 'conn-1', 'HR sync', 'active', ?, ?)`, DefaultOrgID, now, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO platform_tokens (id, name, token_hash, scopes, created_at, expires_at) VALUES ('tok-1', 'billing', 'h1', 'orgs:read', ?, ?)`, now, now.Add(time.Hour)); err != nil {
