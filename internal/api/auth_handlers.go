@@ -21,12 +21,13 @@ import (
 )
 
 type AuthHandler struct {
-	store         *store.Store
-	mfaEngine     *mfa.Engine
-	audit         *audit.Logger
-	middleware    *MiddlewareManager
-	secureCookies bool
-	legacy        *legacyUpgrades // the legacy upgrade window; nil in handler-only tests
+	store          *store.Store
+	mfaEngine      *mfa.Engine
+	audit          *audit.Logger
+	middleware     *MiddlewareManager
+	secureCookies  bool
+	legacy         *legacyUpgrades // the legacy upgrade window; nil in handler-only tests
+	orgStepUpScope func(operation string) routeScope
 }
 
 func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, mm *MiddlewareManager, secureCookies bool) *AuthHandler {

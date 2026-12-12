@@ -159,12 +159,22 @@ const (
 // OrgHeader names the org a staff member works in on an org route (multi-tenant).
 const OrgHeader = "X-Ky-Org"
 
-const staffCustomerOrgKey contextKey = "staffCustomerOrg"
+const (
+	staffCustomerOrgKey contextKey = "staffCustomerOrg"
+	staffStepUpOrgKey   contextKey = "staffStepUpOrg"
+)
 
 // staffCustomerOrg reports a customer org selected by an authorised staff request.
 func staffCustomerOrg(r *http.Request) bool {
 	customer, _ := r.Context().Value(staffCustomerOrgKey).(bool)
 	return customer
+}
+
+// staffStepUpOrg returns the canonical org ID selected by staffOrgRequest on an org-scoped
+// admin route in multi-tenant mode, or "" on single-tenant, user, and platform routes.
+func staffStepUpOrg(r *http.Request) string {
+	org, _ := r.Context().Value(staffStepUpOrgKey).(string)
+	return org
 }
 
 func staffReadDetails(r *http.Request) string {
@@ -216,6 +226,7 @@ func (s *Server) staffOrgRequest(w http.ResponseWriter, r *http.Request, user *s
 		}
 	}
 	ctx := context.WithValue(r.Context(), orgContextKey, o)
+	ctx = context.WithValue(ctx, staffStepUpOrgKey, org.String())
 	return r.WithContext(context.WithValue(ctx, staffCustomerOrgKey, customer)), true
 }
 
@@ -226,3 +237,7 @@ type adminRoute struct {
 	stepUp       bool
 	h            http.Handler
 }
+
+type routeScopeHandler routeScope
+
+func (routeScopeHandler) ServeHTTP(http.ResponseWriter, *http.Request) {}

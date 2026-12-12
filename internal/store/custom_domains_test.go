@@ -864,3 +864,70 @@ func TestCustomDomainRestoreNeedsAdmission(t *testing.T) {
 		t.Fatalf("manual restore without admission: %s %v", f.state(a, da.ID), err)
 	}
 }
+
+// A pending reclaim binds only while the claimant org and its account holder remain active.
+func TestCustomDomainReclaimRequiresActiveClaimant(t *testing.T) {
+	t.Parallel()
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	a, ah := f.org("reclaim-act-a")
+	b, bh := f.org("reclaim-act-b")
+	da := f.mustAdd(a, ah, "reclaim-active.com")
+	f.publish(da)
+	if got, err := f.verify(a, ah, da); err != nil || got.State != DomainVerified {
+		t.Fatalf("bind a: %+v %v", got, err)
+	}
+	db := f.mustAdd(b, bh, "reclaim-active.com")
+	f.dns.set(db.RecordName, db.RecordText)
+	if _, err := f.verify(b, bh, db); err != nil || f.state(a, da.ID) != DomainReleasing {
+		t.Fatalf("start reclaim: %s %v", f.state(a, da.ID), err)
+	}
+	// Release deadline passes; suspend claimant B before the scheduler runs.
+	if _, err := f.s.db.Exec(`UPDATE org_domains SET release_at=? WHERE org_id=? AND id=?`, time.Now().Add(-time.Second).Unix(), a, da.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE orgs SET status='suspended' WHERE id=?`, b); err != nil {
+		t.Fatal(err)
+	}
+	f.backdate(b, db.ID, "checked_at", 2*time.Hour)
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil {
+		t.Fatal(err)
+	}
+	if f.state(a, da.ID) != DomainRemoved {
+		t.Fatalf("released domain stayed %s", f.state(a, da.ID))
+	}
+	if st := f.state(b, db.ID); st != DomainPending {
+		t.Fatalf("suspended claimant bound via scheduler: %s", st)
+	}
+	// Direct recheckOne (binding transaction) also refuses a suspended claimant.
+	if _, err := f.s.recheckOne(ctx, b, db.ID, f.dns.lookup); err != nil {
+		t.Fatalf("recheckOne suspended: %v", err)
+	}
+	if st := f.state(b, db.ID); st != DomainPending {
+		t.Fatalf("suspended claimant bound via recheckOne: %s", st)
+	}
+	// Scheduled deletion and disabled holder also prevent binding.
+	if _, err := f.s.db.Exec(`UPDATE orgs SET status='deletion_scheduled' WHERE id=?`, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.recheckOne(ctx, b, db.ID, f.dns.lookup); err != nil || f.state(b, db.ID) != DomainPending {
+		t.Fatalf("deletion_scheduled claimant bound: %s %v", f.state(b, db.ID), err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE orgs SET status='active' WHERE id=?`, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.db.Exec(`UPDATE users SET pending=TRUE WHERE org_id=? AND id=?`, b, bh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.recheckOne(ctx, b, db.ID, f.dns.lookup); err != nil || f.state(b, db.ID) != DomainPending {
+		t.Fatalf("pending holder claimant bound: %s %v", f.state(b, db.ID), err)
+	}
+	// Once claimant org and holder are active again, the scheduler binds it.
+	if _, err := f.s.db.Exec(`UPDATE users SET pending=FALSE WHERE org_id=? AND id=?`, b, bh.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.backdate(b, db.ID, "checked_at", 2*time.Hour)
+	if _, err := f.s.RecheckDomains(ctx, f.dns.lookup, 10); err != nil || f.state(b, db.ID) != DomainVerified {
+		t.Fatalf("active claimant failed to bind: %s %v", f.state(b, db.ID), err)
+	}
+}

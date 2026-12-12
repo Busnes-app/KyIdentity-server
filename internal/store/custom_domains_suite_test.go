@@ -229,3 +229,81 @@ func TestCustomDomainReleaseCancelRaisesRevision(t *testing.T) {
 		t.Fatalf("cancelled release did not raise the revision: %d -> %d", before, after)
 	}
 }
+
+// SuiteDomains carries proof tokens only for verified bindings, omits contested pending
+// reclaim rows while another org holds the domain, and mail-status reports refuse pending rows.
+func TestCustomDomainFeedOmitsPendingProofsAndContestedClaims(t *testing.T) {
+	t.Parallel()
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	a, ah := f.org("feed-pend-a")
+	b, bh := f.org("feed-pend-b")
+	appID := "kypost-app-" + a
+	if err := f.s.CreateOAuthClient(&OAuthClient{
+		ID: "kypost", ClientName: "KyPost", ClientType: "confidential",
+		RedirectURIsJSON: `["https://mail.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT id FROM app_registry WHERE client_id='kypost'`).Scan(&appID); err != nil {
+		t.Fatal(err)
+	}
+	for _, org := range []string{a, b} {
+		if err := EnableOrgAppForTest(f.s, OrgID{id: org}, appID, `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.s.SetClientRegionOrigins("kypost", map[string]string{"local": "https://mail.test"}, &AuditEvent{
+		ID: "region-audit-1", ActorID: f.admin.ID, ActorUsername: f.admin.Username, Action: "admin.client_updated", Outcome: "success", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unbound pending claim appears for RCPT deferral, but carries no proof token and cannot take mail status.
+	da := f.mustAdd(a, ah, "acme.com")
+	rows, err := f.s.Platform().SuiteDomains("kypost", "", 0, "", 50)
+	if err != nil || len(rows) != 1 || rows[0].ID != da.ID || rows[0].State != DomainPending {
+		t.Fatalf("unbound pending feed: %+v %v", rows, err)
+	}
+	if rows[0].Proof != "" || rows[0].ProofName != "" {
+		t.Fatalf("pending row exposed proof: %+v", rows[0])
+	}
+	st := DomainMailStatus{DKIMTokens: []string{"abc"}, Identity: "pending", DKIM: "pending", MailFrom: "not_started"}
+	if err := f.s.SetDomainMailStatus(ctx, "kypost", da.ID, st); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mail status on pending claim: %v, want ErrNotFound", err)
+	}
+
+	// Once A binds, A's verified row carries its proof, and B's contested pending reclaim is omitted.
+	f.publish(da)
+	if got, err := f.verify(a, ah, da); err != nil || got.State != DomainVerified {
+		t.Fatalf("bind A: %+v %v", got, err)
+	}
+	db := f.mustAdd(b, bh, "acme.com")
+	rows, err = f.s.Platform().SuiteDomains("kypost", "", 0, "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != da.ID || rows[0].State != DomainVerified || rows[0].Proof == "" || rows[0].ProofName == "" {
+		t.Fatalf("verified + contested pending feed: %+v", rows)
+	}
+	if err := f.s.SetDomainMailStatus(ctx, "kypost", db.ID, st); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mail status on contested pending claim: %v, want ErrNotFound", err)
+	}
+
+	// Releasing and removed rows omit proof tokens too.
+	f.dns.set(db.RecordName, db.RecordText)
+	if _, err := f.verify(b, bh, db); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.s.Platform().SuiteDomains("kypost", a, 0, "", 50)
+	if err != nil || len(rows) != 1 || rows[0].State != DomainReleasing || rows[0].Proof != "" || rows[0].ProofName != "" {
+		t.Fatalf("releasing feed row: %+v %v", rows, err)
+	}
+	if err := f.s.RemoveOrgDomain(ctx, a, ah.ID, da.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.s.Platform().SuiteDomains("kypost", a, 0, "", 50)
+	if err != nil || len(rows) != 1 || rows[0].State != DomainRemoved || rows[0].Proof != "" || rows[0].ProofName != "" {
+		t.Fatalf("removed feed row: %+v %v", rows, err)
+	}
+}

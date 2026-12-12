@@ -45,6 +45,10 @@ export function setStaffOrg(id: string): void {
   staffOrg = id;
 }
 
+export function getStaffOrg(): string {
+  return staffOrg;
+}
+
 export interface ApiOptions extends RequestInit {
   /** Step-up grant authorizing an account-security change. */
   stepUpToken?: string;

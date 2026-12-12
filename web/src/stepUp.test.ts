@@ -5,10 +5,10 @@ vi.mock('./opaque', () => ({
   parseKSF: (v: unknown) => v,
   opaqueLogin: async (_password: string, start: (ke1: string) => Promise<unknown>) => { await start('KE1'); return 'KE3'; },
 }));
-import { fetchCSRF } from './api';
+import { fetchCSRF, setStaffOrg } from './api';
 import { parseStepUpMethods, parseStepUpReply, verifyStepUp } from './stepUp';
 
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { setStaffOrg(''); vi.unstubAllGlobals(); vi.useRealTimers(); });
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(r => { resolve = r; });
@@ -92,5 +92,23 @@ describe('password step-up', () => {
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ ke1: 'KE1', operation: 'POST /api/admin/users' });
     expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ handle: 'h1', ke3: 'KE3', operation: 'POST /api/admin/users' });
     expect(fetch.mock.calls.some(([, init]) => String(init?.body ?? '').includes('secret-pass-123'))).toBe(false);
+  });
+
+  it('sends X-Ky-Org on admin step-up requests and omits it on user operations', async () => {
+    setStaffOrg('org-a');
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response({ csrfToken: 'csrf' }))
+      .mockResolvedValueOnce(response({ handle: 'h1', ke2: 'KE2', ksf: { memoryKiB: 8, time: 1, threads: 1 } }))
+      .mockResolvedValueOnce(response({ kind: 'grant', stepUpToken: 'g-admin', expiresAt: challenge.expiresAt }))
+      .mockResolvedValueOnce(response({ handle: 'h2', ke2: 'KE2', ksf: { memoryKiB: 8, time: 1, threads: 1 } }))
+      .mockResolvedValueOnce(response({ kind: 'grant', stepUpToken: 'g-user', expiresAt: challenge.expiresAt }));
+    vi.stubGlobal('fetch', fetch);
+    await fetchCSRF(true);
+    await verifyStepUp({ password: 'p', code: '', method: '', operation: 'POST /api/admin/groups' }, new AbortController().signal, vi.fn());
+    await verifyStepUp({ password: 'p', code: '', method: '', operation: 'POST /api/user/password' }, new AbortController().signal, vi.fn());
+    expect(new Headers(fetch.mock.calls[1][1].headers).get('X-Ky-Org')).toBe('org-a');
+    expect(new Headers(fetch.mock.calls[2][1].headers).get('X-Ky-Org')).toBe('org-a');
+    expect(new Headers(fetch.mock.calls[3][1].headers).get('X-Ky-Org')).toBeNull();
+    expect(new Headers(fetch.mock.calls[4][1].headers).get('X-Ky-Org')).toBeNull();
   });
 });

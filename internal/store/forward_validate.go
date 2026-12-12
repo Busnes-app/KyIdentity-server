@@ -64,7 +64,10 @@ func ValidLoginHeader(name string) bool {
 	return true
 }
 
-// ValidBypassPrefix accepts a bypass prefix: an absolute path, not /, with no trailing /.
+// ValidBypassPrefix accepts a bypass prefix: an absolute path, not /, with no trailing /,
+// doubled slash, or dot segment.
 func ValidBypassPrefix(p string) bool {
-	return len(p) > 1 && len(p) <= 128 && ForwardPath(p) && !strings.ContainsAny(p, "%?#;") && !strings.Contains(p, "..") && !strings.HasSuffix(p, "/")
+	return len(p) > 1 && len(p) <= 128 && ForwardPath(p) && !strings.ContainsAny(p, "%?#;") &&
+		!strings.Contains(p, "..") && !strings.Contains(p, "//") && !strings.Contains(p, "/./") &&
+		!strings.HasSuffix(p, "/.") && !strings.HasSuffix(p, "/")
 }
