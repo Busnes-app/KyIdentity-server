@@ -268,8 +268,8 @@ func TestDirectoryTasksListRefusedRemovals(t *testing.T) {
 	if err := db.CreatePairedSystem(sys, nil); err != nil {
 		t.Fatal(err)
 	}
-	insertSyncEvent(t, srv.cfg.DBPath, store.AccountSyncEvent{ID: "refused", UserID: admin.ID, SystemID: sys.ID, EventType: "user.updated", Status: "pending", PayloadJSON: `{"active":false}`, Attempts: 3})
-	insertSyncEvent(t, srv.cfg.DBPath, store.AccountSyncEvent{ID: "refused-create", UserID: "other", SystemID: sys.ID, EventType: "user.created", Status: "pending", PayloadJSON: `{}`, Attempts: 1})
+	insertSyncEvent(t, srv.cfg.DBPath, store.AccountSyncEvent{ID: "refused", UserID: admin.ID, SystemID: sys.ID, EventType: "user.updated", Status: "failed", PayloadJSON: `{"active":false}`, Attempts: 1})
+	insertSyncEvent(t, srv.cfg.DBPath, store.AccountSyncEvent{ID: "refused-create", UserID: "other", SystemID: sys.ID, EventType: "user.created", Status: "failed", PayloadJSON: `{}`, Attempts: 1})
 	raw, err := store.OpenRawForTest(srv.cfg.DBPath + "?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
