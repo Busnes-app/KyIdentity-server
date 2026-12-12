@@ -8,14 +8,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 const terminationRequestPath = "/api/auth/termination/request"
 
+func newTerminationGrantSuite(t *testing.T) *platformSuite {
+	t.Helper()
+	return newPlatformSuiteWithMail(t, "", func(c *config.Config) {
+		c.TerminationGrantsEnabled = true
+	})
+}
+
 func TestTerminationGrantRequestLimitAndAudit(t *testing.T) {
 	t.Parallel()
-	ps := newPlatformSuite(t)
+	ps := newTerminationGrantSuite(t)
 	ps.create("request", "holder-request@example.test")
 	var body string
 	for i, email := range []string{"nobody@example.test", "holder-request@example.test", "", "a@example.test", "b@example.test", "c@example.test"} {
@@ -69,7 +77,7 @@ func TestTerminationGrantSingleTenantIsUnchanged(t *testing.T) {
 
 func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
 	t.Parallel()
-	ps := newPlatformSuite(t)
+	ps := newTerminationGrantSuite(t)
 	const holderEmail = "holder-grant@example.test"
 	org := ps.create("grant", holderEmail)["id"].(string)
 	holder := ps.activate(holderEmail)
@@ -94,6 +102,8 @@ func TestSuspendedTerminationGrantOnlyDeletesOnce(t *testing.T) {
 	newOrgUser(t, ps.db, staff, "user")
 	h := NewOnboardingHandler(ps.db, ps.srv.audit, ps.srv.middleware, ps.srv.cfg.IssuerURL, ps.srv.cfg.EncryptionKey)
 	h.multiTenant = true
+	h.terminationGrantsEnabled = true
+	h.portalClient = ps.srv.cfg.PlatformPortalClientID
 	mail := make(chan sentMail, 1)
 	proceed := make(chan struct{})
 	defer func() {
@@ -251,6 +261,8 @@ func TestTerminationGrantHolderQuota(t *testing.T) {
 		t.Fatalf("suspend: %d %s", code, body)
 	}
 	h := NewOnboardingHandler(ps.db, ps.srv.audit, ps.srv.middleware, ps.srv.cfg.IssuerURL, ps.srv.cfg.EncryptionKey)
+	h.terminationGrantsEnabled = true
+	h.portalClient = ps.srv.cfg.PlatformPortalClientID
 	var mailed int
 	send := func(to, _, _ string) error {
 		if to != email {
@@ -265,4 +277,95 @@ func TestTerminationGrantHolderQuota(t *testing.T) {
 	if mailed != 3 {
 		t.Fatalf("grant mail across four IPs: %d, want 3", mailed)
 	}
+}
+
+func TestTerminationGrantDisabledByDefault(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	const email = "disabled-grant@example.test"
+	org := ps.create("disabled", email)["id"].(string)
+	ps.activate(email)
+	if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+org+"/suspend", "s", `{"reason":"payment","revision":2}`); code != 200 {
+		t.Fatalf("suspend: %d %s", code, body)
+	}
+	if rr := anonPost(t, ps.srv, terminationRequestPath, map[string]string{"email": email}); rr.Code != http.StatusNotFound {
+		t.Fatalf("termination request while disabled: got %d %s, want 404", rr.Code, rr.Body.String())
+	}
+	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var grants, alerts int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM termination_grants WHERE org_id=?`, org).Scan(&grants); err != nil || grants != 0 {
+		t.Fatalf("termination_grants rows: %d, %v", grants, err)
+	}
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM alerts WHERE rule='termination_grant_issued'`).Scan(&alerts); err != nil || alerts != 0 {
+		t.Fatalf("termination_grant_issued alerts: %d, %v", alerts, err)
+	}
+	// Even if a kyt_ grant exists in storage, /terminate refuses it while disabled.
+	g, err := ps.db.Platform().IssueTerminationGrant(email, "", "", func(string) bool { return true })
+	if err != nil || g == nil {
+		t.Fatalf("seed grant: %v %v", g, err)
+	}
+	if code, out, _ := ps.callHolder(ps.billing, "POST", "/platform/v1/orgs/"+org+"/terminate", "disabled-redeem", "", g.Raw); code != http.StatusForbidden || out["error"] != "holder_token_invalid" {
+		t.Fatalf("redeem kyt_ grant while disabled: got %d %v, want 403 holder_token_invalid", code, out)
+	}
+	if o, err := ps.db.Platform().PlatformOrg(org); err != nil || o.Status != "suspended" {
+		t.Fatalf("org after disabled redemption refusal: %+v %v", o, err)
+	}
+}
+
+func TestTerminationGrantRefusedWithoutRedemptionPath(t *testing.T) {
+	t.Parallel()
+	t.Run("no portal client", func(t *testing.T) {
+		t.Parallel()
+		ps := newPlatformSuiteWithMail(t, "", func(c *config.Config) {
+			c.TerminationGrantsEnabled = true
+			c.PlatformPortalClientID = ""
+		})
+		const email = "noportal-grant@example.test"
+		org := ps.create("noportal", email)["id"].(string)
+		if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+org+"/suspend", "s", `{"reason":"payment","revision":2}`); code != 200 {
+			t.Fatalf("suspend: %d %s", code, body)
+		}
+		if rr := anonPost(t, ps.srv, terminationRequestPath, map[string]string{"email": email}); rr.Code != http.StatusNotFound {
+			t.Fatalf("without portal client: got %d %s, want 404", rr.Code, rr.Body.String())
+		}
+	})
+	t.Run("no active orgs:delete platform token", func(t *testing.T) {
+		t.Parallel()
+		ps := newTerminationGrantSuite(t)
+		const email = "notoken-grant@example.test"
+		org := ps.create("notoken", email)["id"].(string)
+		if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+org+"/suspend", "s", `{"reason":"payment","revision":2}`); code != 200 {
+			t.Fatalf("suspend: %d %s", code, body)
+		}
+		tokens, err := ps.db.Platform().ListPlatformTokens()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tok := range tokens {
+			if tok.Has(store.ScopeOrgsDelete) {
+				if err := ps.db.Platform().RevokePlatformToken(tok.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if _, _, err := ps.db.Platform().CreatePlatformToken("write-only", []string{store.ScopeOrgsRead, store.ScopeOrgsWrite}, time.Hour, nil); err != nil {
+			t.Fatal(err)
+		}
+		if rr := anonPost(t, ps.srv, terminationRequestPath, map[string]string{"email": email}); rr.Code != http.StatusNotFound {
+			t.Fatalf("without active orgs:delete token: got %d %s, want 404", rr.Code, rr.Body.String())
+		}
+		raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		var grants int
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM termination_grants WHERE org_id=?`, org).Scan(&grants); err != nil || grants != 0 {
+			t.Fatalf("termination_grants rows: %d, %v", grants, err)
+		}
+	})
 }

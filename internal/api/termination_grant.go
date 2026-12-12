@@ -8,11 +8,22 @@ import (
 	"strings"
 
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, subject, body string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !h.multiTenant {
+		if !h.multiTenant || !h.terminationGrantsEnabled || h.portalClient == "" {
+			writeAPIError(w, http.StatusNotFound, "not_found", "")
+			return
+		}
+		hasRedemptionPath, err := h.store.Platform().HasActiveScope(store.ScopeOrgsDelete)
+		if err != nil {
+			log.Printf("termination grant: check redemption scope: %v", err)
+			writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "")
+			return
+		}
+		if !hasRedemptionPath {
 			writeAPIError(w, http.StatusNotFound, "not_found", "")
 			return
 		}
@@ -49,7 +60,7 @@ func (h *OnboardingHandler) requestTerminationGrant(loadMailer func() func(to, s
 }
 
 func (h *OnboardingHandler) sendTerminationGrant(email, ip, ua string, send func(to, subject, body string) error) {
-	if send == nil {
+	if send == nil || !h.terminationGrantsEnabled || h.portalClient == "" {
 		return
 	}
 	allow := func(id string) bool { return h.middleware.allowRateLimit("termination_holder:"+id, 3, 3.0/3600) }

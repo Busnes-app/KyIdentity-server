@@ -381,14 +381,25 @@ func TestForwardBypass(t *testing.T) {
 	t.Parallel()
 	f := newFwdFixture(t)
 	secret := f.apps[appHost].secret
-	for _, uri := range []string{"/public", "/public/", "/public/a.css", "/public/x?y=1"} {
+	for _, uri := range []string{"/public", "/public/", "/public/a.css", "/public/x?y=1", "/public/.well-known/status", "/public/v1.2/health"} {
 		if rr := f.check(appHost, secret, uri, ""); rr.Code != http.StatusOK || rr.Header().Get("X-Ky-User") != "" {
 			t.Errorf("bypass %q: %d", uri, rr.Code)
 		}
 	}
-	for _, uri := range []string{"/publicity", "/public/../admin", "/public/%2e%2e/admin", "/public%2F..%2Fadmin", "/public;/../admin", "//public/x", "/public\\..\\admin", "/PUBLIC/x", "/admin?/public", ""} {
+	for _, uri := range []string{
+		"/publicity", "/public/../admin", "/public/%2e%2e/admin", "/public%2F..%2Fadmin",
+		"/public;/../admin", "//public/x", "/public\\..\\admin", "/PUBLIC/x", "/admin?/public", "",
+		"/public//admin", "/public//", "/public/a//b",
+		"/public/./admin", "/public/.", "/public/a/./b", "/public/a/.",
+		"/public/x#/admin", "/public/x#/../admin",
+	} {
 		if rr := f.check(appHost, secret, uri, ""); rr.Code != http.StatusUnauthorized {
 			t.Errorf("not a bypass %q: %d", uri, rr.Code)
+		}
+	}
+	for _, p := range []string{"/public//x", "/public/./x", "/public/."} {
+		if store.ValidBypassPrefix(p) {
+			t.Errorf("ValidBypassPrefix accepted %q", p)
 		}
 	}
 	// A bypass never carries identity, even with a valid cookie.

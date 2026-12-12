@@ -195,3 +195,22 @@ func (p *PlatformStore) AuthenticatePlatformToken(raw string) (*PlatformToken, e
 	}
 	return t, nil
 }
+
+// HasActiveScope reports whether at least one unrevoked, unexpired platform token holds scope.
+func (p *PlatformStore) HasActiveScope(scope string) (bool, error) {
+	rows, err := p.s.rdb.Query(`SELECT scopes FROM platform_tokens WHERE revoked_at IS NULL AND expires_at>?`, rowTime())
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		if slices.Contains(strings.Fields(raw), scope) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}

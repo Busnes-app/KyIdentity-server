@@ -1,4 +1,4 @@
-import { apiJson, apiRequest, isRecord } from './api';
+import { apiJson, apiRequest, getStaffOrg, isRecord } from './api';
 import { parseBeginLogin, parseStepUpGrant } from './parsers';
 import { getPasskeyAssertion, type BeginLogin } from './webauthn';
 import { opaqueLogin, parseKSF } from './opaque';
@@ -46,11 +46,24 @@ function parseLoginStart(value: unknown) {
   return { handle: value.handle, ke2: value.ke2, ksf: parseKSF(value.ksf) };
 }
 
+function stepUpOrgHeaders(operation: string): Record<string, string> | undefined {
+  const org = getStaffOrg();
+  const space = operation.indexOf(' ');
+  if (!org || space <= 0 || !operation.slice(space + 1).startsWith('/api/admin/')) return undefined;
+  return { 'X-Ky-Org': org };
+}
+
 /** Proves the password over OPAQUE for a step-up: the password never leaves the browser. */
-async function passwordProof(password: string, operation: string): Promise<{ handle: string; ke3: string }> {
+async function passwordProof(
+  password: string,
+  operation: string,
+  headers?: Record<string, string>,
+): Promise<{ handle: string; ke3: string }> {
   let handle = '';
   const ke3 = await opaqueLogin(password, async (ke1) => {
-    const start = await apiJson('/api/auth/step-up/start', parseLoginStart, { method: 'POST', body: JSON.stringify({ ke1, operation }) });
+    const start = await apiJson('/api/auth/step-up/start', parseLoginStart, {
+      method: 'POST', headers, body: JSON.stringify({ ke1, operation }),
+    });
     handle = start.handle;
     return start;
   });
@@ -69,10 +82,11 @@ export async function verifyStepUp(
   const check = () => { if (signal.aborted) throw new Error('cancelled'); };
   try {
     const { password, ...rest } = credentials;
-    const proof = password ? await passwordProof(password, rest.operation) : {};
+    const headers = stepUpOrgHeaders(rest.operation);
+    const proof = password ? await passwordProof(password, rest.operation, headers) : {};
     check();
     let reply = await apiJson('/api/auth/step-up', parseStepUpReply, {
-      method: 'POST', body: JSON.stringify({ ...rest, ...proof }),
+      method: 'POST', headers, body: JSON.stringify({ ...rest, ...proof }),
     });
     if (reply.kind === 'pending') throw new Error('Unexpected pending response');
     token = reply.kind === 'grant' ? reply.stepUpToken : reply.challengeToken;

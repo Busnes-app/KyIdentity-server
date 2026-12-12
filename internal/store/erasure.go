@@ -436,6 +436,10 @@ func deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.Time) error
 	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
 		return erasureError(err)
 	}
+	boundDomains, err := scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state IN ('verified','lapsed','releasing') ORDER BY domain`, org))
+	if err != nil {
+		return err
+	}
 	counts := map[string]int64{}
 	for _, t := range orgRowTables {
 		res, err := tx.Exec(`DELETE FROM `+t+` WHERE org_id=?`, org)
@@ -445,6 +449,9 @@ func deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.Time) error
 		if counts[t], err = res.RowsAffected(); err != nil {
 			return err
 		}
+	}
+	if err := revealPendingDomainsTx(tx, boundDomains...); err != nil {
+		return err
 	}
 	if err := reconcileProvisioningTx(tx, now); err != nil {
 		return err

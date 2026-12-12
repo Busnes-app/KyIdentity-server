@@ -210,7 +210,7 @@ func TestPostgresTerminationFencesStorageGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := s.Platform().TerminateOrg(tx, rowTime(), PlatformCaller{}, org.id, grant.Raw); err != nil {
+	if _, err := s.Platform().TerminateOrg(tx, rowTime(), PlatformCaller{}, org.id, grant.Raw, nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
