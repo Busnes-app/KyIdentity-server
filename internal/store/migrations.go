@@ -196,7 +196,7 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration %d %s: %w", m.version, m.name, err)
 		}
 	}
-	return s.reconcileOnStart()
+	return s.reconcileOnStart(known >= 41)
 }
 
 func pgSchemaV1Tx(tx *sql.Tx) error {
@@ -253,9 +253,9 @@ func (s *Store) applyMigration(m migration) error {
 // reconcileOnStart is the data repair every start runs, whatever the schema version. It
 // is not a migration: it corrects rows that can go wrong while the server runs, so it
 // must keep running after version 1 is recorded.
-func (s *Store) reconcileOnStart() error {
-	// Events whose connector is gone are dropped; exhausted legacy pending rows fail.
-	if err := s.reconcileSyncEvents(); err != nil {
+func (s *Store) reconcileOnStart(withRefused bool) error {
+	// Events whose connector is gone are dropped; exhausted or refused legacy pending rows fail.
+	if err := s.reconcileSyncEvents(withRefused); err != nil {
 		return err
 	}
 	tx, err := s.db.Begin()

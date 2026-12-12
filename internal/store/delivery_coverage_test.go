@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -86,6 +87,318 @@ func TestFinishSyncDeliveryBudgetAndFailingList(t *testing.T) {
 	}
 	if other, _ := s.ListFailingSyncEvents("other"); len(other) != 0 {
 		t.Fatal("failing list leaked across connectors")
+	}
+}
+
+// Guards PermanentRefusal and ExtractErrorCode: explicit permanent statuses (400, 404,
+// 410, 422) and permanent machine-readable codes (including 409 last_admin and SCIM
+// uniqueness) stop retries; transient statuses (408, 423, 425, 429, 5xx), bare 401/403/409,
+// generic unlisted 4xx, and transient machine-readable codes keep retrying.
+func TestPermanentRefusalClassification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    int
+		errorCode string
+		body      string
+		want      bool
+	}{
+		{"400 bare", 400, "", "invalid SCIM User", true},
+		{"404 bare", 404, "", "not found", true},
+		{"410 bare", 410, "", "gone", true},
+		{"422 bare", 422, "", "cannot deactivate the last active admin", true},
+		{"401 bare retries", 401, "", "Invalid directory signature", false},
+		{"401 permanent code", 401, "", `{"code":"revoked_token"}`, true},
+		{"403 bare retries", 403, "", "forbidden by proxy", false},
+		{"403 permanent code", 403, "", `{"code":"insufficient_scope"}`, true},
+		{"409 bare retries", 409, "", "conflict", false},
+		{"409 last_admin code", 409, "", `{"code":"last_admin","error":"cannot remove last admin"}`, true},
+		{"409 last_admin error field", 409, "", `{"error":"LAST_ADMIN"}`, true},
+		{"409 scim uniqueness via errorCode", 409, "uniqueness", "", true},
+		{"409 transient code retries", 409, "", `{"code":"concurrent_modification"}`, false},
+		{"422 transient code overrides bare status", 422, "", `{"code":"temporarily_unavailable"}`, false},
+		{"408 timeout retries", 408, "", "", false},
+		{"423 locked retries", 423, "", `{"code":"last_admin"}`, false},
+		{"425 too early retries", 425, "", "", false},
+		{"429 rate limited retries", 429, "", "", false},
+		{"418 generic 4xx retries", 418, "", "teapot", false},
+		{"421 generic 4xx retries", 421, "", "", false},
+		{"451 generic 4xx retries", 451, "", "", false},
+		{"500 server error retries", 500, "", `{"code":"last_admin"}`, false},
+		{"503 server error retries", 503, "", "", false},
+		{"0 transport failure retries", 0, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PermanentRefusal(tc.status, tc.errorCode, tc.body); got != tc.want {
+				t.Fatalf("PermanentRefusal(%d, %q, %q) = %v, want %v", tc.status, tc.errorCode, tc.body, got, tc.want)
+			}
+		})
+	}
+	// Arbitrary or credential-like JSON values are never returned by ExtractErrorCode.
+	if got := ExtractErrorCode([]byte(`{"code":"secret-bearer-token","error":"secret-bearer-token"}`)); got != "" {
+		t.Fatalf("ExtractErrorCode leaked unknown value: %q", got)
+	}
+}
+
+// Guards the store-level terminal refusal rule and startup upgrade reconciliation:
+// a permanent refusal forces status='failed' with next_attempt_at=NULL even if the caller
+// asked for pending, and reconcileSyncEvents(true) stops legacy permanent pending rows
+// while clearing stale refused_at markers left on transient rows (e.g. 423, 425, bare 409).
+func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	u := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(events) != 1 {
+		t.Fatal(events, err)
+	}
+	if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	next := time.Now().UTC().Add(time.Hour)
+	if err := s.FinishSyncDeliveryAnswer(events[0], "pending", "receiver answered HTTP 422", 1, &next, DeliveryAnswer{HTTPStatus: 422, Body: "last active admin"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListFailingSyncEvents("target")
+	if err != nil || len(got) != 1 || got[0].Status != "failed" || got[0].NextAttempt != nil || got[0].HTTPStatus != 422 || got[0].RefusedAt == nil {
+		t.Fatalf("refused answer not terminal: %+v %v", got, err)
+	}
+	// Reconciliation must neither revive nor drop a refused row at the current revision.
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListFailingSyncEvents("target")
+	if err != nil || len(got) != 1 || got[0].Status != "failed" || got[0].NextAttempt != nil {
+		t.Fatalf("reconcile changed refused row: %+v %v", got, err)
+	}
+	if claimed, err := s.ClaimDueSyncEvents(10, time.Minute); err != nil || len(claimed) != 0 {
+		t.Fatalf("refused row reclaimed after reconcile: %+v %v", claimed, err)
+	}
+
+	// Simulate an upgraded database with legacy permanent pending rows (422, 409 last_admin),
+	// a legacy row stamped refused_at on transient 423, and a transient 503 pending row.
+	now := time.Now().UTC()
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-refused", SystemID: "target", UserID: "legacy-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 224}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=422, refused_at=?, next_attempt_at=? WHERE id='legacy-refused'`, now, now.Add(time.Hour))
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-409-last-admin", SystemID: "target", UserID: "legacy-409-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 5}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=409, last_error_body='{"code":"last_admin"}', refused_at=?, next_attempt_at=? WHERE id='legacy-409-last-admin'`, now, now.Add(time.Hour))
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "legacy-423-locked", SystemID: "target", UserID: "legacy-423-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 3}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=423, refused_at=?, next_attempt_at=? WHERE id='legacy-423-locked'`, now, now.Add(-time.Second))
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "transient-pending", SystemID: "target", UserID: "transient-u", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "pending", Attempts: 10}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET last_http_status=503, next_attempt_at=? WHERE id='transient-pending'`, now.Add(-time.Second))
+
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"legacy-refused", "legacy-409-last-admin"} {
+		var status string
+		var nextAt *time.Time
+		if err := s.db.QueryRow(`SELECT status, next_attempt_at FROM account_sync_events WHERE id=?`, id).Scan(&status, &nextAt); err != nil || status != "failed" || nextAt != nil {
+			t.Fatalf("%s = %q %v err=%v, want failed nil", id, status, nextAt, err)
+		}
+	}
+	var lockedStatus string
+	var lockedRefused sql.NullTime
+	if err := s.db.QueryRow(`SELECT status, refused_at FROM account_sync_events WHERE id='legacy-423-locked'`).Scan(&lockedStatus, &lockedRefused); err != nil || lockedStatus != "pending" || lockedRefused.Valid {
+		t.Fatalf("legacy 423 row = %q refused=%v err=%v, want pending with cleared refused_at", lockedStatus, lockedRefused, err)
+	}
+	var status string
+	if err := s.db.QueryRow(`SELECT status FROM account_sync_events WHERE id='transient-pending'`).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("transient removal changed to %q (err=%v)", status, err)
+	}
+}
+
+// Guards RetryProvisioning for failed stateless removals (user.deleted, user.erased,
+// group.deleted) and MFA resets: they re-enter pending in place so their event kind
+// is preserved, and stale failed user.updated rows for the deleted user are dropped.
+func TestRetryProvisioningRequeuesFailedStatelessEvents(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	_ = provisioningFixture(t, s, "target")
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		id, userID, eventType string
+	}{
+		{"del-ev", "gone-del", "user.deleted"},
+		{"erase-ev", "gone-erase", "user.erased"},
+		{"grp-ev", "gone-grp", "group.deleted"},
+		{"mfa-ev", "mfa-u", "user.mfa_reset"},
+	} {
+		if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: tc.id, SystemID: "target", UserID: tc.userID, EventType: tc.eventType, PayloadJSON: `{"active":false}`, Status: "failed", Attempts: 1}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `UPDATE account_sync_events SET last_http_status=422, refused_at=? WHERE id=?`, now, tc.id)
+	}
+	// Also plant a stale failed user.updated beside gone-del to confirm it is superseded.
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "stale-upd", SystemID: "target", UserID: "gone-del", EventType: "user.updated", PayloadJSON: `{"active":false}`, Status: "failed", Attempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []string{"gone-del", "gone-erase", "gone-grp", "mfa-u"} {
+		if err := s.RetryProvisioning("target", uid, nil); err != nil {
+			t.Fatalf("RetryProvisioning(%s): %v", uid, err)
+		}
+	}
+	var stale int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM account_sync_events WHERE id='stale-upd'`).Scan(&stale); err != nil || stale != 0 {
+		t.Fatalf("stale user.updated survived deletion retry: %d %v", stale, err)
+	}
+	// A server restart between RetryProvisioning and dispatch must not lose the queued retries.
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 4 {
+		t.Fatalf("claimed after restart reconcile = %+v, err=%v", claimed, err)
+	}
+	got := map[string]string{}
+	for _, ev := range claimed {
+		got[ev.UserID] = ev.EventType
+	}
+	for uid, want := range map[string]string{"gone-del": "user.deleted", "gone-erase": "user.erased", "gone-grp": "group.deleted", "mfa-u": "user.mfa_reset"} {
+		if got[uid] != want {
+			t.Fatalf("user %s eventType = %q, want %q", uid, got[uid], want)
+		}
+	}
+}
+
+// Guards the operator-retry → transport failure → restart boundary: re-queuing a
+// refused removal clears stale refusal metadata so a subsequent transport failure
+// (HTTP status 0) followed by startup reconciliation does not misclassify the
+// retried removal as a legacy refusal and stop offboarding.
+func TestRetryProvisioningTransportFailureSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"user.deleted", "user.erased", "group.deleted", "user.mfa_reset"} {
+		t.Run(eventType, func(t *testing.T) {
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			_ = provisioningFixture(t, s, "target")
+			if err := s.CreateAccountSyncEvent(&AccountSyncEvent{
+				ID: "ev", SystemID: "target", UserID: "gone-u", EventType: eventType,
+				PayloadJSON: `{"active":false}`, Status: "pending",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// 1. Initial attempt receives a definitive 422 refusal.
+			claimed, err := s.ClaimDueSyncEvents(10, time.Minute)
+			if err != nil || len(claimed) != 1 {
+				t.Fatalf("claim 1: %+v %v", claimed, err)
+			}
+			if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+				t.Fatalf("begin 1: %v %v", ok, err)
+			}
+			if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, DeliveryAnswer{HTTPStatus: 422, Body: "last active admin"}); err != nil {
+				t.Fatal(err)
+			}
+			// 2. Operator resolves the cause and clicks Retry.
+			if err := s.RetryProvisioning("target", "gone-u", nil); err != nil {
+				t.Fatal(err)
+			}
+			// 3. The retried attempt hits a transient transport failure (HTTP status 0).
+			claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+			if err != nil || len(claimed) != 1 {
+				t.Fatalf("claim 2: %+v %v", claimed, err)
+			}
+			if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+				t.Fatalf("begin 2: %v %v", ok, err)
+			}
+			next := time.Now().UTC().Add(-time.Second)
+			if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, DeliveryAnswer{}); err != nil {
+				t.Fatal(err)
+			}
+			// 4. Server restarts and runs startup reconciliation.
+			if err := s.reconcileSyncEvents(true); err != nil {
+				t.Fatal(err)
+			}
+			// The removal must still be pending and claimable, with no stale refusal metadata.
+			claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+			if err != nil || len(claimed) != 1 || claimed[0].EventType != eventType || claimed[0].Status != "pending" {
+				t.Fatalf("retried %s lost across restart after transport error: %+v %v", eventType, claimed, err)
+			}
+		})
+	}
+}
+
+// Guards operator retry for desired groups (group.updated): a definitively refused
+// group.updated can be retried once the receiver is fixed, survives a subsequent
+// transport error across restart, and an unassigned or groups-disabled connector
+// returns ErrNoRows rather than fabricating an event.
+func TestRetryProvisioningGroupUpdated(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	appID := provisioningFixture(t, s, "target")
+	if err := s.ConfigureSystem("target", "scim", "scim", "secret", true, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	grp := &Group{ID: "grp-eng", Name: "Engineering"}
+	if err := s.DefaultOrg().CreateGroup(grp, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Before assignment, RetryProvisioning refuses to fabricate a group event.
+	if err := s.RetryProvisioning("target", grp.ID, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unassigned group RetryProvisioning = %v, want sql.ErrNoRows", err)
+	}
+	if err := s.DefaultOrg().SetAppAssignment(appID, "groups", grp.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Initial group.updated receives a definitive 422 refusal and stops permanently.
+	claimed, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].EventType != "group.updated" {
+		t.Fatalf("claim 1: %+v %v", claimed, err)
+	}
+	if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+		t.Fatalf("begin 1: %v %v", ok, err)
+	}
+	if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, DeliveryAnswer{HTTPStatus: 422, Body: "invalid group"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := s.ClaimDueSyncEvents(10, time.Minute); err != nil || len(due) != 0 {
+		t.Fatalf("refused group.updated revived by reconcile: %+v %v", due, err)
+	}
+	// Operator clicks Retry: supersedes the refused row with a fresh pending group.updated.
+	if err := s.RetryProvisioning("target", grp.ID, nil); err != nil {
+		t.Fatalf("RetryProvisioning(group): %v", err)
+	}
+	claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].EventType != "group.updated" || claimed[0].UserID != grp.ID {
+		t.Fatalf("claim 2 after RetryProvisioning: %+v %v", claimed, err)
+	}
+	// A transient transport error on the retried group.updated survives restart reconciliation.
+	if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+		t.Fatalf("begin 2: %v %v", ok, err)
+	}
+	next := time.Now().UTC().Add(-time.Second)
+	if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, DeliveryAnswer{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].EventType != "group.updated" || claimed[0].Status != "pending" {
+		t.Fatalf("retried group.updated lost across restart: %+v %v", claimed, err)
+	}
+	// Turning groups_enabled off prevents RetryProvisioning from queueing new group work.
+	mustExec(t, s, `UPDATE paired_systems SET groups_enabled=FALSE WHERE id='target'`)
+	if err := s.RetryProvisioning("target", grp.ID, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("groups_enabled=false RetryProvisioning = %v, want sql.ErrNoRows", err)
 	}
 }
 

@@ -724,7 +724,10 @@ func (s *Store) ListProvisioningState(systemID, query string, limit, offset int)
 	return result, total, rows.Err()
 }
 
-// RetryProvisioning re-queues one user's current desired state, superseding exhausted work.
+// RetryProvisioning re-queues one user's or group's current desired state, superseding
+// exhausted or refused work. Failed removals that carry their own event kind (user.deleted,
+// user.erased, group.deleted) and failed MFA resets are released in place so their kind
+// and payload are preserved.
 func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -741,19 +744,77 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
  EXISTS(SELECT 1 FROM sync_resource_state WHERE system_id=? AND resource_id=? AND kind='user')`, systemID, userID, systemID, systemID, userID).Scan(&desired, &exists, &held); err != nil {
 		return err
 	}
-	// Nothing to send for a user the connector neither wants nor holds.
-	if !exists || (!desired && !held) {
+	if !exists {
 		return sql.ErrNoRows
 	}
+	var groupName string
+	err = tx.QueryRow(`SELECT g.name `+provisioningGroupsSQL+` AND s.id=? AND g.id=? LIMIT 1`, systemID, userID).Scan(&groupName)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	groupDesired := err == nil
 	now := time.Now().UTC()
-	payload := scimInactivePayload(userID)
-	if u != nil {
-		if payload, err = scimUserPayloadTx(tx, u, desired, systemID); err != nil {
+	var requeuedRemovals int64
+	if !desired && !groupDesired {
+		res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
+ WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.deleted','user.erased','group.deleted')
+ AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID, userID)
+		if err != nil {
+			return err
+		}
+		if requeuedRemovals, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		if requeuedRemovals > 0 {
+			if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE system_id=? AND user_id=? AND status IN ('pending','failed')
+ AND event_type IN ('user.created','user.updated')
+ AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, systemID, userID); err != nil {
+				return err
+			}
+		}
+	}
+	res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
+ WHERE system_id=? AND user_id=? AND status='failed' AND event_type='user.mfa_reset'
+ AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID, userID)
+	if err != nil {
+		return err
+	}
+	requeuedResets, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	// Nothing to send for a resource the connector neither wants nor holds, with no failed removal or reset.
+	if !desired && !held && !groupDesired && requeuedRemovals == 0 && requeuedResets == 0 {
+		return sql.ErrNoRows
+	}
+	if groupDesired {
+		hash, err := groupMembersHashTx(tx, desiredGroup{systemID: systemID, groupID: userID, name: groupName})
+		if err != nil {
+			return err
+		}
+		if err = queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: userID, kind: "group", active: true, payload: scimGroupPayload(userID), members: hash, force: true}, now); err != nil {
 			return err
 		}
 	}
-	if err = queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: userID, kind: "user", active: desired, payload: payload, force: desired}, now); err != nil {
-		return err
+	queueState := desired || (held && requeuedRemovals == 0)
+	if queueState && !desired && requeuedResets > 0 {
+		// Only queue an inactive update alongside a retried MFA reset when a desired-state
+		// update is itself failed; otherwise retrying the reset alone avoids fabricating a
+		// duplicate removal ahead of it.
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.created','user.updated'))`, systemID, userID).Scan(&queueState); err != nil {
+			return err
+		}
+	}
+	if queueState {
+		payload := scimInactivePayload(userID)
+		if u != nil {
+			if payload, err = scimUserPayloadTx(tx, u, desired, systemID); err != nil {
+				return err
+			}
+		}
+		if err = queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: userID, kind: "user", active: desired, payload: payload, force: desired}, now); err != nil {
+			return err
+		}
 	}
 	if err = recordAuditTx(tx, audit); err != nil {
 		return err

@@ -1,15 +1,18 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 )
 
 // Directory delivery visibility (audit F-2-05, F-2-09). Each attempt that got an HTTP
 // answer records the receiver's status and, for a signed webhook, a bounded sanitised
-// start of its body. A definitive refusal (4xx other than 408 and 429) stamps refused_at
-// once; it stays until the receiver answers something else or the work is superseded.
+// start of its body. A permanent refusal (explicit permanent status or machine-readable
+// permanent error code) stamps refused_at once; it stays until the receiver answers
+// something else or the work is superseded.
 
 var deliveryStatusColumns = [][3]string{
 	{"account_sync_events", "last_http_status", "INTEGER"},
@@ -47,10 +50,138 @@ func migrateDeliveryStatusPostgres(tx *sql.Tx) error {
 	return err
 }
 
-// RefusedStatus reports whether an HTTP answer is a definitive refusal: the receiver
-// read the request and will refuse it again. 408 and 429 are not definitive.
-func RefusedStatus(code int) bool {
-	return code >= 400 && code < 500 && code != 408 && code != 429
+// DeliveryAnswer records a receiver's HTTP response to one delivery attempt.
+// ErrorCode holds only an allowlisted machine-readable code parsed in memory (never raw
+// SCIM text); Body holds the bounded printable start of a signed webhook's body (always
+// empty for SCIM).
+type DeliveryAnswer struct {
+	HTTPStatus int
+	ErrorCode  string
+	Body       string
+}
+
+var permanentErrorCodes = map[string]bool{
+	"last_admin":                 true,
+	"username_conflict":          true,
+	"name_taken":                 true,
+	"duplicate_username":         true,
+	"subject_conflict":           true,
+	"issuer_conflict":            true,
+	"org_mismatch":               true,
+	"managed_externally":         true,
+	"directory_conflict":         true,
+	"stale_revision":             true,
+	"sync_configuration_changed": true,
+	"member_refused":             true,
+	"directory_refused":          true,
+	"invalid_request":            true,
+	"invalid_json":               true,
+	"invalid_event":              true,
+	"invalid_payload":            true,
+	"unsupported_event":          true,
+	// Permanent 401/403 codes (bare 401/403 keep retrying across clock skew or secret rollover).
+	"invalid_token":       true,
+	"revoked_token":       true,
+	"unauthorized_client": true,
+	"invalid_credentials": true,
+	"permission_denied":   true,
+	"insufficient_scope":  true,
+	"forbidden":           true,
+	"access_denied":       true,
+	"sync_disabled":       true,
+	"not_configured":      true,
+	// RFC 7644 SCIM permanent scimType tokens (lowercased).
+	"uniqueness":    true,
+	"mutability":    true,
+	"invalidsyntax": true,
+	"invalidpath":   true,
+	"notarget":      true,
+	"invalidvalue":  true,
+	"invalidvers":   true,
+	"invalidfilter": true,
+	"sensitive":     true,
+}
+
+var transientErrorCodes = map[string]bool{
+	"temporarily_unavailable": true,
+	"try_again":               true,
+	"retry_later":             true,
+	"rate_limited":            true,
+	"too_many_requests":       true,
+	"locked":                  true,
+	"resource_locked":         true,
+	"busy":                    true,
+	"database_busy":           true,
+	"too_early":               true,
+	"concurrent_modification": true,
+	"optimistic_lock":         true,
+	"stale_timestamp":         true,
+	"timestamp_skew":          true,
+}
+
+// NormalizeKnownErrorCode returns the lowercased code when it matches a known permanent
+// or transient machine-readable receiver error code, or "" otherwise. Unrecognised values
+// are dropped so echoed credentials or free-form text can never escape.
+func NormalizeKnownErrorCode(raw string) string {
+	code := strings.ToLower(strings.TrimSpace(raw))
+	if permanentErrorCodes[code] || transientErrorCodes[code] {
+		return code
+	}
+	return ""
+}
+
+// ExtractErrorCode extracts a known machine-readable error code from a JSON error body
+// ("code", "scimType", or "error"), returning "" if absent or unrecognised.
+func ExtractErrorCode(raw []byte) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return ""
+	}
+	var env struct {
+		Code     string `json:"code"`
+		SCIMType string `json:"scimType"`
+		Error    string `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return ""
+	}
+	for _, candidate := range []string{env.Code, env.SCIMType, env.Error} {
+		if code := NormalizeKnownErrorCode(candidate); code != "" {
+			return code
+		}
+	}
+	return ""
+}
+
+// PermanentRefusal reports whether an HTTP answer is a permanent refusal that must stop
+// automatic retries. Only explicit permanent-eligible statuses (400, 401, 403, 404, 409,
+// 410, 422) can be permanent; transient and unlisted statuses (408, 423, 425, 429, other
+// 4xx, 5xx) always keep retrying. Machine-readable receiver error codes take precedence
+// over bare status codes, and 401, 403, and 409 require a permanent machine-readable code
+// rather than failing on a bare status that may be transient (clock skew, secret rollover,
+// or an optimistic concurrency conflict).
+func PermanentRefusal(status int, errorCode, body string) bool {
+	switch status {
+	case 400, 401, 403, 404, 409, 410, 422:
+	default:
+		return false
+	}
+	code := NormalizeKnownErrorCode(errorCode)
+	if code == "" && body != "" {
+		code = ExtractErrorCode([]byte(body))
+	}
+	if transientErrorCodes[code] {
+		return false
+	}
+	if permanentErrorCodes[code] {
+		return true
+	}
+	switch status {
+	case 400, 404, 410, 422:
+		return true
+	default:
+		return false
+	}
 }
 
 // StuckRemovalAge is how long a removal may stay undelivered before its connector
@@ -70,12 +201,13 @@ func (s *Store) stuckWorkSQL() string {
 // recordAnswerTx stores the receiver's answer for one finished attempt. No answer
 // (status 0: transport failure, AD, shutdown) leaves the last answer as it was. A
 // delivered event is never refused (a removal's 404 means already gone).
-func recordAnswerTx(tx *sql.Tx, eventID string, status int, body string, delivered bool, now time.Time) error {
-	if status == 0 {
+func recordAnswerTx(tx *sql.Tx, eventID string, ans DeliveryAnswer, delivered bool, now time.Time) error {
+	if ans.HTTPStatus == 0 {
 		return nil
 	}
+	refused := !delivered && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
 	_, err := tx.Exec(`UPDATE account_sync_events SET last_http_status=?, last_error_body=?,
- refused_at=CASE WHEN ? THEN COALESCE(refused_at, ?) ELSE NULL END WHERE id=?`, status, body, !delivered && RefusedStatus(status), now, eventID)
+ refused_at=CASE WHEN ? THEN COALESCE(refused_at, ?) ELSE NULL END WHERE id=?`, ans.HTTPStatus, ans.Body, refused, now, eventID)
 	return err
 }
 

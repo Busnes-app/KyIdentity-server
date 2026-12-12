@@ -522,23 +522,36 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 				return e.store.FinishSyncDelivery(ev, "pending", "", ev.Attempts, ev.NextAttempt)
 			}
 			attempts := ev.Attempts + 1
-			code, body := int(outcome.status.Load()), answerBody(derr)
-			if ev.Removal() && store.RefusedStatus(code) {
-				// The fleet's log alerting matches this event; IDs only, no remote text.
-				log.Printf(`{"level":"ERROR","component":"sync","event":"directory_removal_refused","system_id":%q,"event_id":%q,"event_type":%q,"http_status":%d,"attempts":%d}`, ev.SystemID, ev.ID, ev.EventType, code, attempts)
+			ans := store.DeliveryAnswer{
+				HTTPStatus: int(outcome.status.Load()),
+				ErrorCode:  answerErrorCode(derr),
+				Body:       answerBody(derr),
 			}
-			if attempts >= store.SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
-				if serr := e.store.FinishSyncDeliveryAnswer(ev, "failed", deliveryError(derr), attempts, nil, code, body); serr != nil {
+			var remoteErr *scim.Error
+			if errors.As(derr, &remoteErr) {
+				if ans.HTTPStatus == 0 {
+					ans.HTTPStatus = remoteErr.Status
+				}
+				if ans.ErrorCode == "" {
+					ans.ErrorCode = store.NormalizeKnownErrorCode(remoteErr.ScimType)
+				}
+			}
+			refused := store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
+			if ev.Removal() && refused {
+				// The fleet's log alerting matches this event; IDs only, no remote text.
+				log.Printf(`{"level":"ERROR","component":"sync","event":"directory_removal_refused","system_id":%q,"event_id":%q,"event_type":%q,"http_status":%d,"attempts":%d}`, ev.SystemID, ev.ID, ev.EventType, ans.HTTPStatus, attempts)
+			}
+			if refused || (attempts >= store.SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset") {
+				if serr := e.store.FinishSyncDeliveryAnswer(ev, "failed", deliveryError(derr), attempts, nil, ans); serr != nil {
 					return serr
 				}
 			} else {
 				delay := retryDelay(ev.Attempts)
-				var remoteErr *scim.Error
-				if errors.As(derr, &remoteErr) {
-					delay = min(max(delay, remoteErr.RetryAfter), 30*time.Minute)
+				if ra := answerRetryAfter(derr); ra > 0 {
+					delay = min(max(delay, ra), 30*time.Minute)
 				}
 				next := time.Now().UTC().Add(delay)
-				if serr := e.store.FinishSyncDeliveryAnswer(ev, "pending", deliveryError(derr), attempts, &next, code, body); serr != nil {
+				if serr := e.store.FinishSyncDeliveryAnswer(ev, "pending", deliveryError(derr), attempts, &next, ans); serr != nil {
 					return serr
 				}
 			}
@@ -546,7 +559,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		}
 
 		// Persist acknowledgment and release the resource in one transaction.
-		if serr := e.store.FinishSyncDeliveryAnswer(ev, "delivered", "", ev.Attempts+1, nil, int(outcome.status.Load()), ""); serr != nil {
+		if serr := e.store.FinishSyncDeliveryAnswer(ev, "delivered", "", ev.Attempts+1, nil, store.DeliveryAnswer{HTTPStatus: int(outcome.status.Load())}); serr != nil {
 			return serr
 		}
 	}
@@ -638,14 +651,22 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 		return nil
 	}
 
-	return &receiverError{system: sys.Name, status: resp.StatusCode, body: readAnswerBody(resp.Body)}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	return &receiverError{
+		system:     sys.Name,
+		status:     resp.StatusCode,
+		code:       store.ExtractErrorCode(raw),
+		body:       sanitizeAnswerBody(raw),
+		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+	}
 }
 
 // receiverError is a signed webhook's refusal. The request carries no credential (only
 // an HMAC over it), so the body cannot echo one back.
 type receiverError struct {
-	system, body string
-	status       int
+	system, code, body string
+	status             int
+	retryAfter         time.Duration
 }
 
 func (e *receiverError) Error() string {
@@ -655,9 +676,8 @@ func (e *receiverError) Error() string {
 // answerBodyLimit bounds the stored start of a receiver's error body, in runes.
 const answerBodyLimit = 200
 
-// readAnswerBody reads at most 1 KiB and keeps answerBodyLimit printable runes.
-func readAnswerBody(r io.Reader) string {
-	raw, _ := io.ReadAll(io.LimitReader(r, 1024))
+// sanitizeAnswerBody keeps at most answerBodyLimit printable runes from a bounded raw body.
+func sanitizeAnswerBody(raw []byte) string {
 	var b strings.Builder
 	n := 0
 	for _, c := range strings.ToValidUTF8(string(raw), "") {
@@ -681,6 +701,28 @@ func answerBody(err error) string {
 		return r.body
 	}
 	return ""
+}
+
+// answerErrorCode returns an allowlisted machine-readable receiver error code, if any.
+func answerErrorCode(err error) string {
+	var r *receiverError
+	if errors.As(err, &r) {
+		return r.code
+	}
+	return ""
+}
+
+// answerRetryAfter returns the Retry-After duration from either a SCIM or webhook error.
+func answerRetryAfter(err error) time.Duration {
+	var remote *scim.Error
+	if errors.As(err, &remote) {
+		return remote.RetryAfter
+	}
+	var r *receiverError
+	if errors.As(err, &r) {
+		return r.retryAfter
+	}
+	return 0
 }
 
 // ResyncAllAccounts re-sends every held account (removals included) and group to one paired system.
