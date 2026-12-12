@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -344,5 +345,33 @@ func TestPlatformMissedNoticeIsAudited(t *testing.T) {
 	var n int
 	if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action='platform.notice_delivery' AND outcome='failure' AND org_id=?`, org).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("missed notice audit rows: %d %v", n, err)
+	}
+}
+
+// A failed invite is audited with a bounded reason, never the SMTP reply, which can echo
+// the recipient.
+func TestPlatformInviteMailErrorPrivacy(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	org := ps.create("ie1", "holder-ie1@example.test")["id"].(string)
+	ps.holderToken(org, ps.activate("holder-ie1@example.test"))
+	const canary = "canary-invitee@example.test"
+	ps.mu.Lock()
+	ps.sendErr = &textproto.Error{Code: 550, Msg: "5.1.1 <" + canary + ">: Recipient address rejected"}
+	ps.mu.Unlock()
+	if code, out, _ := ps.call(ps.portal, "POST", "/platform/v1/orgs/"+org+"/members", "ie", `{"email":"`+canary+`","name":"C"}`); code != 201 && code != 200 {
+		t.Fatalf("add member: %d %v", code, out)
+	}
+	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var details string
+	if err := raw.QueryRow(`SELECT details_json FROM audit_events WHERE action='platform.invite_delivery' AND outcome='failure'`).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(details, "canary-invitee") || !strings.Contains(details, `"smtp_550"`) {
+		t.Fatalf("invite failure audit details: %s", details)
 	}
 }

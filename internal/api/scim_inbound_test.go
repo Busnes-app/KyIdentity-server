@@ -479,14 +479,15 @@ func TestInboundSCIMIfMatchIsCheckedUnderTheLock(t *testing.T) {
 }
 
 // assertSCIMCreateAudit checks a SCIM create row targets the new resource, so erasing it
-// erases the row, and carries no connector-controlled externalId.
+// erases the row, carries no connector-controlled externalId, and names its connector.
 func assertSCIMCreateAudit(t *testing.T, db *store.Store, action, targetID, externalID string) {
 	t.Helper()
 	events, _, err := db.DefaultOrg().SearchAuditEvents(store.AuditFilter{Action: action, Target: targetID, Limit: 5})
 	if err != nil || len(events) != 1 {
 		t.Fatalf("%s audit rows for %s: %d %v", action, targetID, len(events), err)
 	}
-	if e := events[0]; e.TargetID != targetID || strings.Contains(e.DetailsJSON, externalID) {
+	// The connector actor resolves to its label, not "<deleted>".
+	if e := events[0]; e.TargetID != targetID || strings.Contains(e.DetailsJSON, externalID) || e.ActorUsername == "" || e.ActorUsername == "<deleted>" {
 		t.Fatalf("%s audit row: %+v", action, e)
 	}
 }

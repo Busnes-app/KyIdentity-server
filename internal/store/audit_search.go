@@ -77,8 +77,10 @@ func (f AuditFilter) filters(clauses []string, args []any) (string, []any) {
 	return " WHERE " + strings.Join(clauses, " AND "), args
 }
 
-const auditFrom = ` FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id`
-const auditActorExpr = `COALESCE(u.username, CASE WHEN ` + legacySystemActorSQL + ` THEN a.actor_username ELSE '' END)`
+// Non-user actors (SCIM connectors, platform tokens) resolve to their admin-set label.
+const auditFrom = ` FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id` +
+	` LEFT JOIN scim_connectors sc ON sc.id=a.actor_id LEFT JOIN platform_tokens pt ON pt.id=a.actor_id`
+const auditActorExpr = `COALESCE(u.username, sc.name, pt.name, CASE WHEN ` + legacySystemActorSQL + ` THEN a.actor_username ELSE '' END)`
 const auditSelect = `SELECT a.id, a.actor_id, ` + auditActorExpr + `, a.action, a.target_id, a.target_type, a.ip_address, a.user_agent, a.outcome, a.details_json, a.created_at` + auditFrom
 const auditOrder = ` ORDER BY a.created_at DESC, a.id DESC`
 

@@ -29,6 +29,7 @@ type platformSuite struct {
 	mu      sync.Mutex
 	mail    []sentMail
 	noMail  bool
+	sendErr error  // when set, every send fails with it
 	remote  string // the caller's address, when set
 	// holders is each org's holder token, sent on its member writes (see holderToken).
 	holders map[string]string
@@ -60,6 +61,9 @@ func newPlatformSuiteWithMail(t *testing.T, settings string, opts ...func(*confi
 		return func(to, subject, body string) error {
 			ps.mu.Lock()
 			defer ps.mu.Unlock()
+			if ps.sendErr != nil {
+				return ps.sendErr
+			}
 			ps.mail = append(ps.mail, sentMail{to, subject, body})
 			return nil
 		}, nil
