@@ -134,6 +134,20 @@ their plaintext subkey through the OIDC key handoff below. Rotating a subkey
 replaces the prior envelope. Coordinate re-encryption or retention of the old
 key in the app before rotation.
 
+## Registering hosted Calendar
+
+Register one confidential OAuth client with ID `kycalendar` and the exact redirect
+URI `https://<calendar-host>/api/sso/kysignon/callback`. KyQuickStart's Calendar
+catalog supplies this registration during installer setup. For an existing client,
+verify its registered URI against the configured Calendar origin. Enable Calendar
+for the customer organization and grant the member application access. Its keyring
+handoff uses the same client ID, callback and PKCE code exchange as sign-in.
+Hosted Calendar key delivery requires an active ordinary member browser session
+in a customer or default organization. KyIdentity checks membership again when
+completing the handoff and issuing tokens. Export-only access to other apps
+continues under each app's existing handoff policy.
+Registration alone does not enable the hosted Calendar web client.
+
 ## Cross-origin OIDC key handoff
 
 An OIDC client on another origin can receive its own 32-byte plaintext app
