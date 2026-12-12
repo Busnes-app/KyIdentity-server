@@ -45,23 +45,34 @@ func (s *Store) reconcileSyncEvents(withRefused bool) error {
 	if withRefused {
 		// Permanent refusals stop retrying immediately; preserve explicit operator retries
 		// (attempts=0) queued before a restart, and clear stale refused_at on rows whose
-		// last answer is transient so they continue retrying.
-		rows, err := s.db.Query(`SELECT id, COALESCE(last_http_status,0), last_error_body FROM account_sync_events WHERE status='pending' AND refused_at IS NOT NULL AND attempts>0`)
+		// last answer is transient (including legacy failed rows after SyncAttemptBudget
+		// bare 401/403/409 or 423/425 answers) so reconciliation can revive them. Keep
+		// refused_at on failed permanent-eligible rows below SyncAttemptBudget whose
+		// machine-readable code is not stored in last_error_body (SCIM or truncated bodies).
+		rows, err := s.db.Query(`SELECT id, status, attempts, COALESCE(last_http_status,0), last_error_body FROM account_sync_events WHERE status IN ('pending','failed') AND refused_at IS NOT NULL AND attempts>0`)
 		if err != nil {
 			return err
 		}
 		var failIDs, clearIDs []string
 		for rows.Next() {
-			var id, body string
-			var httpStatus int
-			if err := rows.Scan(&id, &httpStatus, &body); err != nil {
+			var id, status, body string
+			var attempts, httpStatus int
+			if err := rows.Scan(&id, &status, &attempts, &httpStatus, &body); err != nil {
 				rows.Close()
 				return err
 			}
-			if PermanentRefusal(httpStatus, "", body) {
-				failIDs = append(failIDs, id)
-			} else {
-				clearIDs = append(clearIDs, id)
+			permanent := PermanentRefusal(httpStatus, "", body)
+			switch status {
+			case "pending":
+				if permanent {
+					failIDs = append(failIDs, id)
+				} else {
+					clearIDs = append(clearIDs, id)
+				}
+			case "failed":
+				if !permanent && (!permanentEligibleStatus(httpStatus) || attempts >= SyncAttemptBudget) {
+					clearIDs = append(clearIDs, id)
+				}
 			}
 		}
 		rows.Close()

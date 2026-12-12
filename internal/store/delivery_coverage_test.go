@@ -219,6 +219,62 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT status FROM account_sync_events WHERE id='transient-pending'`).Scan(&status); err != nil || status != "pending" {
 		t.Fatalf("transient removal changed to %q (err=%v)", status, err)
 	}
+
+	// Legacy failed active updates that hit SyncAttemptBudget on transient statuses
+	// (423, bare 409, or 422 with a transient code) must have stale refused_at cleared
+	// on startup so reconciliation revives them, while permanent failed rows (422, or
+	// first-attempt 409 SCIM uniqueness whose body is never stored) keep refused_at.
+	for _, seed := range []struct {
+		id         string
+		userID     string
+		attempts   int
+		httpStatus int
+		body       string
+		wantRevive bool
+	}{
+		{"legacy-failed-423", "uf423", SyncAttemptBudget, 423, "locked", true},
+		{"legacy-failed-bare-409", "uf409", SyncAttemptBudget, 409, "conflict", true},
+		{"legacy-failed-422-transient", "uf422t", SyncAttemptBudget, 422, `{"code":"temporarily_unavailable"}`, true},
+		{"legacy-failed-422-perm", "uf422p", SyncAttemptBudget, 422, "invalid user", false},
+		{"scim-failed-409-uniqueness", "uscim409", 1, 409, "", false},
+	} {
+		su := createTestUserNamed(t, s, seed.userID)
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", su.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `DELETE FROM account_sync_events WHERE system_id='target' AND user_id=?`, su.ID)
+		mustExec(t, s, `UPDATE sync_resource_state SET provisioned=TRUE, revision=1 WHERE system_id='target' AND resource_id=?`, su.ID)
+		if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: seed.id, SystemID: "target", UserID: su.ID, EventType: "user.updated", PayloadJSON: `{"active":true}`, Status: "failed", Attempts: seed.attempts, Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `UPDATE account_sync_events SET last_http_status=?, last_error_body=?, refused_at=? WHERE id=?`, seed.httpStatus, seed.body, now, seed.id)
+	}
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		id         string
+		wantStatus string
+		wantRefuse bool
+	}{
+		{"legacy-failed-423", "pending", false},
+		{"legacy-failed-bare-409", "pending", false},
+		{"legacy-failed-422-transient", "pending", false},
+		{"legacy-failed-422-perm", "failed", true},
+		{"scim-failed-409-uniqueness", "failed", true},
+	} {
+		var st string
+		var ref sql.NullTime
+		if err := s.db.QueryRow(`SELECT status, refused_at FROM account_sync_events WHERE id=?`, want.id).Scan(&st, &ref); err != nil {
+			t.Fatalf("query %s: %v", want.id, err)
+		}
+		if st != want.wantStatus || ref.Valid != want.wantRefuse {
+			t.Fatalf("%s = status %q refused=%v, want %q refused=%v", want.id, st, ref.Valid, want.wantStatus, want.wantRefuse)
+		}
+	}
 }
 
 // Guards RetryProvisioning for failed stateless removals (user.deleted, user.erased,
