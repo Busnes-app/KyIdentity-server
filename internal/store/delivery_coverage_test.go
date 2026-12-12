@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -188,8 +189,7 @@ func TestRetryProvisioningRequeuesFailedStatelessEvents(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM account_sync_events WHERE id='stale-upd'`).Scan(&stale); err != nil || stale != 0 {
 		t.Fatalf("stale user.updated survived deletion retry: %d %v", stale, err)
 	}
-	// A server restart between RetryProvisioning and dispatch must not lose the queued retries
-	// even though refused_at stays set until delivery succeeds.
+	// A server restart between RetryProvisioning and dispatch must not lose the queued retries.
 	if err := s.reconcileSyncEvents(true); err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +262,76 @@ func TestRetryProvisioningTransportFailureSurvivesRestart(t *testing.T) {
 				t.Fatalf("retried %s lost across restart after transport error: %+v %v", eventType, claimed, err)
 			}
 		})
+	}
+}
+
+// Guards operator retry for desired groups (group.updated): a definitively refused
+// group.updated can be retried once the receiver is fixed, survives a subsequent
+// transport error across restart, and an unassigned or groups-disabled connector
+// returns ErrNoRows rather than fabricating an event.
+func TestRetryProvisioningGroupUpdated(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	appID := provisioningFixture(t, s, "target")
+	if err := s.ConfigureSystem("target", "scim", "scim", "secret", true, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	grp := &Group{ID: "grp-eng", Name: "Engineering"}
+	if err := s.DefaultOrg().CreateGroup(grp, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Before assignment, RetryProvisioning refuses to fabricate a group event.
+	if err := s.RetryProvisioning("target", grp.ID, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unassigned group RetryProvisioning = %v, want sql.ErrNoRows", err)
+	}
+	if err := s.DefaultOrg().SetAppAssignment(appID, "groups", grp.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Initial group.updated receives a definitive 422 refusal and stops permanently.
+	claimed, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].EventType != "group.updated" {
+		t.Fatalf("claim 1: %+v %v", claimed, err)
+	}
+	if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+		t.Fatalf("begin 1: %v %v", ok, err)
+	}
+	if err := s.FinishSyncDeliveryAnswer(claimed[0], "failed", "receiver answered HTTP 422", 1, nil, 422, "invalid group"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := s.ClaimDueSyncEvents(10, time.Minute); err != nil || len(due) != 0 {
+		t.Fatalf("refused group.updated revived by reconcile: %+v %v", due, err)
+	}
+	// Operator clicks Retry: supersedes the refused row with a fresh pending group.updated.
+	if err := s.RetryProvisioning("target", grp.ID, nil); err != nil {
+		t.Fatalf("RetryProvisioning(group): %v", err)
+	}
+	claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].EventType != "group.updated" || claimed[0].UserID != grp.ID {
+		t.Fatalf("claim 2 after RetryProvisioning: %+v %v", claimed, err)
+	}
+	// A transient transport error on the retried group.updated survives restart reconciliation.
+	if ok, err := s.BeginSyncDelivery(claimed[0], time.Minute); err != nil || !ok {
+		t.Fatalf("begin 2: %v %v", ok, err)
+	}
+	next := time.Now().UTC().Add(-time.Second)
+	if err := s.FinishSyncDeliveryAnswer(claimed[0], "pending", "connection refused", 1, &next, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err = s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].EventType != "group.updated" || claimed[0].Status != "pending" {
+		t.Fatalf("retried group.updated lost across restart: %+v %v", claimed, err)
+	}
+	// Turning groups_enabled off prevents RetryProvisioning from queueing new group work.
+	mustExec(t, s, `UPDATE paired_systems SET groups_enabled=FALSE WHERE id='target'`)
+	if err := s.RetryProvisioning("target", grp.ID, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("groups_enabled=false RetryProvisioning = %v, want sql.ErrNoRows", err)
 	}
 }
 

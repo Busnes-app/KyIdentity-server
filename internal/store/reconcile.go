@@ -724,8 +724,8 @@ func (s *Store) ListProvisioningState(systemID, query string, limit, offset int)
 	return result, total, rows.Err()
 }
 
-// RetryProvisioning re-queues one user's current desired state, superseding exhausted or
-// refused work. Failed removals that carry their own event kind (user.deleted,
+// RetryProvisioning re-queues one user's or group's current desired state, superseding
+// exhausted or refused work. Failed removals that carry their own event kind (user.deleted,
 // user.erased, group.deleted) and failed MFA resets are released in place so their kind
 // and payload are preserved.
 func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) error {
@@ -747,9 +747,15 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 	if !exists {
 		return sql.ErrNoRows
 	}
+	var groupName string
+	err = tx.QueryRow(`SELECT g.name `+provisioningGroupsSQL+` AND s.id=? AND g.id=? LIMIT 1`, systemID, userID).Scan(&groupName)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	groupDesired := err == nil
 	now := time.Now().UTC()
 	var requeuedRemovals int64
-	if !desired {
+	if !desired && !groupDesired {
 		res, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,updated_at=?
  WHERE system_id=? AND user_id=? AND status='failed' AND event_type IN ('user.deleted','user.erased','group.deleted')
  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID, userID)
@@ -778,8 +784,17 @@ func (s *Store) RetryProvisioning(systemID, userID string, audit *AuditEvent) er
 		return err
 	}
 	// Nothing to send for a resource the connector neither wants nor holds, with no failed removal or reset.
-	if !desired && !held && requeuedRemovals == 0 && requeuedResets == 0 {
+	if !desired && !held && !groupDesired && requeuedRemovals == 0 && requeuedResets == 0 {
 		return sql.ErrNoRows
+	}
+	if groupDesired {
+		hash, err := groupMembersHashTx(tx, desiredGroup{systemID: systemID, groupID: userID, name: groupName})
+		if err != nil {
+			return err
+		}
+		if err = queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: userID, kind: "group", active: true, payload: scimGroupPayload(userID), members: hash, force: true}, now); err != nil {
+			return err
+		}
 	}
 	queueState := desired || (held && requeuedRemovals == 0)
 	if queueState && !desired && requeuedResets > 0 {

@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { SystemRowActions } from './AdminSystems';
 import { RefusedRemovalsTable } from './RefusedRemovals';
+import { FailingDeliveriesTable } from './SyncDeliveries';
 import { UrlCell } from './UrlCell';
 import type { PairedSystem } from '../types';
 
@@ -52,6 +53,24 @@ describe('refused removals table', () => {
     expect(html).toContain('automatic retries have stopped');
     expect(html).toContain('HTTP 422');
     expect(html).toContain('refusing to remove the last active admin');
+    expect(html).toMatch(/<button type="button" class="secondary-btn sm">Retry<\/button>/);
+  });
+});
+
+describe('failing deliveries table', () => {
+  it('offers Retry on permanently refused group.updated deliveries', () => {
+    const html = renderToStaticMarkup(<FailingDeliveriesTable
+      failing={[{
+        userId: 'grp-1', eventType: 'group.updated', status: 'failed', attempts: 1,
+        lastError: 'receiver answered HTTP 422', nextAttemptAt: undefined, httpStatus: 422, errorBody: 'invalid group payload',
+        refusedAt: '2026-12-11T00:00:00Z',
+      }]}
+      busy={false}
+      onRetry={none}
+    />);
+    expect(html).toContain('grp-1');
+    expect(html).toContain('group.updated');
+    expect(html).toContain('Stopped (permanent refusal)');
     expect(html).toMatch(/<button type="button" class="secondary-btn sm">Retry<\/button>/);
   });
 });
