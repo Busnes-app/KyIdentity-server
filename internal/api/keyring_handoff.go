@@ -68,6 +68,12 @@ func (h *OAuthHandler) loadKeyringHandoff(r *http.Request) (*keyringHandoffConte
 	if err != nil || client == nil || !client.Enabled || !h.oauthEngine.ValidateRedirectURI(client, redirectURI) {
 		return nil, http.StatusNotFound, "Keyring handoff expired or not found"
 	}
+	if err := h.checkCalendarKeyringMember(sess.ID, clientID); err != nil {
+		if errors.Is(err, store.ErrAppAccessDenied) {
+			return nil, http.StatusForbidden, "Access to this application is not permitted"
+		}
+		return nil, http.StatusInternalServerError, "Could not check keyring access"
+	}
 	return &keyringHandoffContext{
 		interaction: i,
 		browserHash: browserHash,
@@ -282,10 +288,27 @@ func (h *OAuthHandler) KeyringHandoffCancel(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (h *OAuthHandler) checkCalendarKeyringMember(sessionID, clientID string) error {
+	if !h.multiTenant || clientID != "kycalendar" {
+		return nil
+	}
+	allowed, err := h.store.CalendarKeyringMember(sessionID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return store.ErrAppAccessDenied
+	}
+	return nil
+}
+
 // keyringHandoffDue reports whether authorize shows the handoff page. An export-only
 // session only reads (Vault keyring design §5.4), so it sees the page only when this app
 // has a live key to deliver; otherwise it gets its code at once, as before.
 func (h *OAuthHandler) keyringHandoffDue(org *store.OrgStore, login store.KeyringSession, client string) (bool, error) {
+	if err := h.checkCalendarKeyringMember(login.SessionID, client); err != nil {
+		return false, err
+	}
 	st, err := org.KeyringStatus(login)
 	if errors.Is(err, store.ErrKeyringDenied) {
 		return false, nil

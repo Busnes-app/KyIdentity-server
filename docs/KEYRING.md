@@ -49,6 +49,8 @@ data is the UTF-8 encoding of the compact JSON array below (ECMAScript
   first key, and lets the server set `delivered` in the ID token's `keyring_handoff` claim (hosted only).
   It never reads or writes the device secret. A KYT2 claim is not delivery evidence, because it is not bound
   to the handoff.
+- Hosted `provision-app` accepts only `key_version: 1` for an initial key. Any other version returns
+  `400 Bad Request`. A valid initial-key request for an existing or revoked slot returns `409 Conflict`.
 - Every response carries `Integrity-Policy: blocked-destinations=(script)`. Module workers (`opaque.worker`,
   `pow.worker`) are not covered by the script integrity policy; that is within the documented pre-KyVerify limit.
 - The printable recovery key is `KYR1-` followed by 64 uppercase hex digits
@@ -131,6 +133,20 @@ App keys are never placed in OIDC tokens or claims; cross-origin apps obtain
 their plaintext subkey through the OIDC key handoff below. Rotating a subkey
 replaces the prior envelope. Coordinate re-encryption or retention of the old
 key in the app before rotation.
+
+## Registering hosted Calendar
+
+Register one confidential OAuth client with ID `kycalendar` and the exact redirect
+URI `https://<calendar-host>/api/sso/kysignon/callback`. KyQuickStart's Calendar
+catalog supplies this registration during installer setup. For an existing client,
+verify its registered URI against the configured Calendar origin. Enable Calendar
+for the customer organization and grant the member application access. Its keyring
+handoff uses the same client ID, callback and PKCE code exchange as sign-in.
+Hosted Calendar key delivery requires an active ordinary member browser session
+in a customer or default organization. KyIdentity checks membership again when
+completing the handoff and issuing tokens. Export-only access to other apps
+continues under each app's existing handoff policy.
+Registration alone does not enable the hosted Calendar web client.
 
 ## Cross-origin OIDC key handoff
 
