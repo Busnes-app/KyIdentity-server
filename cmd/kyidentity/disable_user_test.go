@@ -58,7 +58,7 @@ func TestDisableUser(t *testing.T) {
 	audits := func() int {
 		t.Helper()
 		var n int
-		if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE actor_username='kyidentity-cli' AND action='admin.user_updated'`).Scan(&n); err != nil {
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE actor_id='kyidentity-cli' AND action='admin.user_updated'`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -134,7 +134,7 @@ func TestDisableUser(t *testing.T) {
 		t.Fatalf("sessions survived: %v %v", live, err)
 	}
 	var details string
-	if err := raw.QueryRow(`SELECT details_json FROM audit_events WHERE actor_username='kyidentity-cli' AND target_id=?`, bootstrap.ID).Scan(&details); err != nil || !strings.Contains(details, `"via":"cli"`) || !strings.Contains(details, `"guard":"owner-admin"`) {
+	if err := raw.QueryRow(`SELECT details_json FROM audit_events WHERE actor_id='kyidentity-cli' AND target_id=?`, bootstrap.ID).Scan(&details); err != nil || !strings.Contains(details, `"via":"cli"`) || !strings.Contains(details, `"guardUserId":"`+owner.ID+`"`) || strings.Contains(details, "owner-admin") {
 		t.Fatalf("audit: %q %v", details, err)
 	}
 	if _, err := os.Stat(pass); !os.IsNotExist(err) {

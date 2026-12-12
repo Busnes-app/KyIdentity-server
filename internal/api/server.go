@@ -781,12 +781,16 @@ func (s *Server) requireStepUp(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := consumeStepUp(s.store, r); err != nil {
 			user := GetUserFromContext(r.Context())
-			var actorID, actorName string
+			var actorID string
 			if user != nil {
-				actorID, actorName = user.ID, user.Username
+				actorID = user.ID
 			}
-			s.audit.Observe("admin.step_up_required", actorID, actorName, r.URL.Path, "endpoint",
-				s.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"method": r.Method})
+			target := r.Pattern
+			if target == "" {
+				target = "unknown"
+			}
+			s.audit.Observe("admin.step_up_required", actorID, "", target, "endpoint",
+				s.middleware.ClientIP(r), "", "denied", map[string]any{"method": r.Method})
 			writeStepUpError(w, err)
 			return
 		}

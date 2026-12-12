@@ -56,7 +56,7 @@ func runResyncSystem(args []string, out io.Writer) error {
 	}
 	details, _ := json.Marshal(map[string]string{"clientId": *client, "via": "cli"})
 	// A durable row only: an audit console copy on stdout would corrupt the JSON result.
-	event := &store.AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-cli", Action: "admin.system_resynced", TargetID: systemID, TargetType: "system", IPAddress: "container-local", UserAgent: "kyidentity-cli", Outcome: "success", DetailsJSON: string(details), CreatedAt: time.Now().UTC()}
+	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "admin.system_resynced", TargetID: systemID, TargetType: "system", Outcome: "success", DetailsJSON: string(details), CreatedAt: time.Now().UTC()}
 	if err := s.ResyncSystem(systemID, event); err != nil {
 		return errors.New("resync-system failed; nothing was queued")
 	}

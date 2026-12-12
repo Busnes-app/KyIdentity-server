@@ -168,7 +168,7 @@ func (h *AdminHandler) ExportAuditEvents(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	actor := GetUserFromContext(r.Context())
-	filter := map[string]any{"actor": f.Actor, "target": f.Target, "targetType": f.TargetType, "action": f.Action, "outcome": f.Outcome, "from": f.From, "to": f.To}
+	filter := map[string]any{"actorFiltered": f.Actor != "", "target": f.Target, "targetType": f.TargetType, "action": f.Action, "outcome": f.Outcome, "from": f.From, "to": f.To}
 	// No record, no disclosure: the intent row must exist before the first byte.
 	if err := h.audit.Record("admin.audit_export_started", actor.ID, actor.Username, "", "audit", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"format": format, "total": total, "filter": filter}); err != nil {
 		http.Error(w, `{"error":"audit_unavailable","error_description":"The export could not be recorded, so it was not produced"}`, http.StatusServiceUnavailable)

@@ -160,8 +160,8 @@ func acceptReplicaConfig(cfg *config.Config, s *store.Store, keys config.Replica
 	if err != nil {
 		return err
 	}
-	event := &store.AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-cli", Action: "admin.replica_config_accepted",
-		TargetID: config.ReplicaConfigSetting, TargetType: "system_setting", IPAddress: "container-local", UserAgent: "kyidentity-cli",
+	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "admin.replica_config_accepted",
+		TargetID: config.ReplicaConfigSetting, TargetType: "system_setting",
 		Outcome: "success", CreatedAt: time.Now().UTC()}
 	var changed []string
 	first := false // no earlier record, or one that cannot be read

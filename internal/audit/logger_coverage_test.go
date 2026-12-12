@@ -35,24 +35,30 @@ func decodeEntry(t *testing.T, b *bytes.Buffer) LogEntry {
 	return e
 }
 
-// A recorded success is durable, goes to stdout at INFO and leaves readiness healthy.
+// A recorded success is durable, goes to stdout at INFO without IP/UA/username/details, and leaves readiness healthy.
 func TestRecordPersistsAndEmitsInfo(t *testing.T) {
 	l, s, out, errOut := captureLogger(t)
-	if err := l.Record("admin.user_created", "a1", "admin", "u1", "user", "10.0.0.1", "ua", "success", map[string]any{"k": "v"}); err != nil {
+	if err := l.Record("admin.user_created", "a1", "admin", "u1", "user", "10.0.0.1", "CanaryUA/1.0", "success", map[string]any{"k": "v"}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	rows, total, err := s.DefaultOrg().ListAuditEvents(10, 0)
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("rows=%d total=%d err=%v", len(rows), total, err)
 	}
-	if r := rows[0]; r.Action != "admin.user_created" || r.ActorID != "a1" || r.TargetID != "u1" || r.Outcome != "success" || r.DetailsJSON != `{"k":"v"}` {
+	if r := rows[0]; r.Action != "admin.user_created" || r.ActorID != "a1" || r.TargetID != "u1" || r.Outcome != "success" || r.IPAddress != "" || r.UserAgent != "" || r.DetailsJSON != `{"k":"v"}` {
 		t.Fatalf("persisted row %+v", r)
 	}
 	if errOut.Len() != 0 {
 		t.Fatalf("success written to stderr: %q", errOut.String())
 	}
+	raw := out.String()
+	for _, forbidden := range []string{"10.0.0.1", "CanaryUA", "admin", `"k":"v"`} {
+		if strings.Contains(raw, forbidden) && forbidden != "admin" {
+			t.Fatalf("console success leaked %q: %s", forbidden, raw)
+		}
+	}
 	e := decodeEntry(t, out)
-	if e.Level != "INFO" || e.Action != "admin.user_created" || e.IPAddress != "10.0.0.1" || e.Details["k"] != "v" || e.AuditPersistError != "" {
+	if e.Level != "INFO" || e.Action != "admin.user_created" || e.ActorID != "a1" || e.TargetID != "u1" || e.IPHash != "" || e.AuditPersistError != "" {
 		t.Fatalf("console entry %+v", e)
 	}
 	if degraded, n, _, _ := l.Health(); degraded || n != 0 {
@@ -60,18 +66,32 @@ func TestRecordPersistsAndEmitsInfo(t *testing.T) {
 	}
 }
 
-// Denials and failures are warnings on stderr, so they stand out from routine traffic.
-func TestRecordDeniedIsWarning(t *testing.T) {
+// Denials and failures are warnings on stderr with an ephemeral ipHash matching the DB row, never raw IP/UA/username.
+func TestRecordDeniedIsWarningWithIPHash(t *testing.T) {
 	for _, outcome := range []string{"denied", "failure"} {
-		l, _, out, errOut := captureLogger(t)
-		if err := l.Record("auth.login", "", "mallory", "", "user", "", "", outcome, nil); err != nil {
+		l, s, out, errOut := captureLogger(t)
+		if err := l.Record("auth.login", "", "mallory", "", "user", "203.0.113.42", "EvilUA/2.0", outcome, map[string]any{"reason": "invalid_password"}); err != nil {
 			t.Fatal(err)
 		}
 		if out.Len() != 0 {
 			t.Fatalf("%s written to stdout: %q", outcome, out.String())
 		}
-		if e := decodeEntry(t, errOut); e.Level != "WARN" || e.Outcome != outcome {
+		raw := errOut.String()
+		for _, forbidden := range []string{"mallory", "203.0.113.42", "EvilUA", "invalid_password"} {
+			if strings.Contains(raw, forbidden) {
+				t.Fatalf("%s console entry leaked %q: %s", outcome, forbidden, raw)
+			}
+		}
+		e := decodeEntry(t, errOut)
+		if e.Level != "WARN" || e.Outcome != outcome || !store.IsIPHashToken(e.IPHash) {
 			t.Fatalf("%s entry %+v", outcome, e)
+		}
+		rows, _, err := s.DefaultOrg().ListAuditEvents(1, 0)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("rows=%d err=%v", len(rows), err)
+		}
+		if rows[0].IPAddress != e.IPHash || rows[0].UserAgent != "" {
+			t.Fatalf("db row ip=%q ua=%q, want ip=%q ua=\"\"", rows[0].IPAddress, rows[0].UserAgent, e.IPHash)
 		}
 	}
 }
@@ -145,21 +165,20 @@ func TestRecordUnserializableDetailsKeepsEvent(t *testing.T) {
 	}
 }
 
-// A committed row whose details a store rewrote into invalid JSON still gets a console copy,
-// marked rather than silently dropped.
-func TestCommittedMarksUnreadableDetails(t *testing.T) {
+// Committed on a nil or detached pending is a no-op, not a panic, and never emits details.
+func TestCommittedNilAndDetachedSafe(t *testing.T) {
 	var out bytes.Buffer
 	l := NewLogger(nil)
+	defer l.Close()
 	l.stdout = log.New(&out, "", 0)
 	p := l.Prepare("admin.group_deleted", "", "", "g1", "group", "", "", "success", nil)
 	p.Row.DetailsJSON = "{not json"
 	p.Committed()
 	e := decodeEntry(t, &out)
-	if e.Action != "admin.group_deleted" || e.Details["audit_detail_error"] == nil {
+	if e.Action != "admin.group_deleted" || e.TargetID != "g1" {
 		t.Fatalf("console entry %+v", e)
 	}
 
-	// Committed on a nil or detached pending is a no-op, not a panic.
 	var nilPending *Pending
 	nilPending.Committed()
 	(&Pending{Row: p.Row}).Committed()
@@ -169,6 +188,7 @@ func TestCommittedMarksUnreadableDetails(t *testing.T) {
 func TestRecordWithoutStoreIsConsoleOnly(t *testing.T) {
 	var out bytes.Buffer
 	l := NewLogger(nil)
+	defer l.Close()
 	l.stdout = log.New(&out, "", 0)
 	if err := l.Record("system.start", "", "", "", "", "", "", "success", nil); err != nil {
 		t.Fatal(err)

@@ -336,15 +336,6 @@ func TestStaffMFAResetApprovalNotifiesAllAdmins(t *testing.T) {
 	if err := db.EvaluateAlerts(time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	var orgName string
-	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	if err := raw.QueryRow(`SELECT name FROM orgs WHERE id=?`, customer.String()).Scan(&orgName); err != nil {
-		t.Fatal(err)
-	}
 	mailed := map[string]string{}
 	if _, err := db.DeliverAlerts(context.Background(), time.Now().UTC().Add(time.Second), func(to, subject, body string) error {
 		if strings.Contains(subject, "MFA reset approved") {
@@ -359,9 +350,14 @@ func TestStaffMFAResetApprovalNotifiesAllAdmins(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s was not mailed: %v", u.Username, mailed)
 		}
-		for _, name := range []string{requester.Username, approver.Username, victim.Username, orgName} {
-			if !strings.Contains(body, name) {
-				t.Fatalf("mail to %s does not name %q: %s", u.Username, name, body)
+		for _, id := range []string{requester.ID, approver.ID, victim.ID, customer.String()} {
+			if !strings.Contains(body, id) {
+				t.Fatalf("mail to %s does not include opaque id %q: %s", u.Username, id, body)
+			}
+		}
+		for _, pii := range []string{requester.Username, approver.Username, victim.Username} {
+			if strings.Contains(body, pii) {
+				t.Fatalf("mail to %s leaked username %q: %s", u.Username, pii, body)
 			}
 		}
 	}

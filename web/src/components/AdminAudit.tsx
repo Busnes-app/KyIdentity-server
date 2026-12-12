@@ -375,7 +375,7 @@ export const AdminAudit: React.FC = () => {
                         <td className="text-muted text-sm">
                           {e.targetType ? `${e.targetType}:${e.targetId}` : '—'}
                         </td>
-                        <td className="font-mono text-sm text-muted">{e.ipAddress}</td>
+                        <td className="font-mono text-sm text-muted">{e.ipAddress || '—'}</td>
                         <td>
                           {e.outcome === 'success' && (
                             <span className="ky-status" data-ky-status="success">

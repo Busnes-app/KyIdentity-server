@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/iphash"
 	"github.com/Busnes-app/ky-primitives/recoveryclient"
 
 	"github.com/Busnes-app/kyidentity-server/internal/api"
@@ -149,11 +150,15 @@ func main() {
 		log.Fatalf("Refusing to start: Twilio Email: %v", err)
 	}
 
+	ipHasher := iphash.New()
+	defer ipHasher.Close()
+
 	dbStore, err := openStore(cfg)
 	if err != nil {
 		log.Fatalf("Failed to initialize database store: %v", err)
 	}
 	defer dbStore.Close()
+	dbStore.SetIPHasher(ipHasher)
 	keyManager, err := loadSigningKeys(cfg)
 	if err != nil {
 		log.Fatalf("Failed to initialize JWT signing key manager: %v", err)
@@ -687,15 +692,15 @@ func bootstrapAdmin(dbStore *store.Store, username, email, via string) (string, 
 
 	existing, err := dbStore.GetUserByUsername(username)
 	if err != nil {
-		return "", store.OrgID{}, fmt.Errorf("failed to check for an existing %q account: %w", username, err)
+		return "", store.OrgID{}, fmt.Errorf("failed to check for an existing bootstrap account: %w", err)
 	}
 	if existing != nil && multi && existing.Role == "admin" {
 		staff, err := dbStore.IsStaffOrg(existing.Org())
 		if err != nil {
-			return "", store.OrgID{}, fmt.Errorf("failed to check staff org for %q: %w", username, err)
+			return "", store.OrgID{}, fmt.Errorf("failed to check staff org for bootstrap account: %w", err)
 		}
 		if !staff {
-			return "", store.OrgID{}, fmt.Errorf("account %q exists outside the staff org; bootstrap will not move it", username)
+			return "", store.OrgID{}, errors.New("bootstrap account exists outside the staff org; bootstrap will not move it")
 		}
 	}
 	switch {
@@ -704,7 +709,7 @@ func bootstrapAdmin(dbStore *store.Store, username, email, via string) (string, 
 	case existing != nil && existing.Role == "admin" && existing.Pending:
 		return issueBootstrapLink(dbStore, existing, via)
 	case existing != nil:
-		return "", store.OrgID{}, fmt.Errorf("account %q exists but is not an active administrator; bootstrap will not promote or re-enable it", username)
+		return "", store.OrgID{}, errors.New("bootstrap account exists but is not an active administrator; bootstrap will not promote or re-enable it")
 	}
 	if email == "" {
 		email = username + "@local.kysecurity"
@@ -719,8 +724,8 @@ func bootstrapAdmin(dbStore *store.Store, username, email, via string) (string, 
 	}
 	admin := &store.User{ID: uuid.New().String(), Username: username, DisplayName: "Administrator", Email: email,
 		Role: "admin", Status: "disabled", Pending: true}
-	event := audit.NewLogger(dbStore).Prepare("admin.user_created", "", "bootstrap", admin.ID, "user", "", via, "success",
-		map[string]any{"username": admin.Username, "role": admin.Role, "pending": true})
+	event := audit.NewLogger(dbStore).Prepare("admin.user_created", "bootstrap", "", admin.ID, "user", "", via, "success",
+		map[string]any{"userId": admin.ID, "role": admin.Role, "pending": true})
 	if err := targetOrg.CreateBootstrapAdmin(admin, event.Row); err != nil {
 		// Two first starts on one database both see no administrator; the name is unique,
 		// so one insert fails. Only the winner issues and writes a link: a second link
@@ -735,7 +740,7 @@ func bootstrapAdmin(dbStore *store.Store, username, email, via string) (string, 
 }
 
 func issueBootstrapLink(dbStore *store.Store, admin *store.User, via string) (string, store.OrgID, error) {
-	event := audit.NewLogger(dbStore).Prepare("admin.account_link_issued", "", "bootstrap", admin.ID, "user", "", via, "success",
+	event := audit.NewLogger(dbStore).Prepare("admin.account_link_issued", "bootstrap", "", admin.ID, "user", "", via, "success",
 		map[string]any{"kind": "activation", "delivery": "manual"})
 	raw, err := dbStore.Org(admin.Org()).IssueAccountToken(admin.ID, "activation", "manual", bootstrapLinkTTL, event.Row)
 	if err != nil {
@@ -1211,7 +1216,8 @@ func restoreCommand(args []string, stdin io.Reader, stdout, stderr io.Writer, pr
 // leaves Postgres unchanged and the directory as a SQLite restore would leave it.
 func restoreIntoPostgres(databaseURL, target, capsulePath, digest string, replace bool, stdout io.Writer) error {
 	dbPath := filepath.Join(target, "data", "kyidentity.db")
-	event := restoredEvent(audit.NewLogger(nil), restoreMarker{Capsule: filepath.Base(capsulePath), Digest: digest, RestoredAt: time.Now().UTC()})
+	restoreLogger := audit.NewLoggerWithHasher(nil, nil)
+	event := restoredEvent(restoreLogger, restoreMarker{Capsule: filepath.Base(capsulePath), Digest: digest, RestoredAt: time.Now().UTC()})
 	res, err := store.ImportSQLite(databaseURL, dbPath, store.ImportOptions{Replace: replace, Restored: event.Row})
 	if err != nil {
 		return fmt.Errorf("loading the capsule's database into Postgres at %s failed; the database is unchanged: %w", pgdialect.Describe(databaseURL), err)

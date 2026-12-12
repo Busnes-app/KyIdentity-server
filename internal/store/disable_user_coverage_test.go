@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,7 +28,7 @@ func disableAudit() *AuditEvent {
 // row names the target and the guard in the same transaction.
 func TestDisableUserByNameDisablesAndAudits(t *testing.T) {
 	t.Parallel()
-	s, u, _ := disableFixture(t)
+	s, u, g := disableFixture(t)
 	audit := disableAudit()
 	changed, err := s.DisableUserByName("ADA", "Guard", audit)
 	if err != nil || !changed {
@@ -40,8 +41,9 @@ func TestDisableUserByNameDisablesAndAudits(t *testing.T) {
 	if count(t, s, `SELECT COUNT(*) FROM sessions WHERE user_id=?`, u.ID) != 0 {
 		t.Fatal("disabled account kept its session")
 	}
-	if audit.TargetID != u.ID || count(t, s, `SELECT COUNT(*) FROM audit_events WHERE id='disable-audit' AND target_id=? AND details_json LIKE '%"guard":"Guard"%'`, u.ID) != 1 {
-		t.Fatalf("audit row missing or incomplete: %+v", audit)
+	var details string
+	if err := s.db.QueryRow(`SELECT details_json FROM audit_events WHERE id='disable-audit' AND target_id=?`, u.ID).Scan(&details); err != nil || audit.TargetID != u.ID || !strings.Contains(details, `"guardUserId":"`+g.ID+`"`) || strings.Contains(details, `"Guard"`) || strings.Contains(details, `"ADA"`) {
+		t.Fatalf("audit row missing or incomplete: %+v (%v)", audit, err)
 	}
 	// A second run has nothing left to revoke: false, no new audit row.
 	before := auditCount(t, s)

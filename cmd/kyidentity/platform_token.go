@@ -53,7 +53,7 @@ func platformToken(cfg *config.Config, action, name, scopes string, days int, id
 		return fmt.Errorf("failed to open the database: %w", err)
 	}
 	defer s.Close()
-	audit := &store.AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-cli", IPAddress: "container-local", UserAgent: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
+	audit := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
 	enc := json.NewEncoder(out)
 	switch action {
 	case "create":
@@ -120,8 +120,8 @@ func platformEventsSecret(cfg *config.Config, in io.Reader, out io.Writer) error
 		return fmt.Errorf("failed to open the database: %w", err)
 	}
 	defer s.Close()
-	audit := &store.AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-cli", Action: "platform.events_secret_set", TargetType: "settings",
-		TargetID: store.PlatformEventsSecretSetting, IPAddress: "container-local", UserAgent: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
+	audit := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "platform.events_secret_set", TargetType: "settings",
+		TargetID: store.PlatformEventsSecretSetting, Outcome: "success", CreatedAt: time.Now().UTC()}
 	if err := s.SetPlatformEventsSecret(strings.TrimSpace(string(b)), cfg.EncryptionKey, audit); err != nil {
 		return err
 	}

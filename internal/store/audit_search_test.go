@@ -10,6 +10,12 @@ import (
 
 func seedAudit(t *testing.T, s *Store, n int, at time.Time, spread bool) {
 	t.Helper()
+	for i := 0; i < 7; i++ {
+		u := &User{ID: "actor" + itoa(i), Username: "user" + itoa(i), DisplayName: "User " + itoa(i), Email: "user" + itoa(i) + "@audit.test", PasswordHash: "h", Role: "user", Status: "active"}
+		if err := s.DefaultOrg().CreateUser(u); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		t.Fatal(err)

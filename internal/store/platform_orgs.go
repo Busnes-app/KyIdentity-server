@@ -128,9 +128,10 @@ func (p *PlatformStore) platformWrite(ctx context.Context, org, tokenID, key, ha
 // RecordPlatformAudit writes a platform API audit row in the org's log when org names a
 // live customer org, else as a platform row.
 func (p *PlatformStore) RecordPlatformAudit(org string, e *AuditEvent) error {
+	p.s.prepareAuditForWrite(e)
 	_, err := p.s.atomicDB().Exec(`INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at)
  VALUES((SELECT id FROM orgs WHERE id=? AND kind='`+customerKind+`' AND status<>'deleted'),?,?,?,?,?,?,?,?,?,?,?)`,
-		org, e.ID, e.ActorID, e.ActorUsername, e.Action, e.TargetID, e.TargetType, e.IPAddress, e.UserAgent, e.Outcome, e.DetailsJSON, e.CreatedAt)
+		org, e.ID, e.ActorID, "", e.Action, e.TargetID, e.TargetType, storedAuditIP(e.Outcome, e.IPAddress), "", e.Outcome, e.DetailsJSON, e.CreatedAt)
 	return err
 }
 

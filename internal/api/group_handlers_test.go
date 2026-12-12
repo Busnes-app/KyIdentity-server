@@ -120,16 +120,12 @@ func TestGroupAdminAPI(t *testing.T) {
 			}
 			switch e.Action {
 			case "admin.group_deleted":
-				if details["name"] != "Renamed" {
-					t.Errorf("deleted group name missing: %v", details)
+				if details["groupId"] != response.Group.ID || details["name"] != "" {
+					t.Errorf("deleted group audit should carry opaque groupId only: %v", details)
 				}
 			case "admin.group_member_added", "admin.group_member_removed":
-				want := "Operations"
-				if e.Action == "admin.group_member_removed" {
-					want = "Renamed"
-				}
-				if details["userId"] != user.ID || details["username"] != user.Username || details["groupName"] != want {
-					t.Errorf("membership identifiers missing: %v", details)
+				if details["userId"] != user.ID || details["groupId"] != response.Group.ID || details["username"] != "" || details["groupName"] != "" {
+					t.Errorf("membership audit should carry opaque IDs only: %v", details)
 				}
 			}
 		}

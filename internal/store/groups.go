@@ -110,11 +110,10 @@ func (o *OrgStore) DeleteGroupForSession(id, sessionID string, audit *AuditEvent
 		return err
 	}
 	defer tx.Rollback()
-	name, err := deleteGroupTx(tx, o.org, id, sessionID)
-	if err != nil {
+	if _, err := deleteGroupTx(tx, o.org, id, sessionID); err != nil {
 		return err
 	}
-	setGroupAuditDetails(audit, map[string]string{"name": name})
+	setGroupAuditDetails(audit, map[string]string{"groupId": id})
 	if err = recordAuditInOrgTx(tx, o.org, audit); err != nil {
 		return err
 	}
@@ -221,11 +220,10 @@ func (o *OrgStore) setGroupMembership(groupID, userID string, member bool, expir
 		return err
 	}
 	defer tx.Rollback()
-	groupName, username, err := setGroupMembershipTx(tx, o.org, groupID, userID, member, expiresAt, sessionID)
-	if err != nil {
+	if _, _, err := setGroupMembershipTx(tx, o.org, groupID, userID, member, expiresAt, sessionID); err != nil {
 		return err
 	}
-	setGroupAuditDetails(audit, map[string]string{"userId": userID, "username": username, "groupName": groupName})
+	setGroupAuditDetails(audit, map[string]string{"userId": userID, "groupId": groupID})
 	if err = recordAuditInOrgTx(tx, o.org, audit); err != nil {
 		return err
 	}

@@ -63,7 +63,7 @@ export function DeviceApproval({ user }: { user: User }) {
       <dl className="connection-details">
         <dt>App</dt><dd>{step.view.clientName}</dd>
         <dt>Client ID</dt><dd><code className="cell-id">{step.view.clientId}</code></dd>
-        <dt>Requested from</dt><dd><code>{step.view.ipAddress || 'unknown address'}</code></dd>
+        {step.view.ipAddress && <><dt>Requested from</dt><dd><code>{step.view.ipAddress}</code></dd></>}
         <dt>Requested at</dt><dd>{new Date(step.view.createdAt).toLocaleString()}</dd>
       </dl>
       <div className="action-buttons-wrap">

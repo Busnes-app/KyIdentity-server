@@ -27,16 +27,23 @@ func TestAuditSearchAndExport(t *testing.T) {
 	if err := db.DefaultOrg().SetDelegations(auditor.ID, store.Delegations{Auditor: true}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Seed three events, one with a formula-shaped actor name and a secret-shaped detail.
+	formulaUser := &store.User{
+		ID: "formula-actor-id", Username: "=cmd|' /C calc'!A0", DisplayName: "Formula",
+		Email: "formula@test.invalid", PasswordHash: "h", Role: "user", Status: "active",
+	}
+	if err := db.DefaultOrg().CreateUser(formulaUser); err != nil {
+		t.Fatal(err)
+	}
+	// Seed three events, one with a formula-shaped live actor name and a secret-shaped detail.
 	for _, e := range []struct {
-		action, actor, outcome string
-		details                map[string]any
+		action, actorID, outcome string
+		details                  map[string]any
 	}{
-		{"oauth.authorize", "=cmd|' /C calc'!A0", "denied", map[string]any{"reason": "not_assigned", "refreshToken": "abc"}},
-		{"admin.user_updated", "root", "success", map[string]any{"endsAt": nil}},
-		{"scim.user_replaced", "connector", "failure", nil},
+		{"oauth.authorize", formulaUser.ID, "denied", map[string]any{"reason": "not_assigned", "refreshToken": "abc"}},
+		{"admin.user_updated", auditor.ID, "success", map[string]any{"endsAt": nil}},
+		{"scim.user_replaced", "", "failure", nil},
 	} {
-		if err := srv.audit.Record(e.action, "", e.actor, "t1", "user", "::1", "ua", e.outcome, e.details); err != nil {
+		if err := srv.audit.Record(e.action, e.actorID, "", "t1", "user", "::1", "ua", e.outcome, e.details); err != nil {
 			t.Fatal(err)
 		}
 	}

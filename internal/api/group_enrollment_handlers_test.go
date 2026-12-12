@@ -85,7 +85,7 @@ func TestGroupEnrollmentAdminAndRestrictedAccess(t *testing.T) {
 	}
 	success, denied := false, false
 	for _, e := range events {
-		if e.Action == "admin.mfa_enrollment_policy_changed" && e.Outcome == "success" && strings.Contains(e.DetailsJSON, `"groupName":"a"`) {
+		if e.Action == "admin.mfa_enrollment_policy_changed" && e.Outcome == "success" && strings.Contains(e.DetailsJSON, `"groupId":"a"`) && !strings.Contains(e.DetailsJSON, `"groupName"`) {
 			success = true
 		}
 		if e.Action == "admin.group_member_added" && e.Outcome == "denied" && strings.Contains(e.DetailsJSON, "conflicting_mfa_policies") {

@@ -54,13 +54,15 @@ func (s *Store) DisableUserByName(username, guard string, audit *AuditEvent) (bo
 			}
 			return false, err
 		}
+		var guardID string
+		_ = tx.QueryRow(`SELECT id FROM users WHERE org_id=? AND username=? AND id<>?`, u.Org().String(), guard, u.ID).Scan(&guardID)
 		u.Status = "disabled"
 		if u.SourceConnectorID != "" {
 			// As in the admin UI: a local disable is an override the upstream cannot lift.
 			u.LocallyDisabled = true
 		}
 		if audit != nil {
-			details, err := json.Marshal(map[string]any{"username": u.Username, "role": u.Role, "status": "disabled", "accessRevoked": true, "roleChanged": false, "guard": guard, "via": "cli"})
+			details, err := json.Marshal(map[string]any{"userId": u.ID, "role": u.Role, "status": "disabled", "accessRevoked": true, "roleChanged": false, "guardUserId": guardID, "via": "cli"})
 			if err != nil {
 				return false, err
 			}

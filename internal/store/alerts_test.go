@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/iphash"
 	"github.com/google/uuid"
 )
 
@@ -99,8 +100,8 @@ func TestAlertRulesFromAuditEvents(t *testing.T) {
 			t.Fatal("details leaked into the alert text", a)
 		}
 	}
-	if got["recovery_use/"+u.ID].Summary == "" || !strings.Contains(got["recovery_use/"+u.ID].Summary, "target") {
-		t.Fatal("summary should name the account", got["recovery_use/"+u.ID])
+	if got["recovery_use/"+u.ID].Summary == "" || !strings.Contains(got["recovery_use/"+u.ID].Summary, u.ID) || strings.Contains(got["recovery_use/"+u.ID].Summary, "target") {
+		t.Fatal("summary should reference opaque user ID without username", got["recovery_use/"+u.ID])
 	}
 	var queued int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM alert_queue`).Scan(&queued); err != nil || queued != 0 {
@@ -153,7 +154,7 @@ func TestLoginFailureThreshold(t *testing.T) {
 	fail(alice)
 	evaluate(t, s)
 	got := openAlerts(t, s)
-	if a, ok := got["login_failures/"+alice.ID]; !ok || a.Count != 3 || len(got) != 1 || !strings.Contains(a.Title, "alice") {
+	if a, ok := got["login_failures/"+alice.ID]; !ok || a.Count != 3 || len(got) != 1 || !strings.Contains(a.Title, alice.ID) || strings.Contains(a.Title+a.Summary, "alice") {
 		t.Fatalf("threshold alert %+v", got)
 	}
 	fail(alice)
@@ -173,12 +174,13 @@ func TestLoginFailureThreshold(t *testing.T) {
 	unknown("203.0.113.5", "other-name")
 	evaluate(t, s)
 	got = openAlerts(t, s)
-	if a := got["login_failures/203.0.113.5"]; a.Count != 3 || len(got) != 2 {
-		t.Fatalf("source-keyed alert %+v", got)
+	ipHash := s.HashIP("203.0.113.5")
+	if a := got["login_failures/"+ipHash]; a.Count != 3 || len(got) != 2 || !IsIPHashToken(a.Key) {
+		t.Fatalf("source-keyed alert %+v (want key %q)", got, ipHash)
 	}
 	for k, a := range got {
-		if strings.ContainsAny(a.Title+a.Summary+a.Key, "\r\n") || strings.Contains(a.Title+a.Summary, "evil") {
-			t.Fatal("attacker-chosen name in alert text", k, a)
+		if strings.ContainsAny(a.Title+a.Summary+a.Key, "\r\n") || strings.Contains(a.Title+a.Summary+a.Key, "evil") || strings.Contains(a.Title+a.Summary+a.Key, "203.0.113.5") {
+			t.Fatal("attacker-chosen name or raw IP in alert text", k, a)
 		}
 	}
 }
@@ -548,7 +550,7 @@ func TestAlertDeliveriesRetryAndRecheckRecipients(t *testing.T) {
 		t.Fatalf("after retry: %+v", a.Delivery)
 	}
 	last := sent[len(sent)-1]
-	if !strings.HasPrefix(last, admin.Email+"|") || !strings.Contains(last, "victim") || strings.Contains(last, "RECOVERY-CODE-VALUE") {
+	if !strings.HasPrefix(last, admin.Email+"|") || !strings.Contains(last, u.ID) || strings.Contains(last, "victim") || strings.Contains(last, "RECOVERY-CODE-VALUE") {
 		t.Fatal("mail content", last)
 	}
 	if err := s.DefaultOrg().AcknowledgeAlert(a.ID, admin.ID, nil); err != nil {
@@ -632,10 +634,13 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	i := slices.IndexFunc(migrations, func(m migration) bool { return m.name == "org_id_required" })
 	migrations = saved[:i]
 	path := filepath.Join(t.TempDir(), "previous.db")
+	sharedHasher := iphash.New()
+	defer sharedHasher.Close()
 	s, err := New(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.SetIPHasher(sharedHasher)
 	// Today's store code reads users.mailbox_address (version 12) and writes admin_since
 	// (version 23); the upgrade keeps them.
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN mailbox_address TEXT`); err != nil {
@@ -704,6 +709,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 		t.Fatal("upgrade:", err)
 	}
 	defer s.Close()
+	s.SetIPHasher(sharedHasher)
 	auditedFrom(t, s, "203.0.113.9", "auth.login", "", "", "", "failure", "")
 	audited(t, s, "admin.mail_configured", "kyidentity-cli", "", "", "success", "")
 	// An administrator's change is in the default org's audit; its alert is still the platform's.

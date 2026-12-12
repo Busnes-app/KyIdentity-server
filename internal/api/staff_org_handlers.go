@@ -89,7 +89,11 @@ func (h *AdminHandler) AuditByActor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := GetUserFromContext(r.Context())
-	details, _ := json.Marshal(map[string]any{"actor": f.Actor, "offset": f.Offset, "returned": len(events)})
+	auditDetails := map[string]any{"offset": f.Offset, "returned": len(events)}
+	if uuid.Validate(f.Actor) == nil {
+		auditDetails["actorId"] = f.Actor
+	}
+	details, _ := json.Marshal(auditDetails)
 	if err := h.store.Platform().RecordPlatformAudit("", &store.AuditEvent{ID: uuid.NewString(), ActorID: u.ID, ActorUsername: u.Username, Action: "staff.audit_read", TargetType: "audit", Outcome: "success", IPAddress: h.middleware.ClientIP(r), UserAgent: r.UserAgent(), DetailsJSON: string(details), CreatedAt: time.Now().UTC()}); err != nil {
 		stepUpInternalError(w)
 		return

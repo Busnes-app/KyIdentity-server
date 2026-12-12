@@ -168,7 +168,7 @@ func staffCustomerOrg(r *http.Request) bool {
 }
 
 func staffReadDetails(r *http.Request) string {
-	details, _ := json.Marshal(map[string]string{"route": r.Method + " " + r.Pattern, "path": r.URL.Path})
+	details, _ := json.Marshal(map[string]string{"route": r.Method + " " + r.Pattern})
 	return string(details)
 }
 

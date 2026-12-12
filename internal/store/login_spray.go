@@ -80,7 +80,7 @@ func (s *Store) evaluateSpray(now time.Time, settings AlertSettings) error {
 	since := now.Add(-time.Duration(settings.LoginSprayWindowSeconds) * time.Second)
 	var n int
 	if err := s.rdb.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM audit_events WHERE action='auth.login' AND outcome<>'success' AND created_at>?
- GROUP BY COALESCE(NULLIF(target_id,''), 'name:' || LOWER(COALESCE(actor_username,''))) HAVING COUNT(*)<?) few`, since, settings.LoginFailureThreshold).Scan(&n); err != nil {
+ GROUP BY COALESCE(NULLIF(target_id,''), NULLIF(ip_address,''), id) HAVING COUNT(*)<?) few`, since, settings.LoginFailureThreshold).Scan(&n); err != nil {
 		return err
 	}
 	if n < settings.LoginSprayAccounts {

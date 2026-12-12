@@ -411,7 +411,7 @@ func directoryAudit(action, userID, systemID string, seq int64, reason string) *
 	if reason != "" {
 		details = fmt.Sprintf(`{"systemId":%q,"seq":%d,"reason":%q}`, systemID, seq, reason)
 	}
-	return &AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-dc-agent", Action: action, TargetID: userID, TargetType: "user", Outcome: "success", DetailsJSON: details}
+	return &AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-dc-agent", Action: action, TargetID: userID, TargetType: "user", Outcome: "success", DetailsJSON: details}
 }
 
 // ADPasswordReasons are the only reasons an agent may report.

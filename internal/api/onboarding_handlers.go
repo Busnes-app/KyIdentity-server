@@ -104,7 +104,7 @@ func (h *OnboardingHandler) issue(r *http.Request, actor *store.User, u *store.U
 		return out, nil
 	}
 	if err := settings.Send(recipient, h.subject(kind), h.body(u, kind, raw)); err != nil {
-		h.audit.Observe("admin.account_link_delivery", actor.ID, actor.Username, u.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"kind": kind, "error": err.Error()})
+		h.audit.Observe("admin.account_link_delivery", actor.ID, "", u.ID, "user", h.middleware.ClientIP(r), "", "failure", map[string]any{"kind": kind, "reason": mail.SafeError(err)})
 		return nil, errMailFailed
 	}
 	return out, nil
@@ -231,7 +231,7 @@ func (h *OnboardingHandler) forgot(id, ip, ua string) {
 	}
 	pending.Committed()
 	if err := settings.Send(u.Email, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
-		h.audit.Observe("auth.password_reset_delivery", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
+		h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
 	}
 }
 
@@ -272,7 +272,7 @@ func (h *OnboardingHandler) ResendActivation(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if err := settings.Send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
-			h.audit.Observe("account.activation_delivery", inv.UserID, "", inv.UserID, "user", ip, ua, "failure", map[string]any{"error": err.Error()})
+			h.audit.Observe("account.activation_delivery", inv.UserID, "", inv.UserID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
 		}
 	})
 }
@@ -441,11 +441,11 @@ func (h *OnboardingHandler) TestMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = settings.Send(admin.Email, "KySignOn mail test", "This message confirms that KySignOn can send mail.\r\n")
-	outcome, details := "success", map[string]any{"to": admin.Email}
+	outcome, details := "success", map[string]any{"recipientUserId": admin.ID}
 	if err != nil {
-		outcome, details["error"] = "failure", err.Error()
+		outcome, details["reason"] = "failure", mail.SafeError(err)
 	}
-	h.audit.Observe("admin.mail_tested", admin.ID, admin.Username, "mail", "settings", h.middleware.ClientIP(r), r.UserAgent(), outcome, details)
+	h.audit.Observe("admin.mail_tested", admin.ID, "", "mail", "settings", h.middleware.ClientIP(r), "", outcome, details)
 	if err != nil {
 		// The relay's own refusal is what the administrator needs to fix it.
 		writeAPIError(w, http.StatusBadGateway, "mail_failed", err.Error())

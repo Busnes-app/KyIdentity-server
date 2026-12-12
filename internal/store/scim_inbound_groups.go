@@ -373,11 +373,10 @@ func (s *Store) DeleteUpstreamGroup(connectorID, id string, expect *time.Time, a
 		if err != nil {
 			return err
 		}
-		name, err := deleteGroupTx(tx, org, id, "")
-		if err != nil {
+		if _, err := deleteGroupTx(tx, org, id, ""); err != nil {
 			return err
 		}
-		setGroupAuditDetails(audit, map[string]string{"name": name})
+		setGroupAuditDetails(audit, map[string]string{"groupId": id})
 		return nil
 	})
 }

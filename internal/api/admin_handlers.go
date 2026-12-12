@@ -129,9 +129,9 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		Pending:     true,
 	}
 	created := h.audit.Prepare("admin.user_created", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{
-		"username": user.Username,
-		"role":     user.Role,
-		"pending":  user.Pending,
+		"userId":  user.ID,
+		"role":    user.Role,
+		"pending": user.Pending,
 	})
 	if err := h.syncEngine.CreateUserAndQueueSyncEvents(orgStore(r), user, created.Row); err != nil {
 		if errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse) {
@@ -239,7 +239,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		demoted := wasAdmin && user.Role != "admin"
 		revokeAccess := (wasActive && user.Status == "disabled") || demoted
 		details, _ := json.Marshal(map[string]any{
-			"username":      user.Username,
+			"userId":        user.ID,
 			"role":          user.Role,
 			"status":        user.Status,
 			"endsAt":        user.EndsAt,
@@ -310,7 +310,7 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 	// event all commit together or not at all. Discarding these errors and reporting success
 	// anyway told the admin — and the audit trail — that an account was locked down while the
 	// attacker was still holding a live session.
-	details := map[string]any{"username": user.Username}
+	details := map[string]any{"userId": user.ID}
 	requester := ""
 	if staffCustomerOrg(r) {
 		// D14: staff reset a customer's MFA only with a second staff administrator, so one
@@ -343,15 +343,15 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, store.ErrApproverNotEligible) {
-		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"username": user.Username, "requested_by": requester, "reason": "approver_not_eligible"})
+		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"userId": user.ID, "requested_by": requester, "reason": "approver_not_eligible"})
 		writeAPIError(w, http.StatusForbidden, "approver_not_eligible", "To approve, you need a passkey you enrolled yourself and have signed in with, and both it and your administrator role must be at least 72 hours old.")
 		return
 	}
 	if err != nil {
 		log.Printf("MFA reset for user %s failed: %v", user.ID, err)
 		h.audit.Observe("admin.user_mfa_reset", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{
-			"username": user.Username,
-			"error":    err.Error(),
+			"userId": user.ID,
+			"reason": "mfa_reset_failed",
 		})
 		http.Error(w, `{"error":"internal_error","error_description":"MFA reset failed; nothing was changed"}`, http.StatusInternalServerError)
 		return
@@ -366,7 +366,7 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 // requestMFAReset records admin's request to reset a customer's MFA, for a second staff
 // administrator to approve, and answers 202.
 func (h *AdminHandler) requestMFAReset(w http.ResponseWriter, r *http.Request, admin, user *store.User) {
-	requested := h.audit.Prepare("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"username": user.Username})
+	requested := h.audit.Prepare("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"userId": user.ID})
 	if _, err := orgStore(r).RequestMFAReset(user.ID, admin.ID, requested.Row); err != nil {
 		if errors.Is(err, store.ErrRequesterNotEligible) {
 			h.audit.Observe("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "requester_not_eligible"})
@@ -420,7 +420,7 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	deleted := h.audit.Prepare("admin.user_deleted", admin.ID, admin.Username, userID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{
-		"username": user.Username,
+		"userId": user.ID,
 	})
 	if err := h.syncEngine.DeleteUserAndQueueSyncEvents(orgStore(r), userID, deleted.Row); err != nil {
 		if errors.Is(err, store.ErrLastActiveAdmin) {
