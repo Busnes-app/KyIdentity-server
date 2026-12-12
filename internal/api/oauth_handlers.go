@@ -237,7 +237,7 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 		h.beginInteraction(w, r, q)
 		return
 	}
-	if keyringPK != "" {
+	if keyringPK != "" && (user.Role == "user" || h.multiTenant && clientID == "kycalendar") {
 		due, err := h.keyringHandoffDue(orgStore(r), store.KeyringSession{UserID: user.ID, SessionID: session.ID}, clientID)
 		if errors.Is(err, store.ErrAppAccessDenied) {
 			h.denyAccess(w, r, user, clientID, redirectURI, state)

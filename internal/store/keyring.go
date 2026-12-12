@@ -132,27 +132,46 @@ type KeyringGrant struct {
 	Operation string
 }
 
-const keyringMemberFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
+const keyringAccountFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
  JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access m ON m.id=s.id AND m.allowed
- WHERE u.role='user' AND u.status='active' AND NOT u.pending
+ WHERE u.status='active' AND NOT u.pending
  AND NOT u.password_change_required AND (u.ends_at IS NULL OR u.ends_at>unixepoch())
  AND o.kind IN ('default','customer')`
 
-const keyringMemberSQL = keyringMemberFrom + ` AND u.org_id=? AND u.id=? AND s.expires_at>?`
-
+const keyringBinding = ` AND u.org_id=? AND u.id=? AND s.expires_at>?`
 const activeKeyringSession = ` AND o.status='active' AND NOT s.export_only`
-const keyringPrincipalSQL = keyringMemberSQL + activeKeyringSession
 
-// keyringReaderSQL also admits an export-only session, for reads only: its handoff page
-// unwraps an existing key and writes nothing (Vault keyring design §5.4).
-var keyringReaderSQL = keyringMemberSQL + ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+// Bearer and account-holder tokens remain restricted to ordinary users.
+const keyringPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + activeKeyringSession
+
+// Only hosted Calendar grants its dedicated admins a browser keyring. Include
+// current app access and the same role assignments used to mint the ID token.
+var calendarAdminSQL = `u.role='admin' AND ` + orgEnrollmentEnabled + activeKeyringSession + `
+ AND s.factor_authenticated_at IS NOT NULL AND s.factor_method IN ('totp','push','webauthn')
+ AND EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry app ON app.id=e.app_id
+ JOIN oauth_clients c ON c.id=app.client_id JOIN app_roles r ON r.app_id=app.id
+ WHERE e.user_id=u.id AND c.id='kycalendar' AND c.enabled AND r.name='kycalendar.admin'
+ AND (` + appRoleHeldBy("u.id") + `))`
+
+var browserKeyringFrom = keyringAccountFrom + ` AND (u.role='user' OR (` + calendarAdminSQL + `))`
+var browserKeyringWriter = browserKeyringFrom + keyringBinding + activeKeyringSession
+var browserKeyringReader = browserKeyringFrom + keyringBinding + ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+
+// Calendar excludes hosted export sessions. Other apps keep their member-only
+// read policy, including delivery of an existing key to an export session.
+func keyringAppScope(client string) string {
+	if client == "kycalendar" {
+		return ` AND (NOT ` + orgEnrollmentEnabled + ` OR NOT s.export_only)`
+	}
+	return ` AND u.role='user'`
+}
 
 func (o *OrgStore) keyringTx(p KeyringSession, grant *KeyringGrant, audit *AuditEvent, run func(*sql.Tx, time.Time) error) error {
-	return o.keyringTxAs(keyringPrincipalSQL, p, grant, audit, run)
+	return o.keyringTxAs(browserKeyringWriter, p, grant, audit, run)
 }
 
 func (o *OrgStore) keyringReadTx(p KeyringSession, run func(*sql.Tx, time.Time) error) error {
-	return o.keyringTxAs(keyringReaderSQL, p, nil, nil, run)
+	return o.keyringTxAs(browserKeyringReader, p, nil, nil, run)
 }
 
 func (o *OrgStore) keyringTxAs(principal string, p KeyringSession, grant *KeyringGrant, audit *AuditEvent, run func(*sql.Tx, time.Time) error) error {
@@ -325,7 +344,7 @@ func keyringAppKeyTx(tx *sql.Tx, org, user, client string) (KeyringAppKey, error
 
 func (o *OrgStore) KeyringAppKey(p KeyringSession, client string) (KeyringAppKey, error) {
 	var out KeyringAppKey
-	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
+	err := o.keyringTxAs(browserKeyringReader+keyringAppScope(client), p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
 		if err := keyringCheckApp(tx, p.UserID, client); err != nil {
 			return err
 		}
@@ -372,7 +391,7 @@ func (o *OrgStore) KeyringAppKeyForToken(user, client, jti string) (KeyringAppKe
 // PutKeyringAppKey advances one app's version, even for revocation (empty sealed).
 // A revoked row keeps its version so an older writer cannot recreate it.
 func (o *OrgStore) PutKeyringAppKey(p KeyringSession, ring, client string, key KeyringAppKey, grant KeyringGrant, audit *AuditEvent) error {
-	return o.keyringTx(p, &grant, audit, func(tx *sql.Tx, _ time.Time) error {
+	return o.keyringTxAs(browserKeyringWriter+keyringAppScope(client), p, &grant, audit, func(tx *sql.Tx, _ time.Time) error {
 		if err := o.keyringVersionTx(tx, p.UserID, ring); err != nil {
 			return err
 		}

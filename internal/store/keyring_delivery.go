@@ -6,14 +6,16 @@ import (
 	"time"
 )
 
-// Hosted Calendar handoffs require an ordinary member browser even when an
-// export-only session has an existing app key. Reuse the keyring principal at
+// Hosted Calendar requires an eligible member or dedicated admin browser. An
+// export-only session is excluded even with an existing key. Recheck eligibility at
 // the browser boundary and in the code and token transactions.
-const calendarMemberSQL = `SELECT 1` + keyringMemberFrom + activeKeyringSession + ` AND s.workstation_client_id IS NULL`
+var calendarBrowserSQL = `SELECT 1` + browserKeyringFrom + activeKeyringSession + ` AND s.workstation_client_id IS NULL`
 
-func (s *Store) CalendarKeyringMember(sessionID string) (bool, error) {
+var sessionKeyringEligibleSQL = `EXISTS(` + calendarBrowserSQL + ` AND s.id=? AND s.expires_at>?)`
+
+func (s *Store) KeyringEligible(sessionID string) (bool, error) {
 	var allowed bool
-	err := s.db.QueryRow(`SELECT EXISTS(`+calendarMemberSQL+` AND s.id=? AND s.expires_at>?)`, sessionID, time.Now().UTC()).Scan(&allowed)
+	err := s.rdb.QueryRow(`SELECT `+sessionKeyringEligibleSQL, sessionID, time.Now().UTC()).Scan(&allowed)
 	return allowed, err
 }
 
@@ -94,7 +96,7 @@ func ignoreStepUp(err error) error {
 // key or a revoked slot.
 func (o *OrgStore) KeyringHandoffClaim(p KeyringSession, client string, delivered bool) (KeyringClaim, error) {
 	c := KeyringClaim{Handoff: true, Delivered: delivered}
-	err := o.keyringReadTx(p, func(tx *sql.Tx, _ time.Time) error {
+	err := o.keyringTxAs(browserKeyringReader+keyringAppScope(client), p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
 		err := tx.QueryRow(`SELECT version FROM keyrings WHERE org_id=? AND user_id=?`, o.org, p.UserID).Scan(&c.Version)
 		if err != nil && err != sql.ErrNoRows {
 			return err
@@ -114,7 +116,7 @@ func (o *OrgStore) KeyringHandoffClaim(p KeyringSession, client string, delivere
 // un-revokes: an existing row, even a revoked one, is ErrKeyringConflict. A step-up
 // grant is spent in the same transaction, so a conflict leaves it unspent.
 func (o *OrgStore) ProvisionKeyringAppKey(p KeyringSession, ring, client, sealed string, grant *KeyringGrant, audit *AuditEvent) error {
-	return o.keyringTx(p, grant, audit, func(tx *sql.Tx, _ time.Time) error {
+	return o.keyringTxAs(browserKeyringWriter+keyringAppScope(client), p, grant, audit, func(tx *sql.Tx, _ time.Time) error {
 		if err := o.keyringVersionTx(tx, p.UserID, ring); err != nil {
 			return err
 		}

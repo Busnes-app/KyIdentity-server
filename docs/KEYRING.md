@@ -142,8 +142,14 @@ catalog supplies this registration during installer setup. For an existing clien
 verify its registered URI against the configured Calendar origin. Enable Calendar
 for the customer organization and grant the member application access. Its keyring
 handoff uses the same client ID, callback and PKCE code exchange as sign-in.
-Hosted Calendar key delivery requires an active ordinary member browser session
-in a customer or default organization. KyIdentity checks membership again when
+Hosted Calendar key delivery requires an active member browser session in a
+customer or default organization. A dedicated administrator in either organization
+can also use this handoff after MFA when the account has effective Calendar access
+and the exact `kycalendar.admin` role, assigned directly or through a live group.
+The administrator sets up the root and Emergency Kit on first use. Settings
+shows **Suite keyring** while the session is eligible. Its only app slot is
+`kycalendar`. The same device evidence or single-use step-up required for
+members is required to attest delivery. KyIdentity rechecks eligibility when
 completing the handoff and issuing tokens. Export-only access to other apps
 continues under each app's existing handoff policy.
 Registration alone does not enable the hosted Calendar web client.
@@ -168,12 +174,13 @@ to the app or plaintext keys to the server.
    `interaction_required`; duplicate or invalid values return `invalid_request`.
 2. After normal authentication, MFA enrollment, password-change and
    `effective_app_access` checks succeed, KyIdentity checks whether the account
-   is eligible for a suite keyring. Administrators, staff and workstation
-   sessions bypass the handoff silently and receive a normal OAuth code
-   redirect. An export-only member session gets the handoff only when the app
+   is eligible for a suite keyring. Hosted Calendar uses the admission rules
+   above for members and dedicated administrators. Staff and workstation
+   sessions have no keyring access. Other apps omit the handoff for administrators.
+   An export-only member session can use another app's handoff only when the app
    has a live key, and the page is read-only there: trusted-browser, passkey PRF
    or `KYR1` unlock, no trust, transfer, setup, provisioning or step-up, and the
-   code's `delivered` is always false. Eligible member sessions are redirected (`302`,
+   code can attest delivery with the active device capability. Eligible member sessions are redirected (`302`,
    `Cache-Control: no-store`) to `/keyring-handoff?interaction=<raw>` bound to
    the `kyidentity_authorization_browser` cookie and the active session
    (ten-minute TTL).
@@ -250,8 +257,7 @@ request rates return 429. The limits are 16 device/PRF wrappers,
 one recovery wrapper, 128 app slots (including revoked versions), and four
 pending or approved transfers per account with at most one per requesting
 session. Transfers expire after five minutes. Revoking an approving device
-also cancels its unclaimed approvals. KyIdentity administrators and staff
-accounts have no keyring access, including when they hold a bearer token.
+also cancels its unclaimed approvals. Bearer-token reads are limited to member accounts. Staff have no keyring access.
 
 Disablement ends access and drops transfers. Permanent deletion or erasure purges
 that subject's encrypted keyring through scoped deletion and foreign keys. The
