@@ -89,6 +89,11 @@ func scanAuditEvent(rows *sql.Rows, extra ...any) (AuditEvent, error) {
 		return e, err
 	}
 	e.ActorID, e.TargetID, e.TargetType, e.DetailsJSON = actorID.String, targetID.String, targetType.String, details.String
+	// Rows written before the no-IP contract may still hold a raw IP or User-Agent.
+	e.UserAgent = ""
+	if !IsIPHashToken(e.IPAddress) {
+		e.IPAddress = ""
+	}
 	if actorUser.String != "" {
 		e.ActorUsername = actorUser.String
 	} else if e.ActorID != "" {

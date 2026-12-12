@@ -85,7 +85,15 @@ func TestAuditSearchAndExport(t *testing.T) {
 		t.Fatalf("export headers: %v", csvRes.Header())
 	}
 
+	// Free-form filter text never reaches the export's own audit rows.
+	const canary = "canary-filter-pii@example.invalid"
+	if res := stepUpCall(t, srv, auditorCookie, "GET", "/api/admin/audit-events/export?format=csv&target="+canary+"&targetType="+canary+"&action="+canary); res.Code != http.StatusOK {
+		t.Fatalf("canary export: %d %s", res.Code, res.Body.String())
+	}
 	jsonl := stepUpCall(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl")
+	if strings.Contains(jsonl.Body.String(), "canary-filter-pii") || !strings.Contains(jsonl.Body.String(), `\"targetFiltered\":true`) {
+		t.Fatalf("export audit rows carry filter text: %s", jsonl.Body.String())
+	}
 	lines := strings.Split(strings.TrimSpace(jsonl.Body.String()), "\n")
 	if jsonl.Code != http.StatusOK || len(lines) < 4 || strings.Contains(jsonl.Body.String(), `"refreshToken":"abc"`) {
 		t.Fatalf("jsonl export: %d lines=%d %s", jsonl.Code, len(lines), jsonl.Body.String())

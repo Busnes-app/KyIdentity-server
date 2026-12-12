@@ -379,7 +379,7 @@ func (h *SCIMHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := &store.User{Username: in.UserName, DisplayName: displayName(in), Email: email, SourceConnectorID: c.ID, ExternalID: in.ExternalID, SourceActive: in.Active || !hasActive}
-	pending := h.audit.Prepare("scim.user_created", c.ID, "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"externalId": u.ExternalID})
+	pending := h.audit.Prepare("scim.user_created", c.ID, "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	err := h.store.CreateUpstreamUser(u, pending.Row)
 	if errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse) {
 		scimError(w, http.StatusConflict, "uniqueness", "userName, email or externalId is already in use")

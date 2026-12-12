@@ -251,3 +251,32 @@ func TestAuditLegacySystemActorFallback(t *testing.T) {
 		t.Fatalf("legacy-deleted-user ActorUsername=%q, want <deleted>", got)
 	}
 }
+
+// Pre-upgrade rows may hold a raw IP and User-Agent; reads never return them.
+func TestAuditPrivacyUpgradeLegacyRead(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	const token = "iph_0123456789abcdef"
+	now := time.Now().UTC().Truncate(time.Second)
+	for id, ip := range map[string]string{"legacy-raw": "203.0.113.99", "legacy-hashed": token} {
+		if _, err := s.db.Exec(
+			`INSERT INTO audit_events (org_id, id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at)
+			 VALUES (?, ?, '', '', 'auth.login', 't', 'user', ?, 'CanaryAgent/9.9', 'failure', '{}', ?)`,
+			DefaultOrgID, id, ip, now,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Action: "auth.login", Limit: 10})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("search: %d %v", len(rows), err)
+	}
+	for _, e := range rows {
+		want := map[string]string{"legacy-raw": "", "legacy-hashed": token}[e.ID]
+		if e.IPAddress != want || e.UserAgent != "" {
+			t.Fatalf("legacy row %s read back ip=%q ua=%q", e.ID, e.IPAddress, e.UserAgent)
+		}
+	}
+}

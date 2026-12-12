@@ -92,6 +92,7 @@ func TestInboundSCIMUserLifecycle(t *testing.T) {
 	if id == "" || res["userName"] != "alice" || res["externalId"] != "ext-1" || res["active"] != true || res["displayName"] != "Alice Adams" {
 		t.Fatalf("created resource: %+v", res)
 	}
+	assertSCIMCreateAudit(t, db, "scim.user_created", id, "ext-1")
 	u, _ := db.DefaultOrg().GetUserByID(id)
 	if !u.Pending || u.Status != "active" && u.Status != "disabled" || u.Status != "disabled" || u.PasswordHash != "" || u.Role != "user" {
 		t.Fatalf("stored upstream account: %+v", u)
@@ -474,5 +475,18 @@ func TestInboundSCIMIfMatchIsCheckedUnderTheLock(t *testing.T) {
 		if codes[0] != http.StatusOK || codes[1] != http.StatusPreconditionFailed {
 			t.Fatalf("round %d: codes %v, want one 200 and one 412", i, codes)
 		}
+	}
+}
+
+// assertSCIMCreateAudit checks a SCIM create row targets the new resource, so erasing it
+// erases the row, and carries no connector-controlled externalId.
+func assertSCIMCreateAudit(t *testing.T, db *store.Store, action, targetID, externalID string) {
+	t.Helper()
+	events, _, err := db.DefaultOrg().SearchAuditEvents(store.AuditFilter{Action: action, Target: targetID, Limit: 5})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("%s audit rows for %s: %d %v", action, targetID, len(events), err)
+	}
+	if e := events[0]; e.TargetID != targetID || strings.Contains(e.DetailsJSON, externalID) {
+		t.Fatalf("%s audit row: %+v", action, e)
 	}
 }

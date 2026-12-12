@@ -193,7 +193,7 @@ func (h *SCIMHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := &store.Group{Name: in.DisplayName, SourceConnectorID: c.ID, ExternalID: in.ExternalID}
-	pending := h.audit.Prepare("scim.group_created", c.ID, "", "", "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"externalId": g.ExternalID, "members": len(members)})
+	pending := h.audit.Prepare("scim.group_created", c.ID, "", "", "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"members": len(members)})
 	if err := h.store.CreateUpstreamGroup(g, members, pending.Row); err != nil {
 		h.groupError(w, err)
 		return
