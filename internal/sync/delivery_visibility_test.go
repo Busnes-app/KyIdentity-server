@@ -426,19 +426,19 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 // 401/403/409, generic unlisted 4xx like 418/421, and 422 with a transient error code)
 // keep retrying removals automatically, honour Retry-After, and deliver once cleared.
 func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
-	httpDate := time.Now().UTC().Add(10 * time.Minute).Format(http.TimeFormat)
 	for _, tc := range []struct {
-		name       string
-		code       int32
-		body       string
-		retryAfter string
-		minWait    time.Duration
+		name           string
+		code           int32
+		body           string
+		retryAfter     string
+		retryAfterDate time.Duration
+		minWait        time.Duration
 	}{
 		{name: "408 Request Timeout", code: 408},
 		{name: "423 Locked", code: 423, body: `{"code":"resource_locked"}`, retryAfter: "180", minWait: 175 * time.Second},
 		{name: "425 Too Early", code: 425, retryAfter: "120", minWait: 115 * time.Second},
 		{name: "429 Retry-After seconds", code: 429, retryAfter: "600", minWait: 595 * time.Second},
-		{name: "429 Retry-After HTTP-date", code: 429, retryAfter: httpDate, minWait: 590 * time.Second},
+		{name: "429 Retry-After HTTP-date", code: 429, retryAfterDate: 10 * time.Minute, minWait: 590 * time.Second},
 		{name: "409 bare conflict", code: 409, body: "concurrent modification"},
 		{name: "401 bare unauthorized", code: 401, body: "Invalid directory signature"},
 		{name: "403 bare forbidden", code: 403, body: "blocked by proxy"},
@@ -452,8 +452,12 @@ func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
 			if tc.body != "" {
 				recv.body.Store(tc.body)
 			}
-			if tc.retryAfter != "" {
-				recv.retryAfter.Store(tc.retryAfter)
+			ra := tc.retryAfter
+			if tc.retryAfterDate > 0 {
+				ra = time.Now().UTC().Add(tc.retryAfterDate).Format(http.TimeFormat)
+			}
+			if ra != "" {
+				recv.retryAfter.Store(ra)
 			}
 			setStatus(t, s, a, "disabled")
 
@@ -465,7 +469,7 @@ func TestTransientAndGeneric4xxStatusesStillRetryRemoval(t *testing.T) {
 					t.Fatalf("HTTP %d did not stay pending with next_attempt_at: %+v %v", tc.code, pending, err)
 				}
 				if pending[0].NextAttempt.Before(before.Add(tc.minWait)) {
-					t.Fatalf("HTTP %d ignored Retry-After %q: next=%s before+%s=%s", tc.code, tc.retryAfter, pending[0].NextAttempt, tc.minWait, before.Add(tc.minWait))
+					t.Fatalf("HTTP %d ignored Retry-After %q: next=%s before+%s=%s", tc.code, ra, pending[0].NextAttempt, tc.minWait, before.Add(tc.minWait))
 				}
 			}
 
