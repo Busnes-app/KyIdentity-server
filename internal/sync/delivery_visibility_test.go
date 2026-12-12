@@ -259,9 +259,11 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 		removal    bool
 	}{
 		{
-			name:       "disable 409",
-			code:       409,
-			trigger:    func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) { setStatus(t, s, a, "disabled") },
+			name: "disable 409",
+			code: 409,
+			trigger: func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) {
+				setStatus(t, s, a, "disabled")
+			},
 			event:      "user.updated",
 			retryEvent: "user.updated",
 			removal:    true,

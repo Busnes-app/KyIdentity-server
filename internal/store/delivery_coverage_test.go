@@ -188,9 +188,14 @@ func TestRetryProvisioningRequeuesFailedStatelessEvents(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM account_sync_events WHERE id='stale-upd'`).Scan(&stale); err != nil || stale != 0 {
 		t.Fatalf("stale user.updated survived deletion retry: %d %v", stale, err)
 	}
+	// A server restart between RetryProvisioning and dispatch must not lose the queued retries
+	// even though refused_at stays set until delivery succeeds.
+	if err := s.reconcileSyncEvents(true); err != nil {
+		t.Fatal(err)
+	}
 	claimed, err := s.ClaimDueSyncEvents(10, time.Minute)
 	if err != nil || len(claimed) != 4 {
-		t.Fatalf("claimed = %+v, err=%v", claimed, err)
+		t.Fatalf("claimed after restart reconcile = %+v, err=%v", claimed, err)
 	}
 	got := map[string]string{}
 	for _, ev := range claimed {

@@ -42,7 +42,10 @@ func (s *Store) reconcileSyncEvents(withRefused bool) error {
 		return err
 	}
 	if withRefused {
-		if _, err := s.db.Exec(`UPDATE account_sync_events SET status='failed', next_attempt_at=NULL WHERE status='pending' AND refused_at IS NOT NULL`); err != nil {
+		// Definitive 4xx refusals stop retrying immediately; fail legacy pending rows
+		// that already had a refused attempt, while preserving explicit operator retries
+		// (attempts=0) queued before a restart.
+		if _, err := s.db.Exec(`UPDATE account_sync_events SET status='failed', next_attempt_at=NULL WHERE status='pending' AND refused_at IS NOT NULL AND attempts>0`); err != nil {
 			return err
 		}
 	}
