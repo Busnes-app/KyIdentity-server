@@ -78,9 +78,13 @@ func (p *provisionFixture) do(method, path string, body any, headers ...[2]strin
 
 func (p *provisionFixture) initKeyring() {
 	p.t.Helper()
-	grant := p.f.grant(p.t, "POST "+keyringPath)
+	p.initKeyringWithGrant(p.f.store.DefaultOrg().ID(), p.f.grant(p.t, "POST "+keyringPath))
+}
+
+func (p *provisionFixture) initKeyringWithGrant(org store.OrgID, grant string) {
+	p.t.Helper()
 	w := p.do("POST", keyringPath, map[string]any{
-		"keyring_version": p.ring, "org_id": p.f.store.DefaultOrg().ID().String(), "user_id": p.f.user.ID,
+		"keyring_version": p.ring, "org_id": org.String(), "user_id": p.f.user.ID,
 		"device":   map[string]string{"id": p.device, "kind": "device", "sealed": p.sealed, "device_hash": crypto.HashSHA256(p.capability)},
 		"recovery": map[string]string{"id": uuid.NewString(), "kind": "recovery", "sealed": p.sealed},
 	}, [2]string{StepUpHeader, grant})

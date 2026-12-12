@@ -239,6 +239,10 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	if keyringPK != "" {
 		due, err := h.keyringHandoffDue(orgStore(r), store.KeyringSession{UserID: user.ID, SessionID: session.ID}, clientID)
+		if errors.Is(err, store.ErrAppAccessDenied) {
+			h.denyAccess(w, r, user, clientID, redirectURI, state)
+			return
+		}
 		if err != nil {
 			redirectError(w, r, redirectURI, state, "server_error", "Could not check suite keyring")
 			return
