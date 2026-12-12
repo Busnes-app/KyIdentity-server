@@ -102,7 +102,7 @@ func memberWriteTx(tx *sql.Tx, now time.Time, c PlatformCaller, org, holder stri
 var ErrHolderToken = errors.New("the account holder's access token is not valid for this org")
 
 // ErrStepUpRequired refuses an active-org termination whose holder session lacks fresh
-// real-factor authentication evidence.
+// real-factor authentication evidence (resolved via OIDC fresh MFA re-authentication).
 var ErrStepUpRequired = errors.New("fresh second-factor authentication is required")
 
 // HolderTokenProof identifies a verified portal access token for a live holder check in tx.
@@ -110,8 +110,9 @@ type HolderTokenProof struct {
 	UserID, ClientID, JTI string
 }
 
-// holderStepUpWindow matches the browser step-up lifetime (5 minutes).
-const holderStepUpWindow = 5 * time.Minute
+// HolderStepUpWindow bounds how recent the holder's primary and second-factor login
+// proofs must be for an active-org termination (5 minutes).
+const HolderStepUpWindow = 5 * time.Minute
 
 const holderTokenSQL = `
  AND o.kind='customer' AND o.account_holder_user_id=u.id
@@ -152,7 +153,7 @@ func (p *PlatformStore) CheckHolderStepUp(tx *sql.Tx, now time.Time, org, user, 
 	if err != nil {
 		return err
 	}
-	cutoff := now.Add(-holderStepUpWindow)
+	cutoff := now.Add(-HolderStepUpWindow)
 	if workstation != "" || !enrolled || factorBit(method) == 0 ||
 		primary == nil || factor == nil ||
 		primary.After(now) || factor.After(now) || factor.Before(*primary) ||

@@ -304,7 +304,11 @@ func platformErrorFor(err error) (int, string, map[string]any) {
 	case errors.Is(err, store.ErrHolderToken):
 		return http.StatusForbidden, "holder_token_invalid", nil
 	case errors.Is(err, store.ErrStepUpRequired):
-		return http.StatusForbidden, "step_up_required", nil
+		return http.StatusForbidden, "fresh_mfa_required", map[string]any{
+			"prompt":       "login",
+			"required_acr": oauth.MFAACR,
+			"max_age":      int(store.HolderStepUpWindow.Seconds()),
+		}
 	case errors.Is(err, store.ErrAccountHolder):
 		return http.StatusConflict, "account_holder", nil
 	case errors.Is(err, store.ErrNotFound):
