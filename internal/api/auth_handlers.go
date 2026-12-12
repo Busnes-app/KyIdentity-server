@@ -26,6 +26,7 @@ type AuthHandler struct {
 	audit         *audit.Logger
 	middleware    *MiddlewareManager
 	secureCookies bool
+	multiTenant   bool
 	legacy        *legacyUpgrades // the legacy upgrade window; nil in handler-only tests
 }
 
@@ -954,7 +955,11 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// One read for the factors, the legacy recovery codes and the two-step prompt.
-	facts, err := h.store.Org(user.Org()).AccountFacts(user.ID)
+	hostedSessionID := ""
+	if h.multiTenant {
+		hostedSessionID = GetSessionFromContext(r.Context()).ID
+	}
+	facts, err := h.store.Org(user.Org()).AccountFacts(user.ID, hostedSessionID)
 	if err != nil {
 		stepUpInternalError(w)
 		return
@@ -989,6 +994,9 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		"mfaMethods":                    facts.MFAMethods,
 		"createdAt":                     user.CreatedAt,
 		"version":                       appversion.String(),
+	}
+	if h.multiTenant {
+		response["keyringEligible"] = facts.KeyringEligible
 	}
 	if notice != "" {
 		response["securityNotice"] = notice

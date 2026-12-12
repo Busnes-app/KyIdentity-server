@@ -55,8 +55,20 @@ func (s *Server) registerKeyring(mux *http.ServeMux) {
 		handler := s.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
 			if user.Role != "user" {
-				keyringError(w, store.ErrKeyringDenied)
-				return
+				client := r.PathValue("client")
+				if s.cfg.Tenancy != "multi" || (client != "" && client != "kycalendar") {
+					keyringError(w, store.ErrKeyringDenied)
+					return
+				}
+				eligible, err := s.store.KeyringEligible(sess.ID)
+				if err != nil {
+					keyringError(w, err)
+					return
+				}
+				if !eligible {
+					keyringError(w, store.ErrKeyringDenied)
+					return
+				}
 			}
 			if id := r.PathValue("id"); id != "" && !keyringID(id) {
 				keyringInvalid(w)

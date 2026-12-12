@@ -17,13 +17,14 @@ const INTRO: Record<SettingsSection, React.ReactNode> = {
 
 /** Settings: the page head, one tab per section, then the open section. */
 export const Settings: React.FC<{ section: SettingsSection; user: User; onUserUpdate: () => void }> = ({ section, user, onUserUpdate }) => {
-  if (section === 'keyring' && user.role !== 'user') section = 'account';
+  const keyringEligible = user.keyringEligible ?? (user.role === 'user');
+  if (section === 'keyring' && !keyringEligible) section = 'account';
   const label = SETTINGS_SECTIONS.find(([id]) => id === section)![1];
   return (
     <>
       <PageHead title="Settings" lede={`Your account, the phones that approve your sign-ins, and how ${names.account} looks.`} />
       <nav className="ky-settings-tabs settings-tabs-wrap" aria-label="Settings sections">
-        {SETTINGS_SECTIONS.filter(([id]) => id !== 'keyring' || user.role === 'user').map(([id, name]) => (
+        {SETTINGS_SECTIONS.filter(([id]) => id !== 'keyring' || keyringEligible).map(([id, name]) => (
           <a key={id} className="ky-nav-item" href={`#/settings/${id}`} aria-current={id === section ? 'page' : undefined}>{name}</a>
         ))}
       </nav>

@@ -40,7 +40,7 @@ func (h *OAuthHandler) loadKeyringHandoff(r *http.Request) (*keyringHandoffConte
 	if user == nil || sess == nil {
 		return nil, http.StatusUnauthorized, "Authentication required"
 	}
-	if user.Role != "user" {
+	if user.Role != "user" && !h.multiTenant {
 		return nil, http.StatusForbidden, "Keyring is not available for this account"
 	}
 	raw := r.PathValue("id")
@@ -68,7 +68,10 @@ func (h *OAuthHandler) loadKeyringHandoff(r *http.Request) (*keyringHandoffConte
 	if err != nil || client == nil || !client.Enabled || !h.oauthEngine.ValidateRedirectURI(client, redirectURI) {
 		return nil, http.StatusNotFound, "Keyring handoff expired or not found"
 	}
-	if err := h.checkCalendarKeyringMember(sess.ID, clientID); err != nil {
+	if user.Role != "user" && clientID != "kycalendar" {
+		return nil, http.StatusForbidden, "Keyring is not available for this account"
+	}
+	if err := h.checkCalendarKeyringAccess(sess.ID, clientID); err != nil {
 		if errors.Is(err, store.ErrAppAccessDenied) {
 			return nil, http.StatusForbidden, "Access to this application is not permitted"
 		}
@@ -288,11 +291,11 @@ func (h *OAuthHandler) KeyringHandoffCancel(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (h *OAuthHandler) checkCalendarKeyringMember(sessionID, clientID string) error {
+func (h *OAuthHandler) checkCalendarKeyringAccess(sessionID, clientID string) error {
 	if !h.multiTenant || clientID != "kycalendar" {
 		return nil
 	}
-	allowed, err := h.store.CalendarKeyringMember(sessionID)
+	allowed, err := h.store.KeyringEligible(sessionID)
 	if err != nil {
 		return err
 	}
@@ -306,7 +309,7 @@ func (h *OAuthHandler) checkCalendarKeyringMember(sessionID, clientID string) er
 // session only reads (Vault keyring design §5.4), so it sees the page only when this app
 // has a live key to deliver; otherwise it gets its code at once, as before.
 func (h *OAuthHandler) keyringHandoffDue(org *store.OrgStore, login store.KeyringSession, client string) (bool, error) {
-	if err := h.checkCalendarKeyringMember(login.SessionID, client); err != nil {
+	if err := h.checkCalendarKeyringAccess(login.SessionID, client); err != nil {
 		return false, err
 	}
 	st, err := org.KeyringStatus(login)

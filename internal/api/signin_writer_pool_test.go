@@ -52,3 +52,15 @@ func TestPostgresSignInUsesTheWriterPoolOnlyToWrite(t *testing.T) {
 		t.Fatalf("a sign-in took a writer connection %.1f times; want at most 2 (session create, sign-out)", per)
 	}
 }
+
+func TestPostgresHostedMeUsesOnlyTheReadPool(t *testing.T) {
+	p, _, _ := calendarAdminFixture(t, "multi", "default", true)
+	if !p.f.store.Postgres() {
+		t.Skip("PostgreSQL writer pool")
+	}
+	before := pgdialect.WriterUses()
+	assertKeyringEligible(t, p, false)
+	if used := pgdialect.WriterUses() - before; used != 0 {
+		t.Fatalf("hosted /me used %d writer connections, want zero", used)
+	}
+}

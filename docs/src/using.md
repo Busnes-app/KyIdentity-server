@@ -16,6 +16,11 @@ browser, and re-enter its recovery key to finish. An Emergency Kit unlocks suite
 keys after you sign in. Keep your MFA recovery codes separately so you can
 recover your sign-in as well.
 
+If you administer hosted Calendar, sign in with MFA and open Calendar. With
+Calendar access and the `kycalendar.admin` role, you can set up your keyring
+on the handoff page and return to **Settings → Suite keyring** to manage it.
+The same Emergency Kit recovers your Calendar signing key access.
+
 To link a new browser, sign in there and choose **Get approval code** in the
 keyring. Enter that code on a trusted browser, confirm your identity, then
 choose **Finish linking** on the new browser. If every trusted browser is lost,

@@ -157,7 +157,8 @@ export function parseUserDirectory(value: unknown): { users: User[]; mailboxDoma
 /** /api/auth/me returns the user either bare or wrapped. */
 export function parseMe(value: unknown): User {
   const o = obj(value, 'an auth response');
-  return { ...parseUser(isRecord(o.user) ? o.user : o), version: optStr(o, 'version') };
+  const user = isRecord(o.user) ? o.user : o;
+  return { ...parseUser(user), keyringEligible: user.keyringEligible === undefined ? undefined : user.keyringEligible === true, version: optStr(o, 'version') };
 }
 
 export function parseDevice(value: unknown): NativeDevice {
