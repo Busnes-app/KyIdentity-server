@@ -9,7 +9,7 @@ Own the product's user manual and documentation workflow.
 - `src/` owns manual chapters; existing reference documents and plans retain their own scope.
 - `ACTIVE-DIRECTORY.md` owns AD connector setup, password-queue formats and the X25519-to-X-Wing/HybridSig agent re-key procedure.
 - `RESTORE.md` owns whole-install restore and multi-tenant billing/erasure reconciliation before customer access resumes. `SUITE-DIRECTORY.md` owns the org-cache generation reset contract.
-- `KEYRING.md` owns the encrypted keyring wire format, API and lifecycle contract.
+- `KEYRING.md` owns the encrypted keyring wire format, API, lifecycle and hosted Calendar administrator eligibility.
 - [X4 writer lock spec](superpowers/specs/2026-11-30-kyidentity-per-org-locks.md) owns write scopes, ordering, and concurrency proofs. `RUNNING.md` owns the operator contract.
 - `PROOF-OF-WORK.md` owns the proof-of-work client protocol, settings and metrics.
 - `VERIFY-RECOVERY.md` owns Verify configuration, attempt fencing, country policy, notices and provider qualification limits.
