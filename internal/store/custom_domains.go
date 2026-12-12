@@ -541,12 +541,41 @@ func (s *Store) RemoveOrgDomain(ctx context.Context, org, userID, id string, act
 // endBindingTx ends a binding. A release that expires keeps release_at on the row, which
 // is what makes a later claimant meet the released holder's record (bindTx); a staff
 // decision or the holder's own removal settles the domain and clears it (settleTx).
+// Ending a bound row reveals any remaining pending claims for that domain in SuiteDomains,
+// so their revisions advance for incremental cursors.
 func endBindingTx(tx *sql.Tx, org, id string, now time.Time) error {
+	var domain, prevState string
+	if err := tx.QueryRow(`SELECT domain,state FROM org_domains WHERE org_id=? AND id=?`, org, id).Scan(&domain, &prevState); err != nil {
+		return err
+	}
 	if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='removed',ended_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id)
-	return err
+	if _, err := tx.Exec(`DELETE FROM org_domain_overrides WHERE org_id=? AND binding_id=?`, org, id); err != nil {
+		return err
+	}
+	if prevState == DomainVerified || prevState == DomainLapsed || prevState == DomainReleasing {
+		return revealPendingDomainsTx(tx, domain)
+	}
+	return nil
+}
+
+// revealPendingDomainsTx advances revisions of pending claims on domains that just lost a
+// bound row, so incremental SuiteDomains readers whose cursor already passed those claims
+// receive them when they become visible.
+func revealPendingDomainsTx(tx *sql.Tx, domains ...string) error {
+	for _, domain := range domains {
+		pending, err := domainPairs(tx, `SELECT org_id,id FROM org_domains WHERE domain=? AND state='pending' ORDER BY id`, domain)
+		if err != nil {
+			return err
+		}
+		for _, p := range pending {
+			if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+` WHERE org_id=? AND id=?`, p[0], p[1]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func settleTx(tx *sql.Tx, org, id string) error {
