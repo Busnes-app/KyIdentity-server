@@ -143,15 +143,92 @@ func TestTXTTemporaryWithoutAnswer(t *testing.T) {
 	}
 }
 
-// A reply to another query ID is never taken as the answer.
+// A reply to another query ID or question is never taken as the answer.
 func TestTXTRejectsMismatchedID(t *testing.T) {
-	query, id, err := buildQuery("found.example")
+	query, id, qname, err := buildQuery("found.example")
 	if err != nil || len(query) == 0 {
 		t.Fatal(err)
 	}
 	m := dnsmessage.Message{Header: dnsmessage.Header{ID: id + 1, Response: true}}
 	b, _ := m.Pack()
-	if _, got := parse(b, id); got != Temporary {
+	if _, got := parse(b, id, qname); got != Temporary {
 		t.Fatalf("mismatched ID: %v", got)
+	}
+	otherQ := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: id, Response: true},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("other.example."), Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}},
+		Answers:   []dnsmessage.Resource{txt(qname, "krotri-domain-verify=abc")},
+	}
+	b, _ = otherQ.Pack()
+	if _, got := parse(b, id, qname); got != Temporary {
+		t.Fatalf("mismatched question: %v", got)
+	}
+}
+
+func cname(name, target dnsmessage.Name) dnsmessage.Resource {
+	return dnsmessage.Resource{
+		Header: dnsmessage.ResourceHeader{Name: name, Type: dnsmessage.TypeCNAME, Class: dnsmessage.ClassINET, TTL: 60},
+		Body:   &dnsmessage.CNAMEResource{CNAME: target},
+	}
+}
+
+// TXT answers are accepted only for the queried owner name (or a valid CNAME chain from
+// it), in class IN, and only when the response echoes the queried question.
+func TestTXTOwnerNameAndQuestionMatching(t *testing.T) {
+	other := dnsmessage.MustNewName("other.example.")
+	target := dnsmessage.MustNewName("target.example.")
+	loopA := dnsmessage.MustNewName("loop-a.example.")
+	loopB := dnsmessage.MustNewName("loop-b.example.")
+	addr := startFake(t, func(q dnsmessage.Question, _ bool) dnsmessage.Message {
+		switch q.Name.String() {
+		case "foreign-only.example.":
+			return dnsmessage.Message{Answers: []dnsmessage.Resource{txt(other, "krotri-domain-verify=wrong")}}
+		case "mixed.example.":
+			return dnsmessage.Message{Answers: []dnsmessage.Resource{
+				txt(other, "krotri-domain-verify=wrong"),
+				txt(dnsmessage.MustNewName("MIXED.Example."), "krotri-domain-verify=right"),
+			}}
+		case "cname-ok.example.":
+			return dnsmessage.Message{Answers: []dnsmessage.Resource{
+				cname(q.Name, target),
+				txt(other, "krotri-domain-verify=wrong"),
+				txt(target, "krotri-domain-verify=via-cname"),
+			}}
+		case "cname-unrelated.example.":
+			return dnsmessage.Message{Answers: []dnsmessage.Resource{
+				cname(other, target),
+				txt(target, "krotri-domain-verify=wrong"),
+			}}
+		case "cname-loop.example.":
+			return dnsmessage.Message{Answers: []dnsmessage.Resource{
+				cname(q.Name, loopA),
+				cname(loopA, loopB),
+				cname(loopB, loopA),
+				txt(loopA, "krotri-domain-verify=wrong"),
+			}}
+		case "wrong-class.example.":
+			r := txt(q.Name, "krotri-domain-verify=chaos")
+			r.Header.Class = dnsmessage.ClassCHAOS
+			return dnsmessage.Message{Answers: []dnsmessage.Resource{r}}
+		}
+		return dnsmessage.Message{}
+	})
+	r := Resolver{Addr: addr, Timeout: 2 * time.Second}
+	for _, c := range []struct {
+		name string
+		want Result
+		vals []string
+	}{
+		{"foreign-only.example", Absent, nil},
+		{"mixed.example", Found, []string{"krotri-domain-verify=right"}},
+		{"cname-ok.example", Found, []string{"krotri-domain-verify=via-cname"}},
+		{"cname-unrelated.example", Absent, nil},
+		{"cname-loop.example", Temporary, nil},
+		{"wrong-class.example", Absent, nil},
+	} {
+		vals, got := r.TXT(context.Background(), c.name)
+		if got != c.want || !slices.Equal(vals, c.vals) {
+			t.Errorf("%s: got %v %q, want %v %q", c.name, got, vals, c.want, c.vals)
+		}
 	}
 }

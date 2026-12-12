@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,6 +71,9 @@ type Server struct {
 	email mail.DeliverySender
 	// hosted selects Krotri display copy on the guided page; it follows the build tag.
 	hosted bool
+	// orgStepUpScope reports whether an admin operation requires an X-Ky-Org binding in
+	// multi-tenant mode (nil in single-tenant mode).
+	orgStepUpScope func(operation string) routeScope
 }
 
 func NewServer(
@@ -560,11 +564,31 @@ func (s *Server) routes() *http.ServeMux {
 			adminRoute{"POST", "/api/admin/custom-domains/{id}/end", permAdmin, platformRoute, true, http.HandlerFunc(s.domains.StaffEnd)},
 		)
 	}
+	scopeMux := http.NewServeMux()
 	for _, rt := range s.adminRoutes {
 		if rt.scope != orgRoute && rt.scope != staffOrgRoute && rt.scope != platformRoute && rt.scope != crossOrgRoute {
 			panic("admin route " + rt.method + " " + rt.path + " has invalid scope")
 		}
 		mux.Handle(rt.method+" "+rt.path, s.require(rt.perm, rt.scope, rt.stepUp, rt.h))
+		scopeMux.Handle(rt.method+" "+rt.path, routeScopeHandler(rt.scope))
+	}
+	if s.cfg.Tenancy == "multi" {
+		s.orgStepUpScope = func(operation string) routeScope {
+			method, p, ok := strings.Cut(operation, " ")
+			if !ok {
+				return 0
+			}
+			h, pattern := scopeMux.Handler(&http.Request{Method: method, URL: &url.URL{Path: p}})
+			if pattern == "" {
+				return 0
+			}
+			sc, ok := h.(routeScopeHandler)
+			if !ok || (routeScope(sc) != orgRoute && routeScope(sc) != staffOrgRoute) {
+				return 0
+			}
+			return routeScope(sc)
+		}
+		authH.orgStepUpScope = s.orgStepUpScope
 	}
 	mux.Handle("GET /api/icons/{id}", authM(http.HandlerFunc(adminH.ServeIcon)))
 

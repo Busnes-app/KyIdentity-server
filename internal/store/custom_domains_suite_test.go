@@ -229,3 +229,144 @@ func TestCustomDomainReleaseCancelRaisesRevision(t *testing.T) {
 		t.Fatalf("cancelled release did not raise the revision: %d -> %d", before, after)
 	}
 }
+
+// SuiteDomains carries proof tokens only for verified bindings, omits contested pending
+// reclaim rows while another org holds the domain, and mail-status reports refuse pending rows.
+func TestCustomDomainFeedOmitsPendingProofsAndContestedClaims(t *testing.T) {
+	t.Parallel()
+	f := newDomainFixture(t)
+	ctx := context.Background()
+	a, ah := f.org("feed-pend-a")
+	b, bh := f.org("feed-pend-b")
+	appID := "kypost-app-" + a
+	if err := f.s.CreateOAuthClient(&OAuthClient{
+		ID: "kypost", ClientName: "KyPost", ClientType: "confidential",
+		RedirectURIsJSON: `["https://mail.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow(`SELECT id FROM app_registry WHERE client_id='kypost'`).Scan(&appID); err != nil {
+		t.Fatal(err)
+	}
+	for _, org := range []string{a, b} {
+		if err := EnableOrgAppForTest(f.s, OrgID{id: org}, appID, `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.s.SetClientRegionOrigins("kypost", map[string]string{"local": "https://mail.test"}, &AuditEvent{
+		ID: "region-audit-1", ActorID: f.admin.ID, ActorUsername: f.admin.Username, Action: "admin.client_updated", Outcome: "success", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unbound pending claim appears for RCPT deferral, but carries no proof token and cannot take mail status.
+	da := f.mustAdd(a, ah, "acme.com")
+	rows, err := f.s.Platform().SuiteDomains("kypost", "", 0, "", 50)
+	if err != nil || len(rows) != 1 || rows[0].ID != da.ID || rows[0].State != DomainPending {
+		t.Fatalf("unbound pending feed: %+v %v", rows, err)
+	}
+	if rows[0].Proof != "" || rows[0].ProofName != "" {
+		t.Fatalf("pending row exposed proof: %+v", rows[0])
+	}
+	st := DomainMailStatus{DKIMTokens: []string{"abc"}, Identity: "pending", DKIM: "pending", MailFrom: "not_started"}
+	if err := f.s.SetDomainMailStatus(ctx, "kypost", da.ID, st); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mail status on pending claim: %v, want ErrNotFound", err)
+	}
+
+	// Once A binds, A's verified row carries its proof, and B's contested pending reclaim is omitted.
+	f.publish(da)
+	if got, err := f.verify(a, ah, da); err != nil || got.State != DomainVerified {
+		t.Fatalf("bind A: %+v %v", got, err)
+	}
+	db := f.mustAdd(b, bh, "acme.com")
+	rows, err = f.s.Platform().SuiteDomains("kypost", "", 0, "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != da.ID || rows[0].State != DomainVerified || rows[0].Proof == "" || rows[0].ProofName == "" {
+		t.Fatalf("verified + contested pending feed: %+v", rows)
+	}
+	if err := f.s.SetDomainMailStatus(ctx, "kypost", db.ID, st); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mail status on contested pending claim: %v, want ErrNotFound", err)
+	}
+
+	// Releasing advances A's revision past B's hidden pending claim; when A is removed, B's
+	// pending claim becomes visible with a higher revision so an incremental cursor sees it.
+	f.dns.set(db.RecordName, db.RecordText)
+	if _, err := f.verify(b, bh, db); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.s.Platform().SuiteDomains("kypost", a, 0, "", 50)
+	if err != nil || len(rows) != 1 || rows[0].State != DomainReleasing || rows[0].Proof != "" || rows[0].ProofName != "" {
+		t.Fatalf("releasing feed row: %+v %v", rows, err)
+	}
+	cursorAfterReleasing := rows[0].Revision
+	if err := f.s.RemoveOrgDomain(ctx, a, ah.ID, da.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	inc, err := f.s.Platform().SuiteDomains("kypost", "", cursorAfterReleasing, "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawRemovedA, sawPendingB bool
+	for _, r := range inc {
+		if r.ID == da.ID && r.State == DomainRemoved && r.Proof == "" && r.ProofName == "" {
+			sawRemovedA = true
+		}
+		if r.ID == db.ID && r.State == DomainPending && r.Proof == "" && r.ProofName == "" && r.Revision > cursorAfterReleasing {
+			sawPendingB = true
+		}
+	}
+	if !sawRemovedA || !sawPendingB {
+		t.Fatalf("incremental poll after A removal missed update (cursor=%d): %+v", cursorAfterReleasing, inc)
+	}
+	rows, err = f.s.Platform().SuiteDomains("kypost", a, 0, "", 50)
+	if err != nil || len(rows) != 1 || rows[0].State != DomainRemoved || rows[0].Proof != "" || rows[0].ProofName != "" {
+		t.Fatalf("removed feed row: %+v %v", rows, err)
+	}
+
+	// Erasing the org holding a verified domain also advances any hidden pending claim's revision.
+	c, ch := f.org("feed-pend-c")
+	if err := EnableOrgAppForTest(f.s, OrgID{id: c}, appID, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	dc := f.bound(c, ch, "erase-reveal.com")
+	db2 := f.mustAdd(b, bh, "erase-reveal.com")
+	f.dns.set(db2.RecordName, db2.RecordText)
+	if _, err := f.verify(b, bh, db2); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = f.s.Platform().SuiteDomains("kypost", c, 0, "", 50)
+	if err != nil || len(rows) != 1 || rows[0].ID != dc.ID {
+		t.Fatalf("org c feed before erasure: %+v %v", rows, err)
+	}
+	cursorBeforeErase := rows[0].Revision
+	tx, err := f.s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE orgs SET status='deletion_scheduled',delete_after=0 WHERE id=?`, c); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := deleteOrgTx(tx, c, &AuditEvent{ID: "erase-c-audit", ActorID: ch.ID, Action: "org.erased", TargetID: c, TargetType: "org", Outcome: "success", CreatedAt: time.Now().UTC()}, time.Now().UTC()); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	inc2, err := f.s.Platform().SuiteDomains("kypost", "", cursorBeforeErase, "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPendingB2 := false
+	for _, r := range inc2 {
+		if r.ID == db2.ID && r.State == DomainPending && r.Proof == "" && r.ProofName == "" && r.Revision > cursorBeforeErase {
+			sawPendingB2 = true
+		}
+	}
+	if !sawPendingB2 {
+		t.Fatalf("incremental poll after org erasure missed revealed pending row (cursor=%d): %+v", cursorBeforeErase, inc2)
+	}
+}

@@ -255,13 +255,15 @@ any other and on a single-tenant install.
 
 - **`GET /api/suite/v1/org-domains`** pages bindings like `/api/suite/orgs` (`since`,
   `cursor`, `limit` 1 to 500, `next`), ordered by `revision` then `id`. It lists every
-  state for every org KyPost is told about; filter by your `KY_CELLS` on `home_region`.
+  state for every org KyPost is told about, except `pending` reclaim claims while another
+  org holds a bound row on the same domain; filter by your `KY_CELLS` on `home_region`.
   ```json
   {"domains": [{"id": "…", "org_id": "…", "home_region": "us-east-2", "domain": "acme.example",
     "state": "verified", "proof_name": "_krotri-domain.acme.example",
     "proof": "krotri-domain-verify=…", "revision": 17, "lapsed_at": 1796250000}]}
   ```
-  `revision` rises on every state change, not on a recheck that changes nothing, and is
+  `proof_name` and `proof` are included only on `verified` rows and omitted on `pending`,
+  `lapsed`, `releasing` and `removed` rows. `revision` rises on every state change, not on a recheck that changes nothing, and is
   never reused, even after an org is erased. `lapsed_at` and `release_at` (unix seconds)
   are present once set, so a cache rebuilt from `since=0` can enforce the receiving window.
   `org_id=<id>` limits the list to one org. Read it from `since=0` when `/api/suite/orgs`
@@ -285,7 +287,7 @@ any other and on a single-tenant install.
   Each status is one of `not_started`, `pending`, `success`, `failed` or
   `temporary_failure`; add `"receiving_ready": bool`. The answer is `204`, `400` for a bad
   body, and `404` for an org you are not told about, a cell not registered for KyPost, or
-  a removed binding.
+  a `pending` or `removed` binding.
 - **Addresses.** `native_address` in the reserved-name check
   (`POST /api/suite/v1/reserved-names/check`) admits a local part on a domain `verified`
   for **the same org** as that org's namespace: role names are allowed, and only the

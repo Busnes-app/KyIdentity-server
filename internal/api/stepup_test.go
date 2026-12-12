@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/auth"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
@@ -298,5 +300,158 @@ func TestResetUserMFAIsAtomic(t *testing.T) {
 	}
 	if sess != nil {
 		t.Error("a session survived the MFA reset")
+	}
+}
+
+// In multi-tenant mode, a staff step-up grant for an org-scoped admin route is bound to
+// the selected X-Ky-Org: it cannot be spent against a different organisation, requires
+// X-Ky-Org when minted, and platform routes remain unaffected.
+func TestStaffStepUpBoundToSelectedOrg(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
+	defer cleanup()
+	mk := func(kind string) store.OrgID {
+		id, err := store.CreateOrgForTest(db, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	orgA, orgB, staffOrg := mk("customer"), mk("customer"), mk("staff")
+	const pass = "StaffStepUpPass1!"
+	hash, _ := auth.HashPassword(pass)
+	staffUser := &store.User{
+		ID: uuid.New().String(), Username: "staff-stepup-" + uuid.New().String()[:8],
+		DisplayName: "Staff Admin", Email: uuid.New().String()[:8] + "@staff.test",
+		PasswordHash: hash, Role: "admin", Status: "active",
+	}
+	if err := db.Org(staffOrg).CreateUser(staffUser); err != nil {
+		t.Fatal(err)
+	}
+	upgradeFixturePassword(t, srv, staffUser.Username, pass)
+	admin := newSession(t, db, staffUser, time.Now().UTC().Add(time.Hour))
+
+	postAuth := func(path, org string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		csrf := srv.middleware.IssueCSRFToken(admin)
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		if org != "" {
+			req.Header.Set(OrgHeader, org)
+		}
+		req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: admin})
+		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+		rr := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rr, req)
+		return rr
+	}
+	stepUpOverHTTP := func(operation, startOrg, finishOrg string) *httptest.ResponseRecorder {
+		t.Helper()
+		var handle string
+		var startErr *httptest.ResponseRecorder
+		ke3, err := testOpaque.Login([]byte(pass), func(ke1 []byte) ([]byte, error) {
+			w := postAuth("/api/auth/step-up/start", startOrg, map[string]string{
+				"ke1": opaqueB64.EncodeToString(ke1), "operation": operation,
+			})
+			if w.Code != http.StatusOK {
+				startErr = w
+				return nil, errStopExchange
+			}
+			var out struct{ Handle, KE2 string }
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatalf("step-up/start decode: %v", err)
+			}
+			handle = out.Handle
+			return opaqueB64.DecodeString(out.KE2)
+		})
+		if startErr != nil {
+			return startErr
+		}
+		if err != nil {
+			t.Fatalf("opaque login: %v", err)
+		}
+		return postAuth("/api/auth/step-up", finishOrg, map[string]string{
+			"handle": handle, "ke3": opaqueB64.EncodeToString(ke3), "operation": operation,
+		})
+	}
+	callAdmin := func(method, path, org, grant, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		csrf := srv.middleware.IssueCSRFToken(admin)
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		if grant != "" {
+			req.Header.Set(StepUpHeader, grant)
+		}
+		if org != "" {
+			req.Header.Set(OrgHeader, org)
+		}
+		req.AddCookie(&http.Cookie{Name: "kyidentity_session", Value: admin})
+		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+		rr := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Minting for an org-scoped route without X-Ky-Org is refused.
+	if w := stepUpOverHTTP("POST /api/admin/groups", "", ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "org_required") {
+		t.Fatalf("org-scoped step-up without X-Ky-Org: %d %s", w.Code, w.Body.String())
+	}
+	// Starting in org A and finishing in org B is refused because the OPAQUE purpose binds the org.
+	if w := stepUpOverHTTP("POST /api/admin/groups", orgA.String(), orgB.String()); w.Code != http.StatusUnauthorized {
+		t.Fatalf("cross-org step-up finish: %d %s", w.Code, w.Body.String())
+	}
+	// A staff-only org route refuses step-up when a customer org is selected.
+	if w := stepUpOverHTTP("POST /api/admin/scim-connectors", orgA.String(), orgA.String()); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "customer_credentials_protected") {
+		t.Fatalf("staffOrgRoute step-up with customer org: %d %s", w.Code, w.Body.String())
+	}
+
+	// Mint a grant for org A.
+	w := stepUpOverHTTP("POST /api/admin/groups", orgA.String(), orgA.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("step-up for org A: %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.StepUpToken == "" {
+		t.Fatalf("step-up token: %v %s", err, w.Body.String())
+	}
+
+	// Spending org A's grant against org B is refused, leaving org B untouched.
+	if rr := callAdmin("POST", "/api/admin/groups", orgB.String(), resp.StepUpToken, `{"name":"wrong-org"}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("org A grant accepted for org B: %d %s", rr.Code, rr.Body.String())
+	}
+	if _, nb, err := db.Org(orgB).ListGroups("wrong-org", "", 50, 0); err != nil || nb != 0 {
+		t.Fatalf("org B received group: %d %v", nb, err)
+	}
+
+	// Spending the same grant against org A succeeds once, then is consumed.
+	if rr := callAdmin("POST", "/api/admin/groups", orgA.String(), resp.StepUpToken, `{"name":"right-org"}`); rr.Code != http.StatusOK {
+		t.Fatalf("org A grant refused for org A: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := callAdmin("POST", "/api/admin/groups", orgA.String(), resp.StepUpToken, `{"name":"second-use"}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("second use of grant accepted: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// An unbound grant (no org) is refused on an org-scoped route in multi-tenant mode.
+	unbound := mintStepUp(t, srv, admin, "POST /api/admin/groups")
+	if rr := callAdmin("POST", "/api/admin/groups", orgA.String(), unbound, `{"name":"unbound"}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("unbound grant accepted on org route: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Platform routes stay spendable whether or not the caller sends X-Ky-Org.
+	pw := stepUpOverHTTP("PUT /api/admin/custom-domains/settings", orgA.String(), orgA.String())
+	if pw.Code != http.StatusOK {
+		t.Fatalf("platform route step-up: %d %s", pw.Code, pw.Body.String())
+	}
+	var presp struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	_ = json.Unmarshal(pw.Body.Bytes(), &presp)
+	if rr := callAdmin("PUT", "/api/admin/custom-domains/settings", "", presp.StepUpToken, `{"enabled":true}`); rr.Code != http.StatusOK {
+		t.Fatalf("platform route with grant: %d %s", rr.Code, rr.Body.String())
 	}
 }

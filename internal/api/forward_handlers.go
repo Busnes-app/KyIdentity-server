@@ -120,7 +120,8 @@ func bypassed(rawURI string, prefixes []string) bool {
 		return false
 	}
 	path, _, _ := strings.Cut(rawURI, "?")
-	if !store.ForwardPath(path) || strings.ContainsAny(path, "%;") || strings.Contains(path, "..") {
+	if !store.ForwardPath(path) || strings.ContainsAny(path, "%#;") || strings.Contains(path, "..") ||
+		strings.Contains(path, "//") || strings.Contains(path, "/./") || strings.HasSuffix(path, "/.") {
 		return false
 	}
 	for _, p := range prefixes {

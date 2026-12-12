@@ -295,8 +295,23 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw.Close()
-	if rr := call("GET", "/api/suite/v1/org-domains", "kypost", ""); !strings.Contains(rr.Body.String(), `"lapsed_at":1234`) {
-		t.Fatalf("a cache rebuilt from since=0 cannot see when the binding lapsed: %s", rr.Body)
+	if rr := call("GET", "/api/suite/v1/org-domains?org_id="+orgB.String(), "kypost", ""); !strings.Contains(rr.Body.String(), `"lapsed_at":1234`) || strings.Contains(rr.Body.String(), `"proof":`) {
+		t.Fatalf("a cache rebuilt from since=0 must show lapsed_at without proof: %s", rr.Body)
+	}
+	// A pending claim carries no proof in the feed and refuses mail-status reports.
+	holderB, err := db.Org(orgB).ListUsers()
+	if err != nil || len(holderB) == 0 {
+		t.Fatalf("orgB holder: %v", err)
+	}
+	pend, err := db.AddOrgDomain(context.Background(), orgB.String(), holderB[0].ID, "pending-only.com", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := call("GET", "/api/suite/v1/org-domains?org_id="+orgB.String(), "kypost", ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), pend.ID) || strings.Contains(rr.Body.String(), pend.RecordText) {
+		t.Fatalf("pending feed row exposed proof: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call("PUT", "/api/suite/v1/org-domains/"+pend.ID+"/mail-status", "kypost", status); rr.Code != http.StatusNotFound {
+		t.Fatalf("mail-status on pending claim: %d %s", rr.Code, rr.Body)
 	}
 }
 
