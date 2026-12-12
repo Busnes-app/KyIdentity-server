@@ -11,9 +11,11 @@ import (
 // the browser boundary and in the code and token transactions.
 var calendarBrowserSQL = `SELECT 1` + browserKeyringFrom + activeKeyringSession + ` AND s.workstation_client_id IS NULL`
 
+var sessionKeyringEligibleSQL = `EXISTS(` + calendarBrowserSQL + ` AND s.id=? AND s.expires_at>?)`
+
 func (s *Store) KeyringEligible(sessionID string) (bool, error) {
 	var allowed bool
-	err := s.db.QueryRow(`SELECT EXISTS(`+calendarBrowserSQL+` AND s.id=? AND s.expires_at>?)`, sessionID, time.Now().UTC()).Scan(&allowed)
+	err := s.rdb.QueryRow(`SELECT `+sessionKeyringEligibleSQL, sessionID, time.Now().UTC()).Scan(&allowed)
 	return allowed, err
 }
 
