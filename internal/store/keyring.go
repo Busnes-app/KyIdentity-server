@@ -132,13 +132,16 @@ type KeyringGrant struct {
 	Operation string
 }
 
-const keyringMemberSQL = ` FROM users u JOIN orgs o ON o.id=u.org_id
+const keyringMemberFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
  JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access m ON m.id=s.id AND m.allowed
- WHERE u.org_id=? AND u.id=? AND u.role='user' AND u.status='active' AND NOT u.pending
+ WHERE u.role='user' AND u.status='active' AND NOT u.pending
  AND NOT u.password_change_required AND (u.ends_at IS NULL OR u.ends_at>unixepoch())
- AND o.kind IN ('default','customer') AND s.expires_at>?`
+ AND o.kind IN ('default','customer')`
 
-const keyringPrincipalSQL = keyringMemberSQL + ` AND o.status='active' AND NOT s.export_only`
+const keyringMemberSQL = keyringMemberFrom + ` AND u.org_id=? AND u.id=? AND s.expires_at>?`
+
+const activeKeyringSession = ` AND o.status='active' AND NOT s.export_only`
+const keyringPrincipalSQL = keyringMemberSQL + activeKeyringSession
 
 // keyringReaderSQL also admits an export-only session, for reads only: its handoff page
 // unwraps an existing key and writes nothing (Vault keyring design §5.4).

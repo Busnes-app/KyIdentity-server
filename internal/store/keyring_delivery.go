@@ -6,6 +6,17 @@ import (
 	"time"
 )
 
+// Hosted Calendar handoffs require an ordinary member browser even when an
+// export-only session has an existing app key. Reuse the keyring principal at
+// the browser boundary and in the code and token transactions.
+const calendarMemberSQL = `SELECT 1` + keyringMemberFrom + activeKeyringSession + ` AND s.workstation_client_id IS NULL`
+
+func (s *Store) CalendarKeyringMember(sessionID string) (bool, error) {
+	var allowed bool
+	err := s.db.QueryRow(`SELECT EXISTS(`+calendarMemberSQL+` AND s.id=? AND s.expires_at>?)`, sessionID, time.Now().UTC()).Scan(&allowed)
+	return allowed, err
+}
+
 // KeyringClaim is what an authorization code remembers about its keyring handoff, for
 // the ID token's keyring_handoff claim. Delivered is derived by the server from
 // evidence it checked (KeyringDeliveryEvidence); a browser can never set it.
