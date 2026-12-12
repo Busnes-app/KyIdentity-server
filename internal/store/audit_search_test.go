@@ -169,3 +169,85 @@ func TestAuditExportIsBoundedAndRedacted(t *testing.T) {
 		t.Fatal("malformed details not neutralised")
 	}
 }
+
+// Historical pre-upgrade rows with empty actor_id retain attribution and actor filtering
+// exclusively for allowlisted fixed system actor labels, never exposing or matching
+// personal usernames stored in legacy actor_username.
+func TestAuditLegacySystemActorFallback(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	insertLegacy := func(id, actorID, actorUsername, action string) {
+		t.Helper()
+		_, err := s.db.Exec(
+			`INSERT INTO audit_events (org_id, id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, 'system', '', '', 'success', '{}', ?)`,
+			DefaultOrgID, id, actorID, actorUsername, action, "t-"+id, now,
+		)
+		if err != nil {
+			t.Fatalf("insert legacy row %s: %v", id, err)
+		}
+	}
+
+	// Every allowlisted system actor label with empty actor_id must resolve and filter.
+	for label := range systemActorIDs {
+		insertLegacy("legacy-"+label, "", label, "system.legacy_check")
+	}
+	// Personal username with empty actor_id must never be exposed or matched.
+	insertLegacy("legacy-personal", "", "alice.personal", "auth.login")
+	// Deleted user with non-empty actor_id must resolve to "<deleted>", not legacy actor_username.
+	insertLegacy("legacy-deleted-user", "deleted-uid-1", "kyidentity-cli", "admin.user_updated")
+
+	for label := range systemActorIDs {
+		rows, total, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Actor: label, Limit: 10})
+		if err != nil {
+			t.Fatalf("SearchAuditEvents(%q): %v", label, err)
+		}
+		if total != 1 || len(rows) != 1 {
+			t.Fatalf("SearchAuditEvents(%q): got %d/%d rows, want 1", label, len(rows), total)
+		}
+		if rows[0].ID != "legacy-"+label || rows[0].ActorUsername != label {
+			t.Fatalf("SearchAuditEvents(%q): got id=%q actorUsername=%q", label, rows[0].ID, rows[0].ActorUsername)
+		}
+
+		var streamed []AuditEvent
+		n, err := s.DefaultOrg().StreamAuditEvents(context.Background(), AuditFilter{Actor: label}, 10, func(e AuditEvent) error {
+			streamed = append(streamed, e)
+			return nil
+		})
+		if err != nil || n != 1 || len(streamed) != 1 || streamed[0].ActorUsername != label {
+			t.Fatalf("StreamAuditEvents(%q): n=%d err=%v got=%+v", label, n, err, streamed)
+		}
+
+		plat, pTotal, err := s.Platform().AuditByActor(context.Background(), AuditFilter{Actor: label, Limit: 10})
+		if err != nil || pTotal != 1 || len(plat) != 1 || plat[0].ActorUsername != label {
+			t.Fatalf("AuditByActor(%q): total=%d err=%v got=%+v", label, pTotal, err, plat)
+		}
+	}
+
+	// Filtering by a legacy personal username must match nothing.
+	if rows, total, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Actor: "alice.personal", Limit: 10}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("legacy personal username matched SearchAuditEvents: total=%d err=%v rows=%+v", total, err, rows)
+	}
+	if rows, total, err := s.Platform().AuditByActor(context.Background(), AuditFilter{Actor: "alice.personal", Limit: 10}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("legacy personal username matched AuditByActor: total=%d err=%v rows=%+v", total, err, rows)
+	}
+
+	// Unfiltered reads must blank legacy personal username and mark non-empty missing user IDs "<deleted>".
+	all, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("SearchAuditEvents(all): %v", err)
+	}
+	byID := map[string]AuditEvent{}
+	for _, e := range all {
+		byID[e.ID] = e
+	}
+	if got := byID["legacy-personal"].ActorUsername; got != "" {
+		t.Fatalf("legacy-personal leaked ActorUsername=%q, want empty", got)
+	}
+	if got := byID["legacy-deleted-user"].ActorUsername; got != "<deleted>" {
+		t.Fatalf("legacy-deleted-user ActorUsername=%q, want <deleted>", got)
+	}
+}

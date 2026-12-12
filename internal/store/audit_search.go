@@ -45,7 +45,12 @@ func (f AuditFilter) where(org string) (string, []any) {
 }
 func (f AuditFilter) filters(clauses []string, args []any) (string, []any) {
 	if f.Actor != "" {
-		clauses, args = append(clauses, "(a.actor_id=? OR u.username=?)"), append(args, f.Actor, f.Actor)
+		if systemActorIDs[f.Actor] {
+			clauses = append(clauses, "(a.actor_id=? OR u.username=? OR (COALESCE(a.actor_id, '')='' AND a.actor_username=?))")
+			args = append(args, f.Actor, f.Actor, f.Actor)
+		} else {
+			clauses, args = append(clauses, "(a.actor_id=? OR u.username=?)"), append(args, f.Actor, f.Actor)
+		}
 	}
 	if f.Target != "" {
 		clauses, args = append(clauses, "a.target_id=?"), append(args, f.Target)
@@ -73,7 +78,8 @@ func (f AuditFilter) filters(clauses []string, args []any) (string, []any) {
 }
 
 const auditFrom = ` FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id`
-const auditSelect = `SELECT a.id, a.actor_id, COALESCE(u.username, ''), a.action, a.target_id, a.target_type, a.ip_address, a.user_agent, a.outcome, a.details_json, a.created_at` + auditFrom
+const auditActorExpr = `COALESCE(u.username, CASE WHEN ` + legacySystemActorSQL + ` THEN a.actor_username ELSE '' END)`
+const auditSelect = `SELECT a.id, a.actor_id, ` + auditActorExpr + `, a.action, a.target_id, a.target_type, a.ip_address, a.user_agent, a.outcome, a.details_json, a.created_at` + auditFrom
 const auditOrder = ` ORDER BY a.created_at DESC, a.id DESC`
 
 func scanAuditEvent(rows *sql.Rows, extra ...any) (AuditEvent, error) {
@@ -218,7 +224,7 @@ func (p *PlatformStore) AuditByActor(ctx context.Context, f AuditFilter) ([]Plat
 	if err := p.s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+auditFrom+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := p.s.db.QueryContext(ctx, `SELECT a.id,a.actor_id,COALESCE(u.username,''),a.action,a.target_id,a.target_type,a.ip_address,a.user_agent,a.outcome,a.details_json,a.created_at,a.org_id`+auditFrom+where+auditOrder+` LIMIT ? OFFSET ?`, append(args, f.Limit, f.Offset)...)
+	rows, err := p.s.db.QueryContext(ctx, `SELECT a.id,a.actor_id,`+auditActorExpr+`,a.action,a.target_id,a.target_type,a.ip_address,a.user_agent,a.outcome,a.details_json,a.created_at,a.org_id`+auditFrom+where+auditOrder+` LIMIT ? OFFSET ?`, append(args, f.Limit, f.Offset)...)
 	if err != nil {
 		return nil, 0, err
 	}

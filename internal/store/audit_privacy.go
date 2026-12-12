@@ -8,7 +8,9 @@ import (
 
 // systemActorIDs lists fixed, non-PII actor identifiers that do not correspond to rows in
 // the users table. When resolving actor usernames on read, these keep their fixed label
-// rather than falling back to "<deleted>".
+// rather than falling back to "<deleted>", and pre-upgrade rows with empty actor_id that
+// stored one of these fixed labels in actor_username preserve attribution and actor
+// filtering without ever exposing or matching personal usernames.
 var systemActorIDs = map[string]bool{
 	"system":               true,
 	"bootstrap":            true,
@@ -19,6 +21,10 @@ var systemActorIDs = map[string]bool{
 	"expiry":               true,
 	"schedule":             true,
 }
+
+// legacySystemActorSQL matches only pre-upgrade rows whose actor_id is empty and whose
+// legacy actor_username is one of the fixed non-PII labels in systemActorIDs.
+const legacySystemActorSQL = `COALESCE(a.actor_id, '')='' AND a.actor_username IN ('system','bootstrap','kyidentity-cli','kyquickstart','kyidentity-dc-agent','kyidentity-migration','expiry','schedule')`
 
 // SetIPHasher installs a process-owned iphash.Hasher on the store. The caller owns its
 // lifecycle and is responsible for calling Close on shutdown. If SetIPHasher is not called,
