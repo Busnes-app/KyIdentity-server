@@ -1,7 +1,7 @@
 # Krotri Org Admin role
 
 Date: 2026-12-13. Author: **orgadmin-spec-sol**. Revision: **orgadmin-spec-sol-4**.
-Status: **design only; Q2–Q6 decided; new Q7 recovery decision and final revision review pending**.
+Status: **design only; Q2–Q7 decided**.
 No product behavior ships in this PR.
 
 ## 1. Decisions
@@ -18,6 +18,7 @@ No product behavior ships in this PR.
 | Q4 | Restricted Identity billing-only MFA access replaces standalone email-link authority for shared plans; the additional Identity work must land before cutover. | Owner confirmation, 13 Dec |
 | Q5 | Normal-account signing and narrow hosted web admin-set changes are approved. Broad policy, re-root, all-admin-loss and verified-client reset remain separate work; this does not approve the new §5 recovery-key protocol. | Owner confirmation, 13 Dec |
 | Q6 | Any-admin demotion and billing changes are unilateral, audited and notified, without purchaser veto or quorum. | Owner confirmation, 13 Dec |
+| Q7 | The bounded, root-committed per-admin recovery key and verified-client `enroll-recovery` / `recover-admin` protocol of §5 is approved as separate recovery work, built and tested before Org Admin is enabled. No staff signer, re-root, content reset, new appointment or general verified-client reset. | Owner confirmation, 13 Dec |
 
 This normal-account exception applies to customer Org Admin only; dedicated instance
 administrator and installer rules remain. No credential-reset, content-escrow, instance
@@ -485,8 +486,8 @@ and global admins retain separate operational powers; they cannot impersonate cu
 
 ### Customer-controlled signing recovery (rollout prerequisite)
 
-This narrow **new proposed** verified-client recovery protocol requires Q7 approval and
-implementation before any org is enabled; it is not a staff override or a web rotation
+This narrow verified-client recovery protocol is approved (Q7) and must be implemented
+before any org is enabled; it is not a staff override or a web rotation
 exception. Q5 approved normal signing/web add-remove only; all-admin-loss and
 verified-client reset remain separate work. This section specifies that separately
 gated recovery prerequisite, not permission to implement it. Broad policy changes and
@@ -723,7 +724,7 @@ release customer keys or bypass the cryptographic/appointment checks below.
 | Last admin | Every nonterminal eligible plan keeps an accepted active admin with no end date (§3). Reject demotion, leave, deletion, disablement or end-date scheduling that removes the last such member, even while another admin has time remaining. Enforce platform/staff/SCIM/HR/expiry and plan transitions in the org transaction. Emergency session/factor revocation may immediately freeze access without deleting the appointment; account disablement still needs a qualified replacement. Never auto-promote staff. |
 | Legacy holder/erasure | Holder remains a contact/lifecycle pointer, not a second privilege source. Explicitly adjust holder triggers and `Erase`: a demoted former holder cannot delete the plan; admin self-erasure is not implicit whole-org erasure. |
 | Downgrade/closure | Retain accepted permanent admins among retained members across Couple/Family/Business; no one-admin consumer limit. Before shared-to-Personal commits, explicitly confirm the sole retained member/holder and resolve other members' offboarding/export, pending grants, domains and Calendar signing retirement. In the same Identity org transaction, recheck the plan/admin revision, revoke all Org Admin grants and authorization artifacts, queue correlated reconciliation and audit, and commit Personal's separate sole-holder rights. Consumers immediately deny on the live plan check; the old root cannot authorize signatures while reconciliation waits. If these preconditions fail, refuse the plan change; unknown plan transitions are refused. No automatic holder/admin choice, retained-content transfer or later revival on upgrade. Last-admin protection lasts through suspension/cancellation/deletion scheduling; only qualified Personal transition or explicit terminal deletion retires the obligation. Preserve export/retention windows. |
-| All factors/devices lost | Another effective admin can continue. Otherwise enter `customer_recovery_required`; support verifies the customer under Q2, without signing or bypass. §5's proposed customer-kit/committed-key verified-client path needs separate Q7 approval/implementation before rollout; Q5 does not authorize all-admin-loss/reset work. Appointment and permanent-admin invariant remain; no support keyring reset, staff signer or automatic `confirm` policy. |
+| All factors/devices lost | Another effective admin can continue. Otherwise enter `customer_recovery_required`; support verifies the customer under Q2, without signing or bypass. §5's customer-kit/committed-key verified-client path (approved, Q7) must be implemented before rollout; Q5 does not authorize all-admin-loss/reset work. Appointment and permanent-admin invariant remain; no support keyring reset, staff signer or automatic `confirm` policy. |
 
 Audit grants/acceptance/transfers/removals, member/billing/domain/address actions, rejected
 last-admin attempts and signing. Fields: stable org/actor/target IDs, action/correlation
@@ -774,7 +775,7 @@ proposed work items, not authorization to build. Dependencies name rows.
 | B1 | Krotri-billing | Replace holder/link gates, all-admin portal, factor-bound billing-only suspension access, versioned provider intents/audit and pre-admission saga/recovery/compensation; every route against member/admin/demoted/link sessions, concurrent changes/cancel/refund and stale dispatch | I2; Q3/Q4 decided | 4–6 d |
 | D1 | KyIdentity-server | Domain admin gates including verify/post-DNS check, audit/notices; preserve switch, DNS/admission/reclaim regression suite | I2 | 1–2 d |
 | M1 | KyPost-Server | Customer address authority separate from staff, immutable Identity binding ID/org/generation on domain/address/routing records and files; exact active match at allocation/send/receive, stale rejection and bounded SMTP deferral/quarantine; removal/reclaim, stale feed/file, unavailable authority, retained-mail isolation, allocation races/tombstones | I2, D1; hosted domains | 2–3 d |
-| R3 | Identity, Calendar, Billing, Post; operator config | Implement §5 checkpoint handoff/rollback ledger and independent current read, bearer/CSRF/CORS/metadata limits, two-of-three anchor custody/renewal/replacement drills, customer committed-key recovery and queue caps; §7 DB-unique transition/logical provider idempotency; §6 inbound lease/retirement fence. Add all round 3 tests below; provision separate configuration trust/channel before enablement | I1/I2, C1, B1, D1, M1; separate Q7 recovery approval | 5–8 d |
+| R3 | Identity, Calendar, Billing, Post; operator config | Implement §5 checkpoint handoff/rollback ledger and independent current read, bearer/CSRF/CORS/metadata limits, two-of-three anchor custody/renewal/replacement drills, customer committed-key recovery and queue caps; §7 DB-unique transition/logical provider idempotency; §6 inbound lease/retirement fence. Add all round 3 tests below; provision separate configuration trust/channel before enablement | I1/I2, C1, B1, D1, M1; Q7 recovery implemented | 5–8 d |
 | QG | All four | Cross-service grant/demotion/transfer/downgrade/suspension qualification, single-tenant goldens, full CI/Security/Guide, Daybreak and staging; measured manual/claims updates | C1, B1, D1, M1, R3 | 2–3 d |
 
 Keep Calendar's hosted readiness switch held through its existing web-client, review and
@@ -863,15 +864,7 @@ reviews this revision directly; no further council round or clean-verdict claim 
 
 ## 9. Remaining owner decision
 
-Q2–Q6 are decided in §1; none remains open.
-
-7. **New R3 recovery authority:** approve §5's specifically bounded, root-committed
-   per-admin recovery key and verified-client `enroll-recovery` / `recover-admin`
-   protocol, protected by the customer's existing kit and fresh still-appointed-account
-   MFA, as the separate recovery work required before rollout. Q5 does not approve it.
-   Until decided and implemented/tested, emergency freeze/support verification remain
-   available but this Org Admin feature cannot be enabled. No staff signer, re-root,
-   content reset, new appointment or general verified-client reset is authorized.
+None. Q2–Q7 are decided in §1. The Q7 recovery work must be built and tested before Org Admin is enabled.
 
 ## Sources
 
