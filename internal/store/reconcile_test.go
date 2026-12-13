@@ -421,6 +421,44 @@ func TestRetryProvisioningRequeuesDesiredState(t *testing.T) {
 	}
 }
 
+func TestRetryProvisioningPreservesUpdateForProvisionedUser(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	u := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Deliver initial create so sync_resource_state.provisioned becomes true.
+	deliverAll(t, s)
+
+	// Queue an active profile update and permanently refuse it.
+	u.DisplayName = "Demoted Member"
+	if err := s.UpdateUserWithSyncEvents(u, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(events) != 1 || events[0].EventType != "user.updated" {
+		t.Fatalf("claim update: %+v %v", events, err)
+	}
+	if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+		t.Fatalf("begin update: %v %v", ok, err)
+	}
+	if err := s.FinishSyncDeliveryAnswer(events[0], "failed", "receiver answered HTTP 422", 1, nil, DeliveryAnswer{HTTPStatus: 422, Body: `{"code":"last_admin"}`}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Retrying a refused active update for an already-provisioned user must queue
+	// user.updated (never force user.created, where a webhook 409 would count as success).
+	if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingFor(t, s, "target", u.ID); len(got) != 1 || got[0] != (queued{"user.updated", 3, true}) {
+		t.Fatalf("retry of provisioned active update queued %+v, want [{user.updated 3 true}]", got)
+	}
+}
+
 func TestReconcileDriftComparesBoundedText(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
