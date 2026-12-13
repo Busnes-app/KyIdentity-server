@@ -1,3 +1,5 @@
+import { LoginLoader } from './LoginLoader';
+import { profile } from './brand';
 import React, { useEffect, useReducer, useState } from 'react';
 import { User, canAdminister } from './types';
 import { apiJson, isSignedOut, logout } from './api';
@@ -119,6 +121,7 @@ export const App: React.FC = () => {
   if (window.location.pathname === '/enroll-passkey') return <HostedPasskeySignup />;
 
   if (loading) {
+    if (profile !== 'ky') return <LoginLoader />;
     return (
       <div className="loading-screen">
         <RefreshCw className="spin icon-cyan" size={32} />
