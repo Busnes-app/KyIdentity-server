@@ -794,10 +794,17 @@ func clearFirstRunPasswordFile(dbStore *store.Store, dataDir string) error {
 
 // openStore opens the shared Postgres database when one is configured, else the SQLite file.
 func openStore(cfg *config.Config) (*store.Store, error) {
+	var s *store.Store
+	var err error
 	if cfg.DatabaseURL != "" {
-		return store.NewPostgresWithTenancy(cfg.DatabaseURL, cfg.Tenancy, cfg.PostgresPools)
+		s, err = store.NewPostgresWithTenancy(cfg.DatabaseURL, cfg.Tenancy, cfg.PostgresPools)
+	} else {
+		s, err = store.New(cfg.DBPath)
 	}
-	return store.New(cfg.DBPath)
+	if err == nil {
+		s.SetOrgAdminAdmission(cfg.OrgAdminAdmission)
+	}
+	return s, err
 }
 
 // openStoreForBackup opens the live database so backups can take a consistent snapshot

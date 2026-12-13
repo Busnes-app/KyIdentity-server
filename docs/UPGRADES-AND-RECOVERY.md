@@ -4,6 +4,15 @@
 
 Commands and unlinked file paths below are relative to the repository root.
 
+## Org Admin storage foundation
+
+Migration 45 preserves existing shared plans as `legacy_pending` and reserves an
+eligible holder without accepting them. Missing holders do not block startup.
+Keep `KYIDENTITY_ORG_ADMIN_ADMISSION` off; hosted builds refuse enabling it until
+the acceptance and billing integrations land. See [Org Admin storage](ORG-ADMIN.md)
+for the state, rollback and verification contracts. This migration enables no new
+claims, customer permissions or acceptance API.
+
 ## Proxy trust configuration
 
 Before upgrading, inspect `TRUSTED_PROXY_CIDRS` and `KYIDENTITY_FORWARDED_HEADER`.

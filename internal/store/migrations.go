@@ -64,6 +64,7 @@ var migrations = []migration{
 	{version: 42, name: "keyring_handoff_delivery", up: migrateKeyringDelivery, pgUp: migrateKeyringDeliveryPostgres},
 	{version: 43, name: "require_two_step", up: migrateRequireTwoStep},
 	{version: 44, name: "hosted_session_ceiling", up: migrateHostedSessionCeiling},
+	{version: 45, name: "org_admin", up: migrateOrgAdmin, pgUp: migrateOrgAdminPostgres},
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {

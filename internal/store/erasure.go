@@ -112,6 +112,8 @@ func erasureError(err error) error {
 		return ErrOrgErased
 	case strings.Contains(err.Error(), msgHolder):
 		return ErrAccountHolder
+	case strings.Contains(err.Error(), msgOrgAdminInvariant):
+		return ErrLastOrgAdmin
 	}
 	return err
 }
@@ -155,16 +157,21 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 	if err != nil {
 		return nil, err
 	}
-	var kind, status, holder string
-	err = tx.QueryRow(`SELECT kind,status,COALESCE(account_holder_user_id,'') FROM orgs WHERE id=?`, o.org).Scan(&kind, &status, &holder)
+	var kind, status, holder, admission string
+	err = tx.QueryRow(`SELECT kind,status,COALESCE(account_holder_user_id,''),org_admin_admission FROM orgs WHERE id=?`, o.org).Scan(&kind, &status, &holder, &admission)
 	if err != nil {
 		return nil, err
 	}
 	if u == nil || u.Role != "user" || u.Pending || u.Status != "active" || status != "active" || kind != customerKind {
 		return nil, ErrErasureRefused
 	}
-	out := &Erasure{Holder: holder == userID}
+	out := &Erasure{Holder: holder == userID && admission != "admitted"}
 	if !out.Holder {
+		if holder == userID && admission == "admitted" {
+			if _, err := tx.Exec(`UPDATE orgs SET account_holder_user_id=NULL WHERE id=?`, o.org); err != nil {
+				return nil, err
+			}
+		}
 		setAuditDetails(audit, map[string]any{"scope": "self"})
 		if err := eraseUserTx(tx, o.org, u, audit, now); err != nil {
 			return nil, err
@@ -415,7 +422,7 @@ func tombstoneTx(tx *sql.Tx, org, subject string, now time.Time) error {
 // opaque IDs and bare payloads only. TestDeleteOrgEmptiesEveryOrgTable holds both lists to
 // the classification.
 var (
-	orgRowTables = []string{"erase_notices", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
+	orgRowTables = []string{"org_admin_acceptances", "org_member_roles", "org_admin_grant_history", "org_plan_transitions", "erase_notices", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
 		"alerts", "audit_events", "org_apps", "org_storage", "keyring_transfers", "keyring_app_keys", "keyring_wrappers", "keyrings", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domain_overrides", "org_domains", "users"}
 	orgKeptTables = []string{"sync_delivery_attempts", "account_sync_events", "sync_resource_state", "scim_user_links", "logout_deliveries"}
 )

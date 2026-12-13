@@ -30,6 +30,7 @@ const restoredRevision = -1
 // before the capsule was taken be replayed within its lifetime, so only expired ones go.
 // Recovery send budgets (recovery_sends) are absent for the same reason: they only refuse.
 var restoredCleared = []string{
+	"org_admin_acceptances",
 	"keyring_transfers",
 	"forward_codes",
 	"forward_sessions",

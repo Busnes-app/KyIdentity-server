@@ -159,6 +159,10 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // "pre-org" and "platform" entries stay; an entry naming a build plan step (2b, 2c, 2d,
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
+	"PlatformStore.expireOrgAdminPending": "platform: negative due-work probe across orgs; every mutation binds org_id",
+	"orgAdminTriggers":                    "schema: grant IDs remain globally retired across orgs in bounded replay history",
+	"orgAdminHistoryTriggerSQL":           "schema: generated archive envelope; its body binds OLD.org_id",
+
 	"Store.OpaqueRecord":             "pre-org sign-in: the record of the account being proven, by its unique id",
 	"Store.CredentialVersion":        "pre-org registration: the version of the account a link or session already names, by its unique id",
 	"migrateOpaque":                  "migration: adds users.credential_version for every org",

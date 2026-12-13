@@ -101,7 +101,7 @@ func stageGuidedOnboarding(tx *sql.Tx, org, userID, grantHash string, deadline i
 }
 
 const guidedEligible = `hosted_guided AND pending AND status='disabled' AND role='user' AND NOT locally_disabled AND source_connector_id IS NULL AND ends_at IS NULL
- AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.kind='customer' AND o.status='active' AND o.status_reason=''
+ AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.kind='customer' AND o.status IN ('active','provisioning') AND o.status_reason=''
  AND o.account_holder_user_id=users.id AND o.onboarding_completed_at IS NULL AND o.onboarding_deadline>?
  AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id))`
 
@@ -430,7 +430,7 @@ func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeI
 }
 
 func setGuidedFactorTx(tx *sql.Tx, now time.Time, org OrgID, user, id string, bit int) error {
-	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,updated_at=? WHERE org_id=? AND id=? AND (guided_factor_id IS NULL OR guided_factor_id=?)`, id, bit, now, org.id, user, id)
+	res, err := tx.Exec(`UPDATE users SET guided_factor_id=?,guided_factor_bit=?,guided_factor_proved_at=?,updated_at=? WHERE org_id=? AND id=? AND (guided_factor_id IS NULL OR guided_factor_id=?)`, id, bit, now.Unix(), now, org.id, user, id)
 	if err := keyringAffected(res, err, ErrGuidedOrder); err != nil {
 		return err
 	}
@@ -475,6 +475,13 @@ const guidedCompletionFacts = `guided_credential_at>0 AND guided_recovery_verifi
 // tryCompleteGuidedTx is called from a setup step's write, never from a browser assertion of completion.
 // The caller must already hold the writer lock and have verified the step and its setup credential.
 func tryCompleteGuidedTx(tx *sql.Tx, now time.Time, org, userID, sessionHash string) (bool, error) {
+	var provisioning bool
+	if err := tx.QueryRow(`SELECT status='provisioning' FROM orgs WHERE id=?`, org).Scan(&provisioning); err != nil {
+		return false, err
+	}
+	if provisioning {
+		return false, nil
+	}
 	res, err := tx.Exec(`UPDATE orgs SET onboarding_completed_at=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=? AND account_holder_user_id=?
  AND EXISTS(SELECT 1 FROM users WHERE org_id=orgs.id AND id=orgs.account_holder_user_id AND `+guidedCredentialUser+` AND `+guidedEligible+` AND `+guidedCompletionFacts+`)`,
 		now.Unix(), now, org, userID, sessionHash, guidedSessionPurpose, now, now.Unix())

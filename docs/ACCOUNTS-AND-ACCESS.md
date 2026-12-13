@@ -6,6 +6,10 @@ Commands and unlinked file paths below are relative to the repository root.
 
 ## Onboarding and passwords
 
+The [Org Admin storage foundation](ORG-ADMIN.md) is disabled. Existing and new shared
+plans keep today's signup and activation behavior and have a pending reservation,
+without Org Admin authority. Customer acceptance and billing readiness are later work.
+
 **Guided hosted setup (not open for signup).** The private platform route
 `POST /platform/v1/orgs/onboarding` reserves a hosted consumer org and pending holder
 without mailing an invite. The browser opens `/onboarding#grant=…` on KyIdentity. The

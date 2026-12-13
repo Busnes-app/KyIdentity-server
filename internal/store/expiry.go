@@ -96,6 +96,9 @@ func scanIDPairs(rows *sql.Rows, err error) ([]idPair, error) {
 // removes; an instant extended before the run is not due and is untouched.
 // RunDueExpiries is the housekeeping sweep over every org.
 func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
+	if err := p.expireOrgAdminPending(now); err != nil {
+		return ExpiryRun{}, err
+	}
 	s := p.s
 	var run ExpiryRun
 	var errs []error

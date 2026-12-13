@@ -368,9 +368,14 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 		}
 	}
 	id := uuid.NewString()
+	plan, status := req.Plan, "active"
+	preAdmission := p.s.orgAdminAdmission.Load() && sharedPlan(req.Plan)
+	if preAdmission {
+		plan, status = "", "provisioning"
+	}
 	if _, err := tx.Exec(`INSERT INTO orgs(id,name,kind,status,home_region,plan,max_seats,storage_bytes,storage_per_seat_bytes,billing_ref,create_request_hash,billing_revision,revision,created_at,updated_at)
- VALUES(?,?,'`+customerKind+`','active',?,?,?,?,?,?,?,?,`+nextOrgRevisionSQL+`,?,?)`,
-		id, strings.TrimSpace(req.Name), req.HomeRegion, req.Plan, req.MaxSeats, req.StorageBytes, req.StoragePerSeatBytes, req.BillingRef, hash, req.Revision, now, now); err != nil {
+ VALUES(?,?,'`+customerKind+`',?,?,?,?,?,?,?,?,?,`+nextOrgRevisionSQL+`,?,?)`,
+		id, strings.TrimSpace(req.Name), status, req.HomeRegion, plan, req.MaxSeats, req.StorageBytes, req.StoragePerSeatBytes, req.BillingRef, hash, req.Revision, now, now); err != nil {
 		return 0, nil, nil, err
 	}
 	if err := recordFirstPaymentTx(tx, id, req.FirstPaymentCompletedAt, now); err != nil {
@@ -397,7 +402,11 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 			return 0, nil, nil, err
 		}
 	}
-	apps, err := setOrgAppsTx(tx, id, req.Apps)
+	requestedApps := req.Apps
+	if preAdmission {
+		requestedApps = nil
+	}
+	apps, err := setOrgAppsTx(tx, id, requestedApps)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -413,6 +422,18 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	}
 	if err := orgAuditTx(tx, id, c.audit("platform.org_created", id, "org", now), details, now); err != nil {
 		return 0, nil, nil, err
+	}
+	if preAdmission {
+		if _, err := tx.Exec(`UPDATE orgs SET org_admin_admission='provisioning' WHERE id=?`, id); err != nil {
+			return 0, nil, nil, err
+		}
+		if _, err := prepareOrgPlanTx(tx, id, inv.UserID, req.Plan, "signup", now.Add(24*time.Hour), now, req.Apps); err != nil {
+			return 0, nil, nil, err
+		}
+	} else if sharedPlan(req.Plan) {
+		if err := reserveLegacyOrgAdminTx(tx, id, inv.UserID, now); err != nil {
+			return 0, nil, nil, err
+		}
 	}
 	o, err := platformOrgTx(tx, id)
 	return 201, o, inv, err

@@ -178,6 +178,9 @@ type Config struct {
 	// OAuth client: a member write needs the account holder's access token issued to it
 	// (multi-tenant only). Empty refuses every member write.
 	PlatformPortalClientID string
+	// OrgAdminAdmission is the default-off I1 test gate; hosted builds refuse it.
+	OrgAdminAdmission bool
+
 	// TerminationGrantsEnabled is KYIDENTITY_TERMINATION_GRANTS_ENABLED (default false):
 	// opts in POST /api/auth/termination/request and suspended kyt_ redemption when billing
 	// has a live redemption path (multi-tenant only; requires platform listener and portal client).
@@ -543,6 +546,10 @@ func Load() (*Config, error) {
 	if platformPortalClient != "" && tenancy != "multi" {
 		return nil, errors.New("KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID is for multi-tenant mode only")
 	}
+	orgAdminAdmission, err := loadOrgAdminAdmission(tenancy, HostedBuild)
+	if err != nil {
+		return nil, err
+	}
 	terminationGrantsEnabled, err := loadTerminationGrantsEnabled(tenancy, platformListen, platformPortalClient)
 	if err != nil {
 		return nil, err
@@ -614,6 +621,7 @@ func Load() (*Config, error) {
 		PlatformListen:             platformListen,
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
+		OrgAdminAdmission:          orgAdminAdmission,
 		TerminationGrantsEnabled:   terminationGrantsEnabled,
 		HostedSMTP:                 hostedSMTP,
 		Email:                      email,
@@ -622,6 +630,19 @@ func Load() (*Config, error) {
 		Verify:                     verify,
 		DomainResolver:             domainResolver,
 	}, nil
+}
+
+// I1 ships the storage path without enabling customer authority. I2 and B1 must
+// replace this hosted refusal only after acceptance and billing readiness are wired.
+func loadOrgAdminAdmission(tenancy string, hosted bool) (bool, error) {
+	enabled, err := loadBool("KYIDENTITY_ORG_ADMIN_ADMISSION")
+	if err != nil {
+		return false, err
+	}
+	if enabled && (hosted || tenancy != "multi") {
+		return false, errors.New("KYIDENTITY_ORG_ADMIN_ADMISSION requires the test multi-tenant build; hosted enablement waits for I2 acceptance and B1 billing readiness")
+	}
+	return enabled, nil
 }
 
 func loadTerminationGrantsEnabled(tenancy, platformListen, platformPortalClient string) (bool, error) {

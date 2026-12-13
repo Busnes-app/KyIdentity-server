@@ -49,7 +49,8 @@ type Store struct {
 	path string
 	// sealKey is the master key push_auth is sealed under (SetSealKey); nil refuses to
 	// store one.
-	sealKey []byte
+	sealKey           []byte
+	orgAdminAdmission atomic.Bool
 
 	// Ephemeral 24-hour rotating IP hasher for failure/denied audit events and alerts.
 	ipHasherMu  sync.Mutex

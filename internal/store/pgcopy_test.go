@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -233,6 +234,29 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 	if err := o.ApproveKeyringTransfer(sender, id, device.ID, device.DeviceHash, reply, keyringTestGrant(t, s, sender, "approve"), nil); err != nil {
 		t.Fatal(err)
 	}
+	copyOrgAdminFixture(t, s)
+}
+
+func copyOrgAdminFixture(t *testing.T, s *Store) {
+	t.Helper()
+	newTestOrg(t, s, "copy-orgadmin", "active")
+	newOrgUser(t, s, "copy-holder", "copy-orgadmin", "active", false)
+	oaExec(t, s, `UPDATE orgs SET plan='family',account_holder_user_id='copy-holder' WHERE id='copy-orgadmin'`)
+	oaExec(t, s, `UPDATE users SET email_verified_at=? WHERE org_id='copy-orgadmin' AND id='copy-holder'`, rowTime())
+	s.SetOrgAdminAdmission(true)
+	o := s.Org(OrgID{"copy-orgadmin"})
+	tx, err := o.PrepareOrgPlan(context.Background(), "copy-holder", "family", "copy-transition", rowTime().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RecordOrgPlanReady(context.Background(), tx.ID, "copy-ready", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := oaActor(t, s, "copy-holder", orgAdminOperation("admit", tx.ID, tx.AdminRevision)+":"+tx.GrantID)
+	if _, err := o.StageOrgPlanAcceptance(context.Background(), tx.ID, a, ""); err != nil {
+		t.Fatal(err)
+	}
+	oaExec(t, s, `INSERT INTO org_admin_grant_history(org_id,grant_id,user_id,grant_revision,state) VALUES('copy-orgadmin','copy-old-grant','copy-holder',2,'cancelled')`)
 }
 
 // openSQLiteForTest opens a SQLite file read-only, whatever backend the suite runs on.
