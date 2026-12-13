@@ -140,6 +140,11 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 		return nil, err
 	}
 	defer tx.Rollback()
+	finish, err := orgAdminRefusalRevisionTx(tx, o.org)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = finish(err) }()
 	now := time.Now().UTC()
 	res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation=? AND used_at IS NULL AND expires_at>?
  AND factor_method IN ('totp','push','webauthn')

@@ -45,7 +45,12 @@ are durable facts from verified server flows, never customer-supplied assertions
 The pending guided path verifies every completion fact inside admission. Acceptance
 cannot outlive its original factor or setup evidence. Activation, accepted grant,
 plan, enabled apps, revisions, invalidation, audit and outbox commit together.
-An exact committed retry returns the same transition and result revisions.
+An exact committed preparation retry returns the same transition and result
+revisions even after its original deadline, including admitted and cancelled
+outcomes. Only a new preparation requires a future deadline. An expired legacy
+reservation is retired through the expiry worker's audited lifecycle path before
+its replacement is inserted, in the same transaction; preparation does not depend
+on housekeeping having run.
 
 Startup persists the switch through `SetOrgAdminAdmission` after replica
 configuration agreement and refuses a persistence error. A mismatched replica
@@ -82,7 +87,11 @@ R3 owns logical provider-change/subscription deduplication. No provider action r
   in the mutation transaction, including cascades, SCIM/HR and expiry. It carries
   opaque grant/target IDs, a fixed cause, grant revision, and before/after admin
   revisions. Store lifecycle writers record `org_admin.lifecycle_refused` after
-  rollback when last-admin protection refuses them, retaining the same revisions.
+  rollback when last-admin protection refuses them. Denials retain the transaction's
+  starting admin revision as both before/after revisions, captured before its first
+  mutation (including bulk writes); `observedAdminRevision` separately records the
+  revision under the later audit transaction's writer lock. An intervening successful
+  writer cannot overwrite the refusal's starting revision.
 - The holder is a contact, not an additional authority source after admission.
   Self-erasure erases that member alone, subject to last-admin protection; it does not
   invoke whole-org erasure through the old holder pointer. Demotion preserves personal
@@ -112,7 +121,14 @@ through platform and direct writers, rollback, admission success and switch-off
 compatibility. `TestOrgAdminLifecycleAudit` checks platform/local disable/delete,
 SCIM update/connector deletion, HR, end scheduling and erasure success/refusal audits.
 `TestOrgAdminDueExpiryAudit` checks the schedule and due grant retirement separately.
-`TestOrgAdminBulkRefusalAuditRevision` checks that a refused multi-admin connector
-deletion logs retained revisions and leaves no rolled-back success audit.
+`TestOrgAdminBulkRefusalAuditRevision` checks that refused multi-admin connector
+deletion and platform writes log retained revisions and leave no rolled-back
+success audit.
+`TestOrgAdminRefusalAuditAfterConcurrentWrite` separates the starting and observed
+revisions when another handle commits between rollback and audit, for single and
+bulk writers. `TestOrgPlanPrepareRetryAfterDeadline` retains every transition state
+with the original expired deadline. `TestOrgPlanPrepareReplacesExpiredReservationWithoutWorker`
+checks fresh grant IDs, terminal history, lifecycle/expiry audits and audit-failure
+rollback without a housekeeping pass.
 
 `TestOrgAdminAdmissionGate` covers default-off and hosted refusal in `internal/config`.

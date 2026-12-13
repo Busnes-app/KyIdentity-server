@@ -235,39 +235,146 @@ func TestOrgAdminDueExpiryAudit(t *testing.T) {
 }
 
 func TestOrgAdminBulkRefusalAuditRevision(t *testing.T) {
-	t.Parallel()
-	s, o, user := oaLegacy(t)
-	oaAdmit(t, s, o, user)
-	oaMember(t, s, o, "recipient")
-	oaGrant(t, s, o, user, "recipient", true)
-	source := oaLifecycleSource(t, s, o, "SCIM", "recipient")
-	oaExec(t, s, `UPDATE users SET source_connector_id=?,external_id='holder-source',source_active=TRUE WHERE org_id=? AND id=?`, source, o.org, user)
-	before := oaRevision(t, s, o.org)
-	_, err := o.DeleteSCIMConnector(source, true, nil)
-	if !errors.Is(err, ErrLastOrgAdmin) {
-		t.Fatalf("want last-admin refusal: %v", err)
+	for _, writer := range []string{"connector", "platform"} {
+		t.Run(writer, func(t *testing.T) {
+			t.Parallel()
+			s, o, user := oaLegacy(t)
+			oaAdmit(t, s, o, user)
+			oaMember(t, s, o, "recipient")
+			oaGrant(t, s, o, user, "recipient", true)
+			source := oaLifecycleSource(t, s, o, "SCIM", "recipient")
+			oaExec(t, s, `UPDATE users SET source_connector_id=?,external_id='holder-source',source_active=TRUE WHERE org_id=? AND id=?`, source, o.org, user)
+			before := oaRevision(t, s, o.org)
+			var err error
+			if writer == "connector" {
+				_, err = o.DeleteSCIMConnector(source, true, nil)
+			} else {
+				_, _, err = s.Platform().PlatformMemberWrite(context.Background(), o.org, "tok", "bulk-refusal", "bulk-refusal", func(tx *sql.Tx, now time.Time) (int, any, error) {
+					for _, target := range []string{user, "recipient"} {
+						_, err := updateUserTx(tx, o.org, target, nil, func(_ *sql.Tx, u *User) (bool, error) {
+							u.Status, u.LocallyDisabled = "disabled", true
+							return true, nil
+						})
+						if err != nil {
+							return 0, nil, err
+						}
+					}
+					return 200, nil, nil
+				})
+			}
+			if !errors.Is(err, ErrLastOrgAdmin) {
+				t.Fatalf("want last-admin refusal: %v", err)
+			}
+			if oaRevision(t, s, o.org) != before {
+				t.Fatal("bulk refusal retained an intermediate revision")
+			}
+			if count(t, s, `SELECT COUNT(*) FROM org_member_roles WHERE org_id=? AND state='accepted'`, o.org) != 2 {
+				t.Fatal("bulk refusal removed a grant")
+			}
+			var details string
+			if err := s.db.QueryRow(`SELECT details_json FROM audit_events WHERE org_id=? AND action='org_admin.lifecycle_refused'`, o.org).Scan(&details); err != nil {
+				t.Fatal(err)
+			}
+			var d struct {
+				Before int64 `json:"beforeAdminRevision"`
+				After  int64 `json:"afterAdminRevision"`
+			}
+			if err := json.Unmarshal([]byte(details), &d); err != nil {
+				t.Fatal(err)
+			}
+			if d.Before != before || d.After != before {
+				t.Fatalf("audited rolled-back revision: %s", details)
+			}
+			if count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='org_admin.lifecycle_removed'`, o.org) != 0 {
+				t.Fatal("bulk rollback left a success audit")
+			}
+		})
 	}
-	if oaRevision(t, s, o.org) != before {
-		t.Fatal("bulk refusal retained an intermediate revision")
-	}
-	if count(t, s, `SELECT COUNT(*) FROM org_member_roles WHERE org_id=? AND state='accepted'`, o.org) != 2 {
-		t.Fatal("bulk refusal removed a grant")
-	}
-	var details string
-	if err := s.db.QueryRow(`SELECT details_json FROM audit_events WHERE org_id=? AND action='org_admin.lifecycle_refused'`, o.org).Scan(&details); err != nil {
-		t.Fatal(err)
-	}
-	var d struct {
-		Before int64 `json:"beforeAdminRevision"`
-		After  int64 `json:"afterAdminRevision"`
-	}
-	if err := json.Unmarshal([]byte(details), &d); err != nil {
-		t.Fatal(err)
-	}
-	if d.Before != before || d.After != before {
-		t.Fatalf("audited rolled-back revision: %s", details)
-	}
-	if count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='org_admin.lifecycle_removed'`, o.org) != 0 {
-		t.Fatal("bulk rollback left a success audit")
+}
+
+func TestOrgAdminRefusalAuditAfterConcurrentWrite(t *testing.T) {
+	for _, bulk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bulk=%t", bulk), func(t *testing.T) {
+			t.Parallel()
+			s, o, user := oaLegacy(t)
+			oaAdmit(t, s, o, user)
+			if bulk {
+				oaMember(t, s, o, "recipient")
+				oaGrant(t, s, o, user, "recipient", true)
+			}
+			oaMember(t, s, o, "next-admin")
+			before := oaRevision(t, s, o.org)
+			actor := oaActor(t, s, user, orgAdminOperation("grant", "next-admin", before))
+			replicas := replicasOf(t, s, 2)
+			other := replicas[1].Org(OrgID{o.org})
+			oaSetAdmission(t, replicas[1], true)
+			tx, err := o.beginWrite()
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish, err := orgAdminRefusalRevisionTx(tx, o.org)
+			if err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+			// Exercise the production mutation and rollback seam. A bulk write
+			// advances revisions for its first member before the last is refused.
+			refused := commitAuditedWrite(tx, o.org, nil, func(tx *sql.Tx) error {
+				targets := []string{user}
+				if bulk {
+					targets = append(targets, "recipient")
+				}
+				for _, target := range targets {
+					_, err := updateUserTx(tx, o.org, target, nil, func(_ *sql.Tx, u *User) (bool, error) { u.Status = "disabled"; return true, nil })
+					if err != nil {
+						return finish(err)
+					}
+				}
+				return nil
+			})
+			if !errors.Is(refused, ErrLastOrgAdmin) {
+				t.Fatalf("want last-admin refusal: %v", refused)
+			}
+			var denied *orgAdminLifecycleDenial
+			if !errors.As(refused, &denied) || denied.Change.BeforeRevision != before {
+				t.Fatalf("refusal lost transaction starting revision: %v", refused)
+			}
+			// A separate handle commits after refusal/rollback and before the
+			// post-rollback audit. No sleeps or race-dependent lock scheduling.
+			written := make(chan error, 1)
+			go func() {
+				_, err := other.IssueOrgAdminGrant(context.Background(), actor, "next-admin", before, rowTime().Add(time.Hour))
+				written <- err
+			}()
+			if err := <-written; err != nil {
+				t.Fatal(err)
+			}
+			observed := oaRevision(t, s, o.org)
+			if observed <= before {
+				t.Fatal("intervening write did not advance revision")
+			}
+			if err := s.auditOrgAdminDenial(refused, &AuditEvent{ActorID: "operator"}); !errors.Is(err, ErrLastOrgAdmin) {
+				t.Fatal(err)
+			}
+			var details string
+			if err := s.db.QueryRow(`SELECT details_json FROM audit_events WHERE org_id=? AND action='org_admin.lifecycle_refused' AND actor_id='operator'`, o.org).Scan(&details); err != nil {
+				t.Fatal(err)
+			}
+			var d struct {
+				Before   int64 `json:"beforeAdminRevision"`
+				After    int64 `json:"afterAdminRevision"`
+				Observed int64 `json:"observedAdminRevision"`
+			}
+			if err := json.Unmarshal([]byte(details), &d); err != nil {
+				t.Fatal(err)
+			}
+			if d.Before != before || d.After != before || d.Observed != observed {
+				t.Fatalf("denial conflated refusal and audit revisions: %s", details)
+			}
+			if oaRevision(t, s, o.org) != observed || count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='org_admin.lifecycle_removed'`, o.org) != 0 {
+				t.Fatal("refusal audit changed revision or retained a rolled-back success audit")
+			}
+			oaPermanent(t, s, o.org)
+		})
 	}
 }

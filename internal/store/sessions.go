@@ -232,7 +232,16 @@ func (s *Store) auditedTxInOrg(org, writeOrg string, audit *AuditEvent, fn func(
 	if err != nil {
 		return err
 	}
-	return s.auditOrgAdminDenial(commitAuditedWrite(tx, org, audit, fn), audit)
+	write := fn
+	if org != "" {
+		finish, err := orgAdminRefusalRevisionTx(tx, org)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		write = func(tx *sql.Tx) error { return finish(fn(tx)) }
+	}
+	return s.auditOrgAdminDenial(commitAuditedWrite(tx, org, audit, write), audit)
 }
 
 func commitAuditedWrite(tx *sql.Tx, org string, audit *AuditEvent, fn func(*sql.Tx) error) error {

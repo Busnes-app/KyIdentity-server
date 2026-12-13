@@ -83,6 +83,13 @@ func (p *PlatformStore) platformWrite(ctx context.Context, org, tokenID, key, ha
 		return nil, false, err
 	}
 	defer tx.Rollback()
+	if org != "" {
+		finish, captureErr := orgAdminRefusalRevisionTx(tx, org)
+		if captureErr != nil {
+			return nil, false, captureErr
+		}
+		defer func() { err = finish(err) }()
+	}
 	if org != "" && p.s.postgres {
 		// The key belongs to the platform token, not the org in the URL.
 		hi, lo := pgdialect.RequestLockKey(p.s.writerKey, tokenID, key)
@@ -757,7 +764,12 @@ func (p *PlatformStore) DeleteOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 // "Immediate termination"): Delete everything's holder-alone transaction, members or not.
 // Suspended orgs redeem a kyt_ grant; active orgs verify fresh real-factor step-up on the
 // holder's live portal token inside tx.
-func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, grant string, holder *HolderTokenProof) (*PlatformOrg, error) {
+func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, grant string, holder *HolderTokenProof) (_ *PlatformOrg, err error) {
+	finish, err := orgAdminRefusalRevisionTx(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = finish(err) }()
 	wantStatus := "active"
 	if grant != "" {
 		if err := consumeTerminationGrantTx(tx, now, id, grant); err != nil {

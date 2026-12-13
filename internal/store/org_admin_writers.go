@@ -52,6 +52,22 @@ type orgAdminLifecycleDenial struct{ Change orgAdminLifecycleChange }
 func (e *orgAdminLifecycleDenial) Error() string { return ErrLastOrgAdmin.Error() }
 func (e *orgAdminLifecycleDenial) Unwrap() error { return ErrLastOrgAdmin }
 
+// Capture before the transaction's first mutation, not at a bulk writer's last
+// member. Earlier revision advances in a refused batch are rolled back as well.
+func orgAdminRefusalRevisionTx(tx *sql.Tx, org string) (func(error) error, error) {
+	var before int64
+	if err := tx.QueryRow(`SELECT admin_revision FROM orgs WHERE id=?`, org).Scan(&before); err != nil {
+		return nil, err
+	}
+	return func(err error) error {
+		var denied *orgAdminLifecycleDenial
+		if errors.As(err, &denied) && denied.Change.Org == org {
+			denied.Change.BeforeRevision = before
+		}
+		return err
+	}, nil
+}
+
 func orgAdminAccountCause(u *User, schedulingEnd bool) string {
 	switch {
 	case schedulingEnd:
@@ -119,18 +135,20 @@ func (s *Store) auditOrgAdminDenial(err error, actor *AuditEvent) error {
 	if actor != nil && actor.ActorID != "" {
 		e.ActorID = actor.ActorID
 	}
-	// A bulk writer may have advanced revisions before its final member was
-	// refused. Those advances rolled back too. Read the retained revision under
-	// the org writer lock; never audit an uncommitted intermediate revision.
+	// Another writer may commit after rollback and before this audit takes the
+	// lock. Retain the refusal's starting revision and record this observation
+	// separately; the denial itself never advanced the revision.
 	auditTx, auditErr := s.beginOrgWrite(context.Background(), c.Org)
 	if auditErr != nil {
 		return errors.Join(err, auditErr)
 	}
 	defer auditTx.Rollback()
-	if auditErr := auditTx.QueryRow(`SELECT admin_revision FROM orgs WHERE id=?`, c.Org).Scan(&c.BeforeRevision); auditErr != nil {
+	var observed int64
+	if auditErr := auditTx.QueryRow(`SELECT admin_revision FROM orgs WHERE id=?`, c.Org).Scan(&observed); auditErr != nil {
 		return errors.Join(err, auditErr)
 	}
 	details := c.details(c.BeforeRevision)
+	details["observedAdminRevision"] = observed
 	details["reason"] = "last_permanent_admin"
 	setAuditDetails(e, details)
 	if _, auditErr := insertAuditEventInOrg(auditTx, c.Org, e); auditErr != nil {

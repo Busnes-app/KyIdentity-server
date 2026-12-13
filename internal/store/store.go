@@ -1048,6 +1048,11 @@ func (o *OrgStore) updateUser(begin func() (*sql.Tx, error), id string, audit *A
 		return nil, err
 	}
 	defer tx.Rollback()
+	finish, err := orgAdminRefusalRevisionTx(tx, o.org)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = finish(err) }()
 	stored, err := updateUserTx(tx, o.org, id, audit, edit)
 	if err != nil {
 		return nil, err
@@ -1166,6 +1171,11 @@ func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) (e
 		return err
 	}
 	defer tx.Rollback()
+	finish, err := orgAdminRefusalRevisionTx(tx, o.org)
+	if err != nil {
+		return err
+	}
+	defer func() { err = finish(err) }()
 	u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, o.org, userID))
 	if err != nil {
 		return err
