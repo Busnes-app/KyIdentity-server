@@ -16,9 +16,9 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/nyaruka/phonenumbers/v2 v2.1.0
-	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.64.0
-	golang.org/x/text v0.44.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.65.0
+	golang.org/x/text v0.45.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -46,7 +46,7 @@ require (
 	github.com/tinylib/msgp v1.6.5 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 	// Keep libc paired with the version required by modernc.org/sqlite.
 	modernc.org/libc v1.80.1 // indirect

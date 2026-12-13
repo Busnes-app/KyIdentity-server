@@ -57,6 +57,9 @@ export default defineConfig({
   },
   // The Krotri build is the hosted binary's web app (web/embed_hosted.go); `npm run build` makes both.
   build: {
+    // The shared UI and authentication flows measure 720 kB after minification.
+    // Keep warnings actionable above that baseline; the worker remains separate.
+    chunkSizeWarningLimit: 750,
     outDir: suffix ? 'hosted/dist' : 'dist',
     emptyOutDir: true,
   },
