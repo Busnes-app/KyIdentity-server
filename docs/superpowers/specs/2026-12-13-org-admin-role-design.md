@@ -1,7 +1,8 @@
 # Krotri Org Admin role
 
-Date: 2026-12-13. Author: **orgadmin-spec-sol**. Status: **design only; owner
-confirmations and trust-boundary review pending**. No product behavior ships in this PR.
+Date: 2026-12-13. Author: **orgadmin-spec-sol**. Revision: **orgadmin-spec-sol-2**.
+Status: **design only; owner confirmations and trust-boundary review pending**.
+No product behavior ships in this PR.
 
 ## 1. Decisions
 
@@ -9,7 +10,7 @@ confirmations and trust-boundary review pending**. No product behavior ships in 
 |---|---|---|
 | OA1 | Couple, Family and Business get a narrow Org Admin permission on the member's **normal account**. They keep their own mail, calendar and drive. | Owner, 13 Dec |
 | OA2 | Org Admin manages plan members, billing, Calendar org trust/signing, custom domains and custom-domain email. Ordinary members cannot access billing. | Owner, 13 Dec |
-| OA3 | **Any org may have multiple Org Admins**, including Couple and Family. Seat limits still apply; there is no plan-specific admin-count limit. | Owner follow-up, 13 Dec; supersedes the coordinator's single-admin consumer default |
+| OA3 | **Any applicable org may have multiple Org Admins**, including Couple and Family. Seat limits still apply; there is no plan-specific admin-count limit. | Owner follow-up, 13 Dec; supersedes the coordinator's single-admin consumer default |
 | OA4 | The last remaining Org Admin cannot be removed while the plan exists. | Owner follow-up, 13 Dec |
 | OA5 | Org Admin is neither staff nor global/instance admin. D8 stays: customer orgs contain no `users.role='admin'` accounts or `admin_delegations`. | Owner, 13 Dec |
 | P1 | The verified purchaser becomes the first Org Admin; existing shared plans backfill their verified account holder. | Proposed coordinator default |
@@ -18,8 +19,9 @@ confirmations and trust-boundary review pending**. No product behavior ships in 
 This normal-account exception applies to customer Org Admin only; dedicated instance
 administrator and installer rules remain. No credential-reset, content-escrow, instance
 configuration or staff console authority is implied. Personal retains its existing
-sole-holder rights; Q1 asks whether to name that permission Org Admin too. OA3 applies
-wherever the role is offered, including future plans; seat count bounds membership.
+sole-holder rights, separately from Org Admin. The role's exhaustive plan allowlist is
+Couple, Family and Business; Personal, unknown and future plans are denied unless a
+separate owner decision changes this contract. Seat count bounds membership.
 
 ## 2. Checked current contracts
 
@@ -40,11 +42,33 @@ Read fetched remote default branches, not local checkout branches; pinned source
 ### Store
 
 - Add `org_member_roles(org_id, user_id, role)`, primary key all three; initially only
-  `role='org_admin'`. Enforce same-org membership with a composite foreign key against
+  `role='org_admin'`. Each row represents a grant with immutable `grant_id`, `grantor_id`,
+  `org_id`, target `user_id` and role; `state` is `pending`, `accepted`, `cancelled`,
+  `expired` or `revoked`. Store monotonic `grant_revision`, `issued_admin_revision`,
+  `accepted_admin_revision`, `expires_at` (pending acceptance deadline) and `accepted_at`
+  (NULL until acceptance). Keep terminal grant IDs/revisions in bounded replay history;
+  a later grant uses a new ID and never revives an old one. Constrain state values and
+  require acceptance time/revision for accepted grants; never set them on an unaccepted
+  grant. Enforce same-org membership with a composite foreign key against
   `(users.org_id, users.id)`, customer kind and `users.role='user'` on SQLite/PostgreSQL.
   It is separate from `users.role`, `admin_delegations`, app roles and billing contact.
-- One store predicate defines a live admin: role row + active, activated, non-ended
-  same-org member. Actions additionally require active org, non-export browser session,
+- Only the authenticated target may accept a pending grant, using a target/session/org/
+  grant-ID/revision-bound, single-use second-factor proof before `expires_at`. The
+  acceptance transaction rechecks the grantor's live authority (P1's verified bootstrap
+  provenance is the sole exception), target eligibility, current plan and expected
+  admin revision; it atomically records acceptance, bumps revisions and audits. A changed
+  revision requires a fresh confirmation. Cancellation, expiry or revocation wins over
+  any later replay; concurrent accept/revoke serializes under the org write scope. If
+  acceptance commits first, revocation then demotes under the last-admin invariant;
+  if revocation commits first, acceptance is refused. Pending grants confer no authority.
+  Cancellation applies only to pending grants; removing an accepted grant is a demotion
+  and must pass the permanent-admin check. `expires_at` ends the acceptance opportunity,
+  not an accepted appointment; appointment end dates use the invariant below.
+- One store predicate defines a live admin: **accepted** role grant + active, activated,
+  non-ended same-org member + current plan in the exact Couple/Family/Business allowlist.
+  Enforce that allowlist on every role write and live authorization, including platform
+  writes, bootstrap/backfill and billing-only access; a stale accepted row cannot bypass it.
+  Actions additionally require active org, non-export browser session,
   satisfied enrollment and no forced password change. Billing suspension is §6's exception.
 - Add monotonic `orgs.admin_revision`. Role/eligibility changes bump it, invalidate
   affected interactions/codes/tokens and queue existing back-channel logout atomically.
@@ -54,6 +78,20 @@ Read fetched remote default branches, not local checkout branches; pinned source
   subject. Reject alternate-org headers/body/query values and foreign targets. Reuse
   lifecycle functions, not `permAdmin` or `/api/admin/*`. Profile, SCIM, HR, groups and
   app-role writes cannot grant this capability. D8 remains unchanged.
+- **Permanent-admin invariant:** every nonterminal plan on the allowlist retains at
+  least one accepted, active, activated same-org Org Admin with `users.ends_at IS NULL`.
+  An unexpired future end date does not count. Enforce the invariant inside every org
+  write transaction that changes roles, acceptance, end dates, enablement, deletion,
+  membership or plan/lifecycle state, including raw-store, staff/platform, SCIM/HR,
+  offboarding and due-expiry paths on both databases. The org-wide count is a real shared
+  invariant: use the existing org write scope, never a principal-only lock or worker-only
+  check. Reject setting the last permanent admin's end date even if others expire later.
+  Pending bootstrap is a provisioning reservation, not admission of a nonterminal shared
+  plan: first acceptance/activation and plan admission must satisfy this invariant together.
+  Legacy orgs that cannot satisfy it require customer resolution before rollout, not an
+  automatic grant or a relaxed invariant. Suspension, cancellation and scheduled deletion
+  are nonterminal; only explicit terminal deletion or the qualified §7 Personal transition
+  retires the shared-plan obligation.
 
 ### App boundary
 
@@ -63,7 +101,8 @@ Proposed additive ID-token and UserInfo shape for participating hosted audiences
 {"sub":"member-id","org_id":"org-id","org_roles":["org_admin"],"org_admin_revision":7}
 ```
 
-- Ordinary members get `org_roles: []`; absent means no privilege, malformed is refused,
+- Ordinary members and pending/unaccepted grantees get `org_roles: []`; absent means no
+  privilege, malformed is refused,
   unknown names grant nothing. Validate issuer/signature/audience/expiry/sub/org.
   Discovery lists the new claims in multi mode. One org per account; no org switcher.
   Single-tenant claims/goldens stay unchanged. Existing app `roles` retains its meaning;
@@ -88,9 +127,10 @@ Proposed additive ID-token and UserInfo shape for participating hosted audiences
 1. Next numbered SQLite/PostgreSQL migration adds constraints/revisions and registers
    the org-owned table for backup, restore and erasure. Retain migration 9/D8. Repeated
    upgrade must match fresh schema; restore invalidates authorization state as today.
-2. Under P1, backfill the same-org account holder, never all members, global/app admins
-   or first row by creation order. Pending holders have a reserved role usable only
-   after activation/MFA. Missing/foreign/disabled holders block feature enablement and
+2. Under P1, reserve a pending grant for the verified same-org account holder, never all
+   members, global/app admins or first row by creation order. Activation/MFA and explicit
+   target-authenticated acceptance are required; backfill never fabricates `accepted_at`.
+   Missing/foreign/disabled holders block feature enablement and
    require customer resolution, not an invented admin. Audit backfill atomically.
 3. Deploy claims/live-authority readers first; reconcile existing Calendar roots
    explicitly (§5). Preserve every personal keyring and content key; synthesize no root
@@ -128,7 +168,15 @@ and global admins retain separate operational powers; they cannot impersonate cu
   approvals, verified domain lists and eligible org grants. They cannot replace another
   member's identity/device chain or approve their personal key slots. **Amend CW5 narrowly
   for hosted web `add-admin` / `remove-admin` root records**, so multi-admin lifecycle
-  does not wait for a future verified client. Keep its other device/slot/previous-key,
+  does not wait for a future verified client. Web-keyring `add-admin` requires the target
+  to be absent from the prior root, no cutoffs, and the exact bundle authenticated by the
+  Identity receipt below. An existing target is refused even when the payload is called
+  `add-admin`: it cannot replace a bundle or rotate keys. Web `remove-admin` requires a
+  correlated committed Identity demotion and the removed target's prior bundle hash;
+  it cannot remove a still-authorized admin. Replacement and rotation remain verified-client
+  only. Audit the existing replacement branch in `internal/contentkey/v2authz.go`
+  (approximately lines 664–678 of the cited source) when implementing this distinction.
+  Keep its other device/slot/previous-key,
   policy, re-root, reset and completion restrictions; do not open them incidentally.
 - Retain #313's real `delivered` evidence, handoff-key-bound enrollment capability,
   exact bootstrap topology, signed bundles, pinning, cutoffs and identity-key erasure.
@@ -150,11 +198,34 @@ and global admins retain separate operational powers; they cannot impersonate cu
 
 ### Multiple admins, signed-root reconciliation and races
 
-- First live admin signs genesis client-side. Others require an existing signer's
-  `add-admin` binding their bundle/device. Promotion may manage billing immediately;
+- Every genesis, `add-admin` and `remove-admin` binds an **Identity-issued signed receipt**
+  over `{org, target, role-state, bundle_hash, admin_revision}`. Genesis carries one for
+  each proposed admin. Role-state distinguishes accepted active authority from committed
+  demotion; pending grants cannot obtain an active receipt. Bind issuer, Calendar audience,
+  operation, expected root head, correlation/receipt ID and expiry in the authenticated
+  envelope; canonical record bytes bind the receipt digest. The target bundle hash is over
+  the exact signed bundle/device bytes, not a mutable lookup. Removal references the
+  committed demotion and prior root bundle. Identity attests role facts only; it never signs
+  a Calendar root or holds the customer's signing key.
+- Calendar's server and client verification (`VerifyOrgRoot` and all record consumers)
+  verify the receipt signature, tuple, operation and current revision against a fresh
+  authenticated Identity authority read before admitting a new record. Refuse stale
+  revision/receipt, role mismatch, wrong bundle or unavailable Identity. No root-only
+  change can promote an ordinary member or demote a live Identity admin. Historical
+  receipts prove authority at their recorded transition, never current permission.
+- **Effective signers = signed-root admins intersect current Identity authority**, with
+  matching member/device bundle and accepted grant. Reconcile fail closed before every
+  new signing/approval, on server and consuming client; an old root/receipt alone is
+  insufficient. Extra root admins cannot sign. Missing current admins show **Signing
+  approval pending**; an uncorrelated root-only removal is refused and alerted, not treated
+  as an Identity demotion. Identity unavailable pauses privileged operations, including
+  client approvals; it does not erase historical roots or personal content.
+- First accepted live admin signs genesis client-side. Others require an effective signer's
+  receipt-bound `add-admin`. Accepted promotion may manage billing immediately;
   Calendar shows **Signing approval pending** until that record commits. EE22's member
   approval of a late genesis for a previously pinned “no root” remains mandatory.
-- Any admin can demote another. Identity revokes immediately; if signed removal cannot
+- Any live admin can demote another. Identity commits revocation and its receipt/outbox
+  correlation atomically; if signed removal cannot
   commit, persist a pending `remove-admin` task. Server live checks block new writes by
   the demoted actor; clients retain EE22's unsigned-removal alert until a remaining
   signer commits cutoffs. An unsigned server flag never rewrites cryptographic history.
@@ -209,6 +280,22 @@ and global admins retain separate operational powers; they cannot impersonate cu
   and platform-domain wrappers intact. At commit/use, enforce verified domain binding,
   actor and target member's same org, uniqueness/tombstones, quota and mail readiness.
   Ordinary members use assigned addresses, retaining existing masked-address controls.
+- Persist immutable `{binding_id, org_id, generation}` from Identity on **every domain,
+  address and routing record**, including generated route files, send-as/alias projections
+  and queued mail routing references. `generation` is Identity's authoritative binding
+  generation, not Post's arrival order. Never infer ownership from the domain string or
+  reparent an existing row when a domain is reclaimed. Allocation, send (including queue
+  dispatch) and receive (including local-delivery commit) require an exact active match
+  with the current Identity binding plus the existing mail-readiness checks. Delayed feeds
+  and stale files cannot establish current authority: authenticate freshness with Identity
+  at use; unavailable authority fails closed or quarantines mail without delivery.
+- Removal retires the binding's routing/address authority. Reclaim, including by the same
+  org, creates a new binding identity/generation and new authorized rows; **never reactivate
+  rows from an older binding**. Revision/generation fences reject delayed feed rollback
+  and old route files. Retained mailbox data stays bound to its original org/member and
+  original binding; quarantine is not reassignment, deletion or access for the new domain
+  owner. Cross-service checks do not promise distributed atomicity: a known stale binding
+  must stop use and uncertain freshness must hold delivery, never guess an owner.
 - Additional addresses only: no custom-domain primary/sign-in address or catch-all.
   Retirement/reassignment must respect existing retention, keys and address tombstones;
   never silently redirect stored mail or transfer a prior owner's keys. Domain removal
@@ -220,12 +307,12 @@ and global admins retain separate operational powers; they cannot impersonate cu
 
 | Transition | Contract |
 |---|---|
-| Bootstrap/grant | P1 reserves first role for verified purchaser; no action before activation/MFA. Subsequent grants need existing admin step-up, same-org activated recipient and recipient acceptance. No self-promotion, app-role or group shortcut. |
+| Bootstrap/grant | P1 reserves a pending grant for the verified purchaser; plan admission requires activation/MFA and recipient-authenticated acceptance. Subsequent grants need existing admin step-up and same-org activated recipient acceptance. Store grant ID/state/revisions/expiry/grantor/accepted_at (§3); pending, expired, cancelled and revoked grants expose no role in claims or live checks. No self-promotion, app-role or group shortcut. |
 | Transfer | Grant/accept first, add recipient's Calendar authority if a root exists, then demote predecessor. Transfer no personal keys/content; several admins may remain indefinitely. |
 | Remove admin/member | Any live admin may demote another, including the purchaser, subject to last-admin protection. Demotion retains membership/content. Actual member removal requires separate confirmation/offboarding; signed root cutoffs remain tracked to completion. |
-| Last admin | Reject demotion, leave, deletion, disablement or end-date scheduling that would strand a live plan. Enforce platform/staff/SCIM/HR/expiry paths too. Security suspension may block a compromised account immediately and freeze administration; never auto-promote staff. |
+| Last admin | Every nonterminal eligible plan keeps an accepted active admin with no end date (§3). Reject demotion, leave, deletion, disablement or end-date scheduling that removes the last such member, even while another admin has time remaining. Enforce platform/staff/SCIM/HR/expiry and plan transitions in the org transaction. Emergency session/factor revocation may immediately freeze access without deleting the appointment; account disablement still needs a qualified replacement. Never auto-promote staff. |
 | Legacy holder/erasure | Holder remains a contact/lifecycle pointer, not a second privilege source. Explicitly adjust holder triggers and `Erase`: a demoted former holder cannot delete the plan; admin self-erasure is not implicit whole-org erasure. |
-| Downgrade/closure | Retain admins among retained members across shared plans; consumer plans have no one-admin rule. Resolve offboarding before seat reduction; never silently choose an admin. Personal retains its sole member's existing rights (Q1). Last-admin protection lasts through suspension/cancellation/deletion scheduling; explicit whole-plan erasure/terminal deletion retires roles. Preserve export/retention windows. |
+| Downgrade/closure | Retain accepted permanent admins among retained members across Couple/Family/Business; no one-admin consumer limit. Before shared-to-Personal commits, explicitly confirm the sole retained member/holder and resolve other members' offboarding/export, pending grants, domains and Calendar signing retirement. In the same Identity org transaction, recheck the plan/admin revision, revoke all Org Admin grants and authorization artifacts, queue correlated reconciliation and audit, and commit Personal's separate sole-holder rights. Consumers immediately deny on the live plan check; the old root cannot authorize signatures while reconciliation waits. If these preconditions fail, refuse the plan change; unknown plan transitions are refused. No automatic holder/admin choice, retained-content transfer or later revival on upgrade. Last-admin protection lasts through suspension/cancellation/deletion scheduling; only qualified Personal transition or explicit terminal deletion retires the obligation. Preserve export/retention windows. |
 | All factors/devices lost | Another admin can continue. Otherwise administrative lock and separately approved customer recovery; no support keyring reset, staff signer or automatic `confirm` policy. |
 
 Audit grants/acceptance/transfers/removals, member/billing/domain/address actions, rejected
@@ -246,6 +333,10 @@ history; notify all remaining admins of role/billing changes.
 | Org Admin → others' content | Org approval is not a content grant/wrap; retain holder/grantor checks | Admin signs roster, still cannot list/read/export colleague's personal calendar/mail/drive or self-grant it |
 | Staff/global → customer signing | No customer capability rows or server private key; pinned root/device signatures required | Staff with `kycalendar.admin` mapping and selected org cannot get keyring/genesis/add-admin/signed grant |
 | Demoted admin / old token / queued action | Revision invalidation, live check at acceptance/dispatch, signed cutoffs; deny on unavailable Identity | Demote during code exchange, DNS lookup or queue delay; subsequent new operations denied, dispatched payment outcome retained |
+| Root authority diverges from Identity | Signed Identity receipts on genesis/add/remove; current-revision reconciliation; effective signers are the intersection | Refuse ordinary-member insertion, root-only removal, stale revision and signing while Identity is unavailable |
+| Web admin operation replaces keys | Add only an absent target, no cutoffs, exact receipt bundle; remove only a correlated committed demotion | Refuse existing-target replacement, web rotation/cutoffs and removal of a live admin |
+| Domain reclaimed / stale mail authority | Immutable binding ID/org/generation on all projections; exact active match at allocation/send/receive | Removal, cross-org reclaim, delayed feed and old route file cannot reactivate old addresses or deliver retained data to the new owner |
+| Unaccepted grant / clock expiry / unsupported plan | Accepted state and plan allowlist in claims/live checks; durable permanent admin; qualified downgrade transaction | Pre-acceptance/replay/revoke races, equal/staggered expiries across replicas, Personal/unknown plan and shared-to-Personal downgrade |
 | Two admins conflict | Identity count transaction, Calendar expected-head/last-root checks, billing versioned intent | Race two demotions, same-parent root signatures and billing changes across replicas: no empty admin set, overwritten record or double payment action |
 | Malicious issuer/server or admin browser | Issuer role is not cryptographic proof; pinned chains reject unsigned authority/history | Tampered bundles/root and cross-org signatures fail; first-contact TOFU/split-view limits stay explicit |
 
@@ -264,22 +355,47 @@ proposed work items, not authorization to build. Dependencies name rows.
 
 | ID | Repository | Change / acceptance evidence | Depends on | Estimate |
 |---|---|---|---|---|
-| I1 | KyIdentity-server | Role/revision migration, D8/FK/last-admin/holder-erasure invariants, audit; fresh/upgrade/idempotency/rollback and two-handle SQLite/PostgreSQL races | P1/P2/Q1–Q4 | 2–3 d |
-| I2 | KyIdentity-server | Code/refresh/device/UserInfo claims, audience-bound live check and step-up, customer member/role API; stale exchanges, replay, staff/SCIM self-grant and suspension escape tests | I1 | 3–4 d |
+| I1 | KyIdentity-server | Grant state/revision migration, acceptance, D8/FK/permanent-admin/plan-allowlist/holder-erasure invariants and downgrade transaction, audit; fresh/upgrade/idempotency/rollback and two-handle SQLite/PostgreSQL acceptance/expiry races | P1/P2/Q2–Q4 | 2–3 d |
+| I2 | KyIdentity-server | Accepted-only code/refresh/device/UserInfo claims, audience-bound live check/receipts and step-up, customer member/role API; stale exchanges/receipts, grant replay, staff/SCIM self-grant, unsupported plan and suspension escape tests | I1 | 3–4 d |
 | K1c | KyIdentity-server | Customer signer predicate and KEYRING docs; replace K1b positive fixture with actual **customer** normal account, test full setup/provision/handoff/token flow, MFA/access/export/staff failures and forged `delivered`; demotion keeps personal keyring and other app slots | I2 | 1–2 d |
-| C1 | KyCalendar | Amend #313 CW3/CW5/§1.3a, EE22 and claims register; normal enrollment/access, live signer gate, admin-set reconciliation/CAS; Go/client signature verification, two-admin races, personal keys retained, colleague-content denial and last-root refusal | K1c; trust review | 3–5 d |
+| C1 | KyCalendar | Amend #313 CW3/CW5/§1.3a, EE22 and claims register; normal enrollment/access, Identity receipts and intersection signer gate, restricted web add/remove and reconciliation/CAS; Go/client verification, two-admin races, root/Identity drift, unavailable authority, replacement/rotation refusals, personal keys retained, colleague-content denial and last-root refusal | K1c; trust review | 3–5 d |
 | B1 | Krotri-billing | Replace holder/link gates, all-admin portal, factor-bound billing-only suspension access, versioned provider intents/audit; every route against member/admin/demoted/link sessions, concurrent changes/cancel/refund and stale dispatch | I2; Q3/Q4 | 3–4 d |
 | D1 | KyIdentity-server | Domain admin gates including verify/post-DNS check, audit/notices; preserve switch, DNS/admission/reclaim regression suite | I2 | 1–2 d |
-| M1 | KyPost-Server | Customer address authority separate from staff, same-org domain/target enforcement; routing/send-as/content negatives, allocation races/tombstones | I2, D1; hosted domains | 2–3 d |
+| M1 | KyPost-Server | Customer address authority separate from staff, immutable Identity binding ID/org/generation on domain/address/routing records and files; exact active match at allocation/send/receive; removal/reclaim, stale feed/file, unavailable authority, retained-mail isolation, allocation races/tombstones | I2, D1; hosted domains | 2–3 d |
 | QG | All four | Cross-service grant/demotion/transfer/downgrade/suspension qualification, single-tenant goldens, full CI/Security/Guide, Daybreak and staging; measured manual/claims updates | C1, B1, D1, M1 | 2–3 d |
 
 Keep Calendar's hosted readiness switch held through its existing web-client, review and
 staging gates. A merged spec or docs job is not runtime authorization evidence.
 
+### Required implementation tests from council round 1
+
+These are named acceptance tests to add during implementation, not tests shipped or run
+by this docs PR. Identity/store cases run on SQLite and PostgreSQL; concurrency cases
+use independent handles/replicas and the repository's race checks. Calendar cases cover
+both Go/server verification and client chain consumers, not only HTTP admission.
+
+| Finding | Named tests and required assertions |
+|---|---|
+| H1 | `OrgRootOrdinaryMemberInsertion`: a valid root signer cannot add an ordinary member using their valid bundle; no active receipt means refusal. `OrgRootOnlyRemoval`: a signer cannot remove a still-live Identity admin; alert drift and show any missing authorized signer as approval pending. `OrgRootStaleRevision`: reject an authentic old receipt after any admin revision change; replay cannot resurrect a demoted signer. `OrgRootIdentityUnavailable`: timeout/error denies genesis/add/remove and all new org approvals; extra root entries never qualify, history and personal data remain intact. |
+| H2 | `DomainBindingRemoval`: allocation, queued send and receive stop using a removed tuple. `DomainBindingCrossOrgReclaim`: org B's new binding never inherits org A's addresses/routes/keys. `DomainBindingDelayedFeeds`: out-of-order removal/verification and unavailable Identity hold delivery, never reactivate stale rows. `DomainBindingOldRouteFiles`: load a formerly valid generated route file after reclaim; reject the old tuple at use and local delivery. `DomainBindingRetainedMailboxData`: original data remains with its prior org/member, with no new-owner read or redirection; repeat same-org reclaim to prove old rows remain retired. |
+| M3 | `WebAddAdminExistingTargetRefused`: an existing target cannot have its bundle replaced, including a purported exact-bundle refresh. `WebAdminRotationRefused`: web add with cutoffs or any rotation/replacement form fails; verified-client restrictions remain. `WebRemoveAdminWithoutDemotionRefused`: reject absent/uncorrelated demotion receipt or a still-live target. Positive control: absent target, exact active receipt bundle and no cutoffs succeeds; correlated committed demotion removal succeeds. |
+| M4 | `OrgAdminPreAcceptanceDenied`: pending grant emits no Org Admin claim/receipt/live authority on any token path. `OrgAdminAcceptanceReplay`: target/session/org/grant/revision binding and expiry are checked; repeat or foreign acceptance cannot grant twice. `OrgAdminGrantCancellation`: cancelled/expired grant stays unusable. `OrgAdminGrantDemotion`: accepted then demoted or regranted never revives the old grant, token or acceptance proof. `OrgAdminConcurrentAcceptRevoke`: both commit orders across replicas yield either refused acceptance or an invariant-checked demotion, never stale authority. |
+| M5 | `OrgAdminEqualExpiries` and `OrgAdminStaggeredExpiries`: two admins cannot both receive end dates even while both are active; reject the change removing the last no-end-date admin. Advance a fake clock through every expiry without a worker; an accepted permanent admin still exists. Run both with independent SQLite handles and PostgreSQL replicas, concurrent end-date/demotion/disable/SCIM/HR/deletion/plan writes, worker restart and rollback; no transient zero-permanent-admin commit is allowed. |
+| M6 | `OrgAdminPersonalPlanDenied` and `OrgAdminUnknownPlanDenied`: role writes, bootstrap/backfill, claims and live/billing-only authority deny even with a stale accepted row. `OrgAdminSharedToPersonalDowngrade`: unresolved holder/offboarding/signing retirement blocks commit; successful confirmed transition revokes grants/tokens atomically, preserves sole-holder rights/content and denies stale-root signing despite delayed reconciliation. Race acceptance against downgrade on both databases; later shared-plan upgrade requires new grants/acceptance. |
+
+### Council round 1 resolution
+
+| Finding | Change | Section |
+|---|---|---|
+| H1 — Calendar root/Identity drift | Identity-issued transition receipts, current revision checks and fail-closed intersection of root and Identity authority | §5 reconciliation; Trust boundary; §8 H1 tests |
+| H2 — mutable domain/address ownership | Immutable binding ID/org/generation everywhere; active-match checks on allocation/send/receive; retired rows never return | §6 domains/email; M1; §8 H2 tests |
+| M3 — web bundle replacement | Absent-target, no-cutoff, exact-receipt-bundle add; committed-demotion-only removal; replacement/rotation stay verified-client only | §5 signer/CW5; C1; §8 M3 tests |
+| M4 — acceptance has no state | Pending/accepted grants with IDs, revisions, expiry, grantor and acceptance time; target-authenticated acceptance before authority | §3 Store/App boundary/migration; §7; I1/I2; §8 M4 tests |
+| M5 — end dates strand plan | Every nonterminal eligible plan keeps an accepted active admin with no end date; all lifecycle writers enforce in the org transaction | §3 Store; §7 last admin; I1; §8 M5 tests |
+| M6 — plan eligibility | Couple/Family/Business allowlist on writes and live checks; Personal rights separate; downgrade preconditions and atomic revocation; Q1 removed | §1; §3; §7 downgrade; §9; §8 M6 tests |
+
 ## 9. Owner confirmations
 
-1. **Personal:** retain its sole holder's current rights (recommended), or also name that
-   member Org Admin? No special admin-count limit wherever the role applies.
 2. **Bootstrap/recovery:** confirm P1 purchaser/verified-holder backfill, recipient
    acceptance, and customer resolution for unowned/all-admin-lost orgs. No staff
    self-appointment or recovery bypass is selected.
@@ -318,4 +434,5 @@ staging gates. A merged spec or docs job is not runtime authorization evidence.
   decision supersedes old “no customer delegations” wording for this narrow permission;
   the follow-up permits multiple admins on Couple/Family as well as Business.
 
-Signed: **orgadmin-spec-sol**.
+Original design: **orgadmin-spec-sol**. Council round 1 revision signed:
+**orgadmin-spec-sol-2**.
