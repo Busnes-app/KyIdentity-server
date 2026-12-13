@@ -74,9 +74,18 @@ func prepareOrgPlanTx(tx *sql.Tx, org, user, plan, key string, deadline time.Tim
 	id, grant := uuid.NewString(), uuid.NewString()
 	// A legacy reservation is contingent too. Its original ID can be reused only
 	// while still pending, never after cancellation, expiry or demotion.
-	err = tx.QueryRow(`SELECT grant_id FROM org_member_roles WHERE org_id=? AND user_id=? AND state='pending' AND bootstrap AND expires_at>?`, org, user, now.Unix()).Scan(&grant)
+	var reserved string
+	var expires int64
+	err = tx.QueryRow(`SELECT grant_id,expires_at FROM org_member_roles WHERE org_id=? AND user_id=? AND state='pending' AND bootstrap`, org, user).Scan(&reserved, &expires)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if err == nil {
+		if expires > now.Unix() {
+			grant = reserved
+		} else if err := expireOrgAdminGrantTx(tx, org, reserved, now); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.Exec(`INSERT INTO org_plan_transitions(org_id,id,request_key,purchaser_id,source_plan,requested_plan,expected_plan_revision,expected_admin_revision,grant_id,deadline,state,created_at,requested_apps_json)
  VALUES(?,?,?,?,?,?,?,?,?,?,'prepared',?,?)`, org, id, key, user, source, plan, pr, ar, grant, deadline.Unix(), now, appsJSON); err != nil {
@@ -543,15 +552,26 @@ func (p *PlatformStore) expireOrgAdminPending(now time.Time) error {
 			return err
 		}
 		for _, g := range pairs {
-			if _, err := tx.Exec(`UPDATE org_member_roles SET state='expired',grant_revision=grant_revision+1 WHERE org_id=? AND grant_id=?`, g.a, g.b); err != nil {
-				return err
-			}
-			if err := orgAuditTx(tx, g.a, &AuditEvent{ActorID: "expiry", TargetID: g.b, TargetType: "org_admin_grant", Action: "org_admin.expired", Outcome: "success"}, nil, now); err != nil {
+			if err := expireOrgAdminGrantTx(tx, g.a, g.b, now); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// Preparation and housekeeping retire due reservations through the same guarded
+// lifecycle update, history tombstone and audits, in their owning transaction.
+func expireOrgAdminGrantTx(tx *sql.Tx, org, grant string, now time.Time) error {
+	res, err := tx.Exec(`UPDATE org_member_roles SET state='expired',grant_revision=grant_revision+1 WHERE org_id=? AND grant_id=? AND state='pending' AND expires_at<=?`, org, grant, now.Unix())
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	return orgAuditTx(tx, org, &AuditEvent{ActorID: "expiry", TargetID: grant, TargetType: "org_admin_grant", Action: "org_admin.expired", Outcome: "success"}, nil, now)
 }
 
 func orgPlanAppsJSON(tx *sql.Tx, apps map[string]OrgApp) (string, error) {

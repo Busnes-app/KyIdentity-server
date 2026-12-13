@@ -73,6 +73,68 @@ func TestOrgPlanPrepareRetryAfterDeadline(t *testing.T) {
 	}
 }
 
+func TestOrgPlanPrepareReplacesExpiredReservationWithoutWorker(t *testing.T) {
+	for _, failAudit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("audit-failure=%t", failAudit), func(t *testing.T) {
+			t.Parallel()
+			s, o, user := oaLegacy(t)
+			// Reserve through the real legacy path in the past. The immutable
+			// deadline is already due and no expiry worker runs in this test.
+			if err := s.inTx(func(tx *sql.Tx) error {
+				if _, err := tx.Exec(`UPDATE org_member_roles SET state='cancelled',grant_revision=grant_revision+1 WHERE org_id=?`, o.org); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`DELETE FROM org_member_roles WHERE org_id=?`, o.org); err != nil {
+					return err
+				}
+				return reserveLegacyOrgAdminTx(tx, o.org, user, rowTime().Add(-25*time.Hour))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var oldGrant string
+			if err := s.db.QueryRow(`SELECT grant_id FROM org_member_roles WHERE org_id=?`, o.org).Scan(&oldGrant); err != nil {
+				t.Fatal(err)
+			}
+			deadline := rowTime().Add(time.Hour)
+			if failAudit {
+				tr := tenancyTrigger{"oa_expiry_audit_failure", "BEFORE INSERT", "audit_events", `NEW.action='org_admin.expired'`, "injected expiry audit failure"}
+				ddl := sqliteTriggerSQL(tr, tr.refusal)
+				if s.postgres {
+					ddl = pgTriggerSQL(tr, tr.refusal)
+				}
+				oaExec(t, s, ddl)
+				if _, err := o.PrepareOrgPlan(context.Background(), user, "family", "replace", deadline); err == nil {
+					t.Fatal("preparation ignored expiry audit failure")
+				}
+				if count(t, s, `SELECT COUNT(*) FROM org_member_roles WHERE org_id=? AND grant_id=? AND state='pending' AND grant_revision=1`, o.org, oldGrant) != 1 || count(t, s, `SELECT COUNT(*) FROM org_admin_grant_history WHERE grant_id=?`, oldGrant) != 0 || count(t, s, `SELECT COUNT(*) FROM org_plan_transitions WHERE org_id=?`, o.org) != 0 {
+					t.Fatal("failed preparation retained retirement or replacement")
+				}
+				drop := `DROP TRIGGER oa_expiry_audit_failure`
+				if s.postgres {
+					drop += ` ON audit_events`
+				}
+				oaExec(t, s, drop)
+			}
+			transition, err := o.PrepareOrgPlan(context.Background(), user, "family", "replace", deadline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if transition.GrantID == oldGrant || count(t, s, `SELECT COUNT(*) FROM org_member_roles WHERE org_id=? AND grant_id=? AND state='pending' AND grant_revision=1 AND expires_at=?`, o.org, transition.GrantID, deadline.Unix()) != 1 {
+				t.Fatal("replacement did not create a fresh reservation")
+			}
+			if count(t, s, `SELECT COUNT(*) FROM org_admin_grant_history WHERE org_id=? AND grant_id=? AND state='expired' AND grant_revision=2`, o.org, oldGrant) != 1 {
+				t.Fatal("expired reservation lost its terminal history")
+			}
+			if count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND target_id=? AND action='org_admin.expired' AND actor_id='expiry' AND outcome='success'`, o.org, oldGrant) != 1 || count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND target_id=? AND action='org_admin.lifecycle_removed' AND outcome='success'`, o.org, user) != 2 {
+				t.Fatal("replacement bypassed audited expiry lifecycle")
+			}
+			if count(t, s, `SELECT COUNT(*) FROM org_admin_appointments WHERE org_id=?`, o.org) != 0 {
+				t.Fatal("preparation conferred an appointment")
+			}
+		})
+	}
+}
+
 func TestOrgPlanSharedSignupGateOff(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
