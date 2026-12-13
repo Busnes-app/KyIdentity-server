@@ -382,7 +382,12 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 		`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`, `CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`,
 		`CREATE TABLE recovery_proofs (org_id TEXT, user_id TEXT)`, `CREATE TABLE recovery_outbox (user_id TEXT, notice BOOLEAN)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at `+stamp)
+	// Current account writers read Org Admin lifecycle state. This older
+	// schema gets an empty fixture relation only until its rows are prepared.
+	tenancyExec(t, s, `ALTER TABLE orgs ADD COLUMN admin_revision BIGINT NOT NULL DEFAULT 0`,
+		`CREATE TABLE org_member_roles (org_id TEXT,user_id TEXT,grant_id TEXT,grant_revision BIGINT,state TEXT)`)
 	copyFixture(t, s)
+	tenancyExec(t, s, `DROP TABLE org_member_roles`)
 	tenancyExec(t, s, `ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
 		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,
 		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`, `DROP TABLE recovery_outbox`,

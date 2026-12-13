@@ -243,7 +243,7 @@ func copyOrgAdminFixture(t *testing.T, s *Store) {
 	newOrgUser(t, s, "copy-holder", "copy-orgadmin", "active", false)
 	oaExec(t, s, `UPDATE orgs SET plan='family',account_holder_user_id='copy-holder' WHERE id='copy-orgadmin'`)
 	oaExec(t, s, `UPDATE users SET email_verified_at=? WHERE org_id='copy-orgadmin' AND id='copy-holder'`, rowTime())
-	s.SetOrgAdminAdmission(true)
+	oaSetAdmission(t, s, true)
 	o := s.Org(OrgID{"copy-orgadmin"})
 	tx, err := o.PrepareOrgPlan(context.Background(), "copy-holder", "family", "copy-transition", rowTime().Add(time.Hour))
 	if err != nil {

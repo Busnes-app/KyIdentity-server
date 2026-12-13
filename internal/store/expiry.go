@@ -136,7 +136,10 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 					return expiryAudit(tx, now, "account.end_refused", u.ID, "user", "denied", map[string]any{"userId": u.ID, "reason": "last_active_admin"})
 				}
 			}
-			if _, err := tx.Exec(`UPDATE users SET status='disabled', locally_disabled=TRUE, updated_at=? WHERE id=?`, now, u.ID); err != nil {
+			if err := orgAdminLifecycleWriteTx(tx, u.orgID, u.ID, "account_expired", func() error {
+				_, err := tx.Exec(`UPDATE users SET status='disabled', locally_disabled=TRUE, updated_at=? WHERE id=?`, now, u.ID)
+				return err
+			}); err != nil {
 				return err
 			}
 			u.Status, u.LocallyDisabled = "disabled", true

@@ -74,7 +74,7 @@ func staffOrgError(err error) error {
 	case strings.Contains(err.Error(), msgSeatLimit):
 		return ErrSeatLimit
 	case strings.Contains(err.Error(), msgOrgAdminInvariant):
-		return ErrLastOrgAdmin
+		return orgAdminError(err)
 	}
 	return err
 }

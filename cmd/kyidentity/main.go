@@ -177,6 +177,11 @@ func main() {
 	if err == nil {
 		err = checkReplicaConfig(cfg, dbStore, keys)
 	}
+	// Persist the DB guard only after shared configuration agrees. A refused
+	// replica must not change the admission policy of servers already running.
+	if err == nil {
+		err = dbStore.SetOrgAdminAdmission(cfg.OrgAdminAdmission)
+	}
 	if err == nil {
 		err = checkTenancy(cfg, dbStore)
 	}
@@ -800,9 +805,6 @@ func openStore(cfg *config.Config) (*store.Store, error) {
 		s, err = store.NewPostgresWithTenancy(cfg.DatabaseURL, cfg.Tenancy, cfg.PostgresPools)
 	} else {
 		s, err = store.New(cfg.DBPath)
-	}
-	if err == nil {
-		s.SetOrgAdminAdmission(cfg.OrgAdminAdmission)
 	}
 	return s, err
 }

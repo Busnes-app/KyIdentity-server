@@ -72,7 +72,8 @@ func (p *PlatformStore) PlatformMemberWrite(ctx context.Context, org, tokenID, k
 	return p.platformWrite(ctx, org, tokenID, key, hash, fn)
 }
 
-func (p *PlatformStore) platformWrite(ctx context.Context, org, tokenID, key, hash string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) (*PlatformAnswer, bool, error) {
+func (p *PlatformStore) platformWrite(ctx context.Context, org, tokenID, key, hash string, fn func(tx *sql.Tx, now time.Time) (int, any, error)) (_ *PlatformAnswer, _ bool, err error) {
+	defer func() { err = p.s.auditOrgAdminDenial(err, &AuditEvent{ActorID: tokenID}) }()
 	var orgs []string
 	if org != "" {
 		orgs = append(orgs, org)
@@ -553,6 +554,9 @@ type OrgPatch struct {
 func (p *PlatformStore) PatchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, req OrgPatch) (*PlatformOrg, *HolderNotice, error) {
 	var notice *HolderNotice
 	out, err := p.patchOrg(tx, now, c, id, req, &notice)
+	if err != nil && strings.Contains(err.Error(), msgOrgAdminPlan) {
+		err = InputError(msgOrgAdminPlan)
+	}
 	return out, notice, err
 }
 
@@ -777,8 +781,17 @@ func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller
 	}
 	// The other members stop being live first, so the holder-alone path applies; they are
 	// offboarded and deleted with the org below.
-	if _, err := tx.Exec(`UPDATE users SET status='disabled',pending=FALSE WHERE org_id=? AND id<>?`, id, o.AccountHolderUserID); err != nil {
+	members, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? AND id<>? ORDER BY id`, id, o.AccountHolderUserID))
+	if err != nil {
 		return nil, err
+	}
+	for _, user := range members {
+		if err := orgAdminLifecycleWriteTx(tx, id, user, "org_terminated", func() error {
+			_, err := tx.Exec(`UPDATE users SET status='disabled',pending=FALSE WHERE org_id=? AND id=?`, id, user)
+			return err
+		}); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,TRUE,?)`, id, o.AccountHolderUserID, now); err != nil {
 		return nil, erasureError(err)

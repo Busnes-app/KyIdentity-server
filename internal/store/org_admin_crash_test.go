@@ -37,7 +37,7 @@ func TestOrgPlanProcessCrash(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.SetOrgAdminAdmission(true)
+		oaSetAdmission(t, s, true)
 		if f.Phase == "before-commit" {
 			ddl := `CREATE TRIGGER org_admission_crash BEFORE INSERT ON audit_events FOR EACH ROW WHEN NEW.action='org_admin.admitted' BEGIN SELECT org_admission_crash(); END;`
 			if s.postgres {
@@ -113,7 +113,7 @@ func TestOrgPlanProcessCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Close()
-			reopened.SetOrgAdminAdmission(true)
+			oaSetAdmission(t, reopened, true)
 			if phase == "before-commit" {
 				if count(t, reopened, `SELECT COUNT(*) FROM orgs WHERE id=? AND status='provisioning' AND plan='' AND admin_revision=0`, f.Org) != 1 {
 					t.Fatal("uncommitted plan survived process crash")

@@ -1041,7 +1041,8 @@ func (o *OrgStore) EditUser(id string, audit *AuditEvent, edit func(u *User) (re
 // updateUser is the one account-update transaction. edit changes a copy of the row read
 // under the write lock, before anything is written, so no caller writes a stale field.
 // A source-owned row's status is then re-derived from its source state.
-func (o *OrgStore) updateUser(begin func() (*sql.Tx, error), id string, audit *AuditEvent, edit func(tx *sql.Tx, u *User) (revokeAccess bool, err error)) (*User, error) {
+func (o *OrgStore) updateUser(begin func() (*sql.Tx, error), id string, audit *AuditEvent, edit func(tx *sql.Tx, u *User) (revokeAccess bool, err error)) (_ *User, err error) {
+	defer func() { err = o.s.auditOrgAdminDenial(err, audit) }()
 	tx, err := begin()
 	if err != nil {
 		return nil, err
@@ -1089,7 +1090,10 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 		}
 	}
 	now := rowTime()
-	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID); err != nil {
+	if err := orgAdminLifecycleWriteTx(tx, org, u.ID, orgAdminAccountCause(u, schedulingEnd), func() error {
+		_, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID)
+		return err
+	}); err != nil {
 		if org != DefaultOrgID && isUniqueViolation(err) {
 			return nil, ErrUserConflict
 		}
@@ -1155,7 +1159,8 @@ func (p *PlatformStore) CountAdmins() (int, error) {
 // Every connector that holds the account gets a deletion through its desired state, so
 // completion stays visible afterwards; connectors with no recorded account get a bare
 // deletion in case they hold one from whole-directory delivery that predates tracking.
-func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) error {
+func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) (err error) {
+	defer func() { err = o.s.auditOrgAdminDenial(err, audit) }()
 	tx, err := o.beginCustomerWrite()
 	if err != nil {
 		return err
@@ -1203,7 +1208,10 @@ func deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID); err != nil {
+	if err := orgAdminLifecycleWriteTx(tx, org, userID, "account_deleted", func() error {
+		_, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID)
+		return err
+	}); err != nil {
 		return err
 	}
 	return reconcileOrgProvisioningTx(tx, now, org)

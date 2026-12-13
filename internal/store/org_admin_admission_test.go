@@ -108,7 +108,7 @@ func oaGuided(t *testing.T) (*Store, *OrgStore, string, string, *OrgPlanTransiti
 	s, cleanup := setupTestStore(t)
 	t.Cleanup(cleanup)
 	platformTestTokenRow(t, s)
-	s.SetOrgAdminAdmission(true)
+	oaSetAdmission(t, s, true)
 	if _, _, err := s.SetSuiteEmailDomains([]string{"mail.example.test"}, &AuditEvent{Action: "test", Outcome: "success"}); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestOrgAdminConcurrentAcceptRevoke(t *testing.T) {
 	end := oaActor(t, s, user, orgAdminOperation("end", g.ID, rev)+":1")
 	stores := replicasOf(t, s, 2)
 	for _, db := range stores {
-		db.SetOrgAdminAdmission(true)
+		oaSetAdmission(t, db, true)
 	}
 	results := race(stores, 1, func(i int, db *Store) error {
 		oo := db.Org(OrgID{o.org})
@@ -494,7 +494,7 @@ func TestOrgPlanConcurrentAdmissionCancel(t *testing.T) {
 	}
 	stores := replicasOf(t, s, 2)
 	for _, db := range stores {
-		db.SetOrgAdminAdmission(true)
+		oaSetAdmission(t, db, true)
 	}
 	results := race(stores, 1, func(i int, db *Store) error {
 		oo := db.Org(OrgID{o.org})
@@ -619,7 +619,7 @@ func TestOrgAdminAcceptRevokeBothOrders(t *testing.T) {
 			oaMember(t, s, o, "recipient")
 			g := oaGrant(t, s, o, user, "recipient", false)
 			stores := replicasOf(t, s, 2)
-			stores[1].SetOrgAdminAdmission(true)
+			oaSetAdmission(t, stores[1], true)
 			other := stores[1].Org(OrgID{o.org})
 			rev := oaRevision(t, s, o.org)
 			accept := oaActor(t, s, "recipient", orgAdminOperation("accept", g.ID, rev)+":1")
@@ -665,7 +665,7 @@ func TestOrgAdminAcceptanceRacesPersonalDowngrade(t *testing.T) {
 	retirement := OrgSigningRetirement{id: "retired", org: o.org, user: user, planRevision: pr, adminRevision: rev}
 	stores := replicasOf(t, s, 2)
 	for _, db := range stores {
-		db.SetOrgAdminAdmission(true)
+		oaSetAdmission(t, db, true)
 	}
 	results := race(stores, 1, func(i int, db *Store) error {
 		oo := db.Org(OrgID{o.org})

@@ -6,7 +6,7 @@ change claims or existing permission gates, or add an acceptance endpoint.
 
 ## Upgrade and normal signup
 
-Migration 45 adds the same schema and guards on SQLite and PostgreSQL. Existing
+Migrations 45–46 add the same schema and guards on SQLite and PostgreSQL. Existing
 shared-plan organizations retain their plan, membership, data and current behavior.
 They receive `org_admin_admission='legacy_pending'`. Only the same-org account
 holder gets a pending reservation, if eligible; nobody is silently accepted.
@@ -47,6 +47,14 @@ cannot outlive its original factor or setup evidence. Activation, accepted grant
 plan, enabled apps, revisions, invalidation, audit and outbox commit together.
 An exact committed retry returns the same transition and result revisions.
 
+Startup persists the switch through `SetOrgAdminAdmission` after replica
+configuration agreement and refuses a persistence error. A mismatched replica
+cannot overwrite the running admission policy. With admission enabled, database guards reject Personal-to-shared writes
+outside admission and reject app insertion/enablement before admission completes,
+including platform patches and direct SQL. A refused platform transaction retains
+its plan, entitlement and billing revisions. With the switch off, these writers keep
+their existing behavior. Staff app configuration is outside customer admission.
+
 Identity serializes cancellation against admission. A missed deadline expires the
 contingent grant and moves its transition to `compensating`; the org's transition
 slot stays occupied until B1 confirms compensation. Late readiness cannot revive it.
@@ -70,6 +78,11 @@ R3 owns logical provider-change/subscription deduplication. No provider action r
 - Role and appointment eligibility changes advance `admin_revision` and atomically
   invalidate codes, tokens, interactions and proofs, with back-channel logout queued.
   Disabling and reenabling an account never restores a retired appointment.
+- Every grant retirement or account end schedule records `org_admin.lifecycle_removed`
+  in the mutation transaction, including cascades, SCIM/HR and expiry. It carries
+  opaque grant/target IDs, a fixed cause, grant revision, and before/after admin
+  revisions. Store lifecycle writers record `org_admin.lifecycle_refused` after
+  rollback when last-admin protection refuses them, retaining the same revisions.
 - The holder is a contact, not an additional authority source after admission.
   Self-erasure erases that member alone, subject to last-admin protection; it does not
   invoke whole-org erasure through the old holder pointer. Demotion preserves personal
@@ -93,5 +106,13 @@ replay, cancellation, demotion/regrant, permanent-admin expiry and lifecycle rac
 Personal transitions, audit rollback and Identity write/acknowledgment crash points.
 Independent handles exercise SQLite writers and PostgreSQL replicas. Existing copy,
 restore, erasure, D8 and single-tenant golden suites remain required.
+
+`TestOrgPlanPatchAdmissionGuard` checks all three shared plans and app insert/update
+through platform and direct writers, rollback, admission success and switch-off
+compatibility. `TestOrgAdminLifecycleAudit` checks platform/local disable/delete,
+SCIM update/connector deletion, HR, end scheduling and erasure success/refusal audits.
+`TestOrgAdminDueExpiryAudit` checks the schedule and due grant retirement separately.
+`TestOrgAdminBulkRefusalAuditRevision` checks that a refused multi-admin connector
+deletion logs retained revisions and leaves no rolled-back success audit.
 
 `TestOrgAdminAdmissionGate` covers default-off and hosted refusal in `internal/config`.

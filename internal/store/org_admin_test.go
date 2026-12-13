@@ -52,7 +52,7 @@ func oaLegacy(t *testing.T) (*Store, *OrgStore, string) {
 	t.Cleanup(cleanup)
 	platformTestTokenRow(t, s)
 	org, h := platformOrg(t, s, "oa")
-	s.SetOrgAdminAdmission(true)
+	oaSetAdmission(t, s, true)
 	oaExec(t, s, `UPDATE users SET pending=FALSE,status='active',email_verified_at=? WHERE org_id=? AND id=?`, rowTime(), org.ID, h.ID)
 	return s, s.Org(h.Org()), h.ID
 }
@@ -352,7 +352,7 @@ func TestOrgPlanAdmissionCrashPoints(t *testing.T) {
 	}
 	replicas := replicasOf(t, s, 2)
 	other := replicas[1].Org(OrgID{o.org})
-	replicas[1].SetOrgAdminAdmission(true)
+	oaSetAdmission(t, replicas[1], true)
 	retry, err := other.PrepareOrgPlan(ctx, user, "family", "same", rowTime().Add(time.Hour))
 	if err != nil || retry.ID != tx.ID {
 		t.Fatalf("prepare retry: %+v %v", retry, err)

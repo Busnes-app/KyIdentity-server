@@ -463,7 +463,10 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 			if disableUsers {
 				status = "disabled"
 			}
-			if _, err := tx.Exec(`UPDATE users SET source_connector_id=NULL, external_id=NULL, source_active=TRUE, locally_disabled=FALSE, status=?, updated_at=? WHERE id=?`, status, now, u.ID); err != nil {
+			if err := orgAdminLifecycleWriteTx(tx, o.org, u.ID, "scim_connector_deleted", func() error {
+				_, err := tx.Exec(`UPDATE users SET source_connector_id=NULL, external_id=NULL, source_active=TRUE, locally_disabled=FALSE, status=?, updated_at=? WHERE id=?`, status, now, u.ID)
+				return err
+			}); err != nil {
 				return err
 			}
 			// Once local, a pending account's link would activate it outright, so one

@@ -670,6 +670,14 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Current account writers read Org Admin lifecycle state. Lend the empty
+	// relation to this pre-I1 fixture, then remove it before the real upgrade.
+	for _, q := range []string{`ALTER TABLE orgs ADD COLUMN admin_revision BIGINT NOT NULL DEFAULT 0`,
+		`CREATE TABLE org_member_roles (org_id TEXT,user_id TEXT,grant_id TEXT,grant_revision BIGINT,state TEXT)`} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	admin := alertAdmin(t, s, "root")
 	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 1, LoginFailureWindowSeconds: 600, Recipients: []string{admin.ID}}, nil); err != nil {
 		t.Fatal(err)
@@ -697,7 +705,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	}
 	mailed := countRows(t, s, mail)
 	// The real recovery and delivery_status migrations create these themselves.
-	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox; ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
+	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox; ALTER TABLE account_sync_events DROP COLUMN refused_at; DROP TABLE org_member_roles; ALTER TABLE orgs DROP COLUMN admin_revision`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

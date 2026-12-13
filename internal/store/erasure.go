@@ -113,7 +113,7 @@ func erasureError(err error) error {
 	case strings.Contains(err.Error(), msgHolder):
 		return ErrAccountHolder
 	case strings.Contains(err.Error(), msgOrgAdminInvariant):
-		return ErrLastOrgAdmin
+		return orgAdminError(err)
 	}
 	return err
 }
@@ -133,7 +133,8 @@ type Erasure struct {
 // the erasure's transaction. Before Org Admin admission the account holder erases the
 // org; admitted holders and other members erase only themselves. audit is written in the org's log, or as a platform row when the org's rows
 // go with it.
-func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *AuditEvent) (*Erasure, error) {
+func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *AuditEvent) (_ *Erasure, err error) {
+	defer func() { err = o.s.auditOrgAdminDenial(err, audit) }()
 	tx, err := o.s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -298,7 +299,10 @@ func eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, now time.Ti
 	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND target=?`, org, u.ID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM users WHERE org_id=? AND id=?`, org, u.ID); err != nil {
+	if err := orgAdminLifecycleWriteTx(tx, org, u.ID, "account_erased", func() error {
+		_, err := tx.Exec(`DELETE FROM users WHERE org_id=? AND id=?`, org, u.ID)
+		return err
+	}); err != nil {
 		return erasureError(err)
 	}
 	if err := queuePlatformEventTx(tx, org, "org.member_changed", u.ID, "removed", now); err != nil {

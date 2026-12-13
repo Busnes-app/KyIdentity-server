@@ -9,7 +9,12 @@ func TestOrgAdminMigrationBackfillAndReopen(t *testing.T) {
 	// Exercise the forward upgrade, not a current-schema fixture with rows added
 	// afterwards. Serial because the shipped migration list is process-global.
 	saved := migrations
-	migrations = migrations[:len(migrations)-1]
+	for i, m := range migrations {
+		if m.version == 45 {
+			migrations = migrations[:i]
+			break
+		}
+	}
 	t.Cleanup(func() { migrations = saved })
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	s, err := New(path)

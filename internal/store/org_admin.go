@@ -19,7 +19,17 @@ var (
 const maxOrgAdminHistory = 4096
 
 // SetOrgAdminAdmission is startup configuration. Hosted builds refuse true until I2 and B1 land.
-func (s *Store) SetOrgAdminAdmission(enabled bool) { s.orgAdminAdmission.Store(enabled) }
+func (s *Store) SetOrgAdminAdmission(enabled bool) error {
+	value := "false"
+	if enabled {
+		value = "true"
+	}
+	if _, err := s.db.Exec(`INSERT INTO system_settings(key,value) VALUES('org_admin_admission_enabled',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, value); err != nil {
+		return err
+	}
+	s.orgAdminAdmission.Store(enabled)
+	return nil
+}
 
 func sharedPlan(plan string) bool { return plan == "couple" || plan == "family" || plan == "business" }
 

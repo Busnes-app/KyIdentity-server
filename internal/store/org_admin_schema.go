@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -267,6 +268,10 @@ CREATE TRIGGER org_admin_archive AFTER DELETE ON org_member_roles FOR EACH ROW E
 }
 
 func orgAdminError(err error) error {
+	var denial *orgAdminLifecycleDenial
+	if errors.As(err, &denial) {
+		return err
+	}
 	if err != nil && strings.Contains(err.Error(), msgOrgAdminInvariant) {
 		return ErrLastOrgAdmin
 	}
