@@ -55,7 +55,8 @@ func replicaEnv(t *testing.T) (dbURL string, keyDir string) {
 		"KYIDENTITY_ATTESTATION_STATUS_URL": "", "KYIDENTITY_ATTESTATION_EXTRA_ROOTS": "", "KYIDENTITY_KYAUTH_CERT_SHA256": "",
 		"KYIDENTITY_APPATTEST_APP_IDS": "", "KYIDENTITY_APPATTEST_ALLOW_DEVELOPMENT": "",
 		"KYIDENTITY_PORT": "", "KYIDENTITY_LISTEN_HOST": "", "TRUSTED_PROXY_CIDRS": "", "KYIDENTITY_FORWARDED_HEADER": "",
-		"KYIDENTITY_RECOVERY_KEY_ID": "",
+		"KYIDENTITY_RECOVERY_KEY_ID":     "",
+		"KYIDENTITY_ORG_ADMIN_ADMISSION": "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -165,10 +166,11 @@ func TestReplicaConfigRefusesADifferentSharedSetting(t *testing.T) {
 		"KYIDENTITY_LEGACY_PASSWORD_UNTIL":         "2027-01-15",
 	}
 	// The table covers every field the record holds, the encryption key aside, and
-	// KYIDENTITY_TENANCY: Load accepts only single until multi-tenant mode lands, so
-	// TestReplicaFingerprintFollowsTheClassification proves that one.
+	// KYIDENTITY_TENANCY and KYIDENTITY_ORG_ADMIN_ADMISSION: this build cannot
+	// load multi-tenant admission. The classification test covers both fields;
+	// the admission subtest below also checks the stored-record refusal directly.
 	names := slices.Sorted(maps.Keys(stored))
-	want := append(slices.Sorted(maps.Keys(shared)), config.EncryptionKeyField, "KYIDENTITY_TENANCY")
+	want := append(slices.Sorted(maps.Keys(shared)), config.EncryptionKeyField, "KYIDENTITY_TENANCY", "KYIDENTITY_ORG_ADMIN_ADMISSION")
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Fatalf("the record holds %v, the table covers %v", names, want)
@@ -197,6 +199,24 @@ func TestReplicaConfigRefusesADifferentSharedSetting(t *testing.T) {
 			}
 		})
 	}
+	t.Run("KYIDENTITY_ORG_ADMIN_ADMISSION", func(t *testing.T) {
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.OrgAdminAdmission = true
+		keys, err := loadReplicaKeys(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = checkReplicaConfig(cfg, first, keys)
+		if !errors.Is(err, errReplicaConfig) || !strings.Contains(err.Error(), "KYIDENTITY_ORG_ADMIN_ADMISSION") {
+			t.Fatalf("different admission setting: %v", err)
+		}
+		if after := recorded(t, first); !maps.Equal(after, stored) {
+			t.Fatal("a refused admission setting changed the record")
+		}
+	})
 	t.Run(config.EncryptionKeyField, func(t *testing.T) {
 		t.Setenv("KYIDENTITY_ENCRYPTION_KEY", hex.EncodeToString(other))
 		_, err := startCheck(t)
