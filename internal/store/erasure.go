@@ -130,8 +130,8 @@ type Erasure struct {
 
 // Erase is the Delete everything button for the signed-in user. It spends their step-up
 // grant (hash, for this session and operation) only if it proved a second factor, all in
-// the erasure's transaction. The account holder erases the org; any other member only
-// themselves. audit is written in the org's log, or as a platform row when the org's rows
+// the erasure's transaction. Before Org Admin admission the account holder erases the
+// org; admitted holders and other members erase only themselves. audit is written in the org's log, or as a platform row when the org's rows
 // go with it.
 func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *AuditEvent) (*Erasure, error) {
 	tx, err := o.s.db.Begin()
@@ -251,17 +251,17 @@ func (o *OrgStore) ErasureScope(userID string) (*ErasureScope, error) {
 	if err != nil {
 		return nil, err
 	}
-	var kind, status, holder string
+	var kind, status, holder, admission string
 	var others int
-	err = o.s.db.QueryRow(`SELECT kind,status,COALESCE(account_holder_user_id,''),
- (SELECT COUNT(*) FROM users u WHERE u.org_id=orgs.id AND u.id<>? AND `+liveHolder("u")+`) FROM orgs WHERE id=?`, userID, o.org).Scan(&kind, &status, &holder, &others)
+	err = o.s.rdb.QueryRow(`SELECT kind,status,COALESCE(account_holder_user_id,''),org_admin_admission,
+ (SELECT COUNT(*) FROM users u WHERE u.org_id=orgs.id AND u.id<>? AND `+liveHolder("u")+`) FROM orgs WHERE id=?`, userID, o.org).Scan(&kind, &status, &holder, &admission, &others)
 	if err != nil {
 		return nil, err
 	}
 	if u == nil || u.Role != "user" || u.Pending || u.Status != "active" || status != "active" || kind != customerKind {
 		return nil, ErrErasureRefused
 	}
-	if holder != userID {
+	if holder != userID || admission == "admitted" {
 		return &ErasureScope{}, nil
 	}
 	return &ErasureScope{Holder: true, OtherMembers: others}, nil

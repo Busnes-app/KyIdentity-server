@@ -349,6 +349,10 @@ func TestOrgAdminHolderErasure(t *testing.T) {
 	if count(t, s, `SELECT COUNT(*) FROM keyrings WHERE org_id=?`, o.org) != 2 {
 		t.Fatal("demotion removed personal keys")
 	}
+	scope, err := o.ErasureScope(user)
+	if err != nil || scope.Holder || scope.OtherMembers != 0 {
+		t.Fatalf("admitted holder erasure scope=%+v error=%v", scope, err)
+	}
 	// Erasing the contact is ordinary self-erasure, with last-admin protection.
 	result, err := erase(t, s, o.org, user, "totp")
 	if err != nil {
