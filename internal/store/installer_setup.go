@@ -144,7 +144,7 @@ func (s *Store) RecordInstallerPreparation(id, contract string, inspect bool) er
 		return err
 	}
 	details, _ := json.Marshal(map[string]string{"setupId": id, "receiptDigest": contract})
-	if err := recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorUsername: "kyquickstart", Action: "installer.credentials_prepared", TargetID: id, TargetType: "preparation", IPAddress: "container-local", Outcome: "success", DetailsJSON: string(details), CreatedAt: time.Now().UTC()}); err != nil {
+	if err := recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorID: "kyquickstart", Action: "installer.credentials_prepared", TargetID: id, TargetType: "preparation", Outcome: "success", DetailsJSON: string(details), CreatedAt: time.Now().UTC()}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -280,7 +280,10 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 		accountOwner = p.Extends
 	}
 	audit := func(kind, name, id string) error {
-		fields := map[string]string{"setupId": p.ID, "name": name}
+		fields := map[string]string{"setupId": p.ID}
+		if kind != "user" && kind != "group" && kind != "group_membership" {
+			fields["name"] = name
+		}
 		if amendment {
 			fields["extends"] = p.Extends
 		}
@@ -299,7 +302,7 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 			if err := tx.QueryRow(`SELECT role FROM users WHERE id=?`, id).Scan(&role); err != nil {
 				return err
 			}
-			fields["username"], fields["role"], fields["emailVerified"] = name, role, "true"
+			fields["userId"], fields["role"], fields["emailVerified"] = id, role, "true"
 			action = "admin.user_created"
 		}
 		targetType := kind
@@ -309,7 +312,7 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 			fields["configured"], fields["host"] = "true", p.Mail.Host
 		}
 		details, _ := json.Marshal(fields)
-		return recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorUsername: "kyquickstart", Action: action, TargetID: id, TargetType: targetType, IPAddress: "container-local", Outcome: "success", DetailsJSON: string(details), CreatedAt: now})
+		return recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorID: "kyquickstart", Action: action, TargetID: id, TargetType: targetType, Outcome: "success", DetailsJSON: string(details), CreatedAt: now})
 	}
 	ownership := func(kind, name, id, contract string) (bool, error) {
 		var owner, storedID, storedContract string
@@ -370,8 +373,8 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 					return nil, err
 				}
 				if n, _ := res.RowsAffected(); n == 1 {
-					details, _ := json.Marshal(map[string]string{"setupId": p.ID, "username": u.Username})
-					if err := recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorUsername: "kyquickstart", Action: "installer.email_verified", TargetID: id, TargetType: "user", IPAddress: "container-local", Outcome: "success", DetailsJSON: string(details), CreatedAt: now}); err != nil {
+					details, _ := json.Marshal(map[string]string{"setupId": p.ID, "userId": id})
+					if err := recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorID: "kyquickstart", Action: "installer.email_verified", TargetID: id, TargetType: "user", Outcome: "success", DetailsJSON: string(details), CreatedAt: now}); err != nil {
 						return nil, err
 					}
 				}

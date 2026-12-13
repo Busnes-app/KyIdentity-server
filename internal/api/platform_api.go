@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -408,7 +409,7 @@ func (h *PlatformHandler) mailInvite(r *http.Request, send func(to, subject, bod
 		return
 	}
 	if err := send(inv.Email, "Activate your account", inviteMailBody(h.issuerURL, inv)); err != nil {
-		h.observe(r, platformTokenFrom(r), "", "platform.invite_delivery", "failure", map[string]any{"user_id": inv.UserID, "error": err.Error()})
+		h.observe(r, platformTokenFrom(r), "", "platform.invite_delivery", "failure", map[string]any{"user_id": inv.UserID, "error": mail.SafeError(err)})
 	}
 }
 

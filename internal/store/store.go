@@ -12,9 +12,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/iphash"
 	"github.com/google/uuid"
 	"modernc.org/sqlite"
 )
@@ -48,6 +50,12 @@ type Store struct {
 	// sealKey is the master key push_auth is sealed under (SetSealKey); nil refuses to
 	// store one.
 	sealKey []byte
+
+	// Ephemeral 24-hour rotating IP hasher for failure/denied audit events and alerts.
+	ipHasherMu  sync.Mutex
+	ipHasher    *iphash.Hasher
+	ownIPHasher bool
+	ipClosed    bool
 }
 
 var ErrLastActiveAdmin = errors.New("cannot remove the last active administrator")
@@ -121,6 +129,7 @@ func newSQLite(dbPath string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.closeIPHasher()
 	if s.postgres {
 		var free, probe error
 		if s.free != nil {
@@ -1281,7 +1290,8 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 		// enrollment_only starts clear, as on a new session: the fresh login decides it below.
 		query = `UPDATE sessions SET session_token_hash=?, ip_address=?, user_agent=?, expires_at=?, created_at=?, last_active_at=?, primary_authenticated_at=?, factor_authenticated_at=?, factor_method=?, enrollment_only=FALSE WHERE id=? AND user_id=? AND ` + eligible
 	}
-	result, err := tx.Exec(query, append([]any{sess.SessionTokenHash, sess.IPAddress, sess.UserAgent, sess.ExpiresAt, now, now, sess.PrimaryAuthenticatedAt, sess.FactorAuthenticatedAt, sess.FactorMethod, id, sess.UserID}, args...)...)
+	sess.IPAddress, sess.UserAgent = "", ""
+	result, err := tx.Exec(query, append([]any{sess.SessionTokenHash, "", "", sess.ExpiresAt, now, now, sess.PrimaryAuthenticatedAt, sess.FactorAuthenticatedAt, sess.FactorMethod, id, sess.UserID}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -1308,6 +1318,7 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 			if e.CreatedAt.IsZero() {
 				e.CreatedAt = now
 			}
+			s.prepareAuditForWrite(e)
 			script = append(script, insertAuditEventSQL)
 			scriptArgs = append(scriptArgs, auditEventArgs("", e))
 		}
@@ -3201,6 +3212,7 @@ func (s *Store) RecordAuditEvent(e *AuditEvent) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
+	s.prepareAuditForWrite(e)
 	_, err := insertAuditEvent(s.atomicDB(), e)
 	return err
 }
@@ -3227,7 +3239,7 @@ func insertAuditEventInOrg(q execer, org string, e *AuditEvent) (sql.Result, err
 
 func auditEventArgs(org string, e *AuditEvent) []any {
 	return []any{org, e.TargetType, e.TargetID, e.TargetType, e.TargetID, e.ActorID,
-		e.ID, e.ActorID, e.ActorUsername, e.Action, e.TargetID, e.TargetType, e.IPAddress, e.UserAgent, e.Outcome, e.DetailsJSON, e.CreatedAt}
+		e.ID, e.ActorID, "", e.Action, e.TargetID, e.TargetType, storedAuditIP(e.Outcome, e.IPAddress), "", e.Outcome, e.DetailsJSON, e.CreatedAt}
 }
 
 // recordAuditTx writes the audit row for a mutation inside that mutation's transaction.

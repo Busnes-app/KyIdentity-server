@@ -390,7 +390,7 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 			outcome := "success"
 			if err := send(user.Email, "Your sign-in code",
 				"Your one-time code to finish signing in is "+code+". It expires in 10 minutes.\n\nIf this wasn't you, change your password: someone knows it."); err != nil {
-				log.Printf("legacy upgrade: mailing the code to %s: %v", user.ID, err)
+				log.Printf("legacy upgrade: mailing the code to %s: %s", user.ID, mail.SafeError(err))
 				outcome = "failure"
 			}
 			h.audit.Observe("auth.legacy_code_sent", user.ID, user.Username, user.ID, "user", ip, ua, outcome, nil)
@@ -498,7 +498,7 @@ func (h *AuthHandler) legacyUpgraded(r *http.Request, user *store.User) {
 		goDB(r.Context(), func() {
 			if err := send(user.Email, "Your sign-in was upgraded",
 				"Your password now signs you in without KyIdentity ever receiving it. Nothing changes in how you sign in.\n\nIf this wasn't you, change your password and tell your administrator."); err != nil {
-				log.Printf("legacy upgrade: notice to %s: %v", user.ID, err)
+				log.Printf("legacy upgrade: notice to %s: %s", user.ID, mail.SafeError(err))
 			}
 		})
 	}

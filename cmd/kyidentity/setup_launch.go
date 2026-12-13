@@ -58,7 +58,7 @@ func setSetupLauncher(file, db, flag, arg string, out io.Writer) error {
 	if _, err := s.ApplyInstallerSetup(p, true); err != nil {
 		return fmt.Errorf("--%s requires verified applied native ownership", flag)
 	}
-	event := &store.AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-cli", Action: "admin.client_launcher_updated", TargetType: "client", IPAddress: "container-local", UserAgent: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
+	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "admin.client_launcher_updated", TargetType: "client", Outcome: "success", CreatedAt: time.Now().UTC()}
 	var changed bool
 	switch flag {
 	case "launch-url":

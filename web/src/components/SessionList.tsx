@@ -39,11 +39,11 @@ export const SessionList: React.FC<SessionListProps> = ({ sessions, apps, logout
             <div className="device-icon-box"><Monitor size={20} className="icon-cyan" /></div>
             <div className="device-info">
               <span className="device-name">
-                {s.workstationApp ? `Workstation login: ${s.workstationApp}` : s.userAgent || 'Unknown browser'}
+                {s.workstationApp ? `Workstation login: ${s.workstationApp}` : s.userAgent || 'Browser session'}
                 {s.current && <span className="badge-type"> This session</span>}
               </span>
               <span className="device-id-mono">
-                {s.ipAddress || 'unknown address'} · active {when(s.lastActiveAt)} · signed in {when(s.createdAt)}
+                {s.ipAddress ? `${s.ipAddress} · ` : ''}active {when(s.lastActiveAt)} · signed in {when(s.createdAt)}
                 {s.factorMethod ? ` with ${factorLabel[s.factorMethod] ?? s.factorMethod}` : ''} · expires {when(s.expiresAt)}
               </span>
             </div>

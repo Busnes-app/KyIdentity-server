@@ -94,7 +94,7 @@ func TestResyncSystem(t *testing.T) {
 		}
 		return n
 	}
-	audits := `SELECT COUNT(*) FROM audit_events WHERE actor_username='kyidentity-cli' AND action='admin.system_resynced' AND target_id='target' AND details_json LIKE '%"via":"cli"%'`
+	audits := `SELECT COUNT(*) FROM audit_events WHERE actor_id='kyidentity-cli' AND action='admin.system_resynced' AND target_id='target' AND details_json LIKE '%"via":"cli"%'`
 	replays := `SELECT COUNT(*) FROM account_sync_events WHERE system_id='target' AND event_type='user.updated' AND status='delivered' AND payload_json LIKE '%"active":false%'`
 
 	for _, args := range [][]string{{}, {"--client", "nope"}, {"--client", "kyq-app", "--wait", "-1s"}, {"--client", "kyq-app", "--wait", "25h"}} {

@@ -41,39 +41,48 @@ func likePrefix(s string) string {
 // where filters the trail for one org: its own rows, and platform rows (NULL) for the org
 // that administers the install (the default org, or the staff org).
 func (f AuditFilter) where(org string) (string, []any) {
-	return f.filters([]string{`(org_id=? OR org_id IS NULL AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=? AND o.kind IN ('default','staff')))`}, []any{org, org})
+	return f.filters([]string{`(a.org_id=? OR a.org_id IS NULL AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=? AND o.kind IN ('default','staff')))`}, []any{org, org})
 }
 func (f AuditFilter) filters(clauses []string, args []any) (string, []any) {
 	if f.Actor != "" {
-		clauses, args = append(clauses, "(actor_id=? OR actor_username=?)"), append(args, f.Actor, f.Actor)
+		if systemActorIDs[f.Actor] {
+			clauses = append(clauses, "(a.actor_id=? OR u.username=? OR sc.name=? OR pt.name=? OR (COALESCE(a.actor_id, '')='' AND a.actor_username=?))")
+			args = append(args, f.Actor, f.Actor, f.Actor, f.Actor, f.Actor)
+		} else {
+			clauses, args = append(clauses, "(a.actor_id=? OR u.username=? OR sc.name=? OR pt.name=?)"), append(args, f.Actor, f.Actor, f.Actor, f.Actor)
+		}
 	}
 	if f.Target != "" {
-		clauses, args = append(clauses, "target_id=?"), append(args, f.Target)
+		clauses, args = append(clauses, "a.target_id=?"), append(args, f.Target)
 	}
 	if f.TargetType != "" {
-		clauses, args = append(clauses, "target_type=?"), append(args, f.TargetType)
+		clauses, args = append(clauses, "a.target_type=?"), append(args, f.TargetType)
 	}
 	if f.Action != "" {
-		clauses, args = append(clauses, `action LIKE ? ESCAPE '\'`), append(args, likePrefix(f.Action))
+		clauses, args = append(clauses, `a.action LIKE ? ESCAPE '\'`), append(args, likePrefix(f.Action))
 	}
 	if f.Outcome != "" {
-		clauses, args = append(clauses, "outcome=?"), append(args, f.Outcome)
+		clauses, args = append(clauses, "a.outcome=?"), append(args, f.Outcome)
 	}
 	if f.From != nil {
-		clauses, args = append(clauses, "created_at>=?"), append(args, f.From.UTC())
+		clauses, args = append(clauses, "a.created_at>=?"), append(args, f.From.UTC())
 	}
 	if f.To != nil {
-		clauses, args = append(clauses, "created_at<?"), append(args, f.To.UTC())
+		clauses, args = append(clauses, "a.created_at<?"), append(args, f.To.UTC())
 	}
 	if f.OmitStaffReadDetails != "" {
-		clauses = append(clauses, `(action<>'staff.read' OR COALESCE(details_json, '')<>?)`)
+		clauses = append(clauses, `(a.action<>'staff.read' OR COALESCE(a.details_json, '')<>?)`)
 		args = append(args, f.OmitStaffReadDetails)
 	}
 	return " WHERE " + strings.Join(clauses, " AND "), args
 }
 
-const auditSelect = `SELECT id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at FROM audit_events`
-const auditOrder = ` ORDER BY created_at DESC, id DESC`
+// Non-user actors (SCIM connectors, platform tokens) resolve to their admin-set label.
+const auditFrom = ` FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id` +
+	` LEFT JOIN scim_connectors sc ON sc.id=a.actor_id LEFT JOIN platform_tokens pt ON pt.id=a.actor_id`
+const auditActorExpr = `COALESCE(u.username, sc.name, pt.name, CASE WHEN ` + legacySystemActorSQL + ` THEN a.actor_username ELSE '' END)`
+const auditSelect = `SELECT a.id, a.actor_id, ` + auditActorExpr + `, a.action, a.target_id, a.target_type, a.ip_address, a.user_agent, a.outcome, a.details_json, a.created_at` + auditFrom
+const auditOrder = ` ORDER BY a.created_at DESC, a.id DESC`
 
 func scanAuditEvent(rows *sql.Rows, extra ...any) (AuditEvent, error) {
 	var e AuditEvent
@@ -81,7 +90,21 @@ func scanAuditEvent(rows *sql.Rows, extra ...any) (AuditEvent, error) {
 	if err := rows.Scan(append([]any{&e.ID, &actorID, &actorUser, &e.Action, &targetID, &targetType, &e.IPAddress, &e.UserAgent, &e.Outcome, &details, &e.CreatedAt}, extra...)...); err != nil {
 		return e, err
 	}
-	e.ActorID, e.ActorUsername, e.TargetID, e.TargetType, e.DetailsJSON = actorID.String, actorUser.String, targetID.String, targetType.String, details.String
+	e.ActorID, e.TargetID, e.TargetType, e.DetailsJSON = actorID.String, targetID.String, targetType.String, details.String
+	// Rows written before the no-IP contract may still hold a raw IP or User-Agent.
+	e.UserAgent = ""
+	if !IsIPHashToken(e.IPAddress) {
+		e.IPAddress = ""
+	}
+	if actorUser.String != "" {
+		e.ActorUsername = actorUser.String
+	} else if e.ActorID != "" {
+		if systemActorIDs[e.ActorID] {
+			e.ActorUsername = e.ActorID
+		} else {
+			e.ActorUsername = "<deleted>"
+		}
+	}
 	return e, nil
 }
 
@@ -95,7 +118,7 @@ func (o *OrgStore) CountAuditEvents(ctx context.Context, f AuditFilter) (int, er
 	s := o.s
 	where, args := f.where(o.org)
 	var total int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events`+where, args...).Scan(&total)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+auditFrom+where, args...).Scan(&total)
 	return total, err
 }
 
@@ -104,7 +127,7 @@ func (o *OrgStore) SearchAuditEventsContext(ctx context.Context, f AuditFilter) 
 	s := o.s
 	where, args := f.where(o.org)
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events`+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+auditFrom+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, auditSelect+where+auditOrder+` LIMIT ? OFFSET ?`, append(args, f.Limit, f.Offset)...)
@@ -203,12 +226,12 @@ func (p *PlatformStore) AuditByActor(ctx context.Context, f AuditFilter) ([]Plat
 	if strings.TrimSpace(f.Actor) == "" || len(f.Actor) > 200 || f.Limit < 1 || f.Limit > 500 || f.Offset < 0 || f.Offset > 1000000 {
 		return nil, 0, InputError("actor and bounded pagination are required")
 	}
-	where, args := f.filters([]string{"action<>'staff.audit_read'"}, nil)
+	where, args := f.filters([]string{"a.action<>'staff.audit_read'"}, nil)
 	var total int
-	if err := p.s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events`+where, args...).Scan(&total); err != nil {
+	if err := p.s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+auditFrom+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := p.s.db.QueryContext(ctx, `SELECT id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at,org_id FROM audit_events`+where+auditOrder+` LIMIT ? OFFSET ?`, append(args, f.Limit, f.Offset)...)
+	rows, err := p.s.db.QueryContext(ctx, `SELECT a.id,a.actor_id,`+auditActorExpr+`,a.action,a.target_id,a.target_type,a.ip_address,a.user_agent,a.outcome,a.details_json,a.created_at,a.org_id`+auditFrom+where+auditOrder+` LIMIT ? OFFSET ?`, append(args, f.Limit, f.Offset)...)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -11,6 +11,7 @@ import (
 	"net"
 	netmail "net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 
@@ -198,4 +199,22 @@ func (s *Settings) Send(to, subject, body string) error {
 		return err
 	}
 	return c.Quit()
+}
+
+// SafeError returns a PII-free classification of a mail delivery error for logs and
+// audit rows. Remote SMTP reply text (*textproto.Error) often echoes recipient addresses,
+// so only its numeric status code is preserved.
+func SafeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var te *textproto.Error
+	if errors.As(err, &te) {
+		return fmt.Sprintf("smtp_%d", te.Code)
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "smtp_timeout"
+	}
+	return "mail_delivery_failed"
 }

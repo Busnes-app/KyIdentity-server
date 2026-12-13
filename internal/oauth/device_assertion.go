@@ -370,7 +370,7 @@ func (e *Engine) ExchangeDeviceAssertion(compact, clientID, ip, userAgent string
 	// treat this sign-in like any other.
 	sess := &store.Session{
 		ID: uuid.NewString(), UserID: user.ID, SessionTokenHash: crypto.HashSHA256(uuid.NewString()),
-		IPAddress: ip, UserAgent: userAgent, ExpiresAt: now.Add(AccessTokenTTL), CreatedAt: now, LastActiveAt: now,
+		ExpiresAt: now.Add(AccessTokenTTL), CreatedAt: now, LastActiveAt: now,
 		AuthenticationEvidence: evidence,
 	}
 	if err := e.store.CreateSession(sess); errors.Is(err, store.ErrOrgSuspended) {

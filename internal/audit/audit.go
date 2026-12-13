@@ -3,19 +3,23 @@ package audit
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"sync"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/iphash"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
 
 type Logger struct {
-	store  *store.Store
-	stdout *log.Logger
-	stderr *log.Logger
+	store     *store.Store
+	ipHasher  *iphash.Hasher
+	ownHasher bool
+	stdout    *log.Logger
+	stderr    *log.Logger
 
 	mu           sync.Mutex
 	lastFailure  time.Time
@@ -24,25 +28,92 @@ type Logger struct {
 }
 
 func NewLogger(s *store.Store) *Logger {
+	var h *iphash.Hasher
+	own := false
+	if s != nil {
+		h = s.IPHasher()
+	} else {
+		h = iphash.New()
+		own = true
+	}
 	return &Logger{
-		store:  s,
-		stdout: log.New(os.Stdout, "", 0),
-		stderr: log.New(os.Stderr, "", 0),
+		store:     s,
+		ipHasher:  h,
+		ownHasher: own,
+		stdout:    log.New(os.Stdout, "", 0),
+		stderr:    log.New(os.Stderr, "", 0),
 	}
 }
 
+// NewLoggerWithHasher builds a Logger sharing a caller-owned iphash.Hasher.
+func NewLoggerWithHasher(s *store.Store, h *iphash.Hasher) *Logger {
+	return &Logger{
+		store:    s,
+		ipHasher: h,
+		stdout:   log.New(os.Stdout, "", 0),
+		stderr:   log.New(os.Stderr, "", 0),
+	}
+}
+
+// SetOutputs redirects console audit mirroring to custom writers (for tests).
+func (l *Logger) SetOutputs(stdout, stderr io.Writer) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if stdout != nil {
+		l.stdout = log.New(stdout, "", 0)
+	}
+	if stderr != nil {
+		l.stderr = log.New(stderr, "", 0)
+	}
+}
+
+// Close releases any iphash.Hasher owned directly by this Logger. Safe to call multiple times.
+func (l *Logger) Close() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ownHasher && l.ipHasher != nil {
+		l.ipHasher.Close()
+		l.ipHasher = nil
+		l.ownHasher = false
+	}
+}
+
+func (l *Logger) hashIP(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if store.IsIPHashToken(raw) {
+		return raw
+	}
+	if l.store != nil {
+		if h := l.store.IPHasher(); h != nil {
+			return h.Hash(raw)
+		}
+	}
+	l.mu.Lock()
+	h := l.ipHasher
+	l.mu.Unlock()
+	if h == nil {
+		return ""
+	}
+	return h.Hash(raw)
+}
+
+// LogEntry is the console mirror of an audit event. It carries only opaque identifiers,
+// action, outcome, and (on failure/denied only) an ephemeral 24-hour keyed IP hash — never
+// usernames, raw client IPs, User-Agents, or unredacted details.
 type LogEntry struct {
-	Timestamp     string         `json:"timestamp"`
-	Level         string         `json:"level"`
-	Action        string         `json:"action"`
-	ActorID       string         `json:"actorId,omitempty"`
-	ActorUsername string         `json:"actorUsername,omitempty"`
-	TargetID      string         `json:"targetId,omitempty"`
-	TargetType    string         `json:"targetType,omitempty"`
-	IPAddress     string         `json:"ipAddress,omitempty"`
-	UserAgent     string         `json:"userAgent,omitempty"`
-	Outcome       string         `json:"outcome"`
-	Details       map[string]any `json:"details,omitempty"`
+	Timestamp  string `json:"timestamp"`
+	Level      string `json:"level"`
+	Action     string `json:"action"`
+	ActorID    string `json:"actorId,omitempty"`
+	TargetID   string `json:"targetId,omitempty"`
+	TargetType string `json:"targetType,omitempty"`
+	IPHash     string `json:"ipHash,omitempty"`
+	Outcome    string `json:"outcome"`
 	// AuditPersistError is set when the durable write failed, which makes this console line
 	// the only remaining copy of the event.
 	AuditPersistError string `json:"auditPersistError,omitempty"`
@@ -55,14 +126,14 @@ type LogEntry struct {
 // audit trail, only the appearance of one; callers performing a security-sensitive mutation
 // are expected to check this and fail closed.
 func (l *Logger) Record(action, actorID, actorUsername, targetID, targetType, ip, userAgent, outcome string, details map[string]any) error {
-	event := buildEvent(action, actorID, actorUsername, targetID, targetType, ip, userAgent, outcome, details)
+	event := l.buildEvent(action, actorID, actorUsername, targetID, targetType, ip, userAgent, outcome, details)
 
 	var storeErr error
 	if l.store != nil {
 		storeErr = l.store.RecordAuditEvent(event)
 		l.noteResult(event.CreatedAt, storeErr)
 	}
-	l.emit(event, details, storeErr)
+	l.emit(event, storeErr)
 	return storeErr
 }
 
@@ -112,7 +183,7 @@ type Pending struct {
 // Nothing is written until the caller hands Row to a transactional store method and then
 // calls Committed.
 func (l *Logger) Prepare(action, actorID, actorUsername, targetID, targetType, ip, userAgent, outcome string, details map[string]any) *Pending {
-	return &Pending{Row: buildEvent(action, actorID, actorUsername, targetID, targetType, ip, userAgent, outcome, details), logger: l}
+	return &Pending{Row: l.buildEvent(action, actorID, actorUsername, targetID, targetType, ip, userAgent, outcome, details), logger: l}
 }
 
 // Committed emits the console copy of an event whose durable row committed with its
@@ -122,18 +193,10 @@ func (p *Pending) Committed() {
 		return
 	}
 	p.logger.noteResult(p.Row.CreatedAt, nil)
-	// Stores may enrich details from the same transaction as the mutation.
-	// Emit the committed row, rather than a stale copy prepared before it.
-	var details map[string]any
-	if p.Row.DetailsJSON != "" {
-		if err := json.Unmarshal([]byte(p.Row.DetailsJSON), &details); err != nil {
-			details = map[string]any{"audit_detail_error": err.Error()}
-		}
-	}
-	p.logger.emit(p.Row, details, nil)
+	p.logger.emit(p.Row, nil)
 }
 
-func buildEvent(action, actorID, actorUsername, targetID, targetType, ip, userAgent, outcome string, details map[string]any) *store.AuditEvent {
+func (l *Logger) buildEvent(action, actorID, _, targetID, targetType, ip, _, outcome string, details map[string]any) *store.AuditEvent {
 	var detailsJSON string
 	if details != nil {
 		b, err := json.Marshal(details)
@@ -145,15 +208,19 @@ func buildEvent(action, actorID, actorUsername, targetID, targetType, ip, userAg
 			detailsJSON = string(b)
 		}
 	}
+	ipStored := ""
+	if outcome != "" && outcome != "success" {
+		ipStored = l.hashIP(ip)
+	}
 	return &store.AuditEvent{
 		ID:            uuid.New().String(),
 		ActorID:       actorID,
-		ActorUsername: actorUsername,
+		ActorUsername: "",
 		Action:        action,
 		TargetID:      targetID,
 		TargetType:    targetType,
-		IPAddress:     ip,
-		UserAgent:     userAgent,
+		IPAddress:     ipStored,
+		UserAgent:     "",
 		Outcome:       outcome,
 		DetailsJSON:   detailsJSON,
 		CreatedAt:     time.Now().UTC(),
@@ -162,22 +229,19 @@ func buildEvent(action, actorID, actorUsername, targetID, targetType, ip, userAg
 
 // emit writes the console copy of an event. storeErr is non-nil only on the non-atomic
 // path, where the console line may be the last surviving copy.
-func (l *Logger) emit(event *store.AuditEvent, details map[string]any, storeErr error) {
+func (l *Logger) emit(event *store.AuditEvent, storeErr error) {
 	entry := LogEntry{
-		Timestamp:     event.CreatedAt.Format(time.RFC3339Nano),
-		Level:         "INFO",
-		Action:        event.Action,
-		ActorID:       event.ActorID,
-		ActorUsername: event.ActorUsername,
-		TargetID:      event.TargetID,
-		TargetType:    event.TargetType,
-		IPAddress:     event.IPAddress,
-		UserAgent:     event.UserAgent,
-		Outcome:       event.Outcome,
-		Details:       details,
+		Timestamp:  event.CreatedAt.Format(time.RFC3339Nano),
+		Level:      "INFO",
+		Action:     event.Action,
+		ActorID:    event.ActorID,
+		TargetID:   event.TargetID,
+		TargetType: event.TargetType,
+		Outcome:    event.Outcome,
 	}
 	if event.Outcome == "failure" || event.Outcome == "denied" {
 		entry.Level = "WARN"
+		entry.IPHash = l.hashIP(event.IPAddress)
 	}
 	if storeErr != nil {
 		// Escalate: the console line is now the only surviving copy of this event.
@@ -185,15 +249,19 @@ func (l *Logger) emit(event *store.AuditEvent, details map[string]any, storeErr 
 		entry.AuditPersistError = storeErr.Error()
 	}
 
+	l.mu.Lock()
+	out, errOut := l.stdout, l.stderr
+	l.mu.Unlock()
+
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		// Losing the console copy too would make the failure itself invisible.
-		l.stderr.Printf(`{"level":"ERROR","action":%q,"outcome":%q,"auditLogError":%q}`, event.Action, event.Outcome, err.Error())
+		errOut.Printf(`{"level":"ERROR","action":%q,"outcome":%q,"auditLogError":%q}`, event.Action, event.Outcome, err.Error())
 		return
 	}
 	if entry.Level == "INFO" {
-		l.stdout.Println(string(raw))
+		out.Println(string(raw))
 	} else {
-		l.stderr.Println(string(raw))
+		errOut.Println(string(raw))
 	}
 }

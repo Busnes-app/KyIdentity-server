@@ -273,7 +273,7 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 		return 0, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT e.id, e.actor_username, e.action, COALESCE(e.target_id,''), COALESCE(e.target_type,''), e.ip_address, e.outcome, COALESCE(e.details_json,''), e.created_at, e.org_id
+	rows, err := tx.Query(`SELECT e.id, COALESCE(e.actor_id,''), e.action, COALESCE(e.target_id,''), COALESCE(e.target_type,''), e.ip_address, e.outcome, COALESCE(e.details_json,''), e.created_at, e.org_id
  FROM alert_queue q JOIN audit_events e ON e.id=q.event_id ORDER BY q.created_at, q.event_id LIMIT ?`, alertBatch)
 	if err != nil {
 		return 0, err
@@ -298,7 +298,7 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 	}
 	done := make([]any, 0, len(events))
 	for _, e := range events {
-		spec, err := classifyTx(tx, e, settings, now)
+		spec, err := s.classifyTx(tx, e, settings, now)
 		if err != nil {
 			return 0, err
 		}
@@ -365,26 +365,33 @@ func nameTx(tx *sql.Tx, table, id string) string {
 	return name
 }
 
-func classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, now time.Time) (alertSpec, error) {
+func (s *Store) classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, now time.Time) (alertSpec, error) {
 	success := e.outcome == "success"
+	// Use opaque user/actor identifiers in persisted alerts — never usernames or emails.
 	user := func() string {
 		if e.target != "" {
-			return alertText(nameTx(tx, "users", e.target))
+			return alertText(e.target)
 		}
-		return alertText(e.detail("username"))
+		return "unknown-user"
+	}
+	actor := func() string {
+		if e.actor != "" {
+			return alertText(e.actor)
+		}
+		return "system"
 	}
 	switch e.action {
 	case "admin.user_created":
 		if success && e.detail("role") == "admin" {
-			return alertSpec{"privilege_change", e.target, "critical", "Privileges changed for " + user(), alertText(e.actor) + " created " + user() + " as an administrator.", 1}, nil
+			return alertSpec{"privilege_change", e.target, "critical", "Privileges changed for " + user(), actor() + " created " + user() + " as an administrator.", 1}, nil
 		}
 	case "admin.user_updated":
 		if success && e.detail("roleChanged") == "true" {
-			return alertSpec{"privilege_change", e.target, "critical", "Privileges changed for " + user(), alertText(e.actor) + " changed the role of " + user() + " to " + alertText(e.detail("role")) + ".", 1}, nil
+			return alertSpec{"privilege_change", e.target, "critical", "Privileges changed for " + user(), actor() + " changed the role of " + user() + " to " + alertText(e.detail("role")) + ".", 1}, nil
 		}
 	case "admin.delegations_updated":
 		if success {
-			return alertSpec{"privilege_change", e.target, "critical", "Privileges changed for " + user(), alertText(e.actor) + " changed the delegated administration of " + user() + ".", 1}, nil
+			return alertSpec{"privilege_change", e.target, "critical", "Privileges changed for " + user(), actor() + " changed the delegated administration of " + user() + ".", 1}, nil
 		}
 	case "auth.mfa_recovery_consumed":
 		if success {
@@ -393,13 +400,16 @@ func classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, now time.Time
 	case "admin.user_mfa_reset":
 		if success && e.detail("requested_by") != "" {
 			// A second staff administrator approved a customer reset: its own alert, mailed to
-			// every staff administrator (evaluateBatch), naming both and the org.
-			org := alertText(nameTx(tx, "orgs", e.org.String))
+			// every staff administrator (evaluateBatch), referencing opaque IDs only.
+			org := alertText(e.org.String)
+			if org == "" {
+				org = "unknown-org"
+			}
 			return alertSpec{"mfa_reset_approved", e.id, "critical", "Customer MFA reset approved in " + org,
-				alertText(e.actor) + " approved the request of " + alertText(nameTx(tx, "users", e.detail("requested_by"))) + " to reset the second factor of " + user() + " in organisation " + org + ".", 1}, nil
+				actor() + " approved the request of " + alertText(e.detail("requested_by")) + " to reset the second factor of " + user() + " in organisation " + org + ".", 1}, nil
 		}
 		if success {
-			return alertSpec{"recovery_use", e.target, "warning", "Recovery used for " + user(), alertText(e.actor) + " reset the second factor of " + user() + ".", 1}, nil
+			return alertSpec{"recovery_use", e.target, "warning", "Recovery used for " + user(), actor() + " reset the second factor of " + user() + ".", 1}, nil
 		}
 	case "auth.password_reset":
 		if success {
@@ -410,26 +420,28 @@ func classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, now time.Time
 	case "admin.scim_token_issued", "admin.scim_token_revoked":
 		if success {
 			name := alertText(nameTx(tx, "scim_connectors", e.target))
-			return alertSpec{"connector_credentials", e.target, "critical", "Connector credentials changed: " + name, alertText(e.actor) + " changed the inbound SCIM credentials of " + name + ".", 1}, nil
+			return alertSpec{"connector_credentials", e.target, "critical", "Connector credentials changed: " + name, actor() + " changed the inbound SCIM credentials of " + name + ".", 1}, nil
 		}
 	case "admin.system_created", "admin.system_configured":
 		if success && (e.action == "admin.system_created" || e.detail("credentialRotated") == "true") {
 			name := alertText(nameTx(tx, "paired_systems", e.target))
-			return alertSpec{"connector_credentials", e.target, "critical", "Connector credentials changed: " + name, alertText(e.actor) + " changed the outbound credentials of " + name + ".", 1}, nil
+			return alertSpec{"connector_credentials", e.target, "critical", "Connector credentials changed: " + name, actor() + " changed the outbound credentials of " + name + ".", 1}, nil
 		}
 	case "admin.mail_configured":
 		if success {
-			return alertSpec{"connector_credentials", "mail", "critical", "Connector credentials changed: mail relay", alertText(e.actor) + " changed the mail relay settings.", 1}, nil
+			return alertSpec{"connector_credentials", "mail", "critical", "Connector credentials changed: mail relay", actor() + " changed the mail relay settings.", 1}, nil
 		}
 	case "auth.login":
 		if success {
 			return alertSpec{}, nil
 		}
-		// The key is never the submitted name: a known account keys by its id, anything
-		// else by source address, so an attacker cannot mint alerts by cycling names.
+		// The key is never the submitted name or raw IP: a known account keys by its id,
+		// anything else by ephemeral keyed IP hash, so an attacker cannot mint alerts by
+		// cycling names and raw IPs never enter the alerts table.
 		by, val, key, subject := "target_id", e.target, e.target, "for "+user()
 		if e.target == "" {
-			by, val, key = "ip_address", e.ip, alertText(e.ip)
+			hashed := s.normalizeNonSuccessIP(e.ip)
+			by, val, key = "ip_address", e.ip, alertText(hashed)
 			if key == "" {
 				key = "unknown-source"
 			}
@@ -461,10 +473,12 @@ func classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, now time.Time
 		if key == "" {
 			key = "directory"
 		}
-		table := map[string]string{"user": "users", "group": "groups", "application": "app_registry"}[e.targetType]
 		what := "the directory"
-		if table != "" {
-			what = e.targetType + " " + alertText(nameTx(tx, table, e.target))
+		switch e.targetType {
+		case "user", "group":
+			what = e.targetType + " " + alertText(e.target)
+		case "application":
+			what = e.targetType + " " + alertText(nameTx(tx, "app_registry", e.target))
 		}
 		return alertSpec{"access_removal_failed", key, "critical", "Scheduled access removal failed", "Removing expired access for " + what + " failed; the access may still be live.", 1}, nil
 	case "account.end_refused":
@@ -644,13 +658,13 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 
 const alertVisibleSQL = `(a.org_id=? OR a.org_id IS NULL AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=? AND o.kind IN ('default','staff')))`
 
-const alertSelect = `SELECT a.id, a.rule, a.key, a.severity, a.title, a.summary, a.status, a.count, a.first_seen, a.last_seen, a.acknowledged_at, COALESCE(a.acknowledged_by,''), a.resolved_at,
+const alertSelect = `SELECT a.id, a.rule, a.key, a.severity, a.title, a.summary, a.status, a.count, a.first_seen, a.last_seen, a.acknowledged_at, COALESCE(u.username, a.acknowledged_by, ''), a.resolved_at,
  (SELECT COUNT(*) FROM alert_deliveries d WHERE d.alert_id=a.id AND d.status='pending'),
  (SELECT COUNT(*) FROM alert_deliveries d WHERE d.alert_id=a.id AND d.status='delivered'),
  (SELECT COUNT(*) FROM alert_deliveries d WHERE d.alert_id=a.id AND d.status='failed'),
  (SELECT COUNT(*) FROM alert_deliveries d WHERE d.alert_id=a.id AND d.status='skipped'),
  COALESCE((SELECT last_error FROM alert_deliveries d WHERE d.alert_id=a.id AND d.last_error<>'' ORDER BY (d.status='skipped'), d.updated_at DESC, d.id DESC LIMIT 1),'')
- FROM alerts a`
+ FROM alerts a LEFT JOIN users u ON u.id=a.acknowledged_by`
 
 func scanAlert(rows *sql.Rows) (Alert, error) {
 	var a Alert
@@ -709,7 +723,7 @@ func (o *OrgStore) AcknowledgeAlert(id, actorID string, audit *AuditEvent) error
 		if status != "open" {
 			return ErrAlertNotOpen
 		}
-		_, err := tx.Exec(`UPDATE alerts SET status='acknowledged', acknowledged_at=?, acknowledged_by=? WHERE id=?`, time.Now().UTC(), nameTx(tx, "users", actorID), id)
+		_, err := tx.Exec(`UPDATE alerts SET status='acknowledged', acknowledged_at=?, acknowledged_by=? WHERE id=?`, time.Now().UTC(), actorID, id)
 		return err
 	})
 }

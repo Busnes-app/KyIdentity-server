@@ -193,7 +193,7 @@ func (h *SCIMHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := &store.Group{Name: in.DisplayName, SourceConnectorID: c.ID, ExternalID: in.ExternalID}
-	pending := h.audit.Prepare("scim.group_created", c.ID, "connector:"+c.Name, "", "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"name": g.Name, "externalId": g.ExternalID, "members": len(members)})
+	pending := h.audit.Prepare("scim.group_created", c.ID, "", "", "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"members": len(members)})
 	if err := h.store.CreateUpstreamGroup(g, members, pending.Row); err != nil {
 		h.groupError(w, err)
 		return
@@ -245,7 +245,7 @@ func (h *SCIMHandler) saveGroup(w http.ResponseWriter, r *http.Request, edit fun
 		if err := edit(g); err != nil {
 			return err
 		}
-		details, _ := json.Marshal(map[string]any{"name": g.Name, "members": len(g.Members)})
+		details, _ := json.Marshal(map[string]any{"groupId": g.ID, "members": len(g.Members)})
 		pending.Row.DetailsJSON = string(details)
 		return nil
 	})
@@ -418,7 +418,7 @@ func (h *SCIMHandler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 	if g == nil {
 		return
 	}
-	pending := h.audit.Prepare("scim.group_deleted", c.ID, "connector:"+c.Name, g.ID, "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"name": g.Name})
+	pending := h.audit.Prepare("scim.group_deleted", c.ID, "", g.ID, "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"groupId": g.ID})
 	if err := h.store.DeleteUpstreamGroup(c.ID, g.ID, expectedVersion(r, &g.Group), pending.Row); err != nil {
 		h.groupError(w, err)
 		return

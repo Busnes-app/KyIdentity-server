@@ -148,7 +148,7 @@ func (h *RateLimitNetworksHandler) Put(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := GetUserFromContext(r.Context())
 	event := h.audit.Prepare("admin.rate_limit_networks_configured", actor.ID, actor.Username, "rate_limit_networks", "settings", m.ClientIP(r), r.UserAgent(), "success",
-		map[string]any{"old": old, "new": own.String()})
+		map[string]any{"changed": old != own.String(), "entries": own.Len()}) // no addresses in the trail
 	if err := h.store.SetRateLimitExemptNetworks(own.String(), event.Row); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "server_error", "")
 		return

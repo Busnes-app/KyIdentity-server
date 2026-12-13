@@ -69,7 +69,7 @@ func checkExpiry(expiresAt *time.Time, now time.Time) error {
 
 func expiryAudit(tx *sql.Tx, now time.Time, action, targetID, targetType, outcome string, details map[string]any) error {
 	b, _ := json.Marshal(details)
-	return recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorUsername: "expiry", Action: action, TargetID: targetID, TargetType: targetType, Outcome: outcome, DetailsJSON: string(b), CreatedAt: now})
+	return recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorID: "expiry", Action: action, TargetID: targetID, TargetType: targetType, Outcome: outcome, DetailsJSON: string(b), CreatedAt: now})
 }
 
 type idPair struct{ a, b string }
@@ -130,7 +130,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 					if _, err := tx.Exec(`UPDATE users SET ends_at=NULL, updated_at=? WHERE id=?`, now, u.ID); err != nil {
 						return err
 					}
-					return expiryAudit(tx, now, "account.end_refused", u.ID, "user", "denied", map[string]any{"username": u.Username, "reason": "last_active_admin"})
+					return expiryAudit(tx, now, "account.end_refused", u.ID, "user", "denied", map[string]any{"userId": u.ID, "reason": "last_active_admin"})
 				}
 			}
 			if _, err := tx.Exec(`UPDATE users SET status='disabled', locally_disabled=TRUE, updated_at=? WHERE id=?`, now, u.ID); err != nil {
@@ -144,7 +144,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 				return err
 			}
 			endedNow = true
-			return expiryAudit(tx, now, "account.ended", u.ID, "user", "success", map[string]any{"username": u.Username})
+			return expiryAudit(tx, now, "account.ended", u.ID, "user", "success", map[string]any{"userId": u.ID})
 		})
 		if err != nil {
 			fail("account.end_failed", due.ID, "user", err)

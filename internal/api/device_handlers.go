@@ -114,7 +114,7 @@ func (h *DeviceHandler) RegisterNativeDevice(w http.ResponseWriter, r *http.Requ
 	var registered *audit.Pending
 	dev, err := h.mfaEngine.RegisterNativeDevice(&req, func(dev *store.NativeDevice) *store.AuditEvent {
 		registered = h.audit.Prepare("device.registered", dev.UserID, "", dev.ID, "device", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{
-			"deviceName":        dev.DeviceName,
+			"deviceId":          dev.ID,
 			"attestedLevel":     dev.AttestedLevel,
 			"bootState":         dev.BootState,
 			"attestationReason": dev.AttestationReason,

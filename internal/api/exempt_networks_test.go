@@ -227,7 +227,8 @@ func TestAdminSetsExemptNetworks(t *testing.T) {
 		t.Fatalf("exempted = %v, want 30", ex)
 	}
 	rows := auditRows(t, db, "admin.rate_limit_networks_configured")
-	if len(rows) != 1 || !strings.Contains(rows[0].DetailsJSON, `"old":""`) || !strings.Contains(rows[0].DetailsJSON, `"new":"203.0.113.0/24,2001:db8:1::/48"`) {
+	// The trail records the change, never the networks: auditors may not see them.
+	if len(rows) != 1 || rows[0].DetailsJSON != `{"changed":true,"entries":2}` || strings.Contains(rows[0].DetailsJSON, "203.0.113") {
 		t.Fatalf("audit: %+v", rows)
 	}
 
