@@ -6,6 +6,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -41,6 +42,20 @@ func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, 
 	}
 }
 
+// Plain HTTP cookies are only for direct loopback development. A loopback
+// Host header alone must never opt a remote client out of Secure.
+func (h *AuthHandler) requireSecureCookie(r *http.Request) bool {
+	if h.secureCookies || h.middleware.IsHTTPS(r) {
+		return true
+	}
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !net.ParseIP(peer).IsLoopback() {
+		return true
+	}
+	host := (&url.URL{Host: r.Host}).Hostname()
+	return host != "localhost" && !net.ParseIP(host).IsLoopback()
+}
+
 // GetCSRFToken issues a random CSRF token cookie and returns it.
 func (h *AuthHandler) GetCSRFToken(w http.ResponseWriter, r *http.Request) {
 	var sessionToken string
@@ -59,7 +74,7 @@ func (h *AuthHandler) GetCSRFToken(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		SameSite: http.SameSiteLaxMode,
 		HttpOnly: false, // Accessible by frontend JavaScript for double-submit header
-		Secure:   h.middleware.IsHTTPS(r) || h.secureCookies,
+		Secure:   h.requireSecureCookie(r),
 	})
 
 	w.Header().Set("Content-Type", "application/json")
@@ -529,7 +544,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		Expires:  sess.ExpiresAt,
 		SameSite: http.SameSiteLaxMode,
 		HttpOnly: true,
-		Secure:   h.middleware.IsHTTPS(r) || h.secureCookies,
+		Secure:   h.requireSecureCookie(r),
 	})
 
 	// Rebind the CSRF token to the new session; one issued before login belongs to nobody.
@@ -540,7 +555,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		Expires:  sess.ExpiresAt,
 		SameSite: http.SameSiteLaxMode,
 		HttpOnly: false, // read by the frontend for the double-submit header
-		Secure:   h.middleware.IsHTTPS(r) || h.secureCookies,
+		Secure:   h.requireSecureCookie(r),
 	})
 
 	w.Header().Set("Content-Type", "application/json")

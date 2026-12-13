@@ -1293,3 +1293,24 @@ func TestIntegrityPolicyBlocksUnhashedScripts(t *testing.T) {
 		}
 	}
 }
+
+func TestSecureCookieLoopbackException(t *testing.T) {
+	h := AuthHandler{middleware: NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)}
+	for _, tc := range []struct {
+		origin, peer string
+		secure       bool
+	}{
+		{"http://localhost:8000", "127.0.0.1:5555", false},
+		{"http://[::1]", "[::1]:5555", false},
+		{"https://localhost", "127.0.0.1:5555", true},
+		{"http://localhost", "192.0.2.1:5555", true},
+		{"http://id.example.org", "127.0.0.1:5555", true},
+		{"http://127.0.0.1", "invalid", true},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.origin, nil)
+		req.RemoteAddr = tc.peer
+		if got := h.requireSecureCookie(req); got != tc.secure {
+			t.Errorf("%s from %s: Secure = %v, want %v", tc.origin, tc.peer, got, tc.secure)
+		}
+	}
+}
