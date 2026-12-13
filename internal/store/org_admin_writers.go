@@ -57,6 +57,10 @@ func (e *orgAdminLifecycleDenial) Unwrap() error { return ErrLastOrgAdmin }
 func orgAdminRefusalRevisionTx(tx *sql.Tx, org string) (func(error) error, error) {
 	var before int64
 	if err := tx.QueryRow(`SELECT admin_revision FROM orgs WHERE id=?`, org).Scan(&before); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Leave missing-org and authorization handling to the operation.
+			return func(err error) error { return err }, nil
+		}
 		return nil, err
 	}
 	return func(err error) error {

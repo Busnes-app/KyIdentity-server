@@ -91,7 +91,9 @@ R3 owns logical provider-change/subscription deduplication. No provider action r
   starting admin revision as both before/after revisions, captured before its first
   mutation (including bulk writes); `observedAdminRevision` separately records the
   revision under the later audit transaction's writer lock. An intervening successful
-  writer cannot overwrite the refusal's starting revision.
+  writer cannot overwrite the refusal's starting revision. Missing organisations have
+  no revision to retain; capture leaves the operation's existing not-found or holder
+  authorization refusal unchanged, with admission off or on.
 - The holder is a contact, not an additional authority source after admission.
   Self-erasure erases that member alone, subject to last-admin protection; it does not
   invoke whole-org erasure through the old holder pointer. Demotion preserves personal
@@ -113,6 +115,9 @@ not invent acceptance, remove personal keys or recreate an old grant.
 upgrade/backfill/reopen, gate-off signup, gated guided signup, MFA evidence binding,
 replay, cancellation, demotion/regrant, permanent-admin expiry and lifecycle races,
 Personal transitions, audit rollback and Identity write/acknowledgment crash points.
+`TestOrgAdminMissingOrgWriters` and `TestPlatformMissingOrgMutations` preserve
+missing-org store errors and HTTP statuses, including bulk connector/platform
+writers and termination's holder-first refusal, with admission off and on.
 Independent handles exercise SQLite writers and PostgreSQL replicas. Existing copy,
 restore, erasure, D8 and single-tenant golden suites remain required.
 
