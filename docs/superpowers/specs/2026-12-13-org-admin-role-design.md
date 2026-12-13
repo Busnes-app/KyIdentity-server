@@ -1,6 +1,6 @@
 # Krotri Org Admin role
 
-Date: 2026-12-13. Author: **orgadmin-spec-sol**. Revision: **orgadmin-spec-sol-2**.
+Date: 2026-12-13. Author: **orgadmin-spec-sol**. Revision: **orgadmin-spec-sol-3**.
 Status: **design only; owner confirmations and trust-boundary review pending**.
 No product behavior ships in this PR.
 
@@ -87,7 +87,8 @@ Read fetched remote default branches, not local checkout branches; pinned source
   invariant: use the existing org write scope, never a principal-only lock or worker-only
   check. Reject setting the last permanent admin's end date even if others expire later.
   Pending bootstrap is a provisioning reservation, not admission of a nonterminal shared
-  plan: first acceptance/activation and plan admission must satisfy this invariant together.
+  plan: first acceptance/activation and plan admission must satisfy this invariant together
+  through the durable pre-admission transaction/saga below (§7).
   Legacy orgs that cannot satisfy it require customer resolution before rollout, not an
   automatic grant or a relaxed invariant. Suspension, cancellation and scheduled deletion
   are nonterminal; only explicit terminal deletion or the qualified §7 Personal transition
@@ -112,6 +113,9 @@ Proposed additive ID-token and UserInfo shape for participating hosted audiences
   caller's audience-bound end-user token and current subject/org/role/session/revision;
   a suite credential alone cannot assert an arbitrary customer actor. Fail closed on
   unavailable authority; no positive cache for privileged requests.
+- Calendar clients obtain the nonce-bound signed current-authority snapshot directly
+  from the configured Identity origin (§5); Calendar cannot proxy a positive answer.
+  Token claims, Calendar JSON and historical receipts never substitute for this check.
 - Sensitive actions consume a single-use step-up authorization bound to actor, session,
   org, destination service, method/path, target and canonical request digest, expiring
   within five minutes. Reuse Identity's factor verifier and grant consumption; cross-app
@@ -196,52 +200,173 @@ and global admins retain separate operational powers; they cannot impersonate cu
 - Demotion ends signing, **not** personal keyring access, other app slots or ordinary
   Calendar use. No new bearer-key exemption: existing member bearer policy applies.
 
-### Multiple admins, signed-root reconciliation and races
+### Client-verifiable current authority
 
-- Every genesis, `add-admin` and `remove-admin` binds an **Identity-issued signed receipt**
-  over `{org, target, role-state, bundle_hash, admin_revision}`. Genesis carries one for
-  each proposed admin. Role-state distinguishes accepted active authority from committed
-  demotion; pending grants cannot obtain an active receipt. Bind issuer, Calendar audience,
-  operation, expected root head, correlation/receipt ID and expiry in the authenticated
-  envelope; canonical record bytes bind the receipt digest. The target bundle hash is over
-  the exact signed bundle/device bytes, not a mutable lookup. Removal references the
-  committed demotion and prior root bundle. Identity attests role facts only; it never signs
-  a Calendar root or holds the customer's signing key.
-- Calendar's server and client verification (`VerifyOrgRoot` and all record consumers)
-  verify the receipt signature, tuple, operation and current revision against a fresh
-  authenticated Identity authority read before admitting a new record. Refuse stale
-  revision/receipt, role mismatch, wrong bundle or unavailable Identity. No root-only
-  change can promote an ordinary member or demote a live Identity admin. Historical
-  receipts prove authority at their recorded transition, never current permission.
-- **Effective signers = signed-root admins intersect current Identity authority**, with
-  matching member/device bundle and accepted grant. Reconcile fail closed before every
-  new signing/approval, on server and consuming client; an old root/receipt alone is
-  insufficient. Extra root admins cannot sign. Missing current admins show **Signing
-  approval pending**; an uncorrelated root-only removal is refused and alerted, not treated
-  as an Identity demotion. Identity unavailable pauses privileged operations, including
-  client approvals; it does not erase historical roots or personal content.
-- First accepted live admin signs genesis client-side. Others require an effective signer's
-  receipt-bound `add-admin`. Accepted promotion may manage billing immediately;
-  Calendar shows **Signing approval pending** until that record commits. EE22's member
-  approval of a late genesis for a previously pinned “no root” remains mandatory.
-- Any live admin can demote another. Identity commits revocation and its receipt/outbox
-  correlation atomically; if signed removal cannot
-  commit, persist a pending `remove-admin` task. Server live checks block new writes by
-  the demoted actor; clients retain EE22's unsigned-removal alert until a remaining
-  signer commits cutoffs. An unsigned server flag never rewrites cryptographic history.
-- One org-root chain is a real shared invariant. Two admins sign against an expected
-  head/revision: atomic compare-and-swap admits one; the other gets `409`, verifies the
-  new head and confirms a newly planned record. No overwrite, blind retry or reusing
-  step-up over changed bytes. Apply head checks to roster/grant chains; independent
-  chains progress independently. Keep malicious-server fork/re-anchor rules.
-- Race A-removes-B / B-removes-A under Identity's existing write transaction/count
-  check; hosted Calendar also refuses root removal leaving no eligible authority.
-  A losing request cannot resurrect its actor or remove the winner. Retried pending
-  signed removals never grant new authority and cannot silently discard each other.
+- Add `POST /api/user/org-admin/calendar-authority` at the **configured HTTPS Identity
+  issuer origin**. A client calls it directly with its authenticated same-org member
+  session/token, a fresh random 32-byte nonce and its independently verified/pinned
+  `{root_sequence, root_head}` (zero/empty only for legitimate genesis). Ordinary
+  members may read their org's signer metadata; the endpoint grants no mutation right.
+  Calendar uses the service-authenticated equivalent. No redirects, Calendar proxy,
+  positive cache or caller-selected issuer/audience. Identity reads committed state in
+  one consistent transaction and returns a signed `ky-org-authority/1` snapshot:
+  `{iss, aud, org_id, root_sequence, root_head, admin_revision, admins, nonce, iat, exp}`.
+  `aud` is the deployment-configured Calendar OAuth client ID. `admins` is the **complete**
+  effective signer set, sorted by user ID, as
+  `{user_id, grant_id, grant_revision, bundle_hash}` entries over exact signed
+  member/device bundle bytes. Eligibility includes §5's MFA/enrollment/app-access
+  predicate; any change to this set or bundle binding bumps `admin_revision`. The echoed
+  head binds the request; Identity does not attest Calendar's chain or replace pin checks.
+- Snapshot lifetime is at most 30 seconds. Before each new signing/approval, every client
+  independently verifies the signature/trust rules below, exact nonce/org/audience/head,
+  expiry and complete set; it persists the highest admin revision and pinned root
+  sequence/hash per issuer/org. Reject lower revisions, rollback/forks, omitted/duplicate
+  entries and nonce reuse. Same sequence with a different hash uses existing fork rules.
+  Restart discards outstanding nonces, never those pins. A new device uses existing
+  authenticated pin handoff, not Calendar's claimed latest head. Fetch a new snapshot for
+  each operation; after delay, replan and reconfirm. A malicious Calendar replaying an
+  authentic pre-demotion snapshot cannot answer the fresh nonce or direct Identity read.
+- **Effective signers = pinned signed-root admins intersect the fresh snapshot set**,
+  matching accepted grant and bundle. Extra root entries cannot sign; missing current
+  admins show **Signing approval pending**. Unavailable Identity, unknown keys, uncertain
+  time or failed verification pauses new privileged operations on server **and clients**;
+  history and personal content remain. Freshness is authority at the direct read, not a
+  distributed lock: admission rechecks Identity, and later consumers independently check
+  current authority before new approvals. A previously signed record cannot grant a
+  demoted signer continuing authority, even when Calendar lies about admission.
+
+### Receipt wire format, trust and admission
+
+- The cited `v2records.go` has no receipt field. Add a versioned hosted record type
+  `org-root-authority`: the existing root fields in their existing order, followed by
+  `identity receipts` (`kStrings`: count-prefixed, byte-sorted, duplicate-free compact JWS
+  strings using the existing `bind` encoding). Existing customer HybridSig signatures
+  and record hashes cover **all** these bytes, under the distinct
+  `kycalendar/e2ee/v2/org-root-authority` signature label. Genesis/add/remove require one
+  receipt per affected target (current genesis has one); other root actions carry an
+  empty receipt list and retain their existing restrictions. Update Go and every client
+  decoder/chain rule, including predecessor continuity from pinned legacy roots. Old
+  records remain historical; unsigned extension fields/sidecars and new receipt-less
+  hosted admin transitions are refused. Deploy readers before enabling new writes;
+  incompatible clients stay signing-locked, never fall back to legacy admission.
+- Each receipt is an Identity-signed JWS payload
+  `{iss, aud, org_id, actor, actor_grant_id, actor_bundle_hash, target,
+  grant_id, grant_revision, role_state, bundle_hash,
+  admin_revision, operation, expected_root_sequence, expected_root_head, intent_hash,
+  demotion_id, jti, iat, exp}`. Operation is `genesis`, `add-admin` or `remove-admin`;
+  state is `accepted_active` for the first two, `committed_demoted` for removal.
+  Actor fields bind the authenticated live requester and exact signing bundle; the
+  customer signature must match that actor/device. Genesis actor equals target.
+  `demotion_id` is empty except removal's immutable committed event ID; removal binds the
+  target's prior root bundle. `intent_hash` is SHA-256 of
+  `bind("kycalendar/org-root-intent/1", org_id, all original root fields in order)`;
+  excluding receipts/signatures avoids a hash cycle while covering operation, parents,
+  sequence, target, bundle and cutoffs. Bundle hashes cover exact signed bundle/device
+  bytes. `jti` is a random 32-byte single-use ID; lifetime is at most 60 seconds. Genesis
+  uses expected sequence zero and empty head. Identity attests role facts, never a root
+  signature or possession of customer keys.
+- Both artifact types use RFC 7515 compact JWS, **PS256 only**, RSA at least 3072 bits,
+  SHA-256 and 32-byte PSS salt; these are separate Identity authority keys, not customer
+  HybridSig keys. Header has exactly `alg`, `typ`, `kid`; receipt `typ` is
+  `ky-org-admin-receipt/1`, snapshot `typ` is `ky-org-authority/1`. Payload/header are RFC
+  8785 canonical JSON; IDs retain their canonical service strings, hashes/nonces/JWS
+  segments use unpadded base64url, timestamps/revisions are nonnegative safe integers; duplicate/unknown fields and noncanonical encodings fail.
+  Issuer and Calendar audience must equal configured values byte for byte. Reject `none`,
+  algorithm substitution, `jku`, `jwk`, `x5u`, `x5c`, `crit` and embedded/attacker-chosen keys.
+- Installer/client trusted configuration pins the HTTPS issuer and a separate offline
+  RSA-3072+ authority **root public key**. Calendar/records cannot supply either. At the
+  fixed Identity path `/api/org-admin/authority-keys`, fetch a root-signed PS256 manifest
+  directly over HTTPS (same canonical encoding, fixed type `ky-org-authority-keys/1`,
+  root `kid` fixed by configuration). It lists monotonic manifest sequence, `iat/exp`
+  (maximum 30 days), and unique immutable `kid` → base64url DER-SPKI RSA public key,
+  issuance window `sign_from/sign_until` and status `active`, `verify_only` or `revoked`.
+  Artifact `iat` must be inside that key's issuance window; admission needs `active`.
+  Persist the sequence; refuse rollback. Refresh directly for each authority operation; unknown `kid` fails closed
+  after one refresh, never triggers an arbitrary URL fetch. Archive manifests/public keys
+  alongside root history. Root trust changes require authenticated configuration rollout,
+  never TOFU from Calendar or automatic acceptance of an artifact's embedded key.
+- Clock skew allowance is **5 seconds for future `iat` only**; require
+  `iat <= now + 5`, `iat < exp`, lifetime within the bound and `now < exp`, with no expiry
+  grace. Unreliable/backward clock requires trusted time resynchronization before signing.
+  Rotate by publishing the new key at least 24 hours before first issuance; old key
+  remains verifiable for at least 65 seconds after its last issuance, then `verify_only`
+  indefinitely for history. Do not reuse a `kid` or destroy historical verification keys.
+- Issue receipts through `POST /api/user/org-admin/calendar-receipts` directly at Identity:
+  authenticated actor supplies the canonical unsigned intent, target bundle and demotion
+  ID. Recheck actor/target/current revision and stored bundle provenance; ordinary members
+  cannot request privileged receipts. Service callers also supply the audience-bound
+  end-user evidence (§3). Issuance does not consume the final mutation proof: after the
+  receipt fixes the bytes, the customer confirms/signs and step-up binds that exact record.
+- Server admission verifies customer chain/signature plus receipt, expected current head,
+  current Identity revision, target state/bundle, bound signing actor and effective authority from a **new** live
+  read. The head CAS, append, audit and unique `(issuer, jti)` consumption are one Calendar
+  transaction. Exact-byte retry returns the prior result; another record using the ID is
+  refused. Expired receipt or changed revision/head requires replanning, a newly issued
+  receipt and fresh confirmation/step-up over the new signed bytes. Client consumers
+  verify the same authenticated fields and fetch their own snapshot for new authority.
+- Separate historical chain verification from admission: archived signatures/keys prove
+  transition authenticity even after receipt expiry or later role/key retirement; they
+  never count as current permission. Historical replay does not re-consume receipt IDs
+  or require the old admin revision to be current. A `revoked`/compromised authority key
+  immediately blocks new admissions and signing. Mark **all** history dependent on that
+  key suspect (backdating prevents trusting `iat` as a compromise cutoff), preserve it,
+  alert and pause dependent org approvals until independent trusted checkpoints/customer
+  review revalidate it. No silent acceptance, key deletion, staff signing or automatic
+  re-root. A compromised root anchor requires explicit trusted config replacement and
+  the same review; ordinary retirement alone does not invalidate authentic history.
+
+### Reconciliation and races
+
+- Only legitimate first genesis has no prior-root intersection: its accepted live target
+  signs with their snapshot-bound authenticated device/bundle after the existing no-root/
+  bootstrap checks. This exception never applies once a root is pinned. Other promotions
+  need an effective signer's receipt-bound `add-admin`. Billing may be available before
+  Calendar approval.
+  EE22's member approval of late genesis after pinned “no root” stays mandatory. Root-only
+  removal of a live Identity admin is refused and alerted, not treated as demotion.
+- Identity commits each demotion, immutable demotion event, revision bump and outbox intent
+  atomically, including a new cleanup-barrier epoch. The outbox carries **facts/IDs,
+  not a pre-issued expiring receipt**. Calendar
+  keeps one durable reconciliation marker per org and an event-deduplication ledger;
+  duplicates/restarts only advance the desired revision. Derive the entire desired
+  signer set from current Identity, compare with the verified **current** root and coalesce
+  obsolete tasks. Never replay a stored target list or let an old task regrant authority.
+- Remove extra signers before additions. For each missing cutoff, recheck the committed
+  demotion event, current target grant/eligibility and prior root bundle with Identity;
+  only then issue a fresh receipt at the current revision/head. A regranted live target
+  cancels the obsolete removal; it does not restore old grants/tokens. A remaining
+  effective signer reviews the current diff and confirms/steps up over its exact bytes.
+  CAS failure or expiry discards the receipt/proof, reloads both states and replans;
+  completed event/record IDs make retries idempotent. Persist desired revision, pending
+  event IDs, attempt/result and committed head so restart resumes without lost cutoffs.
+  Eligibility loss/expiry creates the same immutable demotion event, even if the role row
+  remains accepted; receipt issuance never relies on an expired positive role snapshot.
+- Prevent cleanup starvation with a durable per-org **cleanup barrier** in Identity and
+  Calendar: while extra-root removals are outstanding, queue nonrestrictive authority
+  changes (including grants/bundle changes) and noncleanup root writes (including domain
+  records), and give removal CAS admission priority. Calendar derives the barrier from
+  root/snapshot drift before each write, without waiting for outbox delivery.
+  Restrictive demotions/expiry/security
+  revocations still commit immediately, update the desired set and coalesce; process a
+  notified change within 5 seconds without an unbounded debounce reset. Restart restores
+  the barrier; release it only after a fresh Identity read and root comparison show no
+  extra signers. Clear Identity's barrier by expected-revision/epoch CAS with the verified
+  customer-signed root evidence; a delayed acknowledgment cannot clear a newer demotion.
+  Then resume queued actions with fresh authorization. Revision churn cannot
+  keep injecting additions/head writes ahead of cleanup. Progress requires a remaining
+  reachable signer completing confirmation; with none, signing visibly pauses and
+  separately approved customer recovery applies. Never auto-sign or weaken last-admin
+  protection to claim progress.
+- One org-root chain is a shared invariant: expected-head/revision CAS admits one of two
+  concurrent signatures, never overwrites. A loser verifies/replans/reconfirms; do not
+  reuse step-up over changed bytes. Keep independent roster/grant chains independent and
+  malicious-server fork/re-anchor rules. Race A-demotes-B / B-demotes-A under Identity's
+  org count transaction; Calendar refuses removal leaving no eligible authority. Pending
+  cutoffs preserve EE22's alert; unsigned flags never rewrite cryptographic history.
 - Supersede hosted EE22's last-admin removal → `confirm` fallback while a plan exists:
-  refuse removal. Loss of all signing devices pauses new org signing, never downgrades
-  policy. Member-approved re-root recovery stays separately gated future work; staff
-  cannot manufacture it. Whole-org deletion retires the root without a fake signature.
+  refuse removal. Lost signing devices pause signing, never downgrade policy. Staff cannot
+  manufacture member-approved re-root recovery. Terminal deletion retires the root without
+  a fake signature; qualified Personal conversion retires shared signing as specified in §7.
 
 ## 6. Billing, domains and email
 
@@ -288,14 +413,27 @@ and global admins retain separate operational powers; they cannot impersonate cu
   dispatch) and receive (including local-delivery commit) require an exact active match
   with the current Identity binding plus the existing mail-readiness checks. Delayed feeds
   and stale files cannot establish current authority: authenticate freshness with Identity
-  at use; unavailable authority fails closed or quarantines mail without delivery.
+  at use; known-stale tuples are rejected, uncertain authority uses the bounded handling below.
 - Removal retires the binding's routing/address authority. Reclaim, including by the same
   org, creates a new binding identity/generation and new authorized rows; **never reactivate
   rows from an older binding**. Revision/generation fences reject delayed feed rollback
   and old route files. Retained mailbox data stays bound to its original org/member and
   original binding; quarantine is not reassignment, deletion or access for the new domain
   owner. Cross-service checks do not promise distributed atomicity: a known stale binding
-  must stop use and uncertain freshness must hold delivery, never guess an owner.
+  must stop use and uncertain freshness must defer delivery, never guess an owner.
+- **Bound mail uncertainty:** reject known-stale SMTP recipients with `550 5.1.1` and
+  refuse allocation/send on stale tuples. For uncertain authority, prefer `451 4.3.0`
+  before accepting SMTP DATA; never accept and silently drop. Use quarantine only for
+  mail already durably accepted before uncertainty was discovered: isolate it by the
+  exact binding tuple in an operator-owned spool, inaccessible to any new owner and
+  excluded from their quota. Hard limits: 25 MiB/message, 100 messages or 100 MiB per
+  tuple, 10 messages/minute per tuple, 1 GiB across the spool, TTL 24 hours. At any limit,
+  apply SMTP `451` backpressure before acceptance and stop queue intake; existing mail
+  follows ordinary bounded retry then delivery-failure policy at TTL, without extending
+  it on retries. Release requires a fresh exact active-binding/readiness check at local
+  delivery; stale/reclaimed tuples never migrate to another tuple. Per-tuple exhaustion
+  cannot block the new binding's ordinary delivery/quota; global pressure refuses only
+  uncertain intake. No unbounded duplicate spool copies or indefinite retention.
 - Additional addresses only: no custom-domain primary/sign-in address or catch-all.
   Retirement/reassignment must respect existing retention, keys and address tombstones;
   never silently redirect stored mail or transfer a prior owner's keys. Domain removal
@@ -305,9 +443,61 @@ and global admins retain separate operational powers; they cannot impersonate cu
 
 ## 7. Lifecycle and audit
 
+### Shared-plan pre-admission and billing saga
+
+- Add durable `org_plan_transitions` with immutable transition/idempotency ID, org,
+  verified purchaser, expected source plan/admin/provider revisions, requested plan,
+  contingent grant ID, deadline (at most 24 hours, without extending shorter onboarding/
+  factor proof lifetimes), provider intent/result and state
+  `prepared → provider_ready → admitted` or `compensating → cancelled`. Terminal IDs
+  never restart. Identity owns transition admission/cancellation state; Billing owns its
+  provider intents/progress and projects Identity outcomes. Preparation may reserve a
+  **pending contingent** grant; it is not an allowlist role write and cannot be accepted independently of admission. No Org Admin
+  claims, live authority, Calendar receipts, shared seats/apps/domains or shared billing
+  administration are exposed. New shared signup keeps the org `provisioning` with no
+  active plan and an onboarding-only session; Personal→shared keeps the existing Personal
+  plan/sole-holder rights intact. The current `platform_orgs.go:createOrg` active shared
+  org + pending holder write must be replaced, including guided and platform callers.
+- Billing is the saga coordinator. Persist intent/outbox before provider I/O; every
+  provider call/compensation uses a unique `(transition_id, step)` idempotency key
+  with immutable request bytes. Prepare the
+  provider subscription/payment but withhold shared entitlements. Verify authoritative
+  provider state/version, not webhook arrival order, before recording `provider_ready`.
+  Recipient stages verified activation/factor-enrollment evidence and a target/session/
+  transition/revision-bound single-use acceptance proof; staging only permits onboarding
+  (or existing Personal use), never new shared-plan rights. Expired evidence is renewed.
+- Admission is **one Identity org transaction**: recheck unexpired transition/provider
+  readiness, exact requested-plan allowlist, expected plan/admin revisions, purchaser/
+  member provenance and fresh factor/
+  acceptance evidence; activate the member, commit the verified factor enrollment,
+  accept the contingent grant with `accepted_at`, set its end date to NULL, bump plan/admin
+  revisions, move to the active allowlisted plan and commit audit/outbox/transition state.
+  Existing activated/MFA users are revalidated in this same transaction. Check the
+  permanent-admin invariant before commit; any failure rolls back all admission effects.
+  Billing and app consumers expose the shared entitlement only after reading this committed
+  Identity admission/version. Provider payment or an earlier webhook cannot activate it.
+- Recovery scans durable incomplete transitions on startup and at least once/minute.
+  Crash before provider dispatch retries the outbox; crash after provider success but
+  before recording it queries the same provider idempotency ID; crash before Identity
+  commit retries the same admission; crash after commit but before acknowledgment reads
+  `admitted` and publishes the same result. Never compensate an unknown commit outcome:
+  query Identity by transition ID first, retry on uncertainty and withhold entitlements.
+  Duplicate/out-of-order webhooks only reconcile that transition against current provider
+  state; older provider revisions cannot regress it or revive a cancelled ID.
+- Before admission, failure/cancellation or a recipient missing the 24-hour deadline moves
+  to `compensating` by CAS in the **Identity org transaction**, serialized with admission:
+  revoke contingent grant/onboarding evidence and release reservations before Billing
+  performs compensation. An `admitted` transition cannot enter `compensating`. Then
+  cancel/revert provider changes and void/refund any captured payment idempotently.
+  Provider failure leaves no shared entitlement; failed compensation stays visible and
+  retries, never becomes success. Personal upgrades preserve the prior plan/data; new
+  signups retain only bounded onboarding records under existing retention policy. After
+  admission, provider failure uses the normal invariant-preserving suspension/cancellation
+  flow, never deletes the first admin or reverts to an active shared plan with none.
+
 | Transition | Contract |
 |---|---|
-| Bootstrap/grant | P1 reserves a pending grant for the verified purchaser; plan admission requires activation/MFA and recipient-authenticated acceptance. Subsequent grants need existing admin step-up and same-org activated recipient acceptance. Store grant ID/state/revisions/expiry/grantor/accepted_at (§3); pending, expired, cancelled and revoked grants expose no role in claims or live checks. No self-promotion, app-role or group shortcut. |
+| Bootstrap/grant | P1 reserves a contingent pending grant in the non-authoritative transition above; first activation/MFA/acceptance and shared-plan admission commit together. Subsequent grants need existing admin step-up and same-org activated recipient acceptance. Store grant ID/state/revisions/expiry/grantor/accepted_at (§3); pending, expired, cancelled and revoked grants expose no role in claims or live checks. No self-promotion, app-role or group shortcut. |
 | Transfer | Grant/accept first, add recipient's Calendar authority if a root exists, then demote predecessor. Transfer no personal keys/content; several admins may remain indefinitely. |
 | Remove admin/member | Any live admin may demote another, including the purchaser, subject to last-admin protection. Demotion retains membership/content. Actual member removal requires separate confirmation/offboarding; signed root cutoffs remain tracked to completion. |
 | Last admin | Every nonterminal eligible plan keeps an accepted active admin with no end date (§3). Reject demotion, leave, deletion, disablement or end-date scheduling that removes the last such member, even while another admin has time remaining. Enforce platform/staff/SCIM/HR/expiry and plan transitions in the org transaction. Emergency session/factor revocation may immediately freeze access without deleting the appointment; account disablement still needs a qualified replacement. Never auto-promote staff. |
@@ -333,10 +523,10 @@ history; notify all remaining admins of role/billing changes.
 | Org Admin → others' content | Org approval is not a content grant/wrap; retain holder/grantor checks | Admin signs roster, still cannot list/read/export colleague's personal calendar/mail/drive or self-grant it |
 | Staff/global → customer signing | No customer capability rows or server private key; pinned root/device signatures required | Staff with `kycalendar.admin` mapping and selected org cannot get keyring/genesis/add-admin/signed grant |
 | Demoted admin / old token / queued action | Revision invalidation, live check at acceptance/dispatch, signed cutoffs; deny on unavailable Identity | Demote during code exchange, DNS lookup or queue delay; subsequent new operations denied, dispatched payment outcome retained |
-| Root authority diverges from Identity | Signed Identity receipts on genesis/add/remove; current-revision reconciliation; effective signers are the intersection | Refuse ordinary-member insertion, root-only removal, stale revision and signing while Identity is unavailable |
+| Root authority diverges from Identity | Direct nonce-bound Identity snapshots; authenticated receipt field/trust/rotation; prioritized current-state reconciliation | Refuse pre-demotion snapshot replay, stale/expired/reused receipts, key injection and signing while Identity is unavailable; preserve authentic historical verification |
 | Web admin operation replaces keys | Add only an absent target, no cutoffs, exact receipt bundle; remove only a correlated committed demotion | Refuse existing-target replacement, web rotation/cutoffs and removal of a live admin |
-| Domain reclaimed / stale mail authority | Immutable binding ID/org/generation on all projections; exact active match at allocation/send/receive | Removal, cross-org reclaim, delayed feed and old route file cannot reactivate old addresses or deliver retained data to the new owner |
-| Unaccepted grant / clock expiry / unsupported plan | Accepted state and plan allowlist in claims/live checks; durable permanent admin; qualified downgrade transaction | Pre-acceptance/replay/revoke races, equal/staggered expiries across replicas, Personal/unknown plan and shared-to-Personal downgrade |
+| Domain reclaimed / stale mail authority | Immutable binding ID/org/generation on all projections; exact active match; bounded SMTP deferral/isolated spool | Exhaust tuple/spool limits and TTL; removal, cross-org reclaim, delayed feed and old route file cannot reactivate old addresses or deliver retained data to the new owner |
+| Unaccepted grant / clock expiry / unsupported plan | Accepted state and plan allowlist in claims/live checks; durable permanent admin; qualified downgrade transaction | Signup/upgrade saga crash/compensation and pre-acceptance/replay/revoke races, equal/staggered expiries across replicas, Personal/unknown plan and shared-to-Personal downgrade |
 | Two admins conflict | Identity count transaction, Calendar expected-head/last-root checks, billing versioned intent | Race two demotions, same-parent root signatures and billing changes across replicas: no empty admin set, overwritten record or double payment action |
 | Malicious issuer/server or admin browser | Issuer role is not cryptographic proof; pinned chains reject unsigned authority/history | Tampered bundles/root and cross-org signatures fail; first-contact TOFU/split-view limits stay explicit |
 
@@ -355,13 +545,13 @@ proposed work items, not authorization to build. Dependencies name rows.
 
 | ID | Repository | Change / acceptance evidence | Depends on | Estimate |
 |---|---|---|---|---|
-| I1 | KyIdentity-server | Grant state/revision migration, acceptance, D8/FK/permanent-admin/plan-allowlist/holder-erasure invariants and downgrade transaction, audit; fresh/upgrade/idempotency/rollback and two-handle SQLite/PostgreSQL acceptance/expiry races | P1/P2/Q2–Q4 | 2–3 d |
-| I2 | KyIdentity-server | Accepted-only code/refresh/device/UserInfo claims, audience-bound live check/receipts and step-up, customer member/role API; stale exchanges/receipts, grant replay, staff/SCIM self-grant, unsupported plan and suspension escape tests | I1 | 3–4 d |
+| I1 | KyIdentity-server | Grant/pre-admission state/revision migration, atomic first activation/MFA/acceptance/admission, D8/FK/permanent-admin/plan-allowlist/holder-erasure invariants and downgrade, audit; fresh/upgrade/idempotency/rollback and two-handle SQLite/PostgreSQL acceptance/expiry races | P1/P2/Q2–Q4 | 3–4 d |
+| I2 | KyIdentity-server | Accepted-only code/refresh/device/UserInfo claims, audience-bound live check, direct nonce-bound snapshots, canonical PS256 receipts/key manifests/rotation/revocation and step-up, customer member/role API; stale exchanges/receipts, grant replay, staff/SCIM self-grant, unsupported plan and suspension escape tests | I1 | 4–6 d |
 | K1c | KyIdentity-server | Customer signer predicate and KEYRING docs; replace K1b positive fixture with actual **customer** normal account, test full setup/provision/handoff/token flow, MFA/access/export/staff failures and forged `delivered`; demotion keeps personal keyring and other app slots | I2 | 1–2 d |
-| C1 | KyCalendar | Amend #313 CW3/CW5/§1.3a, EE22 and claims register; normal enrollment/access, Identity receipts and intersection signer gate, restricted web add/remove and reconciliation/CAS; Go/client verification, two-admin races, root/Identity drift, unavailable authority, replacement/rotation refusals, personal keys retained, colleague-content denial and last-root refusal | K1c; trust review | 3–5 d |
-| B1 | Krotri-billing | Replace holder/link gates, all-admin portal, factor-bound billing-only suspension access, versioned provider intents/audit; every route against member/admin/demoted/link sessions, concurrent changes/cancel/refund and stale dispatch | I2; Q3/Q4 | 3–4 d |
+| C1 | KyCalendar | Amend #313 CW3/CW5/§1.3a, EE22 and claims register; normal enrollment/access, authenticated versioned receipt records, direct client snapshot/intersection gate, separate admission/history verification, restricted web add/remove and cleanup-barrier reconciliation/CAS; Go/client verification, two-admin races, root/Identity drift, unavailable authority, replacement/rotation refusals, personal keys retained, colleague-content denial and last-root refusal | K1c; trust review | 5–7 d |
+| B1 | Krotri-billing | Replace holder/link gates, all-admin portal, factor-bound billing-only suspension access, versioned provider intents/audit and pre-admission saga/recovery/compensation; every route against member/admin/demoted/link sessions, concurrent changes/cancel/refund and stale dispatch | I2; Q3/Q4 | 4–6 d |
 | D1 | KyIdentity-server | Domain admin gates including verify/post-DNS check, audit/notices; preserve switch, DNS/admission/reclaim regression suite | I2 | 1–2 d |
-| M1 | KyPost-Server | Customer address authority separate from staff, immutable Identity binding ID/org/generation on domain/address/routing records and files; exact active match at allocation/send/receive; removal/reclaim, stale feed/file, unavailable authority, retained-mail isolation, allocation races/tombstones | I2, D1; hosted domains | 2–3 d |
+| M1 | KyPost-Server | Customer address authority separate from staff, immutable Identity binding ID/org/generation on domain/address/routing records and files; exact active match at allocation/send/receive, stale rejection and bounded SMTP deferral/quarantine; removal/reclaim, stale feed/file, unavailable authority, retained-mail isolation, allocation races/tombstones | I2, D1; hosted domains | 2–3 d |
 | QG | All four | Cross-service grant/demotion/transfer/downgrade/suspension qualification, single-tenant goldens, full CI/Security/Guide, Daybreak and staging; measured manual/claims updates | C1, B1, D1, M1 | 2–3 d |
 
 Keep Calendar's hosted readiness switch held through its existing web-client, review and
@@ -382,6 +572,29 @@ both Go/server verification and client chain consumers, not only HTTP admission.
 | M4 | `OrgAdminPreAcceptanceDenied`: pending grant emits no Org Admin claim/receipt/live authority on any token path. `OrgAdminAcceptanceReplay`: target/session/org/grant/revision binding and expiry are checked; repeat or foreign acceptance cannot grant twice. `OrgAdminGrantCancellation`: cancelled/expired grant stays unusable. `OrgAdminGrantDemotion`: accepted then demoted or regranted never revives the old grant, token or acceptance proof. `OrgAdminConcurrentAcceptRevoke`: both commit orders across replicas yield either refused acceptance or an invariant-checked demotion, never stale authority. |
 | M5 | `OrgAdminEqualExpiries` and `OrgAdminStaggeredExpiries`: two admins cannot both receive end dates even while both are active; reject the change removing the last no-end-date admin. Advance a fake clock through every expiry without a worker; an accepted permanent admin still exists. Run both with independent SQLite handles and PostgreSQL replicas, concurrent end-date/demotion/disable/SCIM/HR/deletion/plan writes, worker restart and rollback; no transient zero-permanent-admin commit is allowed. |
 | M6 | `OrgAdminPersonalPlanDenied` and `OrgAdminUnknownPlanDenied`: role writes, bootstrap/backfill, claims and live/billing-only authority deny even with a stale accepted row. `OrgAdminSharedToPersonalDowngrade`: unresolved holder/offboarding/signing retirement blocks commit; successful confirmed transition revokes grants/tokens atomically, preserves sole-holder rights/content and denies stale-root signing despite delayed reconciliation. Race acceptance against downgrade on both databases; later shared-plan upgrade requires new grants/acceptance. |
+
+### Required implementation tests from council round 2
+
+Same execution scope as round 1; use fake clocks, durable reopen/crash injection and
+independent database handles. These are required future tests, not coverage run here.
+
+| Finding | Named tests and required assertions |
+|---|---|
+| R2-H1 | `OrgAuthorityMaliciousCalendarReplay`: Calendar replays an authentic pre-demotion snapshot after demotion; fresh client nonce/direct read rejects it even inside its old TTL. `OrgAuthoritySnapshotBindings`: reject wrong issuer/audience/org/head/nonce, incomplete/duplicate sets, revision rollback across restart, expired/future-dated snapshots and unavailable direct Identity. An extra root admin cannot sign or approve; no Calendar-provided key/JSON is trusted. |
+| R2-H2 | `OrgReceiptRotation`: publish/activate/retire keys with the specified overlap, verify both Go/client encodings and retain old public keys. `OrgReceiptExpiredAdmission`: expired receipt fails even inside skew; fresh receipt with wrong head/revision or reused ID fails, exact-byte committed retry is idempotent. `OrgReceiptHistoricalVerification`: expired/retired-key authentic transitions still verify as history but never current authority. `OrgReceiptUnknownKeys` and `OrgReceiptHeaderKeyInjection`: unknown/revoked IDs, algorithm changes, embedded keys and jku/x5u/x5c are refused; no arbitrary fetch. `OrgReceiptAuthenticatedField`: strip/swap/duplicate/reorder receipts or alter intent/bundle/actor bytes and fail signatures/validation in every record consumer. `OrgAuthorityKeyCompromise`: revoke kid, mark dependent history suspect despite backdated iat, preserve bytes and block approvals pending independent revalidation. |
+| R2-H3 | `OrgPlanSharedSignup`: before first atomic activation/MFA/acceptance/admission, expose only onboarding and no shared rights; afterwards the permanent admin exists. `OrgPlanPersonalToShared`: keep Personal rights until the same atomic commit, then expose only the committed shared revision. `OrgPlanRecipientNeverAccepts`: deadline cancels grant/reservations and compensates provider with no shared entitlement. `OrgPlanProviderFailure`: failure/failed refund is visible and retried, never activates shared rights; post-admission failure suspends without deleting the admin. `OrgPlanWebhookReorder`: duplicates, reversed revisions and late success after cancel cannot admit/revive. `OrgPlanAdmissionCrashPoints`: crash before/after every provider I/O, readiness write, Identity transaction and acknowledgment; reopen both stores and prove exactly one admission or idempotent compensation (including concurrent accept/cancel CAS), no orphan active shared org and no compensation of an unknown/admitted outcome. |
+| R2-M1 | `DomainBindingBoundedUncertainty`: known-stale tuple gets 550; uncertain authority gets 451 before DATA, with no spool growth. For already-accepted mail, exhaust every message/byte/rate/global limit and advance through 24-hour TTL; prove backpressure and bounded copies/retries. `DomainBindingQuarantineIsolation`: exhaust an old tuple while its new owner receives ordinary mail within their own quota; revalidation cannot release across tuple/generation or to retained mailbox data. |
+| R2-M2 | `OrgRootDemotionConcurrentGrants` and `OrgRootDemotionConcurrentDomains`: cleanup barrier queues additions/head churn, remaining signer can confirm removal first, queued operations later reauthorize. `OrgRootDemotionConcurrentExpiry`: restrictive changes coalesce and preserve last-admin protection. `OrgRootDemotionReceiptExpiration`: discard/reissue expired receipt only after current committed-demotion/head checks and new confirmation. `OrgRootDemotionRestart`: crash at outbox/receipt/CAS/ack boundaries, reopen and preserve barrier/cutoffs without duplicates; delayed acknowledgment cannot clear a newer barrier. `OrgRootDemotionRevisionChurn`: repeated revisions coalesce within the 5-second scheduling bound; old grants never return, regranted target cancels obsolete removal, and removal progresses with a reachable consenting signer before queued grants/domains. No-signer control remains visibly paused. |
+
+### Council round 2 resolution
+
+| Finding | Concrete protocol | Section |
+|---|---|---|
+| R2-H1 — untrusted freshness answer | Direct Identity nonce-bound signed complete-set snapshot, pinned issuer/key/head/revision and fail-closed independent client check | §3 App boundary; §5 current authority; C1/I2; R2-H1 tests |
+| R2-H2 — receipt trust/wire undefined | Authenticated versioned root field, canonical PS256 envelope, configured offline anchor/key manifest, bounded admission and separate historical/compromise rules | §5 receipt wire/trust/admission; C1/I2; R2-H2 tests |
+| R2-H3 — bootstrap/plan deadlock | Durable non-authoritative pre-admission plus atomic activation/MFA/acceptance/plan commit; idempotent billing saga with crash recovery and compensation | §3 invariant; §7 pre-admission; I1/B1; R2-H3 tests |
+| R2-M1 — quarantine exhaustion | Reject stale; prefer SMTP 451 for uncertainty; isolate already-accepted mail by binding with fixed caps, backpressure, TTL and exact release check | §6 mail uncertainty; M1; R2-M1 tests |
+| R2-M2 — cleanup starvation | Durable desired-state/demotion reconciliation, fresh receipt after recheck, head CAS, coalescing and cleanup barrier ahead of grants/domain churn | §5 reconciliation; C1/I2; R2-M2 tests |
 
 ### Council round 1 resolution
 
@@ -435,4 +648,4 @@ both Go/server verification and client chain consumers, not only HTTP admission.
   the follow-up permits multiple admins on Couple/Family as well as Business.
 
 Original design: **orgadmin-spec-sol**. Council round 1 revision signed:
-**orgadmin-spec-sol-2**.
+**orgadmin-spec-sol-2**. Council round 2 revision signed: **orgadmin-spec-sol-3**.
