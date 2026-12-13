@@ -1,3 +1,4 @@
+import { LoginLoader } from '../LoginLoader';
 import { wipeTransfer } from '../keyringCrypto';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage } from '../api';
@@ -671,6 +672,10 @@ export function KeyringHandoff({ user }: { user: User }) {
 
   const hasPRF = prfAvailable && (details?.wrappers.some(w => w.kind === 'prf') ?? false);
   const hasRecovery = details?.wrappers.some(w => w.kind === 'recovery') ?? false;
+
+  if (hosted && !error && !stepUp.stepUpPrompt && (stage === 'loading' || stage === 'redirecting')) {
+    return <LoginLoader />;
+  }
 
   return <AuthFrame>
     {stepUp.stepUpPrompt}
