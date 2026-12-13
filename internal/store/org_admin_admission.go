@@ -320,7 +320,12 @@ func (o *OrgStore) AdmitOrgPlan(ctx context.Context, id, user, session, proof st
 		if !ready {
 			return nil, ErrOrgAdminProof
 		}
-		res, err := tx.Exec(`UPDATE users SET ends_at=NULL WHERE org_id=? AND id=? AND NOT locally_disabled AND email_verified_at IS NOT NULL`, o.org, user)
+		// These durable facts are written only by verified activation/recovery
+		// flows. A fresh factor alone does not establish holder verification.
+		res, err := tx.Exec(`UPDATE users SET ends_at=NULL WHERE org_id=? AND id=? AND NOT locally_disabled AND (
+ email_verified_at IS NOT NULL OR (hosted_passkey AND hosted_passkey_activated_at>0)
+ OR (hosted_guided AND guided_recovery_verified_at>0 AND EXISTS(SELECT 1 FROM orgs o
+ WHERE o.id=users.org_id AND o.account_holder_user_id=users.id AND o.onboarding_completed_at IS NOT NULL)))`, o.org, user)
 		if err != nil {
 			return nil, err
 		}

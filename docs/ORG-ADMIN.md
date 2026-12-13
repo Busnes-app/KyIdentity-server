@@ -37,6 +37,12 @@ old shared entitlement path.
 The store's admission operation checks purchaser/holder membership, exact plan and
 admin revisions, provider readiness, an unexpired grant, current enrollment, and
 target/session/transition/grant-bound single-use acceptance evidence. Acceptance
+of an existing holder also requires `email_verified_at`, or the server's passkey-first
+activation marker (`hosted_passkey` and positive `hosted_passkey_activated_at`), or
+completed guided onboarding for that holder (`hosted_guided`, positive
+`guided_recovery_verified_at`, and the same org's `onboarding_completed_at`). These
+are durable facts from verified server flows, never customer-supplied assertions.
+The pending guided path verifies every completion fact inside admission. Acceptance
 cannot outlive its original factor or setup evidence. Activation, accepted grant,
 plan, enabled apps, revisions, invalidation, audit and outbox commit together.
 An exact committed retry returns the same transition and result revisions.

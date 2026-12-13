@@ -43,6 +43,66 @@ func TestOrgPlanSharedSignupGateOff(t *testing.T) {
 	}
 }
 
+func TestOrgPlanExistingHolderVerification(t *testing.T) {
+	for _, marker := range []string{"email", "passkey-activation", "guided-completion", "none", "passkey-flag-only", "guided-recovery-only"} {
+		t.Run(marker, func(t *testing.T) {
+			t.Parallel()
+			s, o, user := oaLegacy(t)
+			if marker != "email" {
+				oaExec(t, s, `UPDATE users SET email_verified_at=NULL WHERE org_id=? AND id=?`, o.org, user)
+			}
+			switch marker {
+			case "passkey-activation":
+				// Begin at the existing verified ceremony boundary, then let the
+				// production activation operation record its durable marker.
+				oaExec(t, s, `UPDATE users SET pending=TRUE,status='disabled' WHERE org_id=? AND id=?`, o.org, user)
+				grant := strings.Repeat("c", 64)
+				if err := s.inTx(func(tx *sql.Tx) error {
+					return stageHostedPasskey(tx, o.org, user, crypto.HashSHA256(grant), rowTime())
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := o.ActivateHostedPasskey(grant, &WebAuthnCredential{ID: "verified-passkey", UserID: user, CredentialID: "verified-credential", PublicKeySPKI: "fixture-key"}, nil); err != nil {
+					t.Fatal(err)
+				}
+			case "passkey-flag-only":
+				oaExec(t, s, `UPDATE users SET hosted_passkey=TRUE WHERE org_id=? AND id=?`, o.org, user)
+			case "guided-completion", "guided-recovery-only":
+				now := rowTime().Unix()
+				if marker == "guided-completion" {
+					oaExec(t, s, `UPDATE orgs SET onboarding_deadline=?,onboarding_completed_at=? WHERE id=?`, now+3600, now, o.org)
+				}
+				oaExec(t, s, `UPDATE users SET hosted_guided=TRUE,guided_recovery_verified_at=? WHERE org_id=? AND id=?`, now, o.org, user)
+			}
+			ctx := context.Background()
+			transition, err := o.PrepareOrgPlan(ctx, user, "family", "verify-holder", rowTime().Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := o.RecordOrgPlanReady(ctx, transition.ID, "provider-result", 1); err != nil {
+				t.Fatal(err)
+			}
+			a := oaActor(t, s, user, orgAdminOperation("admit", transition.ID, transition.AdminRevision)+":"+transition.GrantID)
+			proof, err := o.StageOrgPlanAcceptance(ctx, transition.ID, a, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = o.AdmitOrgPlan(ctx, transition.ID, user, a.SessionID, proof)
+			allowed := marker == "email" || marker == "passkey-activation" || marker == "guided-completion"
+			if allowed {
+				if err != nil {
+					t.Fatal(err)
+				}
+				oaPermanent(t, s, o.org)
+			} else if err == nil {
+				t.Fatal("unverified holder admitted")
+			} else if count(t, s, `SELECT COUNT(*) FROM org_member_roles WHERE org_id=? AND state='accepted'`, o.org) != 0 {
+				t.Fatal("refused admission left an accepted grant")
+			}
+		})
+	}
+}
+
 func oaGuided(t *testing.T) (*Store, *OrgStore, string, string, *OrgPlanTransition) {
 	t.Helper()
 	s, cleanup := setupTestStore(t)
@@ -508,4 +568,113 @@ func TestOrgAdminExpiryBatchBound(t *testing.T) {
 	if count(t, s, `SELECT COUNT(*) FROM org_member_roles WHERE org_id='bulk' AND state='pending'`) != 0 {
 		t.Fatal("expiry pass did not resume")
 	}
+}
+
+func TestOrgPlanWebhookReorder(t *testing.T) {
+	t.Parallel()
+	s, o, user, _, transition := oaGuided(t)
+	ctx := context.Background()
+	if err := o.RecordOrgPlanReady(ctx, transition.ID, "revision-three", 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RecordOrgPlanReady(ctx, transition.ID, "revision-one", 1); err == nil {
+		t.Fatal("old readiness replaced newer result")
+	}
+	if err := o.RecordOrgPlanReady(ctx, transition.ID, "revision-three", 3); err != nil {
+		t.Fatal("duplicate readiness:", err)
+	}
+	if count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=? AND action='org_admin.provider_ready'`, o.org) != 1 {
+		t.Fatal("readiness duplicate changed state")
+	}
+	if err := o.CancelOrgPlan(ctx, transition.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RecordOrgPlanReady(ctx, transition.ID, "late-success", 4); err == nil {
+		t.Fatal("late readiness revived compensation")
+	}
+	if err := o.ConfirmOrgPlanCancelled(ctx, transition.ID); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := o.PrepareOrgPlan(ctx, user, "family", "signup", rowTime().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.ID != transition.ID || retry.State != "cancelled" || retry.Deadline != transition.Deadline {
+		t.Fatal("terminal request restarted")
+	}
+	if count(t, s, `SELECT COUNT(*) FROM orgs WHERE id=? AND status='provisioning' AND plan=''`, o.org) != 1 {
+		t.Fatal("reordered readiness exposed shared plan")
+	}
+}
+
+func TestOrgAdminAcceptRevokeBothOrders(t *testing.T) {
+	for _, acceptFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("accept-first-%v", acceptFirst), func(t *testing.T) {
+			s, o, user := oaLegacy(t)
+			oaAdmit(t, s, o, user)
+			oaMember(t, s, o, "recipient")
+			g := oaGrant(t, s, o, user, "recipient", false)
+			stores := replicasOf(t, s, 2)
+			stores[1].SetOrgAdminAdmission(true)
+			other := stores[1].Org(OrgID{o.org})
+			rev := oaRevision(t, s, o.org)
+			accept := oaActor(t, s, "recipient", orgAdminOperation("accept", g.ID, rev)+":1")
+			end := oaActor(t, s, user, orgAdminOperation("end", g.ID, rev)+":1")
+			if acceptFirst {
+				if err := other.AcceptOrgAdminGrant(context.Background(), accept, g.ID, 1, rev); err != nil {
+					t.Fatal(err)
+				}
+				if err := o.EndOrgAdminGrant(context.Background(), end, g.ID, 1, rev); err == nil {
+					t.Fatal("old demotion confirmation survived acceptance")
+				}
+				rev = oaRevision(t, s, o.org)
+				end = oaActor(t, s, user, orgAdminOperation("end", g.ID, rev)+":2")
+				if err := o.EndOrgAdminGrant(context.Background(), end, g.ID, 2, rev); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := o.EndOrgAdminGrant(context.Background(), end, g.ID, 1, rev); err != nil {
+					t.Fatal(err)
+				}
+				if err := other.AcceptOrgAdminGrant(context.Background(), accept, g.ID, 1, rev); err == nil {
+					t.Fatal("acceptance survived cancellation")
+				}
+			}
+			oaPermanent(t, s, o.org)
+		})
+	}
+}
+
+func TestOrgAdminAcceptanceRacesPersonalDowngrade(t *testing.T) {
+	t.Parallel()
+	s, o, user := oaLegacy(t)
+	oaAdmit(t, s, o, user)
+	oaMember(t, s, o, "recipient")
+	g := oaGrant(t, s, o, user, "recipient", false)
+	rev := oaRevision(t, s, o.org)
+	var pr int64
+	if err := s.db.QueryRow(`SELECT plan_revision FROM orgs WHERE id=?`, o.org).Scan(&pr); err != nil {
+		t.Fatal(err)
+	}
+	accept := oaActor(t, s, "recipient", orgAdminOperation("accept", g.ID, rev)+":1")
+	personal := oaActor(t, s, user, orgAdminOperation("personal", user, rev)+fmt.Sprintf(":%d:retired", pr))
+	retirement := OrgSigningRetirement{id: "retired", org: o.org, user: user, planRevision: pr, adminRevision: rev}
+	stores := replicasOf(t, s, 2)
+	for _, db := range stores {
+		db.SetOrgAdminAdmission(true)
+	}
+	results := race(stores, 1, func(i int, db *Store) error {
+		oo := db.Org(OrgID{o.org})
+		if i == 0 {
+			return oo.AcceptOrgAdminGrant(context.Background(), accept, g.ID, 1, rev)
+		}
+		return oo.DowngradeOrgToPersonal(context.Background(), personal, user, retirement, pr, rev)
+	})
+	if results[0] != nil || results[1] == nil {
+		t.Fatalf("accept/downgrade=%v", results)
+	}
+	if count(t, s, `SELECT COUNT(*) FROM orgs WHERE id=? AND plan='family' AND org_admin_admission='admitted'`, o.org) != 1 {
+		t.Fatal("unresolved downgrade committed")
+	}
+	oaPermanent(t, s, o.org)
 }

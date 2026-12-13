@@ -284,6 +284,13 @@ func TestOrgAdminUnknownPlanDenied(t *testing.T)  { testOrgAdminUnsupportedPlan(
 func testOrgAdminUnsupportedPlan(t *testing.T, plan string) {
 	t.Parallel()
 	s, o, user := oaLegacy(t)
+	oaAdmit(t, s, o, user)
+	// Model an old/imported accepted row independently of today's plan writer.
+	drop := `DROP TRIGGER orgs_org_admin_admission`
+	if s.postgres {
+		drop += ` ON orgs`
+	}
+	oaExec(t, s, drop)
 	oaExec(t, s, `UPDATE orgs SET plan=? WHERE id=?`, plan, o.org)
 	oaMember(t, s, o, "unsupported-target")
 	_, writeErr := s.db.Exec(`INSERT INTO org_member_roles(org_id,user_id,role,grant_id,grantor_id,state,grant_revision,issued_admin_revision,expires_at) VALUES(?,'unsupported-target','org_admin','unsupported-grant',?,'pending',1,0,?)`, o.org, user, rowTime().Add(time.Hour).Unix())
@@ -291,8 +298,8 @@ func testOrgAdminUnsupportedPlan(t *testing.T, plan string) {
 		t.Fatal("unsupported plan accepted a role write")
 	}
 	err := s.inTx(func(tx *sql.Tx) error { return reserveLegacyOrgAdminTx(tx, o.org, "nonmember", rowTime()) })
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrOrgAdminState) {
+		t.Fatalf("unsupported backfill: %v", err)
 	}
 	if count(t, s, `SELECT COUNT(*) FROM org_admin_appointments WHERE org_id=?`, o.org) != 0 {
 		t.Fatal("unsupported plan has authority")

@@ -28,11 +28,16 @@ func reserveLegacyOrgAdminTx(tx *sql.Tx, org, user string, now time.Time) error 
 	if err := tx.QueryRow(`SELECT count(*) FROM org_member_roles WHERE org_id=? AND user_id=?`, org, user).Scan(&n); err != nil || n != 0 {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO org_member_roles(org_id,user_id,role,grant_id,grantor_id,state,grant_revision,issued_admin_revision,expires_at,bootstrap)
+	res, err := tx.Exec(`INSERT INTO org_member_roles(org_id,user_id,role,grant_id,grantor_id,state,grant_revision,issued_admin_revision,expires_at,bootstrap)
  SELECT ?,?,'org_admin',?,?,'pending',1,admin_revision,?,TRUE FROM orgs WHERE id=? AND kind='customer' AND plan IN `+sharedPlansSQL,
 		org, user, uuid.NewString(), user, now.Add(24*time.Hour).Unix(), org)
 	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrOrgAdminState
 	}
 	return orgAdminAuditTx(tx, org, user, user, "org_admin.reserved", now, nil)
 }
