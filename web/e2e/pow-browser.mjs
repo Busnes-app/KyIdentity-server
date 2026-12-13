@@ -264,6 +264,8 @@ const recorder = `(() => {
   // The refresh comes 1 s after the first challenge; wait for it, then for the check to finish.
   for (let i = 0; i < 200 && p.challenges().filter((c) => c.status).length < 2; i++) await sleep(50);
   await p.waitFor(`!document.querySelector('.ky-pow-check') && document.querySelector('form button[type=submit]').getAttribute('aria-disabled') !== 'true'`, 'the check to finish', 90_000);
+  // PoWCheck announces completion in an effect after the button is released.
+  await p.waitFor(`/Check complete/.test(window.__pow.at(-1)?.live)`, 'the completion announcement', 5_000);
   const log = await p.evaluate(`JSON.parse(sessionStorage.getItem('pow-log') || '[]')`);
   const during = log.find((x) => x.check) ?? {};
   check('busy: the visible check appears with its message and a labelled progress bar', /busy/.test(during.checkText) && during.progressLabel);
