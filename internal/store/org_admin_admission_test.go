@@ -3,13 +3,75 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
+
+func TestOrgPlanPrepareRetryAfterDeadline(t *testing.T) {
+	for _, state := range []string{"prepared", "provider_ready", "compensating", "cancelled", "admitted"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			s, o, user := oaLegacy(t)
+			ctx := context.Background()
+			deadline := rowTime().Add(time.Hour)
+			transition, err := o.PrepareOrgPlan(ctx, user, "family", "test-admission", deadline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch state {
+			case "provider_ready":
+				err = o.RecordOrgPlanReady(ctx, transition.ID, "ready", 1)
+			case "compensating", "cancelled":
+				err = o.CancelOrgPlan(ctx, transition.ID)
+				if err == nil && state == "cancelled" {
+					err = o.ConfirmOrgPlanCancelled(ctx, transition.ID)
+				}
+			case "admitted":
+				oaAdmit(t, s, o, user)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeAudits := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=?`, o.org)
+			if err := s.inTx(func(tx *sql.Tx) error {
+				retained, err := orgPlanTransitionTx(tx, o.org, transition.ID)
+				if err != nil {
+					return err
+				}
+				if retained.State != state {
+					t.Fatalf("state = %s, want %s", retained.State, state)
+				}
+				// Advance only the preparation clock: use the original arguments,
+				// with its original deadline now in the past, without housekeeping.
+				now := deadline.Add(time.Hour)
+				retry, err := prepareOrgPlanTx(tx, o.org, user, "family", "test-admission", deadline, now, nil)
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(retry, retained) {
+					t.Fatalf("retry changed retained outcome: %+v -> %+v", retained, retry)
+				}
+				for _, args := range []struct{ user, plan, key string }{{"another-user", "family", "test-admission"}, {user, "business", "test-admission"}, {user, "family", "new-request"}} {
+					if _, err := prepareOrgPlanTx(tx, o.org, args.user, args.plan, args.key, deadline, now, nil); !errors.Is(err, ErrOrgAdminState) {
+						t.Fatalf("invalid retry/new expired request: %v", err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if count(t, s, `SELECT COUNT(*) FROM org_plan_transitions WHERE org_id=?`, o.org) != 1 || count(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id=?`, o.org) != beforeAudits {
+				t.Fatal("retry wrote a transition or audit")
+			}
+		})
+	}
+}
 
 func TestOrgPlanSharedSignupGateOff(t *testing.T) {
 	t.Parallel()

@@ -32,7 +32,7 @@ func orgPlanTransitionTx(tx *sql.Tx, org, id string) (*OrgPlanTransition, error)
 }
 
 func prepareOrgPlanTx(tx *sql.Tx, org, user, plan, key string, deadline time.Time, now time.Time, apps map[string]OrgApp) (*OrgPlanTransition, error) {
-	if !sharedPlan(plan) || key == "" || len(key) > 128 || !deadline.After(now) || deadline.After(now.Add(24*time.Hour)) {
+	if !sharedPlan(plan) || key == "" || len(key) > 128 {
 		return nil, ErrOrgAdminState
 	}
 	var existing string
@@ -49,6 +49,11 @@ func prepareOrgPlanTx(tx *sql.Tx, org, user, plan, key string, deadline time.Tim
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	// A retained request keeps its outcome after its original deadline. Only a
+	// new preparation needs a deadline in the future.
+	if !deadline.After(now) || deadline.After(now.Add(24*time.Hour)) {
+		return nil, ErrOrgAdminState
 	}
 	var source, admission string
 	var pr, ar int64
