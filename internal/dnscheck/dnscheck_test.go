@@ -3,9 +3,11 @@ package dnscheck
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -14,13 +16,27 @@ import (
 
 func startFake(t *testing.T, answer func(q dnsmessage.Question, tcp bool) dnsmessage.Message) string {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var pc net.PacketConn
+	var ln net.Listener
+	var err error
+	// The resolver uses one address for UDP and TCP fallback. Reserve TCP first,
+	// then retry with a new port if another process already holds its UDP port.
+	for attempt := 0; attempt < 10; attempt++ {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err = net.ListenPacket("udp", ln.Addr().String())
+		if err == nil {
+			break
+		}
+		ln.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
 	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reserve UDP and TCP listeners after 10 attempts: %v", err)
 	}
 	t.Cleanup(func() { pc.Close(); ln.Close() })
 	reply := func(query []byte, tcp bool) []byte {
