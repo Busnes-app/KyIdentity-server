@@ -63,6 +63,7 @@ func TestInboundSCIMGroupLifecycle(t *testing.T) {
 	if gid == "" || res["displayName"] != "Engineering" || len(members) != 1 || members[0] != alice {
 		t.Fatalf("created group: %+v", res)
 	}
+	assertSCIMCreateAudit(t, db, "scim.group_created", gid, "g-1")
 	if got := scimCall(t, srv, token, "GET", "/scim/v2/Groups?filter=displayName%20eq%20%22Engineering%22", ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"totalResults":1`) {
 		t.Fatalf("filter: %d %s", got.Code, got.Body.String())
 	}

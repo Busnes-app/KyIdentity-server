@@ -380,9 +380,9 @@ func (s *Store) CreateDeviceCode(d *DeviceCode) error {
 	if pending >= maxPendingDeviceCodes {
 		return ErrDeviceCodeCapacity
 	}
-	d.CreatedAt, d.Status = now, deviceCodeStatusWait
+	d.CreatedAt, d.Status, d.IPAddress, d.UserAgent = now, deviceCodeStatusWait, "", ""
 	if _, err = tx.Exec(`INSERT INTO device_codes(id,client_id,device_code_hash,user_code_hash,scope,ip_address,user_agent,interval_seconds,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.ClientID, d.DeviceCodeHash, d.UserCodeHash, d.Scope, d.IPAddress, d.UserAgent, d.Interval, d.Status, d.ExpiresAt, now); err != nil {
+		d.ID, d.ClientID, d.DeviceCodeHash, d.UserCodeHash, d.Scope, "", "", d.Interval, d.Status, d.ExpiresAt, now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -482,8 +482,9 @@ func (s *Store) RedeemDeviceCode(d *DeviceCode, sess *Session, access *IssuedTok
 // startWorkstationSessionTx creates a workstation session for an active user and
 // registers its access token and, when family is set, the refresh family and first token.
 func startWorkstationSessionTx(tx *sql.Tx, sess *Session, userID, clientID string, ev AuthenticationEvidence, policy AppPolicyBinding, access *IssuedToken, family *RefreshFamily, refreshHash string, now time.Time) error {
+	sess.IPAddress, sess.UserAgent = "", ""
 	res, err := tx.Exec(`INSERT INTO sessions (id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at,primary_authenticated_at,factor_authenticated_at,factor_method,workstation_client_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active')`,
-		sess.ID, userID, sess.SessionTokenHash, sess.IPAddress, sess.UserAgent, sess.ExpiresAt, now, now, ev.PrimaryAuthenticatedAt, ev.FactorAuthenticatedAt, ev.FactorMethod, clientID, userID)
+		sess.ID, userID, sess.SessionTokenHash, "", "", sess.ExpiresAt, now, now, ev.PrimaryAuthenticatedAt, ev.FactorAuthenticatedAt, ev.FactorMethod, clientID, userID)
 	if err != nil {
 		return err
 	}

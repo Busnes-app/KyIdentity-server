@@ -105,7 +105,7 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 		rateLimited(w)
 		return
 	}
-	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
+	ip := h.middleware.ClientIP(r)
 	source := h.middleware.rateLimitIP(r)
 	subject, err := h.store.LoginSubject(req.Username, source)
 	if err != nil {
@@ -146,9 +146,9 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 	proving := user
 	if reason != "" {
 		if user == nil {
-			h.audit.Observe("auth.login", "", req.Username, "", "user", ip, ua, "failure", map[string]any{"reason": reason})
+			h.audit.Observe("auth.login", "", "", "", "user", ip, "", "failure", map[string]any{"reason": reason})
 		} else {
-			h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "denied", map[string]any{"reason": reason})
+			h.audit.Observe("auth.login", user.ID, "", user.ID, "user", ip, "", "denied", map[string]any{"reason": reason})
 		}
 		proving = nil
 	}
@@ -193,7 +193,7 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		http.Error(w, `{"error":"invalid_request","error_description":"Malformed JSON body"}`, http.StatusBadRequest)
 		return
 	}
-	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
+	ip := h.middleware.ClientIP(r)
 	proof, err := p.finish(requestRates(r), req.Handle, "login", ke3)
 	if errors.Is(err, store.ErrRateLimited) {
 		rateLimited(w)
@@ -219,7 +219,7 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 	}
 	if user == nil {
 		p.failed(r, proof)
-		h.audit.Observe("auth.login", userID, account, userID, "user", ip, ua, "failure", map[string]any{"reason": reason})
+		h.audit.Observe("auth.login", userID, "", userID, "user", ip, "", "failure", map[string]any{"reason": reason})
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
 	}
@@ -308,7 +308,7 @@ func (h *AuthHandler) recordPrimary(w http.ResponseWriter, r *http.Request, user
 // legacy upgrade: a factor the policies allow is then required (never a session without
 // one), and its token carries the upgrade.
 func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user *store.User, facts store.PrimaryFacts, interactionRaw, upgrade string) {
-	ip, ua := h.middleware.ClientIP(r), r.UserAgent()
+	ip := h.middleware.ClientIP(r)
 	// Failures clear only when the whole login succeeds (createSessionAndRespond); clearing
 	// here would reset the lockout before every second-factor guess.
 	primaryAt := time.Now().UTC()
@@ -400,7 +400,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		// read back from that record on completion; it is never parsed from client input.
 		mfaToken, err := h.mfaEngine.IssueUpgradeMFAToken(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user.CredentialVersion), upgrade)
 		if errors.Is(err, store.ErrNotFound) {
-			h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "failure", map[string]any{"reason": "credentials_changed"})
+			h.audit.Observe("auth.login", user.ID, "", user.ID, "user", ip, "", "failure", map[string]any{"reason": "credentials_changed"})
 			http.Error(w, invalidCredentials, http.StatusUnauthorized)
 			return
 		}
@@ -410,7 +410,7 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 		}
 		resp.MFAToken = mfaToken
 
-		h.audit.Observe("auth.mfa_challenge", user.ID, user.Username, user.ID, "user", ip, ua, "success", map[string]any{"methods": methodTypes, "push": pushed})
+		h.audit.Observe("auth.mfa_challenge", user.ID, "", user.ID, "user", ip, "", "success", map[string]any{"methods": methodTypes, "push": pushed})
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 		return
@@ -479,8 +479,6 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		ID:                     uuid.New().String(),
 		UserID:                 user.ID,
 		SessionTokenHash:       tokenHash,
-		IPAddress:              ip,
-		UserAgent:              ua,
 		ExpiresAt:              expiresAt,
 		ProvenCredential:       store.CredentialStamp(user.CredentialVersion),
 		ProvenHostedPasskey:    hostedPasskeyID,

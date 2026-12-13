@@ -8,7 +8,7 @@ import (
 
 func expiryOutcomes(t *testing.T, s *Store, action, outcome string) int {
 	t.Helper()
-	return count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action=? AND outcome=? AND actor_username='expiry'`, action, outcome)
+	return count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action=? AND outcome=? AND actor_id='expiry'`, action, outcome)
 }
 
 // Guards per-item failure isolation in RunDueExpiries: an account whose end cannot be

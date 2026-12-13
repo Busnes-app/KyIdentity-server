@@ -34,7 +34,8 @@ func TestPasswordChangeMigrationFlagsUnchangedBootstrapAdminOnce(t *testing.T) {
 	}
 	audit := func(action, actor, target, details string) {
 		t.Helper()
-		if _, err := insertAuditEvent(s.db, &AuditEvent{ID: uuid.NewString(), ActorUsername: actor, Action: action, TargetID: target, TargetType: "user", Outcome: "success", DetailsJSON: details, CreatedAt: created}); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO audit_events (org_id, id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at) VALUES (?, ?, '', ?, ?, ?, 'user', '', '', 'success', ?, ?)`,
+			DefaultOrgID, uuid.NewString(), actor, action, target, details, created); err != nil {
 			t.Fatal(err)
 		}
 	}

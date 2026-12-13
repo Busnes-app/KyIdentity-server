@@ -379,7 +379,7 @@ func (h *SCIMHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := &store.User{Username: in.UserName, DisplayName: displayName(in), Email: email, SourceConnectorID: c.ID, ExternalID: in.ExternalID, SourceActive: in.Active || !hasActive}
-	pending := h.audit.Prepare("scim.user_created", c.ID, "connector:"+c.Name, "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"username": u.Username, "externalId": u.ExternalID})
+	pending := h.audit.Prepare("scim.user_created", c.ID, "", "", "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	err := h.store.CreateUpstreamUser(u, pending.Row)
 	if errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse) {
 		scimError(w, http.StatusConflict, "uniqueness", "userName, email or externalId is already in use")
@@ -464,7 +464,7 @@ func (h *SCIMHandler) save(w http.ResponseWriter, r *http.Request, action string
 		if err := edit(u); err != nil {
 			return err
 		}
-		details, _ := json.Marshal(map[string]any{"username": u.Username, "sourceActive": u.SourceActive})
+		details, _ := json.Marshal(map[string]any{"userId": u.ID, "sourceActive": u.SourceActive})
 		pending.Row.DetailsJSON = string(details)
 		return nil
 	})

@@ -151,7 +151,7 @@ func (s *Store) ScheduleReconcileJobs(now time.Time) error {
 		return err
 	}
 	for _, id := range due {
-		audit := &AuditEvent{ID: uuid.NewString(), ActorUsername: "schedule", Action: "admin.reconcile_requested", TargetID: id, TargetType: "system", Outcome: "success", DetailsJSON: `{"kind":"repair","requestedBy":"schedule"}`}
+		audit := &AuditEvent{ID: uuid.NewString(), ActorID: "schedule", Action: "admin.reconcile_requested", TargetID: id, TargetType: "system", Outcome: "success", DetailsJSON: `{"kind":"repair","requestedBy":"schedule"}`}
 		if _, err := s.CreateReconcileJob(id, "repair", "schedule", audit); err != nil && !errors.Is(err, ErrReconcileBusy) {
 			return err
 		}
@@ -228,7 +228,10 @@ func (s *Store) FinishReconcileJob(job *ReconcileJob, report *DriftReport, runEr
 		}
 	}
 	if job.Kind == "repair" {
-		details := map[string]any{"jobId": job.ID, "requestedBy": job.RequestedBy, "status": status}
+		details := map[string]any{"jobId": job.ID, "status": status}
+		if job.RequestedBy == "schedule" {
+			details["requestedBy"] = "schedule"
+		}
 		outcome := "success"
 		switch {
 		case runErr != nil:
@@ -248,7 +251,11 @@ func (s *Store) FinishReconcileJob(job *ReconcileJob, report *DriftReport, runEr
 		if err != nil {
 			return err
 		}
-		if err = recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorUsername: job.RequestedBy, Action: "admin.reconcile_completed", TargetID: job.SystemID, TargetType: "system", Outcome: outcome, DetailsJSON: string(b)}); err != nil {
+		actorID := ""
+		if job.RequestedBy == "schedule" {
+			actorID = "schedule"
+		}
+		if err = recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorID: actorID, Action: "admin.reconcile_completed", TargetID: job.SystemID, TargetType: "system", Outcome: outcome, DetailsJSON: string(b)}); err != nil {
 			return err
 		}
 	}

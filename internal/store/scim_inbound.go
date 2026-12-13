@@ -281,6 +281,9 @@ func (s *Store) CreateUpstreamUser(u *User, audit *AuditEvent) error {
 	u.ApplySourceState()
 	now := rowTime()
 	u.CreatedAt, u.UpdatedAt = now, now
+	if audit != nil {
+		audit.TargetID = u.ID // so erasing the user also erases this row
+	}
 	err := s.auditedTx(audit, func(tx *sql.Tx) error {
 		if err := requireSCIMSourceTx(tx, u.SourceConnectorID); err != nil {
 			return err
@@ -303,13 +306,7 @@ func (s *Store) CreateUpstreamUser(u *User, audit *AuditEvent) error {
 		}
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	if audit != nil {
-		audit.TargetID = u.ID
-	}
-	return nil
+	return err
 }
 
 // GetUpstreamUser returns the account only if this connector owns it.

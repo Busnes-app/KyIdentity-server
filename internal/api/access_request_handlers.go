@@ -174,7 +174,7 @@ func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequ
 		body += "\r\n\r\nNote from the approver: " + req.DecisionNote
 	}
 	if err := settings.Send(u.Email, "KySignOn access request "+verdict, body+"\r\n"); err != nil {
-		log.Printf("access request notice to %s failed: %v", u.ID, err)
+		log.Printf("access request notice to %s failed: %s", u.ID, mail.SafeError(err))
 	}
 }
 

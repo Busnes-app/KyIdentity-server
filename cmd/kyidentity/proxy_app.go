@@ -70,7 +70,7 @@ func runProxyApp(args []string, out io.Writer) error {
 		return err
 	}
 	// A durable row only: an audit console copy on stdout would corrupt the JSON result.
-	event := &store.AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-cli", Action: "admin.proxy_app_ensured", TargetType: "application", IPAddress: "container-local", UserAgent: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
+	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "admin.proxy_app_ensured", TargetType: "application", Outcome: "success", CreatedAt: time.Now().UTC()}
 	p := &store.ProxyApp{Host: *host, LoginHeader: *header, Bypass: bypass, SessionSeconds: seconds}
 	status, id, issued, err := s.EnsureInstallerProxyApp(*owner, *name, p, crypto.HashSHA256(secret), *rotate, event)
 	switch {

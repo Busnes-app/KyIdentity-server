@@ -512,11 +512,6 @@ func (e *Engine) workstationCodeTokens(code *store.AuthorizationCode, user *stor
 		return nil, err
 	}
 	sess := &store.Session{ID: uuid.NewString(), SessionTokenHash: crypto.HashSHA256("workstation:" + secret), ExpiresAt: sessionEnd}
-	if browser, err := e.store.GetSessionByID(code.SessionID); err != nil {
-		return nil, err
-	} else if browser != nil {
-		sess.IPAddress, sess.UserAgent = browser.IPAddress, browser.UserAgent
-	}
 	access := &store.IssuedToken{JTI: uuid.NewString(), UserID: user.ID, ClientID: code.ClientID, ExpiresAt: exp}
 	family := &store.RefreshFamily{JTI: uuid.NewString(), UserID: user.ID, ClientID: code.ClientID, Scope: code.Scope,
 		AuthenticationEvidence: code.AuthenticationEvidence,

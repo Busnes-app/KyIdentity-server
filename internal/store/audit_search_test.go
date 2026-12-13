@@ -10,6 +10,12 @@ import (
 
 func seedAudit(t *testing.T, s *Store, n int, at time.Time, spread bool) {
 	t.Helper()
+	for i := 0; i < 7; i++ {
+		u := &User{ID: "actor" + itoa(i), Username: "user" + itoa(i), DisplayName: "User " + itoa(i), Email: "user" + itoa(i) + "@audit.test", PasswordHash: "h", Role: "user", Status: "active"}
+		if err := s.DefaultOrg().CreateUser(u); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -161,5 +167,146 @@ func TestAuditExportIsBoundedAndRedacted(t *testing.T) {
 	}
 	if RedactAuditDetails("not json") != `"[unparseable]"` || RedactAuditDetails("") != "" {
 		t.Fatal("malformed details not neutralised")
+	}
+}
+
+// Historical pre-upgrade rows with empty actor_id retain attribution and actor filtering
+// exclusively for allowlisted fixed system actor labels, never exposing or matching
+// personal usernames stored in legacy actor_username.
+func TestAuditLegacySystemActorFallback(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	insertLegacy := func(id, actorID, actorUsername, action string) {
+		t.Helper()
+		_, err := s.db.Exec(
+			`INSERT INTO audit_events (org_id, id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, 'system', '', '', 'success', '{}', ?)`,
+			DefaultOrgID, id, actorID, actorUsername, action, "t-"+id, now,
+		)
+		if err != nil {
+			t.Fatalf("insert legacy row %s: %v", id, err)
+		}
+	}
+
+	// Every allowlisted system actor label with empty actor_id must resolve and filter.
+	for label := range systemActorIDs {
+		insertLegacy("legacy-"+label, "", label, "system.legacy_check")
+	}
+	// Personal username with empty actor_id must never be exposed or matched.
+	insertLegacy("legacy-personal", "", "alice.personal", "auth.login")
+	// Deleted user with non-empty actor_id must resolve to "<deleted>", not legacy actor_username.
+	insertLegacy("legacy-deleted-user", "deleted-uid-1", "kyidentity-cli", "admin.user_updated")
+
+	for label := range systemActorIDs {
+		rows, total, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Actor: label, Limit: 10})
+		if err != nil {
+			t.Fatalf("SearchAuditEvents(%q): %v", label, err)
+		}
+		if total != 1 || len(rows) != 1 {
+			t.Fatalf("SearchAuditEvents(%q): got %d/%d rows, want 1", label, len(rows), total)
+		}
+		if rows[0].ID != "legacy-"+label || rows[0].ActorUsername != label {
+			t.Fatalf("SearchAuditEvents(%q): got id=%q actorUsername=%q", label, rows[0].ID, rows[0].ActorUsername)
+		}
+
+		var streamed []AuditEvent
+		n, err := s.DefaultOrg().StreamAuditEvents(context.Background(), AuditFilter{Actor: label}, 10, func(e AuditEvent) error {
+			streamed = append(streamed, e)
+			return nil
+		})
+		if err != nil || n != 1 || len(streamed) != 1 || streamed[0].ActorUsername != label {
+			t.Fatalf("StreamAuditEvents(%q): n=%d err=%v got=%+v", label, n, err, streamed)
+		}
+
+		plat, pTotal, err := s.Platform().AuditByActor(context.Background(), AuditFilter{Actor: label, Limit: 10})
+		if err != nil || pTotal != 1 || len(plat) != 1 || plat[0].ActorUsername != label {
+			t.Fatalf("AuditByActor(%q): total=%d err=%v got=%+v", label, pTotal, err, plat)
+		}
+	}
+
+	// Filtering by a legacy personal username must match nothing.
+	if rows, total, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Actor: "alice.personal", Limit: 10}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("legacy personal username matched SearchAuditEvents: total=%d err=%v rows=%+v", total, err, rows)
+	}
+	if rows, total, err := s.Platform().AuditByActor(context.Background(), AuditFilter{Actor: "alice.personal", Limit: 10}); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("legacy personal username matched AuditByActor: total=%d err=%v rows=%+v", total, err, rows)
+	}
+
+	// Unfiltered reads must blank legacy personal username and mark non-empty missing user IDs "<deleted>".
+	all, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("SearchAuditEvents(all): %v", err)
+	}
+	byID := map[string]AuditEvent{}
+	for _, e := range all {
+		byID[e.ID] = e
+	}
+	if got := byID["legacy-personal"].ActorUsername; got != "" {
+		t.Fatalf("legacy-personal leaked ActorUsername=%q, want empty", got)
+	}
+	if got := byID["legacy-deleted-user"].ActorUsername; got != "<deleted>" {
+		t.Fatalf("legacy-deleted-user ActorUsername=%q, want <deleted>", got)
+	}
+}
+
+// Pre-upgrade rows may hold a raw IP and User-Agent; reads never return them.
+func TestAuditPrivacyUpgradeLegacyRead(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	const token = "iph_0123456789abcdef"
+	now := time.Now().UTC().Truncate(time.Second)
+	for id, ip := range map[string]string{"legacy-raw": "203.0.113.99", "legacy-hashed": token} {
+		if _, err := s.db.Exec(
+			`INSERT INTO audit_events (org_id, id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at)
+			 VALUES (?, ?, '', '', 'auth.login', 't', 'user', ?, 'CanaryAgent/9.9', 'failure', '{}', ?)`,
+			DefaultOrgID, id, ip, now,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Action: "auth.login", Limit: 10})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("search: %d %v", len(rows), err)
+	}
+	for _, e := range rows {
+		want := map[string]string{"legacy-raw": "", "legacy-hashed": token}[e.ID]
+		if e.IPAddress != want || e.UserAgent != "" {
+			t.Fatalf("legacy row %s read back ip=%q ua=%q", e.ID, e.IPAddress, e.UserAgent)
+		}
+	}
+}
+
+// Connector and platform-token actors read back under their labels, and filter by them.
+func TestAuditNonUserActorLabels(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := s.db.Exec(`INSERT INTO scim_connectors (org_id, id, name, status, created_at, updated_at) VALUES (?, 'conn-1', 'HR sync', 'active', ?, ?)`, DefaultOrgID, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO platform_tokens (id, name, token_hash, scopes, created_at, expires_at) VALUES ('tok-1', 'billing', 'h1', 'orgs:read', ?, ?)`, now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{"conn-1", "tok-1"} {
+		if _, err := s.db.Exec(
+			`INSERT INTO audit_events (org_id, id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at)
+			 VALUES (?, ?, ?, '', 'label.check', 't', 'user', '', '', 'success', '{}', ?)`,
+			DefaultOrgID, "ev-"+actor, actor, now,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for label, id := range map[string]string{"HR sync": "ev-conn-1", "billing": "ev-tok-1"} {
+		rows, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Actor: label, Action: "label.check", Limit: 5})
+		if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].ActorUsername != label {
+			t.Fatalf("filter %q: %+v %v", label, rows, err)
+		}
 	}
 }

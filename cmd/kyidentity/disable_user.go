@@ -36,7 +36,7 @@ func runDisableUser(args []string, out io.Writer) error {
 	}
 	defer s.Close()
 	// A durable row only: an audit console copy on stdout would corrupt the JSON result.
-	event := &store.AuditEvent{ID: uuid.NewString(), ActorUsername: "kyidentity-cli", Action: "admin.user_updated", TargetType: "user", IPAddress: "container-local", UserAgent: "kyidentity-cli", Outcome: "success", CreatedAt: time.Now().UTC()}
+	event := &store.AuditEvent{ID: uuid.NewString(), ActorID: "kyidentity-cli", Action: "admin.user_updated", TargetType: "user", Outcome: "success", CreatedAt: time.Now().UTC()}
 	changed, err := s.DisableUserByName(*username, *guard, event)
 	switch {
 	case errors.Is(err, store.ErrNotFound):

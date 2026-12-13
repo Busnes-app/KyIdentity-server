@@ -27,16 +27,23 @@ func TestAuditSearchAndExport(t *testing.T) {
 	if err := db.DefaultOrg().SetDelegations(auditor.ID, store.Delegations{Auditor: true}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Seed three events, one with a formula-shaped actor name and a secret-shaped detail.
+	formulaUser := &store.User{
+		ID: "formula-actor-id", Username: "=cmd|' /C calc'!A0", DisplayName: "Formula",
+		Email: "formula@test.invalid", PasswordHash: "h", Role: "user", Status: "active",
+	}
+	if err := db.DefaultOrg().CreateUser(formulaUser); err != nil {
+		t.Fatal(err)
+	}
+	// Seed three events, one with a formula-shaped live actor name and a secret-shaped detail.
 	for _, e := range []struct {
-		action, actor, outcome string
-		details                map[string]any
+		action, actorID, outcome string
+		details                  map[string]any
 	}{
-		{"oauth.authorize", "=cmd|' /C calc'!A0", "denied", map[string]any{"reason": "not_assigned", "refreshToken": "abc"}},
-		{"admin.user_updated", "root", "success", map[string]any{"endsAt": nil}},
-		{"scim.user_replaced", "connector", "failure", nil},
+		{"oauth.authorize", formulaUser.ID, "denied", map[string]any{"reason": "not_assigned", "refreshToken": "abc"}},
+		{"admin.user_updated", auditor.ID, "success", map[string]any{"endsAt": nil}},
+		{"scim.user_replaced", "", "failure", nil},
 	} {
-		if err := srv.audit.Record(e.action, "", e.actor, "t1", "user", "::1", "ua", e.outcome, e.details); err != nil {
+		if err := srv.audit.Record(e.action, e.actorID, "", "t1", "user", "::1", "ua", e.outcome, e.details); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -78,7 +85,15 @@ func TestAuditSearchAndExport(t *testing.T) {
 		t.Fatalf("export headers: %v", csvRes.Header())
 	}
 
+	// Free-form filter text never reaches the export's own audit rows.
+	const canary = "canary-filter-pii@example.invalid"
+	if res := stepUpCall(t, srv, auditorCookie, "GET", "/api/admin/audit-events/export?format=csv&target="+canary+"&targetType="+canary+"&action="+canary); res.Code != http.StatusOK {
+		t.Fatalf("canary export: %d %s", res.Code, res.Body.String())
+	}
 	jsonl := stepUpCall(t, srv, admin, "GET", "/api/admin/audit-events/export?format=jsonl")
+	if strings.Contains(jsonl.Body.String(), "canary-filter-pii") || !strings.Contains(jsonl.Body.String(), `\"targetFiltered\":true`) {
+		t.Fatalf("export audit rows carry filter text: %s", jsonl.Body.String())
+	}
 	lines := strings.Split(strings.TrimSpace(jsonl.Body.String()), "\n")
 	if jsonl.Code != http.StatusOK || len(lines) < 4 || strings.Contains(jsonl.Body.String(), `"refreshToken":"abc"`) {
 		t.Fatalf("jsonl export: %d lines=%d %s", jsonl.Code, len(lines), jsonl.Body.String())

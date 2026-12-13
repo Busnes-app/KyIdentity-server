@@ -125,7 +125,7 @@ func (e *Engine) IssueDeviceCode(clientID, scope, ip, userAgent string) (*Device
 		}
 		hash, _ := e.UserCodeHash(user)
 		d := &store.DeviceCode{ID: uuid.NewString(), ClientID: clientID, DeviceCodeHash: crypto.HashSHA256(device), UserCodeHash: hash,
-			Scope: granted, IPAddress: ip, UserAgent: userAgent, Interval: store.DeviceCodeInterval,
+			Scope: granted, Interval: store.DeviceCodeInterval,
 			ExpiresAt: time.Now().UTC().Add(time.Duration(ws.DeviceCodeTTL) * time.Second)}
 		err = e.store.CreateDeviceCode(d)
 		if err != nil && attempt < 3 && strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -248,7 +248,7 @@ func (e *Engine) PollDeviceCode(raw, clientID, ip, userAgent string) (*TokenResp
 		return nil, d, err
 	}
 	// The session's token is never handed out: it cannot be a browser cookie.
-	sess := &store.Session{ID: uuid.NewString(), SessionTokenHash: crypto.HashSHA256("workstation:" + sessionSecret), IPAddress: ip, UserAgent: userAgent, ExpiresAt: sessionEnd}
+	sess := &store.Session{ID: uuid.NewString(), SessionTokenHash: crypto.HashSHA256("workstation:" + sessionSecret), ExpiresAt: sessionEnd}
 	access := &store.IssuedToken{JTI: uuid.NewString(), UserID: user.ID, ClientID: clientID, ExpiresAt: exp}
 	var family *store.RefreshFamily
 	var refresh string

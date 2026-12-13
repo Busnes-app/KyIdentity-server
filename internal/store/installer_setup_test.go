@@ -144,7 +144,7 @@ func TestInstallerSetupAtomicAndIdempotent(t *testing.T) {
 		t.Fatal("password changed", err)
 	}
 	var count int
-	if err := s.db.QueryRow(`SELECT count(*) FROM audit_events WHERE actor_username='kyquickstart'`).Scan(&count); err != nil || count != 4 {
+	if err := s.db.QueryRow(`SELECT count(*) FROM audit_events WHERE actor_id='kyquickstart'`).Scan(&count); err != nil || count != 4 {
 		t.Fatalf("audit %d: %v", count, err)
 	}
 	if err := s.EvaluateAlerts(time.Now()); err != nil {
@@ -169,7 +169,7 @@ func TestInstallerSetupRollbackOnConflictOrAuditFailure(t *testing.T) {
 			if cause == "account-conflict" {
 				createTestUserNamed(t, s, p.Everyday.Username)
 			} else {
-				if _, err := s.db.Exec(dialect(s, `CREATE TRIGGER refuse_installer_audit BEFORE INSERT ON audit_events WHEN NEW.actor_username='kyquickstart' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)); err != nil {
+				if _, err := s.db.Exec(dialect(s, `CREATE TRIGGER refuse_installer_audit BEFORE INSERT ON audit_events WHEN NEW.actor_id='kyquickstart' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -112,6 +112,7 @@ func (o *OrgStore) RecordStaffRead(e *AuditEvent) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
+	o.s.prepareAuditForWrite(e)
 	_, err := insertAuditEventInOrg(o.s.atomicDB(), o.org, e)
 	return err
 }
@@ -152,7 +153,7 @@ func (s *Store) PinStaffPasskey() (bool, error) {
 		return false, err
 	}
 	b, _ := json.Marshal(map[string]any{"policy": p, "from": map[string]any{"required": required, "allowedMethods": factorNames(mask), "graceSeconds": grace}})
-	if _, err := tx.Exec(`INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES(NULL,?,'system','system','system.staff_passkey_pinned','administrators','enrollment_policy','','','success',?,?)`,
+	if _, err := tx.Exec(`INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES(NULL,?,'system','','system.staff_passkey_pinned','administrators','enrollment_policy','','','success',?,?)`,
 		uuid.NewString(), string(b), now); err != nil {
 		return false, err
 	}

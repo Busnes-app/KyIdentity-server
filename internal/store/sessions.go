@@ -80,6 +80,7 @@ func (o *OrgStore) ListUserAppGrants(userID string) ([]AppGrant, error) {
 // only userID's rows, so it takes the sign-in scope: other users' sign-ins in the org run
 // on, while userID's own sign-in writes and every org and global writer still exclude it.
 func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) error {
+	o.s.prepareAuditForWrite(audit)
 	tx, err := o.s.beginNarrowWrite(o.org, "user:"+userID)
 	if err != nil {
 		return err
@@ -222,6 +223,7 @@ func (o *OrgStore) auditedOrgWrite(audit *AuditEvent, fn func(tx *sql.Tx) error)
 }
 
 func (s *Store) auditedTxInOrg(org, writeOrg string, audit *AuditEvent, fn func(tx *sql.Tx) error) error {
+	s.prepareAuditForWrite(audit)
 	var orgs []string
 	if writeOrg != "" {
 		orgs = append(orgs, writeOrg)

@@ -115,7 +115,7 @@ func (h *AdminHandler) saveGroup(w http.ResponseWriter, r *http.Request, create 
 		action = "admin.group_created"
 	}
 	actor := GetUserFromContext(r.Context())
-	event := h.audit.Prepare(action, actor.ID, actor.Username, g.ID, "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"name": g.Name, "description": g.Description})
+	event := h.audit.Prepare(action, actor.ID, actor.Username, g.ID, "group", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"groupId": g.ID})
 	if create {
 		err = orgStore(r).CreateGroup(g, event.Row)
 	} else {

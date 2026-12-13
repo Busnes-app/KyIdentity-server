@@ -220,11 +220,7 @@ func (s *Store) SetEnrollmentPolicy(p EnrollmentPolicy, sessionID string, audit 
 
 	details := map[string]any{"policy": p, "impact": preview}
 	if strings.HasPrefix(p.Scope, "group:") {
-		var name string
-		if err = tx.QueryRow(`SELECT g.name FROM directory_groups g JOIN enrollment_policies p ON p.group_id=g.id WHERE p.scope=?`, p.Scope).Scan(&name); err != nil {
-			return err
-		}
-		details["groupName"] = name
+		details["groupId"] = strings.TrimPrefix(p.Scope, "group:")
 	}
 	if err = appRegistryAudit(audit, details); err != nil {
 		return err

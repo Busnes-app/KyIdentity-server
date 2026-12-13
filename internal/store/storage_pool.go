@@ -329,7 +329,7 @@ func orgAuditTx(tx *sql.Tx, org string, e *AuditEvent, details map[string]any, n
 		e.Outcome = "success"
 	}
 	_, err = tx.Exec(`INSERT INTO audit_events(org_id,id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		org, e.ID, e.ActorID, e.ActorUsername, e.Action, e.TargetID, e.TargetType, e.IPAddress, e.UserAgent, e.Outcome, string(b), now)
+		org, e.ID, e.ActorID, "", e.Action, e.TargetID, e.TargetType, storedAuditIP(e.Outcome, e.IPAddress), "", e.Outcome, string(b), now)
 	return err
 }
 

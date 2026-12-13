@@ -259,8 +259,11 @@ export function Keyring({ userID, username }: { userID: string; username: string
       const request = await readTransfer(approval.id);
       const response = await approveTransfer(context, approval, request, active);
       const path = ringPaths.transfer(approval.id) + '/approve';
-      const grant = await requestGrant('Approve only a browser you are signing in to yourself. Requested by '
-        + `${request.user_agent || 'an unknown browser'} at ${request.ip_address || 'an unknown address'}, signed in `
+      const sessionDetail = request.user_agent || request.ip_address
+        ? `Requested by ${request.user_agent || 'browser session'}${request.ip_address ? ` at ${request.ip_address}` : ''}, signed in `
+        : 'Session signed in ';
+      const grant = await requestGrant('Approve only a browser you are signing in to yourself. '
+        + sessionDetail
         + `${new Date(request.signed_in_at * 1000).toLocaleString()}.`, 'PUT ' + path);
       await writeRing(path, 'PUT', { ...response, device_id: device.id }, grant, device.capability);
       setApprovalCode('');

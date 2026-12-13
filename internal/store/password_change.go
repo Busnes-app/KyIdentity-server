@@ -23,7 +23,7 @@ const bootstrapPasswordUnchangedSQL = `SELECT u.id, u.username FROM users u
  WHERE u.role='admin' AND NOT u.pending AND NOT u.password_change_required AND u.password_hash<>''
  AND u.source_connector_id IS NULL
  AND NOT EXISTS(SELECT 1 FROM installer_setup_resources r WHERE r.kind='user' AND r.object_id=u.id)
- AND ((EXISTS(SELECT 1 FROM audit_events a WHERE a.action='admin.user_created' AND a.outcome='success' AND a.actor_username='bootstrap' AND a.target_id=u.id)
+ AND ((EXISTS(SELECT 1 FROM audit_events a WHERE a.action='admin.user_created' AND a.outcome='success' AND (a.actor_username='bootstrap' OR a.actor_id='bootstrap') AND a.target_id=u.id)
    AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.target_id=u.id AND a.outcome='success' AND (a.action IN ('user.password_changed','auth.password_reset')
     OR (a.action='admin.user_updated' AND COALESCE(CASE WHEN json_valid(a.details_json) THEN json_extract(a.details_json,'$.accessRevoked') END,1)))))
   OR (NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.action='admin.user_created' AND a.target_id=u.id) AND u.updated_at=u.created_at))`
@@ -64,13 +64,13 @@ func (s *Store) migratePasswordChangeRequired() error {
 	}
 	now := time.Now().UTC()
 	for _, a := range flagged {
-		details, _ := json.Marshal(map[string]string{"reason": "bootstrap_password_unchanged", "username": a.username})
+		details, _ := json.Marshal(map[string]string{"reason": "bootstrap_password_unchanged", "userId": a.id})
 		if _, err := tx.Exec(`UPDATE users SET password_change_required=1 WHERE id=?`, a.id); err != nil {
 			return err
 		}
 		// A legacy migration: audit_events has no org_id yet, so the row takes the column
 		// default (the default org) if a later migration adds it.
-		if _, err := tx.Exec(`INSERT INTO audit_events (id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at) VALUES (?, '', 'kyidentity-migration', 'system.password_change_required', ?, 'user', '', '', 'success', ?, ?)`,
+		if _, err := tx.Exec(`INSERT INTO audit_events (id, actor_id, actor_username, action, target_id, target_type, ip_address, user_agent, outcome, details_json, created_at) VALUES (?, 'kyidentity-migration', '', 'system.password_change_required', ?, 'user', '', '', 'success', ?, ?)`,
 			uuid.NewString(), a.id, string(details), now); err != nil {
 			return err
 		}
