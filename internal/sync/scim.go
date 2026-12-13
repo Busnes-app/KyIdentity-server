@@ -169,15 +169,34 @@ func (e *Engine) scimRequest(ctx context.Context, c *scim.Client, method, target
 		return resp.StatusCode, raw, nil
 	}
 	// A refusal is its status: an unreadable error body must not hide a 503 or 4xx that
-	// proves the request was not applied.
-	d := time.Duration(0)
-	h := resp.Header.Get("Retry-After")
-	if seconds, err := strconv.ParseInt(h, 10, 64); err == nil {
-		d = time.Duration(max(0, min(seconds, 3600))) * time.Second
-	} else if t, err := http.ParseTime(h); err == nil {
-		d = max(0, min(time.Until(t), time.Hour))
+	// proves the request was not applied. ExtractErrorCode keeps only allowlisted codes
+	// so an echoed bearer token can never enter the error or store.
+	return resp.StatusCode, nil, &scim.Error{
+		Status:     resp.StatusCode,
+		ScimType:   store.ExtractErrorCode(raw),
+		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
 	}
-	return resp.StatusCode, nil, &scim.Error{Status: resp.StatusCode, RetryAfter: d}
+}
+
+// parseRetryAfter parses a Retry-After header (delta-seconds or HTTP-date), clamped to [0, 1h].
+func parseRetryAfter(h string) time.Duration {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseInt(h, 10, 64); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		if seconds >= 3600 {
+			return time.Hour
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		return max(0, min(time.Until(t), time.Hour))
+	}
+	return 0
 }
 
 func (e *Engine) deliverSCIM(ctx context.Context, sys *store.PairedSystem, secret, eventType, localID string, payload []byte) error {

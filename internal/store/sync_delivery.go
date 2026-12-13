@@ -31,14 +31,84 @@ func (s *Store) migrateSyncDelivery() error {
 	if err != nil {
 		return err
 	}
-	return s.reconcileSyncEvents()
+	return s.reconcileSyncEvents(false)
 }
 
+// RefusedDeliveryReconciledSetting marks that legacy refused_at markers left by older
+// catch-all 4xx builds have been reclassified once under PermanentRefusal.
+const RefusedDeliveryReconciledSetting = "refused_delivery_reconciled"
+
 // reconcileSyncEvents runs on every start (reconcileOnStart): it drops events whose
-// connector is gone and fails exhausted legacy pending rows.
-func (s *Store) reconcileSyncEvents() error {
+// connector is gone, runs the one-time reclassification of legacy refused_at markers
+// under PermanentRefusal, and fails exhausted legacy pending rows.
+func (s *Store) reconcileSyncEvents(withRefused bool) error {
 	if _, err := s.db.Exec(`DELETE FROM account_sync_events WHERE NOT EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`); err != nil {
 		return err
+	}
+	if withRefused {
+		// Reclassify legacy refused_at rows from older catch-all 4xx builds once per
+		// database (also re-runs on a pre-upgrade backup restore, whose system_settings
+		// lacks the marker). Subsequent restarts trust the permanent classification
+		// recorded by FinishSyncDeliveryAnswer, so SCIM 409 uniqueness / 401 revoked_token
+		// refusals (whose bodies are never persisted) survive restarts at any attempt count.
+		var done bool
+		if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=?)`, RefusedDeliveryReconciledSetting).Scan(&done); err != nil {
+			return err
+		}
+		if !done {
+			tx, err := s.db.Begin()
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=?)`, RefusedDeliveryReconciledSetting).Scan(&done); err != nil {
+				return err
+			}
+			if done {
+				_ = tx.Rollback()
+			} else {
+				rows, err := tx.Query(`SELECT id, status, COALESCE(last_http_status,0), last_error_body FROM account_sync_events WHERE status IN ('pending','failed') AND refused_at IS NOT NULL AND attempts>0`)
+				if err != nil {
+					return err
+				}
+				var failIDs, clearIDs []string
+				for rows.Next() {
+					var id, status, body string
+					var httpStatus int
+					if err := rows.Scan(&id, &status, &httpStatus, &body); err != nil {
+						rows.Close()
+						return err
+					}
+					if PermanentRefusal(httpStatus, "", body) {
+						if status == "pending" {
+							failIDs = append(failIDs, id)
+						}
+					} else {
+						clearIDs = append(clearIDs, id)
+					}
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return err
+				}
+				for _, id := range failIDs {
+					if _, err := tx.Exec(`UPDATE account_sync_events SET status='failed', next_attempt_at=NULL WHERE id=?`, id); err != nil {
+						return err
+					}
+				}
+				for _, id := range clearIDs {
+					if _, err := tx.Exec(`UPDATE account_sync_events SET refused_at=NULL WHERE id=?`, id); err != nil {
+						return err
+					}
+				}
+				if _, err := tx.Exec(`INSERT INTO system_settings(key, value, updated_at) VALUES(?, '1', CURRENT_TIMESTAMP) ON CONFLICT(key) DO NOTHING`, RefusedDeliveryReconciledSetting); err != nil {
+					return err
+				}
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	// Older versions left some exhausted work pending; pending now always means deliverable.
 	_, err := s.db.Exec(`UPDATE account_sync_events SET status='failed' WHERE status='pending' AND attempts>=? AND event_type<>'user.mfa_reset' AND NOT `+s.removalSQL(), SyncAttemptBudget)
@@ -93,15 +163,17 @@ func (ev AccountSyncEvent) Removal() bool {
 // FinishSyncDelivery only releases the exact attempt whose HTTP outcome is known.
 // The event may have been removed by account deletion while the request ran.
 func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, attempts int, next *time.Time) error {
-	return s.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, 0, "")
+	return s.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, DeliveryAnswer{})
 }
 
 // FinishSyncDeliveryAnswer is FinishSyncDelivery that also records the receiver's HTTP
-// answer (0: none) and a bounded sanitised body. A delivery sets the connector active
-// only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
+// answer (status 0: none) and a bounded sanitised body. A delivery sets the connector
+// active only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
 // hide a refused or overdue removal.
-func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, httpStatus int, body string) error {
-	if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
+func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, ans DeliveryAnswer) error {
+	if status == "pending" && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
+		status, next = "failed", nil
+	} else if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
 		status = "failed"
 	}
 	tx, err := s.db.Begin()
@@ -125,7 +197,7 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	if err != nil {
 		return err
 	}
-	if err = recordAnswerTx(tx, ev.ID, httpStatus, body, status == "delivered", now); err != nil {
+	if err = recordAnswerTx(tx, ev.ID, ans, status == "delivered", now); err != nil {
 		return err
 	}
 	if status == "delivered" {
