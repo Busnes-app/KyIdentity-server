@@ -111,12 +111,20 @@ func TestLegacyCodeUpgradeNeedsTheSameVerifiedAddress(t *testing.T) {
 	if err := s.DefaultOrg().CreateUser(u); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE users SET legacy_verifier='v', email='new@x.test', email_verified_at=CURRENT_TIMESTAMP WHERE id=?`, u.ID); err != nil {
+	if _, err := s.db.Exec(`UPDATE users SET legacy_verifier='v', email='new@x.test' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)
 	}
 	upgrade := func(email string) error {
 		return s.CreateSession(&Session{ID: "s-" + email, UserID: u.ID, SessionTokenHash: "h-" + email, ExpiresAt: time.Now().Add(time.Hour),
 			AuthenticationEvidence: AuthenticationEvidence{LegacyUpgrade: &LegacyUpgrade{Verifier: "v", Email: email, Version: 1, Next: 1, Record: []byte("r")}}})
+	}
+	// The address change also invalidated verification. A fresh proof is needed
+	// before a code to the new address can upgrade credentials.
+	if err := upgrade("new@x.test"); !errors.Is(err, ErrCredentialChanged) {
+		t.Fatalf("a code to the new unverified address: %v", err)
+	}
+	if _, err := s.db.Exec(`UPDATE users SET email_verified_at=CURRENT_TIMESTAMP WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
 	}
 	if err := upgrade("old@x.test"); !errors.Is(err, ErrCredentialChanged) {
 		t.Fatalf("a code to the old address: %v", err)
