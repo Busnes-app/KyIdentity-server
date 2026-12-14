@@ -107,6 +107,21 @@ retain their historical global-role payload. This change does not migrate mixed-
 accounts or end sessions already held by a receiver; verify the receiver's revocation
 and role-refresh behavior during rollout.
 
+## Emailed account links
+
+Schema version 47 binds each emailed activation or reset link to its original canonical
+recipient. Existing emailed links have no trustworthy recorded recipient and expire on
+upgrade. Issue new activation/reset links after every replica has upgraded. While old and
+new binaries overlap, older issuers that omit the recipient cannot issue emailed links;
+manual hand-over links retain their existing behavior.
+
+Changing a primary address or moving a suite mailbox expires the account's outstanding
+emailed links, even when an older replica performs the change. A new request is required.
+Self-service reset rechecks the verified address under the issuance lock and mails only
+the returned recipient. Redeeming an emailed link rechecks that recipient against the
+current primary before changing credentials or proof. Schema version 48 also normalizes
+verification provenance on inserts from older installer binaries.
+
 ## Upgrades and restores
 
 Upgrading is starting the new image on the existing data directory: migrations run at

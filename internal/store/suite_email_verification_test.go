@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -368,7 +369,7 @@ func TestSuiteMailboxOldWriterMailedProofSource(t *testing.T) {
 func TestEmailVerificationSourceUpgradeAndReplay(t *testing.T) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
-	migrations = saved[:len(saved)-1]
+	migrations = saved[:slices.IndexFunc(saved, func(m migration) bool { return m.name == "email_verification_source" })]
 	path := filepath.Join(t.TempDir(), "before-source.db")
 	s, err := New(path)
 	if err != nil {

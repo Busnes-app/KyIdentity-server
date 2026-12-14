@@ -41,8 +41,10 @@ and disabled, holds no credential at all, and cannot sign in, be provisioned or 
 access until an activation link sets a password. Users → the link button issues the
 link (step-up required); it is shown once for hand-over, or mailed when mail delivery is
 configured. Activation links last 24 hours, reset links 30 minutes, and a new link of
-the same kind retires the previous one. Only the token's hash is stored, and the raw
-link never appears in the audit log. A link is only redeemable while the account is
+the same kind retires the previous one. The token is stored as a hash; emailed links also
+retain their canonical recipient so they can only prove that same current primary.
+Changing the primary or moving a suite mailbox expires outstanding emailed links.
+The raw link never appears in the audit log. A link is only redeemable while the account is
 still in the state it was issued for, and every link dies when access is revoked: to
 cancel an invitation, use the account's Revoke Sessions action (or delete it); setting a
 password on a pending account also retires its activation link. Opening a link only shows the form; submitting it
