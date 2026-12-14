@@ -122,6 +122,12 @@ the returned recipient. Redeeming an emailed link rechecks that recipient agains
 current primary before changing credentials or proof. Schema version 48 also normalizes
 verification provenance on inserts from older installer binaries.
 
+Schema version 49 preserves local-part bytes when canonicalizing recipients and detecting
+primary changes. Only domains are case-normalized; external plus addresses remain supported.
+It retires existing emailed links, retains manual hand-over links and independent proof,
+and clears allocation proof where the primary differs from its allocated mailbox. Issue
+fresh emailed links after every replica has upgraded.
+
 ## Upgrades and restores
 
 Upgrading is starting the new image on the existing data directory: migrations run at

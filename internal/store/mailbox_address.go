@@ -94,15 +94,15 @@ func NormalizeMailboxAddress(raw string) (string, error) {
 	return strings.ToLower(local) + "@" + domain, nil
 }
 
-// sameMailboxAddress compares only valid canonical mailbox addresses. Unicode local
-// parts must never acquire proof through Unicode case folding or lowercase mapping.
+// sameMailboxAddress admits only suite mailbox grammar, then compares recipients
+// without folding local-part case. Allocation cannot prove a different recipient.
 func sameMailboxAddress(a, b string) bool {
-	first, err := NormalizeMailboxAddress(a)
+	_, err := NormalizeMailboxAddress(a)
 	if err != nil {
 		return false
 	}
-	second, err := NormalizeMailboxAddress(b)
-	return err == nil && first == second
+	_, err = NormalizeMailboxAddress(b)
+	return err == nil && sameAccountRecipient(a, b)
 }
 
 func mailboxDomain(addr string) string { return addr[strings.LastIndexByte(addr, '@')+1:] }

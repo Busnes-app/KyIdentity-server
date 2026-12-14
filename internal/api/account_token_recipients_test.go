@@ -90,7 +90,7 @@ func TestForgotSendsOnlyTheTransactionRecipient(t *testing.T) {
 	srv.onboarding.background.Wait()
 	select {
 	case recipient := <-recipients:
-		if recipient != "mixed+tag@example.test" {
+		if recipient != "Mixed+Tag@example.test" {
 			t.Fatalf("sent to stale/noncanonical address %q", recipient)
 		}
 	default:

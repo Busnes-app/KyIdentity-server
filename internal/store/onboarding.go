@@ -74,8 +74,8 @@ func (o *OrgStore) IssueVerifiedResetTokenToEmail(userID, expectedEmail string, 
 	return o.issueAccountToken(userID, "reset", "email", ttl, audit, func(email string) bool { return email == expected }, true)
 }
 
-// canonicalAccountRecipient keeps Unicode local parts distinct, folds ASCII case
-// only and canonicalizes the domain. Unlike suite mailbox admission, external
+// canonicalAccountRecipient preserves every local-part byte and canonicalizes
+// only the domain. Unlike suite mailbox admission, external
 // recipients may contain plus addressing and other ordinary mail local characters.
 func canonicalAccountRecipient(raw string) (string, error) {
 	addr := strings.TrimSpace(raw)
@@ -87,13 +87,7 @@ func canonicalAccountRecipient(raw string) (string, error) {
 	if err != nil {
 		return "", ErrAddressChanged
 	}
-	local := []byte(addr[:at])
-	for i, c := range local {
-		if c >= 'A' && c <= 'Z' {
-			local[i] = c + ('a' - 'A')
-		}
-	}
-	return string(local) + "@" + domain, nil
+	return addr[:at] + "@" + domain, nil
 }
 
 func sameAccountRecipient(first, second string) bool {

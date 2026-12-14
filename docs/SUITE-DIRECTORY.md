@@ -410,8 +410,8 @@ Identity verifies a primary address when it binds that exact mailbox on an
 operator-configured suite email domain to the account. A typed address, customer
 custom domain or external recovery contact does not receive that verification.
 Moving the mailbox binding or changing the primary address clears the allocation
-proof; a freshly allocated owner gets fresh proof. Comparisons use strict ASCII-local
-mailbox normalization, not Unicode case folding.
+proof; a freshly allocated owner gets fresh proof. Comparisons require the suite mailbox
+grammar and equal canonical recipients: preserve local-part bytes and normalize domains.
 Database triggers revoke proof even when an older replica changes the primary or moves
 a binding away from it. Verification records its source: emailed proof, installer-owned
 proof or suite allocation. Binding moves revoke only allocation-derived proof; independent

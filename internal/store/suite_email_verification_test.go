@@ -31,7 +31,8 @@ func TestSuiteMailboxVerifiesOnlyAllocatedPrimary(t *testing.T) {
 		{"typed suite address", "typed@suite.example", "", false},
 		{"Unicode fold-equivalent primary", "ſam@suite.example", "sam@suite.example", false},
 		{"Unicode lowercase-equivalent primary", "Kim@suite.example", "kim@suite.example", false},
-		{"ASCII canonical primary", "SAM@SUITE.EXAMPLE", "sam@suite.example", true},
+		{"domain canonical primary", "sam@SUITE.EXAMPLE", "sam@suite.example", true},
+		{"different local case", "SAM@SUITE.EXAMPLE", "sam@suite.example", false},
 		{"external primary", "owner@external.example", "owned@suite.example", false},
 		{"custom domain primary", "owner@customer.example", "owned@suite.example", false},
 	} {
@@ -135,7 +136,8 @@ func TestSuiteMailboxVerificationOldWriter(t *testing.T) {
 		{"Unicode folded primary", `UPDATE users SET email='ſam@suite.example' WHERE id=?`, false},
 		{"binding moved", `UPDATE users SET mailbox_address='moved@suite.example' WHERE id=?`, false},
 		{"binding removed", `UPDATE users SET mailbox_address=NULL WHERE id=?`, false},
-		{"ASCII case only", `UPDATE users SET email='SAM@SUITE.EXAMPLE' WHERE id=?`, true},
+		{"local case changed", `UPDATE users SET email='SAM@SUITE.EXAMPLE' WHERE id=?`, false},
+		{"domain case only", `UPDATE users SET email='sam@SUITE.EXAMPLE' WHERE id=?`, true},
 		{"unchanged binding", `UPDATE users SET mailbox_address=mailbox_address WHERE id=?`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

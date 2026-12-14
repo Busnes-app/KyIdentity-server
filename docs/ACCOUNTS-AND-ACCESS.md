@@ -44,8 +44,9 @@ configured. Activation links last 24 hours, reset links 30 minutes, and a new li
 the same kind retires the previous one. The token is stored as a hash; emailed links also
 retain their canonical recipient so they can only prove that same current primary.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
-Case-only edits to the same canonical address, including external plus addresses,
-retain their existing verification and links.
+Recipient canonicalization preserves local-part bytes and normalizes the domain.
+Domain case-only edits, including external plus addresses, retain verification and links.
+Local-part case changes require fresh verification and links.
 The raw link never appears in the audit log. A link is only redeemable while the account is
 still in the state it was issued for, and every link dies when access is revoked: to
 cancel an invitation, use the account's Revoke Sessions action (or delete it); setting a

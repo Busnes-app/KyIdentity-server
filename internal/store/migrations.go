@@ -68,6 +68,7 @@ var migrations = []migration{
 	{version: 46, name: "email_verification_source", up: migrateEmailVerificationSource, pgUp: migrateEmailVerificationSourcePostgres},
 	{version: 47, name: "account_token_recipients", up: migrateAccountTokenRecipients, pgUp: migrateAccountTokenRecipientsPostgres},
 	{version: 48, name: "email_verification_inserts", up: migrateEmailVerificationInserts, pgUp: migrateEmailVerificationInsertsPostgres},
+	{version: 49, name: "account_recipient_local_case", up: migrateAccountRecipientLocalCase, pgUp: migrateAccountRecipientLocalCasePostgres},
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {

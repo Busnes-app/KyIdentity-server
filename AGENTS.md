@@ -18,7 +18,7 @@ KyIdentity Server is the single-organization SSO provider and central identity a
 - Suite primary email verification (owner, 13 Dec 2026): `setMailboxAddressTx` verifies a primary
   email only when Identity binds that exact mailbox on an operator-configured suite domain
   to the account. A typed address, custom domain or separate recovery contact is not proof.
-  Compare canonical addresses through the strict ASCII-local mailbox normalizer, never Unicode case folding.
+  Require the suite mailbox grammar and equal canonical recipients, preserving local-part bytes.
   Binding, uniqueness, verification and audit commit together. Only the stepped-up staff
   path (overwrite with audit) repairs older missing verification on an idempotent rebind;
   platform member re-adds do not. Migration 45 installs SQLite and PostgreSQL triggers
@@ -34,9 +34,12 @@ KyIdentity Server is the single-organization SSO provider and central identity a
   Issuance returns that recipient from the write transaction; self-service reset also
   rechecks its lookup address, verification and custom-domain policy there. Mail only the
   returned recipient. Redemption requires its equality to the current canonical primary,
-  with ASCII-only local case normalization. Primary or mailbox changes expire emailed
+  with exact local-part bytes and a canonical domain. Primary or mailbox changes expire emailed
   links through database triggers, including older writers. Pre-migration emailed links
   without a recipient expire; older issuers that omit it fail closed until upgraded.
+  Migration 49 preserves local-part case in both revocation triggers and retires existing
+  emailed links; fresh issuance requires every replica upgraded. Domain case-only edits
+  retain proof and links, including external plus addresses; local case edits revoke them.
 
 - **No raw IP addresses or PII in logs, audits, alerts, sessions, or device codes (owner decision 11 Dec 2026; `internal/store/audit_privacy.go`, `internal/audit/audit.go`, `ky-primitives/iphash`).** A process-lifetime `*iphash.Hasher` (24-hour in-memory rotating key, closed on shutdown via `Store.Close()` / `defer ipHasher.Close()`) is shared by `store.Store` and `audit.Logger`. Console audit mirroring (`audit.LogEntry`) emits only opaque `actorId`, `targetId`, `targetType`, `action`, `outcome`, and (on `failure`/`denied` only) `ipHash`; never `actorUsername`, `ipAddress`, `userAgent`, or unredacted `details`. `audit_events` writes `""` for `actor_username` and `user_agent`, `""` for `ip_address` on `success`, and `iphash.Hash(ip)` (`iph_<16 hex>`) on non-success outcomes; `details_json` carries opaque IDs (`userId`, `groupId`, `deviceId`) and route patterns rather than usernames, emails, group/device names, or raw URL paths. Admin audit reads (`SearchAuditEventsContext`, `StreamAuditEvents`, `AuditByActor`) resolve live `actorUsername` from `users` by `actor_id` (preserving fixed system actor labels such as `kyidentity-cli`/`bootstrap`/`system` — including allowlisted historical rows with empty `actor_id` — and falling back to `"<deleted>"` when a non-empty user `actor_id` no longer exists; legacy personal names in `actor_username` are never returned or matched). `alerts` stores opaque actor/target/requester IDs and `iphash` tokens (and resolves `acknowledged_by` live on read). `sessions` and `device_codes` write `""` for `ip_address` and `user_agent`. Mail delivery failure logs and audits use `mail.SafeError(err)` so remote SMTP replies echoing recipient addresses never leak. `TestLogPrivacyCanaryEndToEnd` and `TestLogPrivacyASTGuard` (`internal/api/log_privacy_test.go`) guard this contract.
 
