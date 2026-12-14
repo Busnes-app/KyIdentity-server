@@ -282,7 +282,9 @@ through `applyAppAssignmentTx`, with `platform.holder_apps_assigned` in the same
 The disabled pending holder has no effective access before activation. Do not alter global
 or org access modes, grant roles, or auto-assign other members. The explicit operator command
 `backfill-holder-apps --org UUID` loads the hosted configuration and repairs one active
-customer org's active ordinary holder; missing grants and `platform.holder_apps_backfilled`
+customer org's active ordinary holder. Backend selection follows `openStore`: a configured
+PostgreSQL URL needs no local SQLite file; SQLite requires an existing database file.
+Missing grants and `platform.holder_apps_backfilled`
 commit together, existing grants/expiries remain unchanged, and staff orgs are refused.
 `TestHostedHolderAppsCreateRetries`, `TestBackfillHostedHolderApps`, the guided completion
 regression and `TestBackfillHolderAppsCommand` run on SQLite and PostgreSQL. Operator steps:

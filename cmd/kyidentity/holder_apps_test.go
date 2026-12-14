@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -45,6 +46,20 @@ func TestBackfillHolderAppsCommand(t *testing.T) {
 	if err := store.EnableOrgAppForTest(s, org, app, `{}`); err != nil {
 		t.Fatal(err)
 	}
+	if store.OnPostgresTest() {
+		cfg.DatabaseURL, err = store.PostgresURLForTest(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Use the configured production backend, without the test override masking
+		// a missing SQLite file or selecting PostgreSQL on the command's behalf.
+		t.Setenv("KYIDENTITY_TEST_DATABASE_URL", "")
+		t.Setenv("KYIDENTITY_DATABASE_URL", "")
+		t.Setenv("KYIDENTITY_DATABASE_URL_FILE", "")
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("PostgreSQL fixture has a local database file: %v", err)
+		}
+	}
 	for _, want := range []int{1, 0} {
 		var out bytes.Buffer
 		if err := backfillHolderApps(cfg, org.String(), &out); err != nil {
@@ -74,5 +89,20 @@ func TestBackfillHolderAppsCommand(t *testing.T) {
 	}
 	if err := backfillHolderApps(cfg, uuid.NewString(), &out); err == nil || out.Len() != 0 {
 		t.Fatal("missing org accepted or wrote output")
+	}
+}
+
+func TestBackfillHolderAppsRefusesMissingSQLite(t *testing.T) {
+	t.Setenv("KYIDENTITY_TEST_DATABASE_URL", "")
+	t.Setenv("KYIDENTITY_DATABASE_URL", "")
+	t.Setenv("KYIDENTITY_DATABASE_URL_FILE", "")
+	path := filepath.Join(t.TempDir(), "absent.db")
+	var out bytes.Buffer
+	err := backfillHolderApps(&config.Config{Tenancy: "multi", DBPath: path}, uuid.NewString(), &out)
+	if err == nil || err.Error() != "backfill-holder-apps requires an initialized KyIdentity database" || out.Len() != 0 {
+		t.Fatalf("missing SQLite database: err=%v output=%q", err, out.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("repair created a SQLite database: %v", err)
 	}
 }

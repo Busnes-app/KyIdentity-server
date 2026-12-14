@@ -33,7 +33,7 @@ func backfillHolderApps(cfg *config.Config, org string, out io.Writer) error {
 	if cfg.Tenancy != "multi" {
 		return errors.New("backfill-holder-apps requires KYIDENTITY_TENANCY=multi")
 	}
-	if sqliteFileMissing(cfg.DBPath) {
+	if cfg.DatabaseURL == "" && sqliteFileMissing(cfg.DBPath) {
 		return errors.New("backfill-holder-apps requires an initialized KyIdentity database")
 	}
 	s, err := openStore(cfg)
