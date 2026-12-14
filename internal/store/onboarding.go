@@ -96,6 +96,11 @@ func canonicalAccountRecipient(raw string) (string, error) {
 	return string(local) + "@" + domain, nil
 }
 
+func sameAccountRecipient(first, second string) bool {
+	canonical, err := canonicalAccountRecipient(first)
+	return err == nil && accountTokenRecipientMatches(canonical, second)
+}
+
 func accountTokenRecipientMatches(recipient, primary string) bool {
 	canonical, err := canonicalAccountRecipient(primary)
 	return err == nil && recipient != "" && recipient == canonical

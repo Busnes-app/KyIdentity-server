@@ -212,3 +212,41 @@ func TestAccountTokenRecipientUpgradeExpiresUnboundEmail(t *testing.T) {
 		t.Fatalf("manual token lost on upgrade: %v", err)
 	}
 }
+
+// External primary addresses allow plus addressing. ASCII case-only edits keep
+// their existing proof and links; suite allocation still uses its stricter grammar.
+func TestPrimaryPlusAddressCaseEditPreservesProofAndLinks(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	u.Email = "Sam+Tag@Example.TEST"
+	if err := changeSuiteTestEmail(s.DefaultOrg(), u); err != nil {
+		t.Fatal(err)
+	}
+	when := rowTime()
+	if _, err := s.db.Exec(`UPDATE users SET email_verified_at=? WHERE id=?`, when, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw, recipient, err := s.DefaultOrg().IssueAccountTokenToEmail(u.ID, "reset", time.Hour, nil)
+	if err != nil || recipient != "sam+tag@example.test" {
+		t.Fatalf("issue: %q %v", recipient, err)
+	}
+	u.Email = "sam+tag@example.test"
+	if err := changeSuiteTestEmail(s.DefaultOrg(), u); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.PrincipalByID(u.ID)
+	if err != nil || got.EmailVerifiedAt == nil || !got.EmailVerifiedAt.Equal(when) {
+		t.Fatal("case-only plus edit cleared proof", err)
+	}
+	if source := suiteVerificationSource(t, s, u.ID); source != "email" {
+		t.Fatalf("case edit changed source %q", source)
+	}
+	if live, err := s.AccountTokenLive(raw, "reset"); err != nil || !live {
+		t.Fatalf("case-only plus edit expired link: %v", err)
+	}
+	if _, err := s.RedeemAccountToken(raw, "reset", 1, 0, []byte("fixture-record"), nil); err != nil {
+		t.Fatal("case-only plus edit blocked reset", err)
+	}
+}

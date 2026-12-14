@@ -26,8 +26,9 @@ KyIdentity Server is the single-organization SSO provider and central identity a
   suite_allocation provenance: binding moves revoke only allocation proof, while primary
   changes revoke every source. Older mailed-link writers are labelled email; pre-feature
   timestamps retain their independent proof. Migration 48 normalizes timestamp/source
-  pairs on INSERT too, including pre-provenance installer writes. Do not infer verification
-  from a domain suffix in OAuth claims.
+  pairs on INSERT too, including pre-provenance installer writes. Primary edits compare
+  account-recipient canonical values (external plus addresses included); allocation keeps
+  the stricter mailbox grammar. Do not infer verification from a domain suffix in OAuth claims.
 
 - Emailed account links (migration 47): every token records an immutable canonical recipient.
   Issuance returns that recipient from the write transaction; self-service reset also
