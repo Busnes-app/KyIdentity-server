@@ -1,0 +1,89 @@
+## WebAuthn
+
+`internal/webauthn` is pure verification over `github.com/go-webauthn/webauthn`: no database,
+no HTTP. Challenges stay in the store; keys stay base64url SPKI DER, converted to COSE per
+assertion and from COSE at enrolment, so rows from before the library need no migration.
+ES256 only, attestation `none`, user verification preferred. The library flags a counter
+that fails to advance; the package refuses it unless the credential is backup-eligible.
+`TestVerifyAssertionAcceptsLegacyStoredCredential` pins the stored-row format.
+
+KyIdentity records whether a passkey is backup-eligible but never rejects one for it. The rule
+that a KyIdentity login credential must live in KyAuth's device-local `totp_vault.kdbx` rather
+than the KyPasswords-synced `passwords_vault.kdbx` is enforced in KyAuth, where the vault is
+chosen.
+
+Hosted passkey signup (multi-tenant only) uses the platform's
+`POST /platform/v1/orgs/passkey` with a browser-generated grant digest. The pending
+holder's sign-in and mailbox address match on a configured suite mail domain. The
+`/enroll-passkey` page enrolls a discoverable, user-verified credential by spending
+the grant, and `/api/auth/hosted-passkey/login/*` signs in through a separate verified
+assertion. Email activation and reset exclude these users. A hosted holder can confirm
+actions and enroll another passkey with user-verified step-up. The last credential
+cannot be removed while it is the account's only sign-in method. The platform
+`expire-hosted` and `resume-hosted` writes bind lifecycle changes to the confirmed
+activation and recorded deletion deadline. Once the holder has activated or guided
+onboarding has completed, `expire-hosted` requires `delete_after` to fall between
+`now + 7 days` and `now + 90 days` (`hostedExpiryMinGrace`/`hostedExpiryMaxGrace`,
+`TestExpireHostedDeleteAfterBounds`, `TestExpireHostedHTTPBounds`); abandoned unactivated
+signups keep the `0 < delete_after <= now + 90 days` bound (`TestExpireHostedAbandonmentStillAllowsPastDeadline`). The full wire contract is in the
+[tenancy design](../superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
+
+Hosted holder application bootstrap (`internal/store/holder_apps.go`): platform customer
+org creation assigns the pending holder ordinary access to requested, enabled entitlements
+through `applyAppAssignmentTx`, with `platform.holder_apps_assigned` in the same transaction.
+The disabled pending holder has no effective access before activation. Do not alter global
+or org access modes, grant roles, or auto-assign other members. The explicit operator command
+`backfill-holder-apps --org UUID` loads the hosted configuration and repairs one active
+customer org's active ordinary holder. Backend selection follows `openStore`: a configured
+PostgreSQL URL needs no local SQLite file; SQLite requires an existing database file.
+Missing grants and `platform.holder_apps_backfilled`
+commit together, existing grants/expiries remain unchanged, and staff orgs are refused.
+`TestHostedHolderAppsCreateRetries`, `TestBackfillHostedHolderApps`, the guided completion
+regression and `TestBackfillHolderAppsCommand` run on SQLite and PostgreSQL. Operator steps:
+[Accounts and access](../ACCOUNTS-AND-ACCESS.md#onboarding-and-passwords).
+
+Guided hosted signup is a separate lane (`internal/store/guided_onboarding.go`, migration 29).
+Read [the approved spec](https://github.com/Busnes-app/KyIdentity-server/pull/347) and the
+OPAQUE spec (#357, row P12). No guided route, store call or page takes a password, and a
+trigger refuses any `password_hash` on a guided account. The credential step completes
+only through `Store.CompleteGuidedCredential(ctx, tx, userID, grantHash)`,
+which OPAQUE `register/finish` calls under authority kind `onboarding_grant`
+(`Store.RegisterGuidedCredential`: grant and record in one transaction). Keep the holder pending until the credential, contact, factor and
+kit facts commit with the outbox event. `TestGuidedHostedSetup` and
+`TestGuidedRoutesTakeNoPassword` cover the HTTP side, `TestCompleteGuidedCredentialRefusals`
+the hook, and `TestGuidedCompletionRequiresEveryStep` the later proofs with test-only
+fixtures. Keep admission closed; the legacy activation and expiry clock belongs only to the
+passkey-first lane.
+Build B (`internal/api/guided_onboarding.go`, `internal/api/recovery.go`, `internal/store/recovery.go`,
+migration 37) adds the later steps. Each goes through `Store.ApplyGuidedSetupStep`, which
+checks the step, tries completion and rotates the setup credential in one write. A step
+returning `ErrProofRejected` commits the spent attempt. The order is contact, then factor,
+then keyring, and the keyring step completes onboarding (`ErrGuidedOrder` refuses it
+earlier). The store never sees a contact, code or link: callers pass sealed values, keyed
+digests (`recoveryDigest`) and code MACs. Send budgets (`reserveRecoverySendTx`) run under
+the global writer lock. Delivery claims and acknowledgments use `recoveryDeliveryScope`;
+keep the atomic claim and separate email/SMS loops (`TestPostgresRecoveryDeliverySkipsGlobalLock`,
+`TestRecoveryClaimsAcrossReplicas`, `TestRecoverySMSDoesNotWaitForMail`). A reset ticket is the only `recovery_ticket` authority; it comes
+from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
+For Verify configuration, country policy, attempt fences or security notices, read
+[VERIFY-RECOVERY.md](../VERIFY-RECOVERY.md). `internal/sms/verify.go` supplies typed
+SMS/Voice custom codes; provider Check is post-commit reconciliation, never local authority.
+`TestVerify*`, `TestCountryPolicy`, `TestVoice*` and the guided browser fixture cover this boundary.
+`KYIDENTITY_ACTIVATION_SINK` (`loadActivationSink`, staging/e2e only) also governs `OnboardingHandler.issue`: a `.test` activation link is answered in `X-Activation-Url`, never mailed (`TestStaffInviteSink*`).
+`KYIDENTITY_SMS_SENDER=sink` is test-only (`loadSMSSender`). `TestGuidedOnboardingEndToEnd`
+and `TestGuidedSMSAndKyAuth` drive every step and both resets over HTTP, and
+`TestRecoverySendBudgets` checks the owner's caps. `restoredCleared` includes `recovery_proofs` and
+`recovery_outbox` (`TestRestoreClearsRecoveryState`). Contacts are long-lived and send budgets only refuse, so
+both are kept.
+
+# Ponytail, lazy senior dev mode
+
+Use the smallest correct change.
+
+1. Reuse what already exists.
+2. Prefer stdlib and native platform APIs.
+3. Add dependencies only when they remove meaningful code.
+4. Fix shared root causes, not one caller.
+5. If a shortcut has a limit, mark it with `ponytail:` and name the upgrade path.
+
+Non-trivial logic must include one runnable check (unit test or minimal self-check).
