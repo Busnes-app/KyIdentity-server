@@ -226,13 +226,13 @@ func (h *OnboardingHandler) forgot(id, ip, ua string) {
 		return
 	}
 	pending := h.audit.Prepare("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "success", map[string]any{"delivery": "email"})
-	raw, err := h.store.Org(u.Org()).IssueAccountToken(u.ID, "reset", "email", ResetTTL, pending.Row)
+	raw, recipient, err := h.store.Org(u.Org()).IssueVerifiedResetTokenToEmail(u.ID, u.Email, ResetTTL, pending.Row)
 	if err != nil {
 		log.Printf("password reset for %s: %v", u.ID, err)
 		return
 	}
 	pending.Committed()
-	if err := settings.Send(u.Email, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
+	if err := settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
 		h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
 	}
 }

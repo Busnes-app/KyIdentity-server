@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,8 +17,8 @@ import (
 func assertHostedOrgBlocksGrant(t *testing.T, ps *platformSuite, org, address string, cookies []*http.Cookie) {
 	t.Helper()
 	holder, err := ps.db.GetUserByEmail(address)
-	if err != nil || holder == nil || holder.EmailVerifiedAt != nil {
-		t.Fatal("expected a passkey holder without email verification", err)
+	if err != nil || holder == nil || holder.EmailVerifiedAt == nil {
+		t.Fatal("expected an allocated suite-primary address to be verified", err)
 	}
 	db, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
 	if err != nil {
@@ -38,13 +39,30 @@ func assertHostedOrgBlocksGrant(t *testing.T, ps *platformSuite, org, address st
 		}
 	}
 	const redirect = "https://billing.example.test/cb"
-	code, err := ps.srv.oauthEngine.CreateAuthorizationCode("portal", sessionID, redirect, "openid", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "S256")
+	code, err := ps.srv.oauthEngine.CreateAuthorizationCode("portal", sessionID, redirect, "openid email", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "S256")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tokens, err := ps.srv.oauthEngine.ExchangeAuthorizationCode(code, "portal", "portal-secret", redirect, "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Inspect the genuinely minted ID token; this exercises the wire claim the Vault
+	// relying party receives, not a profile flag patched by a test.
+	parts := strings.Split(tokens.IDToken, ".")
+	if len(parts) != 3 {
+		t.Fatal("missing ID token")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct {
+		Email    string `json:"email"`
+		Verified bool   `json:"email_verified"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Email != address || !claims.Verified {
+		t.Fatal("allocated suite primary is not verified in OIDC claim", err)
 	}
 	status, out, _ := ps.callHolder(ps.token(store.ScopeKyPostOrgBlocks), "POST", "/platform/v1/orgs/"+org+"/kypost/org-blocks-grant", "", "", tokens.AccessToken)
 	if grant, _ := out["grant"].(string); status != 201 || grant == "" {

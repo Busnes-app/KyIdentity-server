@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -38,10 +39,11 @@ func (s *Store) migrateOnboarding() error {
 
 // IssueAccountToken mints a link token for userID and retires any earlier link of the
 // same kind. Activation needs a pending account; reset needs an active one. The raw
-// token is returned once and never stored.
+// token is returned once and never stored. Mail senders must use the recipient
+// returned by IssueAccountTokenToEmail (or the verified self-service variant).
 // Another org's user is ErrNotFound, as an ineligible one is.
 func (o *OrgStore) IssueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent) (string, error) {
-	raw, _, err := o.issueAccountToken(userID, kind, delivery, ttl, audit, nil)
+	raw, _, err := o.issueAccountToken(userID, kind, delivery, ttl, audit, nil, false)
 	return raw, err
 }
 
@@ -51,28 +53,67 @@ var ErrAddressChanged = errors.New("store: recorded address changed")
 // IssueManualTokenIf issues a hand-over token only if accept approves the address read in
 // the issuing transaction; otherwise nothing is written and the error is ErrAddressChanged.
 func (o *OrgStore) IssueManualTokenIf(userID, kind string, ttl time.Duration, audit *AuditEvent, accept func(email string) bool) (string, error) {
-	raw, _, err := o.issueAccountToken(userID, kind, "manual", ttl, audit, accept)
+	raw, _, err := o.issueAccountToken(userID, kind, "manual", ttl, audit, accept, false)
 	return raw, err
 }
 
-// IssueAccountTokenToEmail returns an email-delivered token and the recorded address
+// IssueAccountTokenToEmail returns an email-delivered token and its canonical recipient
 // read in the issuing transaction. Callers do not choose the recipient.
 func (o *OrgStore) IssueAccountTokenToEmail(userID, kind string, ttl time.Duration, audit *AuditEvent) (string, string, error) {
-	return o.issueAccountToken(userID, kind, "email", ttl, audit, nil)
+	return o.issueAccountToken(userID, kind, "email", ttl, audit, nil, false)
 }
 
-func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent, accept func(string) bool) (string, string, error) {
+// IssueVerifiedResetTokenToEmail rechecks self-service admission and the address
+// from the initial lookup under the issuing lock. Only its returned recipient may
+// be mailed; a concurrent profile edit requires a new reset request.
+func (o *OrgStore) IssueVerifiedResetTokenToEmail(userID, expectedEmail string, ttl time.Duration, audit *AuditEvent) (string, string, error) {
+	expected, err := canonicalAccountRecipient(expectedEmail)
+	if err != nil {
+		return "", "", ErrAddressChanged
+	}
+	return o.issueAccountToken(userID, "reset", "email", ttl, audit, func(email string) bool { return email == expected }, true)
+}
+
+// canonicalAccountRecipient preserves every local-part byte and canonicalizes
+// only the domain. Unlike suite mailbox admission, external
+// recipients may contain plus addressing and other ordinary mail local characters.
+func canonicalAccountRecipient(raw string) (string, error) {
+	addr := strings.TrimSpace(raw)
+	if !validMemberEmail(addr) {
+		return "", ErrAddressChanged
+	}
+	at := strings.LastIndexByte(addr, '@')
+	domain, err := NormalizeEmailDomain(addr[at+1:])
+	if err != nil {
+		return "", ErrAddressChanged
+	}
+	return addr[:at] + "@" + domain, nil
+}
+
+func sameAccountRecipient(first, second string) bool {
+	canonical, err := canonicalAccountRecipient(first)
+	return err == nil && accountTokenRecipientMatches(canonical, second)
+}
+
+func accountTokenRecipientMatches(recipient, primary string) bool {
+	canonical, err := canonicalAccountRecipient(primary)
+	return err == nil && recipient != "" && recipient == canonical
+}
+
+func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent, accept func(string) bool, verifiedReset bool) (string, string, error) {
 	// An owned account the upstream marks inactive, or a local override holds down, gets
 	// no activation link: redeeming it could only produce a disabled account.
 	eligible := `SELECT email FROM users WHERE org_id=? AND id=? AND pending AND NOT hosted_passkey AND NOT hosted_guided AND (source_connector_id IS NULL OR (source_active AND NOT locally_disabled)) AND ` + orgActiveSQL("users")
 	if kind == "reset" {
 		eligible = `SELECT email FROM users WHERE org_id=? AND id=? AND status='active' AND NOT pending AND NOT hosted_passkey AND NOT hosted_guided AND ` + orgActiveSQL("users")
 	}
+	if verifiedReset {
+		eligible += ` AND email_verified_at IS NOT NULL`
+	}
 	raw, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		return "", "", err
 	}
-	now := time.Now().UTC()
 	var email string
 	err = o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
 		err := tx.QueryRow(eligible, o.org, userID).Scan(&email)
@@ -82,20 +123,43 @@ func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Dur
 		if err != nil {
 			return err
 		}
+		if delivery == "email" {
+			email, err = canonicalAccountRecipient(email)
+			if err != nil {
+				return ErrAddressChanged
+			}
+		}
+		if verifiedReset {
+			hosted, err := customHostedTx(tx, email)
+			if err != nil {
+				return err
+			}
+			if hosted {
+				return ErrAddressChanged
+			}
+		}
 		if accept != nil && !accept(email) {
 			return ErrAddressChanged
 		}
+		now := time.Now().UTC()
 		if err := expireAccountTokensTx(tx, now, `user_id=? AND kind=?`, userID, kind); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`INSERT INTO account_tokens (id, user_id, kind, token_hash, delivery, expires_at, created_at) VALUES (?,?,?,?,?,?,?)`,
-			uuid.NewString(), userID, kind, crypto.HashSHA256(raw), delivery, now.Add(ttl), now)
+		_, err = tx.Exec(`INSERT INTO account_tokens (id, user_id, kind, token_hash, delivery, recipient, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?)`,
+			uuid.NewString(), userID, kind, crypto.HashSHA256(raw), delivery, recipientForDelivery(delivery, email), now.Add(ttl), now)
 		return err
 	})
 	if err != nil {
 		return "", "", err
 	}
 	return raw, email, nil
+}
+
+func recipientForDelivery(delivery, email string) string {
+	if delivery == "email" {
+		return email
+	}
+	return ""
 }
 
 func expireAccountTokensTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
@@ -113,10 +177,12 @@ func (s *Store) AccountTokenLive(raw, kind string) (bool, error) {
 // AccountTokenUser names the account a live link of kind is for, or "". It is the OPAQUE
 // credential identifier register/start answers for.
 func (s *Store) AccountTokenUser(raw, kind string) (string, error) {
-	var user string
-	err := s.rdb.QueryRow(`SELECT user_id FROM account_tokens WHERE token_hash=? AND kind=? AND used_at IS NULL AND expires_at>?`,
-		crypto.HashSHA256(raw), kind, time.Now().UTC()).Scan(&user)
+	var user, delivery, recipient, primary string
+	err := s.rdb.QueryRow(`SELECT t.user_id,t.delivery,t.recipient,u.email FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.kind=? AND t.used_at IS NULL AND t.expires_at>?`, crypto.HashSHA256(raw), kind, time.Now().UTC()).Scan(&user, &delivery, &recipient, &primary)
 	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err == nil && delivery == "email" && !accountTokenRecipientMatches(recipient, primary) {
 		return "", nil
 	}
 	return user, err
@@ -143,13 +209,16 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		// Read the clock under the write lock: a time taken while waiting behind a
 		// revocation would pass the expiry that revocation just set.
 		now := time.Now().UTC()
-		var id, userID, delivery string
-		err := tx.QueryRow(`SELECT id, user_id, delivery FROM account_tokens WHERE token_hash=? AND kind=? AND used_at IS NULL AND expires_at>?`, hash, kind, now).Scan(&id, &userID, &delivery)
+		var id, userID, delivery, recipient, primary string
+		err := tx.QueryRow(`SELECT t.id,t.user_id,t.delivery,t.recipient,u.email FROM account_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.kind=? AND t.used_at IS NULL AND t.expires_at>?`, hash, kind, now).Scan(&id, &userID, &delivery, &recipient, &primary)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if delivery == "email" && !accountTokenRecipientMatches(recipient, primary) {
+			return ErrNotFound
 		}
 		res, err := tx.Exec(`UPDATE account_tokens SET used_at=? WHERE id=? AND used_at IS NULL`, now, id)
 		if err != nil {
@@ -162,8 +231,9 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		// account stays disabled while the upstream says inactive or a local override holds.
 		res, err = tx.Exec(`UPDATE users SET pending=FALSE, password_change_required=FALSE,
  status=CASE WHEN ?='activation' THEN CASE WHEN source_connector_id IS NULL OR (source_active AND NOT locally_disabled) THEN 'active' ELSE 'disabled' END ELSE status END,
- email_verified_at=CASE WHEN email_verified_at IS NOT NULL THEN email_verified_at WHEN ?='email' THEN ? END, updated_at=?
- WHERE id=? AND NOT hosted_passkey AND NOT hosted_guided AND ((?='activation' AND pending) OR (?='reset' AND status='active' AND NOT pending)) AND `+orgActiveSQL("users")+``, kind, delivery, now, now, userID, kind, kind)
+ email_verified_at=CASE WHEN email_verified_at IS NOT NULL THEN email_verified_at WHEN ?='email' THEN ? END,
+ email_verified_source=CASE WHEN ?='email' THEN 'email' ELSE email_verified_source END, updated_at=?
+ WHERE id=? AND NOT hosted_passkey AND NOT hosted_guided AND ((?='activation' AND pending) OR (?='reset' AND status='active' AND NOT pending)) AND `+orgActiveSQL("users")+``, kind, delivery, now, delivery, now, userID, kind, kind)
 		if errors.Is(staffOrgError(err), ErrSeatLimit) {
 			return ErrNotFound // the seat-cap backstop at activation reads as an expired link
 		}

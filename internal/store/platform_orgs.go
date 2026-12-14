@@ -477,25 +477,32 @@ func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, g
 		}
 		return &Invite{UserID: u.ID}, nil
 	}
-	raw, err := issueActivationTx(tx, u.ID, now)
+	raw, recipient, err := issueActivationTx(tx, u.ID, now)
 	if err != nil {
 		return nil, err
 	}
-	return &Invite{UserID: u.ID, Email: email, Name: name, Raw: raw}, nil
+	return &Invite{UserID: u.ID, Email: recipient, Name: name, Raw: raw}, nil
 }
 
 // issueActivationTx ends the user's open activation links and issues a new one, mailed.
-func issueActivationTx(tx *sql.Tx, userID string, now time.Time) (string, error) {
+func issueActivationTx(tx *sql.Tx, userID string, now time.Time) (string, string, error) {
+	var primary string
+	if err := tx.QueryRow(`SELECT email FROM users WHERE id=?`, userID).Scan(&primary); err != nil {
+		return "", "", err
+	}
+	recipient, err := canonicalAccountRecipient(primary)
+	if err != nil {
+		return "", "", err
+	}
 	raw, err := crypto.GenerateRandomHex(32)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := expireAccountTokensTx(tx, now, `user_id=? AND kind='activation'`, userID); err != nil {
-		return "", err
+		return "", "", err
 	}
-	_, err = tx.Exec(`INSERT INTO account_tokens (id, user_id, kind, token_hash, delivery, expires_at, created_at) VALUES (?,?,'activation',?,'email',?,?)`,
-		uuid.NewString(), userID, crypto.HashSHA256(raw), now.Add(PlatformActivationTTL), now)
-	return raw, err
+	_, err = tx.Exec(`INSERT INTO account_tokens (id,user_id,kind,token_hash,delivery,recipient,expires_at,created_at) VALUES (?,?,'activation',?,'email',?,?,?)`, uuid.NewString(), userID, crypto.HashSHA256(raw), recipient, now.Add(PlatformActivationTTL), now)
+	return raw, recipient, err
 }
 
 // lifecycleOrgTx reads a customer org for a lifecycle write and applies the revision rule:

@@ -368,7 +368,7 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 			// The address is still the one this setup declared, so it counts as verified.
 			// Accounts created before installer verification existed gain it here.
 			if !inspect && !amendment {
-				res, err := tx.Exec(`UPDATE users SET email_verified_at=? WHERE id=? AND email_verified_at IS NULL`, now, id)
+				res, err := tx.Exec(`UPDATE users SET email_verified_at=?, email_verified_source='installer' WHERE id=? AND email_verified_at IS NULL`, now, id)
 				if err != nil {
 					return nil, err
 				}
@@ -387,7 +387,7 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 		}
 		id = uuid.NewString()
 		// The installer owns these identities and took the address from the owner's plan.
-		if _, err := tx.Exec(`INSERT INTO users(org_id,id,username,display_name,email,password_hash,role,status,pending,email_verified_at,created_at,updated_at,admin_since) VALUES(?,?,?,?,?,?,?,'active',FALSE,?,?,?,?)`, DefaultOrgID, id, u.Username, u.Username, u.Email, u.PasswordHash, u.Role, now, now, now, adminSince(u.Role, now)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO users(org_id,id,username,display_name,email,password_hash,role,status,pending,email_verified_at,email_verified_source,created_at,updated_at,admin_since) VALUES(?,?,?,?,?,?,?,'active',FALSE,?,'installer',?,?,?)`, DefaultOrgID, id, u.Username, u.Username, u.Email, u.PasswordHash, u.Role, now, now, now, adminSince(u.Role, now)); err != nil {
 			return nil, errors.New("installer account creation conflicts with an existing account")
 		}
 		if err := remember("user", u.Username, id, contract); err != nil {

@@ -24,7 +24,7 @@ func TestNormalizeMailboxAddress(t *testing.T) {
 	}
 	for _, in := range []string{
 		"", "alice", "@example.com", "alice@", "alice+tag@example.com", ".alice@example.com",
-		"alice.@example.com", "al..ice@example.com", "a@b@example.com", "élise@example.com",
+		"alice.@example.com", "al..ice@example.com", "a@b@example.com", "élise@example.com", "ſam@example.com", "Kim@example.com",
 		"alice smith@example.com", "alice@localhost", "alice@example.com:25", "alice@*.example.com",
 		strings.Repeat("a", 65) + "@example.com", "a@" + strings.Repeat("b", 600) + ".com",
 	} {
