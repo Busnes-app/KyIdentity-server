@@ -401,6 +401,9 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	if _, err := assignHolderAppsTx(tx, id, inv.UserID, c.audit("platform.holder_apps_assigned", inv.UserID, "user", now), now); err != nil {
+		return 0, nil, nil, err
+	}
 	if err := queuePlatformEventTx(tx, id, "org.created", "", "", now); err != nil {
 		return 0, nil, nil, err
 	}

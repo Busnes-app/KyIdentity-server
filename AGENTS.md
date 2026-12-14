@@ -276,6 +276,18 @@ onboarding has completed, `expire-hosted` requires `delete_after` to fall betwee
 signups keep the `0 < delete_after <= now + 90 days` bound (`TestExpireHostedAbandonmentStillAllowsPastDeadline`). The full wire contract is in the
 [tenancy design](docs/superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
 
+Hosted holder application bootstrap (`internal/store/holder_apps.go`): platform customer
+org creation assigns the pending holder ordinary access to requested, enabled entitlements
+through `applyAppAssignmentTx`, with `platform.holder_apps_assigned` in the same transaction.
+The disabled pending holder has no effective access before activation. Do not alter global
+or org access modes, grant roles, or auto-assign other members. The explicit operator command
+`backfill-holder-apps --org UUID` loads the hosted configuration and repairs one active
+customer org's active ordinary holder; missing grants and `platform.holder_apps_backfilled`
+commit together, existing grants/expiries remain unchanged, and staff orgs are refused.
+`TestHostedHolderAppsCreateRetries`, `TestBackfillHostedHolderApps`, the guided completion
+regression and `TestBackfillHolderAppsCommand` run on SQLite and PostgreSQL. Operator steps:
+[Accounts and access](docs/ACCOUNTS-AND-ACCESS.md#onboarding-and-passwords).
+
 Guided hosted signup is a separate lane (`internal/store/guided_onboarding.go`, migration 29).
 Read [the approved spec](https://github.com/Busnes-app/KyIdentity-server/pull/347) and the
 OPAQUE spec (#357, row P12). No guided route, store call or page takes a password, and a

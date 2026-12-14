@@ -23,6 +23,29 @@ platform outbox. Guided expiry compares that exact timestamp; absent completion 
 the original setup deadline to have passed. Hosted conversion uses `resume-hosted` with
 the recorded deletion deadline and cannot revive a never-completed reservation.
 
+**Plan-holder application access.** Platform org creation gives its holder ordinary
+assignments for the requested apps whose entitlement, application and OAuth client are
+enabled. These grants commit with org creation and the `platform.holder_apps_assigned`
+audit row. The pending holder is disabled, so the grants provide no application access
+or active provisioning before activation. Guided signup activates only after all setup
+requirements complete. App modes, app roles and other members' assignments are unchanged.
+Later entitlement changes do not automatically assign existing members.
+
+To repair a holder created before this behavior, run inside the hosted container with
+its normal server environment (including database and mounted keys):
+
+```sh
+kyidentity backfill-holder-apps --org CUSTOMER_ORG_UUID
+```
+
+This operator command requires an active customer org and an active, non-pending ordinary
+holder. It adds missing direct assignments for enabled entitled apps and records
+`platform.holder_apps_backfilled` in that org's audit log with actor `kyidentity-cli`.
+The JSON result reports `assignmentsAdded`; repeating it returns zero. Existing grants,
+including their expiry times, stay intact. Staff orgs and other members are excluded.
+The command does not deploy or change the plan; verify the holder's launcher and sign-in
+after repair. No repair runs automatically at startup.
+
 For a local billing integration test, set `KY_TEST_GUIDED_BILLING_EVENTS_URL` to the
 billing fixture's loopback `http://IP:PORT/kyidentity/events` URL and run
 `go test -count=1 -v ./internal/api -run '^TestGuidedBillingFixture$'`. The fixture

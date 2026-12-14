@@ -24,6 +24,7 @@ func testGuidedCompletion(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	platformTestTokenRow(t, s)
+	apps := holderAppsFixture(t, s)
 	if _, _, err := s.SetSuiteEmailDomains([]string{"mail.example.test"}, &AuditEvent{Action: "test", Outcome: "success"}); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func testGuidedCompletion(t *testing.T) {
 			NewOrg: NewOrg{
 				Name: "Guided setup", HomeRegion: "us-east-2", Plan: "personal", MaxSeats: 1, StorageBytes: 10 << 30,
 				HolderEmail: "holder@mail.example.test", HolderName: "Test Holder", HolderMailboxAddress: "holder@mail.example.test",
-				BillingRef: "guided", Revision: 1,
+				BillingRef: "guided", Revision: 1, Apps: holderRequestedApps(),
 			}, OnboardingGrantHash: crypto.HashSHA256(grant), OnboardingDeadline: now.Add(20 * time.Minute).Unix(),
 		}, "guided")
 		return o, err
@@ -43,6 +44,7 @@ func testGuidedCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := org.AccountHolderUserID
+	assertHolderAccess(t, s, user, apps, false)
 	ctx := context.Background()
 	if grace := count(t, s, `SELECT grace_seconds FROM enrollment_policies WHERE scope=?`, "org:"+org.ID); grace != 0 {
 		t.Fatalf("guided MFA grace = %d", grace)
@@ -143,6 +145,7 @@ func testGuidedCompletion(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	assertHolderAccess(t, s, user, apps, true)
 	checked, err := s.Platform().PlatformOrg(org.ID)
 	if err != nil || checked.HostedSignupMode != "guided" || !checked.HolderActivated || checked.HostedHolderActivatedAt != nil || checked.OnboardingCompletedAt == nil || *checked.OnboardingCompletedAt != now.Unix() {
 		t.Fatalf("completion not authoritative: %+v, %v", checked, err)
