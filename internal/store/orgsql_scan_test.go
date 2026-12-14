@@ -166,6 +166,7 @@ var orgSQLAllowlist = map[string]string{
 	"migrateEmailVerificationInsertsPostgres": "migration: normalizes only the triggering NEW row on insert in any org",
 	"migrateEmailVerificationSource":          "migration: adds the provenance column for every org; its trigger updates only the triggering org and row",
 	"backfillEmailVerificationSource":         "migration: labels existing timestamps across all orgs without creating proof",
+	"retireFoldedRecipients":                  "migration: under the install-wide migration lease, expires old emailed links and removes mismatched allocation proof across every org; never grants proof",
 	"migrateEmailVerificationSourcePostgres":  "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 
