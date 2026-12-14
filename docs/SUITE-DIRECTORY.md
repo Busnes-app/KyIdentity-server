@@ -410,8 +410,12 @@ Identity verifies a primary address when it binds that exact mailbox on an
 operator-configured suite email domain to the account. A typed address, customer
 custom domain or external recovery contact does not receive that verification.
 Moving the mailbox binding or changing the primary address clears the allocation
-proof; a freshly allocated owner gets fresh proof. Operators can repair pre-policy
-suite-primary rows through an audited, stepped-up
+proof; a freshly allocated owner gets fresh proof. Comparisons use strict ASCII-local
+mailbox normalization, not Unicode case folding.
+Database triggers revoke proof even when an older replica changes the primary or moves
+a binding away from it; a binding move conservatively revokes any mismatching primary's
+proof. Platform idempotent member re-adds never repair a missing verification.
+Operators can repair pre-policy suite-primary rows through an audited, stepped-up
 `PUT /api/admin/users/{id}/mailbox-address` with the existing mailbox value after
 upgrading. No database flag edit or global backfill is needed.
 

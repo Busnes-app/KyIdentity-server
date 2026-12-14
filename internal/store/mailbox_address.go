@@ -82,24 +82,36 @@ func NormalizeMailboxAddress(raw string) (string, error) {
 	if at <= 0 || len(a) > 512 {
 		return "", bad
 	}
-	local := strings.ToLower(a[:at])
+	local := a[:at]
 	if len(local) > 64 || local[0] == '.' || local[len(local)-1] == '.' || strings.Contains(local, "..") ||
-		strings.Trim(local, "abcdefghijklmnopqrstuvwxyz0123456789.-_") != "" {
+		strings.Trim(local, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "" {
 		return "", bad
 	}
 	domain, err := NormalizeEmailDomain(a[at+1:])
 	if err != nil || len(local)+1+len(domain) > 254 {
 		return "", bad
 	}
-	return local + "@" + domain, nil
+	return strings.ToLower(local) + "@" + domain, nil
+}
+
+// sameMailboxAddress compares only valid canonical mailbox addresses. Unicode local
+// parts must never acquire proof through Unicode case folding or lowercase mapping.
+func sameMailboxAddress(a, b string) bool {
+	first, err := NormalizeMailboxAddress(a)
+	if err != nil {
+		return false
+	}
+	second, err := NormalizeMailboxAddress(b)
+	return err == nil && first == second
 }
 
 func mailboxDomain(addr string) string { return addr[strings.LastIndexByte(addr, '@')+1:] }
 
 // SetMailboxAddress sets a user's mailbox address and queues user.updated to the apps that
 // hold the account. Without overwrite it is write-once: the same value again changes
-// nothing unless it repairs missing suite-primary verification; another is ErrMailboxAddressSet (the platform API's member adds). Staff pass
-// overwrite. It reports whether the value changed; an unchanged call writes no audit row.
+// nothing; another is ErrMailboxAddressSet (the platform API's member adds). Staff pass
+// overwrite and an audit, allowing a same-mailbox repair of missing verification.
+// It reports whether the value changed; an unchanged call writes no audit row.
 // The audit details name the old and new domains only.
 func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *AuditEvent) (*User, bool, error) {
 	addr, err := NormalizeMailboxAddress(raw)
@@ -138,8 +150,8 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 	old := u.MailboxAddress
 	// Allocation, not an address suffix or a user-supplied profile field, proves a
 	// suite primary address. An idempotent staff rebind can repair pre-policy rows.
-	primaryAllocated := strings.EqualFold(u.Email, addr)
-	if old == addr && (!primaryAllocated || u.EmailVerifiedAt != nil) {
+	primaryAllocated := sameMailboxAddress(u.Email, addr)
+	if old == addr && (!primaryAllocated || u.EmailVerifiedAt != nil || !overwrite || audit == nil) {
 		return u, false, nil
 	}
 	if old != "" && old != addr && !overwrite {
@@ -152,9 +164,9 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 	verified := u.EmailVerifiedAt
 	if primaryAllocated && verified == nil {
 		verified = &now
-	} else if old != "" && old != addr && strings.EqualFold(u.Email, old) {
-		// The primary address no longer belongs to this account's allocated mailbox.
-		// Reassignment cannot leave its former owner with a verified claim.
+	} else if !primaryAllocated && old != "" && old != addr {
+		// A changed binding no longer matches the primary. Revoke conservatively,
+		// including independently verified primaries; SQL enforces the same rule.
 		verified = nil
 	}
 	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, email_verified_at=?, updated_at=? WHERE org_id=? AND id=?`, addr, verified, now, org, userID); err != nil {
@@ -166,7 +178,13 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 		}
 		return nil, false, err
 	}
-	u.MailboxAddress, u.EmailVerifiedAt, u.UpdatedAt = addr, verified, now
+	// Read the database-enforced result: SQL deliberately revokes conservatively
+	// when an IDNA spelling cannot be compared there. Publish the committed proof,
+	// never the proposed timestamp from before the trigger.
+	u, err = scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, org, userID))
+	if err != nil {
+		return nil, false, err
+	}
 	if err := queueUserUpdateTx(tx, u, now); err != nil {
 		return nil, false, err
 	}
