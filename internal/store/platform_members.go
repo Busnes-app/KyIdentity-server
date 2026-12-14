@@ -294,14 +294,14 @@ func (p *PlatformStore) ResendInvite(tx *sql.Tx, now time.Time, c PlatformCaller
 	if !u.Pending {
 		return nil, nil, nil, ErrNotPending
 	}
-	raw, err := issueActivationTx(tx, u.ID, now)
+	raw, recipient, err := issueActivationTx(tx, u.ID, now)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if err := orgAuditTx(tx, org, c.audit("platform.member_invite_resent", u.ID, "user", now), map[string]any{"user_id": u.ID}, now); err != nil {
 		return nil, nil, nil, err
 	}
-	return &MemberResult{u.ID, "pending"}, &Invite{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Raw: raw}, nil, nil
+	return &MemberResult{u.ID, "pending"}, &Invite{UserID: u.ID, Email: recipient, Name: u.DisplayName, Raw: raw}, nil, nil
 }
 
 // ResendHolderActivation is the self-service resend (tenancy design, "Self-service
@@ -321,7 +321,7 @@ func (p *PlatformStore) ResendHolderActivation(email, ip, ua string, now time.Ti
 		if err != nil || u == nil {
 			return err
 		}
-		raw, err := issueActivationTx(tx, u.ID, now)
+		raw, recipient, err := issueActivationTx(tx, u.ID, now)
 		if err != nil {
 			return err
 		}
@@ -329,7 +329,7 @@ func (p *PlatformStore) ResendHolderActivation(email, ip, ua string, now time.Ti
 		if err := orgAuditTx(tx, u.Org().id, e, map[string]any{"delivery": "email"}, now); err != nil {
 			return err
 		}
-		inv = &Invite{UserID: u.ID, Email: u.Email, Name: u.DisplayName, Raw: raw}
+		inv = &Invite{UserID: u.ID, Email: recipient, Name: u.DisplayName, Raw: raw}
 		return nil
 	})
 	if err != nil {

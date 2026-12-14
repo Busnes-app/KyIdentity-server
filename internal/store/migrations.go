@@ -64,6 +64,11 @@ var migrations = []migration{
 	{version: 42, name: "keyring_handoff_delivery", up: migrateKeyringDelivery, pgUp: migrateKeyringDeliveryPostgres},
 	{version: 43, name: "require_two_step", up: migrateRequireTwoStep},
 	{version: 44, name: "hosted_session_ceiling", up: migrateHostedSessionCeiling},
+	{version: 45, name: "suite_email_verification", up: migrateSuiteEmailVerification, pgUp: migrateSuiteEmailVerificationPostgres},
+	{version: 46, name: "email_verification_source", up: migrateEmailVerificationSource, pgUp: migrateEmailVerificationSourcePostgres},
+	{version: 47, name: "account_token_recipients", up: migrateAccountTokenRecipients, pgUp: migrateAccountTokenRecipientsPostgres},
+	{version: 48, name: "email_verification_inserts", up: migrateEmailVerificationInserts, pgUp: migrateEmailVerificationInsertsPostgres},
+	{version: 49, name: "account_recipient_local_case", up: migrateAccountRecipientLocalCase, pgUp: migrateAccountRecipientLocalCasePostgres},
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {

@@ -110,7 +110,7 @@ func TestDisableUserByNameRetiresLiveLinkOfDisabledAccount(t *testing.T) {
 	s, u, _ := disableFixture(t)
 	mustExec(t, s, `UPDATE users SET status='disabled' WHERE id=?`, u.ID)
 	now := time.Now().UTC()
-	mustExec(t, s, `INSERT INTO account_tokens(id,user_id,kind,token_hash,delivery,expires_at,created_at) VALUES('link',?,'activation','link-hash','email',?,?)`, u.ID, now.Add(time.Hour), now)
+	mustExec(t, s, `INSERT INTO account_tokens(id,user_id,kind,token_hash,delivery,recipient,expires_at,created_at) VALUES('link',?,'activation','link-hash','email','link@example.test',?,?)`, u.ID, now.Add(time.Hour), now)
 	if changed, err := s.DisableUserByName("ada", "guard", disableAudit()); err != nil || !changed {
 		t.Fatalf("disabled account with live link = %v, %v", changed, err)
 	}

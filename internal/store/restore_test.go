@@ -35,7 +35,7 @@ func seedEphemeral(t *testing.T, s *Store, userID, clientID string) {
 		{`INSERT INTO webauthn_challenges(id,user_id,challenge,purpose,expires_at,created_at) VALUES('wc-1',?,'chal-1','login',?,?)`, []any{userID, soon, now}},
 		{`INSERT INTO step_up_challenges(token_hash,user_id,session_id,operation,method,proof,primary_authenticated_at,expires_at) VALUES('suc-1',?,'sess-1','GET /x','password','p',?,?)`, []any{userID, now, soon}},
 		{`INSERT INTO step_up_tokens(id,user_id,session_id,token_hash,operation,expires_at,created_at) VALUES('sut-1',?,'sess-1','suth-1','GET /x',?,?)`, []any{userID, soon, now}},
-		{`INSERT INTO account_tokens(id,user_id,kind,token_hash,delivery,expires_at,created_at) VALUES('at-1',?,'activation','ath-1','email',?,?)`, []any{userID, soon, now}},
+		{`INSERT INTO account_tokens(id,user_id,kind,token_hash,delivery,recipient,expires_at,created_at) VALUES('at-1',?,'activation','ath-1','email','restore@example.test',?,?)`, []any{userID, soon, now}},
 		{`INSERT INTO device_pairing_tokens(id,user_id,token_hash,pin_hash,expires_at) VALUES('dpt-1',?,'dpth-1','pin',?)`, []any{userID, soon}},
 		{`INSERT INTO login_failures(user_id,failures,last_failure_at) VALUES(?,4,?)`, []any{userID, now}},
 		{`INSERT INTO applications(id,name,url,icon_name,enabled,created_at) VALUES('fwd-app','Proxied','https://proxied.test/','favicon',TRUE,?)`, []any{now}},

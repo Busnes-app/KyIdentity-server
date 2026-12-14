@@ -82,24 +82,36 @@ func NormalizeMailboxAddress(raw string) (string, error) {
 	if at <= 0 || len(a) > 512 {
 		return "", bad
 	}
-	local := strings.ToLower(a[:at])
+	local := a[:at]
 	if len(local) > 64 || local[0] == '.' || local[len(local)-1] == '.' || strings.Contains(local, "..") ||
-		strings.Trim(local, "abcdefghijklmnopqrstuvwxyz0123456789.-_") != "" {
+		strings.Trim(local, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != "" {
 		return "", bad
 	}
 	domain, err := NormalizeEmailDomain(a[at+1:])
 	if err != nil || len(local)+1+len(domain) > 254 {
 		return "", bad
 	}
-	return local + "@" + domain, nil
+	return strings.ToLower(local) + "@" + domain, nil
+}
+
+// sameMailboxAddress admits only suite mailbox grammar, then compares recipients
+// without folding local-part case. Allocation cannot prove a different recipient.
+func sameMailboxAddress(a, b string) bool {
+	_, err := NormalizeMailboxAddress(a)
+	if err != nil {
+		return false
+	}
+	_, err = NormalizeMailboxAddress(b)
+	return err == nil && sameAccountRecipient(a, b)
 }
 
 func mailboxDomain(addr string) string { return addr[strings.LastIndexByte(addr, '@')+1:] }
 
 // SetMailboxAddress sets a user's mailbox address and queues user.updated to the apps that
 // hold the account. Without overwrite it is write-once: the same value again changes
-// nothing, another is ErrMailboxAddressSet (the platform API's member adds). Staff pass
-// overwrite. It reports whether the value changed; an unchanged call writes no audit row.
+// nothing; another is ErrMailboxAddressSet (the platform API's member adds). Staff pass
+// overwrite and an audit, allowing a same-mailbox repair of missing verification.
+// It reports whether the value changed; an unchanged call writes no audit row.
 // The audit details name the old and new domains only.
 func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *AuditEvent) (*User, bool, error) {
 	addr, err := NormalizeMailboxAddress(raw)
@@ -136,17 +148,34 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 		return nil, false, ErrNotFound
 	}
 	old := u.MailboxAddress
-	if old == addr {
+	// Allocation, not an address suffix or a user-supplied profile field, proves a
+	// suite primary address. An idempotent staff rebind can repair pre-policy rows.
+	primaryAllocated := sameMailboxAddress(u.Email, addr)
+	if old == addr && (!primaryAllocated || u.EmailVerifiedAt != nil || !overwrite || audit == nil) {
 		return u, false, nil
 	}
-	if old != "" && !overwrite {
+	if old != "" && old != addr && !overwrite {
 		return nil, false, ErrMailboxAddressSet
 	}
 	if err := checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
 		return nil, false, err
 	}
 	now := rowTime()
-	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, updated_at=? WHERE org_id=? AND id=?`, addr, now, org, userID); err != nil {
+	verified := u.EmailVerifiedAt
+	var source string
+	if err := tx.QueryRow(`SELECT email_verified_source FROM users WHERE org_id=? AND id=?`, org, userID).Scan(&source); err != nil {
+		return nil, false, err
+	}
+	if primaryAllocated && verified == nil {
+		verified = &now
+		source = "suite_allocation"
+	} else if source == "suite_allocation" && !primaryAllocated && old != "" && old != addr {
+		// The binding no longer proves this primary. Independent email or installer
+		// verification survives a binding change. SQL enforces the same rule.
+		verified = nil
+		source = ""
+	}
+	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, email_verified_at=?, email_verified_source=?, updated_at=? WHERE org_id=? AND id=?`, addr, verified, source, now, org, userID); err != nil {
 		switch {
 		case strings.Contains(err.Error(), msgMailboxCustomerOnly):
 			return nil, false, ErrMailboxCustomerOnly
@@ -155,7 +184,13 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 		}
 		return nil, false, err
 	}
-	u.MailboxAddress, u.UpdatedAt = addr, now
+	// Read the database-enforced result: SQL deliberately revokes conservatively
+	// when an IDNA spelling cannot be compared there. Publish the committed proof,
+	// never the proposed timestamp from before the trigger.
+	u, err = scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, org, userID))
+	if err != nil {
+		return nil, false, err
+	}
 	if err := queueUserUpdateTx(tx, u, now); err != nil {
 		return nil, false, err
 	}

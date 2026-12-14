@@ -250,3 +250,47 @@ func TestMailboxDomainsAreAnEmptyListWhenUnset(t *testing.T) {
 		t.Errorf("%d %s", rr.Code, rr.Body)
 	}
 }
+
+func TestInboundSCIMUnicodePrimaryChangeClearsSuiteVerification(t *testing.T) {
+	t.Parallel()
+	for _, primary := range []string{"ſam@example.com", "Kim@example.com"} {
+		t.Run(primary, func(t *testing.T) {
+			srv, db, _, _, _, cleanup := setupTestServer(t)
+			defer cleanup()
+			if _, _, err := db.SetSuiteEmailDomains([]string{"example.com"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			org, err := store.CreateOrgForTest(db, "customer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := db.Org(org).CreateSCIMConnector("upstream", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, _, err := db.Org(org).IssueSCIMToken(conn.ID, "write", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			allocated := "sam@example.com"
+			if strings.HasPrefix(primary, "K") {
+				allocated = "kim@example.com"
+			}
+			created := scimCall(t, srv, token, "POST", "/scim/v2/Users", `{"externalId":"ext-m","userName":"member","emails":[{"value":"`+allocated+`","type":"work","primary":true}],"active":true}`)
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", created.Code, created.Body)
+			}
+			id := scimUser(t, created.Body.Bytes())["id"].(string)
+			if got, _, err := db.Org(org).SetMailboxAddress(id, allocated, false, nil); err != nil || got.EmailVerifiedAt == nil {
+				t.Fatal("allocation did not verify", err)
+			}
+			changed := scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"Operations":[{"op":"replace","path":"emails","value":[{"value":"`+primary+`","type":"work","primary":true}]}]}`)
+			if changed.Code != http.StatusOK {
+				t.Fatalf("patch: %d %s", changed.Code, changed.Body)
+			}
+			if got := mustOrgUser(t, db, org, id); got.Email != primary || got.EmailVerifiedAt != nil {
+				t.Fatalf("changed primary retained proof: email=%q verified=%v", got.Email, got.EmailVerifiedAt != nil)
+			}
+		})
+	}
+}
