@@ -25,7 +25,8 @@ type User struct {
 	// PasswordChangeRequired restricts every session of the account to choosing a new
 	// password: set for the bootstrap administrator and for passwords an administrator set.
 	PasswordChangeRequired bool `json:"passwordChangeRequired"`
-	// EmailVerifiedAt is set only when a link mailed to the address was redeemed.
+	// EmailVerifiedAt records emailed proof or Identity allocating this exact primary
+	// address as the account's mailbox on an operator-configured suite domain.
 	EmailVerifiedAt *time.Time `json:"emailVerifiedAt,omitempty"`
 	// SourceConnectorID names the inbound SCIM connector that owns the profile; empty
 	// for local accounts. ExternalID is the upstream's immutable key for the account.

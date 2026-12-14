@@ -345,8 +345,8 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 	}
 	_, completed, _ := ps.call(ps.billing, http.MethodGet, "/platform/v1/orgs/"+org, "", "")
 	verifyGuidedEvent(t, ps, completed)
-	if h := b.holder(); h.Pending || h.Status != "active" {
-		t.Fatalf("holder not active after completion: %+v", h)
+	if h := b.holder(); h.Pending || h.Status != "active" || h.EmailVerifiedAt == nil {
+		t.Fatalf("holder not active with a verified allocated primary after completion: %+v", h)
 	}
 
 	// Forgotten password by the verified email: an unknown contact gets the same answer

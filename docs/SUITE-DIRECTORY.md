@@ -334,7 +334,8 @@ multi-tenant platform listener over protected transport. Send an empty body and 
   `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`. The signed `org_id` must match `{id}`. Issuance
   checks live portal access, token and unrestricted session, current holder and active
   customer org. The holder must have verified their sign-in email or completed hosted
-  passkey activation; the latter is not an `email_verified` claim.
+  passkey activation. Suite-primary address verification is described under
+  [Mailbox address](#mailbox-address).
 
 A success is `201 {"grant":"<compact JWS>"}` with `Cache-Control: no-store`. Every success
 is a fresh issuance, even with the same `Idempotency-Key`; an old response is never
@@ -404,6 +405,15 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   or `/api/suite/people`.
 
 KyPost allocates a hosted mailbox only from this entry, never from the primary email.
+
+Identity verifies a primary address when it binds that exact mailbox on an
+operator-configured suite email domain to the account. A typed address, customer
+custom domain or external recovery contact does not receive that verification.
+Moving the mailbox binding or changing the primary address clears the allocation
+proof; a freshly allocated owner gets fresh proof. Operators can repair pre-policy
+suite-primary rows through an audited, stepped-up
+`PUT /api/admin/users/{id}/mailbox-address` with the existing mailbox value after
+upgrading. No database flag edit or global backfill is needed.
 
 ### `GET /api/suite/orgs`
 
