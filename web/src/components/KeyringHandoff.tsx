@@ -21,6 +21,32 @@ import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 import { CodeNotVerified } from './CodeNotVerified';
 
+export const NOT_APPROVED = 'This code has not been approved yet. Approve it on your trusted browser, then choose Finish unlocking. If more than 5 minutes have passed, cancel and start again.';
+
+/** Claims an approved transfer. The server answers 404 until the other browser approves, and after the request expires. */
+export async function claimApproved<T>(claim: () => Promise<T>): Promise<T> {
+  try {
+    return await claim();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) throw new Error(NOT_APPROVED);
+    throw err;
+  }
+}
+
+/** The pending new-browser request: instructions, the code on its own full-width line, then the actions. */
+export function TransferRequest({ code, busy, onFinish, onCancel }: { code: string; busy: boolean; onFinish: () => void; onCancel: () => void }) {
+  return (
+    <div className="alert-box" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+      <p style={{ margin: 0 }}>On a trusted browser, open <strong>Settings → Keyring</strong> and approve this code within 5 minutes:</p>
+      <code className="font-mono" style={{ display: 'block', wordBreak: 'break-all', lineHeight: 1.5 }}>{code}</code>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+        <button type="button" className="primary-btn" disabled={busy} onClick={onFinish}>Finish unlocking</button>
+        <button type="button" className="secondary-btn" disabled={busy} onClick={onCancel}>Cancel request</button>
+      </div>
+    </div>
+  );
+}
+
 type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'ready_native' | 'native_fallback' | 'redirecting' | 'retry' | 'restart' | 'fatal';
 
 type NativePending = {
@@ -540,7 +566,7 @@ export function KeyringHandoff({ user }: { user: User }) {
     const active = pendingTransfer;
     void run(async () => {
       const context = ringContextFrom(details);
-      const response = await claimTransfer(active.id);
+      const response = await claimApproved(() => claimTransfer(active.id));
       let root: Uint8Array<ArrayBuffer>;
       try {
         root = await openTransfer(context, active, response);
@@ -829,18 +855,7 @@ export function KeyringHandoff({ user }: { user: User }) {
               Approve from another trusted browser
             </button>
           ) : (
-            <div className="alert-box">
-              <p>On a trusted browser, open <strong>Settings → Keyring</strong> and approve this code:</p>
-              <p style={{ wordBreak: 'break-all' }}><code className="font-mono">{transferCode(pendingTransfer)}</code></p>
-              <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
-                <button type="button" className="primary-btn" disabled={busy} onClick={finishTransfer}>
-                  Finish unlocking
-                </button>
-                <button type="button" className="secondary-btn" disabled={busy} onClick={cancelPendingTransfer}>
-                  Cancel request
-                </button>
-              </div>
-            </div>
+            <TransferRequest code={transferCode(pendingTransfer)} busy={busy} onFinish={finishTransfer} onCancel={cancelPendingTransfer} />
           )}
         </div>}
 
