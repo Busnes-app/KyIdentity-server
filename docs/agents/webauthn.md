@@ -26,7 +26,7 @@ onboarding has completed, `expire-hosted` requires `delete_after` to fall betwee
 `now + 7 days` and `now + 90 days` (`hostedExpiryMinGrace`/`hostedExpiryMaxGrace`,
 `TestExpireHostedDeleteAfterBounds`, `TestExpireHostedHTTPBounds`); abandoned unactivated
 signups keep the `0 < delete_after <= now + 90 days` bound (`TestExpireHostedAbandonmentStillAllowsPastDeadline`). The full wire contract is in the
-[tenancy design](docs/superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
+[tenancy design](../superpowers/specs/2026-11-19-tenancy-design.md#platform-provisioning-api).
 
 Hosted holder application bootstrap (`internal/store/holder_apps.go`): platform customer
 org creation assigns the pending holder ordinary access to requested, enabled entitlements
@@ -40,7 +40,7 @@ Missing grants and `platform.holder_apps_backfilled`
 commit together, existing grants/expiries remain unchanged, and staff orgs are refused.
 `TestHostedHolderAppsCreateRetries`, `TestBackfillHostedHolderApps`, the guided completion
 regression and `TestBackfillHolderAppsCommand` run on SQLite and PostgreSQL. Operator steps:
-[Accounts and access](docs/ACCOUNTS-AND-ACCESS.md#onboarding-and-passwords).
+[Accounts and access](../ACCOUNTS-AND-ACCESS.md#onboarding-and-passwords).
 
 Guided hosted signup is a separate lane (`internal/store/guided_onboarding.go`, migration 29).
 Read [the approved spec](https://github.com/Busnes-app/KyIdentity-server/pull/347) and the
@@ -66,7 +66,7 @@ keep the atomic claim and separate email/SMS loops (`TestPostgresRecoveryDeliver
 `TestRecoveryClaimsAcrossReplicas`, `TestRecoverySMSDoesNotWaitForMail`). A reset ticket is the only `recovery_ticket` authority; it comes
 from a verified contact's link or code, or a fresh UV passkey assertion, never from KyAuth.
 For Verify configuration, country policy, attempt fences or security notices, read
-[VERIFY-RECOVERY.md](docs/VERIFY-RECOVERY.md). `internal/sms/verify.go` supplies typed
+[VERIFY-RECOVERY.md](../VERIFY-RECOVERY.md). `internal/sms/verify.go` supplies typed
 SMS/Voice custom codes; provider Check is post-commit reconciliation, never local authority.
 `TestVerify*`, `TestCountryPolicy`, `TestVoice*` and the guided browser fixture cover this boundary.
 `KYIDENTITY_ACTIVATION_SINK` (`loadActivationSink`, staging/e2e only) also governs `OnboardingHandler.issue`: a `.test` activation link is answered in `X-Activation-Url`, never mailed (`TestStaffInviteSink*`).
