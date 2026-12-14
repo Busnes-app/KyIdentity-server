@@ -1109,7 +1109,7 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 	}
 	if oldEmail != u.Email && !sameMailboxAddress(oldEmail, u.Email) {
 		// A new address is unproven, and a link mailed to the old one must not act on it.
-		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL, email_verified_source='' WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
 			return nil, err
 		}
 		if err := expireAccountTokensTx(tx, now, `user_id=?`, u.ID); err != nil {

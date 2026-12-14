@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -221,7 +222,7 @@ func TestSuiteMailboxExternalProofOnBindingChange(t *testing.T) {
 	if _, _, err := org.SetMailboxAddress(u.ID, "sam@suite.example", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE users SET email_verified_at=? WHERE id=?`, rowTime(), u.ID); err != nil {
+	if _, err := s.db.Exec(`UPDATE users SET email_verified_at=?,email_verified_source='email' WHERE id=?`, rowTime(), u.ID); err != nil {
 		t.Fatal(err)
 	}
 	// An old writer rewriting the same profile must preserve independent proof.
@@ -233,11 +234,202 @@ func TestSuiteMailboxExternalProofOnBindingChange(t *testing.T) {
 		t.Fatal("unchanged external primary lost proof", err)
 	}
 	got, _, err = org.SetMailboxAddress(u.ID, "moved@suite.example", true, nil)
-	if err != nil || got.EmailVerifiedAt != nil {
-		t.Fatal("binding move retained mismatching proof", err)
+	if err != nil || got.EmailVerifiedAt == nil {
+		t.Fatal("binding move lost independent email proof", err)
 	}
 	stored, err := org.GetUserByID(u.ID)
-	if err != nil || stored.EmailVerifiedAt != nil {
+	if err != nil || stored.EmailVerifiedAt == nil {
 		t.Fatal("stored proof differs from returned proof", err)
+	}
+}
+
+func suiteVerificationSource(t *testing.T, s *Store, id string) string {
+	t.Helper()
+	var source string
+	if err := s.db.QueryRow(`SELECT email_verified_source FROM users WHERE id=?`, id).Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+// Matching primary and mailbox alone cannot identify the proof's origin. An
+// emailed reset replaces allocation provenance even when its timestamp existed.
+func TestSuiteMailboxMailedProofSurvivesBindingMove(t *testing.T) {
+	t.Parallel()
+	s, org, u := mailboxFixture(t, "suite.example")
+	u.Email = "sam@suite.example"
+	if err := changeSuiteTestEmail(org, u); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := org.SetMailboxAddress(u.ID, u.Email, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if source := suiteVerificationSource(t, s, u.ID); source != "suite_allocation" {
+		t.Fatalf("allocation source %q", source)
+	}
+	raw, err := org.IssueAccountToken(u.ID, "reset", "email", time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RedeemAccountToken(raw, "reset", 1, 0, []byte("fixture-record"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if source := suiteVerificationSource(t, s, u.ID); source != "email" {
+		t.Fatalf("mailed proof source %q", source)
+	}
+	got, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil)
+	if err != nil || got.EmailVerifiedAt == nil {
+		t.Fatal("mailed proof lost on binding move", err)
+	}
+	if source := suiteVerificationSource(t, s, u.ID); source != "email" {
+		t.Fatalf("binding move changed independent source %q", source)
+	}
+}
+
+func TestSuiteMailboxProofSourceRevocation(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"email", "installer", "suite_allocation"} {
+		for _, write := range []string{"mailbox API", "mailbox old writer", "primary API", "primary old writer"} {
+			t.Run(source+"/"+write, func(t *testing.T) {
+				s, org, u := mailboxFixture(t, "suite.example")
+				u.Email = "sam@suite.example"
+				if err := changeSuiteTestEmail(org, u); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := org.SetMailboxAddress(u.ID, u.Email, false, nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.db.Exec(`UPDATE users SET email_verified_source=? WHERE id=?`, source, u.ID); err != nil {
+					t.Fatal(err)
+				}
+				switch write {
+				case "mailbox API":
+					if _, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "mailbox old writer":
+					if _, err := s.db.Exec(`UPDATE users SET mailbox_address='other@suite.example' WHERE id=?`, u.ID); err != nil {
+						t.Fatal(err)
+					}
+				case "primary API":
+					u.Email = "changed@external.example"
+					if err := changeSuiteTestEmail(org, u); err != nil {
+						t.Fatal(err)
+					}
+				case "primary old writer":
+					if _, err := s.db.Exec(`UPDATE users SET email='changed@external.example' WHERE id=?`, u.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got, err := org.GetUserByID(u.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := (write == "mailbox API" || write == "mailbox old writer") && source != "suite_allocation"
+				if (got.EmailVerifiedAt != nil) != want {
+					t.Fatalf("verified=%v, want %v", got.EmailVerifiedAt != nil, want)
+				}
+				wantSource := ""
+				if want {
+					wantSource = source
+				}
+				if actual := suiteVerificationSource(t, s, u.ID); actual != wantSource {
+					t.Fatalf("source=%q want %q", actual, wantSource)
+				}
+			})
+		}
+	}
+}
+
+func TestSuiteMailboxOldWriterMailedProofSource(t *testing.T) {
+	t.Parallel()
+	s, org, u := mailboxFixture(t, "suite.example")
+	if _, _, err := org.SetMailboxAddress(u.ID, "sam@suite.example", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A pre-provenance replica redeems a mailed link without naming the new column.
+	if _, err := s.db.Exec(`UPDATE users SET email_verified_at=? WHERE id=?`, rowTime(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if source := suiteVerificationSource(t, s, u.ID); source != "email" {
+		t.Fatalf("old mailed writer source %q", source)
+	}
+	if _, err := s.db.Exec(`UPDATE users SET mailbox_address='other@suite.example' WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := org.GetUserByID(u.ID)
+	if err != nil || got.EmailVerifiedAt == nil {
+		t.Fatal("old writer lost mailed proof", err)
+	}
+}
+
+// Upgrade existing independent proof without granting any new timestamps, and
+// keep provenance stable if an unversioned database replays the migration.
+func TestEmailVerificationSourceUpgradeAndReplay(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	migrations = saved[:len(saved)-1]
+	path := filepath.Join(t.TempDir(), "before-source.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proved := createTestUserNamed(t, s, "proved")
+	unproved := createTestUserNamed(t, s, "unproved")
+	when := rowTime()
+	if _, err := s.db.Exec(`UPDATE users SET email_verified_at=? WHERE id=?`, when, proved.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	migrations = saved
+	s, err = New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func() {
+		t.Helper()
+		got, err := s.PrincipalByID(proved.ID)
+		if err != nil || got.EmailVerifiedAt == nil || !got.EmailVerifiedAt.Equal(when) {
+			t.Fatal("upgrade changed existing proof", err)
+		}
+		if source := suiteVerificationSource(t, s, proved.ID); source != "email" {
+			t.Fatalf("legacy independent source %q", source)
+		}
+		got, err = s.PrincipalByID(unproved.ID)
+		if err != nil || got.EmailVerifiedAt != nil || suiteVerificationSource(t, s, unproved.ID) != "" {
+			t.Fatal("upgrade granted new proof", err)
+		}
+	}
+	check()
+	migrate := migrateEmailVerificationSource
+	if s.postgres {
+		migrate = migrateEmailVerificationSourcePostgres
+	}
+	for range 2 {
+		if err := s.inTx(migrate); err != nil {
+			t.Fatal(err)
+		}
+		check()
+	}
+	if _, _, err := s.SetSuiteEmailDomains([]string{"suite.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	org := testOrg(t, s, "customer")
+	allocated := testOrgUser(t, org, "user")
+	allocated.Email = "sam@suite.example"
+	if err := changeSuiteTestEmail(org, allocated); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := org.SetMailboxAddress(allocated.ID, allocated.Email, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.inTx(migrate); err != nil {
+		t.Fatal(err)
+	}
+	if source := suiteVerificationSource(t, s, allocated.ID); source != "suite_allocation" {
+		t.Fatalf("replay changed allocation source %q", source)
 	}
 }

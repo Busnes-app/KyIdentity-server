@@ -26,8 +26,12 @@ func TestInstallerAccountsHaveVerifiedEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{p.Admin.Username, p.Everyday.Username} {
-		if u, err := s.GetUserByUsername(name); err != nil || u.EmailVerifiedAt == nil {
+		u, err := s.GetUserByUsername(name)
+		if err != nil || u.EmailVerifiedAt == nil {
 			t.Fatalf("installer account %s unverified: %v", name, err)
+		}
+		if source := suiteVerificationSource(t, s, u.ID); source != "installer" {
+			t.Fatalf("installer source %q", source)
 		}
 	}
 	if other := createTestUser(t, s); other.EmailVerifiedAt != nil {

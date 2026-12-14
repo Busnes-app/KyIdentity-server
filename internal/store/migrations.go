@@ -65,6 +65,7 @@ var migrations = []migration{
 	{version: 43, name: "require_two_step", up: migrateRequireTwoStep},
 	{version: 44, name: "hosted_session_ceiling", up: migrateHostedSessionCeiling},
 	{version: 45, name: "suite_email_verification", up: migrateSuiteEmailVerification, pgUp: migrateSuiteEmailVerificationPostgres},
+	{version: 46, name: "email_verification_source", up: migrateEmailVerificationSource, pgUp: migrateEmailVerificationSourcePostgres},
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {

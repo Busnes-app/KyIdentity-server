@@ -162,14 +162,20 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 	}
 	now := rowTime()
 	verified := u.EmailVerifiedAt
+	var source string
+	if err := tx.QueryRow(`SELECT email_verified_source FROM users WHERE org_id=? AND id=?`, org, userID).Scan(&source); err != nil {
+		return nil, false, err
+	}
 	if primaryAllocated && verified == nil {
 		verified = &now
-	} else if !primaryAllocated && old != "" && old != addr {
-		// A changed binding no longer matches the primary. Revoke conservatively,
-		// including independently verified primaries; SQL enforces the same rule.
+		source = "suite_allocation"
+	} else if source == "suite_allocation" && !primaryAllocated && old != "" && old != addr {
+		// The binding no longer proves this primary. Independent email or installer
+		// verification survives a binding change. SQL enforces the same rule.
 		verified = nil
+		source = ""
 	}
-	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, email_verified_at=?, updated_at=? WHERE org_id=? AND id=?`, addr, verified, now, org, userID); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET mailbox_address=?, email_verified_at=?, email_verified_source=?, updated_at=? WHERE org_id=? AND id=?`, addr, verified, source, now, org, userID); err != nil {
 		switch {
 		case strings.Contains(err.Error(), msgMailboxCustomerOnly):
 			return nil, false, ErrMailboxCustomerOnly

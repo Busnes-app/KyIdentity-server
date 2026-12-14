@@ -162,8 +162,9 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		// account stays disabled while the upstream says inactive or a local override holds.
 		res, err = tx.Exec(`UPDATE users SET pending=FALSE, password_change_required=FALSE,
  status=CASE WHEN ?='activation' THEN CASE WHEN source_connector_id IS NULL OR (source_active AND NOT locally_disabled) THEN 'active' ELSE 'disabled' END ELSE status END,
- email_verified_at=CASE WHEN email_verified_at IS NOT NULL THEN email_verified_at WHEN ?='email' THEN ? END, updated_at=?
- WHERE id=? AND NOT hosted_passkey AND NOT hosted_guided AND ((?='activation' AND pending) OR (?='reset' AND status='active' AND NOT pending)) AND `+orgActiveSQL("users")+``, kind, delivery, now, now, userID, kind, kind)
+ email_verified_at=CASE WHEN email_verified_at IS NOT NULL THEN email_verified_at WHEN ?='email' THEN ? END,
+ email_verified_source=CASE WHEN ?='email' THEN 'email' ELSE email_verified_source END, updated_at=?
+ WHERE id=? AND NOT hosted_passkey AND NOT hosted_guided AND ((?='activation' AND pending) OR (?='reset' AND status='active' AND NOT pending)) AND `+orgActiveSQL("users")+``, kind, delivery, now, delivery, now, userID, kind, kind)
 		if errors.Is(staffOrgError(err), ErrSeatLimit) {
 			return ErrNotFound // the seat-cap backstop at activation reads as an expired link
 		}

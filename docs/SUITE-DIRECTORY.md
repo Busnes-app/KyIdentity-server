@@ -413,8 +413,9 @@ Moving the mailbox binding or changing the primary address clears the allocation
 proof; a freshly allocated owner gets fresh proof. Comparisons use strict ASCII-local
 mailbox normalization, not Unicode case folding.
 Database triggers revoke proof even when an older replica changes the primary or moves
-a binding away from it; a binding move conservatively revokes any mismatching primary's
-proof. Platform idempotent member re-adds never repair a missing verification.
+a binding away from it. Verification records its source: emailed proof, installer-owned
+proof or suite allocation. Binding moves revoke only allocation-derived proof; independent
+email and installer proof survive. A primary-address change revokes every source. Platform idempotent member re-adds never repair a missing verification.
 Operators can repair pre-policy suite-primary rows through an audited, stepped-up
 `PUT /api/admin/users/{id}/mailbox-address` with the existing mailbox value after
 upgrading. No database flag edit or global backfill is needed.
