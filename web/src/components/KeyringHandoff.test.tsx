@@ -3,10 +3,10 @@ import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, fetchCSRF } from '../api';
-import { cancelHandoff, completeHandoff, finishHandoff, loadHandoff, provisionApp } from '../keyringAPI';
+import { cancelHandoff, completeHandoff, explainMissing, finishHandoff, loadHandoff, provisionApp, TRANSFER_NOT_APPROVED } from '../keyringAPI';
 import { CodeNotVerified } from './CodeNotVerified';
 import { buildHandoffErrorURL } from '../keyringCrypto';
-import { claimApproved, HandoffRecovery, NativeFallback, NativeReady, NOT_APPROVED, TransferRequest } from './KeyringHandoff';
+import { HandoffRecovery, NativeFallback, NativeReady, TransferRequest } from './KeyringHandoff';
 
 const done = { redirect_uri: 'https://app.example.test/callback', code: 'code-1', state: 'st' };
 
@@ -179,11 +179,11 @@ describe('approve from another trusted browser', () => {
     expect(html.indexOf('KYT2.code')).toBeLessThan(html.indexOf('Finish unlocking'));
   });
 
-  it('a claim before approval or after expiry says so in plain words', async () => {
-    await expect(claimApproved(() => Promise.reject(new ApiError(404, { error: 'This keyring item is unavailable.' }))))
-      .rejects.toThrow(NOT_APPROVED);
+  it('a transfer 404 says what to do in plain words; other errors pass through', async () => {
+    await expect(explainMissing(Promise.reject(new ApiError(404, { error: 'This keyring item is unavailable.' })), TRANSFER_NOT_APPROVED))
+      .rejects.toThrow(TRANSFER_NOT_APPROVED);
     const denied = new ApiError(403, { error: 'denied' });
-    await expect(claimApproved(() => Promise.reject(denied))).rejects.toBe(denied);
-    await expect(claimApproved(() => Promise.resolve('sealed'))).resolves.toBe('sealed');
+    await expect(explainMissing(Promise.reject(denied), TRANSFER_NOT_APPROVED)).rejects.toBe(denied);
+    await expect(explainMissing(Promise.resolve('sealed'), TRANSFER_NOT_APPROVED)).resolves.toBe('sealed');
   });
 });

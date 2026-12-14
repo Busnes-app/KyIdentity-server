@@ -11,7 +11,7 @@ import type { PendingTransfer, RingContext } from '../keyringCrypto';
 import { createKeyringDevice, findKeyringDevice, forgetKeyringDevice } from '../keyringDevice';
 import { getKeyringPasskey, keyringPRFAvailable } from '../keyringPRF';
 import {
-  cancelHandoff, claimTransfer, completeHandoff, credentialBytes, fetchWrapper,
+  cancelHandoff, claimTransfer, explainMissing, TRANSFER_NOT_APPROVED, completeHandoff, credentialBytes, fetchWrapper,
   finishHandoff, loadHandoff, provisionApp, restartURL, ringPaths, saveAppKey, writeRing,
 } from '../keyringAPI';
 import type { KeyringHandoffCompletion, KeyringHandoffDetails, WrapperInfo } from '../keyringAPI';
@@ -20,18 +20,6 @@ import { AuthFrame } from './AuthFrame';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 import { CodeNotVerified } from './CodeNotVerified';
-
-export const NOT_APPROVED = 'This code has not been approved yet. Approve it on your trusted browser, then choose Finish unlocking. If more than 5 minutes have passed, cancel and start again.';
-
-/** Claims an approved transfer. The server answers 404 until the other browser approves, and after the request expires. */
-export async function claimApproved<T>(claim: () => Promise<T>): Promise<T> {
-  try {
-    return await claim();
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) throw new Error(NOT_APPROVED);
-    throw err;
-  }
-}
 
 /** The pending new-browser request: instructions, the code on its own full-width line, then the actions. */
 export function TransferRequest({ code, busy, onFinish, onCancel }: { code: string; busy: boolean; onFinish: () => void; onCancel: () => void }) {
@@ -566,7 +554,7 @@ export function KeyringHandoff({ user }: { user: User }) {
     const active = pendingTransfer;
     void run(async () => {
       const context = ringContextFrom(details);
-      const response = await claimApproved(() => claimTransfer(active.id));
+      const response = await explainMissing(claimTransfer(active.id), TRANSFER_NOT_APPROVED);
       let root: Uint8Array<ArrayBuffer>;
       try {
         root = await openTransfer(context, active, response);
