@@ -8,7 +8,7 @@ import {
 import type { PendingTransfer, RingContext } from '../keyringCrypto';
 import { createKeyringDevice, findKeyringDevice, forgetKeyringDevice } from '../keyringDevice';
 import { getKeyringPasskey, keyringPRFAvailable, newKeyringPasskey } from '../keyringPRF';
-import { claimTransfer, credentialBytes, fetchWrapper, loadRing, readTransfer, ringPaths, writeRing } from '../keyringAPI';
+import { claimTransfer, credentialBytes, explainMissing, fetchWrapper, loadRing, readTransfer, ringPaths, TRANSFER_CODE_UNUSABLE, writeRing } from '../keyringAPI';
 import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
@@ -256,7 +256,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
     if (!active) return;
     const approval = parseTransferCode(approvalCode);
     try {
-      const request = await readTransfer(approval.id);
+      const request = await explainMissing(readTransfer(approval.id), TRANSFER_CODE_UNUSABLE);
       const response = await approveTransfer(context, approval, request, active);
       const path = ringPaths.transfer(approval.id) + '/approve';
       const sessionDetail = request.user_agent || request.ip_address

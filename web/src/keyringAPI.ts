@@ -1,5 +1,5 @@
 import { xwingMarker, xwingPacketBytes, xwingPublicKeyBytes } from './pqCrypto';
-import { apiJson, apiRequest, isRecord } from './api';
+import { ApiError, apiJson, apiRequest, isRecord } from './api';
 import { buildHandoffErrorURL, decodeKeyringBytes, handoffKeyLength, isKeyringID } from './keyringCrypto';
 import type { RingContext } from './keyringCrypto';
 
@@ -250,3 +250,16 @@ export function writeRing(path: string, method: 'POST' | 'PUT' | 'DELETE', body?
     headers: capability ? { 'X-Ky-Keyring-Device': capability } : undefined,
   });
 }
+
+/** Replaces a transfer's bare 404 ("This keyring item is unavailable.") with what the user should do. */
+export async function explainMissing<T>(work: Promise<T>, message: string): Promise<T> {
+  try {
+    return await work;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) throw new Error(message);
+    throw err;
+  }
+}
+
+export const TRANSFER_NOT_APPROVED = 'This code has not been approved yet. Approve it on your trusted browser, then choose Finish unlocking. If more than 5 minutes have passed, cancel and start again.';
+export const TRANSFER_CODE_UNUSABLE = 'This code has expired, was already used, or was copied incorrectly. On the new browser, cancel the request and start again, then approve the new code within 5 minutes.';
