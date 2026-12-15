@@ -35,6 +35,7 @@ import { LegalFooter } from './components/LegalFooter';
 import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
+import { TransferPrompt } from './components/TransferPrompt';
 import { RefreshCw } from 'lucide-react';
 
 /** An export-only session sees its export screen on every path but the keyring handoff,
@@ -49,6 +50,7 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [activeTab, setTab] = useState(() => tabFromHash(window.location.hash));
   const [groupUser, setGroupUser] = useState<User | null>(null);
+  const [waitingBrowsers, setWaitingBrowsers] = useState(0);
   const [logoutFailed, setLogoutFailed] = useState(false);
   // The org staff work in (multi-tenant); '' when there is none to choose, null until known.
   const [staffOrg, setStaffOrgState] = useState<string | null>(null);
@@ -181,7 +183,7 @@ export const App: React.FC = () => {
         )}
 
         {activeTab.startsWith('settings/') && (
-          <Settings section={activeTab.slice(9) as SettingsSection} user={currentUser} onUserUpdate={checkSession} />
+          <Settings section={activeTab.slice(9) as SettingsSection} user={currentUser} onUserUpdate={checkSession} waitingBrowsers={waitingBrowsers} />
         )}
 
         {canAdminister(currentUser.access) && (
@@ -208,6 +210,8 @@ export const App: React.FC = () => {
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />
         <LegalFooter />
+        {(currentUser.keyringEligible ?? currentUser.role === 'user') &&
+          <TransferPrompt userID={currentUser.id} onReview={() => setActiveTab('settings/keyring')} onBadge={setWaitingBrowsers} />}
       </main>
     </div>
   );

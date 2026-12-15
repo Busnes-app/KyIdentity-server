@@ -117,7 +117,7 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 			rowCount(t, s, `SELECT count(*) FROM keyring_app_keys WHERE key_version=1`))
 	}
 	before := snapshot()
-	transfer := KeyringTransferRequest{RecipientKey: strings.Repeat("A", 1622), RequestMAC: strings.Repeat("B", 43)}
+	transfer := KeyringTransferRequest{RecipientKey: strings.Repeat("A", 1622), Commit: strings.Repeat("B", 43)}
 	extra := keyringTestWrapper("prf")
 	extra.CredentialID = "other"
 	for name, run := range map[string]func(KeyringGrant) error{
@@ -137,15 +137,29 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 			_, err := o.RequestKeyringTransfer(p, version, uuid.NewString(), transfer, nil)
 			return err
 		},
-		"KeyringTransfer": func(KeyringGrant) error { _, err := o.KeyringTransfer(p, uuid.NewString()); return err },
+		"KeyringTransfers":      func(KeyringGrant) error { _, err := o.KeyringTransfers(p, device.DeviceHash); return err },
+		"KeyringTransferStatus": func(KeyringGrant) error { _, err := o.KeyringTransferStatus(p, uuid.NewString()); return err },
+		"SetKeyringTransferNonce": func(KeyringGrant) error {
+			return o.SetKeyringTransferNonce(p, uuid.NewString(), device.DeviceHash, strings.Repeat("N", 43), nil)
+		},
+		"RevealKeyringTransfer": func(KeyringGrant) error {
+			return o.RevealKeyringTransfer(p, uuid.NewString(), strings.Repeat("N", 43), nil)
+		},
+		"KeyringTransferReveal": func(KeyringGrant) error {
+			_, err := o.KeyringTransferReveal(p, uuid.NewString(), device.DeviceHash)
+			return err
+		},
 		"ApproveKeyringTransfer": func(g KeyringGrant) error {
-			return o.ApproveKeyringTransfer(p, uuid.NewString(), device.ID, device.DeviceHash, KeyringTransferResponse{}, g, nil)
+			return o.ApproveKeyringTransfer(p, uuid.NewString(), device.DeviceHash, strings.Repeat("C", 1559), g, nil)
 		},
 		"ClaimKeyringTransfer": func(KeyringGrant) error {
 			_, err := o.ClaimKeyringTransfer(p, uuid.NewString(), nil)
 			return err
 		},
-		"CancelKeyringTransfer": func(KeyringGrant) error { return o.CancelKeyringTransfer(p, uuid.NewString(), nil) },
+		"EndKeyringTransfer": func(KeyringGrant) error {
+			_, err := o.EndKeyringTransfer(p, uuid.NewString(), device.DeviceHash, nil)
+			return err
+		},
 		// Without a trusted device, the fallback must not spend an export-only grant.
 		"KeyringDeliveryEvidence": func(g KeyringGrant) error {
 			ok, err := o.KeyringDeliveryEvidence(p, "", &g)

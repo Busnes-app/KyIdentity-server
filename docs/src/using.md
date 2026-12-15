@@ -21,9 +21,13 @@ Calendar access and the `kycalendar.admin` role, you can set up your keyring
 on the handoff page and return to **Settings → Suite keyring** to manage it.
 The same Emergency Kit recovers your Calendar signing key access.
 
-To link a new browser, sign in there and choose **Get approval code** in the
-keyring. Enter that code on a trusted browser, confirm your identity, then
-choose **Finish linking** on the new browser. If every trusted browser is lost,
+To link a new browser, sign in there and choose **Ask another browser** in the
+keyring, then keep that tab open. On a browser your keyring already trusts, open
+the account page and sign in: a prompt appears, or open **Settings → Suite
+keyring** and choose **Review** on the request. Both browsers show the same
+six-digit number. If they match, choose **Approve** and confirm your identity;
+if not, choose **Deny**. Approve only a browser you are holding and just asked to
+unlock. A trusted browser can review three requests in ten minutes. If every trusted browser is lost,
 sign in and choose **Use an Emergency Kit**. A compatible WebAuthn PRF passkey
 can also unlock the keyring if one was registered beforehand.
 

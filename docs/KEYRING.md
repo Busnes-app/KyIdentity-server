@@ -10,7 +10,7 @@ unlock method or the Emergency Kit.
 The threat model covers server-side data disclosure, account-only access to
 encrypted data, cross-tenant/app access and a relay substituting transfer keys.
 Trust the KyIdentity HTTPS origin and the client code it serves, the unlocked
-devices and the channel used to convey the transfer code. An operator who can
+devices and the user's comparison of the six-digit transfer number. An operator who can
 change the served JavaScript or compromise an unlocked device can steal client
 keys. A relay can deny service or replay old database state. Revocation stops
 subsequent server fetches and does not recall locally copied keys or rotate the SRK.
@@ -47,7 +47,7 @@ data is the UTF-8 encoding of the compact JSON array below (ECMAScript
   sent on `POST /api/user/keyring/handoff/{id}/complete` and `.../provision-app`. In combination with the
   correct user session it grants delivery of ciphertext, authorizes the `provision-app` insert of an app's
   first key, and lets the server set `delivered` in the ID token's `keyring_handoff` claim (hosted only).
-  It never reads or writes the device secret. A KYT2 claim is not delivery evidence, because it is not bound
+  It never reads or writes the device secret. A transfer claim is not delivery evidence, because it is not bound
   to the handoff.
 - Hosted `provision-app` accepts only `key_version: 1` for an initial key. Any other version returns
   `400 Bad Request`. A valid initial-key request for an existing or revoked slot returns `409 Conflict`.
@@ -66,33 +66,93 @@ data is the UTF-8 encoding of the compact JSON array below (ECMAScript
 ## Approve a new device
 
 Both browsers must have independent live sessions for the same account. New transfers
-use **KYT2**, HPKE base X-Wing (KEM `0x647A`, HKDF-SHA256, AES-256-GCM) from
-`ky-primitives/xwing`, compiled through `cmd/pqwasm`. There is no classical fallback
-for a KYT2 transfer. Reload both browsers after upgrading. Migration 19 drops the
-five-minute pending/approved P-256 transfers and replaces only that temporary table;
-existing SRK wrappers, app envelopes, device capabilities and Emergency Kits stay valid.
+use **KYT3** (design: `docs/superpowers/specs/2026-12-15-short-keyring-transfer-design.md`):
+the new browser N and a trusted browser A each show six digits, the user checks they
+match and taps Approve on A. Nothing is typed or copied. The SRK still travels by HPKE
+base X-Wing (KEM `0x647A`, HKDF-SHA256, AES-256-GCM) from `ky-primitives/xwing`,
+compiled through `cmd/pqwasm`, with no classical fallback. Migration 50 replaces the
+five-minute transfer table, dropping pending KYT2 requests; existing SRK wrappers, app
+envelopes, device capabilities and Emergency Kits stay valid. KYT3 never accepts a KYT2
+code, `request_mac` or a KYT2-shaped response. Both browsers must reload after upgrading.
 
-The recipient generates an ephemeral X-Wing pair (32-byte private seed, 1216-byte
-public key), a random request UUID and a 256-bit random approval secret. Define `T`
-as the UTF-8 compact JSON array:
-`["ky-keyring/1","transfer-xwing/2",issuer,org_id,user_id,keyring_version,transfer_id,recipient_key]`.
-Send the canonical base64url public key and `HMAC-SHA256(approval_secret, T)`.
-Convey `KYT2.<transfer_id>.<approval_secret>` over an independent trusted channel.
-Neither the secret nor the private seed goes to the server.
+**Wire.** `T` is the UTF-8 compact JSON array
+`["ky-keyring/1","transfer-sas/3",issuer,org_id,user_id,keyring_version,transfer_id,recipient_key]`.
+Each browser builds the account fields from its own session and keyring state, never
+from a transfer response. `n_N`, `n_A` and `commit` are exactly 32 bytes in canonical
+unpadded base64url; hashes and HPKE use the raw bytes. The server and both browsers
+refuse wrong lengths, noncanonical encodings and unknown fields. With `||` as
+concatenation and `0x00` a single zero byte:
 
-The trusted browser verifies the MAC before sealing the 32-byte SRK to that public
-key. HPKE info is `UTF8("kyidentity/keyring-transfer/2") || 0x00 || T || 0x00 || approval_secret`
-(the final secret is **32 raw bytes**); HPKE AAD is `T`. Including the secret in the
-HPKE key schedule retains the out-of-band protection even if the KEM secret were
-exposed. The issuer, tenant, subject, ring and transfer ID prevent cross-context replay.
-The response is `{sender_key: "xwing:1", sealed: base64url(packet)}`; `sender_key`
-is a format marker, not a key. `packet` is the shared helper's versioned format:
-`0x01 || enc[1120] || ciphertext[32] || tag[16]` (1169 bytes, 1559 base64url characters).
-The requester validates the marker, consumes the response once, opens it, and
-registers its locally wrapped SRK. Cancel, expiry, lost claim, reload or failed
-opening requires a fresh transfer. Ephemeral seeds and approval secrets stay in
-memory and are wiped on completion/cancel/unmount; Go/browser memory reclamation
-cannot promise erasure of every copy.
+- `commit = SHA-256("kyidentity/keyring-transfer/3/commit" || 0x00 || T || 0x00 || n_N)`.
+- `h = SHA-256("kyidentity/keyring-transfer/3/sas" || 0x00 || T || 0x00 || n_N || n_A)`. Read `h`
+  as big-endian 32-bit words; the first word below 4,294,000,000 gives `SAS = w mod 10^6`,
+  shown zero-padded as `000 042`. No such word aborts.
+- HPKE info is `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A`; AAD is `T`.
+  The response is `{sender_key: "xwing:1", sealed}` in the shared 1169-byte packet format.
+
+**Ceremony.**
+
+1. N generates an X-Wing pair, a request UUID and `n_N`, sends `recipient_key` and
+   `commit`, and pins `T`, `commit` and `n_N`.
+2. A lists pending requests (device capability required) and the user picks one. A pins
+   `(transfer_id, recipient_key, commit, T)`, reserves a ceremony, then sends its fresh `n_A`.
+   The server binds the transfer to that session and device.
+3. N pins the first `n_A` it sees, then reveals `n_N`. A later, different `n_A` ends N's request.
+4. Only the bound approver reads `n_N` (alone), and A refuses it unless it opens the
+   pinned commitment. Both browsers then show the SAS.
+5. Approve needs a step-up grant and the bound device; A seals only to its pinned
+   values. N claims the packet once and opens it. Deny ends the request.
+
+**States.** `pending -> nonce_set -> revealed -> approved -> claimed`. Each move is a
+conditional update on the current state in one transaction with its audit, so the
+first writer wins and every later write gets 409.
+
+| Move | Who | From |
+| --- | --- | --- |
+| nonce | any trusted device of another session, then bound | `pending` |
+| reveal | requesting session | `nonce_set` |
+| approve | bound approver session and device, with step-up | `revealed` |
+| claim | requesting session; deletes the row | `approved` |
+| deny | any trusted device of another session | `pending` |
+| deny | bound approver session and device | `nonce_set`, `revealed` |
+| cancel | requesting session | `pending`, `nonce_set`, `revealed` |
+| expire | server, five minutes after creation; wipes any packet | every live state |
+
+`denied`, `cancelled` and `expired` leave a tombstone with only the ID, state, expiry
+and ownership (org, user, requesting session, approver) until the original expiry. Ending
+a transfer wipes its key, commitment, nonces and packet. N reads a tombstone as "Denied
+on your other browser" or "This request expired"; a missing row reads "This request
+ended", never "denied". Revoking the approving device or signing out either session
+deletes the transfer.
+
+**Bound.** A pins the commitment before sending `n_A`, and N pins `n_A` before revealing
+`n_N`, so a relay substituting keys on both legs gets matching numbers with probability
+10^-6 per completed nonce ceremony. To keep retries visible and rare:
+
+- After A sends `n_A`, any abort, changed field, failed commitment, disappearance or
+  denied mismatch shows a persistent warning on A until dismissed: "That request ended
+  unexpectedly. If you didn't cancel it, someone may be interfering. Start again from
+  the new browser."
+- Each trusted browser allows three nonce ceremonies per account in ten minutes, then
+  refuses for ten minutes from the third. IndexedDB (`kyidentity-keyring-approvals`,
+  keyed by device and account) holds the count, cooldown and warning for every tab; the
+  reservation is one readwrite transaction before `n_A` is sent, so an ambiguous send
+  still counts. Time is `Date.now()`, never earlier than the last reading stored.
+- The server allows one live request per session, four per account, and ten creations
+  an hour per account in the durable `keyring_transfer_ledger` shared by all replicas.
+
+**Approval popup.** A visible, signed-in page on a trusted browser polls the same list:
+one tab per device and account holds a Web Lock and polls every 5 s ±20%, backing off on
+errors and stopping when hidden or refused. It opens at most one dialog per device and
+account every ten minutes, "A new browser is asking to unlock your keyring.", with
+**Review** (opens Settings → Suite keyring, where the user picks) and **Not you? Deny**,
+neither focused. Later requests show as a badge on that tab. The popup never sends a
+nonce or counts as a ceremony, and closing it dismisses its requests in every tab until
+they expire. N tells the user to open the identity product on the other browser and sign
+in. There is no phone notification.
+
+N's X-Wing seed and `n_N` stay in memory and are wiped on completion, cancel or unmount;
+Go/browser memory reclamation cannot promise erasure of every copy.
 
 ## HTTP
 
@@ -113,11 +173,15 @@ unknown fields, trailing documents and bodies over 4 KiB.
 | PUT /recovery | * `keyring_version`, `previous_id`, replacement recovery `wrapper` with a fresh ID. Returns 204. |
 | GET /apps/{client} | Current `key_version` and `sealed` for an app the account can access |
 | PUT /apps/{client} | * `keyring_version`, next `key_version`, `sealed`. Creation starts at 1. An empty string revokes an existing key. Returns 204. |
-| POST /transfers | `keyring_version`, `id`, `recipient_key`, `request_mac`. Returns `expires_at` (Unix seconds) |
-| GET /transfers/{id} | On a different session, the pending `recipient_key`, `request_mac` and the requesting session's `user_agent`, `ip_address` and `signed_in_at`, shown before approval |
-| PUT /transfers/{id}/approve | * `sender_key`, `sealed`, `device_id` plus that device's capability. Returns 204. |
-| POST /transfers/{id}/claim | The original session consumes approval and receives `sender_key`, `sealed` |
-| DELETE /transfers/{id} | The original session cancels the transfer and receives 204 |
+| POST /transfers | `keyring_version`, `id`, `recipient_key`, `commit`. Returns `expires_at` (Unix seconds) |
+| GET /transfers | Device capability. `transfers`: other sessions' pending `id`, `recipient_key`, `commit`, `signed_in_at`, `expires_at` |
+| GET /transfers/{id} | Requesting session: `state`, plus `n_a` once set |
+| PUT /transfers/{id}/nonce | Device capability, `n_a`. Binds the approver. Returns 204. |
+| POST /transfers/{id}/reveal | Requesting session, `n_n`. Returns 204. |
+| GET /transfers/{id}/reveal | Bound approver and device: `n_n` alone; 409 until revealed |
+| PUT /transfers/{id}/approve | * Bound approver and device: `sender_key`, `sealed`. Returns 204. |
+| POST /transfers/{id}/claim | Requesting session consumes the approval and receives `sender_key`, `sealed` |
+| DELETE /transfers/{id} | Requesting session cancels; another session denies with a device capability. Returns 204. |
 | GET /handoff/{id} | Browser-bound completed authorization interaction details, keyring metadata and current app envelope |
 | POST /handoff/{id}/complete | Atomically consumes the handoff interaction and mints a fresh OAuth `code`, `redirect_uri` and `state` |
 | DELETE /handoff/{id} | Cancels the handoff interaction and returns `redirect_uri` and `state` |
@@ -186,7 +250,7 @@ to the app or plaintext keys to the server.
    (ten-minute TTL).
 3. On a trusted browser whose local device wrapper and active app subkey exist,
    `/keyring-handoff` unwraps the SRK and target app subkey automatically with
-   no extra click. Otherwise it offers inline unlock (passkey PRF, `KYT2`
+   no extra click. Otherwise it offers inline unlock (passkey PRF, KYT3
    approval from another browser, or `KYR1` Emergency Kit), first-time keyring
    setup, first-time app key provisioning, or continuing without an encryption
    key.
@@ -255,8 +319,8 @@ Missing, unreleased or expired items return 404. Denied access and missing or
 spent grants return 403. Conflicts and count limits return 409. Excessive
 request rates return 429. The limits are 16 device/PRF wrappers,
 one recovery wrapper, 128 app slots (including revoked versions), and four
-pending or approved transfers per account with at most one per requesting
-session. Transfers expire after five minutes. Revoking an approving device
+live transfers per account with at most one per requesting session; an eleventh
+transfer creation in an hour returns 429. Transfers expire after five minutes. Revoking an approving device
 also cancels its unclaimed approvals. Bearer-token reads are limited to member accounts. Staff have no keyring access.
 
 Disablement ends access and drops transfers. Permanent deletion or erasure purges

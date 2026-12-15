@@ -225,12 +225,16 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		t.Fatal(err)
 	}
 	id := uuid.NewString()
-	req := KeyringTransferRequest{RecipientKey: strings.Repeat("A", 1622), RequestMAC: strings.Repeat("B", 43)}
-	if _, err := o.RequestKeyringTransfer(recipient, version, id, req, nil); err != nil {
+	if _, err := o.RequestKeyringTransfer(recipient, version, id, testTransferRequest, nil); err != nil {
 		t.Fatal(err)
 	}
-	reply := KeyringTransferResponse{SenderKey: "xwing:1", Sealed: strings.Repeat("C", 1559)}
-	if err := o.ApproveKeyringTransfer(sender, id, device.ID, device.DeviceHash, reply, keyringTestGrant(t, s, sender, "approve"), nil); err != nil {
+	if err := o.SetKeyringTransferNonce(sender, id, device.DeviceHash, testApproverNonce, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RevealKeyringTransfer(recipient, id, testRequesterNonce, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.ApproveKeyringTransfer(sender, id, device.DeviceHash, testTransferPacket, keyringTestGrant(t, s, sender, "approve"), nil); err != nil {
 		t.Fatal(err)
 	}
 }

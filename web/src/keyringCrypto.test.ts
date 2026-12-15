@@ -4,10 +4,10 @@ import wireFixture from '../../internal/api/testdata/keyring_xwing.json';
 import { loadPQ, xwingMarker, xwingPacketBytes } from './pqCrypto';
 import { describe, expect, it } from 'vitest';
 import {
-  approveTransfer, buildHandoffErrorURL, buildHandoffRedirectURL, decodeKeyringBytes,
+  buildHandoffErrorURL, buildHandoffRedirectURL, decodeKeyringBytes,
   encodeKeyringBytes, formatRecoveryKey, importKeyringSecret, newHandoffPair,
-  newKeyringSecret, newTransfer, newWrappedAppKey, openHandoffKey, openTransfer,
-  parseRecoveryKey, parseTransferCode, sealHandoffKey, transferCode, unwrapAppKey,
+  newKeyringSecret, newWrappedAppKey, openHandoffKey,
+  parseRecoveryKey, sealHandoffKey, unwrapAppKey,
   unwrapRoot, wrapRoot,
 } from './keyringCrypto';
 import type { HandoffBinding, RingContext, WrapperBinding } from './keyringCrypto';
@@ -76,28 +76,6 @@ describe('Suite keyring wire v1', () => {
     await expect(unwrapAppKey({ ...app, version: 2 }, root, issued.sealed)).rejects.toThrow();
     await expect(unwrapAppKey({ ...app, client: 'app-b' }, root, issued.sealed)).rejects.toThrow();
     await expect(unwrapAppKey(app, issued.subkey, issued.sealed)).rejects.toThrow();
-  });
-
-  it('authenticates recipient and sender keys, approval code, ring and ciphertext', async () => {
-    const root = newKeyringSecret();
-    const receiving = await newTransfer(context);
-    const unrelated = await newTransfer(context);
-    expect(receiving.privateKey).toHaveLength(32);
-    expect(decodeKeyringBytes(receiving.request.recipient_key, 1216)).toHaveLength(1216);
-    expect(transferCode(receiving)).toMatch(/^KYT2\./);
-    const code = parseTransferCode(transferCode(receiving));
-    const response = await approveTransfer(context, code, receiving.request, root);
-    expect(await openTransfer(context, receiving, response)).toEqual(root);
-    await expect(approveTransfer(context, code, { ...receiving.request, recipient_key: unrelated.request.recipient_key }, root)).rejects.toThrow();
-    await expect(approveTransfer(context, { ...code, secret: unrelated.secret }, receiving.request, root)).rejects.toThrow();
-    await expect(approveTransfer({ ...context, org_id: 'other' }, code, receiving.request, root)).rejects.toThrow();
-    await expect(openTransfer(context, unrelated, response)).rejects.toThrow();
-    await expect(openTransfer({ ...context, org_id: 'other' }, receiving, response)).rejects.toThrow();
-    await expect(openTransfer(context, { ...receiving, secret: unrelated.secret }, response)).rejects.toThrow();
-    await expect(approveTransfer(context, code, { ...receiving.request, recipient_key: receiving.request.recipient_key.slice(1) }, root)).rejects.toThrow();
-    expect(() => parseTransferCode(transferCode(receiving).replace('KYT2', 'KYT1'))).toThrow();
-    await expect(openTransfer(context, receiving, { ...response, sealed: tamper(response.sealed) })).rejects.toThrow();
-    await expect(openTransfer(context, receiving, { ...response, sender_key: unrelated.request.recipient_key })).rejects.toThrow();
   });
 
   it('seals and opens cross-origin OIDC app subkeys bound to code, client, redirect URI and keys', async () => {
@@ -224,8 +202,7 @@ describe('X-Wing compatibility and rollout', () => {
 
   it('opens browser and Go wire fixtures with the product binding', async () => {
     const v = wireFixture;
-    const pending = { id: v.id, secret: decodeKeyringBytes(v.secret, 32), privateKey: decodeKeyringBytes(v.seed, 32), request: { recipient_key: v.recipient, request_mac: '' } };
-    expect(await openTransfer(v.context, pending, v.transfer)).toEqual(decodeKeyringBytes(v.msg, 32));
+    const pending = { privateKey: decodeKeyringBytes(v.seed, 32) };
     expect(await openHandoffKey(v.handoff, pending.privateKey, v.payload)).toEqual(decodeKeyringBytes(v.msg, 32));
     expect(await openHandoffKey(v.handoff, pending.privateKey, v.go_payload)).toEqual(decodeKeyringBytes(v.msg, 32));
   });

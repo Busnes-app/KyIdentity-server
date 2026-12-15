@@ -129,22 +129,9 @@ export async function newDeviceCapability() {
   return { capability, device_hash: hex(new Uint8Array(digest)) };
 }
 
-type TransferRequest = { recipient_key: string; request_mac: string };
-type TransferResponse = { sender_key: string; sealed: string };
-export type PendingTransfer = {
-  id: string;
-  secret: Uint8Array<ArrayBuffer>;
-  privateKey: Uint8Array<ArrayBuffer>;
-  request: TransferRequest;
-};
-
 async function transferPair() {
   const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
   return { point: encodeKeyringBytes(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))), privateKey: pair.privateKey };
-}
-
-async function transferMAC(secret: Uint8Array<ArrayBuffer>) {
-  return crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
 async function transferMaterial(privateKey: CryptoKey, peer: string) {
@@ -162,63 +149,156 @@ export function isKeyringID(text: unknown): text is string {
   return typeof text === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(text);
 }
 
-export function parseTransferCode(code: string) {
-  const [prefix, id, secret, ...extra] = code.trim().split('.');
-  if (prefix !== 'KYT2' || !isKeyringID(id) || !secret || extra.length) throw new Error('Enter the full KYT2 approval code. Reload both browsers to upgrade an older code.');
-  return { id, secret: decodeKeyringBytes(secret, 32) };
+// KYT3 (docs/KEYRING.md "Approve a new device"): commit, nonce, reveal, then both
+// browsers show a six-digit number. Each browser builds T from its own account context
+// and pins every value the server relayed; nothing here reads a later server copy.
+
+export const transferNonceBytes = 32;
+const sasLimit = 4_294_000_000; // the largest multiple of 10^6 below 2^32
+
+/** Thrown when a pinned value changes or a check fails: the request ends for good. */
+export class TransferTampered extends Error {
+  constructor(message = 'That request ended unexpectedly.') {
+    super(message);
+  }
 }
 
-export async function newTransfer(context: RingContext): Promise<PendingTransfer> {
+export function transferTranscript(context: RingContext, id: string, recipient_key: string) {
+  return aad(context, 'transfer-sas/3', id, recipient_key);
+}
+
+function labelled(label: string, transcript: Uint8Array, ...nonces: Uint8Array[]) {
+  const parts = [utf8.encode(label), new Uint8Array([0]), transcript, new Uint8Array([0]), ...nonces];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+async function sha256(data: Uint8Array<ArrayBuffer>) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+}
+
+export async function transferCommit(transcript: Uint8Array, nN: Uint8Array) {
+  return encodeKeyringBytes(await sha256(labelled('kyidentity/keyring-transfer/3/commit', transcript, nN)));
+}
+
+/** The six digits both browsers show, or an error in the ~7e-30 case where no word fits. */
+export async function transferSAS(transcript: Uint8Array, nN: Uint8Array, nA: Uint8Array) {
+  const h = new DataView((await sha256(labelled('kyidentity/keyring-transfer/3/sas', transcript, nN, nA))).buffer);
+  for (let i = 0; i < 8; i += 1) {
+    const w = h.getUint32(4 * i);
+    if (w < sasLimit) return String(w % 1_000_000).padStart(6, '0');
+  }
+  throw new TransferTampered();
+}
+
+export const formatSAS = (sas: string) => sas.slice(0, 3) + ' ' + sas.slice(3);
+
+function transferInfo(transcript: Uint8Array, nN: Uint8Array, nA: Uint8Array) {
+  return labelled('kyidentity/keyring-transfer/3', transcript, nN, nA);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array) {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** The new browser's pinned request. Only the X-Wing seed and n_N are secret. */
+export type RequesterTransfer = {
+  id: string;
+  recipient_key: string;
+  commit: string;
+  transcript: Uint8Array;
+  nN: Uint8Array<ArrayBuffer>;
+  privateKey: Uint8Array<ArrayBuffer>;
+  nA?: Uint8Array<ArrayBuffer>;
+};
+
+export async function newTransferRequest(context: RingContext): Promise<RequesterTransfer> {
   const id = crypto.randomUUID();
-  const secret = newKeyringSecret();
   const { point, privateKey } = await newHandoffPair();
-  const mac = await crypto.subtle.sign('HMAC', await transferMAC(secret), aad(context, 'transfer-xwing/2', id, point));
-  return { id, secret, privateKey, request: { recipient_key: point, request_mac: encodeKeyringBytes(new Uint8Array(mac)) } };
+  const nN = newKeyringSecret();
+  const transcript = transferTranscript(context, id, point);
+  return { id, recipient_key: point, commit: await transferCommit(transcript, nN), transcript, nN, privateKey };
 }
 
-export function transferCode(pending: PendingTransfer) {
-  return ['KYT2', pending.id, encodeKeyringBytes(pending.secret)].join('.');
+/** Pins the first n_A. A different one later ends the request. */
+export function pinApproverNonce(pending: RequesterTransfer, nA: string) {
+  const bytes = decodeKeyringBytes(nA, transferNonceBytes);
+  if (pending.nA && !sameBytes(pending.nA, bytes)) throw new TransferTampered();
+  pending.nA ??= bytes;
+  return pending.nA;
 }
 
-// The approval secret is part of HPKE info, never sent to the relay. Even disclosure
-// of the KEM shared secret cannot reproduce the HPKE schedule without this secret.
-function transferInfo(context: RingContext, id: string, recipient: string, secret: Uint8Array) {
-  const publicAAD = aad(context, 'transfer-xwing/2', id, recipient);
-  const label = utf8.encode('kyidentity/keyring-transfer/2\0');
-  const info = new Uint8Array(label.length + publicAAD.length + 1 + secret.length);
-  info.set(label);
-  info.set(publicAAD, label.length);
-  info.set(secret, label.length + publicAAD.length + 1);
-  return { info, publicAAD };
+export function requesterSAS(pending: RequesterTransfer) {
+  if (!pending.nA) throw new TransferTampered();
+  return transferSAS(pending.transcript, pending.nN, pending.nA);
 }
 
-export async function approveTransfer(context: RingContext, code: ReturnType<typeof parseTransferCode>, request: TransferRequest,
-  root: Uint8Array<ArrayBuffer>): Promise<TransferResponse> {
-  const recipient = decodeKeyringBytes(request.recipient_key, xwingPublicKeyBytes);
-  const valid = await crypto.subtle.verify('HMAC', await transferMAC(code.secret), decodeKeyringBytes(request.request_mac, 32),
-    aad(context, 'transfer-xwing/2', code.id, request.recipient_key));
-  if (!valid) throw new Error('This approval code does not match the requesting device.');
-  const { info, publicAAD } = transferInfo(context, code.id, request.recipient_key, code.secret);
-  try {
-    return { sender_key: xwingMarker, sealed: encodeKeyringBytes(await sealXwing(recipient, info, publicAAD, root)) };
-  } finally {
-    info.fill(0);
-  }
-}
-
-export async function openTransfer(context: RingContext, pending: PendingTransfer, response: TransferResponse) {
+export async function openTransfer(pending: RequesterTransfer, response: { sender_key: string; sealed: string }) {
+  if (!pending.nA) throw new TransferTampered();
   if (response.sender_key !== xwingMarker) throw new Error('Unsupported transfer format. Reload both browsers.');
-  const { info, publicAAD } = transferInfo(context, pending.id, pending.request.recipient_key, pending.secret);
+  const info = transferInfo(pending.transcript, pending.nN, pending.nA);
   try {
-    return await openXwing(pending.privateKey, info, publicAAD, decodeKeyringBytes(response.sealed, xwingPacketBytes));
+    return await openXwing(pending.privateKey, info, pending.transcript, decodeKeyringBytes(response.sealed, xwingPacketBytes));
   } finally {
     info.fill(0);
   }
 }
 
-export function wipeTransfer(pending: PendingTransfer | null | undefined) {
-  pending?.secret.fill(0);
-  pending?.privateKey.fill(0);
+/** The trusted browser's pinned view of one listed request, and its own nonce. */
+export type ApproverTransfer = {
+  id: string;
+  recipient_key: string;
+  commit: string;
+  transcript: Uint8Array;
+  nA: Uint8Array<ArrayBuffer>;
+  nN?: Uint8Array<ArrayBuffer>;
+};
+
+/** Pins (id, recipient_key, commit, T) from the chosen list entry and makes n_A. */
+export function pinListedTransfer(context: RingContext, entry: { id: string; recipient_key: string; commit: string }): ApproverTransfer {
+  if (!isKeyringID(entry.id)) throw new TransferTampered();
+  decodeKeyringBytes(entry.recipient_key, xwingPublicKeyBytes);
+  decodeKeyringBytes(entry.commit, 32);
+  return {
+    id: entry.id, recipient_key: entry.recipient_key, commit: entry.commit,
+    transcript: transferTranscript(context, entry.id, entry.recipient_key), nA: newKeyringSecret(),
+  };
+}
+
+/** Accepts n_N only if it opens the pinned commitment, once. */
+export async function acceptReveal(approval: ApproverTransfer, nN: string) {
+  const bytes = decodeKeyringBytes(nN, transferNonceBytes);
+  if (await transferCommit(approval.transcript, bytes) !== approval.commit) throw new TransferTampered();
+  if (approval.nN && !sameBytes(approval.nN, bytes)) throw new TransferTampered();
+  approval.nN ??= bytes;
+}
+
+export function approverSAS(approval: ApproverTransfer) {
+  if (!approval.nN) throw new TransferTampered();
+  return transferSAS(approval.transcript, approval.nN, approval.nA);
+}
+
+/** Seals the SRK only to pinned values, after the user approved a matching number. */
+export async function sealTransfer(approval: ApproverTransfer, root: Uint8Array<ArrayBuffer>) {
+  if (!approval.nN) throw new TransferTampered();
+  const info = transferInfo(approval.transcript, approval.nN, approval.nA);
+  try {
+    const recipient = decodeKeyringBytes(approval.recipient_key, xwingPublicKeyBytes);
+    return { sender_key: xwingMarker, sealed: encodeKeyringBytes(await sealXwing(recipient, info, approval.transcript, root)) };
+  } finally {
+    info.fill(0);
+  }
+}
+
+export function wipeTransfer(transfer: { nN?: Uint8Array; nA?: Uint8Array; privateKey?: Uint8Array } | null | undefined) {
+  transfer?.nN?.fill(0);
+  transfer?.nA?.fill(0);
+  transfer?.privateKey?.fill(0);
 }
 
 export type HandoffBinding = {

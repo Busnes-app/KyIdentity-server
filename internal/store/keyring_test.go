@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -109,8 +108,7 @@ func TestKeyringAtomicWritesAndIsolation(t *testing.T) {
 		t.Fatalf("prior kit wrapper still served: %v", err)
 	}
 
-	req := KeyringTransferRequest{RecipientKey: strings.Repeat("A", 1622), RequestMAC: strings.Repeat("B", 43)}
-	if _, err := o.RequestKeyringTransfer(p, version, uuid.NewString(), req, nil); err != nil {
+	if _, err := o.RequestKeyringTransfer(p, version, uuid.NewString(), testTransferRequest, nil); err != nil {
 		t.Fatal(err)
 	}
 	u.Status = "disabled"
@@ -122,111 +120,6 @@ func TestKeyringAtomicWritesAndIsolation(t *testing.T) {
 	}
 	if countRows(t, s, `SELECT count(*) FROM keyring_transfers`) != 0 || countRows(t, s, `SELECT count(*) FROM keyring_wrappers`) != 2 {
 		t.Fatal("disablement must clear the transfer and preserve the durable wrappers")
-	}
-}
-
-func TestKeyringTransferSingleClaimExpiryRevocationAndRestore(t *testing.T) {
-	t.Parallel()
-	s, u := newStoreWithUser(t, "user")
-	o := s.DefaultOrg()
-	sender := keyringTestSession(t, s, u.ID)
-	receiver := keyringTestSession(t, s, u.ID)
-	version, device, recovery := uuid.NewString(), keyringTestWrapper("device"), keyringTestWrapper("recovery")
-	if err := o.InitializeKeyring(sender, version, device, recovery, keyringTestGrant(t, s, sender, "initialize"), nil); err != nil {
-		t.Fatal(err)
-	}
-	req := KeyringTransferRequest{RecipientKey: strings.Repeat("A", 1622), RequestMAC: strings.Repeat("B", 43)}
-	reply := KeyringTransferResponse{SenderKey: "xwing:1", Sealed: strings.Repeat("C", 1559)}
-	request := func() string {
-		t.Helper()
-		id := uuid.NewString()
-		if expiry, err := o.RequestKeyringTransfer(receiver, version, id, req, nil); err != nil || expiry <= time.Now().Unix() {
-			t.Fatalf("request: %d, %v", expiry, err)
-		}
-		return id
-	}
-	approve := func(id string) {
-		t.Helper()
-		grant := keyringTestGrant(t, s, sender, "approve "+id)
-		if err := o.ApproveKeyringTransfer(sender, id, device.ID, "", reply, grant, nil); !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("approval without device capability: %v", err)
-		}
-		if err := o.ApproveKeyringTransfer(sender, id, device.ID, device.DeviceHash, reply, grant, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	id := request()
-	if _, err := o.KeyringTransfer(receiver, id); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("same-session approval exposed request: %v", err)
-	}
-	if seen, err := o.KeyringTransfer(sender, id); err != nil || seen.KeyringTransferRequest != req || seen.SignedIn <= 0 {
-		t.Fatalf("approver must see the request and its session: %+v, %v", seen, err)
-	}
-	approve(id)
-	if _, err := o.ClaimKeyringTransfer(sender, id, nil); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("sender claimed recipient's packet: %v", err)
-	}
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for range 2 {
-		wg.Go(func() {
-			out, err := o.ClaimKeyringTransfer(receiver, id, nil)
-			if err == nil && out != reply {
-				err = errors.New("claim returned the wrong packet")
-			}
-			errs <- err
-		})
-	}
-	wg.Wait()
-	close(errs)
-	var claimed, absent int
-	for err := range errs {
-		switch {
-		case err == nil:
-			claimed++
-		case errors.Is(err, sql.ErrNoRows):
-			absent++
-		default:
-			t.Fatal(err)
-		}
-	}
-	if claimed != 1 || absent != 1 {
-		t.Fatalf("claim results: %d claimed, %d absent", claimed, absent)
-	}
-
-	id = request()
-	approve(id)
-	mustExec(t, s, `UPDATE keyring_transfers SET expires_at=1`)
-	if _, err := o.ClaimKeyringTransfer(receiver, id, nil); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("expired response returned: %v", err)
-	}
-	if err := s.DeleteExpiredKeyringTransfers(); err != nil || countRows(t, s, `SELECT count(*) FROM keyring_transfers`) != 0 {
-		t.Fatalf("expiry cleanup failed: %v", err)
-	}
-
-	id = request()
-	approve(id)
-	if err := o.RevokeKeyringWrapper(sender, device.ID, false, keyringTestGrant(t, s, sender, "revoke"), nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := o.ClaimKeyringTransfer(receiver, id, nil); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("revoked device approval survived: %v", err)
-	}
-	request()
-	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if countRows(t, s, `SELECT count(*) FROM keyring_transfers`) != 0 || countRows(t, s, `SELECT count(*) FROM keyring_wrappers`) != 1 {
-		t.Fatal("restore must delete requests and preserve the recovery wrapper")
-	}
-	if _, err := o.KeyringStatus(receiver); !errors.Is(err, ErrKeyringDenied) {
-		t.Fatalf("restored session retained keyring access: %v", err)
-	}
-	if err := o.DeleteUserWithSyncEvents(u.ID, nil); err != nil {
-		t.Fatal(err)
-	}
-	if countRows(t, s, `SELECT count(*) FROM keyrings`) != 0 || countRows(t, s, `SELECT count(*) FROM keyring_wrappers`) != 0 {
-		t.Fatal("user deletion retained keyring ciphertext")
 	}
 }
 
@@ -274,8 +167,8 @@ func TestHostedKeyringWritesNeedARealFactor(t *testing.T) {
 		{"POST /api/user/keyring/handoff/h/provision-app", func(g KeyringGrant) error {
 			return o.ProvisionKeyringAppKey(p, version, "notes", "sealed", &g, nil)
 		}},
-		{"POST /api/user/keyring/transfers/t/approve", func(g KeyringGrant) error {
-			return o.ApproveKeyringTransfer(p, "t", device.ID, device.DeviceHash, KeyringTransferResponse{}, g, nil)
+		{"PUT /api/user/keyring/transfers/t/approve", func(g KeyringGrant) error {
+			return o.ApproveKeyringTransfer(p, "t", device.DeviceHash, testTransferPacket, g, nil)
 		}},
 		{"POST /api/user/keyring/handoff/h/complete", func(g KeyringGrant) error {
 			if ok, err := o.KeyringDeliveryEvidence(p, "", &g); err != nil || !ok {

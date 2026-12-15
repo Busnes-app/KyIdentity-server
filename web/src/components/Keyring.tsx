@@ -1,19 +1,17 @@
-import { wipeTransfer } from '../keyringCrypto';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage } from '../api';
-import {
-  approveTransfer, formatRecoveryKey, importKeyringSecret, newKeyringSecret, newTransfer,
-  openTransfer, parseRecoveryKey, parseTransferCode, transferCode, unwrapRoot, wrapRoot,
-} from '../keyringCrypto';
-import type { PendingTransfer, RingContext } from '../keyringCrypto';
+import { formatRecoveryKey, importKeyringSecret, newKeyringSecret, parseRecoveryKey, unwrapRoot, wrapRoot } from '../keyringCrypto';
+import type { RingContext } from '../keyringCrypto';
 import { createKeyringDevice, findKeyringDevice, forgetKeyringDevice } from '../keyringDevice';
 import { getKeyringPasskey, keyringPRFAvailable, newKeyringPasskey } from '../keyringPRF';
-import { claimTransfer, credentialBytes, explainMissing, fetchWrapper, loadRing, readTransfer, ringPaths, TRANSFER_CODE_UNUSABLE, writeRing } from '../keyringAPI';
+import { credentialBytes, fetchWrapper, loadRing, ringPaths, writeRing } from '../keyringAPI';
 import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 import { CodeNotVerified } from './CodeNotVerified';
+import { TransferApproval } from './TransferApproval';
+import { TransferRequest, useTransferRequest } from './TransferRequest';
 
 type Kit = { kind: 'setup' | 'rotate'; code: string };
 type LocalDevice = Awaited<ReturnType<typeof findKeyringDevice>>;
@@ -36,10 +34,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
   const [local, setLocal] = useState<LocalDevice>();
   const [unlocked, setUnlocked] = useState(false);
   const root = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
-  const pending = useRef<PendingTransfer | undefined>(undefined);
-  const [code, setCode] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
-  const [approvalCode, setApprovalCode] = useState('');
   const [kit, setKit] = useState<Kit>();
   const [confirmation, setConfirmation] = useState('');
   const [revoke, setRevoke] = useState<WrapperInfo>();
@@ -103,8 +98,6 @@ export function Keyring({ userID, username }: { userID: string; username: string
       mounted.current = false;
       root.current?.fill(0);
       root.current = undefined;
-      wipeTransfer(pending.current);
-      pending.current = undefined;
     };
   }, [userID]);
 
@@ -220,84 +213,16 @@ export function Keyring({ userID, username }: { userID: string; username: string
     setNotice('Unlock method revoked.');
   }
 
-  function clearTransfer() {
-    wipeTransfer(pending.current);
-    pending.current = undefined;
-    setCode('');
-  }
-
-  async function startTransfer(context: RingContext) {
-    const draft = await newTransfer(context);
+  // A root key approved by another browser trusts this one, as an Emergency Kit does.
+  const transfer = useTransferRequest(async active => {
     try {
-      await writeRing(ringPaths.transfers, 'POST', { keyring_version: context.keyring_version, id: draft.id, ...draft.request });
-      if (!mounted.current) {
-        wipeTransfer(draft);
-        return;
-      }
-      pending.current = draft;
-      setCode(transferCode(draft));
-    } catch (err) {
-      wipeTransfer(draft);
-      throw err;
-    }
-  }
-
-  async function cancelTransfer() {
-    const draft = pending.current;
-    if (!draft) return;
-    await writeRing(ringPaths.transfer(draft.id), 'DELETE').catch(err => {
-      if (!noKeyringItem(err)) throw err;
-    });
-    clearTransfer();
-  }
-
-  async function approve(context: RingContext, device: NonNullable<LocalDevice>) {
-    const active = root.current;
-    if (!active) return;
-    const approval = parseTransferCode(approvalCode);
-    try {
-      const request = await explainMissing(readTransfer(approval.id), TRANSFER_CODE_UNUSABLE);
-      const response = await approveTransfer(context, approval, request, active);
-      const path = ringPaths.transfer(approval.id) + '/approve';
-      const sessionDetail = request.user_agent || request.ip_address
-        ? `Requested by ${request.user_agent || 'browser session'}${request.ip_address ? ` at ${request.ip_address}` : ''}, signed in `
-        : 'Session signed in ';
-      const grant = await requestGrant('Approve only a browser you are signing in to yourself. '
-        + sessionDetail
-        + `${new Date(request.signed_in_at * 1000).toLocaleString()}.`, 'PUT ' + path);
-      await writeRing(path, 'PUT', { ...response, device_id: device.id }, grant, device.capability);
-      setApprovalCode('');
-      setNotice('Approved. Finish linking on the requesting browser.');
+      if (!ring) return;
+      const grant = await requestGrant('Confirm your identity to trust this browser.', 'POST ' + ringPaths.wrappers);
+      await registerBrowser(ring, active, grant);
     } finally {
-      approval.secret.fill(0);
+      active.fill(0);
     }
-  }
-
-  async function completeTransfer(context: RingContext) {
-    const draft = pending.current;
-    if (!draft) return;
-    try {
-      const response = await claimTransfer(draft.id).catch(err => {
-        if (noKeyringItem(err)) throw new Error('Approval is pending or expired. Check the trusted browser or cancel and start again.');
-        throw err;
-      });
-      let active: Uint8Array<ArrayBuffer>;
-      try {
-        active = await openTransfer(context, draft, response);
-      } finally {
-        clearTransfer();
-      }
-      try {
-        const grant = await requestGrant('Confirm your identity to trust this browser.', 'POST ' + ringPaths.wrappers);
-        await registerBrowser(context, active, grant);
-      } finally {
-        active.fill(0);
-      }
-    } catch (err) {
-      if (isCancelled(err) && !pending.current) throw new Error('Linking was cancelled after claiming approval. Start a new request or use your Emergency Kit.');
-      throw err;
-    }
-  }
+  });
 
   const feedback = error ? <p role="alert" className="alert-box error">{error}</p> : null;
   const kitText = kit && ring ? [
@@ -336,18 +261,12 @@ export function Keyring({ userID, username }: { userID: string; username: string
 
     {ring && ring.keyring_version && <>
       {!unlocked && !local && <div className="settings-section">
-        <h3>Link this browser</h3>
-        {code ? <>
-          <p>Send this code directly to your trusted browser. The request expires after five minutes.</p>
-          <code className="keyring-code">{code}</code>
-          <div className="form-row keyring-actions">
-            <button type="button" className="primary-btn" disabled={busy} onClick={() => void run(() => completeTransfer(ring))}>Finish linking</button>
-            <button type="button" className="secondary-btn" disabled={busy} onClick={() => void run(cancelTransfer)}>Cancel request</button>
-          </div>
-        </> : <>
-          <p>Keep this tab open. You’ll enter the approval code on a different browser where your keyring is already unlocked.</p>
-          <button type="button" className="secondary-btn" disabled={busy} onClick={() => void run(() => startTransfer(ring))}>Get approval code</button>
+        <h3>Unlock with another browser</h3>
+        {transfer.active ? <TransferRequest sas={transfer.sas} onCancel={transfer.cancel} /> : <>
+          <p>Keep this tab open. You’ll compare a six-digit number with a browser where your keyring is already unlocked.</p>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => transfer.start(ring)}>Ask another browser</button>
         </>}
+        {transfer.error && <p role="alert" className="alert-box error">{transfer.error}</p>}
       </div>}
       {!unlocked && <form className="settings-section" onSubmit={e => { e.preventDefault(); void run(() => recover(ring)); }}>
         <h3>Use an Emergency Kit</h3>
@@ -357,14 +276,7 @@ export function Keyring({ userID, username }: { userID: string; username: string
         </div>
         <button type="submit" className="secondary-btn" disabled={busy || !recoveryCode}>Recover and trust this browser</button>
       </form>}
-      {unlocked && local && <form className="settings-section" onSubmit={e => { e.preventDefault(); void run(() => approve(ring, local)); }}>
-        <h3>Approve a new browser</h3>
-        <div className="form-group">
-          <label className="form-label" htmlFor="keyring-approval">Code from your new browser</label>
-          <input id="keyring-approval" type="password" className="form-input" value={approvalCode} onChange={e => setApprovalCode(e.target.value)} autoComplete="off" spellCheck={false} maxLength={100} required />
-        </div>
-        <button type="submit" className="secondary-btn" disabled={busy || !approvalCode}>Approve browser</button>
-      </form>}
+      {local && <TransferApproval context={ring} device={local} getRoot={() => root.current} requestGrant={requestGrant} />}
       <div className="settings-section">
         <h3>Trusted browsers and passkeys</h3>
         {ring.wrappers.every(w => w.kind === 'recovery') ? <p>No browsers or passkeys are registered.</p> :

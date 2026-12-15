@@ -3,10 +3,12 @@ import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, fetchCSRF } from '../api';
-import { cancelHandoff, completeHandoff, explainMissing, finishHandoff, loadHandoff, provisionApp, TRANSFER_NOT_APPROVED } from '../keyringAPI';
+import { cancelHandoff, completeHandoff, explainMissing, finishHandoff, loadHandoff, provisionApp, TRANSFER_ENDED } from '../keyringAPI';
 import { CodeNotVerified } from './CodeNotVerified';
 import { buildHandoffErrorURL } from '../keyringCrypto';
-import { HandoffRecovery, NativeFallback, NativeReady, TransferRequest } from './KeyringHandoff';
+import { HandoffRecovery, NativeFallback, NativeReady } from './KeyringHandoff';
+import { TransferRequest } from './TransferRequest';
+import { names } from '../brand';
 
 const done = { redirect_uri: 'https://app.example.test/callback', code: 'code-1', state: 'st' };
 
@@ -170,20 +172,27 @@ describe('keyring handoff completion failures', () => {
 });
 
 describe('approve from another trusted browser', () => {
-  it('stacks the instructions, the code and the actions in one column', () => {
-    const tree = TransferRequest({ code: 'KYT2.code', busy: false, onFinish: vi.fn(), onCancel: vi.fn() });
-    const html = renderToStaticMarkup(tree);
+  it('waits with the owner’s note in the build’s product name, then shows the six digits', () => {
+    const onCancel = vi.fn();
+    const waiting = TransferRequest({ sas: null, onCancel });
+    const html = renderToStaticMarkup(waiting);
     expect(html).toContain('flex-direction:column');
-    expect(html).toMatch(/<code[^>]*display:block[^>]*>KYT2\.code<\/code>/);
-    expect(html.indexOf('approve this code')).toBeLessThan(html.indexOf('KYT2.code'));
-    expect(html.indexOf('KYT2.code')).toBeLessThan(html.indexOf('Finish unlocking'));
+    expect(html).toContain('We’ve let your trusted browsers know');
+    expect(html).toContain(`On your other browser, open ${names.account} and sign in. The request appears there.`);
+    expect(html).not.toMatch(/\d{3} \d{3}/);
+    button(waiting, 'Cancel request')?.props.onClick();
+    expect(onCancel).toHaveBeenCalledOnce();
+    const checking = renderToStaticMarkup(TransferRequest({ sas: '000042', onCancel }));
+    expect(checking).toContain('Check that your other browser shows');
+    expect(checking).toContain('000 042');
+    expect(checking).not.toContain('Waiting for approval');
   });
 
-  it('a transfer 404 says what to do in plain words; other errors pass through', async () => {
-    await expect(explainMissing(Promise.reject(new ApiError(404, { error: 'This keyring item is unavailable.' })), TRANSFER_NOT_APPROVED))
-      .rejects.toThrow(TRANSFER_NOT_APPROVED);
+  it('a transfer 404 says the request ended in plain words; other errors pass through', async () => {
+    await expect(explainMissing(Promise.reject(new ApiError(404, { error: 'This keyring item is unavailable.' })), TRANSFER_ENDED))
+      .rejects.toThrow(TRANSFER_ENDED);
     const denied = new ApiError(403, { error: 'denied' });
-    await expect(explainMissing(Promise.reject(denied), TRANSFER_NOT_APPROVED)).rejects.toBe(denied);
-    await expect(explainMissing(Promise.resolve('sealed'), TRANSFER_NOT_APPROVED)).resolves.toBe('sealed');
+    await expect(explainMissing(Promise.reject(denied), TRANSFER_ENDED)).rejects.toBe(denied);
+    await expect(explainMissing(Promise.resolve('sealed'), TRANSFER_ENDED)).resolves.toBe('sealed');
   });
 });

@@ -15,3 +15,10 @@ it('uses the session eligibility for the Suite keyring tab and its direct route'
     }
   }
 });
+
+it('badges the Suite keyring tab while browsers wait for approval', () => {
+  const user = parseMe({ id: 'subject', username: 'account', status: 'active', role: 'user' });
+  const waiting = renderToStaticMarkup(<Settings section="account" user={user} onUserUpdate={() => {}} waitingBrowsers={2} />);
+  expect(waiting).toMatch(/href="#\/settings\/keyring"[^>]*>Suite keyring <span class="ky-status" data-ky-status="warning">2 waiting<\/span>/);
+  expect(renderToStaticMarkup(<Settings section="account" user={user} onUserUpdate={() => {}} />)).not.toContain('waiting');
+});
