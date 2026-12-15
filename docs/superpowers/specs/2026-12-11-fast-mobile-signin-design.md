@@ -769,7 +769,7 @@ All four Android apps follow the exact Wave 3 `KeyringLifecycle` + `KeyringProto
 ## 8. Pillar 4: Krotri Auth as a Sign-In Broker
 
 > **After launch: separate spec and council. No build plan.**  
-> The broker below is still after launch. Krotri Auth's **passkey provider** is a different feature and ships before launch (owner Q4, 15 Dec); see the KyAuth-android spec linked in the header.  
+> The broker below is still after launch. Krotri Auth's **passkey provider** is a different feature and ships before launch (owner Q4, 15 Dec); see the KyAuth-android spec linked in the header.
 > This section is a directional design sketch only. Nothing below is scheduled for launch, no code or schema changes are authorized by this document, and Krotri Auth (`KyAuth-android`) remains strictly optional (owner decision, 4 Dec 2026) so Custom Tabs + passkey remains the universal path.
 
 ### 8.1 Existing Foundation & Why It Cannot Be Used As-Is
