@@ -1,6 +1,6 @@
 # Short new-browser approval (KYT3)
 
-Status: the owner chose Option A (15 Dec 2026). Revised after Daybreak council round 1 (4/10): approver/requester pinning, a per-ceremony bound with abort warnings and a local limit, approver binding with Deny, and an exactly uniform SAS. Nothing is built yet.
+Status: the owner chose Option A (15 Dec 2026). Revised after Daybreak council rounds 1 (4/10) and 2 (7/10): pinning, a per-ceremony bound with durable cross-tab accounting, approver binding, a state machine with tombstones, canonical wire rules, truthful context, and an approval popup on open Krotri Account pages (owner request, 15 Dec). Nothing is built yet.
 
 ## Problem
 
@@ -41,6 +41,18 @@ Notation:
 - `T` is the KYT2 transcript with the label `transfer-sas/3`:
   `["ky-keyring/1","transfer-sas/3",issuer,org_id,user_id,keyring_version,transfer_id,recipient_key]`.
 
+**Wire rules:**
+- `T` is the UTF-8 encoding of the compact `JSON.stringify` of that array.
+- Each client builds `issuer`, `org_id`, `user_id` and `keyring_version` from its own
+  authenticated local context (its session and keyring state), never from a transfer
+  response. Only `transfer_id`, `recipient_key` and `commit` come from the server, and
+  A pins them.
+- `n_N` and `n_A` are each 32 bytes from a cryptographically secure random generator.
+- On the wire they are canonical unpadded base64url. Hashes and HPKE use the decoded
+  raw bytes.
+- Every endpoint and both clients reject wrong lengths, noncanonical encodings and
+  unknown fields.
+
 1. **N requests.** N generates the X-Wing pair, `transfer_id` and a 32-byte nonce `n_N`.
    It sends `POST /transfers {keyring_version, id, recipient_key, commit}` with
    `commit = SHA-256("kyidentity/keyring-transfer/3/commit" || 0x00 || T || 0x00 || n_N)`.
@@ -49,10 +61,18 @@ Notation:
 2. **A lists.** Settings → Keyring lists the account's pending transfers from other
    sessions (new `GET /transfers`). Listing requires a live trusted-device capability
    (`X-Ky-Keyring-Device`).
-   - Each entry shows only what the session record already holds: browser and
-     sign-in time. It is labelled as unverified context. Nothing here
-     authenticates, and this design adds no IP or user-agent storage (see the
-     hosted privacy rule).
+   - Each entry shows only truthful context: "Another session on your account" and its
+     sign-in time. Current sessions store no user agent or IP, and this design adds
+     none (hosted privacy rule). The copy says: "Approve only a browser you are holding
+     and just asked to unlock."
+   - **Popup.** Any open Krotri Account page on a trusted browser checks for pending
+     transfers. It uses the same capability-bound `GET /transfers`, polling every 5
+     seconds while the page is visible.
+     - When it finds one, it shows a dialog: "A new browser is asking to unlock your
+       keyring. Review". Review opens this list.
+     - The dialog never approves, never generates `n_A`, and never counts as a
+       ceremony. Dismissing it hides that request on this device only.
+     - N says "We've let your trusted browsers know".
    - The user chooses one. Before sending anything, A **pins**
      `(transfer_id, recipient_key, commit, T)` from that response and generates
      `n_A` locally.
@@ -81,8 +101,31 @@ Notation:
      `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A`,
      using the pinned `T` and local `n_A`, and the AAD is the pinned `T`. N claims
      and opens the result as it does today.
-   - **Deny:** with the bound device capability, A atomically deletes the transfer.
-     N then shows "This request was denied".
+   - **Deny:** with a trusted-device capability, A ends the transfer as `denied`. Any
+     trusted device may deny a transfer before a nonce is set; after that, only the
+     bound approver may. Denying from the list doesn't create a nonce or consume a
+     ceremony.
+
+**States and terminal races.** A transfer moves through
+`pending → nonce_set → revealed → approved → claimed`. Each move is a conditional
+update on the current state, so the first writer wins and every later conflicting
+write gets `409`.
+
+| Action | Actor | Allowed from | Result |
+|---|---|---|---|
+| nonce | any trusted device, which becomes the bound approver | `pending` | `nonce_set` |
+| reveal | requester session | `nonce_set` | `revealed` |
+| approve | bound approver | `revealed` | `approved`, packet stored |
+| claim | requester session | `approved` | `claimed`, row deleted |
+| deny | trusted device before `nonce_set`, bound approver after | any state before `approved` | `denied` |
+| cancel | requester session | any state before `approved` | `cancelled` |
+| expiry | server | any non-terminal state at 5 min | `expired` |
+
+`denied`, `cancelled` and `expired` keep a non-secret tombstone (ID, state, time) until
+the original five-minute expiry. N can then say "Denied on your other browser" or "This
+request expired". A missing row reads as "This request ended", never as "denied". Once
+`approved`, the transfer can't be denied or cancelled, and `claim` returns the packet
+exactly once.
 
 **Bound: 1 in 10^6 per completed nonce ceremony.** To substitute keys, the server must
 sit between both browsers. To A it plays N, with its own key and a nonce `n_X`. To N
@@ -103,8 +146,19 @@ pick a request on A. To keep retries visible and rare:
   the new browser."
 - **On N:** the same events end the request. N must make a fresh request with new
   keys, nonce and ID.
-- **Local limit:** each trusted device counts nonce ceremonies locally. After 3 in
-  10 minutes it refuses more, for 10 minutes, and says why.
+- **Local limit:** each trusted device counts nonce ceremonies. After 3 in 10 minutes
+  it refuses more, for 10 minutes, and says why.
+  - The count and any unresolved-ceremony warning live in IndexedDB, scoped to the
+    device and account, and shared by every tab.
+  - Before sending `n_A`, A reserves an attempt in a single IndexedDB `readwrite`
+    transaction. If the reservation fails, A sends nothing. An ambiguous `PUT`, such
+    as a network error, still counts.
+  - The rolling window, cooldown and warning survive reloads, crashes and unmounts.
+  - Time comes from `Date.now()`. A backwards clock jump never shortens the cooldown;
+    the reservation keeps the later of the stored and current times.
+- **Server throttle:** transfer creation is limited per requesting session and per
+  account (the existing cap of four pending, plus 10 creations an hour per account), so
+  a compromised non-trusted session can't keep the slots full.
 
 So an attacker's chance stays at a few in a million per user-visible, warned episode.
 If a higher bound is ever needed, the stronger channel is a QR code carrying a random
@@ -172,7 +226,17 @@ B is a smaller protocol change, but it still asks people to type.
   Include concurrent first-writer tests.
 - **SAS vectors:** fixed Go and TypeScript vectors, including a zero-leading SAS
   (`000 042`) and a hash whose first word is rejected.
-- **The local ceremony limit and the abort warning.**
+- **The local ceremony limit and the abort warning:** two-tab races, reload mid-ceremony,
+  an ambiguous `PUT`, a clock moving backwards, and expiry.
+- **Terminal races:** concurrent tests for every pair of approve, deny, cancel, reveal,
+  claim and expiry. Exactly one wins, the rest get `409`, and no packet is ever
+  readable after deny or cancel.
+- **Tombstone messages:** denied, expired and missing, with the honest wording for each.
+- **Wire rules:** wrong lengths, padding, noncanonical base64url and unknown fields are
+  rejected. `T` is built from local context even when the server sends different
+  account coordinates.
+- **Popup:** it appears for a pending transfer on a trusted device, never on an
+  untrusted one. It never sends a nonce, and dismissing it doesn't count as a ceremony.
 - **No KYT2 fallback or KYT2-shaped acceptance.**
 - **Expiry, cancel and claim:** the existing transfer tests ported to KYT3.
 
