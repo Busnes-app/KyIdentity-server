@@ -601,7 +601,7 @@ func TestKeyringTransferExpiryIsAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(t, f.s, `UPDATE keyring_transfers SET expires_at=1 WHERE id=?`, due)
-	for _, err := range race(replicasOf(t, f.s, 2), 2, func(int, *Store) error { return f.s.DeleteExpiredKeyringTransfers() }) {
+	for _, err := range race(replicasOf(t, f.s, 2), 2, func(_ int, s *Store) error { return s.DeleteExpiredKeyringTransfers() }) {
 		if err != nil {
 			t.Fatal(err)
 		}
