@@ -104,6 +104,10 @@ const mocks = vi.hoisted(() => ({
   createKeyringDevice: vi.fn(),
   getKeyringPasskey: vi.fn(),
   requestGrant: vi.fn(),
+  newTransferRequest: vi.fn(),
+  pinApproverNonce: vi.fn(),
+  requesterSAS: vi.fn(),
+  openTransfer: vi.fn(),
 }));
 
 vi.mock('react', async () => {
@@ -121,7 +125,7 @@ vi.mock('./AuthFrame', () => ({
 }));
 
 vi.mock('./StepUpPrompt', () => ({
-  isCancelled: () => false,
+  isCancelled: (err: unknown) => err instanceof Error && err.message === 'cancelled',
   useStepUp: () => ({ stepUpPrompt: null, requestGrant: mocks.requestGrant }),
 }));
 
@@ -143,6 +147,10 @@ vi.mock('../keyringCrypto', async () => {
     unwrapRoot: mocks.unwrapRoot,
     unwrapAppKey: mocks.unwrapAppKey,
     sealHandoffKey: mocks.sealHandoffKey,
+    newTransferRequest: mocks.newTransferRequest,
+    pinApproverNonce: mocks.pinApproverNonce,
+    requesterSAS: mocks.requesterSAS,
+    openTransfer: mocks.openTransfer,
   };
 });
 
@@ -550,5 +558,119 @@ describe('KeyringHandoff export-only mode', () => {
     await flushMicrotasks();
     expect(mounted.html()).toContain('Trust this browser');
     expect(mounted.html()).toContain('Approve from another trusted browser');
+  });
+});
+
+// The new browser on the sign-in page, approved from another trusted browser. Trusting this
+// browser needs a step-up, taken before the claim so cancelling it never spends the approval.
+describe('KeyringHandoff approval from another browser', () => {
+  const base = '/api/user/keyring';
+  const transferID = '26142ca4-a93c-4dc3-b314-dad35b7fb8aa';
+  const good = 'A'.repeat(43);
+  let calls: string[];
+  let grants: (string | undefined)[];
+
+  beforeEach(() => {
+    hooks.reset();
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.stubGlobal('window', {
+      location: { search: '?interaction=ix-t', replace: vi.fn() },
+      setTimeout: (fn: () => void, ms?: number) => globalThis.setTimeout(fn, ms),
+      clearTimeout: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+      setInterval: (fn: () => void, ms?: number) => globalThis.setInterval(fn, ms),
+      clearInterval: (id: ReturnType<typeof setInterval>) => globalThis.clearInterval(id),
+    });
+    calls = [];
+    grants = [];
+    let polls = 0;
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const json = (body: unknown, status = 200) => Promise.resolve(new Response(status === 204 ? null : JSON.stringify(body), { status }));
+      if (path === '/api/auth/csrf') return json({ csrfToken: 'csrf' });
+      calls.push(`${method} ${path}`);
+      const transfer = `${base}/transfers/${transferID}`;
+      if (method === 'POST' && path === `${base}/transfers`) return json({ expires_at: 2_000_000_000 });
+      if (method === 'GET' && path === transfer) {
+        polls += 1;
+        return json({ state: polls === 1 ? 'nonce_set' : 'approved', n_a: good, vk_a: good });
+      }
+      if (method === 'POST' && path === transfer + '/reveal') return json(null, 204);
+      if (method === 'POST' && path === transfer + '/claim') return json({ sender_key: 'xwing:1', sealed: 'A'.repeat(1559), signature: 'A'.repeat(86) });
+      if (method === 'DELETE' && path === transfer) return json(null, 204);
+      if (method === 'POST' && path === `${base}/wrappers`) {
+        grants.push(new Headers(init?.headers).get('X-KyIdentity-StepUp') ?? undefined);
+        return json(null, 204);
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    }));
+    mocks.loadHandoff.mockResolvedValue(makeDetails({ native_callback: true }));
+    mocks.keyringPRFAvailable.mockResolvedValue(false);
+    mocks.findKeyringDevice.mockResolvedValue(undefined);
+    mocks.createKeyringDevice.mockResolvedValue({
+      device: { id: '26142ca4-a93c-4dc3-b314-dad35b7fb820', capability: 'new-cap' },
+      wrapper: { id: '26142ca4-a93c-4dc3-b314-dad35b7fb820', kind: 'device', sealed: 'C'.repeat(80) },
+    });
+    mocks.newTransferRequest.mockImplementation(async () => ({
+      id: transferID, recipient_key: 'k', commit: good, transcript: new Uint8Array(1),
+      nN: new Uint8Array(32), privateKey: new Uint8Array(32),
+    }));
+    mocks.requesterSAS.mockResolvedValue('000042');
+    mocks.openTransfer.mockImplementation(async () => { calls.push('open'); return new Uint8Array(32).fill(0x11); });
+    mocks.unwrapAppKey.mockImplementation(async () => new Uint8Array(32).fill(0x5a));
+  });
+
+  afterEach(() => {
+    hooks.reset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const button = (tree: ReactNode, text: string) =>
+    findElement(tree, el => el.type === 'button' && el.props.children === text)?.props.onClick as (() => void) | undefined;
+
+  async function approveFromAnotherBrowser(trust: boolean) {
+    const mounted = mountHandoff();
+    await flushMicrotasks(60);
+    if (!trust) {
+      const box = findElement(mounted.tree(), el => el.type === 'input' && el.props.type === 'checkbox');
+      (box!.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: false } });
+      await flushMicrotasks();
+    }
+    button(mounted.tree(), 'Approve from another trusted browser')!();
+    await flushMicrotasks(60);
+    await vi.advanceTimersByTimeAsync(2_500); // the poll that sees the approval
+    await flushMicrotasks(60);
+    return mounted;
+  }
+
+  it('trusting this browser takes the step-up before the claim and registers with that grant', async () => {
+    mocks.requestGrant.mockImplementation(async () => { calls.push('step-up'); return 'grant-1'; });
+    const mounted = await approveFromAnotherBrowser(true);
+    const claim = calls.indexOf(`POST ${base}/transfers/${transferID}/claim`);
+    expect(calls.indexOf('step-up')).toBeGreaterThan(-1);
+    expect(calls.indexOf('step-up')).toBeLessThan(claim);
+    expect(mocks.requestGrant).toHaveBeenCalledTimes(1);
+    expect(grants).toEqual(['grant-1']);
+    expect(mounted.html()).toContain('Continue to Krotri Chat');
+  });
+
+  it('a one-time unlock claims with no step-up and trusts nothing', async () => {
+    const mounted = await approveFromAnotherBrowser(false);
+    expect(calls).toContain(`POST ${base}/transfers/${transferID}/claim`);
+    expect(mocks.requestGrant).not.toHaveBeenCalled();
+    expect(mocks.createKeyringDevice).not.toHaveBeenCalled();
+    expect(grants).toEqual([]);
+    expect(mounted.html()).toContain('Continue to Krotri Chat');
+  });
+
+  it('cancelling the step-up never claims, cancels the request and says why', async () => {
+    mocks.requestGrant.mockRejectedValue(new Error('cancelled'));
+    const mounted = await approveFromAnotherBrowser(true);
+    expect(calls).not.toContain(`POST ${base}/transfers/${transferID}/claim`);
+    expect(calls).not.toContain('open');
+    expect(calls.at(-1)).toBe(`DELETE ${base}/transfers/${transferID}`);
+    expect(grants).toEqual([]);
+    expect(mounted.html()).toContain('didn’t use the approval');
   });
 });

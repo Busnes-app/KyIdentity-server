@@ -161,7 +161,7 @@ func (p *provisionFixture) audited(action string) int {
 	return n
 }
 
-// Test 8 (KyIdentity half): no capability, KYT2 claim or step-up means no key row.
+// Test 8 (KyIdentity half): no capability, transfer claim or step-up means no key row.
 func TestProvisionAppNeedsDeliveryEvidence(t *testing.T) {
 	t.Parallel()
 	p, cleanup := newProvisionFixture(t, "multi")

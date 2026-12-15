@@ -1,18 +1,16 @@
 import { LoginLoader } from '../LoginLoader';
-import { wipeTransfer } from '../keyringCrypto';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, errorMessage } from '../api';
 import {
   buildHandoffErrorURL, buildHandoffRedirectURL, formatRecoveryKey, importKeyringSecret,
-  newKeyringSecret, newTransfer, newWrappedAppKey, openTransfer, parseRecoveryKey,
-  sealHandoffKey, transferCode, unwrapAppKey, unwrapRoot, wrapRoot,
+  newKeyringSecret, newWrappedAppKey, parseRecoveryKey, sealHandoffKey, unwrapAppKey, unwrapRoot, wrapRoot,
 } from '../keyringCrypto';
-import type { PendingTransfer, RingContext } from '../keyringCrypto';
+import type { RingContext } from '../keyringCrypto';
 import { createKeyringDevice, findKeyringDevice, forgetKeyringDevice } from '../keyringDevice';
 import { getKeyringPasskey, keyringPRFAvailable } from '../keyringPRF';
 import {
-  cancelHandoff, claimTransfer, explainMissing, TRANSFER_NOT_APPROVED, completeHandoff, credentialBytes, fetchWrapper,
-  finishHandoff, loadHandoff, provisionApp, restartURL, ringPaths, saveAppKey, writeRing,
+  cancelHandoff, completeHandoff, credentialBytes, fetchWrapper,
+  finishHandoff, loadHandoff, provisionApp, restartURL, ringPaths, saveAppKey, TRANSFER_NOT_CONFIRMED, writeRing,
 } from '../keyringAPI';
 import type { KeyringHandoffCompletion, KeyringHandoffDetails, WrapperInfo } from '../keyringAPI';
 import type { User } from '../types';
@@ -20,20 +18,7 @@ import { AuthFrame } from './AuthFrame';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 import { CodeNotVerified } from './CodeNotVerified';
-
-/** The pending new-browser request: instructions, the code on its own full-width line, then the actions. */
-export function TransferRequest({ code, busy, onFinish, onCancel }: { code: string; busy: boolean; onFinish: () => void; onCancel: () => void }) {
-  return (
-    <div className="alert-box" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-      <p style={{ margin: 0 }}>On a trusted browser, open <strong>Settings → Keyring</strong> and approve this code within 5 minutes:</p>
-      <code className="font-mono" style={{ display: 'block', wordBreak: 'break-all', lineHeight: 1.5 }}>{code}</code>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <button type="button" className="primary-btn" disabled={busy} onClick={onFinish}>Finish unlocking</button>
-        <button type="button" className="secondary-btn" disabled={busy} onClick={onCancel}>Cancel request</button>
-      </div>
-    </div>
-  );
-}
+import { TransferRequest, useTransferRequest } from './TransferRequest';
 
 type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'ready_native' | 'native_fallback' | 'redirecting' | 'retry' | 'restart' | 'fatal';
 
@@ -160,7 +145,6 @@ export function KeyringHandoff({ user }: { user: User }) {
   const [prfAvailable, setPrfAvailable] = useState(false);
   const [trustBrowser, setTrustBrowser] = useState(!exportOnly);
   const [recoveryInput, setRecoveryInput] = useState('');
-  const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer | null>(null);
   const [setupCode, setSetupCode] = useState<string | null>(null);
   const [setupConfirm, setSetupConfirm] = useState('');
   const [busy, setBusy] = useState(false);
@@ -177,11 +161,27 @@ export function KeyringHandoff({ user }: { user: User }) {
   const setupRecoveryRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const nativeSubkeyRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const interactionDeadlineMsRef = useRef<number | null>(null);
-  const transferRef = useRef<PendingTransfer | null>(null);
   // This browser's device capability, once a device wrapper unlocked or was created here.
   const capabilityRef = useRef<string | undefined>(undefined);
-  transferRef.current = pendingTransfer;
   const stepUp = useStepUp();
+  // A root opened from another browser's approval goes the way every other unlock does.
+  // Trusting this browser needs a step-up; it is taken before the claim, so cancelling it
+  // never spends the approval. A one-time unlock needs none.
+  const trustGrant = () => stepUp.requestGrant(`Trust this browser for ${user.username}'s suite keyring`, `POST ${ringPaths.wrappers}`);
+  const transfer = useTransferRequest<string>((root, grant) => run(async () => {
+    if (!details) {
+      root.fill(0);
+      return;
+    }
+    await handleUnlockedRoot(details, root, grant);
+  }), trustBrowser && !exportOnly ? async () => {
+    try {
+      return await trustGrant();
+    } catch (err) {
+      if (isCancelled(err)) throw new Error(TRANSFER_NOT_CONFIRMED);
+      throw err;
+    }
+  } : undefined);
 
   const clearSecrets = () => {
     rootRef.current?.fill(0);
@@ -192,7 +192,6 @@ export function KeyringHandoff({ user }: { user: User }) {
     setupRecoveryRef.current = undefined;
     nativeSubkeyRef.current?.fill(0);
     nativeSubkeyRef.current = undefined;
-    wipeTransfer(transferRef.current);
   };
 
   useEffect(() => () => { clearSecrets(); }, []);
@@ -298,7 +297,7 @@ export function KeyringHandoff({ user }: { user: User }) {
       navigateOrFallback(outcome.target, appName, true, `Open ${appName}`, nativeCallback ?? details?.native_callback ?? false);
       return;
     }
-    setPendingTransfer(null);
+    transfer.cancel();
     setSetupCode(null);
     setError(errorMessage(outcome.error, 'Could not complete sign-in.'));
     if (outcome.kind === 'restart') setRestart(outcome.restart);
@@ -466,13 +465,14 @@ export function KeyringHandoff({ user }: { user: User }) {
     }
   };
 
-  const maybeTrustThisBrowser = async (context: RingContext, root: Uint8Array<ArrayBuffer>) => {
+  // grant is the step-up a transfer took before its claim; other unlocks ask here.
+  const maybeTrustThisBrowser = async (context: RingContext, root: Uint8Array<ArrayBuffer>, grant?: string) => {
     if (!trustBrowser) return;
     try {
       const created = await createKeyringDevice(context, root);
       capabilityRef.current = created.device.capability;
       try {
-        const token = await stepUp.requestGrant(`Trust this browser for ${user.username}'s suite keyring`, `POST ${ringPaths.wrappers}`);
+        const token = grant ?? await trustGrant();
         await writeRing(ringPaths.wrappers, 'POST', { keyring_version: context.keyring_version, wrapper: created.wrapper }, token);
       } catch (err) {
         await forgetKeyringDevice(created.device.id).catch(() => {});
@@ -484,10 +484,10 @@ export function KeyringHandoff({ user }: { user: User }) {
     }
   };
 
-  const handleUnlockedRoot = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>) => {
+  const handleUnlockedRoot = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>, grant?: string) => {
     const context = ringContextFrom(current);
     try {
-      if (!exportOnly) await maybeTrustThisBrowser(context, root);
+      if (!exportOnly) await maybeTrustThisBrowser(context, root, grant);
       await deliverOrProvision(current, root, context);
     } catch (err) {
       if (rootRef.current !== root) root.fill(0);
@@ -534,46 +534,7 @@ export function KeyringHandoff({ user }: { user: User }) {
   };
 
   const startTransfer = () => {
-    if (!details) return;
-    void run(async () => {
-      const context = ringContextFrom(details);
-      const next = await newTransfer(context);
-      try {
-        await writeRing(ringPaths.transfers, 'POST', { keyring_version: context.keyring_version, id: next.id, ...next.request });
-      } catch (err) {
-        wipeTransfer(next);
-        throw err;
-      }
-      wipeTransfer(pendingTransfer);
-      setPendingTransfer(next);
-    });
-  };
-
-  const finishTransfer = () => {
-    if (!details || !pendingTransfer) return;
-    const active = pendingTransfer;
-    void run(async () => {
-      const context = ringContextFrom(details);
-      const response = await explainMissing(claimTransfer(active.id), TRANSFER_NOT_APPROVED);
-      let root: Uint8Array<ArrayBuffer>;
-      try {
-        root = await openTransfer(context, active, response);
-      } finally {
-        wipeTransfer(active);
-        setPendingTransfer(null);
-      }
-      await handleUnlockedRoot(details, root);
-    });
-  };
-
-  const cancelPendingTransfer = () => {
-    if (!pendingTransfer) return;
-    const active = pendingTransfer;
-    void run(async () => {
-      await writeRing(ringPaths.transfer(active.id), 'DELETE').catch(() => {});
-      wipeTransfer(active);
-      setPendingTransfer(null);
-    });
+    if (details) transfer.start(ringContextFrom(details));
   };
 
   const beginKeyringSetup = () => {
@@ -667,9 +628,7 @@ export function KeyringHandoff({ user }: { user: User }) {
 
   const handleCancel = () => {
     void run(async () => {
-      if (pendingTransfer) {
-        await writeRing(ringPaths.transfer(pendingTransfer.id), 'DELETE').catch(() => {});
-      }
+      transfer.cancel();
       const cancelled = await cancelHandoff(interaction);
       clearSecrets();
       setNativePending(null);
@@ -838,13 +797,14 @@ export function KeyringHandoff({ user }: { user: User }) {
         )}
 
         {!exportOnly && <div style={{ marginBottom: '1rem' }}>
-          {!pendingTransfer ? (
+          {!transfer.active ? (
             <button type="button" className="secondary-btn" style={{ width: '100%' }} disabled={busy} onClick={startTransfer}>
               Approve from another trusted browser
             </button>
           ) : (
-            <TransferRequest code={transferCode(pendingTransfer)} busy={busy} onFinish={finishTransfer} onCancel={cancelPendingTransfer} />
+            <TransferRequest sas={transfer.sas} onCancel={transfer.cancel} />
           )}
+          {transfer.error && <p role="alert" className="alert-box error">{transfer.error}</p>}
         </div>}
 
         {hasRecovery && (

@@ -223,25 +223,97 @@ export function saveAppKey(client: string, payload: KeyringAppKey & Pick<RingCon
   });
 }
 
-export function readTransfer(id: string) {
-  return apiJson(ringPaths.transfer(id), value => ({
-    recipient_key: encoded(value, 'recipient_key', xwingPublicKeyBytes),
-    request_mac: encoded(value, 'request_mac', 32),
-    user_agent: field(value, 'user_agent'),
-    ip_address: field(value, 'ip_address'),
-    signed_in_at: isRecord(value) && Number.isSafeInteger(value.signed_in_at) ? Number(value.signed_in_at) : 0,
-  }));
+// KYT3 responses: each parser accepts exactly its documented fields, so a server that
+// adds, drops or reshapes one is refused rather than read.
+function exact(value: unknown, required: string[], optional: string[] = []) {
+  if (!isRecord(value)) throw new Error('Invalid keyring response.');
+  const keys = Object.keys(value);
+  if (required.some(k => !keys.includes(k)) || keys.some(k => !required.includes(k) && !optional.includes(k))) {
+    throw new Error('Invalid keyring response.');
+  }
+  return value;
+}
+
+function unixTime(value: Record<string, unknown>, name: string) {
+  const v = value[name];
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw new Error('Invalid keyring response.');
+  return v;
+}
+
+export type ListedTransfer = { id: string; recipient_key: string; commit: string; signed_in_at: number; expires_at: number };
+
+function listedTransfer(value: unknown): ListedTransfer {
+  const entry = exact(value, ['id', 'recipient_key', 'commit', 'signed_in_at', 'expires_at']);
+  const id = field(entry, 'id');
+  if (!isKeyringID(id)) throw new Error('Invalid keyring response.');
+  return {
+    id, recipient_key: encoded(entry, 'recipient_key', xwingPublicKeyBytes), commit: encoded(entry, 'commit', 32),
+    signed_in_at: unixTime(entry, 'signed_in_at'), expires_at: unixTime(entry, 'expires_at'),
+  };
+}
+
+/** Pending requests from this account's other sessions; needs this browser's device capability. */
+export function listTransfers(capability: string) {
+  return apiJson(ringPaths.transfers, value => {
+    const body = exact(value, ['transfers']);
+    if (!Array.isArray(body.transfers) || body.transfers.length > 4) throw new Error('Invalid keyring response.');
+    return body.transfers.map(listedTransfer);
+  }, { headers: { 'X-Ky-Keyring-Device': capability } });
+}
+
+export type TransferState = 'pending' | 'nonce_set' | 'revealed' | 'approved' | 'denied' | 'cancelled' | 'expired';
+const withNonce = ['nonce_set', 'revealed', 'approved'];
+const ended = ['denied', 'cancelled', 'expired'];
+
+/** The requesting session's view: the state, and n_a with vk_a exactly when set. */
+export function transferStatus(id: string) {
+  return apiJson(ringPaths.transfer(id), (value): { state: TransferState; n_a?: string; vk_a?: string } => {
+    const state = field(value, 'state') as TransferState;
+    if (withNonce.includes(state)) {
+      const body = exact(value, ['state', 'n_a', 'vk_a']);
+      return { state, n_a: encoded(body, 'n_a', 32), vk_a: encoded(body, 'vk_a', 32) };
+    }
+    if (state !== 'pending' && !ended.includes(state)) throw new Error('Invalid keyring response.');
+    exact(value, ['state']);
+    return { state };
+  });
+}
+
+export function requestTransfer(body: { keyring_version: string; id: string; recipient_key: string; commit: string }) {
+  return apiJson(ringPaths.transfers, value => unixTime(exact(value, ['expires_at']), 'expires_at'), {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+export function setTransferNonce(id: string, body: { n_a: string; vk_a: string }, capability: string) {
+  return writeRing(ringPaths.transfer(id) + '/nonce', 'PUT', body, undefined, capability);
+}
+
+export function revealTransfer(id: string, nN: string) {
+  return writeRing(ringPaths.transfer(id) + '/reveal', 'POST', { n_n: nN });
+}
+
+/** The bound approver reads n_N alone; 409 means the new browser has not revealed yet. */
+export function readReveal(id: string, capability: string) {
+  return apiJson(ringPaths.transfer(id) + '/reveal', value => encoded(exact(value, ['n_n']), 'n_n', 32),
+    { headers: { 'X-Ky-Keyring-Device': capability } });
+}
+
+export function approveTransfer(id: string, body: { sender_key: string; sealed: string; signature: string }, stepUpToken: string, capability: string) {
+  return writeRing(ringPaths.transfer(id) + '/approve', 'PUT', body, stepUpToken, capability);
+}
+
+/** Cancels this session's own request, or with a capability denies another session's. */
+export function endTransfer(id: string, capability?: string) {
+  return writeRing(ringPaths.transfer(id), 'DELETE', undefined, undefined, capability);
 }
 
 export function claimTransfer(id: string) {
-  return apiJson(ringPaths.transfer(id) + '/claim', value => ({
-    sender_key: (() => {
-      const marker = field(value, 'sender_key');
-      if (marker !== xwingMarker) throw new Error('Unsupported transfer format. Reload both browsers.');
-      return marker;
-    })(),
-    sealed: encoded(value, 'sealed', xwingPacketBytes),
-  }), { method: 'POST' });
+  return apiJson(ringPaths.transfer(id) + '/claim', value => {
+    const body = exact(value, ['sender_key', 'sealed', 'signature']);
+    if (field(body, 'sender_key') !== xwingMarker) throw new Error('Unsupported transfer format. Reload both browsers.');
+    return { sender_key: xwingMarker, sealed: encoded(body, 'sealed', xwingPacketBytes), signature: encoded(body, 'signature', 64) };
+  }, { method: 'POST' });
 }
 
 export function writeRing(path: string, method: 'POST' | 'PUT' | 'DELETE', body?: object, stepUpToken?: string, capability?: string) {
@@ -261,5 +333,8 @@ export async function explainMissing<T>(work: Promise<T>, message: string): Prom
   }
 }
 
-export const TRANSFER_NOT_APPROVED = 'This code has not been approved yet. Approve it on your trusted browser, then choose Finish unlocking. If more than 5 minutes have passed, cancel and start again.';
-export const TRANSFER_CODE_UNUSABLE = 'This code has expired, was already used, or was copied incorrectly. On the new browser, cancel the request and start again, then approve the new code within 5 minutes.';
+// What the new browser says when its request ends. A missing request is never "denied".
+export const TRANSFER_ENDED = 'This request ended. Start again from this browser.';
+export const TRANSFER_DENIED = 'Denied on your other browser.';
+export const TRANSFER_EXPIRED = 'This request expired. Start again from this browser.';
+export const TRANSFER_NOT_CONFIRMED = 'You didn’t confirm your identity, so this browser didn’t use the approval. Start again from this browser.';

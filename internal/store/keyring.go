@@ -79,13 +79,16 @@ var (
 	ErrKeyringDenied   = errors.New("keyring access denied")
 	ErrKeyringConflict = errors.New("keyring state changed or limit reached")
 	ErrKeyringStepUp   = errors.New("keyring change requires step-up")
+	ErrKeyringLimited  = errors.New("keyring transfer creation limit reached")
 )
 
 const (
 	maxKeyringWrappers  = 16 // devices and PRF credentials together
-	maxKeyringTransfers = 4
+	maxKeyringTransfers = 4  // live (not ended) transfers per account
 	maxKeyringAppKeys   = 128
 	keyringTransferTTL  = 5 * time.Minute
+	// Every creation counts, even one later cancelled or expired.
+	maxKeyringTransfersPerHour = 10
 )
 
 type KeyringWrapperInfo struct {
@@ -110,14 +113,11 @@ type KeyringAppKey struct {
 	Sealed  string `json:"sealed"` // empty at a revoked version
 }
 
+// KeyringTransferRequest is the new browser's KYT3 request: its X-Wing key and its
+// commitment to the nonce it reveals later. Both are canonical unpadded base64url.
 type KeyringTransferRequest struct {
 	RecipientKey string `json:"recipient_key"`
-	RequestMAC   string `json:"request_mac"`
-}
-
-type KeyringTransferResponse struct {
-	SenderKey string `json:"sender_key"`
-	Sealed    string `json:"sealed"`
+	Commit       string `json:"commit"`
 }
 
 // KeyringSession names an authenticated account session. Store operations recheck it

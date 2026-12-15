@@ -47,10 +47,14 @@ func (s *Server) registerKeyring(mux *http.ServeMux) {
 		{"GET " + keyringPath + "/apps/{client}", h.getApp},
 		{"PUT " + keyringPath + "/apps/{client}", h.putApp},
 		{"POST " + keyringPath + "/transfers", h.requestTransfer},
-		{"GET " + keyringPath + "/transfers/{id}", h.getTransfer},
+		{"GET " + keyringPath + "/transfers", h.listTransfers},
+		{"GET " + keyringPath + "/transfers/{id}", h.transferStatus},
+		{"PUT " + keyringPath + "/transfers/{id}/nonce", h.transferNonce},
+		{"POST " + keyringPath + "/transfers/{id}/reveal", h.revealTransfer},
+		{"GET " + keyringPath + "/transfers/{id}/reveal", h.transferReveal},
 		{"PUT " + keyringPath + "/transfers/{id}/approve", h.approveTransfer},
 		{"POST " + keyringPath + "/transfers/{id}/claim", h.claimTransfer},
-		{"DELETE " + keyringPath + "/transfers/{id}", h.cancelTransfer},
+		{"DELETE " + keyringPath + "/transfers/{id}", h.endTransfer},
 	} {
 		handler := s.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
@@ -105,6 +109,8 @@ func keyringError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusForbidden, "keyring_access_denied", "This account or application cannot access the keyring.")
 	case errors.Is(err, store.ErrKeyringConflict):
 		writeAPIError(w, http.StatusConflict, "keyring_conflict", "The keyring changed or reached its limit. Refresh and try again.")
+	case errors.Is(err, store.ErrKeyringLimited):
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many new-browser requests this hour. Try again later.")
 	case errors.Is(err, store.ErrKeyringStepUp):
 		writeAPIError(w, http.StatusForbidden, "step_up_required", "Confirm your identity to change the keyring.")
 	default:
@@ -126,6 +132,15 @@ func keyringJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
 		if err = dec.Decode(dest); err == nil && errors.Is(dec.Decode(new(any)), io.EOF) {
 			return true
 		}
+	}
+	keyringInvalid(w)
+	return false
+}
+
+// keyringNoBody accepts only an empty body: a route that takes no input refuses any.
+func keyringNoBody(w http.ResponseWriter, r *http.Request) bool {
+	if n, err := io.ReadFull(http.MaxBytesReader(w, r.Body, 1), make([]byte, 1)); n == 0 && errors.Is(err, io.EOF) {
+		return true
 	}
 	keyringInvalid(w)
 	return false
@@ -360,6 +375,11 @@ func (h keyringHandler) appForToken(w http.ResponseWriter, r *http.Request) {
 	keyringReply(w, out, err)
 }
 
+// KYT3 nonces, the commitment and vk_A are exactly 32 bytes, canonical unpadded base64url.
+func keyringDigest(v string) bool {
+	return keyringBase64(v, 32, 32) != nil
+}
+
 func (h keyringHandler) requestTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
 	var body struct {
 		Version string `json:"keyring_version"`
@@ -369,7 +389,7 @@ func (h keyringHandler) requestTransfer(w http.ResponseWriter, r *http.Request, 
 	if !keyringJSON(w, r, &body) {
 		return
 	}
-	if !keyringID(body.Version) || !keyringID(body.ID) || !keyringXwingKey(body.RecipientKey) || keyringBase64(body.RequestMAC, 32, 32) == nil {
+	if !keyringID(body.Version) || !keyringID(body.ID) || !keyringXwingKey(body.RecipientKey) || !keyringDigest(body.Commit) {
 		keyringInvalid(w)
 		return
 	}
@@ -381,40 +401,94 @@ func (h keyringHandler) requestTransfer(w http.ResponseWriter, r *http.Request, 
 	keyringReply(w, map[string]int64{"expires_at": expires}, err)
 }
 
-func (h keyringHandler) getTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
-	out, err := a.org.KeyringTransfer(a.login, r.PathValue("id"))
+func (h keyringHandler) listTransfers(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	out, err := a.org.KeyringTransfers(a.login, keyringDeviceHash(r))
+	keyringReply(w, map[string][]store.KeyringPendingTransfer{"transfers": out}, err)
+}
+
+func (h keyringHandler) transferStatus(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	out, err := a.org.KeyringTransferStatus(a.login, r.PathValue("id"))
 	keyringReply(w, out, err)
 }
 
-func (h keyringHandler) approveTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+func (h keyringHandler) transferNonce(w http.ResponseWriter, r *http.Request, a keyringAccount) {
 	var body struct {
-		DeviceID string `json:"device_id"`
-		store.KeyringTransferResponse
+		Nonce string `json:"n_a"`
+		Key   string `json:"vk_a"`
 	}
 	if !keyringJSON(w, r, &body) {
 		return
 	}
-	if !keyringID(body.DeviceID) || body.SenderKey != keyringXwingMarker || !keyringXwingPacket(body.Sealed) {
+	if !keyringDigest(body.Nonce) || !keyringDigest(body.Key) {
+		keyringInvalid(w)
+		return
+	}
+	id := r.PathValue("id")
+	p := h.audit(r, "transfer_nonce_set", id)
+	keyringWritten(w, p, a.org.SetKeyringTransferNonce(a.login, id, keyringDeviceHash(r), body.Nonce, body.Key, p.Row))
+}
+
+func (h keyringHandler) revealTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	var body struct {
+		Nonce string `json:"n_n"`
+	}
+	if !keyringJSON(w, r, &body) {
+		return
+	}
+	if !keyringDigest(body.Nonce) {
+		keyringInvalid(w)
+		return
+	}
+	id := r.PathValue("id")
+	p := h.audit(r, "transfer_revealed", id)
+	keyringWritten(w, p, a.org.RevealKeyringTransfer(a.login, id, body.Nonce, p.Row))
+}
+
+// transferReveal answers only the bound approver, and only with the requester's nonce.
+func (h keyringHandler) transferReveal(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	nonce, err := a.org.KeyringTransferReveal(a.login, r.PathValue("id"), keyringDeviceHash(r))
+	keyringReply(w, map[string]string{"n_n": nonce}, err)
+}
+
+func (h keyringHandler) approveTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	var body struct {
+		SenderKey string `json:"sender_key"`
+		Sealed    string `json:"sealed"`
+		Signature string `json:"signature"`
+	}
+	if !keyringJSON(w, r, &body) {
+		return
+	}
+	if body.SenderKey != keyringXwingMarker || !keyringXwingPacket(body.Sealed) || keyringBase64(body.Signature, 64, 64) == nil {
 		keyringInvalid(w)
 		return
 	}
 	id := r.PathValue("id")
 	p := h.audit(r, "transfer_approved", id)
-	keyringWritten(w, p, a.org.ApproveKeyringTransfer(a.login, id, body.DeviceID, keyringDeviceHash(r), body.KeyringTransferResponse, a.grant, p.Row))
+	packet := store.KeyringTransferPacket{Sealed: body.Sealed, Signature: body.Signature}
+	keyringWritten(w, p, a.org.ApproveKeyringTransfer(a.login, id, keyringDeviceHash(r), packet, a.grant, p.Row))
 }
 
 func (h keyringHandler) claimTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	if !keyringNoBody(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	p := h.audit(r, "transfer_claimed", id)
-	out, err := a.org.ClaimKeyringTransfer(a.login, id, p.Row)
+	packet, err := a.org.ClaimKeyringTransfer(a.login, id, p.Row)
 	if err == nil {
 		p.Committed()
 	}
-	keyringReply(w, out, err)
+	keyringReply(w, map[string]string{"sender_key": keyringXwingMarker, "sealed": packet.Sealed, "signature": packet.Signature}, err)
 }
 
-func (h keyringHandler) cancelTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+// endTransfer cancels for the requesting session and denies for a trusted device.
+func (h keyringHandler) endTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	if !keyringNoBody(w, r) {
+		return
+	}
 	id := r.PathValue("id")
-	p := h.audit(r, "transfer_cancelled", id)
-	keyringWritten(w, p, a.org.CancelKeyringTransfer(a.login, id, p.Row))
+	p := h.audit(r, "transfer_ended", id)
+	_, err := a.org.EndKeyringTransfer(a.login, id, keyringDeviceHash(r), p.Row)
+	keyringWritten(w, p, err)
 }

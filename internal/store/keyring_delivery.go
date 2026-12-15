@@ -69,7 +69,7 @@ func migrateKeyringDeliveryPostgres(tx *sql.Tx) error {
 
 // KeyringDeliveryEvidence reports whether this session has shown the user holds the
 // keyring: an active device wrapper whose capability hash matches, or a single-use
-// step-up grant for this operation (spent only when the capability fails). A KYT2
+// step-up grant for this operation (spent only when the capability fails). A transfer
 // claim is not evidence: it is not bound to the handoff.
 func (o *OrgStore) KeyringDeliveryEvidence(p KeyringSession, deviceHash string, grant *KeyringGrant) (bool, error) {
 	ok := false

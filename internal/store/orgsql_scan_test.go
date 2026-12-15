@@ -241,7 +241,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.CreateAuthorizationCode":                 "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
 	"Store.CreateMFAToken":                          "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
 	"Store.CreateSessionForInteraction":             "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
-	"Store.DeleteExpiredKeyringTransfers":           "platform: expiry cleanup deletes only elapsed transfers across orgs",
+	"Store.DeleteExpiredKeyringTransfers":           "platform: sweeps only tombstones past their expiry across orgs",
 	"Store.DeleteAlertsOlderThan":                   "platform: the alert worker over every org; each alert carries its org_id",
 	"Store.DeleteAuditEventsOlderThan":              "platform: audit retention over every org",
 	"Store.DeleteDeliveredSyncEvents":               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

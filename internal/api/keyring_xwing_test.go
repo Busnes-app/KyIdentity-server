@@ -42,9 +42,9 @@ func TestKeyringXwingWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	var v struct {
-		Context                          xwingWireContext
-		ID, Seed, Secret, Recipient, Msg string
-		Transfer, Payload                struct {
+		Context                  xwingWireContext
+		ID, Seed, Recipient, Msg string
+		Payload                  struct {
 			SenderKey string `json:"sender_key"`
 			Sealed    string `json:"sealed"`
 		}
@@ -102,17 +102,12 @@ func TestKeyringXwingWire(t *testing.T) {
 	if !bytes.Equal(priv.Public().Bytes(), decode(v.Recipient)) {
 		t.Fatal("seed/public key mismatch")
 	}
-	transferAAD := wireJSON(t, append(v.Context.prefix("transfer-xwing/2"), v.ID, v.Recipient))
-	transferInfo := append([]byte("kyidentity/keyring-transfer/2\x00"), transferAAD...)
-	transferInfo = append(transferInfo, 0)
-	transferInfo = append(transferInfo, decode(v.Secret)...)
 	handoffAAD := wireJSON(t, append(v.Context.prefix("handoff-xwing/2"), v.Handoff.Client, v.Handoff.Version, v.Handoff.Code, v.Handoff.Redirect, v.Recipient, v.Handoff.Nonce))
 	handoffInfo := append([]byte("kyidentity/keyring-handoff/2\x00"), handoffAAD...)
 	for _, c := range []struct {
 		name, packet string
 		info, aad    []byte
 	}{
-		{"browser-transfer", v.Transfer.Sealed, transferInfo, transferAAD},
 		{"browser-handoff", v.Payload.Sealed, handoffInfo, handoffAAD},
 		{"go-handoff", v.GoPayload.Sealed, handoffInfo, handoffAAD},
 	} {
