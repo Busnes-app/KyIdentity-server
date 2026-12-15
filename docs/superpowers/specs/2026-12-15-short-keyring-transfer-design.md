@@ -256,8 +256,10 @@ B is a smaller protocol change, but it still asks people to type.
 - **The local ceremony limit and the abort warning:** two-tab races, reload mid-ceremony,
   an ambiguous `PUT`, a clock moving backwards, and expiry.
 - **Terminal races:** concurrent tests for every pair of approve, deny, cancel, reveal,
-  claim and expiry. Exactly one wins, the rest get `409`, and no packet is ever
-  readable after deny or cancel.
+  claim and expiry. When the two moves conflict, exactly one wins and the other gets
+  `409`. When one move leads to a state that allows the other (reveal, then deny), both
+  may succeed, in that serial order. With expiry in the pair, the other move wins only
+  if it came first. No packet is ever readable after deny, cancel or expiry.
 - **Tombstone messages:** denied, expired and missing, with the honest wording for each.
 - **Wire rules:** wrong lengths, padding, noncanonical base64url and unknown fields are
   rejected. `T` is built from local context even when the server sends different

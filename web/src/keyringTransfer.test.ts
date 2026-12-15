@@ -8,11 +8,21 @@ import {
   TransferTampered,
 } from './keyringCrypto';
 import type { ApproverTransfer, RingContext } from './keyringCrypto';
-import { sealXwing } from './pqCrypto';
+import { openXwing, sealXwing } from './pqCrypto';
 import { claimTransfer, listTransfers, readReveal, transferStatus, TRANSFER_DENIED, TRANSFER_ENDED, TRANSFER_EXPIRED } from './keyringAPI';
 import type { ListedTransfer, TransferState } from './keyringAPI';
 import { runApprover, runRequester } from './keyringTransfer';
 import type { approverAPI, Ceremony, requesterAPI } from './keyringTransfer';
+
+// Pass-through spies: the real WASM and crypto run, and the tests see the calls and buffers.
+vi.mock('./pqCrypto', async () => {
+  const actual = await vi.importActual<typeof import('./pqCrypto')>('./pqCrypto');
+  return { ...actual, openXwing: vi.fn(actual.openXwing) };
+});
+vi.mock('./keyringCrypto', async () => {
+  const actual = await vi.importActual<typeof import('./keyringCrypto')>('./keyringCrypto');
+  return { ...actual, newTransferRequest: vi.fn(actual.newTransferRequest), pinListedTransfer: vi.fn(actual.pinListedTransfer) };
+});
 
 const vectorsURL = new URL('../../internal/api/testdata/keyring_kyt3.json', import.meta.url);
 const vectors = JSON.parse(readFileSync(vectorsURL, 'utf8'));
@@ -513,5 +523,107 @@ describe('KYT3 response parsing', () => {
   ])('refuses %s', async (_name, call, body) => {
     serve(body);
     await expect(call()).rejects.toThrow();
+  });
+});
+
+describe('KYT3 order and key lifetime', () => {
+  afterEach(() => { vi.clearAllMocks(); });
+  const vectorPending = () => ({
+    id: vectors.id, recipient_key: vectors.recipient, commit: vectors.commit,
+    transcript: transferTranscript(context, vectors.id, vectors.recipient),
+    nN: bytes(vectors.n_n), nA: bytes(vectors.n_a), vkA: bytes(vectors.vk_a), privateKey: bytes(vectors.seed),
+  });
+
+  it('verifies the signature before decrypting: a bad signature never reaches the decryption', async () => {
+    const open = vi.mocked(openXwing);
+    open.mockClear();
+    for (const signature of ['', encodeKeyringBytes(new Uint8Array(64)), vectors.browser_transfer.signature]) {
+      await expect(openTransfer(vectorPending(), { ...vectors.go_transfer, signature })).rejects.toBeInstanceOf(TransferTampered);
+    }
+    expect(open).not.toHaveBeenCalled();
+    // Positive control: the same packet with its own signature is decrypted, once.
+    expect(await openTransfer(vectorPending(), vectors.go_transfer)).toEqual(bytes(vectors.msg));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  const zero = (b: Uint8Array | undefined) => b !== undefined && b.length > 0 && b.every(v => v === 0);
+  const live = (b: Uint8Array | undefined) => b !== undefined && b.some(v => v !== 0);
+
+  // Copies taken while the run is live show the buffers held secrets before they were wiped.
+  async function track<T>(run: () => Promise<T>) {
+    const requests = vi.mocked(newTransferRequest);
+    const listed = vi.mocked(pinListedTransfer);
+    requests.mockClear();
+    listed.mockClear();
+    const result = await run();
+    const pending = await requests.mock.results[0]?.value as Awaited<ReturnType<typeof newTransferRequest>> | undefined;
+    const approval = listed.mock.results[0]?.value as ApproverTransfer | undefined;
+    return { result, pending, approval };
+  }
+
+  it('wipes both browsers’ secrets after a completed approval, and the approver drops its signing key', async () => {
+    const approverAt: Record<string, boolean> = {};
+    const requesterAt: Record<string, boolean> = {};
+    const approvalNow = () => vi.mocked(pinListedTransfer).mock.results[0].value as ApproverTransfer;
+    const { result, pending, approval } = await track(() => ceremonyRun({
+      approver: api => ({
+        ...api,
+        nonce: async (id, body, cap) => {
+          const a = approvalNow();
+          Object.assign(approverAt, { nA: live(a.nA), vkA: live(a.vkA), signer: a.signingKey !== undefined });
+          return api.nonce(id, body, cap);
+        },
+      }),
+      requester: api => ({
+        ...api,
+        claim: async id => {
+          const r = await (vi.mocked(newTransferRequest).mock.results[0].value as Promise<Awaited<ReturnType<typeof newTransferRequest>>>);
+          const a = approvalNow();
+          // The new browser still holds its secrets; the approver wiped its own on approving.
+          Object.assign(requesterAt, { nN: live(r.nN), key: live(r.privateKey), approverWiped: zero(a.nA) && zero(a.vkA) && !a.signingKey });
+          return api.claim(id);
+        },
+      }),
+    }));
+    expect(result.settled.map(s => s.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(approverAt).toEqual({ nA: true, vkA: true, signer: true });
+    expect(requesterAt).toEqual({ nN: true, key: true, approverWiped: true });
+    expect([pending!.nN, pending!.privateKey, pending!.nA, pending!.vkA].every(zero)).toBe(true);
+    expect([approval!.nA, approval!.nN, approval!.vkA].every(zero)).toBe(true);
+    expect(approval!.signingKey).toBeUndefined();
+  });
+
+  it('wipes the new browser’s secrets when its wait is cancelled', async () => {
+    const controller = new AbortController();
+    const api: typeof requesterAPI = {
+      request: async () => 0, status: async () => ({ state: 'pending' }), reveal: vi.fn(), claim: vi.fn(), cancel: vi.fn(async () => null),
+    };
+    const { result: settled, pending } = await track(async () => {
+      const running = runRequester(context, { signal: controller.signal, wait: tick, api, onUpdate: () => undefined });
+      await tick();
+      const p = await (vi.mocked(newTransferRequest).mock.results[0].value as Promise<Awaited<ReturnType<typeof newTransferRequest>>>);
+      expect([p.nN, p.privateKey].every(live)).toBe(true);
+      controller.abort();
+      return Promise.allSettled([running]);
+    });
+    expect(settled[0].status).toBe('rejected');
+    expect([pending!.nN, pending!.privateKey].every(zero)).toBe(true);
+  });
+
+  it('wipes both browsers’ secrets when the ceremony fails', async () => {
+    // The new browser: a claim that fails after approval.
+    const claimFails = await track(() => ceremonyRun({
+      requester: api => ({ ...api, claim: async () => { throw new TypeError('Failed to fetch'); } }),
+    }));
+    expect(claimFails.result.settled[0].status).toBe('rejected');
+    expect([claimFails.pending!.nN, claimFails.pending!.privateKey, claimFails.pending!.nA, claimFails.pending!.vkA].every(zero)).toBe(true);
+    // The approver: a revealed n_N that fails the commitment, so nothing is sealed.
+    const tampered = await track(() => ceremonyRun({
+      approver: api => ({ ...api, reveal: async (id, cap) => { await api.reveal(id, cap); return vectors.n_n; } }),
+    }));
+    expect(tampered.result.settled[1].status).toBe('rejected');
+    expect(tampered.result.seals).toHaveLength(0);
+    expect([tampered.approval!.nA, tampered.approval!.vkA].every(zero)).toBe(true);
+    expect(tampered.approval!.signingKey).toBeUndefined();
   });
 });

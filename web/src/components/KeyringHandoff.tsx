@@ -10,7 +10,7 @@ import { createKeyringDevice, findKeyringDevice, forgetKeyringDevice } from '../
 import { getKeyringPasskey, keyringPRFAvailable } from '../keyringPRF';
 import {
   cancelHandoff, completeHandoff, credentialBytes, fetchWrapper,
-  finishHandoff, loadHandoff, provisionApp, restartURL, ringPaths, saveAppKey, writeRing,
+  finishHandoff, loadHandoff, provisionApp, restartURL, ringPaths, saveAppKey, TRANSFER_NOT_CONFIRMED, writeRing,
 } from '../keyringAPI';
 import type { KeyringHandoffCompletion, KeyringHandoffDetails, WrapperInfo } from '../keyringAPI';
 import type { User } from '../types';
@@ -165,13 +165,23 @@ export function KeyringHandoff({ user }: { user: User }) {
   const capabilityRef = useRef<string | undefined>(undefined);
   const stepUp = useStepUp();
   // A root opened from another browser's approval goes the way every other unlock does.
-  const transfer = useTransferRequest(root => run(async () => {
+  // Trusting this browser needs a step-up; it is taken before the claim, so cancelling it
+  // never spends the approval. A one-time unlock needs none.
+  const trustGrant = () => stepUp.requestGrant(`Trust this browser for ${user.username}'s suite keyring`, `POST ${ringPaths.wrappers}`);
+  const transfer = useTransferRequest<string>((root, grant) => run(async () => {
     if (!details) {
       root.fill(0);
       return;
     }
-    await handleUnlockedRoot(details, root);
-  }));
+    await handleUnlockedRoot(details, root, grant);
+  }), trustBrowser && !exportOnly ? async () => {
+    try {
+      return await trustGrant();
+    } catch (err) {
+      if (isCancelled(err)) throw new Error(TRANSFER_NOT_CONFIRMED);
+      throw err;
+    }
+  } : undefined);
 
   const clearSecrets = () => {
     rootRef.current?.fill(0);
@@ -455,13 +465,14 @@ export function KeyringHandoff({ user }: { user: User }) {
     }
   };
 
-  const maybeTrustThisBrowser = async (context: RingContext, root: Uint8Array<ArrayBuffer>) => {
+  // grant is the step-up a transfer took before its claim; other unlocks ask here.
+  const maybeTrustThisBrowser = async (context: RingContext, root: Uint8Array<ArrayBuffer>, grant?: string) => {
     if (!trustBrowser) return;
     try {
       const created = await createKeyringDevice(context, root);
       capabilityRef.current = created.device.capability;
       try {
-        const token = await stepUp.requestGrant(`Trust this browser for ${user.username}'s suite keyring`, `POST ${ringPaths.wrappers}`);
+        const token = grant ?? await trustGrant();
         await writeRing(ringPaths.wrappers, 'POST', { keyring_version: context.keyring_version, wrapper: created.wrapper }, token);
       } catch (err) {
         await forgetKeyringDevice(created.device.id).catch(() => {});
@@ -473,10 +484,10 @@ export function KeyringHandoff({ user }: { user: User }) {
     }
   };
 
-  const handleUnlockedRoot = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>) => {
+  const handleUnlockedRoot = async (current: KeyringHandoffDetails, root: Uint8Array<ArrayBuffer>, grant?: string) => {
     const context = ringContextFrom(current);
     try {
-      if (!exportOnly) await maybeTrustThisBrowser(context, root);
+      if (!exportOnly) await maybeTrustThisBrowser(context, root, grant);
       await deliverOrProvision(current, root, context);
     } catch (err) {
       if (rootRef.current !== root) root.fill(0);
