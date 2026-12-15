@@ -62,7 +62,6 @@ export async function runRequester(context: RingContext, {
   const pending = await newTransferRequest(context);
   let sent = false;
   let revealed = false;
-  let approved = false;
   try {
     await api.request({ keyring_version: context.keyring_version, id: pending.id, recipient_key: pending.recipient_key, commit: pending.commit });
     sent = true;
@@ -84,7 +83,6 @@ export async function runRequester(context: RingContext, {
           onUpdate({ kind: 'sas', sas });
         }
         if (status.state === 'approved') {
-          approved = true;
           await beforeClaim();
           signal.throwIfAborted();
           return await openTransfer(pending, await orEnded(api.claim(pending.id)));
@@ -93,9 +91,9 @@ export async function runRequester(context: RingContext, {
       await wait(pollInterval, signal);
     }
   } catch (err) {
-    // A failure once approved also cancels: the server keeps an approved request live,
-    // and it would hold this session's one request slot until it expired.
-    if (sent && (approved || signal.aborted || err instanceof TransferTampered)) await api.cancel(pending.id).catch(() => undefined);
+    // Any failure after sending cancels, best-effort: a request left live holds this
+    // session's one request slot until it expires. Cancelling an ended one is harmless.
+    if (sent) await api.cancel(pending.id).catch(() => undefined);
     if (err instanceof TransferTampered) throw new Error('That request ended unexpectedly. Start again from this browser.');
     throw err;
   } finally {

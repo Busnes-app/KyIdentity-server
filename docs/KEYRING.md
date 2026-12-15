@@ -114,8 +114,9 @@ concatenation and `0x00` a single zero byte:
    pinned commitment. Both browsers then show the SAS.
 5. Approve needs a step-up grant and the bound device; A seals only to its pinned
    values and signs the packet. Once approved, N takes its own step-up for trusting the
-   browser, then claims the packet once, verifies its signature and opens it. If the step-up, claim or opening fails, N cancels the
-   approved request, which wipes the packet, so it can start again at once. Deny ends
+   browser, then claims the packet once, verifies its signature and opens it. Once its
+   request is sent, any failure (a step-up, poll, reveal, claim or opening) makes N cancel
+   it best-effort, wiping any packet, so it can start again at once. Deny ends
    the request.
 
 **States.** `pending -> nonce_set -> revealed -> approved -> claimed`. Each move is a

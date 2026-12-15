@@ -445,6 +445,37 @@ describe('KYT3 ceremony', () => {
     expect(order).toEqual(['step-up', 'claim']);
   });
 
+  it.each([
+    ['a network failure while polling', { status: async () => { throw new TypeError('Failed to fetch'); } }],
+    ['a server error on reveal', { reveal: async () => { throw new ApiError(503, {}); } }],
+  ])('%s cancels the request, so the next one from this session is accepted', async (_name, failure) => {
+    const server = honestServer();
+    let live = 0; // the server's one-live-request-per-session rule
+    const api: typeof requesterAPI = {
+      ...server.requester,
+      request: async body => {
+        if (live) throw new ApiError(409, {});
+        live += 1;
+        return server.requester.request(body);
+      },
+      cancel: async id => { live -= 1; return server.requester.cancel(id); },
+    };
+    const approver = (async () => {
+      await until(() => server.list().length === 1);
+      await server.approver.nonce(server.list()[0].id, { n_a: vectors.n_a, vk_a: vectors.vk_a }, 'cap');
+    })();
+    const failing = runRequester(context, { signal: never, wait: tick, api: { ...api, ...failure }, onUpdate: () => undefined });
+    await expect(failing).rejects.toBeDefined();
+    await approver.catch(() => undefined);
+    expect(live).toBe(0);
+    const stop = new AbortController();
+    const next = runRequester(context, { signal: stop.signal, wait: tick, api, onUpdate: () => undefined });
+    next.catch(() => undefined);
+    await until(() => live === 1);
+    stop.abort();
+    await expect(next).rejects.toBeDefined();
+  });
+
   it('cancelling the new browser’s wait cancels its request on the server', async () => {
     const controller = new AbortController();
     const api: typeof requesterAPI = {
