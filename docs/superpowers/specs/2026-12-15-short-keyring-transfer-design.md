@@ -72,7 +72,11 @@ Notation:
        keyring. Review". Review opens this list.
      - The dialog never approves, never generates `n_A`, and never counts as a
        ceremony. Dismissing it hides that request on this device only.
-     - N says "We've let your trusted browsers know".
+     - N says "We've let your trusted browsers know". Beneath it, N shows this note
+       (owner, 15 Dec): "On your other browser, open Krotri Account and sign in. The
+       request appears there." The Ky build uses its identity product name. The popup
+       reaches only browsers where Krotri Account is open and signed in.
+   - **Auth app:** no phone notification (owner, 15 Dec: popup only).
    - The user chooses one. Before sending anything, A **pins**
      `(transfer_id, recipient_key, commit, T)` from that response and generates
      `n_A` locally.
