@@ -2,12 +2,13 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ceremonyLock, ceremonyStatus, CeremonyLimit, clearCeremonyWarning, dismissTransfers, finishCeremony, lockHeld,
-  noteForDialog, reserveCeremony,
+  noteForDialog, releaseCeremony, reserveCeremony,
 } from './keyringCeremony';
 import { fakeLocks } from './fakeLocks';
 import { runApprover } from './keyringTransfer';
 import type { ListedTransfer } from './keyringAPI';
 import { encodeKeyringBytes } from './keyringCrypto';
+import { ApiError } from './api';
 
 const minute = 60_000;
 let clock = 1_800_000_000_000;
@@ -75,12 +76,35 @@ describe('ceremony accounting', () => {
     const seal = vi.fn();
     await expect(runApprover({ issuer: 'i', org_id: 'o', user_id: 'u', keyring_version: 'v' }, entry, {
       capability: 'cap', signal: new AbortController().signal, decide: vi.fn(), seal,
-      ceremony: { reserve: (id, at) => reserveCeremony(s, id, at), finish: (id, warn) => finishCeremony(s, id, warn) },
+      ceremony: { reserve: (id, at) => reserveCeremony(s, id, at), finish: (id, warn) => finishCeremony(s, id, warn), release: id => releaseCeremony(s, id) },
       api: { nonce: async () => { throw new TypeError('Failed to fetch'); }, reveal: vi.fn(), deny: vi.fn() },
     })).rejects.toThrow('Failed to fetch');
     expect(seal).not.toHaveBeenCalled();
     expect((await ceremonyStatus(s, nobody)).warning).toBe(true);
     for (const id of ids(2)) await reserveCeremony(s, id, clock);
+    await expect(reserveCeremony(s, crypto.randomUUID(), clock)).rejects.toBeInstanceOf(CeremonyLimit);
+  });
+
+  it.each([409, 404])('a nonce PUT refused with %i neither counts nor warns', async status => {
+    const s = scope();
+    for (const id of ids(2)) {
+      await reserveCeremony(s, id, clock);
+      await finishCeremony(s, id, false);
+    }
+    const entry = listed(crypto.randomUUID());
+    entry.recipient_key = encodeKeyringBytes(new Uint8Array(1216));
+    entry.commit = encodeKeyringBytes(new Uint8Array(32));
+    const deny = vi.fn();
+    const outcome = await runApprover({ issuer: 'i', org_id: 'o', user_id: 'u', keyring_version: 'v' }, entry, {
+      capability: 'cap', signal: new AbortController().signal, decide: vi.fn(), seal: vi.fn(),
+      ceremony: { reserve: (id, at) => reserveCeremony(s, id, at), finish: (id, warn) => finishCeremony(s, id, warn), release: id => releaseCeremony(s, id) },
+      api: { nonce: async () => { throw new ApiError(status, {}); }, reveal: vi.fn(), deny },
+    });
+    expect(outcome).toBe('elsewhere');
+    expect(deny).not.toHaveBeenCalled();
+    // The released start lifts the cooldown it began: the third slot is free again.
+    expect(await ceremonyStatus(s, nobody)).toEqual({ warning: false, cooldownUntil: 0 });
+    await reserveCeremony(s, crypto.randomUUID(), clock);
     await expect(reserveCeremony(s, crypto.randomUUID(), clock)).rejects.toBeInstanceOf(CeremonyLimit);
   });
 

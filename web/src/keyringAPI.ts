@@ -337,3 +337,4 @@ export async function explainMissing<T>(work: Promise<T>, message: string): Prom
 export const TRANSFER_ENDED = 'This request ended. Start again from this browser.';
 export const TRANSFER_DENIED = 'Denied on your other browser.';
 export const TRANSFER_EXPIRED = 'This request expired. Start again from this browser.';
+export const TRANSFER_NOT_CONFIRMED = 'You didn’t confirm your identity, so this browser didn’t use the approval. Start again from this browser.';

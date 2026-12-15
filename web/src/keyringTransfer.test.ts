@@ -73,9 +73,13 @@ function honestServer() {
   return { rows, requester, approver, list, approve };
 }
 
-const ceremony = (): Ceremony & { finished: boolean[] } => {
-  const finished: boolean[] = [];
-  return { finished, reserve: async () => undefined, finish: async (_id, warn) => { finished.push(warn); } };
+const ceremony = (): Ceremony & { finished: (boolean | 'released')[] } => {
+  const finished: (boolean | 'released')[] = [];
+  return {
+    finished, reserve: async () => undefined,
+    finish: async (_id, warn) => { finished.push(warn); },
+    release: async () => { finished.push('released'); },
+  };
 };
 
 /** Runs both browsers. approverView rewrites what the approver lists and reads. */
@@ -85,13 +89,14 @@ async function ceremonyRun(opts: {
   entry?: (e: ListedTransfer) => ListedTransfer | Promise<ListedTransfer>;
   approver?: (api: typeof approverAPI) => typeof approverAPI;
   requester?: (api: typeof requesterAPI) => typeof requesterAPI;
+  beforeClaim?: () => Promise<void>;
 } = {}) {
   const server = opts.server ?? honestServer();
   const root = newKeyringSecret();
   const requesterSASes: string[] = [];
   const requesterRun = runRequester(context, {
     signal: never, wait: tick, api: opts.requester ? opts.requester(server.requester) : server.requester,
-    onUpdate: u => { if (u.kind === 'sas') requesterSASes.push(u.sas); },
+    onUpdate: u => { if (u.kind === 'sas') requesterSASes.push(u.sas); }, beforeClaim: opts.beforeClaim,
   });
   requesterRun.catch(() => undefined);
   await until(() => server.list().length === 1);
@@ -236,6 +241,25 @@ describe('KYT3 ceremony', () => {
     expect(run.settled[0].status).toBe('rejected');
   });
 
+  it.each([
+    ['loses the binding race (409)', async (server: ReturnType<typeof honestServer>, id: string) => { await server.approver.nonce(id, 'first', 'cap'); }],
+    ['finds the request gone (404)', async (server: ReturnType<typeof honestServer>, id: string) => { server.rows.delete(id); }],
+  ])('a trusted browser that %s ends quietly, uncounted', async (_name, before) => {
+    const server = honestServer();
+    const pending = await newTransferRequest(context);
+    await server.requester.request({ keyring_version: context.keyring_version, id: pending.id, recipient_key: pending.recipient_key, commit: pending.commit });
+    const entry = server.list()[0];
+    await before(server, entry.id);
+    const late = ceremony();
+    const decide = vi.fn();
+    const outcome = await runApprover(context, entry, {
+      capability: 'cap', ceremony: late, signal: never, wait: tick, api: server.approver, decide, seal: vi.fn(),
+    });
+    expect(outcome).toBe('elsewhere');
+    expect(decide).not.toHaveBeenCalled();
+    expect(late.finished).toEqual(['released']);
+  });
+
   it('a second, different n_A ends the new browser’s request for good', async () => {
     let nonces = 0;
     const cancelled: string[] = [];
@@ -289,6 +313,34 @@ describe('KYT3 ceremony', () => {
       await expect(runRequester(context, { signal: never, wait: tick, api, onUpdate: () => undefined })).rejects.toThrow(message);
     }
     expect(TRANSFER_ENDED).not.toMatch(/denied/i);
+  });
+
+  it('a step-up refused before the claim leaves the approval unclaimed', async () => {
+    const server = honestServer();
+    const claim = vi.fn(server.requester.claim);
+    const order: string[] = [];
+    const refused = new Error('cancelled');
+    const run = await ceremonyRun({
+      server,
+      requester: api => ({ ...api, claim: async id => { order.push('claim'); return claim(id); } }),
+      beforeClaim: async () => { order.push('step-up'); throw refused; },
+    });
+    expect(run.settled[0].status).toBe('rejected');
+    expect((run.settled[0] as PromiseRejectedResult).reason).toBe(refused);
+    expect(order).toEqual(['step-up']);
+    expect(claim).not.toHaveBeenCalled();
+    // The packet stays sealed to a key this browser has wiped, until it expires.
+    expect([...server.rows.values()].map(r => r.state)).toEqual(['approved']);
+  });
+
+  it('the step-up runs once, after approval and before the claim', async () => {
+    const order: string[] = [];
+    const run = await ceremonyRun({
+      requester: api => ({ ...api, claim: async id => { order.push('claim'); return api.claim(id); } }),
+      beforeClaim: async () => { order.push('step-up'); },
+    });
+    expect(run.settled.map(s => s.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(order).toEqual(['step-up', 'claim']);
   });
 
   it('cancelling the new browser’s wait cancels its request on the server', async () => {

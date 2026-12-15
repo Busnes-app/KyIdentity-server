@@ -3,7 +3,8 @@ import { errorMessage } from '../api';
 import { formatSAS, sealTransfer } from '../keyringCrypto';
 import type { RingContext } from '../keyringCrypto';
 import {
-  ceremonyLock, ceremonyStatus, ceremonyScope, clearCeremonyWarning, finishCeremony, lockHeld, reserveCeremony,
+  ceremonyLock, ceremonyStatus, ceremonyScope, clearCeremonyWarning, finishCeremony, lockHeld, releaseCeremony,
+  reserveCeremony,
 } from '../keyringCeremony';
 import { approveTransfer, endTransfer, listTransfers, ringPaths } from '../keyringAPI';
 import type { ListedTransfer } from '../keyringAPI';
@@ -66,6 +67,7 @@ export function TransferApproval({ context, device, getRoot, requestGrant }: {
       ceremony: {
         reserve: (id, expiresAt) => reserveCeremony(scope, id, expiresAt),
         finish: (id, warn) => finishCeremony(scope, id, warn),
+        release: id => releaseCeremony(scope, id),
       },
       // Leaving the page abandons the choice, which ends the ceremony and frees its lock.
       decide: sas => new Promise((resolve, reject) => {
@@ -83,7 +85,8 @@ export function TransferApproval({ context, device, getRoot, requestGrant }: {
       },
       retry: isCancelled,
     })).then(outcome => {
-      setMessage(outcome === 'approved' ? 'Approved. The new browser is unlocking.' : 'Denied.');
+      setMessage(outcome === 'approved' ? 'Approved. The new browser is unlocking.'
+        : outcome === 'denied' ? 'Denied.' : 'Another browser already answered that request, or it ended.');
     }).catch(err => {
       if (!current.signal.aborted) setError(errorMessage(err, ENDED_WARNING));
     }).finally(() => {

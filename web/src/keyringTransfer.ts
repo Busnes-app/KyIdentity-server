@@ -45,11 +45,17 @@ export type RequesterUpdate = { kind: 'waiting' } | { kind: 'sas'; sas: string }
 
 /**
  * The new browser: request, wait for the approver's nonce, reveal, show the number,
- * then claim and open the root key. Any change to a pinned value ends the request.
+ * then run beforeClaim, claim and open the root key. Any change to a pinned value ends
+ * the request.
  */
-export async function runRequester(context: RingContext, { signal, onUpdate, api = requesterAPI, wait = sleep }: {
+export async function runRequester(context: RingContext, {
+  signal, onUpdate, beforeClaim = async () => undefined, api = requesterAPI, wait = sleep,
+}: {
   signal: AbortSignal;
   onUpdate: (update: RequesterUpdate) => void;
+  // Runs once approved, before the claim spends the approval: a step-up that is
+  // cancelled here leaves the approval unclaimed, to expire unopened.
+  beforeClaim?: () => Promise<void>;
   api?: typeof requesterAPI;
   wait?: typeof sleep;
 }): Promise<Uint8Array<ArrayBuffer>> {
@@ -76,7 +82,11 @@ export async function runRequester(context: RingContext, { signal, onUpdate, api
           revealed = true;
           onUpdate({ kind: 'sas', sas });
         }
-        if (status.state === 'approved') return await openTransfer(pending, await orEnded(api.claim(pending.id)));
+        if (status.state === 'approved') {
+          await beforeClaim();
+          signal.throwIfAborted();
+          return await openTransfer(pending, await orEnded(api.claim(pending.id)));
+        }
       }
       await wait(pollInterval, signal);
     }
@@ -98,6 +108,7 @@ export const approverAPI = {
 export type Ceremony = {
   reserve: (id: string, expiresAt: number) => Promise<void>;
   finish: (id: string, warn: boolean) => Promise<void>;
+  release: (id: string) => Promise<void>;
 };
 
 /**
@@ -116,7 +127,7 @@ export async function runApprover(context: RingContext, entry: ListedTransfer, {
   retry?: (err: unknown) => boolean;
   api?: typeof approverAPI;
   wait?: typeof sleep;
-}): Promise<'approved' | 'denied'> {
+}): Promise<'approved' | 'denied' | 'elsewhere'> {
   const approval = pinListedTransfer(context, entry);
   try {
     await ceremony.reserve(entry.id, entry.expires_at * 1000);
@@ -125,8 +136,17 @@ export async function runApprover(context: RingContext, entry: ListedTransfer, {
     throw err;
   }
   let warn = true;
+  let refused = false;
   try {
-    await orEnded(api.nonce(entry.id, encodeKeyringBytes(approval.nA), capability));
+    try {
+      await api.nonce(entry.id, encodeKeyringBytes(approval.nA), capability);
+    } catch (err) {
+      // The server refused n_A: another trusted browser took the request first, or it
+      // ended. Any other failure may have bound n_A, so it still counts and warns.
+      refused = err instanceof ApiError && (err.status === 404 || err.status === 409);
+      if (refused) return 'elsewhere';
+      throw err;
+    }
     for (;;) {
       signal.throwIfAborted();
       try {
@@ -156,6 +176,6 @@ export async function runApprover(context: RingContext, entry: ListedTransfer, {
     throw err;
   } finally {
     wipeTransfer(approval);
-    await ceremony.finish(entry.id, warn).catch(() => undefined);
+    await (refused ? ceremony.release(entry.id) : ceremony.finish(entry.id, warn)).catch(() => undefined);
   }
 }

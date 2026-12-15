@@ -101,7 +101,9 @@ concatenation and `0x00` a single zero byte:
 4. Only the bound approver reads `n_N` (alone), and A refuses it unless it opens the
    pinned commitment. Both browsers then show the SAS.
 5. Approve needs a step-up grant and the bound device; A seals only to its pinned
-   values. N claims the packet once and opens it. Deny ends the request.
+   values. Once approved, N takes its own step-up for trusting the browser, then claims
+   the packet once and opens it. A step-up cancelled there never claims; the approval
+   expires unopened. Deny ends the request.
 
 **States.** `pending -> nonce_set -> revealed -> approved -> claimed`. Each move is a
 conditional update on the current state in one transaction with its audit, so the
@@ -138,7 +140,9 @@ deletes the transfer.
   refuses for ten minutes from the third. IndexedDB (`kyidentity-keyring-approvals`,
   keyed by device and account) holds the count, cooldown and warning for every tab; the
   reservation is one readwrite transaction before `n_A` is sent, so an ambiguous send
-  still counts. Time is `Date.now()`, never earlier than the last reading stored.
+  still counts. A send the server refuses with 409 or 404 (another trusted browser took
+  the request first, or it ended) showed nothing, so it releases the reservation
+  without a warning. Time is `Date.now()`, never earlier than the last reading stored.
 - The server allows one live request per session, four per account, and ten creations
   an hour per account in the durable `keyring_transfer_ledger` shared by all replicas.
 

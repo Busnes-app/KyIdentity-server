@@ -16,6 +16,7 @@ type Account = {
   starts: number[];
   cooldownUntil: number;
   active: Record<string, number>; // ceremonies under way: transfer ID -> its expiry
+  started?: Record<string, number>; // ceremonies under way: transfer ID -> its counted start
   warning: boolean;
   lastDialogAt: number;
   dismissed: Record<string, number>; // transfer ID -> its expiry
@@ -37,7 +38,8 @@ const isTimes = (v: unknown): v is Record<string, number> =>
 function account(scope: string, value: unknown): Account {
   const a = value as Partial<Account> | undefined;
   if (a && a.scope === scope && Number.isFinite(a.lastSeen) && Array.isArray(a.starts) && a.starts.every(Number.isFinite) &&
-      Number.isFinite(a.cooldownUntil) && isTimes(a.active) && typeof a.warning === 'boolean' &&
+      Number.isFinite(a.cooldownUntil) && isTimes(a.active) && (a.started === undefined || isTimes(a.started)) &&
+      typeof a.warning === 'boolean' &&
       Number.isFinite(a.lastDialogAt) && isTimes(a.dismissed)) return a as Account;
   return { scope, lastSeen: 0, starts: [], cooldownUntil: 0, active: {}, warning: false, lastDialogAt: 0, dismissed: {} };
 }
@@ -87,6 +89,7 @@ export async function reserveCeremony(scope: string, id: string, expiresAt: numb
     if (a.starts.length >= ceremonyLimit) return a.starts[0] + ceremonyWindow;
     a.starts.push(now);
     a.active[id] = expiresAt;
+    (a.started ??= {})[id] = now;
     if (a.starts.length >= ceremonyLimit) a.cooldownUntil = now + ceremonyWindow;
     return 0;
   });
@@ -97,7 +100,25 @@ export async function reserveCeremony(scope: string, id: string, expiresAt: numb
 export function finishCeremony(scope: string, id: string, warn: boolean) {
   return update(scope, a => {
     delete a.active[id];
+    delete a.started?.[id];
     if (warn) a.warning = true;
+  });
+}
+
+/**
+ * Ends a ceremony that never sent its nonce because another browser already took the
+ * request or it ended. No number was shown, so it neither counts nor warns.
+ */
+export function releaseCeremony(scope: string, id: string) {
+  return update(scope, a => {
+    const start = a.started?.[id];
+    delete a.active[id];
+    delete a.started?.[id];
+    if (start === undefined) return;
+    const i = a.starts.indexOf(start);
+    if (i >= 0) a.starts.splice(i, 1);
+    // The cooldown this start began lifts with it.
+    if (a.cooldownUntil === start + ceremonyWindow && a.starts.length < ceremonyLimit) a.cooldownUntil = 0;
   });
 }
 
@@ -117,6 +138,7 @@ export async function ceremonyStatus(scope: string, running: (id: string) => Pro
     for (const id of orphans) {
       if (id in a.active) {
         delete a.active[id];
+        delete a.started?.[id];
         a.warning = true;
       }
     }

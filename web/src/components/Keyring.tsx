@@ -4,7 +4,7 @@ import { formatRecoveryKey, importKeyringSecret, newKeyringSecret, parseRecovery
 import type { RingContext } from '../keyringCrypto';
 import { createKeyringDevice, findKeyringDevice, forgetKeyringDevice } from '../keyringDevice';
 import { getKeyringPasskey, keyringPRFAvailable, newKeyringPasskey } from '../keyringPRF';
-import { credentialBytes, fetchWrapper, loadRing, ringPaths, writeRing } from '../keyringAPI';
+import { credentialBytes, fetchWrapper, loadRing, ringPaths, TRANSFER_NOT_CONFIRMED, writeRing } from '../keyringAPI';
 import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
@@ -214,13 +214,20 @@ export function Keyring({ userID, username }: { userID: string; username: string
   }
 
   // A root key approved by another browser trusts this one, as an Emergency Kit does.
-  const transfer = useTransferRequest(async active => {
+  // The step-up runs before the claim, so cancelling it leaves the approval unused.
+  const transfer = useTransferRequest(async (active, grant) => {
     try {
-      if (!ring) return;
-      const grant = await requestGrant('Confirm your identity to trust this browser.', 'POST ' + ringPaths.wrappers);
+      if (!ring || !grant) return;
       await registerBrowser(ring, active, grant);
     } finally {
       active.fill(0);
+    }
+  }, async () => {
+    try {
+      return await requestGrant('Confirm your identity to trust this browser.', 'POST ' + ringPaths.wrappers);
+    } catch (err) {
+      if (isCancelled(err)) throw new Error(TRANSFER_NOT_CONFIRMED);
+      throw err;
     }
   });
 

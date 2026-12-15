@@ -24,8 +24,15 @@ export function TransferRequest({ sas, onCancel }: { sas: string | null; onCance
   );
 }
 
-/** Runs one new-browser request; onRoot owns the opened root key. Unmounting cancels. */
-export function useTransferRequest(onRoot: (root: Uint8Array<ArrayBuffer>) => Promise<void>) {
+/**
+ * Runs one new-browser request; onRoot owns the opened root key. prepare runs once the
+ * request is approved and before the claim, and its result goes to onRoot: a step-up
+ * there that is cancelled or fails never spends the approval. Unmounting cancels.
+ */
+export function useTransferRequest<P = undefined>(
+  onRoot: (root: Uint8Array<ArrayBuffer>, prepared: P | undefined) => Promise<void>,
+  prepare?: () => Promise<P>,
+) {
   const [active, setActive] = useState(false);
   const [sas, setSAS] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -40,11 +47,13 @@ export function useTransferRequest(onRoot: (root: Uint8Array<ArrayBuffer>) => Pr
     setError('');
     setSAS(null);
     setActive(true);
+    let prepared: P | undefined;
     void runRequester(context, {
       signal: current.signal,
       onUpdate: update => { if (live()) setSAS(update.kind === 'sas' ? update.sas : null); },
+      beforeClaim: async () => { if (prepare) prepared = await prepare(); },
     }).then(root => {
-      if (live()) return onRoot(root);
+      if (live()) return onRoot(root, prepared);
       root.fill(0);
     }).catch(err => {
       if (live()) setError(errorMessage(err, 'This request ended. Start again from this browser.'));
