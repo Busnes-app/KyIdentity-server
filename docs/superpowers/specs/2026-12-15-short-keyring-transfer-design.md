@@ -85,19 +85,20 @@ Notation:
    - **Auth app:** no phone notification (owner, 15 Dec: popup only).
    - The user chooses one. Before sending anything, A **pins**
      `(transfer_id, recipient_key, commit, T)` from that response and generates
-     `n_A` locally.
-   - A sends `PUT /transfers/{id}/nonce {n_A}` with its device capability. The
+     `n_A` and an Ed25519 signing pair for this transfer, `vk_A`, locally.
+   - A sends `PUT /transfers/{id}/nonce {n_A, vk_A}` with its device capability. The
      server binds the transfer to that approver session and device.
    - The server accepts the nonce only after the commit is stored, and only once.
 3. **N reveals.** N polls for `n_A`.
-   - It **pins** the first `n_A` it receives, then sends
+   - It **pins** the first `n_A` and `vk_A` it receives, then sends
      `POST /transfers/{id}/reveal {n_N}`.
    - The server accepts the reveal only after `n_A` is stored, and only once.
-   - If a later poll returns a different `n_A`, or any field of N's pinned
+   - If a later poll returns a different `n_A` or `vk_A`, or any field of N's pinned
      transcript changes, the request ends for good.
 4. **Both show the SAS.** Only the bound approver session and device may fetch `n_N`.
    The response carries `n_N` alone, and A checks it against its pinned commit.
-   - Each browser computes `h = SHA-256("kyidentity/keyring-transfer/3/sas" || 0x00 || T || 0x00 || n_N || n_A)`.
+   - Each browser computes `h = SHA-256("kyidentity/keyring-transfer/3/sas" || 0x00 || T || 0x00 || n_N || n_A || vk_A)`.
+     The commit stays over `T` and `n_N` alone, so N commits before it sees `n_A` or `vk_A`.
    - It reads `h` as consecutive 32-bit big-endian words, `w_0, w_1, …`. It takes the
      first word with `w < 4,294,000,000` (a multiple of 10^6) as `SAS = w mod 10^6`.
      That makes the result exactly uniform. A miss in all eight words, which happens
@@ -108,9 +109,15 @@ Notation:
 5. **A approves or denies.**
    - **Approve:** the existing step-up plus the bound device capability. A seals the
      SRK to its **pinned** `recipient_key`. The HPKE info is
-     `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A`,
-     using the pinned `T` and local `n_A`, and the AAD is the pinned `T`. N claims
-     and opens the result as it does today.
+     `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A || vk_A`,
+     using the pinned `T` and local `n_A`, and the AAD is the pinned `T`.
+   - A signs `"kyidentity/keyring-transfer/3/packet" || 0x00 || T || 0x00 || n_N || n_A || vk_A || sealed`
+     and drops the private key. The signature travels with the packet. N verifies it
+     under its pinned `vk_A` **before** decrypting; any failure ends the request.
+     HPKE base mode does not say who sealed a packet, and every info input is known
+     to the server after the reveal, so the signature is what stops a server
+     substituting a root it knows. Ed25519 suffices: it only has to resist forgery
+     for the transfer's minutes, so there is nothing to record now and forge later.
    - **Deny:** with a trusted-device capability, A ends the transfer as `denied`. Any
      trusted device may deny a transfer before a nonce is set; after that, only the
      bound approver may. Denying from the list doesn't create a nonce or consume a
@@ -233,8 +240,9 @@ B is a smaller protocol change, but it still asks people to type.
   - a second nonce, or a second reveal;
   - a list that never includes the caller's own session.
 - **Web and real WASM:** both browsers derive the same SAS. A failing commit is refused.
-  Changing any of `T`, `n_N` or `n_A` changes both the SAS and the HPKE info, so
-  opening fails.
+  Changing any of `T`, `n_N`, `n_A` or `vk_A` changes both the SAS and the HPKE info, so
+  opening fails. A packet the server sealed itself under the pinned inputs, and a
+  missing, malformed or foreign signature, are refused before the root is used.
 - **A simulated relay** that substitutes keys on both legs: the two SAS values differ,
   except for a forced 10^-6 collision in a deterministic test.
 - **A malicious-server mutation test for each pinned field:** a changed `recipient_key`,

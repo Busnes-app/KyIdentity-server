@@ -375,7 +375,7 @@ func (h keyringHandler) appForToken(w http.ResponseWriter, r *http.Request) {
 	keyringReply(w, out, err)
 }
 
-// KYT3 nonces and the commitment are exactly 32 bytes, canonical unpadded base64url.
+// KYT3 nonces, the commitment and vk_A are exactly 32 bytes, canonical unpadded base64url.
 func keyringDigest(v string) bool {
 	return keyringBase64(v, 32, 32) != nil
 }
@@ -414,17 +414,18 @@ func (h keyringHandler) transferStatus(w http.ResponseWriter, r *http.Request, a
 func (h keyringHandler) transferNonce(w http.ResponseWriter, r *http.Request, a keyringAccount) {
 	var body struct {
 		Nonce string `json:"n_a"`
+		Key   string `json:"vk_a"`
 	}
 	if !keyringJSON(w, r, &body) {
 		return
 	}
-	if !keyringDigest(body.Nonce) {
+	if !keyringDigest(body.Nonce) || !keyringDigest(body.Key) {
 		keyringInvalid(w)
 		return
 	}
 	id := r.PathValue("id")
 	p := h.audit(r, "transfer_nonce_set", id)
-	keyringWritten(w, p, a.org.SetKeyringTransferNonce(a.login, id, keyringDeviceHash(r), body.Nonce, p.Row))
+	keyringWritten(w, p, a.org.SetKeyringTransferNonce(a.login, id, keyringDeviceHash(r), body.Nonce, body.Key, p.Row))
 }
 
 func (h keyringHandler) revealTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
@@ -453,17 +454,19 @@ func (h keyringHandler) approveTransfer(w http.ResponseWriter, r *http.Request, 
 	var body struct {
 		SenderKey string `json:"sender_key"`
 		Sealed    string `json:"sealed"`
+		Signature string `json:"signature"`
 	}
 	if !keyringJSON(w, r, &body) {
 		return
 	}
-	if body.SenderKey != keyringXwingMarker || !keyringXwingPacket(body.Sealed) {
+	if body.SenderKey != keyringXwingMarker || !keyringXwingPacket(body.Sealed) || keyringBase64(body.Signature, 64, 64) == nil {
 		keyringInvalid(w)
 		return
 	}
 	id := r.PathValue("id")
 	p := h.audit(r, "transfer_approved", id)
-	keyringWritten(w, p, a.org.ApproveKeyringTransfer(a.login, id, keyringDeviceHash(r), body.Sealed, a.grant, p.Row))
+	packet := store.KeyringTransferPacket{Sealed: body.Sealed, Signature: body.Signature}
+	keyringWritten(w, p, a.org.ApproveKeyringTransfer(a.login, id, keyringDeviceHash(r), packet, a.grant, p.Row))
 }
 
 func (h keyringHandler) claimTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
@@ -472,11 +475,11 @@ func (h keyringHandler) claimTransfer(w http.ResponseWriter, r *http.Request, a 
 	}
 	id := r.PathValue("id")
 	p := h.audit(r, "transfer_claimed", id)
-	sealed, err := a.org.ClaimKeyringTransfer(a.login, id, p.Row)
+	packet, err := a.org.ClaimKeyringTransfer(a.login, id, p.Row)
 	if err == nil {
 		p.Committed()
 	}
-	keyringReply(w, map[string]string{"sender_key": keyringXwingMarker, "sealed": sealed}, err)
+	keyringReply(w, map[string]string{"sender_key": keyringXwingMarker, "sealed": packet.Sealed, "signature": packet.Signature}, err)
 }
 
 // endTransfer cancels for the requesting session and denies for a trusted device.

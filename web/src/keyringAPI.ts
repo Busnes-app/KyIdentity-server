@@ -265,13 +265,13 @@ export type TransferState = 'pending' | 'nonce_set' | 'revealed' | 'approved' | 
 const withNonce = ['nonce_set', 'revealed', 'approved'];
 const ended = ['denied', 'cancelled', 'expired'];
 
-/** The requesting session's view: the state, and n_a exactly when one is set. */
+/** The requesting session's view: the state, and n_a with vk_a exactly when set. */
 export function transferStatus(id: string) {
-  return apiJson(ringPaths.transfer(id), (value): { state: TransferState; n_a?: string } => {
+  return apiJson(ringPaths.transfer(id), (value): { state: TransferState; n_a?: string; vk_a?: string } => {
     const state = field(value, 'state') as TransferState;
     if (withNonce.includes(state)) {
-      const body = exact(value, ['state', 'n_a']);
-      return { state, n_a: encoded(body, 'n_a', 32) };
+      const body = exact(value, ['state', 'n_a', 'vk_a']);
+      return { state, n_a: encoded(body, 'n_a', 32), vk_a: encoded(body, 'vk_a', 32) };
     }
     if (state !== 'pending' && !ended.includes(state)) throw new Error('Invalid keyring response.');
     exact(value, ['state']);
@@ -285,8 +285,8 @@ export function requestTransfer(body: { keyring_version: string; id: string; rec
   });
 }
 
-export function setTransferNonce(id: string, nA: string, capability: string) {
-  return writeRing(ringPaths.transfer(id) + '/nonce', 'PUT', { n_a: nA }, undefined, capability);
+export function setTransferNonce(id: string, body: { n_a: string; vk_a: string }, capability: string) {
+  return writeRing(ringPaths.transfer(id) + '/nonce', 'PUT', body, undefined, capability);
 }
 
 export function revealTransfer(id: string, nN: string) {
@@ -299,7 +299,7 @@ export function readReveal(id: string, capability: string) {
     { headers: { 'X-Ky-Keyring-Device': capability } });
 }
 
-export function approveTransfer(id: string, body: { sender_key: string; sealed: string }, stepUpToken: string, capability: string) {
+export function approveTransfer(id: string, body: { sender_key: string; sealed: string; signature: string }, stepUpToken: string, capability: string) {
   return writeRing(ringPaths.transfer(id) + '/approve', 'PUT', body, stepUpToken, capability);
 }
 
@@ -310,9 +310,9 @@ export function endTransfer(id: string, capability?: string) {
 
 export function claimTransfer(id: string) {
   return apiJson(ringPaths.transfer(id) + '/claim', value => {
-    const body = exact(value, ['sender_key', 'sealed']);
+    const body = exact(value, ['sender_key', 'sealed', 'signature']);
     if (field(body, 'sender_key') !== xwingMarker) throw new Error('Unsupported transfer format. Reload both browsers.');
-    return { sender_key: xwingMarker, sealed: encoded(body, 'sealed', xwingPacketBytes) };
+    return { sender_key: xwingMarker, sealed: encoded(body, 'sealed', xwingPacketBytes), signature: encoded(body, 'signature', 64) };
   }, { method: 'POST' });
 }
 

@@ -167,8 +167,8 @@ export function transferTranscript(context: RingContext, id: string, recipient_k
   return aad(context, 'transfer-sas/3', id, recipient_key);
 }
 
-function labelled(label: string, transcript: Uint8Array, ...nonces: Uint8Array[]) {
-  const parts = [utf8.encode(label), new Uint8Array([0]), transcript, new Uint8Array([0]), ...nonces];
+function labelled(label: string, transcript: Uint8Array, ...values: Uint8Array[]) {
+  const parts = [utf8.encode(label), new Uint8Array([0]), transcript, new Uint8Array([0]), ...values];
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
   for (const p of parts) {
@@ -187,8 +187,8 @@ export async function transferCommit(transcript: Uint8Array, nN: Uint8Array) {
 }
 
 /** The six digits both browsers show, or an error in the ~7e-30 case where no word fits. */
-export async function transferSAS(transcript: Uint8Array, nN: Uint8Array, nA: Uint8Array) {
-  const h = new DataView((await sha256(labelled('kyidentity/keyring-transfer/3/sas', transcript, nN, nA))).buffer);
+export async function transferSAS(transcript: Uint8Array, nN: Uint8Array, nA: Uint8Array, vkA: Uint8Array) {
+  const h = new DataView((await sha256(labelled('kyidentity/keyring-transfer/3/sas', transcript, nN, nA, vkA))).buffer);
   for (let i = 0; i < 8; i += 1) {
     const w = h.getUint32(4 * i);
     if (w < sasLimit) return String(w % 1_000_000).padStart(6, '0');
@@ -198,8 +198,19 @@ export async function transferSAS(transcript: Uint8Array, nN: Uint8Array, nA: Ui
 
 export const formatSAS = (sas: string) => sas.slice(0, 3) + ' ' + sas.slice(3);
 
-function transferInfo(transcript: Uint8Array, nN: Uint8Array, nA: Uint8Array) {
-  return labelled('kyidentity/keyring-transfer/3', transcript, nN, nA);
+function transferInfo(transcript: Uint8Array, nN: Uint8Array, nA: Uint8Array, vkA: Uint8Array) {
+  return labelled('kyidentity/keyring-transfer/3', transcript, nN, nA, vkA);
+}
+
+// The approver signs the sealed packet with a key made for this one transfer, whose public
+// half N pinned with n_A and both numbers include. HPKE alone does not say who sealed it.
+// Ed25519 needs to resist forgery only for the transfer's minutes, so no post-quantum
+// signature is needed here: nothing it protects can be recorded now and forged later.
+const signing = { name: 'Ed25519' } as const;
+export const transferSignatureBytes = 64;
+
+function packetMessage(transcript: Uint8Array, nN: Uint8Array, nA: Uint8Array, vkA: Uint8Array, sealed: Uint8Array) {
+  return labelled('kyidentity/keyring-transfer/3/packet', transcript, nN, nA, vkA, sealed);
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {
@@ -215,6 +226,7 @@ export type RequesterTransfer = {
   nN: Uint8Array<ArrayBuffer>;
   privateKey: Uint8Array<ArrayBuffer>;
   nA?: Uint8Array<ArrayBuffer>;
+  vkA?: Uint8Array<ArrayBuffer>;
 };
 
 export async function newTransferRequest(context: RingContext): Promise<RequesterTransfer> {
@@ -225,25 +237,41 @@ export async function newTransferRequest(context: RingContext): Promise<Requeste
   return { id, recipient_key: point, commit: await transferCommit(transcript, nN), transcript, nN, privateKey };
 }
 
-/** Pins the first n_A. A different one later ends the request. */
-export function pinApproverNonce(pending: RequesterTransfer, nA: string) {
-  const bytes = decodeKeyringBytes(nA, transferNonceBytes);
-  if (pending.nA && !sameBytes(pending.nA, bytes)) throw new TransferTampered();
-  pending.nA ??= bytes;
-  return pending.nA;
+/** Pins the first n_A and vk_A together. A different either later ends the request. */
+export function pinApproverNonce(pending: RequesterTransfer, nA: string, vkA: string) {
+  const nonce = decodeKeyringBytes(nA, transferNonceBytes);
+  const key = decodeKeyringBytes(vkA, transferNonceBytes);
+  if (pending.nA && !sameBytes(pending.nA, nonce) || pending.vkA && !sameBytes(pending.vkA, key)) throw new TransferTampered();
+  pending.nA ??= nonce;
+  pending.vkA ??= key;
 }
 
 export function requesterSAS(pending: RequesterTransfer) {
-  if (!pending.nA) throw new TransferTampered();
-  return transferSAS(pending.transcript, pending.nN, pending.nA);
+  if (!pending.nA || !pending.vkA) throw new TransferTampered();
+  return transferSAS(pending.transcript, pending.nN, pending.nA, pending.vkA);
 }
 
-export async function openTransfer(pending: RequesterTransfer, response: { sender_key: string; sealed: string }) {
-  if (!pending.nA) throw new TransferTampered();
+/**
+ * Opens the approved root only after its signature verifies under the pinned vk_A.
+ * Anything else, including a packet sealed by someone other than the approver, ends
+ * the request.
+ */
+export async function openTransfer(pending: RequesterTransfer, response: { sender_key: string; sealed: string; signature: string }) {
+  if (!pending.nA || !pending.vkA) throw new TransferTampered();
   if (response.sender_key !== xwingMarker) throw new Error('Unsupported transfer format. Reload both browsers.');
-  const info = transferInfo(pending.transcript, pending.nN, pending.nA);
+  let sealed: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>;
   try {
-    return await openXwing(pending.privateKey, info, pending.transcript, decodeKeyringBytes(response.sealed, xwingPacketBytes));
+    sealed = decodeKeyringBytes(response.sealed, xwingPacketBytes);
+    signature = decodeKeyringBytes(response.signature, transferSignatureBytes);
+  } catch {
+    throw new TransferTampered();
+  }
+  const key = await crypto.subtle.importKey('raw', pending.vkA, signing, false, ['verify']);
+  const message = packetMessage(pending.transcript, pending.nN, pending.nA, pending.vkA, sealed);
+  if (!await crypto.subtle.verify(signing, key, signature, message)) throw new TransferTampered();
+  const info = transferInfo(pending.transcript, pending.nN, pending.nA, pending.vkA);
+  try {
+    return await openXwing(pending.privateKey, info, pending.transcript, sealed);
   } finally {
     info.fill(0);
   }
@@ -257,6 +285,9 @@ export type ApproverTransfer = {
   transcript: Uint8Array;
   nA: Uint8Array<ArrayBuffer>;
   nN?: Uint8Array<ArrayBuffer>;
+  // This transfer's packet-signing pair: made before n_A is sent, dropped after sealing.
+  vkA?: Uint8Array<ArrayBuffer>;
+  signingKey?: CryptoKey;
 };
 
 /** Pins (id, recipient_key, commit, T) from the chosen list entry and makes n_A. */
@@ -278,27 +309,45 @@ export async function acceptReveal(approval: ApproverTransfer, nN: string) {
   approval.nN ??= bytes;
 }
 
-export function approverSAS(approval: ApproverTransfer) {
-  if (!approval.nN) throw new TransferTampered();
-  return transferSAS(approval.transcript, approval.nN, approval.nA);
+/** Makes this transfer's signing pair and returns what the nonce PUT sends. */
+export async function approverNonce(approval: ApproverTransfer) {
+  if (!approval.signingKey) {
+    const pair = await crypto.subtle.generateKey(signing, false, ['sign', 'verify']) as CryptoKeyPair;
+    approval.signingKey = pair.privateKey;
+    approval.vkA = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  }
+  return { n_a: encodeKeyringBytes(approval.nA), vk_a: encodeKeyringBytes(approval.vkA!) };
 }
 
-/** Seals the SRK only to pinned values, after the user approved a matching number. */
+export function approverSAS(approval: ApproverTransfer) {
+  if (!approval.nN || !approval.vkA) throw new TransferTampered();
+  return transferSAS(approval.transcript, approval.nN, approval.nA, approval.vkA);
+}
+
+/** Seals and signs the SRK only to pinned values, after the user approved a matching number. */
 export async function sealTransfer(approval: ApproverTransfer, root: Uint8Array<ArrayBuffer>) {
-  if (!approval.nN) throw new TransferTampered();
-  const info = transferInfo(approval.transcript, approval.nN, approval.nA);
+  const { nN, vkA, signingKey } = approval;
+  if (!nN || !vkA || !signingKey) throw new TransferTampered();
+  const info = transferInfo(approval.transcript, nN, approval.nA, vkA);
   try {
     const recipient = decodeKeyringBytes(approval.recipient_key, xwingPublicKeyBytes);
-    return { sender_key: xwingMarker, sealed: encodeKeyringBytes(await sealXwing(recipient, info, approval.transcript, root)) };
+    const sealed = await sealXwing(recipient, info, approval.transcript, root);
+    const signature = new Uint8Array(await crypto.subtle.sign(signing, signingKey, packetMessage(approval.transcript, nN, approval.nA, vkA, sealed)));
+    return { sender_key: xwingMarker, sealed: encodeKeyringBytes(sealed), signature: encodeKeyringBytes(signature) };
   } finally {
     info.fill(0);
+    approval.signingKey = undefined; // one packet per key
   }
 }
 
-export function wipeTransfer(transfer: { nN?: Uint8Array; nA?: Uint8Array; privateKey?: Uint8Array } | null | undefined) {
+export function wipeTransfer(transfer: {
+  nN?: Uint8Array; nA?: Uint8Array; vkA?: Uint8Array; privateKey?: Uint8Array; signingKey?: CryptoKey;
+} | null | undefined) {
   transfer?.nN?.fill(0);
   transfer?.nA?.fill(0);
+  transfer?.vkA?.fill(0);
   transfer?.privateKey?.fill(0);
+  if (transfer) transfer.signingKey = undefined;
 }
 
 export type HandoffBinding = {

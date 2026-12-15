@@ -20,15 +20,19 @@ CREATE TABLE keyring_transfers (
  state TEXT NOT NULL CHECK (state IN ('pending','nonce_set','revealed','approved','denied','cancelled','expired')),
  recipient_key TEXT NOT NULL, request_commit TEXT NOT NULL,
  approver_session TEXT REFERENCES sessions(id) ON DELETE CASCADE, approver_device TEXT,
- approver_nonce TEXT NOT NULL DEFAULT '', requester_nonce TEXT NOT NULL DEFAULT '', sealed TEXT NOT NULL DEFAULT '',
+ approver_nonce TEXT NOT NULL DEFAULT '', approver_key TEXT NOT NULL DEFAULT '',
+ requester_nonce TEXT NOT NULL DEFAULT '', sealed TEXT NOT NULL DEFAULT '', packet_signature TEXT NOT NULL DEFAULT '',
  CHECK ((approver_session IS NULL) = (approver_device IS NULL)),
  CHECK (CASE
-  WHEN state IN ('denied','cancelled','expired') THEN recipient_key='' AND request_commit='' AND approver_nonce='' AND requester_nonce='' AND sealed=''
+  WHEN state IN ('denied','cancelled','expired') THEN recipient_key='' AND request_commit='' AND approver_nonce='' AND approver_key=''
+   AND requester_nonce='' AND sealed='' AND packet_signature=''
   ELSE length(recipient_key)=1622 AND length(request_commit)=43
    AND (approver_session IS NULL) = (state='pending')
    AND length(approver_nonce) = CASE WHEN state='pending' THEN 0 ELSE 43 END
+   AND length(approver_key) = CASE WHEN state='pending' THEN 0 ELSE 43 END
    AND length(requester_nonce) = CASE WHEN state IN ('revealed','approved') THEN 43 ELSE 0 END
    AND length(sealed) = CASE WHEN state='approved' THEN 1559 ELSE 0 END
+   AND length(packet_signature) = CASE WHEN state='approved' THEN 86 ELSE 0 END
  END),
  PRIMARY KEY (org_id, user_id, id),
  FOREIGN KEY (org_id, user_id) REFERENCES keyrings(org_id, user_id) ON DELETE CASCADE,

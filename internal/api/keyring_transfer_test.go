@@ -141,12 +141,12 @@ func TestKeyringTransferHTTPFlowAndBinding(t *testing.T) {
 	if got := h.call(200, "GET", path, h.requester, "", nil); got != `{"state":"pending"}` {
 		t.Fatalf("pending status %s", got)
 	}
-	nA, nN := b64([]byte(strings.Repeat("a", 32))), b64([]byte(strings.Repeat("n", 32)))
-	h.call(403, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": nA})
+	nA, nN, vkA := b64([]byte(strings.Repeat("a", 32))), b64([]byte(strings.Repeat("n", 32))), b64([]byte(strings.Repeat("k", 32)))
+	h.call(403, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": nA, "vk_a": vkA})
 	h.call(409, "POST", path+"/reveal", h.requester, "", map[string]string{"n_n": nN})
-	h.call(204, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": nA}, h.device())
-	h.call(409, "PUT", path+"/nonce", h.other, "", map[string]string{"n_a": nN}, h.device())
-	if got := h.call(200, "GET", path, h.requester, "", nil); got != `{"state":"nonce_set","n_a":"`+nA+`"}` {
+	h.call(204, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": nA, "vk_a": vkA}, h.device())
+	h.call(409, "PUT", path+"/nonce", h.other, "", map[string]string{"n_a": nN, "vk_a": nN}, h.device())
+	if got := h.call(200, "GET", path, h.requester, "", nil); got != `{"state":"nonce_set","n_a":"`+nA+`","vk_a":"`+vkA+`"}` {
 		t.Fatalf("nonce status %s", got)
 	}
 	h.call(409, "GET", path+"/reveal", h.approver, "", nil, h.device())
@@ -161,14 +161,14 @@ func TestKeyringTransferHTTPFlowAndBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approval := map[string]string{"sender_key": keyringXwingMarker, "sealed": b64(packet)}
+	approval := map[string]string{"sender_key": keyringXwingMarker, "sealed": b64(packet), "signature": b64(make([]byte, 64))}
 	h.call(403, "PUT", path+"/approve", h.approver, "", approval, h.device())
 	h.call(409, "PUT", path+"/approve", h.other, h.approveGrant(h.other, path+"/approve"), approval, h.device())
 	h.call(409, "DELETE", path, h.other, "", nil, h.device())
 	h.call(204, "PUT", path+"/approve", h.approver, h.approveGrant(h.approver, path+"/approve"), approval, h.device())
 	h.call(409, "DELETE", path, h.approver, "", nil, h.device())
 	h.call(409, "POST", path+"/claim", h.approver, "", nil)
-	if got := h.call(200, "POST", path+"/claim", h.requester, "", nil); got != `{"sealed":"`+approval["sealed"]+`","sender_key":"xwing:1"}` {
+	if got := h.call(200, "POST", path+"/claim", h.requester, "", nil); got != `{"sealed":"`+approval["sealed"]+`","sender_key":"xwing:1","signature":"`+approval["signature"]+`"}` {
 		t.Fatalf("claim %s", got)
 	}
 	h.call(409, "POST", path+"/claim", h.requester, "", nil)
@@ -227,10 +227,12 @@ func TestKeyringTransferHTTPWireRules(t *testing.T) {
 	id := h.request(recipient)
 	path := transfers + "/" + id
 	for _, v := range bad {
-		h.call(400, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": v}, h.device())
+		h.call(400, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": v, "vk_a": good}, h.device())
+		h.call(400, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": good, "vk_a": v}, h.device())
 	}
-	h.call(400, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": good, "n_n": good}, h.device())
-	h.call(204, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": good}, h.device())
+	h.call(400, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": good}, h.device())
+	h.call(400, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": good, "vk_a": good, "n_n": good}, h.device())
+	h.call(204, "PUT", path+"/nonce", h.approver, "", map[string]string{"n_a": good, "vk_a": good}, h.device())
 	for _, v := range bad {
 		h.call(400, "POST", path+"/reveal", h.requester, "", map[string]string{"n_n": v})
 	}
@@ -238,10 +240,14 @@ func TestKeyringTransferHTTPWireRules(t *testing.T) {
 	h.call(204, "POST", path+"/reveal", h.requester, "", map[string]string{"n_n": good})
 	approve := path + "/approve"
 	packet := b64(append([]byte{xwing.Version}, make([]byte, xwing.Overhead+31)...))
+	signature := b64(make([]byte, 64))
 	for _, body := range []map[string]string{
-		{"sender_key": keyringXwingMarker, "sealed": packet + "A"},
-		{"sender_key": "p256", "sealed": packet},
-		{"sender_key": keyringXwingMarker, "sealed": packet, "device_id": uuid.NewString()},
+		{"sender_key": keyringXwingMarker, "sealed": packet + "A", "signature": signature},
+		{"sender_key": "p256", "sealed": packet, "signature": signature},
+		{"sender_key": keyringXwingMarker, "sealed": packet, "signature": signature, "device_id": uuid.NewString()},
+		{"sender_key": keyringXwingMarker, "sealed": packet},
+		{"sender_key": keyringXwingMarker, "sealed": packet, "signature": b64(make([]byte, 63))},
+		{"sender_key": keyringXwingMarker, "sealed": packet, "signature": signature + "A"},
 	} {
 		h.call(400, "PUT", approve, h.approver, h.approveGrant(h.approver, approve), body, h.device())
 	}

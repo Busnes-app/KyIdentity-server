@@ -15,8 +15,9 @@ import (
 
 var (
 	testTransferRequest = KeyringTransferRequest{RecipientKey: strings.Repeat("A", 1622), Commit: strings.Repeat("B", 43)}
-	testTransferPacket  = strings.Repeat("C", 1559)
+	testTransferPacket  = KeyringTransferPacket{Sealed: strings.Repeat("C", 1559), Signature: strings.Repeat("S", 86)}
 	testApproverNonce   = strings.Repeat("a", 43)
+	testApproverKey     = strings.Repeat("k", 43)
 	testRequesterNonce  = strings.Repeat("n", 43)
 )
 
@@ -71,7 +72,7 @@ func (f *transferFixture) advance(t *testing.T, state string) (KeyringSession, s
 		run   func() error
 	}{
 		{"nonce_set", func() error {
-			return f.o.SetKeyringTransferNonce(f.approver, id, f.device.DeviceHash, testApproverNonce, nil)
+			return f.o.SetKeyringTransferNonce(f.approver, id, f.device.DeviceHash, testApproverNonce, testApproverKey, nil)
 		}},
 		{"revealed", func() error { return f.o.RevealKeyringTransfer(requester, id, testRequesterNonce, nil) }},
 		{"approved", func() error { return f.approve(t, id) }},
@@ -105,7 +106,8 @@ func (f *transferFixture) state(t *testing.T, requester KeyringSession, id strin
 func (f *transferFixture) assertWiped(t *testing.T) {
 	t.Helper()
 	if n := countRows(t, f.s, `SELECT count(*) FROM keyring_transfers WHERE state IN ('denied','cancelled','expired')
- AND (recipient_key<>'' OR request_commit<>'' OR approver_nonce<>'' OR requester_nonce<>'' OR sealed<>'')`); n != 0 {
+ AND (recipient_key<>'' OR request_commit<>'' OR approver_nonce<>'' OR approver_key<>'' OR requester_nonce<>''
+ OR sealed<>'' OR packet_signature<>'')`); n != 0 {
 		t.Fatalf("%d ended transfers kept secrets", n)
 	}
 }
@@ -115,7 +117,7 @@ func TestKeyringTransferOrderingAndSingleWrites(t *testing.T) {
 	f := newTransferFixture(t)
 	o := f.o
 	missing := uuid.NewString()
-	if err := o.SetKeyringTransferNonce(f.approver, missing, f.device.DeviceHash, testApproverNonce, nil); !errors.Is(err, ErrKeyringConflict) {
+	if err := o.SetKeyringTransferNonce(f.approver, missing, f.device.DeviceHash, testApproverNonce, testApproverKey, nil); !errors.Is(err, ErrKeyringConflict) {
 		t.Fatalf("nonce before a stored commit: %v", err)
 	}
 	requester, id := f.request(t)
@@ -166,25 +168,25 @@ func TestKeyringTransferOrderingAndSingleWrites(t *testing.T) {
 	if _, err := o.KeyringTransfers(f.other, f.device.DeviceHash); err != nil {
 		t.Fatalf("a capability is per account, not per session: %v", err)
 	}
-	if err := o.SetKeyringTransferNonce(f.approver, ownID, f.device.DeviceHash, testApproverNonce, nil); !errors.Is(err, ErrKeyringConflict) {
+	if err := o.SetKeyringTransferNonce(f.approver, ownID, f.device.DeviceHash, testApproverNonce, testApproverKey, nil); !errors.Is(err, ErrKeyringConflict) {
 		t.Fatalf("approver set the nonce on its own session's request: %v", err)
 	}
-	if err := o.SetKeyringTransferNonce(f.untrusted, id, "", testApproverNonce, nil); !errors.Is(err, ErrKeyringDenied) {
+	if err := o.SetKeyringTransferNonce(f.untrusted, id, "", testApproverNonce, testApproverKey, nil); !errors.Is(err, ErrKeyringDenied) {
 		t.Fatalf("nonce without a trusted device: %v", err)
 	}
 
-	if err := o.SetKeyringTransferNonce(f.approver, id, f.device.DeviceHash, testApproverNonce, nil); err != nil {
+	if err := o.SetKeyringTransferNonce(f.approver, id, f.device.DeviceHash, testApproverNonce, testApproverKey, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []struct {
 		s    KeyringSession
 		hash string
 	}{{f.approver, f.device.DeviceHash}, {f.other, f.otherDevice.DeviceHash}} {
-		if err := o.SetKeyringTransferNonce(p.s, id, p.hash, strings.Repeat("x", 43), nil); !errors.Is(err, ErrKeyringConflict) {
+		if err := o.SetKeyringTransferNonce(p.s, id, p.hash, strings.Repeat("x", 43), testApproverKey, nil); !errors.Is(err, ErrKeyringConflict) {
 			t.Fatalf("second nonce: %v", err)
 		}
 	}
-	if got, _ := o.KeyringTransferStatus(requester, id); got != (KeyringTransferStatus{State: "nonce_set", ApproverNonce: testApproverNonce}) {
+	if got, _ := o.KeyringTransferStatus(requester, id); got != (KeyringTransferStatus{State: "nonce_set", ApproverNonce: testApproverNonce, ApproverKey: testApproverKey}) {
 		t.Fatalf("nonce status %+v", got)
 	}
 	if ids := listed(f.other, f.otherDevice.DeviceHash); len(ids) != 1 || ids[0] != ownID {
@@ -274,7 +276,7 @@ func TestKeyringTransferBoundApprover(t *testing.T) {
 		errs := make([]error, 2)
 		var wg sync.WaitGroup
 		for i, d := range devices {
-			wg.Go(func() { errs[i] = o.SetKeyringTransferNonce(d.s, id, d.hash, testApproverNonce, nil) })
+			wg.Go(func() { errs[i] = o.SetKeyringTransferNonce(d.s, id, d.hash, testApproverNonce, testApproverKey, nil) })
 		}
 		wg.Wait()
 		winner := -1
@@ -620,7 +622,7 @@ func TestKeyringTransferExpiryIsAudited(t *testing.T) {
 	// A claim after expiry gets no packet, and the failed claim does not undo the expiry.
 	requester, id := f.advance(t, "approved")
 	mustExec(t, f.s, `UPDATE keyring_transfers SET expires_at=1 WHERE id=?`, id)
-	if sealed, err := f.o.ClaimKeyringTransfer(requester, id, nil); !errors.Is(err, ErrKeyringConflict) || sealed != "" {
+	if sealed, err := f.o.ClaimKeyringTransfer(requester, id, nil); !errors.Is(err, ErrKeyringConflict) || sealed != (KeyringTransferPacket{}) {
 		t.Fatalf("claim after expiry: %q, %v", sealed, err)
 	}
 	if n := countRows(t, f.s, `SELECT count(*) FROM keyring_transfers WHERE id='`+id+`' AND state='expired' AND sealed=''`); n != 1 {

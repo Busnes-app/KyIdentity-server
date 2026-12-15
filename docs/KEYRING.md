@@ -78,31 +78,43 @@ code, `request_mac` or a KYT2-shaped response. Both browsers must reload after u
 **Wire.** `T` is the UTF-8 compact JSON array
 `["ky-keyring/1","transfer-sas/3",issuer,org_id,user_id,keyring_version,transfer_id,recipient_key]`.
 Each browser builds the account fields from its own session and keyring state, never
-from a transfer response. `n_N`, `n_A` and `commit` are exactly 32 bytes in canonical
-unpadded base64url; hashes and HPKE use the raw bytes. The server and both browsers
+from a transfer response. `n_N`, `n_A`, `vk_A` and `commit` are exactly 32 bytes and the
+packet signature 64 bytes, in canonical unpadded base64url; hashes, HPKE and Ed25519 use
+the raw bytes. The server and both browsers
 refuse wrong lengths, noncanonical encodings and unknown fields. With `||` as
 concatenation and `0x00` a single zero byte:
 
 - `commit = SHA-256("kyidentity/keyring-transfer/3/commit" || 0x00 || T || 0x00 || n_N)`.
-- `h = SHA-256("kyidentity/keyring-transfer/3/sas" || 0x00 || T || 0x00 || n_N || n_A)`. Read `h`
+- `h = SHA-256("kyidentity/keyring-transfer/3/sas" || 0x00 || T || 0x00 || n_N || n_A || vk_A)`. Read `h`
   as big-endian 32-bit words; the first word below 4,294,000,000 gives `SAS = w mod 10^6`,
   shown zero-padded as `000 042`. No such word aborts.
-- HPKE info is `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A`; AAD is `T`.
-  The response is `{sender_key: "xwing:1", sealed}` in the shared 1169-byte packet format.
+- HPKE info is `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A || vk_A`; AAD is `T`.
+  The packet is `{sender_key: "xwing:1", sealed, signature}`, `sealed` in the shared 1169-byte format.
+- `signature` is Ed25519 under `vk_A` over
+  `"kyidentity/keyring-transfer/3/packet" || 0x00 || T || 0x00 || n_N || n_A || vk_A || sealed`.
+  HPKE base mode does not authenticate the sender, and after the reveal every input to the
+  info is known to the server, so without it a server could seal a root of its own choosing.
+  N verifies the signature under its pinned `vk_A` before decrypting; any failure ends the
+  request. A makes the Ed25519 pair for this one transfer, keeps the private key
+  non-extractable and drops it after sealing. Ed25519 only has to resist forgery for the
+  transfer's five minutes, so recording traffic now to forge later gains nothing, and a
+  post-quantum signature is not needed. The web bundle has no ML-DSA helper.
 
 **Ceremony.**
 
 1. N generates an X-Wing pair, a request UUID and `n_N`, sends `recipient_key` and
    `commit`, and pins `T`, `commit` and `n_N`.
 2. A lists pending requests (device capability required) and the user picks one. A pins
-   `(transfer_id, recipient_key, commit, T)`, reserves a ceremony, then sends its fresh `n_A`.
-   The server binds the transfer to that session and device.
-3. N pins the first `n_A` it sees, then reveals `n_N`. A later, different `n_A` ends N's request.
+   `(transfer_id, recipient_key, commit, T)`, reserves a ceremony, makes this transfer's
+   signing pair, then sends its fresh `n_A` with `vk_A`. The server binds the transfer to
+   that session and device.
+3. N pins the first `n_A` and `vk_A` it sees, then reveals `n_N`. A later, different
+   `n_A` or `vk_A` ends N's request.
 4. Only the bound approver reads `n_N` (alone), and A refuses it unless it opens the
    pinned commitment. Both browsers then show the SAS.
 5. Approve needs a step-up grant and the bound device; A seals only to its pinned
-   values. Once approved, N takes its own step-up for trusting the browser, then claims
-   the packet once and opens it. If the step-up, claim or opening fails, N cancels the
+   values and signs the packet. Once approved, N takes its own step-up for trusting the
+   browser, then claims the packet once, verifies its signature and opens it. If the step-up, claim or opening fails, N cancels the
    approved request, which wipes the packet, so it can start again at once. Deny ends
    the request.
 
@@ -182,12 +194,12 @@ unknown fields, trailing documents and bodies over 4 KiB. Transfer claim and
 | PUT /apps/{client} | * `keyring_version`, next `key_version`, `sealed`. Creation starts at 1. An empty string revokes an existing key. Returns 204. |
 | POST /transfers | `keyring_version`, `id`, `recipient_key`, `commit`. Returns `expires_at` (Unix seconds) |
 | GET /transfers | Device capability. `transfers`: other sessions' pending `id`, `recipient_key`, `commit`, `signed_in_at`, `expires_at` |
-| GET /transfers/{id} | Requesting session: `state`, plus `n_a` once set |
-| PUT /transfers/{id}/nonce | Device capability, `n_a`. Binds the approver. Returns 204. |
+| GET /transfers/{id} | Requesting session: `state`, plus `n_a` and `vk_a` once set |
+| PUT /transfers/{id}/nonce | Device capability, `n_a`, `vk_a`. Binds the approver. Returns 204. |
 | POST /transfers/{id}/reveal | Requesting session, `n_n`. Returns 204. |
 | GET /transfers/{id}/reveal | Bound approver and device: `n_n` alone; 409 until revealed |
-| PUT /transfers/{id}/approve | * Bound approver and device: `sender_key`, `sealed`. Returns 204. |
-| POST /transfers/{id}/claim | Requesting session consumes the approval and receives `sender_key`, `sealed` |
+| PUT /transfers/{id}/approve | * Bound approver and device: `sender_key`, `sealed`, `signature`. Returns 204. |
+| POST /transfers/{id}/claim | Requesting session consumes the approval and receives `sender_key`, `sealed`, `signature` |
 | DELETE /transfers/{id} | Requesting session cancels; another session denies with a device capability. Returns 204. |
 | GET /handoff/{id} | Browser-bound completed authorization interaction details, keyring metadata and current app envelope |
 | POST /handoff/{id}/complete | Atomically consumes the handoff interaction and mints a fresh OAuth `code`, `redirect_uri` and `state` |

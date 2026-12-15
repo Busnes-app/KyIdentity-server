@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -23,16 +24,18 @@ func kyt3Transcript(t *testing.T, c xwingWireContext, id, recipient string) []by
 	return wireJSON(t, append(c.prefix("transfer-sas/3"), id, recipient))
 }
 
-func kyt3Hash(label string, transcript []byte, nonces ...[]byte) []byte {
-	h := sha256.New()
-	h.Write([]byte(label))
-	h.Write([]byte{0})
-	h.Write(transcript)
-	h.Write([]byte{0})
-	for _, n := range nonces {
-		h.Write(n)
+func kyt3Labelled(label string, transcript []byte, parts ...[]byte) []byte {
+	out := append([]byte(label+"\x00"), transcript...)
+	out = append(out, 0)
+	for _, p := range parts {
+		out = append(out, p...)
 	}
-	return h.Sum(nil)
+	return out
+}
+
+func kyt3Hash(label string, transcript []byte, parts ...[]byte) []byte {
+	h := sha256.Sum256(kyt3Labelled(label, transcript, parts...))
+	return h[:]
 }
 
 func kyt3Commit(transcript, nN []byte) []byte {
@@ -40,8 +43,8 @@ func kyt3Commit(transcript, nN []byte) []byte {
 }
 
 // kyt3SAS returns the six digits and the index of the word that produced them.
-func kyt3SAS(transcript, nN, nA []byte) (string, int) {
-	h := kyt3Hash("kyidentity/keyring-transfer/3/sas", transcript, nN, nA)
+func kyt3SAS(transcript, nN, nA, vkA []byte) (string, int) {
+	h := kyt3Hash("kyidentity/keyring-transfer/3/sas", transcript, nN, nA, vkA)
 	for i := 0; i < 8; i++ {
 		if w := binary.BigEndian.Uint32(h[4*i:]); w < 4_294_000_000 {
 			return fmt.Sprintf("%06d", w%1_000_000), i
@@ -50,16 +53,20 @@ func kyt3SAS(transcript, nN, nA []byte) (string, int) {
 	return "", -1
 }
 
-func kyt3Info(transcript, nN, nA []byte) []byte {
-	info := append([]byte("kyidentity/keyring-transfer/3\x00"), transcript...)
-	info = append(info, 0)
-	info = append(info, nN...)
-	return append(info, nA...)
+func kyt3Info(transcript, nN, nA, vkA []byte) []byte {
+	return kyt3Labelled("kyidentity/keyring-transfer/3", transcript, nN, nA, vkA)
+}
+
+// kyt3PacketMessage is what the approver signs: the sealed packet under everything both
+// browsers pinned.
+func kyt3PacketMessage(transcript, nN, nA, vkA, sealed []byte) []byte {
+	return kyt3Labelled("kyidentity/keyring-transfer/3/packet", transcript, nN, nA, vkA, sealed)
 }
 
 type kyt3Packet struct {
 	SenderKey string `json:"sender_key"`
 	Sealed    string `json:"sealed"`
+	Signature string `json:"signature"`
 }
 
 type kyt3SASVector struct {
@@ -78,6 +85,8 @@ type kyt3Vectors struct {
 	Msg             string           `json:"msg"`
 	NN              string           `json:"n_n"`
 	NA              string           `json:"n_a"`
+	VKSeed          string           `json:"vk_seed"` // the approver's Ed25519 seed
+	VKA             string           `json:"vk_a"`
 	TranscriptHex   string           `json:"transcript_hex"`
 	Commit          string           `json:"commit"`
 	SAS             string           `json:"sas"`
@@ -92,6 +101,7 @@ type kyt3Vectors struct {
 		Recipient string `json:"recipient"`
 		NX        string `json:"n_x"`
 		NY        string `json:"n_y"`
+		VKY       string `json:"vk_y"` // the relay's own signing key, shown to N
 		SAS       string `json:"sas"`
 	} `json:"relay"`
 }
@@ -127,16 +137,22 @@ func TestKeyringKYT3Vectors(t *testing.T) {
 	if hex.EncodeToString(transcript) != v.TranscriptHex {
 		t.Fatal("transcript disagrees")
 	}
-	nN, nA := unb64(t, v.NN), unb64(t, v.NA)
+	nN, nA, vkA := unb64(t, v.NN), unb64(t, v.NA), unb64(t, v.VKA)
+	if !bytes.Equal(ed25519.NewKeyFromSeed(unb64(t, v.VKSeed)).Public().(ed25519.PublicKey), vkA) || !keyringDigest(v.VKA) {
+		t.Fatal("vk_seed/vk_a mismatch")
+	}
 	if got := b64(kyt3Commit(transcript, nN)); got != v.Commit || !keyringDigest(got) {
 		t.Fatalf("commit %s, want %s", got, v.Commit)
 	}
-	if sas, _ := kyt3SAS(transcript, nN, nA); sas != v.SAS {
+	if sas, _ := kyt3SAS(transcript, nN, nA, vkA); sas != v.SAS {
 		t.Fatalf("SAS %s, want %s", sas, v.SAS)
+	}
+	if sas, _ := kyt3SAS(transcript, nN, nA, unb64(t, v.Relay.VKY)); sas == v.SAS {
+		t.Fatal("a different vk_a left the SAS unchanged")
 	}
 	seen := map[string]bool{}
 	for _, c := range v.SASVectors {
-		sas, word := kyt3SAS(transcript, unb64(t, c.NN), unb64(t, c.NA))
+		sas, word := kyt3SAS(transcript, unb64(t, c.NN), unb64(t, c.NA), vkA)
 		if sas != c.SAS || word != c.Word {
 			t.Fatalf("%s: %s word %d, want %s word %d", c.Name, sas, word, c.SAS, c.Word)
 		}
@@ -153,20 +169,28 @@ func TestKeyringKYT3Vectors(t *testing.T) {
 	if v.BrowserTransfer == nil {
 		t.Fatal("missing browser_transfer: run the web vector writer")
 	}
-	info := kyt3Info(transcript, nN, nA)
+	info := kyt3Info(transcript, nN, nA, vkA)
 	for name, p := range map[string]kyt3Packet{"go": v.GoTransfer, "browser": *v.BrowserTransfer} {
-		if p.SenderKey != keyringXwingMarker || !keyringXwingPacket(p.Sealed) {
+		if p.SenderKey != keyringXwingMarker || !keyringXwingPacket(p.Sealed) || keyringBase64(p.Signature, 64, 64) == nil {
 			t.Fatalf("%s packet shape", name)
+		}
+		message := kyt3PacketMessage(transcript, nN, nA, vkA, unb64(t, p.Sealed))
+		if !ed25519.Verify(vkA, message, unb64(t, p.Signature)) {
+			t.Fatalf("%s packet signature", name)
+		}
+		if ed25519.Verify(unb64(t, v.Relay.VKY), message, unb64(t, p.Signature)) {
+			t.Fatalf("%s packet signature verified under another key", name)
 		}
 		plain, err := xwing.Open(priv, info, transcript, unb64(t, p.Sealed))
 		if err != nil || !bytes.Equal(plain, unb64(t, v.Msg)) {
 			t.Fatalf("%s packet: %v", name, err)
 		}
-		// Any change to T, n_N or n_A changes the HPKE info, and opening fails.
+		// Any change to T, n_N, n_A or vk_A changes the HPKE info, and opening fails.
 		for _, wrong := range [][2][]byte{
-			{kyt3Info(transcript, nA, nA), transcript},
-			{kyt3Info(transcript, nN, nN), transcript},
-			{kyt3Info(kyt3Transcript(t, v.Context, v.ID, v.Relay.Recipient), nN, nA), transcript},
+			{kyt3Info(transcript, nA, nA, vkA), transcript},
+			{kyt3Info(transcript, nN, nN, vkA), transcript},
+			{kyt3Info(transcript, nN, nA, unb64(t, v.Relay.VKY)), transcript},
+			{kyt3Info(kyt3Transcript(t, v.Context, v.ID, v.Relay.Recipient), nN, nA, vkA), transcript},
 			{info, kyt3Transcript(t, v.Context, v.ID, v.Relay.Recipient)},
 		} {
 			if _, err := xwing.Open(priv, wrong[0], wrong[1], unb64(t, p.Sealed)); err == nil {
@@ -178,12 +202,12 @@ func TestKeyringKYT3Vectors(t *testing.T) {
 	// The forced relay collision, and that any other n_y the relay could have picked
 	// before n_n existed leaves the two browsers showing different numbers.
 	relayed := kyt3Transcript(t, v.Context, v.ID, v.Relay.Recipient)
-	approverSAS, _ := kyt3SAS(relayed, unb64(t, v.Relay.NX), nA)
-	requesterSAS, _ := kyt3SAS(transcript, nN, unb64(t, v.Relay.NY))
+	approverSAS, _ := kyt3SAS(relayed, unb64(t, v.Relay.NX), nA, vkA)
+	requesterSAS, _ := kyt3SAS(transcript, nN, unb64(t, v.Relay.NY), unb64(t, v.Relay.VKY))
 	if approverSAS != v.Relay.SAS || requesterSAS != v.Relay.SAS {
 		t.Fatalf("relay collision vector: %s vs %s", approverSAS, requesterSAS)
 	}
-	if other, _ := kyt3SAS(transcript, nN, unb64(t, v.NA)); other == approverSAS {
+	if other, _ := kyt3SAS(transcript, nN, unb64(t, v.NA), unb64(t, v.Relay.VKY)); other == approverSAS {
 		t.Fatal("an unforced relay nonce collided")
 	}
 }
@@ -210,26 +234,30 @@ func TestKeyringKYT3WriteVectors(t *testing.T) {
 	transcript := kyt3Transcript(t, v.Context, v.ID, v.Recipient)
 	nN, nA := label("n_n"), label("n_a")
 	v.NN, v.NA, v.TranscriptHex, v.Commit = b64(nN), b64(nA), hex.EncodeToString(transcript), b64(kyt3Commit(transcript, nN))
-	v.SAS, _ = kyt3SAS(transcript, nN, nA)
+	signer := ed25519.NewKeyFromSeed(label("vk seed"))
+	vkA := signer.Public().(ed25519.PublicKey)
+	v.VKSeed, v.VKA = b64(label("vk seed")), b64(vkA)
+	v.SAS, _ = kyt3SAS(transcript, nN, nA, vkA)
 	priv, err := xwing.FromSeed(unb64(t, v.Seed))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed, err := xwing.Seal(priv.Public(), kyt3Info(transcript, nN, nA), transcript, unb64(t, v.Msg))
+	sealed, err := xwing.Seal(priv.Public(), kyt3Info(transcript, nN, nA, vkA), transcript, unb64(t, v.Msg))
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.GoTransfer = kyt3Packet{SenderKey: keyringXwingMarker, Sealed: b64(sealed)}
+	signature := ed25519.Sign(signer, kyt3PacketMessage(transcript, nN, nA, vkA, sealed))
+	v.GoTransfer = kyt3Packet{SenderKey: keyringXwingMarker, Sealed: b64(sealed), Signature: b64(signature)}
 	if old, err := os.ReadFile(kyt3VectorsFile); err == nil {
 		var prior kyt3Vectors
-		if json.Unmarshal(old, &prior) == nil && prior.NN == v.NN && prior.NA == v.NA && prior.Recipient == v.Recipient {
+		if json.Unmarshal(old, &prior) == nil && prior.NN == v.NN && prior.NA == v.NA && prior.VKA == v.VKA && prior.Recipient == v.Recipient {
 			v.BrowserTransfer = prior.BrowserTransfer
 		}
 	}
 	search := func(name string, want func(sas string, word int) bool) kyt3SASVector {
 		for i := 0; ; i++ {
 			candidate := label(fmt.Sprintf("%s %d", name, i))
-			if sas, word := kyt3SAS(transcript, nN, candidate); want(sas, word) {
+			if sas, word := kyt3SAS(transcript, nN, candidate, vkA); want(sas, word) {
 				return kyt3SASVector{Name: name, NN: v.NN, NA: b64(candidate), SAS: sas, Word: word}
 			}
 		}
@@ -244,11 +272,13 @@ func TestKeyringKYT3WriteVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Relay.Seed, v.Relay.Recipient, v.Relay.NX = b64(relaySeed), b64(relay.Public().Bytes()), b64(label("n_x"))
+	vkY := ed25519.NewKeyFromSeed(label("relay vk seed")).Public().(ed25519.PublicKey)
+	v.Relay.VKY = b64(vkY)
 	relayed := kyt3Transcript(t, v.Context, v.ID, v.Relay.Recipient)
-	v.Relay.SAS, _ = kyt3SAS(relayed, unb64(t, v.Relay.NX), nA)
+	v.Relay.SAS, _ = kyt3SAS(relayed, unb64(t, v.Relay.NX), nA, vkA)
 	for i := 0; ; i++ {
 		nY := label(fmt.Sprintf("n_y %d", i))
-		if sas, _ := kyt3SAS(transcript, nN, nY); sas == v.Relay.SAS {
+		if sas, _ := kyt3SAS(transcript, nN, nY, vkY); sas == v.Relay.SAS {
 			v.Relay.NY = b64(nY)
 			break
 		}

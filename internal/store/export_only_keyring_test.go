@@ -140,7 +140,7 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 		"KeyringTransfers":      func(KeyringGrant) error { _, err := o.KeyringTransfers(p, device.DeviceHash); return err },
 		"KeyringTransferStatus": func(KeyringGrant) error { _, err := o.KeyringTransferStatus(p, uuid.NewString()); return err },
 		"SetKeyringTransferNonce": func(KeyringGrant) error {
-			return o.SetKeyringTransferNonce(p, uuid.NewString(), device.DeviceHash, strings.Repeat("N", 43), nil)
+			return o.SetKeyringTransferNonce(p, uuid.NewString(), device.DeviceHash, strings.Repeat("N", 43), testApproverKey, nil)
 		},
 		"RevealKeyringTransfer": func(KeyringGrant) error {
 			return o.RevealKeyringTransfer(p, uuid.NewString(), strings.Repeat("N", 43), nil)
@@ -150,7 +150,7 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 			return err
 		},
 		"ApproveKeyringTransfer": func(g KeyringGrant) error {
-			return o.ApproveKeyringTransfer(p, uuid.NewString(), device.DeviceHash, strings.Repeat("C", 1559), g, nil)
+			return o.ApproveKeyringTransfer(p, uuid.NewString(), device.DeviceHash, testTransferPacket, g, nil)
 		},
 		"ClaimKeyringTransfer": func(KeyringGrant) error {
 			_, err := o.ClaimKeyringTransfer(p, uuid.NewString(), nil)

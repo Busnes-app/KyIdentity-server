@@ -11,7 +11,7 @@ import (
 // claimed (deleted) transfer, is a conflict. Reads of a missing transfer are sql.ErrNoRows.
 const (
 	keyringTransferLive  = `state IN ('pending','nonce_set','revealed','approved')`
-	keyringTransferWiped = `recipient_key='',request_commit='',approver_nonce='',requester_nonce='',sealed=''`
+	keyringTransferWiped = `recipient_key='',request_commit='',approver_nonce='',approver_key='',requester_nonce='',sealed='',packet_signature=''`
 	// The approver device is the caller's device wrapper, found by its capability hash.
 	keyringCallerDevice = `(SELECT w.id FROM keyring_wrappers w WHERE w.org_id=keyring_transfers.org_id
  AND w.user_id=keyring_transfers.user_id AND w.kind='device' AND w.device_hash=?)`
@@ -28,10 +28,18 @@ type KeyringPendingTransfer struct {
 }
 
 // KeyringTransferStatus is what the requesting session reads: the state and, once
-// set, the approver's nonce. Ended transfers carry only their state.
+// set, the approver's nonce and packet-signing key. Ended transfers carry only their state.
 type KeyringTransferStatus struct {
 	State         string `json:"state"`
 	ApproverNonce string `json:"n_a,omitempty"`
+	ApproverKey   string `json:"vk_a,omitempty"`
+}
+
+// KeyringTransferPacket is the approved root key, sealed to the requester, and the
+// approver's signature over it under the key the requester pinned with n_A.
+type KeyringTransferPacket struct {
+	Sealed    string
+	Signature string
 }
 
 // expireKeyringTransfersTx ends this account's live transfers past their expiry, one
@@ -167,22 +175,22 @@ func (o *OrgStore) KeyringTransfers(p KeyringSession, deviceHash string) ([]Keyr
 func (o *OrgStore) KeyringTransferStatus(p KeyringSession, id string) (KeyringTransferStatus, error) {
 	var out KeyringTransferStatus
 	err := o.keyringTransferTx(p, nil, nil, func(tx *sql.Tx, _ time.Time) error {
-		return tx.QueryRow(`SELECT state,approver_nonce FROM keyring_transfers WHERE org_id=? AND user_id=? AND id=? AND request_session=?`,
-			o.org, p.UserID, id, p.SessionID).Scan(&out.State, &out.ApproverNonce)
+		return tx.QueryRow(`SELECT state,approver_nonce,approver_key FROM keyring_transfers WHERE org_id=? AND user_id=? AND id=? AND request_session=?`,
+			o.org, p.UserID, id, p.SessionID).Scan(&out.State, &out.ApproverNonce, &out.ApproverKey)
 	})
 	return out, err
 }
 
-// SetKeyringTransferNonce stores the approver's nonce once, from another session's
-// trusted device, and binds the transfer to that session and device.
-func (o *OrgStore) SetKeyringTransferNonce(p KeyringSession, id, deviceHash, nonce string, audit *AuditEvent) error {
+// SetKeyringTransferNonce stores the approver's nonce and packet-signing key once,
+// from another session's trusted device, and binds the transfer to that session and device.
+func (o *OrgStore) SetKeyringTransferNonce(p KeyringSession, id, deviceHash, nonce, key string, audit *AuditEvent) error {
 	return o.keyringTransferTx(p, nil, audit, func(tx *sql.Tx, _ time.Time) error {
 		if err := o.keyringDeviceTx(tx, p.UserID, deviceHash); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE keyring_transfers SET state='nonce_set',approver_session=?,approver_device=`+keyringCallerDevice+`,approver_nonce=?
+		res, err := tx.Exec(`UPDATE keyring_transfers SET state='nonce_set',approver_session=?,approver_device=`+keyringCallerDevice+`,approver_nonce=?,approver_key=?
  WHERE org_id=? AND user_id=? AND id=? AND state='pending' AND request_session<>?`,
-			p.SessionID, deviceHash, nonce, o.org, p.UserID, id, p.SessionID)
+			p.SessionID, deviceHash, nonce, key, o.org, p.UserID, id, p.SessionID)
 		return keyringAffected(res, err, ErrKeyringConflict)
 	})
 }
@@ -220,34 +228,34 @@ func (o *OrgStore) KeyringTransferReveal(p KeyringSession, id, deviceHash string
 	return nonce, nil
 }
 
-// ApproveKeyringTransfer stores the sealed packet from the bound approver, after the
-// reveal, with a step-up grant.
-func (o *OrgStore) ApproveKeyringTransfer(p KeyringSession, id, deviceHash, sealed string, grant KeyringGrant, audit *AuditEvent) error {
+// ApproveKeyringTransfer stores the sealed packet and its signature from the bound
+// approver, after the reveal, with a step-up grant.
+func (o *OrgStore) ApproveKeyringTransfer(p KeyringSession, id, deviceHash string, packet KeyringTransferPacket, grant KeyringGrant, audit *AuditEvent) error {
 	return o.keyringTransferTx(p, &grant, audit, func(tx *sql.Tx, _ time.Time) error {
 		if err := o.keyringDeviceTx(tx, p.UserID, deviceHash); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE keyring_transfers SET state='approved',sealed=?
+		res, err := tx.Exec(`UPDATE keyring_transfers SET state='approved',sealed=?,packet_signature=?
  WHERE org_id=? AND user_id=? AND id=? AND state='revealed'`+keyringBoundApprover,
-			sealed, o.org, p.UserID, id, p.SessionID, deviceHash)
+			packet.Sealed, packet.Signature, o.org, p.UserID, id, p.SessionID, deviceHash)
 		return keyringAffected(res, err, ErrKeyringConflict)
 	})
 }
 
 // ClaimKeyringTransfer returns the approved packet to the requesting session exactly
 // once and deletes the transfer.
-func (o *OrgStore) ClaimKeyringTransfer(p KeyringSession, id string, audit *AuditEvent) (string, error) {
-	var sealed string
+func (o *OrgStore) ClaimKeyringTransfer(p KeyringSession, id string, audit *AuditEvent) (KeyringTransferPacket, error) {
+	var packet KeyringTransferPacket
 	err := o.keyringTransferTx(p, nil, audit, func(tx *sql.Tx, now time.Time) error {
 		err := tx.QueryRow(`DELETE FROM keyring_transfers WHERE org_id=? AND user_id=? AND id=?
- AND request_session=? AND state='approved' AND expires_at>? RETURNING sealed`,
-			o.org, p.UserID, id, p.SessionID, now.Unix()).Scan(&sealed)
+ AND request_session=? AND state='approved' AND expires_at>? RETURNING sealed,packet_signature`,
+			o.org, p.UserID, id, p.SessionID, now.Unix()).Scan(&packet.Sealed, &packet.Signature)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrKeyringConflict
 		}
 		return err
 	})
-	return sealed, err
+	return packet, err
 }
 
 // EndKeyringTransfer is DELETE: the requesting session cancels, including once

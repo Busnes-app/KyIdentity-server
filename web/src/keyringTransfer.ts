@@ -2,7 +2,7 @@
 // enforce the ordering themselves: a relaying server is not trusted to.
 import { ApiError } from './api';
 import {
-  acceptReveal, approverSAS, encodeKeyringBytes, newTransferRequest, openTransfer, pinApproverNonce,
+  acceptReveal, approverNonce, approverSAS, encodeKeyringBytes, newTransferRequest, openTransfer, pinApproverNonce,
   pinListedTransfer, requesterSAS, TransferTampered, wipeTransfer,
 } from './keyringCrypto';
 import type { ApproverTransfer, RingContext } from './keyringCrypto';
@@ -74,7 +74,7 @@ export async function runRequester(context: RingContext, {
       if (status.state === 'expired') throw new Error(TRANSFER_EXPIRED);
       if (status.state === 'cancelled') throw new Error(TRANSFER_ENDED);
       if (status.state !== 'pending') {
-        pinApproverNonce(pending, status.n_a ?? '');
+        pinApproverNonce(pending, status.n_a ?? '', status.vk_a ?? '');
         if (!revealed) {
           // Reveal only after pinning the first n_A, and only from nonce_set.
           if (status.state !== 'nonce_set') throw new TransferTampered();
@@ -143,7 +143,7 @@ export async function runApprover(context: RingContext, entry: ListedTransfer, {
   let refused = false;
   try {
     try {
-      await api.nonce(entry.id, encodeKeyringBytes(approval.nA), capability);
+      await api.nonce(entry.id, await approverNonce(approval), capability);
     } catch (err) {
       // The server refused n_A: another trusted browser took the request first, or it
       // ended. Any other failure may have bound n_A, so it still counts and warns.

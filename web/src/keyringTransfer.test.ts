@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import {
-  acceptReveal, approverSAS, decodeKeyringBytes, encodeKeyringBytes, newKeyringSecret, newTransferRequest, openTransfer,
+  acceptReveal, approverNonce, approverSAS, decodeKeyringBytes, encodeKeyringBytes, newKeyringSecret, newTransferRequest, openTransfer,
   pinApproverNonce, pinListedTransfer, requesterSAS, sealTransfer, transferCommit, transferSAS, transferTranscript,
   TransferTampered,
 } from './keyringCrypto';
@@ -18,6 +18,20 @@ const vectorsURL = new URL('../../internal/api/testdata/keyring_kyt3.json', impo
 const vectors = JSON.parse(readFileSync(vectorsURL, 'utf8'));
 const bytes = (s: string) => decodeKeyringBytes(s, Math.floor(s.length * 6 / 8));
 
+/** The labelled byte strings the spec defines, built here independently of keyringCrypto. */
+function labelledBytes(label: string, transcript: Uint8Array, ...parts: Uint8Array[]) {
+  return new Uint8Array([...new TextEncoder().encode(label), 0, ...transcript, 0, ...parts.flatMap(p => [...p])]);
+}
+const transferInfoBytes = (T: Uint8Array, nN: Uint8Array, nA: Uint8Array, vkA: Uint8Array) =>
+  labelledBytes('kyidentity/keyring-transfer/3', T, nN, nA, vkA);
+
+/** The vectors' approver signing key, from its Ed25519 seed (PKCS#8 wraps a raw seed). */
+async function vectorSigner(seed: string) {
+  const pkcs8 = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20, ...bytes(seed)]);
+  const signingKey = await crypto.subtle.importKey('pkcs8', pkcs8, 'Ed25519', false, ['sign']);
+  return { signingKey, vkA: bytes(vectors.vk_a) };
+}
+
 const context: RingContext = vectors.context;
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const never = new AbortController().signal;
@@ -27,7 +41,8 @@ async function until(check: () => boolean) {
   if (!check()) throw new Error('timed out');
 }
 
-type Row = { state: TransferState; recipient_key: string; commit: string; n_a?: string; n_n?: string; sealed?: string };
+type Packet = { sender_key: string; sealed: string; signature: string };
+type Row = { state: TransferState; recipient_key: string; commit: string; n_a?: string; vk_a?: string; n_n?: string; packet?: Packet };
 
 /** An honest server holding one account's transfers, as the store does. */
 function honestServer() {
@@ -47,18 +62,18 @@ function honestServer() {
     request: async body => { rows.set(body.id, { state: 'pending', recipient_key: body.recipient_key, commit: body.commit }); return 0; },
     status: async id => {
       const r = row(id);
-      return r.n_a ? { state: r.state, n_a: r.n_a } : { state: r.state };
+      return r.n_a ? { state: r.state, n_a: r.n_a, vk_a: r.vk_a } : { state: r.state };
     },
     reveal: async (id, nN) => { move(id, ['nonce_set'], 'revealed').n_n = nN; return null; },
     claim: async id => {
       const r = move(id, ['approved'], 'approved');
       rows.delete(id);
-      return { sender_key: 'xwing:1', sealed: r.sealed! };
+      return r.packet!;
     },
-    cancel: async id => { const r = move(id, ['pending', 'nonce_set', 'revealed', 'approved'], 'cancelled'); delete r.sealed; return null; },
+    cancel: async id => { const r = move(id, ['pending', 'nonce_set', 'revealed', 'approved'], 'cancelled'); delete r.packet; return null; },
   };
   const approver: typeof approverAPI = {
-    nonce: async (id, nA) => { move(id, ['pending'], 'nonce_set').n_a = nA; return null; },
+    nonce: async (id, body) => { Object.assign(move(id, ['pending'], 'nonce_set'), body); return null; },
     reveal: async id => {
       const r = row(id);
       if (r.state === 'nonce_set') throw new ApiError(409, {});
@@ -69,7 +84,7 @@ function honestServer() {
   };
   const list = (): ListedTransfer[] => [...rows].filter(([, r]) => r.state === 'pending')
     .map(([id, r]) => ({ id, recipient_key: r.recipient_key, commit: r.commit, signed_in_at: 1, expires_at: 2_000_000_000 }));
-  const approve = (id: string, sealed: string) => { move(id, ['revealed'], 'approved').sealed = sealed; };
+  const approve = (id: string, packet: Packet) => { move(id, ['revealed'], 'approved').packet = packet; };
   return { rows, requester, approver, list, approve };
 }
 
@@ -114,7 +129,7 @@ async function ceremonyRun(opts: {
     },
     seal: async approval => {
       seals.push(approval);
-      server.approve(entry.id, (await sealTransfer(approval, root)).sealed);
+      server.approve(entry.id, await sealTransfer(approval, root));
     },
   });
   approverRun.catch(() => undefined);
@@ -126,49 +141,74 @@ describe('KYT3 vectors through the real WASM', () => {
   it('matches the Go transcript, commitment, SAS vectors and packets', async () => {
     const T = transferTranscript(context, vectors.id, vectors.recipient);
     expect(Buffer.from(T).toString('hex')).toBe(vectors.transcript_hex);
-    const nN = bytes(vectors.n_n), nA = bytes(vectors.n_a);
+    const nN = bytes(vectors.n_n), nA = bytes(vectors.n_a), vkA = bytes(vectors.vk_a);
     expect(await transferCommit(T, nN)).toBe(vectors.commit);
-    expect(await transferSAS(T, nN, nA)).toBe(vectors.sas);
-    for (const v of vectors.sas_vectors) expect(await transferSAS(T, bytes(v.n_n), bytes(v.n_a))).toBe(v.sas);
+    expect(await transferSAS(T, nN, nA, vkA)).toBe(vectors.sas);
+    for (const v of vectors.sas_vectors) expect(await transferSAS(T, bytes(v.n_n), bytes(v.n_a), vkA)).toBe(v.sas);
     expect(vectors.sas_vectors.find((v: { name: string }) => v.name === 'zero-leading').sas).toBe('000042');
 
     if (process.env.KYT3_WRITE_VECTORS === '1') {
-      const info = new Uint8Array([...new TextEncoder().encode('kyidentity/keyring-transfer/3\0'), ...T, 0, ...nN, ...nA]);
-      const sealed = await sealXwing(bytes(vectors.recipient), info, T, bytes(vectors.msg));
-      vectors.browser_transfer = { sender_key: 'xwing:1', sealed: encodeKeyringBytes(sealed) };
+      const sealed = await sealXwing(bytes(vectors.recipient), transferInfoBytes(T, nN, nA, vkA), T, bytes(vectors.msg));
+      const { signingKey } = await vectorSigner(vectors.vk_seed);
+      const signature = new Uint8Array(await crypto.subtle.sign('Ed25519', signingKey, labelledBytes('kyidentity/keyring-transfer/3/packet', T, nN, nA, vkA, sealed)));
+      vectors.browser_transfer = { sender_key: 'xwing:1', sealed: encodeKeyringBytes(sealed), signature: encodeKeyringBytes(signature) };
       writeFileSync(vectorsURL, JSON.stringify(vectors, null, 2) + '\n');
     }
-    const pending = { id: vectors.id, recipient_key: vectors.recipient, commit: vectors.commit, transcript: T, nN, nA, privateKey: bytes(vectors.seed) };
+    const pending = { id: vectors.id, recipient_key: vectors.recipient, commit: vectors.commit, transcript: T, nN, nA, vkA, privateKey: bytes(vectors.seed) };
     for (const packet of [vectors.go_transfer, vectors.browser_transfer]) {
       expect(await openTransfer({ ...pending }, packet)).toEqual(bytes(vectors.msg));
     }
   });
 
-  it('changing T, n_N or n_A changes the SAS and the HPKE info, so opening fails', async () => {
+  it('changing T, n_N, n_A or vk_A changes the SAS, and the packet no longer opens', async () => {
     const T = transferTranscript(context, vectors.id, vectors.recipient);
-    const nN = bytes(vectors.n_n), nA = bytes(vectors.n_a);
+    const nN = bytes(vectors.n_n), nA = bytes(vectors.n_a), vkA = bytes(vectors.vk_a), vkY = bytes(vectors.relay.vk_y);
     const otherT = transferTranscript({ ...context, org_id: 'org-B' }, vectors.id, vectors.recipient);
-    const pending = { id: vectors.id, recipient_key: vectors.recipient, commit: vectors.commit, transcript: T, nN, nA, privateKey: bytes(vectors.seed) };
-    for (const [t, n, a] of [[otherT, nN, nA], [T, nA, nA], [T, nN, nN]] as const) {
-      expect(await transferSAS(t, n, a)).not.toBe(vectors.sas);
-      await expect(openTransfer({ ...pending, transcript: t, nN: n, nA: a }, vectors.go_transfer)).rejects.toThrow();
+    const pending = { id: vectors.id, recipient_key: vectors.recipient, commit: vectors.commit, transcript: T, nN, nA, vkA, privateKey: bytes(vectors.seed) };
+    const honest = await transferSAS(T, nN, nA, vkA);
+    for (const [t, n, a, k] of [[otherT, nN, nA, vkA], [T, nA, nA, vkA], [T, nN, nN, vkA], [T, nN, nA, vkY]] as const) {
+      expect(await transferSAS(t, n, a, k)).not.toBe(honest);
+      await expect(openTransfer({ ...pending, transcript: t, nN: n, nA: a, vkA: k }, vectors.go_transfer)).rejects.toBeInstanceOf(TransferTampered);
     }
+  });
+
+  it('refuses a packet whose signature is missing, malformed, from another key or over another packet', async () => {
+    const T = transferTranscript(context, vectors.id, vectors.recipient);
+    const pending = {
+      id: vectors.id, recipient_key: vectors.recipient, commit: vectors.commit, transcript: T,
+      nN: bytes(vectors.n_n), nA: bytes(vectors.n_a), vkA: bytes(vectors.vk_a), privateKey: bytes(vectors.seed),
+    };
+    const go = vectors.go_transfer, browser = vectors.browser_transfer;
+    for (const packet of [
+      { ...go, signature: '' },
+      { sender_key: go.sender_key, sealed: go.sealed } as typeof go,
+      { ...go, signature: encodeKeyringBytes(new Uint8Array(64)) },
+      { ...go, signature: go.signature.slice(1) },
+      { ...go, signature: browser.signature }, // a real signature, over a different packet
+      { ...go, sealed: browser.sealed },
+    ]) {
+      await expect(openTransfer({ ...pending }, packet)).rejects.toBeInstanceOf(TransferTampered);
+    }
+    // The same packet opens with its own signature.
+    expect(await openTransfer({ ...pending }, go)).toEqual(bytes(vectors.msg));
   });
 
   it('a relay collision is exactly the 1-in-10^6 case: matching numbers, and the SRK sealed to the relay', async () => {
     const relayT = transferTranscript(context, vectors.id, vectors.relay.recipient);
     const realT = transferTranscript(context, vectors.id, vectors.recipient);
     const nA = bytes(vectors.n_a), nX = bytes(vectors.relay.n_x), nY = bytes(vectors.relay.n_y);
-    expect(await transferSAS(relayT, nX, nA)).toBe(vectors.relay.sas);
-    expect(await transferSAS(realT, bytes(vectors.n_n), nY)).toBe(vectors.relay.sas);
+    const vkA = bytes(vectors.vk_a);
+    expect(await transferSAS(relayT, nX, nA, vkA)).toBe(vectors.relay.sas);
+    expect(await transferSAS(realT, bytes(vectors.n_n), nY, bytes(vectors.relay.vk_y))).toBe(vectors.relay.sas);
     const relayCommit = await transferCommit(relayT, nX);
     const approval = pinListedTransfer(context, { id: vectors.id, recipient_key: vectors.relay.recipient, commit: relayCommit });
     approval.nA.set(nA);
+    Object.assign(approval, await vectorSigner(vectors.vk_seed));
     await acceptReveal(approval, vectors.relay.n_x);
     expect(await approverSAS(approval)).toBe(vectors.relay.sas);
     const stolen = newKeyringSecret();
     const packet = await sealTransfer(approval, stolen);
-    const relay = { id: vectors.id, recipient_key: vectors.relay.recipient, commit: relayCommit, transcript: relayT, nN: nX, nA, privateKey: bytes(vectors.relay.seed) };
+    const relay = { id: vectors.id, recipient_key: vectors.relay.recipient, commit: relayCommit, transcript: relayT, nN: nX, nA, vkA, privateKey: bytes(vectors.relay.seed) };
     expect(await openTransfer(relay, packet)).toEqual(stolen);
   });
 });
@@ -183,6 +223,41 @@ describe('KYT3 ceremony', () => {
     expect(run.approverShown).toMatch(/^\d{6}$/);
     expect((run.settled[0] as PromiseFulfilledResult<Uint8Array>).value).toEqual(run.root);
     expect(run.finished).toEqual([false]);
+  });
+
+  // A server can read every input to the HPKE info once n_N is revealed, and the recipient
+  // key is public, so it can seal a root it knows. Only the approver's signature tells them apart.
+  it.each([
+    ['keeps the approver’s signature', (honest: Packet) => honest.signature],
+    ['signs with its own key', async (_: Packet, forged: Uint8Array<ArrayBuffer>) => {
+      const pair = await crypto.subtle.generateKey('Ed25519', false, ['sign']) as CryptoKeyPair;
+      return encodeKeyringBytes(new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, forged)));
+    }],
+  ])('a packet the server sealed itself under the pinned inputs is refused before the root is used (%s)', async (_name, sign) => {
+    const server = honestServer();
+    const known = newKeyringSecret();
+    const onRoot = vi.fn();
+    const run = await ceremonyRun({
+      server,
+      requester: api => ({
+        ...api,
+        claim: async id => {
+          const r = server.rows.get(id)!;
+          const T = transferTranscript(context, id, r.recipient_key);
+          const nN = bytes(r.n_n!), nA = bytes(r.n_a!), vkA = bytes(r.vk_a!);
+          const sealed = await sealXwing(bytes(r.recipient_key), transferInfoBytes(T, nN, nA, vkA), T, known);
+          const forged = labelledBytes('kyidentity/keyring-transfer/3/packet', T, nN, nA, vkA, sealed);
+          const honest = await api.claim(id);
+          return { ...honest, sealed: encodeKeyringBytes(sealed), signature: await sign(honest, forged) };
+        },
+      }),
+    });
+    run.settled[0].status === 'fulfilled' && onRoot((run.settled[0] as PromiseFulfilledResult<Uint8Array>).value);
+    expect(run.settled[0].status).toBe('rejected');
+    expect(String((run.settled[0] as PromiseRejectedResult).reason)).toContain('ended unexpectedly');
+    // No root reached the caller that registers the browser and provisions apps.
+    expect(onRoot).not.toHaveBeenCalled();
+    expect(run.requesterSASes).toEqual([run.approverShown]); // the numbers matched throughout
   });
 
   it('a relay that substitutes keys on both legs shows different numbers, and nothing is sealed', async () => {
@@ -209,7 +284,7 @@ describe('KYT3 ceremony', () => {
       entry: async e => ({ ...e, recipient_key: relayKey, commit: await transferCommit(transferTranscript(context, e.id, relayKey), nX) }),
       approver: api => ({
         ...api,
-        nonce: async (id, value, cap) => { nA = value; return api.nonce(id, nY, cap); },
+        nonce: async (id, value, cap) => { nA = value.n_a; return api.nonce(id, { ...value, n_a: nY }, cap); },
         reveal: async (id, cap) => { await api.reveal(id, cap); return encodeKeyringBytes(nX); },
       }),
     });
@@ -242,7 +317,7 @@ describe('KYT3 ceremony', () => {
   });
 
   it.each([
-    ['loses the binding race (409)', async (server: ReturnType<typeof honestServer>, id: string) => { await server.approver.nonce(id, 'first', 'cap'); }],
+    ['loses the binding race (409)', async (server: ReturnType<typeof honestServer>, id: string) => { await server.approver.nonce(id, { n_a: 'first', vk_a: 'first' }, 'cap'); }],
     ['finds the request gone (404)', async (server: ReturnType<typeof honestServer>, id: string) => { server.rows.delete(id); }],
   ])('a trusted browser that %s ends quietly, uncounted', async (_name, before) => {
     const server = honestServer();
@@ -291,7 +366,7 @@ describe('KYT3 ceremony', () => {
     const onUpdate = vi.fn();
     const api: typeof requesterAPI = {
       request: async () => 0,
-      status: async () => ({ state: 'revealed', n_a: vectors.n_a }),
+      status: async () => ({ state: 'revealed', n_a: vectors.n_a, vk_a: vectors.vk_a }),
       reveal: vi.fn(async () => null), claim: vi.fn(), cancel: vi.fn(async () => null),
     };
     await expect(runRequester(context, { signal: never, wait: tick, api, onUpdate })).rejects.toThrow(/ended unexpectedly/);
@@ -334,7 +409,7 @@ describe('KYT3 ceremony', () => {
     expect(order).toEqual(['step-up', 'cancel']);
     expect(claim).not.toHaveBeenCalled();
     // The approved request is cancelled and its packet wiped.
-    expect([...server.rows.values()].map(r => [r.state, r.sealed])).toEqual([['cancelled', undefined]]);
+    expect([...server.rows.values()].map(r => [r.state, r.packet])).toEqual([['cancelled', undefined]]);
   });
 
   it('a claim that fails after approval cancels the request too', async () => {
@@ -377,10 +452,12 @@ describe('KYT3 ceremony', () => {
     const approval = pinListedTransfer(context, pending);
     await expect(acceptReveal(approval, encodeKeyringBytes(newKeyringSecret()))).rejects.toBeInstanceOf(TransferTampered);
     await acceptReveal(approval, encodeKeyringBytes(pending.nN));
+    const sent = await approverNonce(approval);
     await expect(approverSAS(approval)).resolves.toMatch(/^\d{6}$/);
-    pinApproverNonce(pending, encodeKeyringBytes(approval.nA));
+    pinApproverNonce(pending, sent.n_a, sent.vk_a);
     expect(await requesterSAS(pending)).toBe(await approverSAS(approval));
-    expect(() => pinApproverNonce(pending, encodeKeyringBytes(newKeyringSecret()))).toThrow(TransferTampered);
+    expect(() => pinApproverNonce(pending, encodeKeyringBytes(newKeyringSecret()), sent.vk_a)).toThrow(TransferTampered);
+    expect(() => pinApproverNonce(pending, sent.n_a, encodeKeyringBytes(newKeyringSecret()))).toThrow(TransferTampered);
   });
 
   it('builds T from local context and pins only id, key and commitment from the list', async () => {
@@ -403,8 +480,10 @@ describe('KYT3 response parsing', () => {
   it('accepts exactly the documented fields', async () => {
     serve({ transfers: [entry] });
     expect(await listTransfers('cap')).toEqual([entry]);
-    serve({ state: 'nonce_set', n_a: good });
-    expect(await transferStatus(entry.id)).toEqual({ state: 'nonce_set', n_a: good });
+    serve({ state: 'nonce_set', n_a: good, vk_a: good });
+    expect(await transferStatus(entry.id)).toEqual({ state: 'nonce_set', n_a: good, vk_a: good });
+    serve(vectors.go_transfer);
+    expect(await claimTransfer(entry.id)).toEqual(vectors.go_transfer);
     serve({ state: 'denied' });
     expect(await transferStatus(entry.id)).toEqual({ state: 'denied' });
     serve({ n_n: good });
@@ -421,12 +500,16 @@ describe('KYT3 response parsing', () => {
     ['status with an extra field', () => transferStatus(entry.id), { state: 'pending', recipient_key: vectors.recipient }],
     ['pending status with a nonce', () => transferStatus(entry.id), { state: 'pending', n_a: good }],
     ['nonce status without a nonce', () => transferStatus(entry.id), { state: 'nonce_set' }],
+    ['nonce status without vk_a', () => transferStatus(entry.id), { state: 'nonce_set', n_a: good }],
+    ['status with a 31-byte vk_a', () => transferStatus(entry.id), { state: 'revealed', n_a: good, vk_a: encodeKeyringBytes(new Uint8Array(31)) }],
     ['status with a 31-byte nonce', () => transferStatus(entry.id), { state: 'revealed', n_a: encodeKeyringBytes(new Uint8Array(31)) }],
     ['status with a noncanonical nonce', () => transferStatus(entry.id), { state: 'revealed', n_a: good.slice(0, 42) + 'B' }],
     ['status with an unknown state', () => transferStatus(entry.id), { state: 'claimed' }],
     ['reveal with an extra field', () => readReveal(entry.id, 'cap'), { n_n: good, commit: good }],
-    ['claim with an extra field', () => claimTransfer(entry.id), { sender_key: 'xwing:1', sealed: vectors.go_transfer.sealed, n_a: good }],
-    ['claim in another format', () => claimTransfer(entry.id), { sender_key: 'p256', sealed: vectors.go_transfer.sealed }],
+    ['claim with an extra field', () => claimTransfer(entry.id), { ...vectors.go_transfer, n_a: good }],
+    ['claim in another format', () => claimTransfer(entry.id), { ...vectors.go_transfer, sender_key: 'p256' }],
+    ['claim without a signature', () => claimTransfer(entry.id), { sender_key: 'xwing:1', sealed: vectors.go_transfer.sealed }],
+    ['claim with a short signature', () => claimTransfer(entry.id), { ...vectors.go_transfer, signature: encodeKeyringBytes(new Uint8Array(63)) }],
   ])('refuses %s', async (_name, call, body) => {
     serve(body);
     await expect(call()).rejects.toThrow();

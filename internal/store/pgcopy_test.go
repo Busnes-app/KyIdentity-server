@@ -228,7 +228,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 	if _, err := o.RequestKeyringTransfer(recipient, version, id, testTransferRequest, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.SetKeyringTransferNonce(sender, id, device.DeviceHash, testApproverNonce, nil); err != nil {
+	if err := o.SetKeyringTransferNonce(sender, id, device.DeviceHash, testApproverNonce, testApproverKey, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := o.RevealKeyringTransfer(recipient, id, testRequesterNonce, nil); err != nil {
