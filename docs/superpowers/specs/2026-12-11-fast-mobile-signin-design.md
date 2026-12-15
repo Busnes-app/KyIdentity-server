@@ -1,12 +1,14 @@
 # Fast Mobile Re-Sign-In for Krotri's Android Apps
 
-**Status:** Revision 4 for review (2026-12-13). Docs-only design specification; no production code changes in this PR.
+**Status:** Revision 5 (2026-12-15): the owner answered Q1–Q5 on 15 Dec 2026 (§12). Docs-only design specification; no production code changes in this PR.
 **Request (owner, 11 Dec 2026):** With hosted native device sessions capped at **14 d idle / 30 d max** (owner decision, post #17017), *"if we are going to force regular logins to the mobile apps, it needs to be fast."*  
 **Owner choices (all four adopted):**
 1. **Passkey-first re-auth (launch):** Custom Tab at `id.krotri.app` goes straight to the platform passkey prompt for the hinted account; password + second factor stays as fallback; offer passkey enrolment after first successful mobile sign-in; UV passkey satisfies both factors under KyIdentity #425.
 2. **Pre-expiry warning banner (launch):** Quiet inline banner a few days before the 30-day `hard_expires_at` cap so the cap never interrupts mid-task.
 3. **One re-sign-in renews all Krotri apps on the phone (launch):** Align native expiry across Chat, Notes, Mail, and Drive on one device; re-auth in any app renews the others cleanly without weakening the 30-day cap or merging app keys/sessions.
 4. **Krotri Auth as a sign-in broker (after launch):** Design sketch only, marked *"After launch: separate spec and council"*; no build plan.
+
+**Owner answers (15 Dec 2026):** Q1, Q2, Q3 and Q5 accepted as recommended. Q4 **not** as recommended: instead of relying on synced passkeys, Krotri Auth becomes an on-device passkey provider **before launch** and the recommended Krotri passkey (still optional). That work has its own spec: [Krotri Auth as an On-Device Passkey Provider](https://github.com/Busnes-app/KyAuth-android/blob/spec/auth-passkey-provider/docs/superpowers/specs/2026-12-15-krotri-auth-passkey-provider-design.md) (KyAuth-android #125). The launch passkey policy is in §9.2.
 
 **Builds on (and must fit without loosening):**
 - [Keyring Wave 3: Android Apps on the Suite Keyring](2026-12-10-keyring-wave3-native-design.md) (`Tier 1/2/3`, Custom Tabs allow-list, verified `https://` App Links, `tap-js` / `writeNativeCallbackPage`, `setUnlockedDeviceRequired(true)`).
@@ -42,6 +44,7 @@ Anything not directly verified in these checkouts or on real Android hardware is
   - **Self-hosted / single-tenant invariant:** Self-hosted installs stay byte-identical. Every new endpoint returns `404` outside hosted multi-tenant mode, and single-tenant golden tests remain unchanged.
 - **In scope as sketch only (after launch — Pillar 4):**
   - Design sketch for Krotri Auth (`KyAuth-android`) as an optional sign-in broker (§8). Explicitly no build plan, no schema commitment, and no sizing.
+- **Launch, specified elsewhere:** Krotri Auth as an on-device passkey provider (owner Q4, 15 Dec) is owned by the KyAuth-android spec linked above. This spec owns only how hosted KyIdentity treats passkeys by provider (§9.2).
 - **Out of scope:**
   - Changing any hosted session ceiling (`8 h / 24 h` web, `14 d / 30 d` native, `15 min` access, `1 h` export-only, remember-me off).
   - Desktop apps (Electron, `KyPost-for-Linux`, `KyPost-for-Mac`, `kydrive-desktop`), iOS apps, Vault Android, Calendar Android, and the Drive Android E2EE Vault client (separate spec).
@@ -61,7 +64,7 @@ With native sessions capped at **14 d idle / 30 d max**, Tier 3 becomes a routin
 1. **Passkey-first re-auth (§2):** The expiring app passes its stored account address as `login_hint` and uses a session-only re-auth mode (omitting `keyring_pk` while its Keystore-wrapped subkey is healthy) so Custom Tabs opens `id.krotri.app` straight into the platform passkey prompt, skips `/keyring-handoff` (never demanding `KYR1` if browser site data was cleared), and returns via the existing `writeNativeCallbackPage` tap-to-continue App Link.
 2. **Pre-expiry warning banner (§3):** Every app server returns `hard_expires_at`, `idle_expires_at`, and `server_now` on native exchange and on a foreground session-status read. At `≤ 5 days` before `hard_expires_at` (after checking whether another app on the phone already renewed), each app displays a quiet, non-modal banner with plain one-sentence-per-line copy.
 3. **Shared per-device sign-in anchor with rotating one-shot renewal (§4):** KyIdentity binds one opaque `mobile_sign_in_anchors` row (`anchor_id`, `generation`, `auth_at`, `hard_cap_at = auth_at + 30d`, `warm_until = auth_at + 8h`) to an HttpOnly non-credential browser cookie (`kyidentity_device_anchor`) scoped to `(org_id, user_id)`. Re-signing in on any one app advances `generation` and `hard_cap_at`; the other three apps on that phone silently rotate their own separate credentials against the server-verified anchor on next foreground open—with **zero extra prompts, zero Custom Tab flashes, mandatory secret rotation with reuse revocation, and zero loosening of the 30-day hard cap or 14-day idle cap**.
-4. **Krotri Auth broker sketch (§8):** Deferred until after launch as a separate spec and council.
+4. **Krotri Auth broker sketch (§8):** Deferred until after launch as a separate spec and council. Separately, Krotri Auth's on-device passkey provider ships before launch (Q4, KyAuth-android spec) and is used by Pillar 1 like any other platform passkey.
 
 ---
 
@@ -237,7 +240,7 @@ Android device clocks can be skewed manually or by timezone/NTP drift. The app s
 
 ### 3.2 Banner Trigger, Anchor Pre-Check, and Snooze Behaviour
 
-- **Warning window:** `0 < remaining <= 5 days` (recommended default; see Owner Question Q3).
+- **Warning window:** `0 < remaining <= 5 days` (owner decision Q3, 15 Dec 2026).
 - **Pre-banner silent anchor check:** When `remaining <= 5 days` on foreground open and `anchor_bound == true`, the app first calls its foreground session-status check (which triggers `anchor-renew` if another Krotri app on the phone already re-signed in, §4.4). Only if `remaining` is **still** `≤ 5 days` after that check does the banner appear. Result: apps 2–4 never flicker a stale warning banner after App 1 renews.
 - **Non-blocking placement:** Quiet inline surface banner at the top of the app's main screen (above the conversation list / note list / inbox / drive root). Never a modal dialog, never steals focus from a compose/edit screen, never interrupts an active call or upload.
 - **Snooze rule:**
@@ -585,7 +588,7 @@ A lost post-commit `/ack` response may therefore be retried using the committed 
 7. **Window enforcement (Phase 1 ONLY — preserving BOTH 14 d idle AND 30 d hard cap):**
    - Let `isExpired = (matched expired_anchor_renewals || now >= idle_expires_at || now >= hard_expires_at)`.
    - If `isExpired`: **REQUIRE BOTH `now < renewal_expires_at` (`expired_at + 7d`) AND `now <= anchor.warm_until` (≤ 8 h after the interactive sign-in on this phone)**. If either bound has passed, refuse with `401 session_expired` so idle-expired or cap-expired apps cannot silently revive past 8 hours from interactive login or past 7 days from expiry!
-   - If `!isExpired` (app is still live and active within 14 d idle, e.g. Days 26–30): admit whenever `anchor.generation > device.anchor_gen` (see Owner Question Q2 for the stricter `now <= warm_until`-only alternative).
+   - If `!isExpired` (app is still live and active within 14 d idle, e.g. Days 26–30): admit whenever `anchor.generation > device.anchor_gen` (owner decision Q2, 15 Dec 2026; the stricter `now <= warm_until`-only alternative was not chosen).
 8. **Two-phase idempotent rotation (zero data loss on dropped response or crash):**
    - **Phase 1 — Versioned staging of `pending` secret (at `POST <anchor-renew-route>`, after steps 2–7):**
      - Target row is the live session/device row (when `!isExpired`) or the `expired_anchor_renewals` row (when `isExpired`).
@@ -766,6 +769,7 @@ All four Android apps follow the exact Wave 3 `KeyringLifecycle` + `KeyringProto
 ## 8. Pillar 4: Krotri Auth as a Sign-In Broker
 
 > **After launch: separate spec and council. No build plan.**  
+> The broker below is still after launch. Krotri Auth's **passkey provider** is a different feature and ships before launch (owner Q4, 15 Dec); see the KyAuth-android spec linked in the header.  
 > This section is a directional design sketch only. Nothing below is scheduled for launch, no code or schema changes are authorized by this document, and Krotri Auth (`KyAuth-android`) remains strictly optional (owner decision, 4 Dec 2026) so Custom Tabs + passkey remains the universal path.
 
 ### 8.1 Existing Foundation & Why It Cannot Be Used As-Is
@@ -817,15 +821,26 @@ Honest boundary analysis (no security theatre):
   - **Thief does NOT know the device PIN/passcode:** Passkey `userVerification: 'required'` triggers Android BiometricPrompt / Keyguard. Without the owner's fingerprint/face or device PIN, the thief **cannot** complete passkey re-auth, cannot advance `mobile_sign_in_anchors`, and cannot renew any app once its session expires (or once the owner revokes remotely).
   - **Thief DOES know the device PIN (e.g., shoulder-surfed before theft):** Android Credential Manager permits device PIN fallback for platform passkeys (`UV=1`). **Passkey re-auth does NOT stop an attacker who holds both the physical phone AND its device PIN**—they can pass `UV=1` on the phone's synced/platform passkey until the owner revokes the passkey/sessions from another device. Mitigations: (1) users who want password+TOTP protection against a PIN-knowing thief can decline passkey enrolment or use a hardware security key with a separate FIDO2 PIN; (2) **deleting that specific passkey** at `id.krotri.app` from another device immediately sets `mobile_sign_in_anchors.revoked_at` on every anchor backed by that `factor_credential_id` (even when another passkey remains enrolled!), revokes its active browser session if still live, AND enqueues **durable anchor-scoped back-channel logout** via `mobile_anchor_client_sessions` (outliving the 24 h browser session for the full 30-day native lifetime + 7-day grace, with subject-scoped fallback if unavailable), immediately revoking every live native credential bound to that passkey across all four apps and deleting `expired_anchor_renewals`; (3) **signing out everywhere** at `id.krotri.app` immediately revokes ALL of the user's anchors and emits subject-scoped back-channel logout across all four apps on every device, triggering Tier 1 wipe on next network contact.
 
-### 9.2 Passkey Sync (`backup_eligible` / Cloud-Synced Passkeys)
+### 9.2 Passkey Providers and the Launch Passkey Policy (Owner Q4, 15 Dec 2026)
 
-Android Credential Manager syncs platform passkeys by default to the user's chosen credential provider (Google Password Manager, Bitwarden, Proton Pass, 1Password, or Krotri Vault).
-- **Risk:** If an attacker compromises the user's third-party cloud password manager (e.g., Google account) AND obtains the recovery PIN/key for that cloud keychain, the attacker gains a synced passkey for `id.krotri.app` with `UV=1` on their own device.
-- **Blast radius & separation from E2EE data:**
-  - A stolen synced passkey lets the attacker sign in to `id.krotri.app` and obtain OIDC sessions (same as stealing both password and cloud-synced TOTP seed).
-  - **It does NOT automatically yield E2EE data on a new device** unless the user also enabled WebAuthn PRF keyring wrapping on that same synced passkey: without the trusted browser's IndexedDB device wrapper or the user's 28-character `KYR1` Emergency Kit, `/keyring-handoff` cannot unwrap the SRK (`docs/KEYRING.md`).
-  - Existing `KyIdentity-server` code already records `backup_eligible` and `backup_state` on `webauthn_credentials` (`internal/api/webauthn_handlers.go:229,237-238`) and updates `backup_state` on every assertion (`hosted_passkey.go:159`), providing full audit visibility.
-- **Launch posture:** Allow synced passkeys at launch (blocking them would break Android's default passkey UX for consumers and cause lockout on phone loss), while explicitly documenting the trade-off and tracking an optional Business-org policy (`require_device_bound_passkeys`) as post-launch work (Owner Question Q4).
+**The lockout the owner rejected.** Krotri Vault unlocks with the suite keyring, and the keyring needs a Krotri sign-in. A user whose only Krotri passkey is in Krotri Vault therefore cannot sign in on a new phone: the vault that holds the passkey needs the sign-in the passkey provides. Synced passkeys from providers that do not depend on Krotri (Google Password Manager, iCloud Keychain, other password managers) do not create this circle.
+
+**Launch policy (hosted multi-tenant only; single-tenant unchanged):**
+1. **Recommended: a Krotri Auth passkey** on Android 14+ (KyAuth-android spec). It is device-bound (StrongBox/TEE, `backup_eligible = false`), never synced, and does not depend on the keyring. It is **recommended, never required**: no admission, step-up or policy check reads the provider.
+2. **Accepted:** any passkey that meets §2.1 (`UV=1`, discoverable), whether synced, platform or security key. Blocking whole classes would itself cause lockouts, and the provider signal is not authenticated (item 4).
+3. **Passkeys identified as Krotri Vault:** accepted and labelled *"Stored in Krotri Vault or Bitwarden"*. They never count toward the account's **independent sign-in route** (below).
+4. **How KyIdentity identifies the provider.** KyIdentity requests `attestation: 'none'` (`internal/webauthn/webauthn.go:54`, `web/src/webauthn.ts:61`) and today stores no AAGUID (`webauthn_credentials`, `internal/store/store.go:395-408`). This revision adds an `aaguid` column, captured at registration and used **for labels only**:
+   - **Krotri Vault web vault and browser extension:** use Bitwarden's AAGUID `d548826e-79b4-db40-a3d8-11116f7e8349`, verified in `KyVault-web` `libs/common/src/platform/services/fido2/fido2-authenticator.service.ts:39-40` at `94d3bdb`. Upstream Bitwarden shares this AAGUID, so KyIdentity cannot tell the two apart and treats both conservatively.
+   - **Krotri Vault Android:** `KyVault-for-Android` has no app code yet (initial commit only), so its AAGUID is **unverified**.
+   - **Survival under `attestation: 'none'`:** whether each browser keeps or zeroes the AAGUID is **unverified**.
+   - **Trust:** an AAGUID is self-asserted, so a zero or unknown AAGUID counts as an independent provider. This is a documented residual risk, not a control.
+   - **Krotri Auth passkeys:** recognised by an attested link proof instead (KyAuth-android spec §7). They are recorded as `provider = 'krotri-auth'` and grant nothing.
+5. **Independent sign-in route invariant.** Every hosted account keeps at least one way to sign in that does not need the keyring or Krotri Vault: a passkey not labelled Vault, or a password plus a second factor (TOTP, push or passkey) not labelled Vault. MFA recovery codes remain the last resort; the keyring Emergency Kit (`KYR1`) is not a sign-in method (`docs/KEYRING.md:6-8`). KyIdentity enforces this where it can:
+   - a Vault-labelled passkey cannot be the first or only sign-in credential of a passwordless hosted account;
+   - deleting the last independent route is refused, with an explanation;
+   - enrolling a Vault-labelled passkey shows: *"This passkey is stored in Krotri Vault. Krotri Vault opens only after you sign in to Krotri, so it can't get you back in on a new phone. Keep another way to sign in."*
+   KyIdentity cannot see where a user keeps their **password**. Account copy and the Emergency Kit page therefore add one line: *"Don't keep your only copy of your Krotri password in Krotri Vault."*
+6. **Audit and blast radius.** As before, `backup_eligible`/`backup_state` are recorded at registration and refreshed on every assertion (`internal/api/webauthn_handlers.go:229,237`, `internal/api/hosted_passkey.go:77`). A stolen synced passkey yields sign-in, but not E2EE data without a trusted browser or the `KYR1` kit. The optional Business-org policy `require_device_bound_passkeys` stays post-launch.
 
 ### 9.3 Shared Per-Device Sign-In Anchor (`mobile_sign_in_anchors`)
 
@@ -910,7 +925,7 @@ The named runtime tests below do not yet exist as proofs of this design and were
 
 ## 11. Work Items & Size Estimates (Launch Only)
 
-Pillar 4 (Krotri Auth broker) is intentionally excluded from this build plan (§8). Each repo's PR branches directly from its default branch (after Wave 3 and session-ceiling PRs land in that repo; zero deep cross-PR stacks).
+Pillar 4 (Krotri Auth broker) is intentionally excluded from this build plan (§8). The Krotri Auth passkey provider and its KyIdentity link/label work are sized in the KyAuth-android spec (§14 there). The §9.2 additions (`aaguid` column, Vault label, independent-route checks) add about 250 LOC and half a day to F1. Each repo's PR branches directly from its default branch (after Wave 3 and session-ceiling PRs land in that repo; zero deep cross-PR stacks).
 
 | # | Repo | Scope | Estimate | Dependencies |
 |---|---|---|---|---|
@@ -927,18 +942,22 @@ Pillar 4 (Krotri Auth broker) is intentionally excluded from this build plan (§
 
 ---
 
-## 12. Open Owner Questions
+## 12. Owner Decisions (15 Dec 2026) and Remaining Questions
 
-1. **Q1 — Generalize hosted UV passkey login to all hosted `role='user'` accounts (not just passwordless-signup accounts) and require `UV=1` + `residentKey='required'` on newly enrolled hosted passkeys?**
-   - **Recommendation: Yes.** Without this, existing OPAQUE-password Krotri accounts cannot use passkey-first mobile re-auth even after enrolling a passkey. Dedicated `role='admin'` accounts remain on password + 2FA, `password_change_required` is still enforced, and `UV=0` assertions remain strictly refused.
-2. **Q2 — For still-live, non-idle-expired apps (e.g., Days 26–30), should `anchor-renew` run whenever `anchor.generation` advanced, or strictly only within the `≤ 8 h` `warm_until` window?**
-   - **Recommendation: Allow still-live apps to rotate whenever `anchor.generation` advanced, while strictly requiring BOTH `now <= warm_until` (≤ 8 h since interactive login) AND `now < expired_at + 7d` (bounded `expired_anchor_renewals` lifetime) for any idle-expired or cap-expired credential.** This guarantees a user who re-signs into Chat on Day 28 and opens Drive on Day 30 still signs in truly once per month, while keeping every credential strictly rotated with reuse revocation and never reviving expired apps past 8 hours from interactive login or past 7 days from expiry. *(Stricter alternative: require `now <= warm_until` for live apps too, trading an occasional 3-second passkey tap on apps not opened that day for a hard 8-hour ceiling on all anchor rotations.)*
-3. **Q3 — Pre-expiry warning banner lead time and snooze rule?**
-   - **Recommendation: Show starting at `≤ 5 days` before `hard_expires_at`, with a 24-hour "Later" snooze on Days 25–29 and a persistent non-blocking inline banner on the final 24 hours.** Five days gives weekday/weekend flexibility without feeling naggy; 24-hour snooze keeps it quiet while ensuring it never interrupts mid-task.
-4. **Q4 — Accept cloud-synced passkeys (`backup_eligible = true`, e.g., Google Password Manager / Bitwarden / Krotri Vault) for hosted passkey-first sign-in at launch?**
-   - **Recommendation: Yes at launch** (recording `backup_eligible`/`backup_state` in audit logs), and add an optional Business-org policy (`require_device_bound_passkeys`) post-launch. Blocking synced passkeys at launch would break Android's default passkey flow and risk account lockout on lost phones; E2EE SRK custody (`KYR1`) stays separate from passkey sync.
-5. **Q5 — Use session-only `mode: "reauth"` (omitting `keyring_pk`) when the Android app already holds a healthy Keystore-wrapped subkey?**
-   - **Recommendation: Yes.** It eliminates surprise `KYR1` Emergency Kit prompts if the user cleared Chrome site data or switched Custom Tabs browsers while keeping `sameAccount` fail-closed (account mismatch triggers Tier 1 wipe + full `#kh=`) and requiring existing `KyDrive-Signature` on Drive.
+All five questions were answered by the owner on **15 Dec 2026**.
+
+1. **Q1 — Generalize hosted UV passkey login to all hosted `role='user'` accounts and require `UV=1` + `residentKey='required'` on newly enrolled hosted passkeys? — Decided: yes (as recommended).** §2.1 items 1 and 4 are the contract. Dedicated `role='admin'` accounts stay on password + 2FA, `password_change_required` is enforced, and `UV=0` assertions are refused.
+2. **Q2 — May still-live apps run `anchor-renew` whenever `anchor.generation` advanced? — Decided: yes (as recommended).** Live apps rotate whenever the generation advanced. Idle-expired or cap-expired credentials need both `now <= warm_until` (≤ 8 h) and `now < expired_at + 7d` (§4.4).
+3. **Q3 — Banner lead time and snooze? — Decided: yes (as recommended).** The banner shows from 5 days before `hard_expires_at`, with a 24-hour "Later" snooze, and stays persistent and non-blocking for the final 24 hours (§3.2).
+4. **Q4 — Rely on cloud-synced passkeys for hosted passkey-first sign-in at launch? — Decided: not as recommended.** The owner's concern is lockout through Krotri Vault, which needs the keyring, which needs sign-in. Decision: **build Krotri Auth as an on-device passkey provider before launch and make it the recommended Krotri passkey**, optional as always. The launch policy is §9.2. The provider design and its own owner questions (AQ1–AQ6) are in the [KyAuth-android spec](https://github.com/Busnes-app/KyAuth-android/blob/spec/auth-passkey-provider/docs/superpowers/specs/2026-12-15-krotri-auth-passkey-provider-design.md) (KyAuth-android #125).
+5. **Q5 — Use session-only `mode: "reauth"` when the app holds a healthy Keystore-wrapped subkey? — Decided: yes (as recommended).** §2.4 is the contract.
+
+**New questions from revision 5 (both follow from Q4):**
+
+6. **Q6 — Keep accepting synced passkeys from providers that don't depend on Krotri (Google Password Manager, iCloud Keychain, other password managers) alongside the recommended Krotri Auth passkey?**
+   - **Recommendation: yes.** They do not create the Vault circle, they cover iPhone, desktop and Android 12–13 users who cannot use Krotri Auth passkeys, and refusing them would strand those users.
+7. **Q7 — Enforce the independent sign-in route invariant (§9.2 item 5): refuse a Vault-labelled passkey as the only credential of a passwordless account, and refuse deleting an account's last independent route?**
+   - **Recommendation: yes.** It is the server-side half of the Q4 decision. It relies on a self-asserted AAGUID, so it catches the common case, not a determined user. The copy in §9.2 covers the rest.
 
 ---
 
@@ -960,6 +979,7 @@ Pillar 4 (Krotri Auth broker) is intentionally excluded from this build plan (§
   6. Allowing `mode: "reauth"` to reuse a warm browser session (must enforce `prompt=login&max_age=0`), grant Notes/Mail first-write key-setup allowances, mint a new Drive device without `delivered` / `KyDrive-Signature`, spoof Chat `e2eeFresh` (`auth_time`), or retain a previous account's Keystore subkey when `(org_id, user_id)` changes.
   7. Spending `enrollStepUpToken` on any route other than `POST /api/user/passkeys/register/finish`, or minting it from a recovery-code or warm-session login.
   8. Issuing an anchor/code/token without the in-transaction exact-factor/stamp guard (§4.3), losing superseded-generation factor provenance, activating a first-time renewal without current Identity authority plus an atomic local tombstone check, accepting stale/revoked attestation, or losing committed acknowledgment metadata during expiry (§4.4), discarding pending client retirement state before acknowledgement/expiry (§4.5), or treating mobile login/renewal as Org Admin step-up.
+  10. Letting an `aaguid` or `provider` label grant or extend any authority, or letting a hosted account delete its last sign-in route independent of the keyring and Krotri Vault (§9.2).
   9. Sharing E2EE subkeys, session secrets, or SRK custody across apps, auto-rebinding an anchor across unrelated browsers/devices, or altering single-tenant / self-hosted behaviour.
 - **Tests that must fail if any boundary above breaks:**
   - Every boundary above is pinned to a mandatory RED → GREEN revert proof in §10.2 (tests #1–#16: `TestHostedPasskeyRequiresUV`, `TestHostedPasskeyRespectsPolicyAndForcedReset`, `TestPasskeyBeginAndLoginHintNoOracle`, `TestPasskeyBeginTimingIndistinguishable`, `TestDiscoverablePasskeySwitchAccountCeremony`, `TestEnrollStepUpTokenScopedOnlyToPasskeyRegister`, `TestMobileAnchorNotExtendedByWarmSession`, `TestMobileAnchorCrossUserIsolated`, `TestMobileAnchorRevokedWhenSinglePasskeyDeletedWhileAnotherRemains`, `TestFactorDeletionRevokesLiveNativeCredentialsPast24Hours`, `TestMobileAnchorClientAccessRevokedPast24Hours`, `TestMobileAnchorCapEvictionRevokesNativeSessions`, `TestMobileAnchorLogoutRetriesPastAttemptBudget`, `TestMobileAnchorRevokedOnLogoutDisableReset`, `TestDeviceProofWireCanonicalizationAttestationAndCrossReplicaNonce`, `TestAnchorRenewRejectsClonedCredentialWithoutDeviceProof`, `TestAnchorRenewInterruptedResponseNoDataLoss`, `TestAnchorRenewInFlightRequestOrderingNoFalseRevocation`, `TestAnchorRenewReuseKillsFamilyAndMapsToTier2`, `TestAnchorRenewExpiredRecordAndRevocationDeletion`, `TestAnchorRenewRefusesRevokedDevice`, `TestReauthModeGrantsNoFirstWriteOrUnsignedDrive`, `TestReauthModeForcesFreshLoginAndAdvancesAnchor`, `TestRemovedFactorCannotCreateMobileAnchor`, `TestMobileAnchorCreationRacesFactorRemoval`, `TestDeleteOAuthClientRevokesMobileAnchorSessions`, `TestMobileAnchorCannotAuthorizeOrgAdminAction`, plus Android account-switch Tier 1 and single-tenant `404` parity tests).

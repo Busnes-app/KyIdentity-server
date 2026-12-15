@@ -3,14 +3,16 @@
 `internal/webauthn` is pure verification over `github.com/go-webauthn/webauthn`: no database,
 no HTTP. Challenges stay in the store; keys stay base64url SPKI DER, converted to COSE per
 assertion and from COSE at enrolment, so rows from before the library need no migration.
-ES256 only, attestation `none`, user verification preferred. The library flags a counter
+ES256 and ML-DSA-65 (preferred first), attestation `none`, user verification preferred. The library flags a counter
 that fails to advance; the package refuses it unless the credential is backup-eligible.
 `TestVerifyAssertionAcceptsLegacyStoredCredential` pins the stored-row format.
 
-KyIdentity records whether a passkey is backup-eligible but never rejects one for it. The rule
-that a KyIdentity login credential must live in KyAuth's device-local `totp_vault.kdbx` rather
-than the KyPasswords-synced `passwords_vault.kdbx` is enforced in KyAuth, where the vault is
-chosen.
+KyIdentity records whether a passkey is backup-eligible but never rejects one for it.
+Planned hosted launch policy (owner, 15 Dec 2026; #436 spec §9.2):
+- Krotri Auth's device-bound passkey is recommended, never required.
+- Synced passkeys stay accepted.
+- Passkeys identified as Krotri Vault (by a display-only AAGUID) never count as the account's sign-in route independent of the keyring.
+- No provider label grants authority.
 
 Hosted passkey signup (multi-tenant only) uses the platform's
 `POST /platform/v1/orgs/passkey` with a browser-generated grant digest. The pending
