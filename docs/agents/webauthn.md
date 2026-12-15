@@ -8,11 +8,12 @@ that fails to advance; the package refuses it unless the credential is backup-el
 `TestVerifyAssertionAcceptsLegacyStoredCredential` pins the stored-row format.
 
 KyIdentity records whether a passkey is backup-eligible but never rejects one for it.
-Planned hosted launch policy (owner, 15 Dec 2026; #436 spec §9.2):
-- Krotri Auth's device-bound passkey is recommended, never required.
-- Synced passkeys stay accepted.
-- Passkeys identified as Krotri Vault (by a display-only AAGUID) never count as the account's sign-in route independent of the keyring.
-- No provider label grants authority.
+Planned hosted launch policy (#436 spec §9.2):
+- Decided (owner, 15 Dec 2026): Krotri Auth's device-bound passkey is recommended, never required.
+- Proposed, pending owner Q6/Q7:
+  - synced passkeys stay accepted;
+  - AAGUID and provider labels are advisory copy only;
+  - a label-free recovery-readiness guard refuses deletions that would leave an account unable to recover, and never blocks sign-in.
 
 Hosted passkey signup (multi-tenant only) uses the platform's
 `POST /platform/v1/orgs/passkey` with a browser-generated grant digest. The pending
