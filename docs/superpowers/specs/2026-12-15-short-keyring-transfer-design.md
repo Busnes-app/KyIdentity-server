@@ -1,6 +1,6 @@
 # Short new-browser approval (KYT3)
 
-Status: the owner chose Option A (15 Dec 2026). This draft goes to the Daybreak council before anything is built.
+Status: the owner chose Option A (15 Dec 2026). Revised after Daybreak council round 1 (4/10): approver/requester pinning, a per-ceremony bound with abort warnings and a local limit, approver binding with Deny, and an exactly uniform SAS. Nothing is built yet.
 
 ## Problem
 
@@ -44,44 +44,85 @@ Notation:
 1. **N requests.** N generates the X-Wing pair, `transfer_id` and a 32-byte nonce `n_N`.
    It sends `POST /transfers {keyring_version, id, recipient_key, commit}` with
    `commit = SHA-256("kyidentity/keyring-transfer/3/commit" || 0x00 || T || 0x00 || n_N)`.
-   N then shows "Waiting for approval on another browser".
+   N **pins** `T`, the commit and `n_N` locally, then shows "Waiting for approval on
+   another browser".
 2. **A lists.** Settings → Keyring lists the account's pending transfers from other
-   sessions (new `GET /transfers`). Each shows the requesting session's browser,
-   coarse location, IP and sign-in time, as `GET /transfers/{id}` does today. The user
-   chooses one. A generates a 32-byte nonce `n_A` and sends
-   `PUT /transfers/{id}/nonce {n_A}`. The server accepts this only after the commit
-   is stored, and only once per transfer.
-3. **N reveals.** N polls and receives `n_A`, then sends `POST /transfers/{id}/reveal {n_N}`.
-   The server accepts the reveal only after `n_A` is stored, and only once.
-4. **Both show the SAS.** A fetches `n_N` and checks it against the commit. Each
-   browser computes `SAS = int(SHA-256("kyidentity/keyring-transfer/3/sas" || 0x00 || T || 0x00 || n_N || n_A)[0..4]) mod 10^6`,
-   formatted `123 456`. N shows it as "Check that your other browser shows 123 456".
-   A shows it beside the device details, with **Approve** and **Deny** buttons.
-5. **A approves.** After the user taps Approve (with the existing step-up and device
-   capability), A seals the SRK to `recipient_key`. The HPKE info is
-   `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A`, and the AAD is `T`.
-   N claims and opens the result as it does today.
+   sessions (new `GET /transfers`). Listing requires a live trusted-device capability
+   (`X-Ky-Keyring-Device`).
+   - Each entry shows only what the session record already holds: browser and
+     sign-in time. It is labelled as unverified context. Nothing here
+     authenticates, and this design adds no IP or user-agent storage (see the
+     hosted privacy rule).
+   - The user chooses one. Before sending anything, A **pins**
+     `(transfer_id, recipient_key, commit, T)` from that response and generates
+     `n_A` locally.
+   - A sends `PUT /transfers/{id}/nonce {n_A}` with its device capability. The
+     server binds the transfer to that approver session and device.
+   - The server accepts the nonce only after the commit is stored, and only once.
+3. **N reveals.** N polls for `n_A`.
+   - It **pins** the first `n_A` it receives, then sends
+     `POST /transfers/{id}/reveal {n_N}`.
+   - The server accepts the reveal only after `n_A` is stored, and only once.
+   - If a later poll returns a different `n_A`, or any field of N's pinned
+     transcript changes, the request ends for good.
+4. **Both show the SAS.** Only the bound approver session and device may fetch `n_N`.
+   The response carries `n_N` alone, and A checks it against its pinned commit.
+   - Each browser computes `h = SHA-256("kyidentity/keyring-transfer/3/sas" || 0x00 || T || 0x00 || n_N || n_A)`.
+   - It reads `h` as consecutive 32-bit big-endian words, `w_0, w_1, …`. It takes the
+     first word with `w < 4,294,000,000` (a multiple of 10^6) as `SAS = w mod 10^6`.
+     That makes the result exactly uniform. A miss in all eight words, which happens
+     with probability about 10^-40, aborts.
+   - The SAS is zero-padded to six digits and shown as `000 042`.
+   - N shows "Check that your other browser shows 000 042". A shows it with
+     **Approve** and **Deny**.
+5. **A approves or denies.**
+   - **Approve:** the existing step-up plus the bound device capability. A seals the
+     SRK to its **pinned** `recipient_key`. The HPKE info is
+     `UTF8("kyidentity/keyring-transfer/3") || 0x00 || T || 0x00 || n_N || n_A`,
+     using the pinned `T` and local `n_A`, and the AAD is the pinned `T`. N claims
+     and opens the result as it does today.
+   - **Deny:** with the bound device capability, A atomically deletes the transfer.
+     N then shows "This request was denied".
 
-**Why a relaying server gets at most a 1-in-10^6 chance per attempt.** To substitute
-keys, the server must sit between both browsers. To A it plays N, with its own key and
-a nonce `n_X`. To N it plays A, with a nonce `n_Y`.
-- **The A side is fixed early.** The protocol forces the server to commit to `n_X`
-  before A releases `n_A`. So the SAS that A shows is fixed as soon as `n_A` exists.
-- **The N side is still random.** N's SAS depends on `n_N`, which stays hidden until
-  N has already received `n_Y`.
+**Bound: 1 in 10^6 per completed nonce ceremony.** To substitute keys, the server must
+sit between both browsers. To A it plays N, with its own key and a nonce `n_X`. To N
+it plays A, with a nonce `n_Y`.
+- **The A side is fixed early.** A pins the server's commit before releasing `n_A`, and
+  ignores any later change. So A's SAS is fixed the moment `n_A` exists.
+- **The N side is still random.** N pins the first `n_Y` before revealing `n_N`. N's SAS
+  is fixed by `n_N`, which the server did not know when it chose `n_Y`.
 
-The server therefore picks `n_Y` without knowing what N's SAS will be. The two numbers
-match with probability 10^-6, and a mismatch is visible to the user. Each attempt
-needs a fresh user-initiated request and a fresh user approval. Requests are capped at
-the existing pending-transfer limit and expire in five minutes.
+The two numbers therefore match with probability exactly 10^-6 per ceremony.
 
-**Required ordering checks**, each enforced by both the clients and the server:
+**Selective abort.** A relay can abort every ceremony that doesn't happen to collide,
+so the bound is per ceremony, not per approval. Each ceremony requires the user to
+pick a request on A. To keep retries visible and rare:
+- **On A, after `n_A` is sent:** an abort, a changed field, a commit failure, a
+  disappearance or a mismatch shows a persistent warning: "That request ended
+  unexpectedly. If you didn't cancel it, someone may be interfering. Start again from
+  the new browser."
+- **On N:** the same events end the request. N must make a fresh request with new
+  keys, nonce and ID.
+- **Local limit:** each trusted device counts nonce ceremonies locally. After 3 in
+  10 minutes it refuses more, for 10 minutes, and says why.
+
+So an attacker's chance stays at a few in a million per user-visible, warned episode.
+If a higher bound is ever needed, the stronger channel is a QR code carrying a random
+secret.
+
+**Required ordering checks**, enforced by the server and **independently by both
+clients**. A malicious server cannot be trusted to enforce them, so the clients must
+detect substitution themselves.
 - No `n_A` without a stored commit.
 - No reveal without `n_A`.
-- Each value is written once.
-- A rejects a reveal that fails the commit.
-- N never shows a SAS before it has `n_A`.
-- A never seals before the user taps Approve on a matching SAS.
+- Each value is written once, and only by the bound approver session and device.
+- A rejects a reveal that fails the pinned commit, or any change to a pinned field.
+- N rejects a second, different `n_A`.
+- Neither browser shows a SAS before it has both nonces.
+- A never seals before the user taps Approve on a matching SAS, and seals only to
+  pinned values.
+- KYT3 never falls back to KYT2, and never accepts KYT2-shaped state. Mixed-version
+  clients fail closed.
 
 ## Option B (not chosen): type a short code
 
@@ -101,8 +142,9 @@ B is a smaller protocol change, but it still asks people to type.
 
 ## Common changes (both options)
 
-- New `GET /transfers` lists pending transfers from this account's other sessions. It
-  gives the same session details as `GET /transfers/{id}`, and nothing secret.
+- New `GET /transfers` (trusted-device capability required) lists pending transfers
+  from this account's other sessions. It gives only existing session context, labelled
+  unverified, and nothing secret. New `DELETE` by the bound approver denies a request.
 - KYT3 replaces KYT2 for new requests. A migration drops pending transfers, which live
   only five minutes. Existing SRK wrappers, device capabilities and Emergency Kits are
   untouched.
@@ -122,6 +164,16 @@ B is a smaller protocol change, but it still asks people to type.
   opening fails.
 - **A simulated relay** that substitutes keys on both legs: the two SAS values differ,
   except for a forced 10^-6 collision in a deterministic test.
+- **A malicious-server mutation test for each pinned field:** a changed `recipient_key`,
+  `T`, commit, second `n_A`, or a response carrying extra fields. Each must abort,
+  with no seal.
+- **Bound approver:** a second session or device can't list without a capability,
+  set the nonce, fetch the reveal, approve or deny another approver's transfer.
+  Include concurrent first-writer tests.
+- **SAS vectors:** fixed Go and TypeScript vectors, including a zero-leading SAS
+  (`000 042`) and a hash whose first word is rejected.
+- **The local ceremony limit and the abort warning.**
+- **No KYT2 fallback or KYT2-shaped acceptance.**
 - **Expiry, cancel and claim:** the existing transfer tests ported to KYT3.
 
 ## Decisions for the owner
