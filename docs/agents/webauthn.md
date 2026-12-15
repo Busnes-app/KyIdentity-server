@@ -10,7 +10,7 @@ that fails to advance; the package refuses it unless the credential is backup-el
 KyIdentity records whether a passkey is backup-eligible but never rejects one for it.
 Planned hosted launch policy (#436 spec §9.2):
 - Decided (owner, 15 Dec 2026): Krotri Auth's device-bound passkey is recommended, never required.
-- Proposed, pending owner Q6/Q7:
+- Decided (owner Q6/Q7, 15 Dec 2026):
   - synced passkeys stay accepted;
   - AAGUID and provider labels are advisory copy only;
   - a label-free recovery-readiness guard refuses deletions that would leave an account unable to recover, and never blocks sign-in.

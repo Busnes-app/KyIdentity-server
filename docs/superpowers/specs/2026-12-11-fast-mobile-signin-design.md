@@ -1,6 +1,6 @@
 # Fast Mobile Re-Sign-In for Krotri's Android Apps
 
-**Status:** Revision 5 (2026-12-15): the owner answered Q1–Q5 on 15 Dec 2026 (§12). Docs-only design specification; no production code changes in this PR.
+**Status:** Revision 5 (2026-12-15). The owner answered Q1–Q5 on 15 Dec 2026, and Q6–Q7 and the Krotri Auth questions AQ1–AQ6 later the same day, all of them now decided (§12). Docs-only design specification; this PR changes no production code.
 **Request (owner, 11 Dec 2026):** With hosted native device sessions capped at **14 d idle / 30 d max** (owner decision, post #17017), *"if we are going to force regular logins to the mobile apps, it needs to be fast."*  
 **Owner choices (all four adopted):**
 1. **Passkey-first re-auth (launch):** Custom Tab at `id.krotri.app` goes straight to the platform passkey prompt for the hinted account; password + second factor stays as fallback; offer passkey enrolment after first successful mobile sign-in; UV passkey satisfies both factors under KyIdentity #425.
@@ -827,14 +827,14 @@ Honest boundary analysis (no security theatre):
 
 **Launch policy (hosted multi-tenant only; single-tenant unchanged):**
 1. **Recommended: a Krotri Auth passkey** on Android 14+ (KyAuth-android spec). It is device-bound (StrongBox/TEE, `backup_eligible = false`), never synced, and does not depend on the keyring. It is **recommended, never required**: no admission, step-up or policy check reads the provider.
-2. **Accepted:** any passkey that meets §2.1 (`UV=1`, discoverable), whether synced, platform or security key. Blocking whole classes would itself cause lockouts, and the provider signal is not authenticated (item 4).
+2. **Accepted (owner Q6, 15 Dec 2026):** any passkey that meets §2.1 (`UV=1`, discoverable), whether synced, platform or security key. Blocking whole classes would itself cause lockouts, and the provider signal is not authenticated (item 4).
 3. **Passkeys that look like Krotri Vault:** accepted. When the AAGUID matches (item 4), KyIdentity shows **advisory** copy only: *"If this passkey is in Krotri Vault, it can't get you back in on a new phone, because Krotri Vault opens only after you sign in to Krotri. Keep another way to sign in."* No enrolment, deletion, sign-in or recovery decision reads the label.
 4. **Provider labels are advisory.** KyIdentity requests `attestation: 'none'` (`internal/webauthn/webauthn.go:54`, `web/src/webauthn.ts:61`) and today stores no AAGUID (`webauthn_credentials`, `internal/store/store.go:395-408`). F1 adds an `aaguid` column, captured at registration, for display and advisory copy only. This spec owns that migration; the KyAuth-android spec's P2 reuses it.
    - **Krotri Vault web vault and browser extension:** use Bitwarden's AAGUID `d548826e-79b4-db40-a3d8-11116f7e8349` (`KyVault-web` `libs/common/src/platform/services/fido2/fido2-authenticator.service.ts:39-40` at `94d3bdb`). Upstream Bitwarden shares it, so the copy is conditional ("if this passkey is in Krotri Vault").
    - **Krotri Vault Android:** no app code exists yet (`KyVault-for-Android` initial commit only), so its AAGUID is **unverified**.
    - **Survival under `attestation: 'none'`:** whether each browser keeps or zeroes the AAGUID is **unverified**.
    - **Krotri Auth passkeys:** labelled from an attested link proof (KyAuth-android spec §7). That label is also advisory.
-5. **Recovery readiness (proposal, owner Q7).** The guard never reads a provider label. It is built from facts KyIdentity holds, plus one explicit user confirmation. It proves that a recovery method *exists*, not that the method survives losing a particular phone; see the limitation at the end of this item.
+5. **Recovery readiness (owner Q7, decided 15 Dec 2026).** The guard never reads a provider label. It is built from facts KyIdentity holds, plus one explicit user confirmation. It proves that a recovery method *exists*, not that the method survives losing a particular phone; see the limitation at the end of this item.
    - **Account kinds** follow the existing `hasNoPassword` semantics (`internal/api/webauthn_handlers.go:130-137`): an account is **passwordless** only when it has neither a legacy hash nor an OPAQUE record. Guided OPAQUE accounts have an empty `password_hash` but an OPAQUE record, so they are **password-holding**.
    - **Password-holding accounts** are *ready* when all of these hold:
      - the current recovery-code generation is **confirmed saved**;
@@ -959,23 +959,23 @@ Pillar 4 (Krotri Auth broker) is intentionally excluded from this build plan (§
 
 ---
 
-## 12. Owner Decisions (15 Dec 2026) and Remaining Questions
+## 12. Owner Decisions (15 Dec 2026)
 
-All five questions were answered by the owner on **15 Dec 2026**.
+Every question below was answered by the owner on **15 Dec 2026**. None is open.
 
 1. **Q1 — Generalize hosted UV passkey login to all hosted `role='user'` accounts and require `UV=1` + `residentKey='required'` on newly enrolled hosted passkeys? — Decided: yes (as recommended).** §2.1 items 1 and 4 are the contract. Dedicated `role='admin'` accounts stay on password + 2FA, `password_change_required` is enforced, and `UV=0` assertions are refused.
 2. **Q2 — May still-live apps run `anchor-renew` whenever `anchor.generation` advanced? — Decided: yes (as recommended).** Live apps rotate whenever the generation advanced. Idle-expired or cap-expired credentials need both `now <= warm_until` (≤ 8 h) and `now < expired_at + 7d` (§4.4).
 3. **Q3 — Banner lead time and snooze? — Decided: yes (as recommended).** The banner shows from 5 days before `hard_expires_at`, with a 24-hour "Later" snooze, and stays persistent and non-blocking for the final 24 hours (§3.2).
-4. **Q4 — Rely on cloud-synced passkeys for hosted passkey-first sign-in at launch? — Decided: not as recommended.** The owner's concern is lockout through Krotri Vault, which needs the keyring, which needs sign-in. Decision: **build Krotri Auth as an on-device passkey provider before launch and make it the recommended Krotri passkey**, optional as always. The launch policy is §9.2. The provider design and its own owner questions (AQ1–AQ6) are in the [KyAuth-android spec](https://github.com/Busnes-app/KyAuth-android/blob/spec/auth-passkey-provider/docs/superpowers/specs/2026-12-15-krotri-auth-passkey-provider-design.md) (KyAuth-android #125).
+4. **Q4 — Rely on cloud-synced passkeys for hosted passkey-first sign-in at launch? — Decided: not as recommended.** The owner's concern is lockout through Krotri Vault, which needs the keyring, which needs sign-in. Decision: **build Krotri Auth as an on-device passkey provider before launch and make it the recommended Krotri passkey**, optional as always. The launch policy is §9.2. The provider design and its owner questions AQ1–AQ6, all decided as recommended on 15 Dec 2026, are in the [KyAuth-android spec](https://github.com/Busnes-app/KyAuth-android/blob/spec/auth-passkey-provider/docs/superpowers/specs/2026-12-15-krotri-auth-passkey-provider-design.md) (KyAuth-android #125).
 5. **Q5 — Use session-only `mode: "reauth"` when the app holds a healthy Keystore-wrapped subkey? — Decided: yes (as recommended).** §2.4 is the contract.
 
-**New questions from revision 5 (both follow from Q4):**
+**Follow-up questions from revision 5 (both follow from Q4; answered by the owner on 15 Dec 2026):**
 
-6. **Q6 (open) — Keep accepting synced passkeys from providers that don't depend on Krotri (Google Password Manager, iCloud Keychain, other password managers) alongside the recommended Krotri Auth passkey?**
+6. **Q6 — Keep accepting synced passkeys from providers that don't depend on Krotri (Google Password Manager, iCloud Keychain, other password managers) alongside the recommended Krotri Auth passkey? — Decided 15 Dec 2026: yes (as recommended).**
    - **Recommendation: yes.** They do not create the Vault circle, they cover iPhone, desktop and Android 12–13 users who cannot use Krotri Auth passkeys, and refusing them would strand those users.
-7. **Q7 (open) — Adopt the recovery-readiness rule in §9.2 item 5?** In short: provider labels stay advisory; deletions that would take a ready account to not-ready are refused; readiness itself never blocks a not-ready account, and existing step-up, enrolment, passkey-limit and last-factor controls still apply.
+7. **Q7 — Adopt the recovery-readiness rule in §9.2 item 5? — Decided 15 Dec 2026: yes (as recommended).** In short: provider labels stay advisory; deletions that would take a ready account to not-ready are refused; readiness itself never blocks a not-ready account, and existing step-up, enrolment, passkey-limit and last-factor controls still apply.
    - **Recommendation: yes.** It is the server-side half of the Q4 decision. It is built only on facts KyIdentity holds (password/OPAQUE state, passkey count, policy, and two or more confirmed unused recovery codes). A wrong or zeroed AAGUID therefore cannot change the outcome. Its limit is stated in §9.2: it proves a recovery method exists, not that the method is kept off the phone.
-   - Until Q6 and Q7 are answered, §9.2 items 2 and 5 are proposals.
+   - §9.2 items 2 and 5 are therefore the launch contract.
 
 ---
 
