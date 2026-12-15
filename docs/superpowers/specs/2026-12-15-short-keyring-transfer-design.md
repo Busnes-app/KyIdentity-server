@@ -129,7 +129,7 @@ write gets `409`.
 | claim | requester session | `approved` | `claimed`, row deleted |
 | deny | any trusted device | `pending` | `denied` |
 | deny | bound approver session and device only | `nonce_set`, `revealed` | `denied` |
-| cancel | requester session | `pending`, `nonce_set`, `revealed` | `cancelled` |
+| cancel | requester session; wipes any packet | `pending`, `nonce_set`, `revealed`, `approved` | `cancelled` |
 | expiry | server | `pending`, `nonce_set`, `revealed` and `approved` at 5 min | `expired`, packet wiped |
 
 Each transition commits in one transaction, together with any packet storage or
@@ -140,8 +140,9 @@ five-minute expiry. It holds the ID, state, time and the ownership coordinates n
 authorize status reads: org, user, requester session and, if bound, approver. Ending a
 transfer removes its nonces, recipient key, commit and any packet. N can then say "Denied on your other browser" or "This
 request expired". A missing row reads as "This request ended", never as "denied". Once
-`approved`, the transfer can't be denied or cancelled, and `claim` returns the packet
-exactly once.
+`approved`, the transfer can't be denied, only the requesting session can cancel it
+(when its step-up, claim or opening fails, so it can start again at once), and `claim`
+returns the packet exactly once.
 
 **Bound: 1 in 10^6 per completed nonce ceremony.** To substitute keys, the server must
 sit between both browsers. To A it plays N, with its own key and a nonce `n_X`. To N

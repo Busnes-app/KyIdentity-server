@@ -102,8 +102,9 @@ concatenation and `0x00` a single zero byte:
    pinned commitment. Both browsers then show the SAS.
 5. Approve needs a step-up grant and the bound device; A seals only to its pinned
    values. Once approved, N takes its own step-up for trusting the browser, then claims
-   the packet once and opens it. A step-up cancelled there never claims; the approval
-   expires unopened. Deny ends the request.
+   the packet once and opens it. If the step-up, claim or opening fails, N cancels the
+   approved request, which wipes the packet, so it can start again at once. Deny ends
+   the request.
 
 **States.** `pending -> nonce_set -> revealed -> approved -> claimed`. Each move is a
 conditional update on the current state in one transaction with its audit, so the
@@ -117,7 +118,7 @@ first writer wins and every later write gets 409.
 | claim | requesting session; deletes the row | `approved` |
 | deny | any trusted device of another session | `pending` |
 | deny | bound approver session and device | `nonce_set`, `revealed` |
-| cancel | requesting session | `pending`, `nonce_set`, `revealed` |
+| cancel | requesting session; wipes any packet | `pending`, `nonce_set`, `revealed`, `approved` |
 | expire | server, five minutes after creation; wipes any packet; audited `keyring.transfer_expired` (actor `expiry`) | every live state, `approved` included |
 
 `denied`, `cancelled` and `expired` leave a tombstone with only the ID, state, expiry

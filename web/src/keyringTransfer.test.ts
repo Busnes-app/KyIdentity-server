@@ -55,7 +55,7 @@ function honestServer() {
       rows.delete(id);
       return { sender_key: 'xwing:1', sealed: r.sealed! };
     },
-    cancel: async id => { move(id, ['pending', 'nonce_set', 'revealed'], 'cancelled'); return null; },
+    cancel: async id => { const r = move(id, ['pending', 'nonce_set', 'revealed', 'approved'], 'cancelled'); delete r.sealed; return null; },
   };
   const approver: typeof approverAPI = {
     nonce: async (id, nA) => { move(id, ['pending'], 'nonce_set').n_a = nA; return null; },
@@ -315,22 +315,39 @@ describe('KYT3 ceremony', () => {
     expect(TRANSFER_ENDED).not.toMatch(/denied/i);
   });
 
-  it('a step-up refused before the claim leaves the approval unclaimed', async () => {
+  it('a step-up refused before the claim never claims, and cancels so the browser can start again', async () => {
     const server = honestServer();
     const claim = vi.fn(server.requester.claim);
     const order: string[] = [];
     const refused = new Error('cancelled');
     const run = await ceremonyRun({
       server,
-      requester: api => ({ ...api, claim: async id => { order.push('claim'); return claim(id); } }),
+      requester: api => ({
+        ...api,
+        claim: async id => { order.push('claim'); return claim(id); },
+        cancel: async id => { order.push('cancel'); return api.cancel(id); },
+      }),
       beforeClaim: async () => { order.push('step-up'); throw refused; },
     });
     expect(run.settled[0].status).toBe('rejected');
     expect((run.settled[0] as PromiseRejectedResult).reason).toBe(refused);
-    expect(order).toEqual(['step-up']);
+    expect(order).toEqual(['step-up', 'cancel']);
     expect(claim).not.toHaveBeenCalled();
-    // The packet stays sealed to a key this browser has wiped, until it expires.
-    expect([...server.rows.values()].map(r => r.state)).toEqual(['approved']);
+    // The approved request is cancelled and its packet wiped.
+    expect([...server.rows.values()].map(r => [r.state, r.sealed])).toEqual([['cancelled', undefined]]);
+  });
+
+  it('a claim that fails after approval cancels the request too', async () => {
+    const order: string[] = [];
+    const run = await ceremonyRun({
+      requester: api => ({
+        ...api,
+        claim: async () => { order.push('claim'); throw new TypeError('Failed to fetch'); },
+        cancel: async id => { order.push('cancel'); return api.cancel(id); },
+      }),
+    });
+    expect(run.settled[0].status).toBe('rejected');
+    expect(order).toEqual(['claim', 'cancel']);
   });
 
   it('the step-up runs once, after approval and before the claim', async () => {

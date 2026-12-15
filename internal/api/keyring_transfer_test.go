@@ -167,12 +167,13 @@ func TestKeyringTransferHTTPFlowAndBinding(t *testing.T) {
 	h.call(409, "DELETE", path, h.other, "", nil, h.device())
 	h.call(204, "PUT", path+"/approve", h.approver, h.approveGrant(h.approver, path+"/approve"), approval, h.device())
 	h.call(409, "DELETE", path, h.approver, "", nil, h.device())
-	h.call(409, "DELETE", path, h.requester, "", nil)
 	h.call(409, "POST", path+"/claim", h.approver, "", nil)
 	if got := h.call(200, "POST", path+"/claim", h.requester, "", nil); got != `{"sealed":"`+approval["sealed"]+`","sender_key":"xwing:1"}` {
 		t.Fatalf("claim %s", got)
 	}
 	h.call(409, "POST", path+"/claim", h.requester, "", nil)
+	// A claimed transfer is gone; the requester's cancel of an approved one is in the store tests.
+	h.call(409, "DELETE", path, h.requester, "", nil)
 	h.call(404, "GET", path, h.requester, "", nil)
 
 	// Tombstones: denied reads as denied and cancelled as cancelled, to the requester only.

@@ -250,9 +250,10 @@ func (o *OrgStore) ClaimKeyringTransfer(p KeyringSession, id string, audit *Audi
 	return sealed, err
 }
 
-// EndKeyringTransfer is DELETE: the requesting session cancels; any other session
-// denies with a trusted device, before a nonce from any trusted device and after it
-// only from the bound approver. Neither ends an approved transfer.
+// EndKeyringTransfer is DELETE: the requesting session cancels, including once
+// approved, so a new browser that fails before claiming can start again at once; any
+// other session denies with a trusted device, before a nonce from any trusted device
+// and after it only from the bound approver, never once approved.
 func (o *OrgStore) EndKeyringTransfer(p KeyringSession, id, deviceHash string, audit *AuditEvent) (string, error) {
 	var ended string
 	err := o.keyringTransferTx(p, nil, audit, func(tx *sql.Tx, _ time.Time) error {
@@ -268,7 +269,7 @@ func (o *OrgStore) EndKeyringTransfer(p KeyringSession, id, deviceHash string, a
 		if requester == p.SessionID {
 			ended = "cancelled"
 			res, err = tx.Exec(`UPDATE keyring_transfers SET state='cancelled',`+keyringTransferWiped+`
- WHERE org_id=? AND user_id=? AND id=? AND request_session=? AND state IN ('pending','nonce_set','revealed')`,
+ WHERE org_id=? AND user_id=? AND id=? AND request_session=? AND `+keyringTransferLive,
 				o.org, p.UserID, id, p.SessionID)
 		} else {
 			if err := o.keyringDeviceTx(tx, p.UserID, deviceHash); err != nil {

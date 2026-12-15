@@ -323,7 +323,7 @@ func TestKeyringTransferDenyAuthorization(t *testing.T) {
 		"pending":   {"denied", "denied", "refused", "cancelled"},
 		"nonce_set": {"denied", "conflict", "refused", "cancelled"},
 		"revealed":  {"denied", "conflict", "refused", "cancelled"},
-		"approved":  {"conflict", "conflict", "refused", "conflict"},
+		"approved":  {"conflict", "conflict", "refused", "cancelled"},
 	}
 	for _, state := range []string{"pending", "nonce_set", "revealed", "approved"} {
 		for i, a := range actors {
@@ -362,6 +362,45 @@ func TestKeyringTransferDenyAuthorization(t *testing.T) {
 // For every state, each pair of moves that may both start from it races: exactly one
 // wins and the other gets a conflict, unless the winner's state allows the other next.
 // Expiry wins by ending the transfer first.
+// A new browser whose step-up, claim or opening fails after approval cancels, so its
+// session can ask again at once instead of waiting out the expiry.
+func TestKeyringTransferRequesterCancelsApproved(t *testing.T) {
+	t.Parallel()
+	f := newTransferFixture(t)
+	requester, id := f.advance(t, "approved")
+	if _, err := f.o.EndKeyringTransfer(f.other, id, f.otherDevice.DeviceHash, nil); !errors.Is(err, ErrKeyringConflict) {
+		t.Fatalf("another session ended an approved transfer: %v", err)
+	}
+	if _, err := f.o.EndKeyringTransfer(f.approver, id, f.device.DeviceHash, nil); !errors.Is(err, ErrKeyringConflict) {
+		t.Fatalf("the approver denied an approved transfer: %v", err)
+	}
+	if _, err := f.o.RequestKeyringTransfer(requester, f.version, uuid.NewString(), testTransferRequest, nil); err == nil {
+		t.Fatal("a second live request from the same session")
+	}
+	if ended, err := f.o.EndKeyringTransfer(requester, id, "", nil); err != nil || ended != "cancelled" {
+		t.Fatalf("requester cancel of an approved transfer: %q, %v", ended, err)
+	}
+	if got := f.state(t, requester, id); got != "cancelled" {
+		t.Fatalf("state after cancel: %s", got)
+	}
+	f.assertWiped(t)
+	if _, err := f.o.ClaimKeyringTransfer(requester, id, nil); !errors.Is(err, ErrKeyringConflict) {
+		t.Fatalf("claim after cancel: %v", err)
+	}
+	if _, err := f.o.RequestKeyringTransfer(requester, f.version, uuid.NewString(), testTransferRequest, nil); err != nil {
+		t.Fatalf("a new request after cancelling: %v", err)
+	}
+
+	// A claimed transfer is gone: nothing is left to cancel.
+	requester, id = f.advance(t, "approved")
+	if _, err := f.o.ClaimKeyringTransfer(requester, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.o.EndKeyringTransfer(requester, id, "", nil); !errors.Is(err, ErrKeyringConflict) {
+		t.Fatalf("cancel after claim: %v", err)
+	}
+}
+
 func TestKeyringTransferTerminalRaces(t *testing.T) {
 	t.Parallel()
 	f := newTransferFixture(t)
@@ -393,7 +432,7 @@ func TestKeyringTransferTerminalRaces(t *testing.T) {
 		"pending":   {"deny", "cancel", "expiry"},
 		"nonce_set": {"deny", "cancel", "reveal", "expiry"},
 		"revealed":  {"approve", "deny", "cancel", "expiry"},
-		"approved":  {"claim", "expiry"},
+		"approved":  {"claim", "cancel", "expiry"},
 	}
 	next := map[string]string{"reveal": "revealed", "approve": "approved"}
 	for state, names := range enabled {
