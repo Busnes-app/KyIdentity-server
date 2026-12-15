@@ -567,3 +567,105 @@ func TestKeyringTransferRevocationRestoreAndDeletion(t *testing.T) {
 		}
 	}
 }
+
+// expiredAudits counts the system rows recording transfer id's expiry from state.
+func expiredAudits(t *testing.T, s *Store, id, state string) int {
+	t.Helper()
+	return countRows(t, s, `SELECT count(*) FROM audit_events WHERE org_id='`+string(DefaultOrgID)+`' AND actor_id='expiry'
+ AND action='keyring.transfer_expired' AND target_type='keyring' AND target_id='`+id+`' AND details_json LIKE '%"state":"`+state+`"%'`)
+}
+
+func TestKeyringTransferExpiryIsAudited(t *testing.T) {
+	t.Parallel()
+	f := newTransferFixture(t)
+	// A claim after expiry gets no packet, and the failed claim does not undo the expiry.
+	requester, id := f.advance(t, "approved")
+	mustExec(t, f.s, `UPDATE keyring_transfers SET expires_at=1 WHERE id=?`, id)
+	if sealed, err := f.o.ClaimKeyringTransfer(requester, id, nil); !errors.Is(err, ErrKeyringConflict) || sealed != "" {
+		t.Fatalf("claim after expiry: %q, %v", sealed, err)
+	}
+	if n := countRows(t, f.s, `SELECT count(*) FROM keyring_transfers WHERE id='`+id+`' AND state='expired' AND sealed=''`); n != 1 {
+		t.Fatal("an expired approved transfer left no tombstone, or kept its packet")
+	}
+	if expiredAudits(t, f.s, id, "approved") != 1 {
+		t.Fatal("request-driven expiry wrote no audit row")
+	}
+	f.assertWiped(t)
+
+	// Housekeeping, on two replicas at once: each due transfer expires exactly once,
+	// audited, before any tombstone is swept. Nothing live or not yet due is removed.
+	_, due := f.advance(t, "approved")
+	_, notDue := f.advance(t, "nonce_set")
+	r3, denied := f.request(t)
+	if _, err := f.o.EndKeyringTransfer(r3, denied, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, f.s, `UPDATE keyring_transfers SET expires_at=1 WHERE id=?`, due)
+	for _, err := range race(replicasOf(t, f.s, 2), 2, func(int, *Store) error { return f.s.DeleteExpiredKeyringTransfers() }) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if expiredAudits(t, f.s, due, "approved") != 1 {
+		t.Fatal("housekeeping expired an approved transfer without exactly one audit row")
+	}
+	if n := countRows(t, f.s, `SELECT count(*) FROM keyring_transfers WHERE id IN ('`+id+`','`+due+`')`); n != 0 {
+		t.Fatalf("%d tombstones past their expiry survived the sweep", n)
+	}
+	if n := countRows(t, f.s, `SELECT count(*) FROM keyring_transfers WHERE id IN ('`+notDue+`','`+denied+`')`); n != 2 {
+		t.Fatal("housekeeping removed a transfer or tombstone before its expiry")
+	}
+}
+
+// Two handles on one database stand in for two replicas.
+func TestKeyringTransferThrottleUnderContention(t *testing.T) {
+	t.Parallel()
+	f := newTransferFixture(t)
+	replicas := replicasOf(t, f.s, 2)
+
+	// One requesting session, many concurrent requests: exactly one is live.
+	requester := keyringTestSession(t, f.s, f.user.ID)
+	created := 0
+	for _, err := range race(replicas, 8, func(_ int, s *Store) error {
+		_, err := s.DefaultOrg().RequestKeyringTransfer(requester, f.version, uuid.NewString(), testTransferRequest, nil)
+		return err
+	}) {
+		switch {
+		case err == nil:
+			created++
+		case !errors.Is(err, ErrKeyringConflict):
+			t.Fatal(err)
+		}
+	}
+	if created != 1 || countRows(t, f.s, `SELECT count(*) FROM keyring_transfers WHERE request_session='`+requester.SessionID+`'`) != 1 {
+		t.Fatalf("%d concurrent requests from one session were created", created)
+	}
+
+	// Eight creations this hour, then four sessions race for the last two: the shared
+	// ledger admits exactly ten.
+	mustExec(t, f.s, `DELETE FROM keyring_transfers`)
+	mustExec(t, f.s, `DELETE FROM keyring_transfer_ledger`)
+	for range maxKeyringTransfersPerHour - 2 {
+		mustExec(t, f.s, `INSERT INTO keyring_transfer_ledger(org_id,user_id,id,created_at) VALUES(?,?,?,?)`,
+			string(DefaultOrgID), f.user.ID, uuid.NewString(), time.Now().Unix())
+	}
+	sessions := make([]KeyringSession, maxKeyringTransfers)
+	for i := range sessions {
+		sessions[i] = keyringTestSession(t, f.s, f.user.ID)
+	}
+	created = 0
+	for _, err := range race(replicas, len(sessions)/len(replicas), func(i int, s *Store) error {
+		_, err := s.DefaultOrg().RequestKeyringTransfer(sessions[i], f.version, uuid.NewString(), testTransferRequest, nil)
+		return err
+	}) {
+		switch {
+		case err == nil:
+			created++
+		case !errors.Is(err, ErrKeyringLimited):
+			t.Fatal(err)
+		}
+	}
+	if created != 2 || countRows(t, f.s, `SELECT count(*) FROM keyring_transfer_ledger`) != maxKeyringTransfersPerHour {
+		t.Fatalf("%d of the last two creations admitted under contention", created)
+	}
+}

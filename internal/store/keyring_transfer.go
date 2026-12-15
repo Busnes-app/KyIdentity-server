@@ -34,17 +34,50 @@ type KeyringTransferStatus struct {
 	ApproverNonce string `json:"n_a,omitempty"`
 }
 
-// expireKeyringTransfersTx ends this account's live transfers past their expiry,
-// wiping any packet, before an operation reads or moves one.
-func (o *OrgStore) expireKeyringTransfersTx(tx *sql.Tx, user string, now time.Time) error {
-	_, err := tx.Exec(`UPDATE keyring_transfers SET state='expired',`+keyringTransferWiped+`
- WHERE org_id=? AND user_id=? AND `+keyringTransferLive+` AND expires_at<=?`, o.org, user, now.Unix())
-	return err
+// expireKeyringTransfersTx ends this account's live transfers past their expiry, one
+// conditional move each, wiping any packet and auditing it as the system.
+func expireKeyringTransfersTx(tx *sql.Tx, org, user string, now time.Time) error {
+	rows, err := tx.Query(`SELECT id,state FROM keyring_transfers WHERE org_id=? AND user_id=? AND `+keyringTransferLive+` AND expires_at<=?`,
+		org, user, now.Unix())
+	due, err := scanIDPairs(rows, err)
+	if err != nil {
+		return err
+	}
+	for _, t := range due {
+		res, err := tx.Exec(`UPDATE keyring_transfers SET state='expired',`+keyringTransferWiped+`
+ WHERE org_id=? AND user_id=? AND id=? AND state=?`, org, user, t.a, t.b)
+		if err := keyringAffected(res, err, ErrKeyringConflict); err != nil {
+			return err
+		}
+		if err := orgAuditTx(tx, org, &AuditEvent{ActorID: "expiry", Action: "keyring.transfer_expired", TargetID: t.a, TargetType: "keyring"},
+			map[string]any{"user_id": user, "state": t.b}, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
+// expireKeyringTransfers commits an account's due expiries on their own, so an
+// operation that then fails cannot roll them back.
+func (s *Store) expireKeyringTransfers(org, user string, now time.Time) error {
+	var due bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM keyring_transfers WHERE org_id=? AND user_id=? AND `+keyringTransferLive+` AND expires_at<=?)`,
+		org, user, now.Unix()).Scan(&due); err != nil || !due {
+		return err
+	}
+	return s.auditedTxInOrg("", org, nil, func(tx *sql.Tx) error {
+		return expireKeyringTransfersTx(tx, org, user, now)
+	})
+}
+
+// keyringTransferTx runs a transfer operation after its account's due expiries. The
+// operation expires again inside its own transaction, for a transfer due in between.
 func (o *OrgStore) keyringTransferTx(p KeyringSession, grant *KeyringGrant, audit *AuditEvent, run func(*sql.Tx, time.Time) error) error {
+	if err := o.s.expireKeyringTransfers(o.org, p.UserID, time.Now().UTC()); err != nil {
+		return err
+	}
 	return o.keyringTx(p, grant, audit, func(tx *sql.Tx, now time.Time) error {
-		if err := o.expireKeyringTransfersTx(tx, p.UserID, now); err != nil {
+		if err := expireKeyringTransfersTx(tx, o.org, p.UserID, now); err != nil {
 			return err
 		}
 		return run(tx, now)
@@ -258,13 +291,23 @@ func (o *OrgStore) EndKeyringTransfer(p KeyringSession, id, deviceHash string, a
 	return ended, err
 }
 
-// DeleteExpiredKeyringTransfers removes transfers and tombstones at their expiry and
-// creation-ledger rows older than an hour.
+// DeleteExpiredKeyringTransfers expires every live transfer past its expiry, each
+// account in its own audited transaction, then sweeps tombstones past their original
+// expiry and creation-ledger rows older than an hour. It never deletes a live transfer.
 func (s *Store) DeleteExpiredKeyringTransfers() error {
-	now := time.Now()
-	if _, err := s.db.Exec(`DELETE FROM keyring_transfers WHERE expires_at<=?`, now.Unix()); err != nil {
+	now := time.Now().UTC()
+	rows, err := s.db.Query(`SELECT DISTINCT org_id,user_id FROM keyring_transfers WHERE `+keyringTransferLive+` AND expires_at<=?`, now.Unix())
+	pairs, err := scanIDPairs(rows, err)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM keyring_transfer_ledger WHERE created_at<=?`, now.Add(-time.Hour).Unix())
-	return err
+	var errs []error
+	for _, p := range pairs {
+		errs = append(errs, s.expireKeyringTransfers(p.a, p.b, now))
+	}
+	if _, err := s.db.Exec(`DELETE FROM keyring_transfers WHERE state IN ('denied','cancelled','expired') AND expires_at<=?`, now.Unix()); err != nil {
+		errs = append(errs, err)
+	}
+	_, err = s.db.Exec(`DELETE FROM keyring_transfer_ledger WHERE created_at<=?`, now.Add(-time.Hour).Unix())
+	return errors.Join(append(errs, err)...)
 }

@@ -19,15 +19,17 @@ export async function promptSeen(scope: string, pending: ListedTransfer[], badge
 
 /**
  * The dialog. It never approves or sends a nonce, and never picks a request: Review
- * opens the list, where the user chooses. Neither action is the default.
+ * opens the list, where the user chooses. Neither action is the default. Deny ends
+ * every request it shows, and says so when there is more than one.
  */
-export function TransferDialog({ onReview, onDeny, onClose }: { onReview: () => void; onDeny: () => void; onClose: () => void }) {
-  return <Modal title="A new browser is asking to unlock your keyring." onClose={onClose}>
+export function TransferDialog({ count, onReview, onDeny, onClose }: { count: number; onReview: () => void; onDeny: () => void; onClose: () => void }) {
+  const title = count > 1 ? `${count} new browsers are asking to unlock your keyring.` : 'A new browser is asking to unlock your keyring.';
+  return <Modal title={title} onClose={onClose}>
     <div className="modal-body">
       <p>{APPROVE_ONLY}</p>
       <div className="modal-footer" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
         <button type="button" className="secondary-btn" onClick={onReview}>Review</button>
-        <button type="button" className="secondary-btn" onClick={onDeny}>Not you? Deny</button>
+        <button type="button" className="secondary-btn" onClick={onDeny}>{count > 1 ? `Not you? Deny all ${count}` : 'Not you? Deny'}</button>
       </div>
     </div>
   </Modal>;
@@ -92,6 +94,7 @@ export function TransferPrompt({ userID, onReview, onBadge }: { userID: string; 
     void dismissTransfers(scope, shown).catch(() => undefined);
   };
   return <TransferDialog
+    count={shown.length}
     onClose={close}
     onReview={() => { close(); onReview(); }}
     onDeny={() => {

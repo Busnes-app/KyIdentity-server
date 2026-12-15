@@ -73,7 +73,7 @@ describe('approval popup', () => {
 
   it('has equal Review and Deny buttons, neither focused, and never approves', () => {
     const onReview = vi.fn(), onDeny = vi.fn(), onClose = vi.fn();
-    const tree = TransferDialog({ onReview, onDeny, onClose });
+    const tree = TransferDialog({ count: 1, onReview, onDeny, onClose });
     expect(tree.type).toBe(Modal);
     expect(tree.props.title).toBe('A new browser is asking to unlock your keyring.');
     const buttons = find(tree, el => el.type === 'button');
@@ -86,5 +86,11 @@ describe('approval popup', () => {
     expect(onDeny).toHaveBeenCalledOnce();
     // No nonce or approval request was sent by showing or answering it.
     expect(calls.filter(c => c.includes('/nonce') || c.includes('/approve'))).toEqual([]);
+  });
+
+  it('says Deny ends every request it shows when there are several', () => {
+    const tree = TransferDialog({ count: 2, onReview: vi.fn(), onDeny: vi.fn(), onClose: vi.fn() });
+    expect(tree.props.title).toBe('2 new browsers are asking to unlock your keyring.');
+    expect(find(tree, el => el.type === 'button').map(b => b.props.children)).toEqual(['Review', 'Not you? Deny all 2']);
   });
 });

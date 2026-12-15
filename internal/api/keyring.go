@@ -137,6 +137,15 @@ func keyringJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
 	return false
 }
 
+// keyringNoBody accepts only an empty body: a route that takes no input refuses any.
+func keyringNoBody(w http.ResponseWriter, r *http.Request) bool {
+	if n, err := io.ReadFull(http.MaxBytesReader(w, r.Body, 1), make([]byte, 1)); n == 0 && errors.Is(err, io.EOF) {
+		return true
+	}
+	keyringInvalid(w)
+	return false
+}
+
 func keyringID(v string) bool {
 	id, err := uuid.Parse(v)
 	return err == nil && id.String() == v && id.Version() == 4 && id.Variant() == uuid.RFC4122
@@ -458,6 +467,9 @@ func (h keyringHandler) approveTransfer(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h keyringHandler) claimTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	if !keyringNoBody(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	p := h.audit(r, "transfer_claimed", id)
 	sealed, err := a.org.ClaimKeyringTransfer(a.login, id, p.Row)
@@ -469,6 +481,9 @@ func (h keyringHandler) claimTransfer(w http.ResponseWriter, r *http.Request, a 
 
 // endTransfer cancels for the requesting session and denies for a trusted device.
 func (h keyringHandler) endTransfer(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	if !keyringNoBody(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	p := h.audit(r, "transfer_ended", id)
 	_, err := a.org.EndKeyringTransfer(a.login, id, keyringDeviceHash(r), p.Row)

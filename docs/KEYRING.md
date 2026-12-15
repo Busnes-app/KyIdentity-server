@@ -116,10 +116,11 @@ first writer wins and every later write gets 409.
 | deny | any trusted device of another session | `pending` |
 | deny | bound approver session and device | `nonce_set`, `revealed` |
 | cancel | requesting session | `pending`, `nonce_set`, `revealed` |
-| expire | server, five minutes after creation; wipes any packet | every live state |
+| expire | server, five minutes after creation; wipes any packet; audited `keyring.transfer_expired` (actor `expiry`) | every live state, `approved` included |
 
 `denied`, `cancelled` and `expired` leave a tombstone with only the ID, state, expiry
-and ownership (org, user, requesting session, approver) until the original expiry. Ending
+and ownership (org, user, requesting session, approver) until the original expiry;
+housekeeping expires live transfers first, then sweeps only tombstones past it. Ending
 a transfer wipes its key, commitment, nonces and packet. N reads a tombstone as "Denied
 on your other browser" or "This request expired"; a missing row reads "This request
 ended", never "denied". Revoking the approving device or signing out either session
@@ -161,7 +162,8 @@ cookie and KyIdentity CSRF protection. Sensitive mutations (marked *) require a
 fresh grant for the exact method and path in `X-KyIdentity-StepUp`. Successful
 writes and their audit, including grant consumption where applicable, commit
 together. API responses have `Cache-Control: no-store`. JSON mutations reject
-unknown fields, trailing documents and bodies over 4 KiB.
+unknown fields, trailing documents and bodies over 4 KiB. Transfer claim and
+`DELETE` take no body; any body is 400.
 
 | Method and path below the prefix | Request and success |
 | --- | --- |

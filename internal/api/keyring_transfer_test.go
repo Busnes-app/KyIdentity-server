@@ -246,3 +246,23 @@ func TestKeyringTransferHTTPWireRules(t *testing.T) {
 	}
 	h.call(400, "GET", transfers+"/not-a-uuid", h.requester, "", nil)
 }
+
+// Claim and DELETE take no input: any body, even "{}" or whitespace, is refused before
+// the store is touched.
+func TestKeyringTransferHTTPEmptyBodies(t *testing.T) {
+	t.Parallel()
+	h := newKYT3HTTP(t)
+	_, recipient := kyt3Recipient(t)
+	id := h.request(recipient)
+	path := keyringPath + "/transfers/" + id
+	for _, body := range []string{"{}", " ", "null", `{"id":"` + id + `"}`, "{}{}"} {
+		h.call(400, "POST", path+"/claim", h.requester, "", body)
+		h.call(400, "DELETE", path, h.requester, "", body)
+		h.call(400, "DELETE", path, h.approver, "", body, h.device())
+	}
+	if got := h.call(200, "GET", path, h.requester, "", nil); got != `{"state":"pending"}` {
+		t.Fatalf("a refused body changed the transfer: %s", got)
+	}
+	h.call(204, "DELETE", path, h.requester, "", nil)
+	h.call(409, "POST", path+"/claim", h.requester, "", nil)
+}
