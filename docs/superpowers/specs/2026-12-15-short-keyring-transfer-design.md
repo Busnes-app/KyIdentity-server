@@ -71,7 +71,7 @@ Notation:
    - It reads `h` as consecutive 32-bit big-endian words, `w_0, w_1, …`. It takes the
      first word with `w < 4,294,000,000` (a multiple of 10^6) as `SAS = w mod 10^6`.
      That makes the result exactly uniform. A miss in all eight words, which happens
-     with probability about 10^-40, aborts.
+     with probability about 7×10^-30, aborts.
    - The SAS is zero-padded to six digits and shown as `000 042`.
    - N shows "Check that your other browser shows 000 042". A shows it with
      **Approve** and **Deny**.
