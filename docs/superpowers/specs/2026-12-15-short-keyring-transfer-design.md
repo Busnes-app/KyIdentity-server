@@ -1,6 +1,6 @@
 # Short new-browser approval (KYT3)
 
-Status: the owner chose Option A (15 Dec 2026). Revised after Daybreak council rounds 1 (4/10) and 2 (7/10): pinning, a per-ceremony bound with durable cross-tab accounting, approver binding, a state machine with tombstones, canonical wire rules, truthful context, and an approval popup on open Krotri Account pages (owner request, 15 Dec). Nothing is built yet.
+Status: the owner chose Option A (15 Dec 2026). Daybreak council: round 1 scored 4/10, round 2 7/10, and round 3 8/10 with the verdict BUILD WITH EDITS. The round-3 edits are applied. This revision adds pinning, a per-ceremony bound with durable cross-tab accounting, approver binding, a state machine with tombstones, canonical wire rules, truthful context, and an approval popup on open Krotri Account pages (owner request, 15 Dec). Nothing is built yet.
 
 ## Problem
 
@@ -48,8 +48,8 @@ Notation:
   response. Only `transfer_id`, `recipient_key` and `commit` come from the server, and
   A pins them.
 - `n_N` and `n_A` are each 32 bytes from a cryptographically secure random generator.
-- On the wire they are canonical unpadded base64url. Hashes and HPKE use the decoded
-  raw bytes.
+- On the wire they, and `commit` (exactly 32 bytes), are canonical unpadded base64url.
+  Hashes and HPKE use the decoded raw bytes.
 - Every endpoint and both clients reject wrong lengths, noncanonical encodings and
   unknown fields.
 
@@ -65,13 +65,19 @@ Notation:
      sign-in time. Current sessions store no user agent or IP, and this design adds
      none (hosted privacy rule). The copy says: "Approve only a browser you are holding
      and just asked to unlock."
-   - **Popup.** Any open Krotri Account page on a trusted browser checks for pending
-     transfers. It uses the same capability-bound `GET /transfers`, polling every 5
-     seconds while the page is visible.
-     - When it finds one, it shows a dialog: "A new browser is asking to unlock your
-       keyring. Review". Review opens this list.
+   - **Popup.** A visible, signed-in Krotri Account page on a trusted browser checks for
+     pending transfers with the same capability-bound `GET /transfers`.
+     - **One poller per account and device across tabs**, elected through a Web Lock
+       or BroadcastChannel. It polls every 5 seconds with ±20% jitter and backs off
+       exponentially on errors. It stops at once when the page is hidden or signed out.
+     - **At most one unsolicited dialog per device and account every 10 minutes.**
+       Later requests show as a passive badge on Settings → Keyring.
+     - **Dialog:** "A new browser is asking to unlock your keyring." It has two equally
+       prominent buttons, **Review** and **Not you? Deny**. Neither is the default or
+       focused, and the dialog never selects a request on its own.
      - The dialog never approves, never generates `n_A`, and never counts as a
-       ceremony. Dismissing it hides that request on this device only.
+       ceremony. Dismissed request IDs are kept in IndexedDB, shared across tabs and
+       reloads, until they expire.
      - N says "We've let your trusted browsers know". Beneath it, N shows this note
        (owner, 15 Dec): "On your other browser, open Krotri Account and sign in. The
        request appears there." The Ky build uses its identity product name. The popup
@@ -121,12 +127,18 @@ write gets `409`.
 | reveal | requester session | `nonce_set` | `revealed` |
 | approve | bound approver | `revealed` | `approved`, packet stored |
 | claim | requester session | `approved` | `claimed`, row deleted |
-| deny | trusted device before `nonce_set`, bound approver after | any state before `approved` | `denied` |
-| cancel | requester session | any state before `approved` | `cancelled` |
-| expiry | server | any non-terminal state at 5 min | `expired` |
+| deny | any trusted device | `pending` | `denied` |
+| deny | bound approver session and device only | `nonce_set`, `revealed` | `denied` |
+| cancel | requester session | `pending`, `nonce_set`, `revealed` | `cancelled` |
+| expiry | server | `pending`, `nonce_set`, `revealed` and `approved` at 5 min | `expired`, packet wiped |
 
-`denied`, `cancelled` and `expired` keep a non-secret tombstone (ID, state, time) until
-the original five-minute expiry. N can then say "Denied on your other browser" or "This
+Each transition commits in one transaction, together with any packet storage or
+removal, step-up consumption, and audit.
+
+`denied`, `cancelled` and `expired` keep a non-secret tombstone until the original
+five-minute expiry. It holds the ID, state, time and the ownership coordinates needed to
+authorize status reads: org, user, requester session and, if bound, approver. Ending a
+transfer removes its nonces, recipient key, commit and any packet. N can then say "Denied on your other browser" or "This
 request expired". A missing row reads as "This request ended", never as "denied". Once
 `approved`, the transfer can't be denied or cancelled, and `claim` returns the packet
 exactly once.
@@ -160,9 +172,11 @@ pick a request on A. To keep retries visible and rare:
   - The rolling window, cooldown and warning survive reloads, crashes and unmounts.
   - Time comes from `Date.now()`. A backwards clock jump never shortens the cooldown;
     the reservation keeps the later of the stored and current times.
-- **Server throttle:** transfer creation is limited per requesting session and per
-  account (the existing cap of four pending, plus 10 creations an hour per account), so
-  a compromised non-trusted session can't keep the slots full.
+- **Server throttle:** at most one live request per requesting session, the existing
+  cap of four pending per account, and 10 creations an hour per account. The hourly
+  count is a durable database ledger shared by all replicas. It counts every creation,
+  whether it is later cancelled or expires. So a compromised non-trusted session can't
+  keep the slots full or spam popups.
 
 So an attacker's chance stays at a few in a million per user-visible, warned episode.
 If a higher bound is ever needed, the stronger channel is a QR code carrying a random
@@ -239,8 +253,15 @@ B is a smaller protocol change, but it still asks people to type.
 - **Wire rules:** wrong lengths, padding, noncanonical base64url and unknown fields are
   rejected. `T` is built from local context even when the server sends different
   account coordinates.
-- **Popup:** it appears for a pending transfer on a trusted device, never on an
-  untrusted one. It never sends a nonce, and dismissing it doesn't count as a ceremony.
+- **Popup:**
+  - It appears for a pending transfer on a trusted device, never on an untrusted one.
+  - There is one poller across tabs, and it stops when the page is hidden.
+  - There is at most one dialog per 10 minutes, with later requests shown as a badge.
+  - Dismissal persists across tabs and reloads.
+  - It never sends a nonce, and dismissing it doesn't count as a ceremony.
+  - Spam from cancelling and recreating requests is held by the hourly ledger.
+- **Deny authorization:** for each source state, test that the right actor can deny and
+  every other actor can't. Test that an approved packet is wiped on expiry.
 - **No KYT2 fallback or KYT2-shaped acceptance.**
 - **Expiry, cancel and claim:** the existing transfer tests ported to KYT3.
 
