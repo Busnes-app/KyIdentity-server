@@ -12,27 +12,33 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
 
-var nativePageTarget = regexp.MustCompile(`href="([^"]+)"`)
+var nativePageAnchor = regexp.MustCompile(`<a [^>]*href="([^"]+)"`)
 
 // nativeTarget reads the tap-to-continue link a native App Link callback gets instead of a 302.
-func nativeTarget(t *testing.T, r *httptest.ResponseRecorder) *url.URL {
+// The page must carry exactly one link, to exactly the registered callback.
+func nativeTarget(t *testing.T, r *httptest.ResponseRecorder, callback string) *url.URL {
 	t.Helper()
 	if r.Code != 200 || r.Header().Get("Location") != "" {
 		t.Fatalf("native callback answered %d, Location %q", r.Code, r.Header().Get("Location"))
 	}
-	var target *url.URL
-	for _, m := range nativePageTarget.FindAllStringSubmatch(r.Body.String(), -1) {
-		u, err := url.Parse(html.UnescapeString(m[1]))
-		if err == nil && u.Path == nativeAndroidCallbackPath {
-			target = u
-		}
+	links := nativePageAnchor.FindAllStringSubmatch(r.Body.String(), -1)
+	if len(links) != 1 {
+		t.Fatalf("native page carries %d links: %s", len(links), r.Body.String())
 	}
-	if target == nil {
-		t.Fatalf("no callback link in the native page: %s", r.Body.String())
+	u, err := url.Parse(html.UnescapeString(links[0][1]))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return target
+	base := *u
+	base.RawQuery = ""
+	if base.String() != callback {
+		t.Fatalf("native page links to %s, want %s", u, callback)
+	}
+	return u
 }
 
 // TestNativeResetAssuranceContract pins the sign-in contract that KyCalendar's native reset
@@ -41,11 +47,13 @@ func nativeTarget(t *testing.T, r *httptest.ResponseRecorder) *url.URL {
 // KyIdentity must then issue a code only after a fresh interaction completed with a real
 // second factor, and the ID token must say so: acr urn:kysignon:acr:mfa, an amr naming the
 // factor and "mfa", and auth_time from this sign-in. A recovery code or a password alone never
-// yields a code, and an earlier MFA session never skips the fresh interaction.
+// yields a code, and an earlier MFA session never skips the fresh interaction. Push and
+// passkey-only sign-in reach the same claims through addAuthenticationClaims, which
+// TestAuthorizationPreservesAuthenticationEvidence pins for every factor.
 func TestNativeResetAssuranceContract(t *testing.T) {
 	t.Parallel()
 	const callback = "https://calendar.staging.krotri.app" + nativeAndroidCallbackPath
-	for _, method := range []string{"totp", "recovery", "password"} {
+	for _, method := range []string{"totp", "passkey", "recovery", "password"} {
 		t.Run(method, func(t *testing.T) {
 			srv, db, _, _, engine, cleanup := setupTestServer(t)
 			defer cleanup()
@@ -53,7 +61,11 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 			newClient(t, db, "kycalendar", []string{callback}, []string{"openid"})
 			var secret string
 			var recovery []string
-			if method != "password" {
+			key := newTestAuthenticator(t, "cmVzZXQ")
+			if method == "passkey" {
+				enrolPasskey(t, db, u.ID, key)
+			}
+			if method == "totp" || method == "recovery" {
 				var err error
 				if secret, _, err = srv.mfaEngine.GenerateTOTPSecret(u.Username, "KyIdentity"); err != nil {
 					t.Fatal(err)
@@ -88,8 +100,9 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 				if r.Code != 403 || !strings.Contains(r.Body.String(), "factor_enrollment_required") {
 					t.Fatalf("password-only login under acr mfa: %d %s", r.Code, r.Body.String())
 				}
-				if code := nativeTargetOrNone(t, browser("GET", "/oauth/authorize?interaction="+raw, nil)); code != "" {
-					t.Fatal("password-only sign-in got a code")
+				// The interaction stays unfinished: no code, no native page.
+				if r := browser("GET", "/oauth/authorize?interaction="+raw, nil); r.Code != 400 || strings.Contains(r.Body.String(), "code=") {
+					t.Fatalf("password-only sign-in finished the interaction: %d %s", r.Code, r.Body.String())
 				}
 				return
 			}
@@ -97,14 +110,22 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 			if err := json.Unmarshal(r.Body.Bytes(), &begun); err != nil || !begun.MFARequired {
 				t.Fatalf("MFA begin: %s", r.Body.String())
 			}
-			path, code := "/api/auth/mfa/totp/verify", testTOTPCode(t, secret)
-			if method == "recovery" {
-				path, code = "/api/auth/mfa/recovery/verify", recovery[0]
+			var factor *httptest.ResponseRecorder
+			switch method {
+			case "totp":
+				factor = browser("POST", "/api/auth/mfa/totp/verify", map[string]string{"mfaToken": begun.MFAToken, "code": testTOTPCode(t, secret)})
+			case "recovery":
+				factor = browser("POST", "/api/auth/mfa/recovery/verify", map[string]string{"mfaToken": begun.MFAToken, "code": recovery[0]})
+			case "passkey":
+				factor = browser("POST", "/api/auth/mfa/webauthn/verify", assertionFields(t, srv, begun.MFAToken, key, true))
 			}
-			if r := browser("POST", path, map[string]string{"mfaToken": begun.MFAToken, "code": code}); r.Code != 200 {
-				t.Fatalf("factor: %d %s", r.Code, r.Body.String())
+			if factor.Code != 200 {
+				t.Fatalf("factor: %d %s", factor.Code, factor.Body.String())
 			}
-			target := nativeTarget(t, browser("GET", "/oauth/authorize?interaction="+raw, nil))
+			target := nativeTarget(t, browser("GET", "/oauth/authorize?interaction="+raw, nil), callback)
+			if target.Query().Get("state") != "st" {
+				t.Fatalf("state lost: %s", target)
+			}
 			if method == "recovery" {
 				if target.Query().Get("code") != "" || target.Query().Get("error") != "login_required" {
 					t.Fatalf("recovery satisfied the reset contract: %s", target)
@@ -112,8 +133,12 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 				return
 			}
 			got := target.Query().Get("code")
-			if got == "" || target.Query().Get("state") != "st" {
-				t.Fatalf("TOTP did not satisfy the reset contract: %s", target)
+			if got == "" {
+				t.Fatalf("%s did not satisfy the reset contract: %s", method, target)
+			}
+			stored, err := db.GetValidAuthorizationCode(crypto.HashSHA256(got))
+			if err != nil || stored.PrimaryAuthenticatedAt == nil || time.Since(*stored.PrimaryAuthenticatedAt) > time.Minute {
+				t.Fatalf("code evidence: %+v %v", stored, err)
 			}
 			tokens, err := engine.ExchangeAuthorizationCode(got, "kycalendar", "", callback, verifier)
 			if err != nil {
@@ -124,28 +149,14 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			amr, _ := claims["amr"].([]any)
-			authTime, _ := claims["auth_time"].(float64)
-			if claims["acr"] != "urn:kysignon:acr:mfa" || !slices.Contains(amr, any("otp")) || !slices.Contains(amr, any("mfa")) ||
-				time.Since(time.Unix(int64(authTime), 0)) > time.Minute || claims["nonce"] != "nc" {
+			named := map[string]string{"totp": "otp", "passkey": "urn:kysignon:amr:webauthn"}[method]
+			// auth_time is this interaction's primary proof, not the token's issue time.
+			if claims["acr"] != "urn:kysignon:acr:mfa" || !slices.Contains(amr, any(named)) || !slices.Contains(amr, any("mfa")) ||
+				claims["auth_time"] != float64(stored.PrimaryAuthenticatedAt.Unix()) || claims["nonce"] != "nc" {
 				t.Fatalf("reset sign-in claims: %v", claims)
 			}
 			// The session now holds fresh MFA, yet the same request still demands a new sign-in.
 			begin()
 		})
 	}
-}
-
-// nativeTargetOrNone returns the code a native page carries, or "" when the answer is not a
-// native page with a code (an error page or a JSON refusal).
-func nativeTargetOrNone(t *testing.T, r *httptest.ResponseRecorder) string {
-	t.Helper()
-	m := nativePageTarget.FindStringSubmatch(r.Body.String())
-	if r.Code != 200 || m == nil {
-		return ""
-	}
-	u, err := url.Parse(html.UnescapeString(m[1]))
-	if err != nil {
-		return ""
-	}
-	return u.Query().Get("code")
 }
