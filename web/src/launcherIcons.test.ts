@@ -39,6 +39,12 @@ describe('suite icons', () => {
     expect(suiteIconUrl('suite:kytasks')).toBe('/suite-icons/kytasks.png');
   });
 
+  it('lists Vault and Billing', () => {
+    expect(suiteIconUrl('suite:kyvault')).toBe('/suite-icons/kyvault.png');
+    expect(suiteIconUrl('suite:kybilling')).toBe('/suite-icons/kybilling.png');
+    expect(suiteIconUrl('suite:vaultwarden')).toBeUndefined();
+  });
+
   // Ky ships web/public/suite-icons; the Krotri build overlays hosted/public/suite-icons, so
   // both sets hold exactly the listed apps, each a 64x64 PNG.
   it('bundles a 64px icon per listed app in both flavours', () => {

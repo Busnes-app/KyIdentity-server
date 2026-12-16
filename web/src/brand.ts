@@ -15,6 +15,7 @@ export const names = {
   drive: p.kydrive.name,
   calendar: p.kycalendar.name,
   chat: p.kymessage.name,
+  vault: p.kyvault.name,
 };
 
 /** The About and sign-in line: Krotri names its operator, Ky says "Built on Ky Technologies." */

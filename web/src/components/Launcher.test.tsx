@@ -10,6 +10,12 @@ describe('AppIcon', () => {
     expect(icon('suite:kydrive')).toContain('src="/suite-icons/kydrive.png"');
   });
 
+  it('draws the bundled Vault and Billing icons, never the app\'s own favicon', () => {
+    expect(icon('suite:kyvault')).toContain('src="/suite-icons/kyvault.png"');
+    expect(icon('suite:kybilling')).toContain('src="/suite-icons/kybilling.png"');
+    expect(icon('suite:kyvault')).not.toContain('drive.example.com');
+  });
+
   it('keeps an explicit lucide icon or the favicon', () => {
     expect(icon('globe')).not.toContain('<img');
     expect(icon('favicon')).toContain('src="https://drive.example.com/favicon.ico"');
