@@ -7,10 +7,14 @@ ES256 only, attestation `none`, user verification preferred. The library flags a
 that fails to advance; the package refuses it unless the credential is backup-eligible.
 `TestVerifyAssertionAcceptsLegacyStoredCredential` pins the stored-row format.
 
-KyIdentity records whether a passkey is backup-eligible but never rejects one for it. The rule
-that a KyIdentity login credential must live in KyAuth's device-local `totp_vault.kdbx` rather
-than the KyPasswords-synced `passwords_vault.kdbx` is enforced in KyAuth, where the vault is
-chosen.
+**Current behaviour:** KyIdentity records whether a passkey is backup-eligible but never rejects one for it. No provider rule is enforced anywhere today. The older rule that KyAuth kept the KyIdentity login passkey in its device-local vault ended when KyAuth removed its passkey provider (KyAuth-android `df9cdf2`; its `docs/agents/product-contract.md` "KyAuth offers no passkey").
+
+**Not implemented yet.** The hosted launch policy, decided by the owner on 15 Dec 2026, is specified in [the fast mobile re-sign-in spec §9.2](../superpowers/specs/2026-12-11-fast-mobile-signin-design.md#92-passkey-providers-and-the-launch-passkey-policy-owner-q4-15-dec-2026):
+- Krotri Auth's device-bound passkey is recommended, never required.
+- Synced passkeys stay accepted.
+- AAGUID and provider labels are advisory copy only.
+- A label-free recovery-readiness guard refuses deletions that would leave an account unable to recover, and never blocks sign-in.
+Update this section when that code ships.
 
 Hosted passkey signup (multi-tenant only) uses the platform's
 `POST /platform/v1/orgs/passkey` with a browser-generated grant digest. The pending
