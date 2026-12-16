@@ -233,12 +233,12 @@ func TestUploadedIconRejectsUnsafeContent(t *testing.T) {
 func TestIconAllowedSuiteNames(t *testing.T) {
 	t.Parallel()
 	h := &AdminHandler{}
-	for _, name := range []string{"suite:kycalendar", "suite:kycontacts", "suite:kydash", "suite:kydns", "suite:kydrive", "suite:kymessages", "suite:kynotes", "suite:kypost", "suite:kypulse", "suite:kyrecovery", "suite:kytasks", "suite:kyyard", "favicon", "globe"} {
+	for _, name := range []string{"suite:kycalendar", "suite:kycontacts", "suite:kydash", "suite:kydns", "suite:kydrive", "suite:kymessages", "suite:kynotes", "suite:kypost", "suite:kypulse", "suite:kyrecovery", "suite:kytasks", "suite:kyvault", "suite:kybilling", "suite:kyyard", "favicon", "globe"} {
 		if !h.iconAllowed(name) {
 			t.Errorf("%q rejected", name)
 		}
 	}
-	for _, name := range []string{"suite:", "suite:../x", "suite:kydrive/../kydns", "suite:KyDrive", "suite:kydrive.png", "suite:/kydrive", "suite:kymessage", "suite: kydrive", "kydrive", "suite:kyidentity", "suite:KyDash", "suite:ky-dashboard", "suite:kydash.png", "suite:kydash/../kydns", "suite:../kydash", "suite:contacts", "suite:KyTasks", "suite:kytasks.png"} {
+	for _, name := range []string{"suite:", "suite:../x", "suite:kydrive/../kydns", "suite:KyDrive", "suite:kydrive.png", "suite:/kydrive", "suite:kymessage", "suite: kydrive", "kydrive", "suite:kyidentity", "suite:KyDash", "suite:ky-dashboard", "suite:kydash.png", "suite:kydash/../kydns", "suite:../kydash", "suite:contacts", "suite:KyTasks", "suite:kytasks.png", "suite:vaultwarden", "suite:kyvault.png", "suite:zentri-billing", "suite:billing"} {
 		if h.iconAllowed(name) {
 			t.Errorf("%q accepted", name)
 		}
@@ -260,6 +260,10 @@ func TestLauncherIconNameDefaultsSuiteApps(t *testing.T) {
 		{"favicon", []string{" KYPULSE "}, "suite:kypulse"},
 		{"favicon", []string{"kycontacts", "Krotri Contacts"}, "suite:kycontacts"},
 		{"", []string{"tasks-prod", "KyTasks"}, "suite:kytasks"},
+		{"favicon", []string{"kyvault", "Krotri Vault"}, "suite:kyvault"},
+		{"favicon", []string{"zentri-billing", "Krotri Billing"}, "suite:kybilling"},
+		{"", []string{"billing-prod", "Krotri Billing"}, "suite:kybilling"},
+		{"favicon", []string{"vaultwarden", "Vaultwarden"}, "favicon"},
 		{"favicon", []string{"portainer", "Portainer"}, "favicon"},
 		{"", []string{"KyDrive backup"}, "favicon"},
 		{"favicon", []string{"kydash", "KyDash"}, "suite:kydash"},
