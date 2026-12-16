@@ -3,7 +3,7 @@
 `internal/webauthn` is pure verification over `github.com/go-webauthn/webauthn`: no database,
 no HTTP. Challenges stay in the store; keys stay base64url SPKI DER, converted to COSE per
 assertion and from COSE at enrolment, so rows from before the library need no migration.
-ES256 and ML-DSA-65, ML-DSA-65 preferred (`credParams` lists COSE -49 before -7, and `spkiToCOSE`/`coseToSPKI` handle both key types), attestation `none`, user verification preferred. The library flags a counter
+ES256 only, attestation `none`, user verification preferred. The library flags a counter
 that fails to advance; the package refuses it unless the credential is backup-eligible.
 `TestVerifyAssertionAcceptsLegacyStoredCredential` pins the stored-row format.
 

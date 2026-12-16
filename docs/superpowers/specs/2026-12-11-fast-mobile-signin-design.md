@@ -727,7 +727,7 @@ Timings assume normal mobile LTE/5G RTT (~60–100 ms per HTTPS call to `*.krotr
 
 | Case | Scenario | Taps | User Typing | Estimated Time | Keyring `#kh=` Needed? |
 |---|---|---|---|---|---|
-| **Case 1** | Proactive pre-expiry banner (Day 26–30), passkey enrolled, App 1 | **2 taps** (banner + "Continue to App") + fingerprint *(3 taps if browser requires tap for passkey)* | **0** | **~3–5 s** | No (`mode: "reauth"`, subkey kept) |
+| **Case 1** | Proactive pre-expiry banner (Days 25–30), passkey enrolled, App 1 | **2 taps** (banner + "Continue to App") + fingerprint *(3 taps if browser requires tap for passkey)* | **0** | **~3–5 s** | No (`mode: "reauth"`, subkey kept) |
 | **Case 2** | Tier 3 expired (past 14 d idle or 30 d max), passkey enrolled, App 1 | **2 taps** ("Sign in again" + "Continue to App") + fingerprint | **0** | **~3–5 s** | No (`mode: "reauth"`, subkey kept) |
 | **Case 3** | Apps 2, 3, 4 opened after App 1 re-signed in (active, OR expired ≤ 7 d & anchor warm ≤ 8 h, hardware-attested install) | **0 taps** | **0** | **~150–300 ms** (background on open) | No (rotating `anchor-renew`, subkey kept) |
 | **Case 4** | Fallback: no passkey, passkey dismissed, or org disallows WebAuthn (OPAQUE password + KyAuth push or TOTP) | 3–4 taps | Password + 2-digit push match or 6-digit TOTP | **~12–20 s** | No on Tier 3 (`mode: "reauth"`); Yes on first sign-in |
