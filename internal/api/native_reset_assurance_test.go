@@ -7,8 +7,8 @@ import (
 	"html"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,8 +48,9 @@ func nativeTarget(t *testing.T, r *httptest.ResponseRecorder, callback string) *
 // second factor, and the ID token must say so: acr urn:kysignon:acr:mfa, an amr naming the
 // factor and "mfa", and auth_time from this sign-in. A recovery code or a password alone never
 // yields a code, and an earlier MFA session never skips the fresh interaction. Push and
-// passkey-only sign-in reach the same claims through addAuthenticationClaims, which
-// TestAuthorizationPreservesAuthenticationEvidence pins for every factor.
+// passkey-only sign-in reach the same claims through addAuthenticationClaims:
+// TestAuthorizationPreservesAuthenticationEvidence pins push, and TestPasskeyAMR pins the
+// passkey-only amr without "pwd".
 func TestNativeResetAssuranceContract(t *testing.T) {
 	t.Parallel()
 	const callback = "https://calendar.staging.krotri.app" + nativeAndroidCallbackPath
@@ -110,6 +111,13 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 			if err := json.Unmarshal(r.Body.Bytes(), &begun); err != nil || !begun.MFARequired {
 				t.Fatalf("MFA begin: %s", r.Body.String())
 			}
+			// The password proof time, read before the factor completes: the reference for both
+			// the code's evidence and the ID token's auth_time.
+			mfaToken, err := srv.mfaEngine.ValidateMFAToken(begun.MFAToken)
+			if err != nil || mfaToken.PrimaryAuthenticatedAt == nil {
+				t.Fatalf("MFA token: %+v %v", mfaToken, err)
+			}
+			primary := mfaToken.PrimaryAuthenticatedAt.Unix()
 			var factor *httptest.ResponseRecorder
 			switch method {
 			case "totp":
@@ -137,7 +145,8 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 				t.Fatalf("%s did not satisfy the reset contract: %s", method, target)
 			}
 			stored, err := db.GetValidAuthorizationCode(crypto.HashSHA256(got))
-			if err != nil || stored.PrimaryAuthenticatedAt == nil || time.Since(*stored.PrimaryAuthenticatedAt) > time.Minute {
+			if err != nil || stored == nil || stored.PrimaryAuthenticatedAt == nil || stored.PrimaryAuthenticatedAt.Unix() != primary ||
+				time.Since(*stored.PrimaryAuthenticatedAt) > time.Minute {
 				t.Fatalf("code evidence: %+v %v", stored, err)
 			}
 			tokens, err := engine.ExchangeAuthorizationCode(got, "kycalendar", "", callback, verifier)
@@ -148,15 +157,21 @@ func TestNativeResetAssuranceContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			amr, _ := claims["amr"].([]any)
-			named := map[string]string{"totp": "otp", "passkey": "urn:kysignon:amr:webauthn"}[method]
-			// auth_time is this interaction's primary proof, not the token's issue time.
-			if claims["acr"] != "urn:kysignon:acr:mfa" || !slices.Contains(amr, any(named)) || !slices.Contains(amr, any("mfa")) ||
-				claims["auth_time"] != float64(stored.PrimaryAuthenticatedAt.Unix()) || claims["nonce"] != "nc" {
+			wantAMR := map[string][]any{"totp": {"pwd", "otp", "mfa"}, "passkey": {"pwd", "urn:kysignon:amr:webauthn", "mfa"}}[method]
+			// auth_time is this interaction's password proof, not the code's or the token's time.
+			if claims["acr"] != "urn:kysignon:acr:mfa" || !reflect.DeepEqual(claims["amr"], wantAMR) ||
+				claims["auth_time"] != float64(primary) || claims["nonce"] != "nc" {
 				t.Fatalf("reset sign-in claims: %v", claims)
 			}
-			// The session now holds fresh MFA, yet the same request still demands a new sign-in.
-			begin()
+			// The session now holds fresh MFA, yet the same request opens a new interaction that
+			// can't be resumed without signing in again.
+			again := begin()
+			if again == raw {
+				t.Fatal("the request reused the spent interaction")
+			}
+			if r := browser("GET", "/oauth/authorize?interaction="+again, nil); r.Code != 400 {
+				t.Fatalf("a fresh interaction resumed without a new sign-in: %d", r.Code)
+			}
 		})
 	}
 }

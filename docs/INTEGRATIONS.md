@@ -268,8 +268,9 @@ rejected atomically, including concurrent device/passkey removals. Administrator
 reset remains available, revokes sessions and ends any remaining enrollment grace.
 
 **Authentication claims describe the login that established the session.** `auth_time`
-is the time the password was verified (for device sign-on, the time the device assertion
-was verified), preserved across later SSO redirects. The second
+is the primary proof time: when the password was verified, or the passkey in a passkey-only
+sign-in (for device sign-on, the time the device assertion was verified), preserved across
+later SSO redirects. The second
 factor's verification time is recorded separately; completing MFA or issuing a token
 does not refresh the password's age. ID tokens expose these method/context values:
 
@@ -279,6 +280,7 @@ does not refresh the password's age. ID tokens expose these method/context value
 | Password + TOTP | `pwd`, `otp`, `mfa` | `urn:kysignon:acr:mfa` |
 | Password + signed push | `pwd`, `urn:kysignon:amr:push`, `mfa` | `urn:kysignon:acr:mfa` |
 | Password + passkey | `pwd`, `urn:kysignon:amr:webauthn`, `mfa` | `urn:kysignon:acr:mfa` |
+| Passkey only (one ceremony) | `urn:kysignon:amr:webauthn`, `mfa` | `urn:kysignon:acr:mfa` |
 | Password + recovery code | `pwd`, `urn:kysignon:amr:recovery` | `urn:kysignon:acr:recovery` |
 | Paired device key, unattested or App Attest (iOS) (device sign-on, single factor) | `pop` | `urn:kysignon:acr:device` |
 | Paired device key, hardware-attested (TEE or StrongBox) | `hwk`, `user`, `mfa` | `urn:kysignon:acr:mfa` |
