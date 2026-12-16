@@ -3,17 +3,18 @@
 `internal/webauthn` is pure verification over `github.com/go-webauthn/webauthn`: no database,
 no HTTP. Challenges stay in the store; keys stay base64url SPKI DER, converted to COSE per
 assertion and from COSE at enrolment, so rows from before the library need no migration.
-ES256 and ML-DSA-65 (preferred first; `internal/webauthn/webauthn.go:40-43` lists COSE -49 before -7, and `spkiToCOSE` reads both key types), attestation `none`, user verification preferred. The library flags a counter
+ES256 and ML-DSA-65, ML-DSA-65 preferred (`credParams` lists COSE -49 before -7, and `spkiToCOSE`/`coseToSPKI` handle both key types), attestation `none`, user verification preferred. The library flags a counter
 that fails to advance; the package refuses it unless the credential is backup-eligible.
 `TestVerifyAssertionAcceptsLegacyStoredCredential` pins the stored-row format.
 
-KyIdentity records whether a passkey is backup-eligible but never rejects one for it.
-Planned hosted launch policy (#436 spec §9.2):
-- Decided (owner, 15 Dec 2026): Krotri Auth's device-bound passkey is recommended, never required.
-- Decided (owner Q6/Q7, 15 Dec 2026):
-  - synced passkeys stay accepted;
-  - AAGUID and provider labels are advisory copy only;
-  - a label-free recovery-readiness guard refuses deletions that would leave an account unable to recover, and never blocks sign-in.
+**Current behaviour:** KyIdentity records whether a passkey is backup-eligible but never rejects one for it. No provider rule is enforced anywhere today. The older rule that KyAuth kept the KyIdentity login passkey in its device-local vault ended when KyAuth removed its passkey provider (KyAuth-android `df9cdf2`; its `docs/agents/product-contract.md` "KyAuth offers no passkey").
+
+**Not implemented yet.** The hosted launch policy, decided by the owner on 15 Dec 2026, is specified in [the fast mobile re-sign-in spec §9.2](../superpowers/specs/2026-12-11-fast-mobile-signin-design.md#92-passkey-providers-and-the-launch-passkey-policy-owner-q4-15-dec-2026):
+- Krotri Auth's device-bound passkey is recommended, never required.
+- Synced passkeys stay accepted.
+- AAGUID and provider labels are advisory copy only.
+- A label-free recovery-readiness guard refuses deletions that would leave an account unable to recover, and never blocks sign-in.
+Update this section when that code ships.
 
 Hosted passkey signup (multi-tenant only) uses the platform's
 `POST /platform/v1/orgs/passkey` with a browser-generated grant digest. The pending
