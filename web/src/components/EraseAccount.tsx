@@ -6,7 +6,7 @@ import { Application, User } from '../types';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
-import { names } from '../brand';
+import { names, profile } from '../brand';
 
 export interface EraseScope { holder: boolean; otherMembers: number }
 
@@ -28,9 +28,26 @@ export function confirmsAddress(typed: string, address: string): boolean {
 /** What the button deletes, in the clicker's words. */
 export function eraseSummary(scope: EraseScope): string {
   if (!scope.holder) return 'Deletes your account and everything you keep in every app. Everyone else in your organisation keeps their data.';
-  if (scope.otherMembers === 0) return 'Deletes your account and everything in it, in every app, right away.';
+  if (scope.otherMembers === 0) return 'Deletes your account and everything in it, in every app.';
   const others = scope.otherMembers === 1 ? 'The other member has' : `The other ${scope.otherMembers} members have`;
   return `Deletes your organisation. You lose access straight away. ${others} 7 days to export their own data before everything is deleted.`;
+}
+
+/**
+ * What happens to stored data once the click succeeds. Hosted Krotri apps hide stored
+ * files and messages at once and the storage lifecycle removes them about 35 days later;
+ * a Ky install's apps delete them when they next hear of the erasure.
+ */
+export function storageNote(flavour: 'ky' | 'krotri'): string {
+  return flavour === 'krotri'
+    ? 'Your files and messages are removed from storage within about 35 days.'
+    : 'Each app then deletes your files and messages.';
+}
+
+/** The message after a successful click. Account and access end at once; stored data follows. */
+export function erasedMessage(scheduled: boolean, flavour: 'ky' | 'krotri'): string {
+  if (scheduled) return 'You have been signed out. The other members have 7 days to export their own data.';
+  return `Your account is deleted and you have been signed out. ${storageNote(flavour)}`;
 }
 
 type AppList = Application[] | 'loading' | 'failed';
@@ -122,13 +139,11 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
       </div>
       <p className="text-muted text-sm">{eraseSummary(scope)} This cannot be undone.</p>
       {open && (
-        <Modal title={done ? (scheduled ? 'Deletion scheduled' : 'Everything deleted') : 'Delete everything'}
+        <Modal title={done ? (scheduled ? 'Deletion scheduled' : 'Account deleted') : 'Delete everything'}
           onClose={done ? () => window.location.assign('/') : close}>
           {done ? (
             <div className="modal-body">
-              <p className="modal-desc" role="status">{scheduled
-                ? 'You have been signed out. The other members have 7 days to export their own data.'
-                : 'Everything has been deleted, and you have been signed out.'}</p>
+              <p className="modal-desc" role="status">{erasedMessage(scheduled, profile)}</p>
             </div>
           ) : (
             <form onSubmit={erase}>
@@ -166,7 +181,7 @@ export const ExportOnly: React.FC<{ onLogout: () => void }> = ({ onLogout }) => 
   const [apps, retry] = useExportApps(true);
   return (
     <>
-      <PageHead title="Your organisation is being deleted" lede="Export your own data from each app below before your organisation and its data are permanently deleted." />
+      <PageHead title="Your organisation is being deleted" lede="Export your own data from each app below before your organisation and its data are deleted." />
       <div className="settings-page security-page"><div className="settings-section">
         <div className="section-header">
           <div className="section-title-wrap"><h2>Export your data</h2></div>
@@ -274,7 +289,7 @@ export function HolderExportLink({ deadline, initialContinuation }: { deadline: 
     <div className="alert-box" role="status">
       {stepUpPrompt}
       <div>
-        <p>Your organisation is scheduled for permanent deletion on {new Date(deadline * 1000).toLocaleString()}. As account holder, you can download the organisation’s directory, memberships, assignments and audit log. App content is exported from each app separately.</p>
+        <p>Your organisation is scheduled for deletion on {new Date(deadline * 1000).toLocaleString()}. As account holder, you can download the organisation’s directory, memberships, assignments and audit log. App content is exported from each app separately.</p>
         <div className="action-row">
           <button
             type="button"

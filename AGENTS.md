@@ -292,6 +292,7 @@ Verification commands and coverage requirements are in [docs/agents/verification
 - Admin tables with long values (OAuth clients, Suite sync) use fixed desktop columns, so Status and actions never leave the card. URLs go in `UrlCell`, one truncated line with every value in its title. Long monospace IDs use `.cell-id`. All of a row's actions sit in one ⋯ `.row-actions` menu, as on Users and Groups. An inline create form in a card is `.settings-section.inline-form`: label above, field and button on one row.
 - Products own layout, routes, saved choice keys and named palettes. Busnes aliases consume shared tokens; mark primary navigation with `ky-nav-item` while preserving current-page semantics.
 - `web/src/main.tsx` starts ky-ui's `watchForUpdate` (the update notice); the `GET /` handler sends `index.html` and the SPA fallback with `Cache-Control: no-cache` so the notice and Reload see the current build.
+- Delete everything wording (`web/src/components/EraseAccount.tsx`, `erasedMessage`/`storageNote`): say the account and access end at once, never that stored data is already gone. The Krotri build says files and messages leave storage within about 35 days (object-storage delete markers plus bucket lifecycle); the Ky build says each app then deletes them. `EraseAccount.test.tsx` pins both.
 - Verify vendored files with `node web/src/ky-ui/check-vendor.mjs` from this document's directory. Builds/CI run that check.
 
 ## Child DOX Index
