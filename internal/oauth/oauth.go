@@ -216,10 +216,18 @@ func (e *Engine) GrantedScope(clientID, requested string) (string, error) {
 	if client == nil {
 		return "", errors.New("unknown client")
 	}
+	return e.GrantedScopeForClient(client, requested)
+}
+
+// GrantedScopeForClient is GrantedScope when the caller has already loaded client.
+func (e *Engine) GrantedScopeForClient(client *store.OAuthClient, requested string) (string, error) {
+	if client == nil {
+		return "", errors.New("unknown client")
+	}
 
 	var allowed []string
 	if err := json.Unmarshal([]byte(client.AllowedScopesJSON), &allowed); err != nil {
-		return "", fmt.Errorf("client %s has a malformed scope allowlist: %w", clientID, err)
+		return "", fmt.Errorf("client %s has a malformed scope allowlist: %w", client.ID, err)
 	}
 	permitted := make(map[string]bool, len(allowed))
 	for _, s := range allowed {
@@ -255,12 +263,32 @@ func (e *Engine) CreateAuthorizationCodeForInteraction(clientID, sessionID, redi
 	return e.CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce, requirements, interactionHash, store.KeyringClaim{})
 }
 
+// CodePreload carries already-loaded authorization context into CreateKeyringAuthorizationCodeFor
+// to avoid redundant read queries on /oauth/authorize. Any nil field is loaded from the store;
+// CreateAuthorizationCode still rechecks every security invariant inside its write transaction.
+type CodePreload struct {
+	Client     *store.OAuthClient
+	Session    *store.Session
+	Policy     *store.AppAuthenticationPolicy
+	ExportOnly *bool
+}
+
 // CreateKeyringAuthorizationCode is CreateAuthorizationCodeForInteraction for a keyring
 // handoff: the code remembers the server-derived claim its ID token will carry.
 func (e *Engine) CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string, keyring store.KeyringClaim) (string, error) {
-	client, err := e.store.GetOAuthClientByID(clientID)
-	if err != nil {
-		return "", err
+	return e.CreateKeyringAuthorizationCodeFor(CodePreload{}, clientID, sessionID, redirectURI, scope, challenge, method, nonce, requirements, interactionHash, keyring)
+}
+
+// CreateKeyringAuthorizationCodeFor is CreateKeyringAuthorizationCode using any preloaded
+// client, session, policy or export-only flag supplied by the caller.
+func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, sessionID, redirectURI, scope, challenge, method, nonce string, requirements AuthenticationRequest, interactionHash string, keyring store.KeyringClaim) (string, error) {
+	client := pre.Client
+	if client == nil || client.ID != clientID {
+		var err error
+		client, err = e.store.GetOAuthClientByID(clientID)
+		if err != nil {
+			return "", err
+		}
 	}
 	if client == nil || !client.Enabled {
 		return "", errors.New("invalid or disabled client")
@@ -271,16 +299,26 @@ func (e *Engine) CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI
 		return "", fmt.Errorf("PKCE with S256 is required, got method %q", method)
 	}
 
-	session, err := e.store.GetSessionByID(sessionID)
-	if err != nil {
-		return "", err
+	session := pre.Session
+	if session == nil || session.ID != sessionID {
+		var err error
+		session, err = e.store.GetSessionByID(sessionID)
+		if err != nil {
+			return "", err
+		}
 	}
 	if session == nil {
 		return "", errors.New("active session required")
 	}
-	policy, err := e.store.ClientAuthenticationPolicy(clientID)
-	if err != nil {
-		return "", err
+	var policy store.AppAuthenticationPolicy
+	if pre.Policy != nil {
+		policy = *pre.Policy
+	} else {
+		var err error
+		policy, err = e.store.ClientAuthenticationPolicy(clientID)
+		if err != nil {
+			return "", err
+		}
 	}
 	requirements = requirements.WithAppPolicy(policy)
 	if interactionHash != "" {
@@ -289,9 +327,17 @@ func (e *Engine) CreateKeyringAuthorizationCode(clientID, sessionID, redirectURI
 	if !requirements.Satisfied(session.AuthenticationEvidence, time.Now().UTC()) {
 		return "", store.ErrAppAuthentication
 	}
-	exportOnly, err := e.exportOnly(session.ID)
-	if err != nil {
-		return "", err
+	var exportOnly bool
+	if e.multiTenant && session.ID != "" {
+		if pre.ExportOnly != nil {
+			exportOnly = *pre.ExportOnly
+		} else {
+			var err error
+			exportOnly, err = e.exportOnly(session.ID)
+			if err != nil {
+				return "", err
+			}
+		}
 	}
 	if exportOnly {
 		scope = exportScope(scope)
@@ -455,17 +501,23 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 		return e.workstationCodeTokens(authCode, user, ws, now)
 	}
 	var family *store.RefreshFamily
+	var rawRefresh, refreshHash string
 	if policy.RefreshEnabled() && client.ClientType == "confidential" && !exportOnly {
 		if family, err = e.newRefreshFamily(authCode, policy, now); err != nil {
 			return nil, err
 		}
+		if rawRefresh, err = crypto.GenerateRandomHex(32); err != nil {
+			return nil, err
+		}
+		refreshHash = crypto.HashSHA256(rawRefresh)
 	}
 	issued := &store.IssuedToken{AuthorizationCodeID: authCode.ID, JTI: accessJTI, UserID: user.ID, ClientID: clientID, ExpiresAt: exp, SessionID: authCode.SessionID}
 	if family != nil {
 		issued.FamilyJTI = family.JTI
 	}
-	// Register the token before handing it out, so revocation has something to revoke.
-	if err := e.store.RecordIssuedToken(issued); err != nil {
+	// Register the access token (and refresh family when enabled) in one transaction before
+	// handing them out, so revocation has something to revoke.
+	if err := e.store.RecordIssuedTokenWithRefresh(issued, family, refreshHash); err != nil {
 		return nil, fmt.Errorf("failed to record issued token: %w", err)
 	}
 	resp, err := e.tokenResponse(user, clientID, authCode.SessionID, authCode.Scope, authCode.AuthenticationEvidence, authCode.Nonce, accessJTI, exp, now, e.keyringClaim(user, authCode.Keyring))
@@ -473,14 +525,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 		return nil, err
 	}
 	if family != nil {
-		raw, err := crypto.GenerateRandomHex(32)
-		if err != nil {
-			return nil, err
-		}
-		if err := e.store.CreateRefreshFamily(family, authCode.ID, crypto.HashSHA256(raw)); err != nil {
-			return nil, fmt.Errorf("failed to record refresh token: %w", err)
-		}
-		resp.RefreshToken = raw
+		resp.RefreshToken = rawRefresh
 	}
 	return resp, nil
 }

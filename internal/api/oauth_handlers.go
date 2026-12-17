@@ -166,7 +166,7 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	grantedScope, err := h.oauthEngine.GrantedScope(clientID, scope)
+	grantedScope, err := h.oauthEngine.GrantedScopeForClient(client, scope)
 	if err != nil {
 		redirectError(w, r, redirectURI, state, "invalid_scope", "No requested scope is permitted for this client")
 		return
@@ -207,10 +207,14 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	enrollment, err := h.store.SessionEnrollmentStatus(user.ID, session.ID)
-	if err != nil {
-		redirectError(w, r, redirectURI, state, "server_error", "Could not check enrollment")
-		return
+	enrollment, ok := enrollmentFromContext(r.Context())
+	if !ok {
+		var err error
+		enrollment, err = h.store.SessionEnrollmentStatus(user.ID, session.ID)
+		if err != nil {
+			redirectError(w, r, redirectURI, state, "server_error", "Could not check enrollment")
+			return
+		}
 	}
 	if enrollment.Restricted {
 		redirectError(w, r, redirectURI, state, "interaction_required", "Complete MFA enrollment at your account dashboard and sign in again")
@@ -254,7 +258,9 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// A keyring_pk flow that skips the handoff page (no keyring for this account) still
 	// gets the claim, never delivered.
-	code, err := h.oauthEngine.CreateKeyringAuthorizationCode(
+	exportOnly := enrollment.ExportOnly
+	code, err := h.oauthEngine.CreateKeyringAuthorizationCodeFor(
+		oauth.CodePreload{Client: client, Session: session, Policy: &policy, ExportOnly: &exportOnly},
 		clientID, session.ID, redirectURI, grantedScope, codeChallenge, codeChallengeMethod, nonce, requirements, interactionHash, store.KeyringClaim{Handoff: keyringPK != ""})
 	if err != nil {
 		if errors.Is(err, store.ErrAppAuthentication) || errors.Is(err, store.ErrAuthorizationInteraction) {

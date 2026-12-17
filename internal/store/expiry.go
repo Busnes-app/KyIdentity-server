@@ -268,7 +268,7 @@ func scanUsers(rows *sql.Rows, err error) ([]*User, error) {
 func (s *Store) AccessEndsAt(userID, clientID string) (*time.Time, error) {
 	var appID, mode string
 	var endsAt sql.NullInt64
-	err := s.db.QueryRow(`SELECT a.id,a.access_mode,u.ends_at FROM app_registry a JOIN users u ON u.id=? WHERE a.client_id=?`, userID, clientID).Scan(&appID, &mode, &endsAt)
+	err := s.rdb.QueryRow(`SELECT a.id,a.access_mode,u.ends_at FROM app_registry a JOIN users u ON u.id=? WHERE a.client_id=?`, userID, clientID).Scan(&appID, &mode, &endsAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -279,7 +279,7 @@ func (s *Store) AccessEndsAt(userID, clientID string) (*time.Time, error) {
 	if mode == "all_active_users" {
 		return end, nil
 	}
-	rows, err := s.db.Query(`SELECT d.expires_at FROM app_user_assignments d WHERE d.app_id=? AND d.user_id=? AND (d.expires_at IS NULL OR d.expires_at>unixepoch())
+	rows, err := s.rdb.Query(`SELECT d.expires_at FROM app_user_assignments d WHERE d.app_id=? AND d.user_id=? AND (d.expires_at IS NULL OR d.expires_at>unixepoch())
  UNION ALL SELECT m.expires_at FROM app_group_assignments g JOIN group_memberships m ON m.group_id=g.group_id WHERE g.app_id=? AND m.user_id=? AND (m.expires_at IS NULL OR m.expires_at>unixepoch())`, appID, userID, appID, userID)
 	if err != nil {
 		return nil, err

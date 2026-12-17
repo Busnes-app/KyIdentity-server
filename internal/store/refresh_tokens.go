@@ -81,17 +81,40 @@ func (s *Store) CreateRefreshFamily(f *RefreshFamily, authorizationCodeID, token
 		return err
 	}
 	defer tx.Rollback()
-	if err = recordIssuedTokenTx(tx, &IssuedToken{AuthorizationCodeID: authorizationCodeID, JTI: f.JTI, UserID: f.UserID, ClientID: f.ClientID, SessionID: f.SessionID, ExpiresAt: f.ExpiresAt}); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(`INSERT INTO refresh_families(jti,scope,primary_authenticated_at,factor_authenticated_at,factor_method,auth_app_id,auth_revision,role_revision,idle_seconds) VALUES(?,?,?,?,?,?,?,?,?)`,
-		f.JTI, f.Scope, f.PrimaryAuthenticatedAt, f.FactorAuthenticatedAt, f.FactorMethod, f.Policy.AppID, f.Policy.AuthRevision, f.Policy.RoleRevision, int64(f.Idle/time.Second)); err != nil {
-		return err
-	}
-	if err = insertRefreshTokenTx(tx, f, tokenHash, time.Now().UTC()); err != nil {
+	if err = createRefreshFamilyTx(tx, f, authorizationCodeID, tokenHash); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// RecordIssuedTokenWithRefresh registers an issued access token and, when family is non-nil,
+// its refresh family and first refresh token in one narrow user-scoped transaction.
+func (s *Store) RecordIssuedTokenWithRefresh(t *IssuedToken, family *RefreshFamily, refreshTokenHash string) error {
+	tx, err := s.beginSignInWrite(t.UserID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = recordIssuedTokenTx(tx, t); err != nil {
+		return err
+	}
+	if family != nil {
+		if err = createRefreshFamilyTx(tx, family, t.AuthorizationCodeID, refreshTokenHash); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func createRefreshFamilyTx(tx *sql.Tx, f *RefreshFamily, authorizationCodeID, tokenHash string) error {
+	if err := recordIssuedTokenTx(tx, &IssuedToken{AuthorizationCodeID: authorizationCodeID, JTI: f.JTI, UserID: f.UserID, ClientID: f.ClientID, SessionID: f.SessionID, ExpiresAt: f.ExpiresAt}); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO refresh_families(jti,scope,primary_authenticated_at,factor_authenticated_at,factor_method,auth_app_id,auth_revision,role_revision,idle_seconds) VALUES(?,?,?,?,?,?,?,?,?)`,
+		f.JTI, f.Scope, f.PrimaryAuthenticatedAt, f.FactorAuthenticatedAt, f.FactorMethod, f.Policy.AppID, f.Policy.AuthRevision, f.Policy.RoleRevision, int64(f.Idle/time.Second)); err != nil {
+		return err
+	}
+	return insertRefreshTokenTx(tx, f, tokenHash, time.Now().UTC())
 }
 
 func insertRefreshTokenTx(tx *sql.Tx, f *RefreshFamily, tokenHash string, now time.Time) error {
@@ -125,7 +148,7 @@ func scanRefreshFamily(row *sql.Row, extra ...any) (*RefreshFamily, error) {
 // LookupRefreshFamily names the family a token belongs to without spending or trusting
 // it; RotateRefreshToken repeats every check.
 func (s *Store) LookupRefreshFamily(tokenHash string) (*RefreshFamily, error) {
-	return scanRefreshFamily(s.db.QueryRow(refreshFamilyColumns+refreshFamilyFrom, tokenHash))
+	return scanRefreshFamily(s.rdb.QueryRow(refreshFamilyColumns+refreshFamilyFrom, tokenHash))
 }
 
 // RotateRefreshToken spends one token and, in the same transaction, registers the new
