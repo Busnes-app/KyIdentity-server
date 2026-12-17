@@ -70,6 +70,41 @@ var migrations = []migration{
 	{version: 48, name: "email_verification_inserts", up: migrateEmailVerificationInserts, pgUp: migrateEmailVerificationInsertsPostgres},
 	{version: 49, name: "account_recipient_local_case", up: migrateAccountRecipientLocalCase, pgUp: migrateAccountRecipientLocalCasePostgres},
 	{version: 50, name: "keyring_kyt3", up: migrateKeyringKYT3, pgUp: migrateKeyringKYT3Postgres},
+	{version: 51, name: "scale_indexes_and_enrolled_factors", up: migrateScaleIndexes, pgUp: migrateScaleIndexesPostgres},
+}
+
+const scaleIndexesSQL = `
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_codes_expires_at ON authorization_codes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_codes_session_id ON authorization_codes(session_id);
+CREATE INDEX IF NOT EXISTS idx_issued_tokens_session_active ON issued_tokens(session_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_opaque_records_user ON opaque_records(user_id);
+CREATE INDEX IF NOT EXISTS idx_step_up_tokens_session ON step_up_tokens(session_id);
+CREATE INDEX IF NOT EXISTS idx_step_up_tokens_expires_at ON step_up_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_step_up_challenges_expires_at ON step_up_challenges(expires_at);
+CREATE INDEX IF NOT EXISTS idx_mfa_challenges_expires_at ON mfa_challenges(expires_at);
+CREATE INDEX IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at);
+`
+
+const enrolledFactorsBodySQL = `
+ SELECT user_id, 1 AS bit FROM mfa_methods WHERE method_type='totp'
+ UNION ALL SELECT DISTINCT user_id, 2 AS bit FROM native_devices WHERE is_mfa_approver AND public_key IS NOT NULL AND public_key<>''
+ UNION ALL SELECT DISTINCT user_id, 4 AS bit FROM webauthn_credentials`
+
+// migrateScaleIndexes adds indexes for expiry sweeps, session revocation and OPAQUE
+// lookups, and switches enrolled_factors to UNION ALL across its disjoint factor bits.
+func migrateScaleIndexes(tx *sql.Tx) error {
+	_, err := tx.Exec(scaleIndexesSQL + `
+DROP VIEW IF EXISTS enrolled_factors;
+CREATE VIEW enrolled_factors AS` + enrolledFactorsBodySQL + `;`)
+	return err
+}
+
+func migrateScaleIndexesPostgres(tx *sql.Tx) error {
+	_, err := tx.Exec(scaleIndexesSQL + `
+CREATE OR REPLACE VIEW enrolled_factors AS` + enrolledFactorsBodySQL + `;`)
+	return err
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {

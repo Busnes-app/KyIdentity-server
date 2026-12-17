@@ -26,7 +26,7 @@ func TestAuthenticationEvidenceMigration(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='app'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`DROP VIEW mfa_session_access`); err != nil {
+	if _, err := s.db.Exec(`DROP VIEW mfa_session_access; DROP INDEX IF EXISTS idx_auth_codes_session_id; DROP INDEX IF EXISTS idx_issued_tokens_session_active`); err != nil {
 		t.Fatal(err)
 	}
 	// Remove precisely the new columns to reproduce an existing installation.

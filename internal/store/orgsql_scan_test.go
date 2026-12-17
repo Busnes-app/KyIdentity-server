@@ -171,6 +171,7 @@ var orgSQLAllowlist = map[string]string{
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 
 	"Store.OpaqueRecord":             "pre-org sign-in: the record of the account being proven, by its unique id",
+	"scaleIndexesSQL":                "migration: adds scale index on opaque_records(user_id) across every org",
 	"Store.CredentialVersion":        "pre-org registration: the version of the account a link or session already names, by its unique id",
 	"migrateOpaque":                  "migration: adds users.credential_version for every org",
 	"migrateOpaquePostgres":          "migration: adds users.credential_version for every org",
