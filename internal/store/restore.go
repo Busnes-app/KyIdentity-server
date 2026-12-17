@@ -98,9 +98,6 @@ func (s *Store) ApplyRestoredState(now time.Time, audit *AuditEvent) (RestoreRep
 		report, err = s.applyRestoredStateTx(tx, now, audit)
 		return err
 	})
-	if err == nil {
-		s.InvalidateOAuthClientCache()
-	}
 	return report, err
 }
 

@@ -20,7 +20,7 @@ func TestAuthenticationEvidenceMigration(t *testing.T) {
 	if err := s.CreateSession(&Session{ID: "session", UserID: user.ID, SessionTokenHash: "hash", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateOAuthClient(&OAuthClient{ID: "app", ClientName: "app", ClientType: "public", RedirectURIsJSON: "[]", AllowedScopesJSON: "[]", Enabled: true}, nil); err != nil {
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "app", ClientName: "app", ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: "[]", Enabled: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='app'`); err != nil {
@@ -76,7 +76,7 @@ func TestAuthenticationEvidenceMigration(t *testing.T) {
 		t.Fatalf("legacy token compatibility lost: %v", err)
 	}
 	now := time.Now().UTC()
-	if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: "new", CodeHash: "new", ClientID: "app", UserID: user.ID, SessionID: session.ID, ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &now}}); err != nil {
+	if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: "new", CodeHash: "new", ClientID: "app", UserID: user.ID, RedirectURI: "https://example.com/cb", SessionID: session.ID, ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &now}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(); err != nil {

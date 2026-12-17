@@ -69,6 +69,21 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 	if err != nil {
 		return nil, err
 	}
+	u := rawURL
+	if searchPath != "" {
+		u = withSearchPath(rawURL, searchPath)
+	}
+	if !readOnly {
+		free, err := pgdialect.NewUnlockedConnector(u)
+		if err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		// Atomic statements are short; a few connections keep them off the locked pool,
+		// whose connections can all be waiting for the writer lock. Also used for
+		// non-transactional CREATE/DROP INDEX CONCURRENTLY during startup.
+		s.free = openPool(free, atomicLimits)
+	}
 	if migrate {
 		if err := s.withMigrationLease(func() error {
 			if _, err := s.db.Exec(`CREATE EXTENSION IF NOT EXISTS citext`); err != nil {
@@ -82,32 +97,23 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 					return fmt.Errorf("initializing multi-tenant schema: %w", err)
 				}
 			}
-			return s.migrate()
+			if err := s.migrate(); err != nil {
+				return err
+			}
+			return s.ensurePostgresOnlineIndexes()
 		}); err != nil {
-			_ = s.db.Close()
+			_ = s.Close()
 			return nil, fmt.Errorf("schema creation failed on %s: %w", where, err)
 		}
 	} else {
 		var initialized bool
 		if err := s.db.QueryRow(`SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&initialized); err != nil || !initialized {
-			_ = s.db.Close()
+			_ = s.Close()
 			return nil, fmt.Errorf("the Postgres database at %s is not initialized (err %v)", where, err)
 		}
 	}
 	s.rdb = openPool(read, readLimits)
 	if !readOnly {
-		u := rawURL
-		if searchPath != "" {
-			u = withSearchPath(rawURL, searchPath)
-		}
-		free, err := pgdialect.NewUnlockedConnector(u)
-		if err != nil {
-			_ = s.Close()
-			return nil, err
-		}
-		// Atomic statements are short; a few connections keep them off the locked pool,
-		// whose connections can all be waiting for the writer lock.
-		s.free = openPool(free, atomicLimits)
 		probe, err := pgdialect.NewUnlockedConnector(u)
 		if err != nil {
 			_ = s.Close()
@@ -420,6 +426,10 @@ func newTestPostgresFast(rawURL, path string) (*Store, error) {
 		return nil, err
 	}
 	s.free = openPool(free, atomicLimits)
+	if err := s.ensurePostgresOnlineIndexes(); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("online index creation failed on %s: %w", pgdialect.Describe(rawURL), err)
+	}
 	probe, err := pgdialect.NewUnlockedConnector(u)
 	if err != nil {
 		_ = s.Close()

@@ -124,7 +124,7 @@ func TestAppAuthenticationFinalCodeCheck(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	past := now.Add(-time.Hour)
-	code := &AuthorizationCode{ID: "code", CodeHash: "code", ClientID: "client", UserID: u.ID, SessionID: "session", ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "totp"}}
+	code := &AuthorizationCode{ID: "code", CodeHash: "code", ClientID: "client", UserID: u.ID, RedirectURI: "https://example.com/cb", SessionID: "session", ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &now, FactorAuthenticatedAt: &now, FactorMethod: "totp"}}
 	if err := s.CreateAuthorizationCode(code); !errors.Is(err, ErrAppAuthentication) {
 		t.Fatal("stale/weaker handler decision issued code", err)
 	}

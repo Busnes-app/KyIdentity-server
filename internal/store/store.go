@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
@@ -56,9 +57,6 @@ type Store struct {
 	ipHasher    *iphash.Hasher
 	ownIPHasher bool
 	ipClosed    bool
-
-	// Short-TTL bounded cache for GetOAuthClientByID; invalidated immediately on local writes.
-	oauthClientCache oauthClientCache
 }
 
 var ErrLastActiveAdmin = errors.New("cannot remove the last active administrator")
@@ -2814,17 +2812,10 @@ func (s *Store) CreateOAuthClient(c *OAuthClient, audit *AuditEvent) error {
 		}
 		return nil
 	})
-	if err == nil {
-		s.invalidateOAuthClient(c.ID)
-	}
 	return err
 }
 
 func (s *Store) GetOAuthClientByID(id string) (*OAuthClient, error) {
-	cached, gen, ok := s.oauthClientCache.get(id)
-	if ok {
-		return cached, nil
-	}
 	query := `SELECT id, client_name, client_type, client_secret_hash, redirect_uris_json, allowed_scopes_json, launch_url, description, icon_name, enabled, created_at, post_logout_redirect_uris_json, backchannel_logout_uri, launcher_name, launcher_audience, id_token_signed_response_alg FROM oauth_clients WHERE id = ?`
 	c := &OAuthClient{}
 	var secretHash sql.NullString
@@ -2842,7 +2833,6 @@ func (s *Store) GetOAuthClientByID(id string) (*OAuthClient, error) {
 	if launchURL.Valid {
 		c.LaunchURL = launchURL.String
 	}
-	s.oauthClientCache.set(id, c, gen)
 	return c, nil
 }
 
@@ -2915,7 +2905,6 @@ func (s *Store) UpdateOAuthClientWithAudit(c *OAuthClient, revokeTokens bool, au
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.invalidateOAuthClient(c.ID)
 	return nil
 }
 
@@ -2951,7 +2940,6 @@ func (s *Store) DeleteOAuthClient(id string, audit *AuditEvent) (bool, error) {
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	s.invalidateOAuthClient(id)
 	return true, nil
 }
 
@@ -2966,6 +2954,35 @@ func revokeClientTokensTx(tx *sql.Tx, clientID string, now time.Time) error {
 	return err
 }
 
+var (
+	// ErrOAuthClientDisabled reports that an OAuth client is missing or disabled when checked
+	// inside an authorization-code or token write transaction. It wraps ErrAppAccessDenied.
+	ErrOAuthClientDisabled = fmt.Errorf("%w: invalid or disabled client", ErrAppAccessDenied)
+	// ErrInvalidRedirectURI reports that the requested redirect URI is not registered on the
+	// live OAuth client row inside the code/token write transaction. It wraps ErrAppAccessDenied.
+	ErrInvalidRedirectURI = fmt.Errorf("%w: redirect URI not registered", ErrAppAccessDenied)
+)
+
+func oauthRedirectRegistered(registeredJSON, uri string) bool {
+	if uri == "" {
+		return false
+	}
+	var registered []string
+	if err := json.Unmarshal([]byte(registeredJSON), &registered); err != nil {
+		return false
+	}
+	for _, candidate := range registered {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(uri)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
 // Authorization Codes
 func (s *Store) CreateAuthorizationCode(code *AuthorizationCode) error {
 	tx, err := s.beginSignInWrite(code.UserID)
@@ -2973,6 +2990,20 @@ func (s *Store) CreateAuthorizationCode(code *AuthorizationCode) error {
 		return err
 	}
 	defer tx.Rollback()
+	var enabled bool
+	var redirectURIsJSON string
+	if err := tx.QueryRow(`SELECT enabled, redirect_uris_json FROM oauth_clients WHERE id=?`, code.ClientID).Scan(&enabled, &redirectURIsJSON); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrOAuthClientDisabled
+		}
+		return err
+	}
+	if !enabled {
+		return ErrOAuthClientDisabled
+	}
+	if !oauthRedirectRegistered(redirectURIsJSON, code.RedirectURI) {
+		return ErrInvalidRedirectURI
+	}
 	if err = checkCodeAppAuthenticationTx(tx, code); err != nil {
 		return err
 	}
@@ -3060,7 +3091,33 @@ func (s *Store) RecordIssuedToken(t *IssuedToken) error {
 	return tx.Commit()
 }
 
-func recordIssuedTokenTx(ex execer, t *IssuedToken) error {
+func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
+	if t.ClientAuth.Checked {
+		var enabled bool
+		var clientType string
+		var secretHash sql.NullString
+		var redirectURIsJSON string
+		if err := tx.QueryRow(`SELECT enabled, client_type, client_secret_hash, redirect_uris_json FROM oauth_clients WHERE id=?`, t.ClientID).Scan(&enabled, &clientType, &secretHash, &redirectURIsJSON); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrOAuthClientDisabled
+			}
+			return err
+		}
+		if !enabled {
+			return ErrOAuthClientDisabled
+		}
+		if clientType != t.ClientAuth.ClientType {
+			return ErrAppAccessDenied
+		}
+		if clientType == "confidential" {
+			if !secretHash.Valid || secretHash.String == "" || subtle.ConstantTimeCompare([]byte(secretHash.String), []byte(t.ClientAuth.ClientSecretHash)) != 1 {
+				return ErrAppAccessDenied
+			}
+		}
+		if t.ClientAuth.RedirectURI != "" && !oauthRedirectRegistered(redirectURIsJSON, t.ClientAuth.RedirectURI) {
+			return ErrInvalidRedirectURI
+		}
+	}
 	var handoffGate string
 	if t.ClientID == "kycalendar" && t.AuthorizationCodeID != "" {
 		handoffGate = ` AND (NOT ac.keyring_handoff OR NOT ` + orgEnrollmentEnabled + ` OR EXISTS (` + calendarBrowserSQL + ` AND s.id=ac.session_id))`
@@ -3073,7 +3130,7 @@ func recordIssuedTokenTx(ex execer, t *IssuedToken) error {
  WHERE sessions.id = ? AND sessions.user_id = ? AND sessions.expires_at > ? AND users.status = 'active' AND NOT users.password_change_required AND (users.ends_at IS NULL OR users.ends_at>unixepoch()) AND EXISTS(SELECT 1 FROM mfa_session_access m WHERE m.id=sessions.id AND m.allowed) AND ` + sessionOrgSQL("sessions") + `) AND EXISTS (SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id JOIN oauth_clients c ON c.id=a.client_id WHERE e.user_id=? AND c.id=? AND c.enabled) AND (?='' OR EXISTS(SELECT 1 FROM authorization_codes ac JOIN app_registry policy ON policy.client_id=ac.client_id AND policy.id=ac.auth_app_id AND policy.auth_revision=ac.auth_policy_revision AND policy.role_revision=ac.role_revision WHERE ac.id=? AND ac.session_id=? AND ac.client_id=? AND ac.user_id=? AND ac.used_at IS NOT NULL AND ac.expires_at>? AND (ac.authentication_expires_at IS NULL OR ac.authentication_expires_at>=?)` + handoffGate + `)) AND (?='' OR EXISTS(SELECT 1 FROM app_registry policy WHERE policy.id=? AND policy.client_id=? AND policy.auth_revision=? AND policy.role_revision=?)) AND (?='' OR EXISTS(SELECT 1 FROM native_devices d WHERE d.id=? AND d.user_id=? AND d.public_key=? AND d.can_sign_on AND d.is_mfa_approver AND d.attested_level=?))`
 	t.CreatedAt = time.Now().UTC()
 	b, d := t.Policy, t.Device
-	res, err := ex.Exec(query, t.JTI, t.UserID, t.ClientID, t.ExpiresAt, t.CreatedAt, t.SessionID, t.FamilyJTI, t.SessionID, t.UserID, t.CreatedAt, t.UserID, t.ClientID, t.AuthorizationCodeID, t.AuthorizationCodeID, t.SessionID, t.ClientID, t.UserID, t.CreatedAt, t.CreatedAt, b.AppID, b.AppID, t.ClientID, b.AuthRevision, b.RoleRevision, d.ID, d.ID, d.UserID, d.PublicKey, d.AttestedLevel)
+	res, err := tx.Exec(query, t.JTI, t.UserID, t.ClientID, t.ExpiresAt, t.CreatedAt, t.SessionID, t.FamilyJTI, t.SessionID, t.UserID, t.CreatedAt, t.UserID, t.ClientID, t.AuthorizationCodeID, t.AuthorizationCodeID, t.SessionID, t.ClientID, t.UserID, t.CreatedAt, t.CreatedAt, b.AppID, b.AppID, t.ClientID, b.AuthRevision, b.RoleRevision, d.ID, d.ID, d.UserID, d.PublicKey, d.AttestedLevel)
 	if err != nil {
 		return err
 	}

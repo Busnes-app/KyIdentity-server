@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
 
@@ -530,11 +531,24 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 	if err != nil {
 		return res, err
 	}
-	defer s.db.Close()
+	u := rawURL
+	if searchPath != "" {
+		u = withSearchPath(rawURL, searchPath)
+	}
+	free, err := pgdialect.NewUnlockedConnector(u)
+	if err != nil {
+		_ = s.Close()
+		return res, err
+	}
+	s.free = openPool(free, config.PostgresPool{Open: 1, Idle: 0, Lifetime: time.Minute})
+	defer s.Close()
 	err = s.withPostgresMigrationLock(func() error {
 		var err error
 		res, err = s.importTx(src, opt, unchanged)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.ensurePostgresOnlineIndexes()
 	})
 	return res, err
 }
@@ -802,11 +816,7 @@ func (s *Store) importTx(lite *sql.DB, opt ImportOptions, unchanged func() error
 	if err := unchanged(); err != nil {
 		return res, err
 	}
-	if err := tx.Commit(); err != nil {
-		return res, err
-	}
-	s.InvalidateOAuthClientCache()
-	return res, nil
+	return res, tx.Commit()
 }
 
 // PostgresRowCounts counts the rows of every table of the Postgres database at rawURL, for

@@ -33,9 +33,5 @@ func (s *Store) SetInstallerLaunchURL(setupID, clientID, launchURL string, audit
 	if err := recordAuditTx(tx, audit); err != nil {
 		return false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	s.invalidateOAuthClient(clientID)
-	return true, nil
+	return true, tx.Commit()
 }

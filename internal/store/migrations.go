@@ -1,10 +1,15 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log"
 	"sync/atomic"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Schema versions. Version 1 is the schema migrateLegacy produces; it is recorded the
@@ -92,6 +97,34 @@ const enrolledFactorsBodySQL = `
  UNION ALL SELECT DISTINCT user_id, 2 AS bit FROM native_devices WHERE is_mfa_approver AND public_key IS NOT NULL AND public_key<>''
  UNION ALL SELECT DISTINCT user_id, 4 AS bit FROM webauthn_credentials`
 
+type pgOnlineIndex struct {
+	sinceVersion int
+	name         string
+	createSQL    string
+}
+
+// pgOnlineIndexes are built outside any transaction on PostgreSQL using
+// CREATE INDEX CONCURRENTLY so upgrades never block live authentication writes.
+var pgOnlineIndexes = []pgOnlineIndex{
+	{51, "idx_sessions_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`},
+	{51, "idx_auth_codes_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_auth_codes_expires_at ON authorization_codes(expires_at)`},
+	{51, "idx_auth_codes_session_id", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_auth_codes_session_id ON authorization_codes(session_id)`},
+	{51, "idx_issued_tokens_session_active", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_issued_tokens_session_active ON issued_tokens(session_id) WHERE revoked_at IS NULL`},
+	{51, "idx_opaque_records_user", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_opaque_records_user ON opaque_records(user_id)`},
+	{51, "idx_step_up_tokens_session", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_tokens_session ON step_up_tokens(session_id)`},
+	{51, "idx_step_up_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_tokens_expires_at ON step_up_tokens(expires_at)`},
+	{51, "idx_step_up_challenges_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_challenges_expires_at ON step_up_challenges(expires_at)`},
+	{51, "idx_mfa_challenges_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_challenges_expires_at ON mfa_challenges(expires_at)`},
+	{51, "idx_mfa_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at)`},
+	{51, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
+}
+
+var (
+	pgOnlineIndexLockTimeout  = "5s"
+	pgOnlineIndexMaxAttempts  = 5
+	pgOnlineIndexRetryBackoff = 100 * time.Millisecond
+)
+
 // migrateScaleIndexes adds indexes for expiry sweeps, session revocation and OPAQUE
 // lookups, and switches enrolled_factors to UNION ALL across its disjoint factor bits.
 func migrateScaleIndexes(tx *sql.Tx) error {
@@ -101,10 +134,178 @@ CREATE VIEW enrolled_factors AS` + enrolledFactorsBodySQL + `;`)
 	return err
 }
 
+// migrateScaleIndexesPostgres updates only the enrolled_factors view inside the migration
+// transaction; its eleven indexes are built outside any transaction via
+// ensurePostgresOnlineIndexes using CREATE INDEX CONCURRENTLY.
 func migrateScaleIndexesPostgres(tx *sql.Tx) error {
-	_, err := tx.Exec(scaleIndexesSQL + `
-CREATE OR REPLACE VIEW enrolled_factors AS` + enrolledFactorsBodySQL + `;`)
+	_, err := tx.Exec(`CREATE OR REPLACE VIEW enrolled_factors AS` + enrolledFactorsBodySQL + `;`)
 	return err
+}
+
+// ensurePostgresOnlineIndexes idempotently builds PostgreSQL indexes listed in
+// pgOnlineIndexes outside any transaction using CREATE INDEX CONCURRENTLY. It runs after
+// schema migrations commit (under the migration advisory lock), cleans up any INVALID
+// index left by a previously interrupted build, and applies a bounded lock_timeout with
+// retry/backoff so index builds never stall live authentication writes.
+func (s *Store) ensurePostgresOnlineIndexes() error {
+	if !s.postgres || s.free == nil || len(pgOnlineIndexes) == 0 {
+		return nil
+	}
+	applied := map[int]bool{}
+	rows, err := s.db.Query(`SELECT version FROM schema_migrations`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
+			return err
+		}
+		applied[v] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var applicable []pgOnlineIndex
+	for _, idx := range pgOnlineIndexes {
+		if applied[idx.sinceVersion] {
+			applicable = append(applicable, idx)
+		}
+	}
+	if len(applicable) == 0 {
+		return nil
+	}
+
+	ctx := context.Background()
+	conn, err := s.free.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquiring unlocked connection for online indexes: %w", err)
+	}
+	defer conn.Close()
+
+	// Fast path on warm startups: inspect current_schema() indexes once and skip if all
+	// applicable online indexes are already present and valid.
+	valid, err := pgIndexValidityMap(ctx, conn)
+	if err != nil {
+		return err
+	}
+	var pending []pgOnlineIndex
+	for _, idx := range applicable {
+		if isValid, exists := valid[idx.name]; !exists || !isValid {
+			pending = append(pending, idx)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '`+pgOnlineIndexLockTimeout+`'`); err != nil {
+		return fmt.Errorf("setting lock_timeout for online indexes: %w", err)
+	}
+	defer func() { _, _ = conn.ExecContext(ctx, `RESET lock_timeout`) }()
+
+	for _, idx := range pending {
+		if err := ensurePostgresOnlineIndex(ctx, conn, idx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pgIndexValidityMap(ctx context.Context, conn *sql.Conn) (map[string]bool, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT c.relname, i.indisvalid
+ FROM pg_class c
+ JOIN pg_index i ON i.indexrelid = c.oid
+ WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'i'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		var isValid bool
+		if err := rows.Scan(&name, &isValid); err != nil {
+			return nil, err
+		}
+		out[name] = isValid
+	}
+	return out, rows.Err()
+}
+
+func pgIndexStatus(ctx context.Context, conn *sql.Conn, name string) (exists, valid bool, err error) {
+	err = conn.QueryRowContext(ctx, `SELECT i.indisvalid
+ FROM pg_class c
+ JOIN pg_index i ON i.indexrelid = c.oid
+ WHERE c.relnamespace = current_schema()::regnamespace AND c.relname = ? AND c.relkind = 'i'`, name).Scan(&valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, valid, nil
+}
+
+func isPostgresOnlineIndexRetryable(err error) bool {
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) {
+		return false
+	}
+	switch pg.Code {
+	case "55P03", "40P01", "40001": // lock_not_available, deadlock_detected, serialization_failure
+		return true
+	}
+	return false
+}
+
+func ensurePostgresOnlineIndex(ctx context.Context, conn *sql.Conn, idx pgOnlineIndex) error {
+	maxAttempts := max(1, pgOnlineIndexMaxAttempts)
+	backoff := pgOnlineIndexRetryBackoff
+	if backoff <= 0 {
+		backoff = 100 * time.Millisecond
+	}
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		exists, valid, err := pgIndexStatus(ctx, conn, idx.name)
+		if err != nil {
+			return fmt.Errorf("checking online index %s: %w", idx.name, err)
+		}
+		if exists && valid {
+			return nil
+		}
+		if exists && !valid {
+			log.Printf("database: dropping invalid index %s before rebuilding concurrently", idx.name)
+			if _, err := conn.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS "`+idx.name+`"`); err != nil {
+				if isPostgresOnlineIndexRetryable(err) && attempt < maxAttempts {
+					time.Sleep(min(backoff<<(attempt-1), 2*time.Second))
+					continue
+				}
+				return fmt.Errorf("dropping invalid online index %s: %w", idx.name, err)
+			}
+		}
+		if _, err := conn.ExecContext(ctx, idx.createSQL); err != nil {
+			if isPostgresOnlineIndexRetryable(err) && attempt < maxAttempts {
+				time.Sleep(min(backoff<<(attempt-1), 2*time.Second))
+				continue
+			}
+			return fmt.Errorf("creating online index %s: %w", idx.name, err)
+		}
+		exists, valid, err = pgIndexStatus(ctx, conn, idx.name)
+		if err != nil {
+			return fmt.Errorf("verifying online index %s: %w", idx.name, err)
+		}
+		if exists && valid {
+			return nil
+		}
+		if attempt < maxAttempts {
+			time.Sleep(min(backoff<<(attempt-1), 2*time.Second))
+		}
+	}
+	return fmt.Errorf("online index %s remained invalid after %d attempts", idx.name, maxAttempts)
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {

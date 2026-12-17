@@ -606,7 +606,6 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	s.InvalidateOAuthClientCache()
 	return report, nil
 }
 

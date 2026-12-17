@@ -263,6 +263,16 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 		oauth.CodePreload{Client: client, Session: session, Policy: &policy, ExportOnly: &exportOnly},
 		clientID, session.ID, redirectURI, grantedScope, codeChallenge, codeChallengeMethod, nonce, requirements, interactionHash, store.KeyringClaim{Handoff: keyringPK != ""})
 	if err != nil {
+		if errors.Is(err, store.ErrOAuthClientDisabled) {
+			http.Error(w, `{"error":"unauthorized_client","error_description":"Client not found or disabled"}`, http.StatusUnauthorized)
+			return
+		}
+		if errors.Is(err, store.ErrInvalidRedirectURI) {
+			h.audit.Observe("oauth.authorize", user.ID, user.Username, clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "denied",
+				map[string]any{"reason": "redirect_uri_not_registered", "redirectUri": redirectURI})
+			http.Error(w, `{"error":"invalid_redirect_uri","error_description":"Redirect URI does not match a registered URI for this client"}`, http.StatusBadRequest)
+			return
+		}
 		if errors.Is(err, store.ErrAppAuthentication) || errors.Is(err, store.ErrAuthorizationInteraction) {
 			redirectError(w, r, redirectURI, state, "login_required", "Application requirements changed; restart sign-in")
 			return

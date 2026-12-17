@@ -17,25 +17,34 @@ type dbAdmission struct {
 }
 
 func newDBAdmission(maxOpen int) *dbAdmission {
-	if maxOpen == 0 {
-		return nil
-	}
-	return &dbAdmission{active: make(chan struct{}, maxOpen), waiting: make(chan struct{}, maxOpen)}
+	return newDBAdmissionWithQueue(maxOpen, maxOpen)
 }
 
-// powAdmissionLimit computes the separate /api/auth/pow admission capacity on PostgreSQL.
-// When MaxInflightRequests is unset (e.g. unit tests bounding by raw pool size), it leaves
-// one atomic connection outside the PoW queue. When MaxInflightRequests is set, it scales
-// up to half the inflight budget (capped at 64) so login bursts do not drop on /api/auth/pow.
-func powAdmissionLimit(atomicOpen, maxInflight int) int {
+func newDBAdmissionWithQueue(activeCap, waitingCap int) *dbAdmission {
+	if activeCap <= 0 {
+		return nil
+	}
+	if waitingCap < 0 {
+		waitingCap = 0
+	}
+	return &dbAdmission{active: make(chan struct{}, activeCap), waiting: make(chan struct{}, waitingCap)}
+}
+
+// powAdmissionLimits computes the separate /api/auth/pow admission capacities on PostgreSQL.
+// Active handlers are strictly capped at atomicOpen-1 (when atomicOpen >= 2) so at least one
+// atomic pool connection remains reserved for non-PoW authentication work (proof spends, MFA
+// updates, leases). Overflow PoW requests sit in a separate bounded waiting queue without
+// holding a database connection, scaling up to min(maxInflight/2, 64) when maxInflight > 0.
+func powAdmissionLimits(atomicOpen, maxInflight int) (active, waiting int) {
 	if atomicOpen <= 1 {
-		return 0
+		return 0, 0
 	}
-	limit := atomicOpen - 1
+	active = atomicOpen - 1
+	waiting = active
 	if maxInflight > 0 {
-		limit = max(limit, min(maxInflight/2, 64))
+		waiting = max(waiting, min(maxInflight/2, 64))
 	}
-	return limit
+	return active, waiting
 }
 
 func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {

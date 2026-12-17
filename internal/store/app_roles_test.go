@@ -121,7 +121,7 @@ func TestRoleChangesRevokeGrantsAndBlockStaleCodes(t *testing.T) {
 	}
 	code := func(id, client string, user *User, session string) {
 		t.Helper()
-		if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: id, CodeHash: id, ClientID: client, UserID: user.ID, SessionID: session, ExpiresAt: time.Now().UTC().Add(time.Minute)}); err != nil {
+		if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: id, CodeHash: id, ClientID: client, UserID: user.ID, RedirectURI: "https://example.com/cb", SessionID: session, ExpiresAt: time.Now().UTC().Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
 	}

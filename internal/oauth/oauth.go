@@ -291,7 +291,10 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 		}
 	}
 	if client == nil || !client.Enabled {
-		return "", errors.New("invalid or disabled client")
+		return "", store.ErrOAuthClientDisabled
+	}
+	if !e.ValidateRedirectURI(client, redirectURI) {
+		return "", store.ErrInvalidRedirectURI
 	}
 
 	// S256 PKCE for every client: a client secret does not stop an injected code (RFC 9700 2.1.1).
@@ -497,8 +500,16 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 	if exportOnly && ws != nil {
 		return nil, store.ErrAppAccessDenied
 	}
+	clientAuth := store.ClientAuthBinding{
+		Checked:     true,
+		ClientType:  client.ClientType,
+		RedirectURI: redirectURI,
+	}
+	if client.ClientType == "confidential" {
+		clientAuth.ClientSecretHash = crypto.HashSHA256(clientSecret)
+	}
 	if ws != nil && ws.OfflineWindow > 0 {
-		return e.workstationCodeTokens(authCode, user, ws, now)
+		return e.workstationCodeTokens(authCode, user, ws, clientAuth, now)
 	}
 	var family *store.RefreshFamily
 	var rawRefresh, refreshHash string
@@ -511,7 +522,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 		}
 		refreshHash = crypto.HashSHA256(rawRefresh)
 	}
-	issued := &store.IssuedToken{AuthorizationCodeID: authCode.ID, JTI: accessJTI, UserID: user.ID, ClientID: clientID, ExpiresAt: exp, SessionID: authCode.SessionID}
+	issued := &store.IssuedToken{AuthorizationCodeID: authCode.ID, JTI: accessJTI, UserID: user.ID, ClientID: clientID, ExpiresAt: exp, SessionID: authCode.SessionID, ClientAuth: clientAuth}
 	if family != nil {
 		issued.FamilyJTI = family.JTI
 	}
@@ -539,7 +550,7 @@ func (e *Engine) RequiresPassword(clientID string) (bool, error) {
 
 // workstationCodeTokens answers a spent code for a workstation app with an offline
 // window: a workstation session and refresh family, as a device-code redemption makes.
-func (e *Engine) workstationCodeTokens(code *store.AuthorizationCode, user *store.User, ws *store.WorkstationApp, now time.Time) (*TokenResponse, error) {
+func (e *Engine) workstationCodeTokens(code *store.AuthorizationCode, user *store.User, ws *store.WorkstationApp, clientAuth store.ClientAuthBinding, now time.Time) (*TokenResponse, error) {
 	sessionEnd, err := e.workstationSessionEnd(ws, user.ID, code.AuthenticationEvidence, now)
 	if err != nil {
 		return nil, err
@@ -557,7 +568,7 @@ func (e *Engine) workstationCodeTokens(code *store.AuthorizationCode, user *stor
 		return nil, err
 	}
 	sess := &store.Session{ID: uuid.NewString(), SessionTokenHash: crypto.HashSHA256("workstation:" + secret), ExpiresAt: sessionEnd}
-	access := &store.IssuedToken{JTI: uuid.NewString(), UserID: user.ID, ClientID: code.ClientID, ExpiresAt: exp}
+	access := &store.IssuedToken{JTI: uuid.NewString(), UserID: user.ID, ClientID: code.ClientID, ExpiresAt: exp, ClientAuth: clientAuth}
 	family := &store.RefreshFamily{JTI: uuid.NewString(), UserID: user.ID, ClientID: code.ClientID, Scope: code.Scope,
 		AuthenticationEvidence: code.AuthenticationEvidence,
 		Policy:                 store.AppPolicyBinding{AppID: code.AuthenticationAppID, AuthRevision: code.AuthenticationPolicyRevision, RoleRevision: code.RoleRevision},
@@ -702,7 +713,14 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 	if err != nil {
 		return nil, userID, err
 	}
-	access := &store.IssuedToken{JTI: uuid.New().String(), ExpiresAt: exp}
+	clientAuth := store.ClientAuthBinding{
+		Checked:    true,
+		ClientType: client.ClientType,
+	}
+	if client.ClientType == "confidential" {
+		clientAuth.ClientSecretHash = crypto.HashSHA256(clientSecret)
+	}
+	access := &store.IssuedToken{JTI: uuid.New().String(), ExpiresAt: exp, ClientAuth: clientAuth}
 	var family *store.RefreshFamily
 	if ws != nil {
 		window := ws.OfflineWindow
