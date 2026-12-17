@@ -573,17 +573,27 @@ func (o *OrgStore) SeenHeadsRotate(c SeenCaller, newKey []byte, verify, newVerif
 	})
 }
 
-// SeenHeadsResetKey clears the pinned record key for the session's account, as the
-// account owner does after losing the key or when a key they do not hold was pinned.
+// SeenHeadsResetKey replaces the pinned record key from the account owner's KyIdentity
+// session, as the owner does after losing the key or when a key they do not hold was
+// pinned. newKey is the owner's new record public key; verify must pass for it at the new
+// generation (proof that the caller holds it). In one transaction it:
 //
-// It spends a step-up grant for the exact operation, made within the last StepUpTTL of a
-// fresh sign-in; in a hosted (customer) org that grant must have proved a real second
-// factor (TOTP, KyAuth push or a passkey), never a password or recovery code alone. The
-// generation rises, so nothing signed before applies. Every device pin and counter is
-// deleted, whoever made it, and compaction then keeps only the newest log: the owner's
-// devices pin again under the new key. The next append pins a new key and must start a
-// new log. The audit row carries only opaque IDs.
-func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, audit *AuditEvent) error {
+//   - spends a step-up grant for the exact operation, made within the last StepUpTTL of a
+//     fresh sign-in; in a hosted (customer) org the grant must have proved a real second
+//     factor (TOTP, KyAuth push or a passkey), never a password or recovery code alone;
+//   - pins newKey at a raised generation, so the record is never unpinned and nothing
+//     signed before applies;
+//   - deletes every device pin and counter, whoever made them, and compacts;
+//   - revokes every KyDrive access and refresh token of the account, deletes its pending
+//     KyDrive codes and denies approved device codes, and queues KyDrive back-channel
+//     logout, so a stolen token dies with the reset. The owner signs in to KyDrive again.
+//
+// The next append, signed by newKey, must start a new log. The audit row carries only
+// opaque IDs.
+func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKey []byte, verify SeenVerify, audit *AuditEvent) error {
+	if len(newKey) == 0 {
+		return ErrSeenHeadsInvalid
+	}
 	return o.keyringTxAs(browserKeyringWriter, p, nil, audit, func(tx *sql.Tx, now time.Time) error {
 		res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation=?
  AND used_at IS NULL AND expires_at>? AND created_at>?`+factorGrantSQL,
@@ -591,20 +601,47 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, audit
 		if err := keyringAffected(res, err, ErrKeyringStepUp); err != nil {
 			return err
 		}
+		account, err := seenAccountTx(tx, p.UserID)
+		if err != nil {
+			return err
+		}
+		generation := account.generation + 1
+		if !verify(newKey, generation) {
+			return ErrSeenHeadsKey
+		}
 		var logs int
 		if err := tx.QueryRow(`SELECT count(*) FROM seen_head_logs WHERE user_id=?`, p.UserID).Scan(&logs); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO seen_head_accounts(user_id,record_key,key_generation,new_log_required) VALUES(?,'',1,?)
- ON CONFLICT(user_id) DO UPDATE SET record_key='',key_generation=seen_head_accounts.key_generation+1,new_log_required=excluded.new_log_required`,
-			p.UserID, logs > 0); err != nil {
+		if _, err := tx.Exec(`INSERT INTO seen_head_accounts(user_id,record_key,key_generation,new_log_required) VALUES(?,?,?,?)
+ ON CONFLICT(user_id) DO UPDATE SET record_key=excluded.record_key,key_generation=excluded.key_generation,new_log_required=excluded.new_log_required`,
+			p.UserID, base64.StdEncoding.EncodeToString(newKey), generation, logs > 0); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM seen_head_devices WHERE user_id=?`, p.UserID); err != nil {
 			return err
 		}
+		if err := revokeSeenHeadsClientTx(tx, p.UserID, now); err != nil {
+			return err
+		}
 		return compactSeenHeadsTx(tx, p.UserID, now)
 	})
+}
+
+// revokeSeenHeadsClientTx ends the account's KyDrive grants, as RevokeUserClientAccess
+// does for one app, but leaves the KyIdentity browser session that is resetting.
+func revokeSeenHeadsClientTx(tx *sql.Tx, user string, now time.Time) error {
+	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, user, seenHeadsClient); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, user, seenHeadsClient); err != nil {
+		return err
+	}
+	if err := denyApprovedDeviceCodesTx(tx, user, seenHeadsClient); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM authorization_codes WHERE user_id=? AND client_id=?`, user, seenHeadsClient)
+	return err
 }
 
 // seenHeadsResetGrantAge is api.StepUpTTL: a reset grant is at most this old.

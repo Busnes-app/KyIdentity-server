@@ -62,6 +62,7 @@ append|origin|sub|generation|log_index|sequence|previous (or -)|record
 pin|origin|sub|generation|device|counter|log_index|sequence
 unlink|origin|sub|generation|device|counter
 rotate|origin|sub|generation|old key fingerprint|new key fingerprint
+reset|origin|sub|new generation|new key fingerprint
 ```
 
 - `origin` is the issuer origin as above.
@@ -76,24 +77,30 @@ How the record key is set and changed:
 - **Rotation.** `POST /api/v1/drive/seen-heads/record-key` takes `{new_key, signature,
   new_signature}`: the old key and the new key both sign `rotate`. The generation then
   rises by one.
-- **Reset.** `DELETE /api/user/keyring/seen-heads/record-key` clears the pinned key. A
-  KyDrive token cannot reach it. It needs:
-  - a KyIdentity session on this origin;
-  - a step-up grant for exactly this operation, created within the last 5 minutes;
-  - in a hosted (customer) org, a grant that proved TOTP, KyAuth push or a passkey.
-    Password-only and recovery-code grants are refused and left unspent.
+- **Reset.** `DELETE /api/user/keyring/seen-heads/record-key` replaces the pinned key
+  with the owner's new one. A KyDrive token cannot reach it.
+  - **Body:** `{new_key, signature}`, where the new key signs `reset` at the new
+    generation over its own fingerprint, proving the caller holds it.
+  - **Authorization:** a KyIdentity session on this origin, plus a step-up grant for
+    exactly this operation, created within the last 5 minutes. In a hosted (customer)
+    org the grant must have proved TOTP, KyAuth push or a passkey; password-only and
+    recovery-code grants are refused and left unspent.
 
   The account owner uses reset when the vault key is lost, or when someone else's key was
   pinned. In one transaction, the reset:
-  - raises the generation, so nothing signed before it applies;
-  - deletes **every** device pin and counter, whoever made them;
-  - compacts down to the newest log.
+  - pins `new_key` at a raised generation, so the record is **never unpinned** and
+    nothing signed before applies;
+  - deletes every device pin and counter, whoever made them, and compacts;
+  - revokes every KyDrive access and refresh token of the account, deletes its pending
+    KyDrive authorization codes, denies approved device codes, and queues KyDrive
+    back-channel logout.
 
-  The next append pins the new key and must start a new log (`continuity: none` in the
-  spec); the owner's devices then pin again. Reset is audited as
-  `keyring.seen_heads_key_reset` with opaque IDs only: the account as actor and target,
-  and no IP, user agent or username, in the stored row or the console copy. Reset has no
-  screen yet; the KyDrive client or a later KyIdentity page calls it.
+  A stolen token therefore dies with the reset. The owner signs in to KyDrive again, and
+  the next append, signed by the new key, must start a new log (`continuity: none` in
+  the spec). Reset is audited as `keyring.seen_heads_key_reset` with opaque IDs only: the
+  account as actor and target, and no IP, user agent or username, in the stored row or
+  the console copy. Reset has no screen yet; a KyIdentity page that holds the owner's
+  vault key calls it.
 
 ### What a stolen KyDrive token can and cannot do
 
@@ -104,8 +111,10 @@ Someone who holds an account's KyDrive access token, but not its vault key, **ca
 - pin their own key on an account whose record is still **empty**, before its first
   append. While that key is pinned, they can also fill device slots and append under it.
   The owner's devices get `403 record_key_refused`. One step-up reset then removes all of
-  it: the key, every pin, and the thief's entries once the owner's first append starts a
-  new log. Records with any entry are not exposed to this.
+  it: the thief's key, every pin, and the thief's entries once the owner's first append
+  starts a new log. Records with any entry are not exposed to this. The reset pins the
+  owner's new key in the same transaction and revokes the stolen token, so there is no
+  second race to win.
 
 They **cannot**:
 

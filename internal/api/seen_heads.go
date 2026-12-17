@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -152,6 +153,7 @@ type seenHeadsRequest struct {
 //	pin|origin|sub|generation|device|counter|log_index|sequence
 //	unlink|origin|sub|generation|device|counter
 //	rotate|origin|sub|generation|old key fingerprint|new key fingerprint
+//	reset|origin|sub|new generation|new key fingerprint
 func SeenOpMessage(op, origin, sub string, generation int64, fields ...string) []byte {
 	return []byte(strings.Join(append([]string{SeenHeadsOpDomain, op, origin, sub, strconv.FormatInt(generation, 10)}, fields...), "|"))
 }
@@ -472,13 +474,42 @@ func (h *seenHeadsHandler) rotate(w http.ResponseWriter, _ *http.Request, req se
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// resetSeenHeadsKey clears the pinned record key: KyIdentity session plus step-up, on
-// this origin, never with a KyDrive token. Audited.
+// resetSeenHeadsKey pins the owner's new record key in place of the old one: KyIdentity
+// session plus step-up, on this origin, never with a KyDrive token. The body is
+// {new_key, signature}; the new key signs "reset" over its own fingerprint at the new
+// generation. The reset also revokes the account's KyDrive tokens. Audited with opaque IDs.
 func (h keyringHandler) resetSeenHeadsKey(w http.ResponseWriter, r *http.Request, a keyringAccount) {
-	if !keyringNoBody(w, r) {
+	var in struct {
+		NewKey    string `json:"new_key"`
+		Signature string `json:"signature"`
+	}
+	// A hybridsig key and signature exceed keyringJSON's 4 KiB: same rules, 16 KiB.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" || !strictJSON(body, &in) {
+		keyringInvalid(w)
 		return
+	}
+	newKey, err := base64.StdEncoding.Strict().DecodeString(in.NewKey)
+	sig, serr := base64.StdEncoding.Strict().DecodeString(in.Signature)
+	if err != nil || serr != nil || len(newKey) == 0 || len(sig) == 0 {
+		keyringInvalid(w)
+		return
+	}
+	verify := func(key []byte, generation int64) bool {
+		pub, err := hybridsig.ParsePublicKey(key)
+		if err != nil {
+			return false
+		}
+		msg := SeenOpMessage("reset", seenHeadsOrigin(h.s.cfg.IssuerURL), a.login.UserID, generation, hexSHA256(key))
+		return pub.Verify(SeenHeadsOpDomain, msg, sig) == nil
 	}
 	// Opaque IDs only: no IP, user agent or username, in the row or the console copy.
 	p := h.s.audit.Prepare("keyring.seen_heads_key_reset", a.login.UserID, "", a.login.UserID, "keyring", "", "", "success", nil)
-	keyringWritten(w, p, a.org.SeenHeadsResetKey(a.login, a.grant, p.Row))
+	err = a.org.SeenHeadsResetKey(a.login, a.grant, newKey, verify, p.Row)
+	switch {
+	case errors.Is(err, store.ErrSeenHeadsKey), errors.Is(err, store.ErrSeenHeadsInvalid):
+		keyringInvalid(w)
+	default:
+		keyringWritten(w, p, err)
+	}
 }

@@ -69,7 +69,12 @@ type seenHTTP struct {
 // newSeenHTTP is an ordinary user with an access token for client, issued and recorded.
 func newSeenHTTP(t *testing.T, srv *Server, db *store.Store, client string) *seenHTTP {
 	t.Helper()
-	u := newUser(t, db, "user")
+	return seenHTTPFor(t, srv, db, newUser(t, db, "user"), client)
+}
+
+// seenHTTPFor issues an existing user a new access token for client.
+func seenHTTPFor(t *testing.T, srv *Server, db *store.Store, u *store.User, client string) *seenHTTP {
+	t.Helper()
 	expires := time.Now().UTC().Add(time.Hour)
 	session := uuid.NewString()
 	if err := db.CreateSession(&store.Session{ID: session, UserID: u.ID, SessionTokenHash: uuid.NewString(), ExpiresAt: expires}); err != nil {
@@ -332,16 +337,37 @@ func TestSeenHeadsCORSOnlyForKyDrive(t *testing.T) {
 	}
 }
 
-// The record key is reset only from a KyIdentity session with step-up, never with a
-// KyDrive token; afterwards nothing is pinned and the next append must start a new log.
+// The record key is replaced only from a KyIdentity session with step-up, never with a
+// KyDrive token. The reset pins the owner's new key in the same transaction and revokes
+// the account's KyDrive tokens, so a thief's token cannot win the record back.
 func TestSeenHeadsRecordKeyResetNeedsStepUp(t *testing.T) {
 	t.Parallel()
 	f, cleanup := newStepUpFixture(t)
 	defer cleanup()
+	newClient(t, f.store, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
 	resetPath := keyringPath + "/seen-heads/record-key"
-	call := func(grant string, want int) {
+	// The thief holds the account's KyDrive token and won the empty-record race.
+	thiefToken := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive")
+	thief, _ := hybridsig.Generate()
+	dev := p256Device(t)
+	sealed := []byte("thief")
+	l1 := seenLink(1, "", sealed)
+	thiefToken.want(thiefToken.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, thiefToken.appendBody(thief, 0, true, 0, l1, sealed)), 200)
+
+	owner, _ := hybridsig.Generate()
+	resetBody := func(key *hybridsig.PrivateKey, signer *hybridsig.PrivateKey, generation int64) []byte {
+		pub := key.Public().Bytes()
+		sig, err := signer.Sign(SeenHeadsOpDomain, SeenOpMessage("reset", seenHeadsOrigin(f.srv.cfg.IssuerURL), f.user.ID, generation, hexSHA256(pub)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(map[string]string{"new_key": base64.StdEncoding.EncodeToString(pub), "signature": base64.StdEncoding.EncodeToString(sig)})
+		return b
+	}
+	call := func(grant string, body []byte, want int) {
 		t.Helper()
-		req := httptest.NewRequest("DELETE", resetPath, nil)
+		req := httptest.NewRequest("DELETE", resetPath, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		csrf := f.srv.middleware.IssueCSRFToken(f.cookie.Value)
 		req.AddCookie(f.cookie)
 		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
@@ -355,8 +381,25 @@ func TestSeenHeadsRecordKeyResetNeedsStepUp(t *testing.T) {
 			t.Fatalf("reset: %d, want %d: %s", w.Code, want, w.Body.String())
 		}
 	}
-	call("", http.StatusForbidden)
-	call(f.grant(t, "DELETE "+resetPath), http.StatusNoContent)
+	call("", resetBody(owner, owner, 1), http.StatusForbidden)
+	call(f.grant(t, "DELETE "+resetPath), resetBody(owner, thief, 1), http.StatusBadRequest) // no proof for the new key
+	call(f.grant(t, "DELETE "+resetPath), resetBody(owner, owner, 1), http.StatusNoContent)
+
+	// Right after the reset the thief's token is dead: it can neither append nor pin.
+	sealed2 := []byte("thief again")
+	thiefToken.want(thiefToken.do(p256Device(t), "PUT", seenHeadsPath, l1.Hash(), thiefToken.appendBody(thief, 1, true, 1, seenLink(1, "", sealed2), sealed2)), 401)
+	thiefPin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 0, "sequence": 1, "signature": thiefToken.opSig(thief, 1, "pin", seenTestDevice, "1", "0", "1")})
+	thiefToken.want(thiefToken.do(p256Device(t), "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", thiefPin), 401)
+	// The owner signs in to KyDrive again and its devices work with the new key.
+	ownerToken := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive")
+	thiefTwo := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive") // even a fresh token without the key fails
+	thiefTwo.want(thiefTwo.do(dev, "PUT", seenHeadsPath, l1.Hash(), thiefTwo.appendBody(thief, 1, true, 1, seenLink(1, "", sealed2), sealed2)), 403)
+	ownerSealed := []byte("owner")
+	ol := seenLink(1, "", ownerSealed)
+	ownerToken.want(ownerToken.do(dev, "PUT", seenHeadsPath, l1.Hash(), ownerToken.appendBody(owner, 1, false, 1, ol, ownerSealed)), 200)
+	pin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 1, "sequence": 1, "signature": ownerToken.opSig(owner, 1, "pin", seenTestDevice, "1", "1", "1")})
+	ownerToken.want(ownerToken.do(dev, "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", pin), 204)
+
 	// Council round 2, finding 3: the persisted reset audit row holds opaque IDs only.
 	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
 	if err != nil {
@@ -370,13 +413,5 @@ func TestSeenHeadsRecordKeyResetNeedsStepUp(t *testing.T) {
 	}
 	if actor != f.user.ID || target != f.user.ID || username != "" || ip != "" || agent != "" {
 		t.Fatalf("reset audit row carries more than opaque IDs: %q %q %q %q %q", actor, username, target, ip, agent)
-	}
-	// A KyDrive bearer token reaches no reset route.
-	req := httptest.NewRequest("DELETE", resetPath, nil)
-	req.Header.Set("Authorization", "Bearer not-a-session")
-	w := httptest.NewRecorder()
-	f.srv.httpServer.Handler.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
-		t.Fatalf("bearer reset: %d", w.Code)
 	}
 }

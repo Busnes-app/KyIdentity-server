@@ -56,6 +56,21 @@ func seenTestAccount(t *testing.T, s *Store) seenFixture {
 	return seenFixture{s: s, user: u, org: s.DefaultOrg(), jti: jti, t: t}
 }
 
+// withNewToken is the account signing in to KyDrive again: a new session and token.
+func (f seenFixture) withNewToken() seenFixture {
+	f.t.Helper()
+	far := time.Now().UTC().Add(400 * 24 * time.Hour)
+	session := uuid.NewString()
+	if err := f.s.CreateSession(&Session{ID: session, UserID: f.user.ID, SessionTokenHash: uuid.NewString(), ExpiresAt: far}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.jti = uuid.NewString()
+	if err := f.s.RecordIssuedToken(&IssuedToken{JTI: f.jti, UserID: f.user.ID, ClientID: seenHeadsClient, SessionID: session, ExpiresAt: far}); err != nil {
+		f.t.Fatal(err)
+	}
+	return f
+}
+
 func (f seenFixture) caller() SeenCaller {
 	return SeenCaller{UserID: f.user.ID, Client: seenHeadsClient, JTI: f.jti}
 }
@@ -253,25 +268,44 @@ func TestSeenHeadsResetAndRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := KeyringSession{UserID: f.user.ID, SessionID: session}
-	if err := f.org.SeenHeadsResetKey(p, KeyringGrant{Hash: "none", Operation: "reset"}, nil); !errors.Is(err, ErrKeyringStepUp) {
+	if err := f.org.SeenHeadsResetKey(p, KeyringGrant{Hash: "none", Operation: "reset"}, accountKey, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) {
 		t.Fatalf("reset without step-up: %v", err)
 	}
+	// The new key must sign its own reset (proof the owner holds it); a failed proof
+	// changes nothing and leaves the grant unspent.
 	grant := keyringTestGrant(t, f.s, p, "reset")
-	if err := f.org.SeenHeadsResetKey(p, grant, nil); err != nil {
+	if err := f.org.SeenHeadsResetKey(p, grant, accountKey, signedBy(thiefKey), nil); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("reset without the new key's proof: %v", err)
+	}
+	if err := f.org.SeenHeadsResetKey(p, grant, accountKey, signedBy(accountKey), nil); err != nil {
 		t.Fatal(err)
 	}
-	// After the reset the append must start a new log; the owner's key is then pinned.
-	if _, _, err := f.appendOne(0, accountKey, accountKey, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
-		t.Fatalf("append into the old log after a reset: %v", err)
+	// Council round 3: the record is never unpinned, and the thief's token died with the
+	// reset. Racing straight after it, the thief can neither append a new log nor pin.
+	if _, _, err := f.appendOne(1, thiefKey, thiefKey, now); !errors.Is(err, ErrSeenHeadsDenied) {
+		t.Fatalf("thief append right after reset: %v", err)
+	}
+	if err := f.org.SeenHeadsPin(f.caller(), dev(99), 1, 0, 1, signedBy(thiefKey), now); !errors.Is(err, ErrSeenHeadsDenied) {
+		t.Fatalf("thief pin right after reset: %v", err)
+	}
+	// Even a thief holding a fresh token cannot sign under the owner's pinned key.
+	thiefNew := f.withNewToken()
+	if _, _, err := thiefNew.appendOne(1, thiefKey, thiefKey, now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("thief append with a fresh token after reset: %v", err)
 	}
 	var devices int
 	if err := f.s.db.QueryRow(`SELECT count(*) FROM seen_head_devices WHERE user_id=?`, f.user.ID).Scan(&devices); err != nil || devices != 0 {
 		t.Fatalf("reset kept %d device rows (%v)", devices, err)
 	}
-	if _, _, err := f.appendOne(1, accountKey, accountKey, now); err != nil {
+	// The owner signs in to KyDrive again; its devices work with the new key. The next
+	// append must start a new log.
+	f = f.withNewToken()
+	if _, _, err := f.appendOne(0, accountKey, nil, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		t.Fatalf("append into the old log after a reset: %v", err)
+	}
+	if _, _, err := f.appendOne(1, accountKey, nil, now); err != nil {
 		t.Fatal(err)
 	}
-	// The thief's log is released, and the owner's devices pin again, slot 0 included.
 	if f.entries(0) != 0 {
 		t.Fatal("the thief's log survived the reset and the owner's first append")
 	}
@@ -491,16 +525,16 @@ func TestSeenHeadsHostedResetNeedsARealFactor(t *testing.T) {
 	}
 	for _, factor := range []string{"", "password", "recovery"} {
 		g := grant(factor, 0)
-		if err := o.SeenHeadsResetKey(p, g, nil); !errors.Is(err, ErrKeyringStepUp) || !unspent(g) {
+		if err := o.SeenHeadsResetKey(p, g, accountKey, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) || !unspent(g) {
 			t.Fatalf("hosted reset with a %q grant: %v", factor, err)
 		}
 	}
 	stale := grant("totp", 6*time.Minute)
-	if err := o.SeenHeadsResetKey(p, stale, nil); !errors.Is(err, ErrKeyringStepUp) {
+	if err := o.SeenHeadsResetKey(p, stale, accountKey, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) {
 		t.Fatalf("hosted reset with a stale grant: %v", err)
 	}
 	for _, factor := range []string{"totp", "push", "webauthn"} {
-		if err := o.SeenHeadsResetKey(p, grant(factor, 0), nil); err != nil {
+		if err := o.SeenHeadsResetKey(p, grant(factor, 0), accountKey, signedBy(accountKey), nil); err != nil {
 			t.Fatalf("hosted reset with a %s grant: %v", factor, err)
 		}
 	}
