@@ -96,10 +96,10 @@ type Config struct {
 	// DefaultMaxInflightRequests(PostgresPools.MaxOpen) when loaded via Load().
 	MaxInflightRequests int
 	DataDir             string
-	SecretKey     []byte
-	EncryptionKey []byte
-	RSAKeyPath    string
-	MLDSAKeyPath  string
+	SecretKey           []byte
+	EncryptionKey       []byte
+	RSAKeyPath          string
+	MLDSAKeyPath        string
 	// VAPIDKeyPath is the UnifiedPush VAPID private key. VAPIDKeyMounted is set when the
 	// operator named the path (a mounted Secret) rather than leaving it in the data directory.
 	VAPIDKeyPath    string

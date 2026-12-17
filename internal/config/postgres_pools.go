@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	pgMaxOpen     = "KYIDENTITY_DB_MAX_OPEN_CONNS"
-	pgAtomicOpen  = "KYIDENTITY_DB_ATOMIC_OPEN_CONNS"
-	pgReadOpen    = "KYIDENTITY_DB_READ_OPEN_CONNS"
-	pgMaxIdle     = "KYIDENTITY_DB_MAX_IDLE_CONNS"
+	pgMaxOpen           = "KYIDENTITY_DB_MAX_OPEN_CONNS"
+	pgAtomicOpen        = "KYIDENTITY_DB_ATOMIC_OPEN_CONNS"
+	pgReadOpen          = "KYIDENTITY_DB_READ_OPEN_CONNS"
+	pgMaxIdle           = "KYIDENTITY_DB_MAX_IDLE_CONNS"
 	pgMaxLifetime       = "KYIDENTITY_DB_CONN_MAX_LIFETIME"
 	pgMaxIdleTime       = "KYIDENTITY_DB_CONN_MAX_IDLE_TIME"
 	envMaxInflight      = "KYIDENTITY_MAX_INFLIGHT_REQUESTS"
