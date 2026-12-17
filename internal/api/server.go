@@ -94,6 +94,10 @@ func NewServer(
 		mfaEngine.SetPushBudget(mm.pushBudget)
 	}
 
+	admissionLimit := cfg.MaxInflightRequests
+	if admissionLimit == 0 {
+		admissionLimit = cfg.PostgresPools.MaxOpen
+	}
 	srv := &Server{
 		cfg:         cfg,
 		store:       s,
@@ -105,7 +109,7 @@ func NewServer(
 		middleware:  mm,
 		staticFS:    staticFS,
 		work:        newBackupWork(),
-		admission:   newDBAdmission(cfg.PostgresPools.MaxOpen),
+		admission:   newDBAdmission(admissionLimit),
 		hosted:      config.HostedBuild,
 	}
 

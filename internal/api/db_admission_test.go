@@ -320,3 +320,14 @@ func TestPoWAdmissionDoesNotConsumeTheGeneralQueue(t *testing.T) {
 		t.Fatalf("full PoW queue denied a general request: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestDBAdmissionUsesMaxInflightRequests(t *testing.T) {
+	srv, _, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
+		c.PostgresPools.MaxOpen = 10
+		c.MaxInflightRequests = 48
+	})
+	defer cleanup()
+	if srv.admission == nil || cap(srv.admission.active) != 48 || cap(srv.admission.waiting) != 48 {
+		t.Fatalf("admission capacities = active:%d waiting:%d, want 48/48", cap(srv.admission.active), cap(srv.admission.waiting))
+	}
+}
