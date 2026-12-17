@@ -154,7 +154,7 @@ jobs:
             packages: ./internal/oauth/... ./internal/mfa/... ./internal/sync/... ./internal/backup/... ./cmd/...
     services:
       postgres:
-        image: postgres:18.7-trixie@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
+        image: mirror.gcr.io/library/postgres:18.7-trixie@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
@@ -289,6 +289,18 @@ jobs:
           go-version-file: go.mod
       # e2e-win11-domain.sh is a manual release check (docs/ACTIVE-DIRECTORY.md); CI only lints it.
       - run: shellcheck -x scripts/e2e-samba-ad.sh scripts/e2e-samba-ad-kyidentity.sh scripts/e2e-win11-domain.sh
+      # Docker Hub refuses GitHub-hosted runners intermittently, so dockerd pulls its
+      # images (docker build FROM lines, docker run, Compose) through Google's mirror,
+      # which falls back to Docker Hub. dockerd reloads registry-mirrors on SIGHUP, so
+      # running service containers stay up.
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: |
+          f=/etc/docker/daemon.json
+          sudo sh -c "[ -s $f ] && cat $f || echo '{}'" | jq '."registry-mirrors" = ["https://mirror.gcr.io"]' > "$RUNNER_TEMP/daemon.json"
+          sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$f"
+          sudo kill -HUP "$(pidof dockerd)"
+          for _ in $(seq 10); do docker info --format '{{.RegistryConfig.Mirrors}}' | grep -qF mirror.gcr.io && exit 0; sleep 1; done
+          echo "dockerd did not load the registry mirror" >&2; exit 1
       - run: scripts/e2e-samba-ad-kyidentity.sh
 
   docker:
@@ -297,6 +309,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Docker Hub refuses GitHub-hosted runners intermittently, so dockerd pulls its
+      # images (docker build FROM lines, docker run, Compose) through Google's mirror,
+      # which falls back to Docker Hub. dockerd reloads registry-mirrors on SIGHUP, so
+      # running service containers stay up.
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: |
+          f=/etc/docker/daemon.json
+          sudo sh -c "[ -s $f ] && cat $f || echo '{}'" | jq '."registry-mirrors" = ["https://mirror.gcr.io"]' > "$RUNNER_TEMP/daemon.json"
+          sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$f"
+          sudo kill -HUP "$(pidof dockerd)"
+          for _ in $(seq 10); do docker info --format '{{.RegistryConfig.Mirrors}}' | grep -qF mirror.gcr.io && exit 0; sleep 1; done
+          echo "dockerd did not load the registry mirror" >&2; exit 1
       - run: docker build -t kyidentity-ci .
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
