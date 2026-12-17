@@ -112,7 +112,7 @@ describe('keyring handoff completion failures', () => {
   });
 
   it('every key page shows the unverified-code notice', () => {
-    expect(renderToStaticMarkup(CodeNotVerified())).toBe('<p class="alert-box" role="note">Code not verified: you&#x27;re trusting Ky&#x27;s server for this page.</p>');
+    expect(renderToStaticMarkup(CodeNotVerified())).toBe('<p class="ky-code-notice" role="note">Code not verified: you&#x27;re trusting Ky&#x27;s server for this page.</p>');
   });
 
   it('renders native tap-to-continue, 55s fallback anchor, expired timeout, and native restart anchor', () => {
