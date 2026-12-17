@@ -477,7 +477,9 @@ statement pools. They require a PostgreSQL URL. Leave them unset to keep the def
 |---|---|---|
 | `KYIDENTITY_DB_MAX_OPEN_CONNS` | Total open connections, including idle ones. Minimum 4: two writer connections for startup migrations, one read and one for atomic statements. | Visible CPUs plus 4 each for writer and read; 8 for atomic statements. |
 | `KYIDENTITY_DB_ATOMIC_OPEN_CONNS` | Atomic share of an explicit open budget, from 1 to the total minus 3. Does not raise the total. | One fifth of an explicit budget, at least 1. |
-| `KYIDENTITY_DB_MAX_IDLE_CONNS` | Total idle connections the pools may retain, from 0 to the effective open limit. 0 closes connections on return. | Up to 4 per pool, not exceeding its open limit. |
+| `KYIDENTITY_DB_READ_OPEN_CONNS` | Read-pool share of an explicit open budget, from 1 to the remaining budget minus 2 (reserving two writer connections). Does not raise the total. | Half of the non-atomic budget (rounded down). |
+| `KYIDENTITY_DB_MAX_IDLE_CONNS` | Total idle connections the pools may retain, from 0 to the effective open limit, split proportionally to each pool's open limit. 0 closes connections on return. | Each pool's open limit when `KYIDENTITY_DB_MAX_OPEN_CONNS` is set; otherwise 4 per pool. |
+| `KYIDENTITY_MAX_INFLIGHT_REQUESTS` | Maximum concurrent DB-backed HTTP requests admitted before queueing/503, decoupled from the SQL pool size. | `max(KYIDENTITY_DB_MAX_OPEN_CONNS * 4, 48)` when an open budget is set; unlimited otherwise. |
 | `KYIDENTITY_DB_CONN_MAX_LIFETIME` | Maximum reuse lifetime per connection. Use a Go duration such as `5m`, or `0` for no lifetime limit. | `5m`. |
 | `KYIDENTITY_DB_CONN_MAX_IDLE_TIME` | Maximum time a connection may be kept idle. Use a Go duration such as `1m`, or `0` for no idle-time limit. | `0`. |
 
@@ -490,8 +492,8 @@ clients sharing that pool. For example, three replicas against 18 available slot
 or other client takes a slot. Otherwise leave headroom or roll without overlap. An idle
 application connection can still occupy a PgBouncer server slot in session mode.
 
-With an open budget set, the public and platform listeners share one admission queue. Up
-to the open budget can run and as many again can wait for up to one second. A full queue
+With an open budget or `KYIDENTITY_MAX_INFLIGHT_REQUESTS` set, the public and platform listeners share one admission queue. Up
+to the in-flight limit can run and as many again can wait for up to one second. A full queue
 or an expired wait returns JSON `503 database_busy` with `Retry-After: 1`, before the
 handler runs. The health probes keep their existing checks outside the queue. A request
 admitted before a timeout may still take effect; the existing request deadlines and retry
