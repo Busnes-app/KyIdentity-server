@@ -305,7 +305,7 @@ func (o *OrgStore) EndKeyringTransfer(p KeyringSession, id, deviceHash string, a
 // expiry and creation-ledger rows older than an hour. It never deletes a live transfer.
 func (s *Store) DeleteExpiredKeyringTransfers() error {
 	now := time.Now().UTC()
-	rows, err := s.db.Query(`SELECT DISTINCT org_id,user_id FROM keyring_transfers WHERE `+keyringTransferLive+` AND expires_at<=?`, now.Unix())
+	rows, err := s.rdb.Query(`SELECT DISTINCT org_id,user_id FROM keyring_transfers WHERE `+keyringTransferLive+` AND expires_at<=?`, now.Unix())
 	pairs, err := scanIDPairs(rows, err)
 	if err != nil {
 		return err
@@ -314,9 +314,15 @@ func (s *Store) DeleteExpiredKeyringTransfers() error {
 	for _, p := range pairs {
 		errs = append(errs, s.expireKeyringTransfers(p.a, p.b, now))
 	}
-	if _, err := s.db.Exec(`DELETE FROM keyring_transfers WHERE state IN ('denied','cancelled','expired') AND expires_at<=?`, now.Unix()); err != nil {
+	if err := s.deleteExpiredBatched(
+		`DELETE FROM keyring_transfers WHERE state IN ('denied','cancelled','expired') AND expires_at<=?`,
+		`DELETE FROM keyring_transfers WHERE ctid IN (SELECT ctid FROM keyring_transfers WHERE state IN ('denied','cancelled','expired') AND expires_at<=? LIMIT 1000)`,
+		now.Unix()); err != nil {
 		errs = append(errs, err)
 	}
-	_, err = s.db.Exec(`DELETE FROM keyring_transfer_ledger WHERE created_at<=?`, now.Add(-time.Hour).Unix())
+	err = s.deleteExpiredBatched(
+		`DELETE FROM keyring_transfer_ledger WHERE created_at<=?`,
+		`DELETE FROM keyring_transfer_ledger WHERE ctid IN (SELECT ctid FROM keyring_transfer_ledger WHERE created_at<=? LIMIT 1000)`,
+		now.Add(-time.Hour).Unix())
 	return errors.Join(append(errs, err)...)
 }

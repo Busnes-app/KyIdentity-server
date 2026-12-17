@@ -119,3 +119,27 @@ func workerScope(caller pgdialect.LockCaller, worker string) context.Context {
 // alertScope covers every writer of alerts, alert_queue and alert_deliveries except the
 // global ones (settings, acknowledgment, erasure, retention, restore), which exclude it.
 var alertScope = workerScope(pgdialect.LockAlerts, "alerts")
+
+// sweepBatchLimit bounds each PostgreSQL expired-row delete so housekeeping runs on
+// s.atomicDB() without taking a global writer lock or holding long row locks.
+const sweepBatchLimit = 1000
+
+// deleteExpiredBatched deletes expired rows on s.atomicDB() without acquiring the writer
+// lock. On SQLite it executes sqliteQuery once; on PostgreSQL it repeats pgQuery (which
+// must bound each batch to LIMIT 1000 via ctid) until fewer than sweepBatchLimit rows match.
+func (s *Store) deleteExpiredBatched(sqliteQuery, pgQuery string, args ...any) error {
+	if !s.postgres {
+		_, err := s.atomicDB().Exec(sqliteQuery, args...)
+		return err
+	}
+	for {
+		res, err := s.atomicDB().Exec(pgQuery, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n < sweepBatchLimit {
+			return err
+		}
+	}
+}
