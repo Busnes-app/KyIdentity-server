@@ -92,5 +92,9 @@ func (s *Store) setInstallerLauncher(setupID, clientID, column, value, adminRole
 	if err := recordAuditTx(tx, audit); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	s.invalidateOAuthClient(clientID)
+	return true, nil
 }

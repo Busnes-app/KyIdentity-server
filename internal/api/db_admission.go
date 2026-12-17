@@ -23,6 +23,21 @@ func newDBAdmission(maxOpen int) *dbAdmission {
 	return &dbAdmission{active: make(chan struct{}, maxOpen), waiting: make(chan struct{}, maxOpen)}
 }
 
+// powAdmissionLimit computes the separate /api/auth/pow admission capacity on PostgreSQL.
+// When MaxInflightRequests is unset (e.g. unit tests bounding by raw pool size), it leaves
+// one atomic connection outside the PoW queue. When MaxInflightRequests is set, it scales
+// up to half the inflight budget (capped at 64) so login bursts do not drop on /api/auth/pow.
+func powAdmissionLimit(atomicOpen, maxInflight int) int {
+	if atomicOpen <= 1 {
+		return 0
+	}
+	limit := atomicOpen - 1
+	if maxInflight > 0 {
+		limit = max(limit, min(maxInflight/2, 64))
+	}
+	return limit
+}
+
 func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {
 	if a == nil {
 		return next

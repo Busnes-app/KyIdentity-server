@@ -129,6 +129,7 @@ func (f *refreshFixture) exec(query string, args ...any) {
 	if _, err := f.raw.Exec(query, args...); err != nil {
 		f.t.Fatal(err)
 	}
+	f.db.InvalidateOAuthClientCache()
 }
 
 func TestRefreshRotatesAndReuseRevokesFamily(t *testing.T) {

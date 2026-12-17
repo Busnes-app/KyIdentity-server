@@ -56,6 +56,9 @@ type Store struct {
 	ipHasher    *iphash.Hasher
 	ownIPHasher bool
 	ipClosed    bool
+
+	// Short-TTL bounded cache for GetOAuthClientByID; invalidated immediately on local writes.
+	oauthClientCache oauthClientCache
 }
 
 var ErrLastActiveAdmin = errors.New("cannot remove the last active administrator")
@@ -2793,7 +2796,7 @@ func (s *Store) CreateOAuthClient(c *OAuthClient, audit *AuditEvent) error {
 	if c.PostLogoutRedirectURIsJSON == "" {
 		c.PostLogoutRedirectURIsJSON = "[]"
 	}
-	return s.auditedTx(audit, func(tx *sql.Tx) error {
+	err := s.auditedTx(audit, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(query, c.ID, c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.CreatedAt, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg); err != nil {
 			return err
 		}
@@ -2811,9 +2814,17 @@ func (s *Store) CreateOAuthClient(c *OAuthClient, audit *AuditEvent) error {
 		}
 		return nil
 	})
+	if err == nil {
+		s.invalidateOAuthClient(c.ID)
+	}
+	return err
 }
 
 func (s *Store) GetOAuthClientByID(id string) (*OAuthClient, error) {
+	cached, gen, ok := s.oauthClientCache.get(id)
+	if ok {
+		return cached, nil
+	}
 	query := `SELECT id, client_name, client_type, client_secret_hash, redirect_uris_json, allowed_scopes_json, launch_url, description, icon_name, enabled, created_at, post_logout_redirect_uris_json, backchannel_logout_uri, launcher_name, launcher_audience, id_token_signed_response_alg FROM oauth_clients WHERE id = ?`
 	c := &OAuthClient{}
 	var secretHash sql.NullString
@@ -2822,13 +2833,17 @@ func (s *Store) GetOAuthClientByID(id string) (*OAuthClient, error) {
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	if secretHash.Valid {
 		c.ClientSecretHash = secretHash.String
 	}
 	if launchURL.Valid {
 		c.LaunchURL = launchURL.String
 	}
-	return c, err
+	s.oauthClientCache.set(id, c, gen)
+	return c, nil
 }
 
 func (s *Store) ListOAuthClients() ([]OAuthClient, error) {
@@ -2897,7 +2912,11 @@ func (s *Store) UpdateOAuthClientWithAudit(c *OAuthClient, revokeTokens bool, au
 	if err := recordAuditTx(tx, audit); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateOAuthClient(c.ID)
+	return nil
 }
 
 // DeleteOAuthClient removes a client, revokes every token it issued, and records the
@@ -2929,7 +2948,11 @@ func (s *Store) DeleteOAuthClient(id string, audit *AuditEvent) (bool, error) {
 	if err := recordAuditTx(tx, audit); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	s.invalidateOAuthClient(id)
+	return true, nil
 }
 
 func revokeClientTokensTx(tx *sql.Tx, clientID string, now time.Time) error {

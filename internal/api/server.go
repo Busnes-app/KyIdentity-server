@@ -155,9 +155,10 @@ func NewServer(
 		srv.pow.SetSprayThreshold(spray)
 	}
 	// A challenge fetch only spends its limiter's atomic statement. Leave one atomic
-	// connection outside that queue for requests that spend proof or consume a handle.
-	if s.Postgres() && cfg.PostgresPools.AtomicOpen > 1 {
-		srv.powAdmission = newDBAdmission(cfg.PostgresPools.AtomicOpen - 1)
+	// connection outside that queue when bounded by the raw pool, and scale with
+	// MaxInflightRequests in production so login bursts do not drop on /api/auth/pow.
+	if s.Postgres() {
+		srv.powAdmission = newDBAdmission(powAdmissionLimit(cfg.PostgresPools.AtomicOpen, cfg.MaxInflightRequests))
 	}
 	mux := srv.routes()
 	srv.mux = mux

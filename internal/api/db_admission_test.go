@@ -331,3 +331,40 @@ func TestDBAdmissionUsesMaxInflightRequests(t *testing.T) {
 		t.Fatalf("admission capacities = active:%d waiting:%d, want 48/48", cap(srv.admission.active), cap(srv.admission.waiting))
 	}
 }
+
+func TestPoWAdmissionScalesWithMaxInflightRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		atomicOpen  int
+		maxInflight int
+		want        int
+	}{
+		{"atomic disabled", 0, 128, 0},
+		{"atomic one", 1, 128, 0},
+		{"raw pool fallback", 4, 0, 3},
+		{"production 128", 8, 128, 64},
+		{"production 48", 4, 48, 24},
+		{"capped at 64", 8, 256, 64},
+		{"never shrinks below atomic-1", 80, 128, 79},
+		{"small inflight floor", 4, 1, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := powAdmissionLimit(tc.atomicOpen, tc.maxInflight); got != tc.want {
+				t.Fatalf("powAdmissionLimit(%d, %d) = %d, want %d", tc.atomicOpen, tc.maxInflight, got, tc.want)
+			}
+		})
+	}
+
+	if !store.OnPostgresTest() {
+		return
+	}
+	f := newPoWFixture(t, func(c *config.Config) {
+		c.Replicated = true
+		c.PostgresPools.MaxOpen, c.PostgresPools.AtomicOpen = 24, 8
+		c.MaxInflightRequests = 128
+	})
+	if f.srv.powAdmission == nil || cap(f.srv.powAdmission.active) != 64 || cap(f.srv.powAdmission.waiting) != 64 {
+		t.Fatalf("powAdmission capacities = active:%d waiting:%d, want 64/64",
+			cap(f.srv.powAdmission.active), cap(f.srv.powAdmission.waiting))
+	}
+}

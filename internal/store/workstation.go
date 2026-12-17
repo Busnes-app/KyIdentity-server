@@ -227,7 +227,7 @@ func (s *Store) workstationGroups(w *WorkstationApp) error {
 func (s *Store) CreateWorkstationApp(c *OAuthClient, audit *AuditEvent) error {
 	c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.PostLogoutRedirectURIsJSON = "public", "", "[]", "[]"
 	c.AllowedScopesJSON, c.Enabled, c.CreatedAt = `["openid","profile","email"]`, true, time.Now().UTC()
-	return s.auditedTx(audit, func(tx *sql.Tx) error {
+	err := s.auditedTx(audit, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO oauth_clients (id, client_name, client_type, client_secret_hash, redirect_uris_json, allowed_scopes_json, enabled, created_at, post_logout_redirect_uris_json, backchannel_logout_uri, description, icon_name) VALUES (?,?,?,?,?,?,?,?,?,'','','')`,
 			c.ID, c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.Enabled, c.CreatedAt, c.PostLogoutRedirectURIsJSON); err != nil {
 			return err
@@ -238,6 +238,10 @@ func (s *Store) CreateWorkstationApp(c *OAuthClient, audit *AuditEvent) error {
 		_, err := tx.Exec(`INSERT INTO workstation_apps(client_id) VALUES(?)`, c.ID)
 		return err
 	})
+	if err == nil {
+		s.invalidateOAuthClient(c.ID)
+	}
+	return err
 }
 
 // UpdateWorkstationApp changes the settings. A shorter offline window clamps the app's
@@ -252,7 +256,7 @@ func (s *Store) UpdateWorkstationApp(clientID string, set WorkstationSettings, a
 	if set.MacSignIn {
 		redirects = xcredsRedirectsJSON
 	}
-	return s.auditedTx(audit, func(tx *sql.Tx) error {
+	err := s.auditedTx(audit, func(tx *sql.Tx) error {
 		multi, err := isMultiTenant(tx)
 		if err != nil {
 			return err
@@ -303,6 +307,10 @@ func (s *Store) UpdateWorkstationApp(clientID string, set WorkstationSettings, a
 		_, err = tx.Exec(`UPDATE refresh_tokens SET expires_at=? WHERE expires_at>? AND family_jti IN (SELECT jti FROM issued_tokens WHERE session_id IN (`+live+`))`, end, end, clientID)
 		return err
 	})
+	if err == nil {
+		s.invalidateOAuthClient(clientID)
+	}
+	return err
 }
 
 // invalidateAppGrantsTx is a policy edit's revocation for a workstation app: a new policy

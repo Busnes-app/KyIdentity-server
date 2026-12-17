@@ -802,7 +802,11 @@ func (s *Store) importTx(lite *sql.DB, opt ImportOptions, unchanged func() error
 	if err := unchanged(); err != nil {
 		return res, err
 	}
-	return res, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return res, err
+	}
+	s.InvalidateOAuthClientCache()
+	return res, nil
 }
 
 // PostgresRowCounts counts the rows of every table of the Postgres database at rawURL, for
