@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ExportLinks, confirmsAddress, eraseAddress, eraseSummary, parseEraseScope } from './EraseAccount';
+import { ExportLinks, confirmsAddress, eraseAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
 import { parseEnrollmentStatus } from '../parsers';
 
 describe('Delete everything', () => {
@@ -14,9 +14,19 @@ describe('Delete everything', () => {
 
   it('says what each click deletes', () => {
     expect(eraseSummary({ holder: false, otherMembers: 0 })).toMatch(/^Deletes your account .*organisation keeps their data/);
-    expect(eraseSummary({ holder: true, otherMembers: 0 })).toMatch(/right away/);
+    expect(eraseSummary({ holder: true, otherMembers: 0 })).toBe('Deletes your account and everything in it, in every app.');
     expect(eraseSummary({ holder: true, otherMembers: 1 })).toMatch(/The other member has 7 days to export/);
     expect(eraseSummary({ holder: true, otherMembers: 3 })).toMatch(/The other 3 members have 7 days/);
+  });
+
+  it('never says stored data is gone at the click', () => {
+    for (const hosted of [false, true]) {
+      expect(erasedMessage(false, hosted)).toMatch(/^Your account is deleted and you have been signed out\. /);
+      expect(erasedMessage(false, hosted)).not.toMatch(/everything/i);
+    }
+    expect(erasedMessage(false, true)).toContain('removed from storage within about 35 days');
+    expect(erasedMessage(false, false)).not.toContain('35 days');
+    expect(erasedMessage(true, true)).toBe('You have been signed out. The other members have 7 days to export their own data.');
   });
 
   it('reads exportOnly only when the server says true', () => {

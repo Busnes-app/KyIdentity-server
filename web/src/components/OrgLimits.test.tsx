@@ -20,7 +20,7 @@ describe('organisation limits and directory export', () => {
     expect(parseOrgExportStatus({ deleteAfter: 1900000000 })).toBe(1900000000);
     for (const v of [{}, { deleteAfter: 'tomorrow' }, { deleteAfter: 0 }]) expect(() => parseOrgExportStatus(v)).toThrow();
     const html = renderToStaticMarkup(createElement(HolderExportLink, { deadline: 1900000000 }));
-    expect(html).toContain('scheduled for permanent deletion');
+    expect(html).toContain('scheduled for deletion on');
     expect(html).toContain('Download organisation directory (JSON)');
     expect(html).toContain('App content is exported from each app separately');
   });
