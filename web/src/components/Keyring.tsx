@@ -9,7 +9,7 @@ import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
-import { CodeNotVerified } from './CodeNotVerified';
+import { useCodeNotice } from './CodeNotVerified';
 import { TransferApproval } from './TransferApproval';
 import { TransferRequest, useTransferRequest } from './TransferRequest';
 
@@ -30,6 +30,7 @@ export function downloadKit(text: string) {
 }
 
 export function Keyring({ userID, username }: { userID: string; username: string }) {
+  useCodeNotice();
   const [ring, setRing] = useState<RingStatus>();
   const [local, setLocal] = useState<LocalDevice>();
   const [unlocked, setUnlocked] = useState(false);
@@ -241,7 +242,6 @@ export function Keyring({ userID, username }: { userID: string; username: string
   return <div className="settings-page security-page">
     <div className="settings-section">
       <div className="section-header"><div className="section-title-wrap"><h2>Suite keyring</h2></div></div>
-      <CodeNotVerified />
       {feedback}
       {notice && <p role="status" className="alert-box">{notice}</p>}
       {!ring && !error && <p role="status">Loading keyring…</p>}

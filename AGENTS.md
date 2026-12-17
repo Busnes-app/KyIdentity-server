@@ -293,6 +293,7 @@ Verification commands and coverage requirements are in [docs/agents/verification
 - Products own layout, routes, saved choice keys and named palettes. Busnes aliases consume shared tokens; mark primary navigation with `ky-nav-item` while preserving current-page semantics.
 - `web/src/main.tsx` starts ky-ui's `watchForUpdate` (the update notice); the `GET /` handler sends `index.html` and the SPA fallback with `Cache-Control: no-cache` so the notice and Reload see the current build.
 - Delete everything wording (`web/src/components/EraseAccount.tsx`, `erasedMessage`/`storageNote`): say the account and access end at once, never that stored data is already gone. The hosted build (`profile !== 'ky'`) says files and messages leave storage within about 35 days (object-storage delete markers plus bucket lifecycle); the self-hosted build says each app then deletes them. `EraseAccount.test.tsx` pins both.
+- Key pages show `CodeNotVerified` ("Code not verified: you're trusting <suite>'s server for this page.") in the suite's shared box, `.ky-code-notice` in `web/src/index.css`. In the app shell a key page calls `useCodeNotice()` and the notice renders under the legal footer's operator line (`Keyring`); auth-frame key pages (`GuidedOnboarding`, `KeyringHandoff`) have no legal footer and render it inside the card.
 - Verify vendored files with `node web/src/ky-ui/check-vendor.mjs` from this document's directory. Builds/CI run that check.
 
 ## Child DOX Index
