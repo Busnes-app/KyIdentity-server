@@ -34,20 +34,20 @@ export function eraseSummary(scope: EraseScope): string {
 }
 
 /**
- * What happens to stored data once the click succeeds. Hosted Krotri apps hide stored
- * files and messages at once and the storage lifecycle removes them about 35 days later;
- * a Ky install's apps delete them when they next hear of the erasure.
+ * What happens to stored data once the click succeeds. Hosted apps hide stored files and
+ * messages at once and the storage lifecycle removes them about 35 days later; a
+ * self-hosted install's apps delete them when they next hear of the erasure.
  */
-export function storageNote(flavour: 'ky' | 'krotri'): string {
-  return flavour === 'krotri'
+export function storageNote(hosted: boolean): string {
+  return hosted
     ? 'Your files and messages are removed from storage within about 35 days.'
     : 'Each app then deletes your files and messages.';
 }
 
 /** The message after a successful click. Account and access end at once; stored data follows. */
-export function erasedMessage(scheduled: boolean, flavour: 'ky' | 'krotri'): string {
+export function erasedMessage(scheduled: boolean, hosted: boolean): string {
   if (scheduled) return 'You have been signed out. The other members have 7 days to export their own data.';
-  return `Your account is deleted and you have been signed out. ${storageNote(flavour)}`;
+  return `Your account is deleted and you have been signed out. ${storageNote(hosted)}`;
 }
 
 type AppList = Application[] | 'loading' | 'failed';
@@ -143,7 +143,7 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
           onClose={done ? () => window.location.assign('/') : close}>
           {done ? (
             <div className="modal-body">
-              <p className="modal-desc" role="status">{erasedMessage(scheduled, profile)}</p>
+              <p className="modal-desc" role="status">{erasedMessage(scheduled, profile !== 'ky')}</p>
             </div>
           ) : (
             <form onSubmit={erase}>

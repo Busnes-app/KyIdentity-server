@@ -20,13 +20,13 @@ describe('Delete everything', () => {
   });
 
   it('never says stored data is gone at the click', () => {
-    for (const flavour of ['ky', 'krotri'] as const) {
-      expect(erasedMessage(false, flavour)).toMatch(/^Your account is deleted and you have been signed out\. /);
-      expect(erasedMessage(false, flavour)).not.toMatch(/everything/i);
+    for (const hosted of [false, true]) {
+      expect(erasedMessage(false, hosted)).toMatch(/^Your account is deleted and you have been signed out\. /);
+      expect(erasedMessage(false, hosted)).not.toMatch(/everything/i);
     }
-    expect(erasedMessage(false, 'krotri')).toContain('removed from storage within about 35 days');
-    expect(erasedMessage(false, 'ky')).not.toContain('35 days');
-    expect(erasedMessage(true, 'krotri')).toBe('You have been signed out. The other members have 7 days to export their own data.');
+    expect(erasedMessage(false, true)).toContain('removed from storage within about 35 days');
+    expect(erasedMessage(false, false)).not.toContain('35 days');
+    expect(erasedMessage(true, true)).toBe('You have been signed out. The other members have 7 days to export their own data.');
   });
 
   it('reads exportOnly only when the server says true', () => {
