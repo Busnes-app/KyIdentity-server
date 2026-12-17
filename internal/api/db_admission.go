@@ -30,16 +30,15 @@ func newDBAdmissionWithQueue(activeCap, waitingCap int) *dbAdmission {
 	return &dbAdmission{active: make(chan struct{}, activeCap), waiting: make(chan struct{}, waitingCap)}
 }
 
-// powAdmissionLimits computes the separate /api/auth/pow admission capacities on PostgreSQL.
-// Active handlers are strictly capped at atomicOpen-1 (when atomicOpen >= 2) so at least one
-// atomic pool connection remains reserved for non-PoW authentication work (proof spends, MFA
-// updates, leases). Overflow PoW requests sit in a separate bounded waiting queue without
-// holding a database connection, scaling up to min(maxInflight/2, 64) when maxInflight > 0.
+// powAdmissionLimits computes the separate /api/auth/pow admission capacities on PostgreSQL
+// from the effective atomic pool size. Active handlers are capped at max(1, atomicOpen-1)
+// so when atomicOpen >= 2 (enforced by config validation and NewServer), at least one atomic
+// pool connection remains reserved for non-PoW authentication work (proof spends, MFA updates,
+// leases). Overflow PoW requests sit in a separate bounded waiting queue without holding a
+// database connection, scaling up to min(maxInflight/2, 64) when maxInflight > 0.
+// It never returns zero capacities so PoW admission can never silently degrade to unbounded.
 func powAdmissionLimits(atomicOpen, maxInflight int) (active, waiting int) {
-	if atomicOpen <= 1 {
-		return 0, 0
-	}
-	active = atomicOpen - 1
+	active = max(1, atomicOpen-1)
 	waiting = active
 	if maxInflight > 0 {
 		waiting = max(waiting, min(maxInflight/2, 64))
@@ -48,10 +47,13 @@ func powAdmissionLimits(atomicOpen, maxInflight int) (active, waiting int) {
 }
 
 func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {
-	if a == nil {
+	if a == nil && pow == nil {
 		return next
 	}
-	limited := a.wrap(next)
+	limited := next
+	if a != nil {
+		limited = a.wrap(next)
+	}
 	powLimited := limited
 	if pow != nil {
 		powLimited = pow.wrap(next)

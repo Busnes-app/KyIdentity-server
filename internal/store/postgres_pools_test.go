@@ -92,7 +92,7 @@ func TestPostgresConnectionBudget(t *testing.T) {
 			t.Fatalf("PostgreSQL saw %d connections from one process, budget is 5", n)
 		}
 		w, r, a := s.db.Stats(), s.rdb.Stats(), s.free.Stats()
-		if n == 5 && w.WaitCount >= 2 && r.WaitCount >= 2 && a.WaitCount >= 3 {
+		if n == 5 && w.WaitCount >= 2 && r.WaitCount >= 3 && a.WaitCount >= 2 {
 			t.Logf("PostgreSQL saw exactly %d connections while all three pools had waiters", n)
 			break
 		}

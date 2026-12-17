@@ -491,7 +491,7 @@ func startWorkstationSessionTx(tx *sql.Tx, sess *Session, userID, clientID strin
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrAppAccessDenied
 	}
-	if _, err = tx.Exec(`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access WHERE id=?) WHERE id=?`, sess.ID, sess.ID); err != nil {
+	if _, err = tx.Exec(`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access_v2 WHERE id=?) WHERE id=?`, sess.ID, sess.ID); err != nil {
 		return err
 	}
 	access.SessionID, access.Policy = sess.ID, policy

@@ -154,12 +154,17 @@ func NewServer(
 		}
 		srv.pow.SetSprayThreshold(spray)
 	}
-	// A challenge fetch only spends its limiter's atomic statement. Cap active PoW
-	// handlers at AtomicOpen-1 so at least one atomic connection stays reserved for
-	// non-PoW work (proof spends, MFA updates, leases), and place overflow in a bounded
-	// waiting queue that does not acquire a database connection.
+	// A challenge fetch only spends its limiter's atomic statement. Resolve the effective
+	// PostgreSQL atomic pool size (matching store.openPostgres), cap active PoW handlers
+	// at AtomicOpen-1 so at least one atomic connection stays reserved for non-PoW work
+	// (proof spends, MFA updates, leases), and place overflow in a bounded waiting queue
+	// that does not acquire a database connection.
 	if s.Postgres() {
-		active, waiting := powAdmissionLimits(cfg.PostgresPools.AtomicOpen, cfg.MaxInflightRequests)
+		if cfg.PostgresPools.AtomicOpen == 1 {
+			panic("invalid PostgreSQL pool config: KYIDENTITY_DB_ATOMIC_OPEN_CONNS must be at least 2 to reserve an atomic connection for non-PoW work")
+		}
+		_, _, atomicPool := cfg.PostgresPools.Pools()
+		active, waiting := powAdmissionLimits(atomicPool.Open, cfg.MaxInflightRequests)
 		srv.powAdmission = newDBAdmissionWithQueue(active, waiting)
 	}
 	mux := srv.routes()

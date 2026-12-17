@@ -26,9 +26,11 @@ func TestPostgresPoolSettings(t *testing.T) {
 
 	t.Setenv(pgMaxOpen, "5")
 	for _, bad := range []struct{ name, value, want string }{
+		{pgMaxOpen, "4", pgMaxOpen},
 		{pgMaxOpen, "3", pgMaxOpen},
 		{pgMaxOpen, "0", pgMaxOpen},
 		{pgMaxOpen, "five", pgMaxOpen},
+		{pgAtomicOpen, "1", pgAtomicOpen},
 		{pgMaxIdle, "-1", pgMaxIdle},
 		{pgMaxIdle, "6", pgMaxIdle},
 		{pgMaxLifetime, "-1s", pgMaxLifetime},
@@ -52,7 +54,7 @@ func TestPostgresPoolSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	w, r, a = cfg.PostgresPools.Pools()
-	if cfg.PostgresPools.MaxOpen != 5 || w.Open != 2 || r.Open != 2 || a.Open != 1 {
+	if cfg.PostgresPools.MaxOpen != 5 || w.Open != 2 || r.Open != 1 || a.Open != 2 {
 		t.Fatalf("five connections split as %v %v %v", w, r, a)
 	}
 	for _, p := range []PostgresPool{w, r, a} {
@@ -63,10 +65,10 @@ func TestPostgresPoolSettings(t *testing.T) {
 }
 
 func TestPostgresPoolSplitRespectsBothTotals(t *testing.T) {
-	for open := 4; open <= 64; open++ {
+	for open := 5; open <= 64; open++ {
 		for idle := 0; idle <= open; idle++ {
 			w, r, a := (PostgresPoolConfig{MaxOpen: open, maxIdle: &idle}).Pools()
-			if w.Open < 2 || r.Open < 1 || a.Open < 1 || w.Open+r.Open+a.Open != open ||
+			if w.Open < 2 || r.Open < 1 || a.Open < 2 || w.Open+r.Open+a.Open != open ||
 				w.Idle > w.Open || r.Idle > r.Open || a.Idle > a.Open || w.Idle+r.Idle+a.Idle != idle {
 				t.Fatalf("budget %d open/%d idle split as %v %v %v", open, idle, w, r, a)
 			}
@@ -86,11 +88,17 @@ func TestPostgresAtomicPoolOverrideRespectsConnectionBudget(t *testing.T) {
 	if w.Open != 3 || r.Open != 2 || a.Open != 4 || w.Idle+r.Idle+a.Idle != 7 {
 		t.Fatalf("open/idle split: write %+v, read %+v, atomic %+v", w, r, a)
 	}
-	for _, v := range []string{"", "4", "6"} {
+	for _, v := range []string{"", "5", "6"} {
 		t.Setenv(pgMaxOpen, v)
 		if _, err := loadPostgresPools("postgres://localhost/kyidentity"); err == nil || !strings.Contains(err.Error(), pgAtomicOpen) {
 			t.Fatalf("total %q: want rejection naming %s, got %v", v, pgAtomicOpen, err)
 		}
+	}
+	// Explicit AtomicOpen=1 is refused so PoW always leaves at least one atomic slot free.
+	t.Setenv(pgMaxOpen, "12")
+	t.Setenv(pgAtomicOpen, "1")
+	if _, err := loadPostgresPools("postgres://localhost/kyidentity"); err == nil || !strings.Contains(err.Error(), pgAtomicOpen) || !strings.Contains(err.Error(), "2") {
+		t.Fatalf("atomicOpen=1: want rejection requiring at least 2, got %v", err)
 	}
 }
 
@@ -142,8 +150,8 @@ func TestPostgresReadPoolOverrideAndProportionalIdle(t *testing.T) {
 	}
 
 	// Exhaustive invariant check across asymmetric ReadOpen/AtomicOpen and all idle caps.
-	for open := 4; open <= 24; open += 2 {
-		for ao := 1; ao <= open-3; ao++ {
+	for open := 5; open <= 24; open += 2 {
+		for ao := 2; ao <= open-3; ao++ {
 			for ro := 1; ro <= open-2-ao; ro++ {
 				for idle := 0; idle <= open; idle++ {
 					w, r, a := (PostgresPoolConfig{MaxOpen: open, AtomicOpen: ao, ReadOpen: ro, maxIdle: &idle}).Pools()

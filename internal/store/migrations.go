@@ -97,6 +97,23 @@ const enrolledFactorsBodySQL = `
  UNION ALL SELECT DISTINCT user_id, 2 AS bit FROM native_devices WHERE is_mfa_approver AND public_key IS NOT NULL AND public_key<>''
  UNION ALL SELECT DISTINCT user_id, 4 AS bit FROM webauthn_credentials`
 
+const mfaSessionAccessV2SQL = `
+CREATE VIEW IF NOT EXISTS mfa_session_access_v2 AS
+ SELECT sess.id,sess.user_id,NOT sess.enrollment_only AND (NOT r.required OR
+ (sess.factor_method<>'recovery' AND r.due_at>unixepoch() AND NOT EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=sess.user_id AND (f.bit&r.allowed_mask)<>0)) OR
+ (sess.primary_authenticated_at IS NOT NULL AND sess.factor_authenticated_at IS NOT NULL AND
+ ((CASE sess.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END)&r.allowed_mask)<>0 AND
+ EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=sess.user_id AND f.bit=CASE sess.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END))) allowed
+ FROM sessions sess JOIN enrollment_requirements r ON r.user_id=sess.user_id;`
+
+const mfaSessionAccessV2PostgresSQL = `CREATE VIEW mfa_session_access_v2 AS
+ SELECT sess.id,sess.user_id,NOT sess.enrollment_only AND (NOT r.required OR
+ (sess.factor_method<>'recovery' AND r.due_at>(floor(extract(epoch from statement_timestamp()))::bigint) AND NOT EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=sess.user_id AND (f.bit&r.allowed_mask)<>0)) OR
+ (sess.primary_authenticated_at IS NOT NULL AND sess.factor_authenticated_at IS NOT NULL AND
+ ((CASE sess.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END)&r.allowed_mask)<>0 AND
+ EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=sess.user_id AND f.bit=CASE sess.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END))) allowed
+ FROM sessions sess JOIN enrollment_requirements r ON r.user_id=sess.user_id`
+
 type pgOnlineIndex struct {
 	sinceVersion int
 	name         string
@@ -120,26 +137,47 @@ var pgOnlineIndexes = []pgOnlineIndex{
 }
 
 var (
+	pgMigration51LockTimeout  = "500ms"
 	pgOnlineIndexLockTimeout  = "5s"
 	pgOnlineIndexMaxAttempts  = 5
 	pgOnlineIndexRetryBackoff = 100 * time.Millisecond
 )
 
 // migrateScaleIndexes adds indexes for expiry sweeps, session revocation and OPAQUE
-// lookups, and switches enrolled_factors to UNION ALL across its disjoint factor bits.
+// lookups, and adds additive enrolled_factors_v2 / mfa_session_access_v2 views using
+// UNION ALL across disjoint factor bits (leaving the original views untouched for zero
+// lock contention during rolling upgrades).
 func migrateScaleIndexes(tx *sql.Tx) error {
 	_, err := tx.Exec(scaleIndexesSQL + `
-DROP VIEW IF EXISTS enrolled_factors;
-CREATE VIEW enrolled_factors AS` + enrolledFactorsBodySQL + `;`)
+CREATE VIEW IF NOT EXISTS enrolled_factors_v2 AS` + enrolledFactorsBodySQL + `;` + mfaSessionAccessV2SQL)
 	return err
 }
 
-// migrateScaleIndexesPostgres updates only the enrolled_factors view inside the migration
-// transaction; its eleven indexes are built outside any transaction via
-// ensurePostgresOnlineIndexes using CREATE INDEX CONCURRENTLY.
+// migrateScaleIndexesPostgres creates additive enrolled_factors_v2 and
+// mfa_session_access_v2 views inside a short migration transaction guarded by a tight
+// lock_timeout, leaving the existing enrolled_factors and mfa_session_access views
+// untouched so live readers and older replicas never queue behind an AccessExclusiveLock.
+// Its eleven indexes are built outside any transaction via ensurePostgresOnlineIndexes
+// using CREATE INDEX CONCURRENTLY.
 func migrateScaleIndexesPostgres(tx *sql.Tx) error {
-	_, err := tx.Exec(`CREATE OR REPLACE VIEW enrolled_factors AS` + enrolledFactorsBodySQL + `;`)
-	return err
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration51LockTimeout + `'`); err != nil {
+		return err
+	}
+	for _, v := range []struct{ name, ddl string }{
+		{"enrolled_factors_v2", `CREATE VIEW enrolled_factors_v2 AS` + enrolledFactorsBodySQL},
+		{"mfa_session_access_v2", mfaSessionAccessV2PostgresSQL},
+	} {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_views WHERE schemaname=current_schema() AND viewname=?)`, v.name).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.Exec(v.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ensurePostgresOnlineIndexes idempotently builds PostgreSQL indexes listed in
@@ -474,6 +512,24 @@ func createPostgresSchemaTx(tx *sql.Tx) error {
 }
 
 func (s *Store) applyMigration(m migration) error {
+	maxAttempts := 1
+	if s.postgres {
+		maxAttempts = max(1, pgOnlineIndexMaxAttempts)
+	}
+	backoff := pgOnlineIndexRetryBackoff
+	if backoff <= 0 {
+		backoff = 100 * time.Millisecond
+	}
+	for attempt := 1; ; attempt++ {
+		err := s.applyMigrationOnce(m)
+		if err == nil || !s.postgres || !isPostgresOnlineIndexRetryable(err) || attempt >= maxAttempts {
+			return err
+		}
+		time.Sleep(min(backoff<<(attempt-1), 2*time.Second))
+	}
+}
+
+func (s *Store) applyMigrationOnce(m migration) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

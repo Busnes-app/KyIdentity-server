@@ -102,7 +102,9 @@ func (c PostgresPoolConfig) Pools() (write, read, atomic PostgresPool) {
 	if c.MaxOpen != 0 {
 		atomic.Open = c.AtomicOpen
 		if atomic.Open == 0 {
-			atomic.Open = max(1, c.MaxOpen/5)
+			// Reserve at least 2 atomic connections when budget allows (>= 5) so /api/auth/pow
+			// can cap active concurrency at AtomicOpen-1 and always leave one slot free.
+			atomic.Open = min(max(2, c.MaxOpen/5), max(1, c.MaxOpen-3))
 		}
 		if c.ReadOpen != 0 {
 			read.Open = c.ReadOpen
@@ -141,8 +143,8 @@ func loadPostgresPools(databaseURL string) (PostgresPoolConfig, error) {
 	}
 	if open != "" {
 		n, err := strconv.Atoi(open)
-		if err != nil || n < 4 {
-			return c, fmt.Errorf("%s must be an integer of at least 4", pgMaxOpen)
+		if err != nil || n < 5 {
+			return c, fmt.Errorf("%s must be an integer of at least 5", pgMaxOpen)
 		}
 		c.MaxOpen = n
 	}
@@ -151,8 +153,8 @@ func loadPostgresPools(databaseURL string) (PostgresPoolConfig, error) {
 			return c, fmt.Errorf("%s requires %s", pgAtomicOpen, pgMaxOpen)
 		}
 		n, err := strconv.Atoi(atomicOpen)
-		if err != nil || n < 1 || n > c.MaxOpen-3 {
-			return c, fmt.Errorf("%s must be an integer from 1 to %d", pgAtomicOpen, c.MaxOpen-3)
+		if err != nil || n < 2 || n > c.MaxOpen-3 {
+			return c, fmt.Errorf("%s must be an integer from 2 to %d to reserve an atomic connection for non-PoW work", pgAtomicOpen, c.MaxOpen-3)
 		}
 		c.AtomicOpen = n
 	}
@@ -162,7 +164,7 @@ func loadPostgresPools(databaseURL string) (PostgresPoolConfig, error) {
 		}
 		effectiveAtomic := c.AtomicOpen
 		if effectiveAtomic == 0 {
-			effectiveAtomic = max(1, c.MaxOpen/5)
+			effectiveAtomic = max(2, c.MaxOpen/5)
 		}
 		maxRead := c.MaxOpen - 2 - effectiveAtomic
 		n, err := strconv.Atoi(readOpen)

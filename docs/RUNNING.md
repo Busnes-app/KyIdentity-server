@@ -475,8 +475,8 @@ statement pools. They require a PostgreSQL URL. Leave them unset to keep the def
 
 | Variable | Meaning when set | Default |
 |---|---|---|
-| `KYIDENTITY_DB_MAX_OPEN_CONNS` | Total open connections, including idle ones. Minimum 4: two writer connections for startup migrations, one read and one for atomic statements. | Visible CPUs plus 4 each for writer and read; 8 for atomic statements. |
-| `KYIDENTITY_DB_ATOMIC_OPEN_CONNS` | Atomic share of an explicit open budget, from 1 to the total minus 3. Does not raise the total. | One fifth of an explicit budget, at least 1. |
+| `KYIDENTITY_DB_MAX_OPEN_CONNS` | Total open connections, including idle ones. Minimum 5: two writer connections for startup migrations, one read and two for atomic statements. | Visible CPUs plus 4 each for writer and read; 8 for atomic statements. |
+| `KYIDENTITY_DB_ATOMIC_OPEN_CONNS` | Atomic share of an explicit open budget, from 2 to the total minus 3 (reserving at least one atomic slot for non-PoW work). Does not raise the total. | One fifth of an explicit budget, at least 2. |
 | `KYIDENTITY_DB_READ_OPEN_CONNS` | Read-pool share of an explicit open budget, from 1 to the remaining budget minus 2 (reserving two writer connections). Does not raise the total. | Half of the non-atomic budget (rounded down). |
 | `KYIDENTITY_DB_MAX_IDLE_CONNS` | Total idle connections the pools may retain, from 0 to the effective open limit, split proportionally to each pool's open limit. 0 closes connections on return. | Each pool's open limit when `KYIDENTITY_DB_MAX_OPEN_CONNS` is set; otherwise 4 per pool. |
 | `KYIDENTITY_MAX_INFLIGHT_REQUESTS` | Maximum concurrent DB-backed HTTP requests admitted before queueing/503, decoupled from the SQL pool size. | `max(KYIDENTITY_DB_MAX_OPEN_CONNS * 4, 48)` when an open budget is set; unlimited otherwise. |

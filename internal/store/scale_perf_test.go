@@ -46,8 +46,9 @@ func TestScaleIndexesAndEnrolledFactorsView(t *testing.T) {
 		}
 	}
 
-	// Verify enrolled_factors emits exact disjoint distinct bits even with multiple approver
-	// devices and multiple passkeys (forward_auth SUM(bit) depends on uniqueness per bit).
+	// Verify enrolled_factors_v2 emits exact disjoint distinct bits even with multiple approver
+	// devices and multiple passkeys (forward_auth SUM(bit) depends on uniqueness per bit), and
+	// matches enrolled_factors and mfa_session_access_v2 matches mfa_session_access.
 	if err := s.SetMFAMethod(&MFAMethod{ID: uuid.NewString(), UserID: u.ID, MethodType: "totp", EncryptedSecret: "v2:totp"}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -74,26 +75,53 @@ func TestScaleIndexesAndEnrolledFactorsView(t *testing.T) {
 		}
 	}
 
-	rows, err := s.rdb.Query(`SELECT bit FROM enrolled_factors WHERE user_id=? ORDER BY bit`, u.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var bits []int
-	sum := 0
-	for rows.Next() {
-		var b int
-		if err := rows.Scan(&b); err != nil {
+	for _, view := range []string{"enrolled_factors", "enrolled_factors_v2"} {
+		rows, err := s.rdb.Query(`SELECT bit FROM `+view+` WHERE user_id=? ORDER BY bit`, u.ID)
+		if err != nil {
+			t.Fatalf("%s: %v", view, err)
+		}
+		var bits []int
+		sum := 0
+		for rows.Next() {
+			var b int
+			if err := rows.Scan(&b); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			bits = append(bits, b)
+			sum += b
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		bits = append(bits, b)
-		sum += b
+		if !slices.Equal(bits, []int{1, 2, 4}) || sum != 7 {
+			t.Fatalf("%s bits = %v (sum %d), want [1 2 4] (sum 7)", view, bits, sum)
+		}
 	}
-	if err := rows.Err(); err != nil {
+
+	now := time.Now().UTC()
+	sessID := uuid.NewString()
+	if err := s.CreateSession(&Session{
+		ID:                     sessID,
+		UserID:                 u.ID,
+		SessionTokenHash:       "v2-view-sess",
+		ExpiresAt:              now.Add(time.Hour),
+		PrimaryAuthenticatedAt: &now,
+		FactorAuthenticatedAt:  &now,
+		FactorMethod:           "totp",
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(bits, []int{1, 2, 4}) || sum != 7 {
-		t.Fatalf("enrolled_factors bits = %v (sum %d), want [1 2 4] (sum 7)", bits, sum)
+	var allowedV1, allowedV2 bool
+	if err := s.rdb.QueryRow(`SELECT allowed FROM mfa_session_access WHERE id=?`, sessID).Scan(&allowedV1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.rdb.QueryRow(`SELECT allowed FROM mfa_session_access_v2 WHERE id=?`, sessID).Scan(&allowedV2); err != nil {
+		t.Fatal(err)
+	}
+	if allowedV1 != allowedV2 || !allowedV2 {
+		t.Fatalf("mfa_session_access=%v vs mfa_session_access_v2=%v, want both true", allowedV1, allowedV2)
 	}
 }
 
@@ -579,10 +607,15 @@ func TestStoreRechecksOAuthClientInCodeAndTokenTx(t *testing.T) {
 }
 
 // TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery verifies that
-// upgrading a populated PostgreSQL database from schema 50 to 51 builds all eleven indexes
-// via CREATE INDEX CONCURRENTLY outside any transaction without failing concurrent sign-in
-// and session writes, is idempotent on repeat startups, and automatically drops and rebuilds
-// an existing INVALID index left behind by an interrupted prior build.
+// upgrading a populated PostgreSQL database from schema 50 to 51:
+//   - creates additive enrolled_factors_v2 / mfa_session_access_v2 views without taking an
+//     AccessExclusiveLock on existing enrolled_factors / mfa_session_access even while a
+//     long-running REPEATABLE READ transaction holds AccessShareLock on mfa_session_access,
+//   - builds all eleven indexes via CREATE INDEX CONCURRENTLY outside any transaction without
+//     failing or stalling concurrent mfa_session_access reads and sign-in/session writes,
+//   - produces identical results between mfa_session_access_v2 and mfa_session_access,
+//   - is idempotent on repeat startups, and
+//   - automatically drops and rebuilds an existing INVALID index left behind by an interrupted build.
 func TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery(t *testing.T) {
 	requirePostgres(t)
 
@@ -612,7 +645,8 @@ func TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery(t *tes
 		t.Fatalf("schema version = %d (err %v), want 50", topVer, err)
 	}
 
-	// Populate rows across every table indexed by migration 51.
+	// Populate rows across every table indexed by migration 51, using schema-50 SQL
+	// (an actual v50 replica queries mfa_session_access / enrolled_factors, not _v2).
 	u := &User{
 		ID:           uuid.NewString(),
 		Username:     "upgrade-user",
@@ -625,6 +659,25 @@ func TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	if err := s50.DefaultOrg().CreateUser(u); err != nil {
 		t.Fatal(err)
 	}
+	if err := s50.SetMFAMethod(&MFAMethod{ID: uuid.NewString(), UserID: u.ID, MethodType: "totp", EncryptedSecret: "v2:totp"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for i := range 2 {
+		if _, err := s50.db.Exec(`INSERT INTO native_devices (id, user_id, device_name, device_identifier, platform, public_key, push_transport, is_mfa_approver) VALUES (?, ?, ?, ?, 'android', ?, 'fcm', TRUE)`,
+			uuid.NewString(), u.ID, fmt.Sprintf("Phone-%d", i), fmt.Sprintf("dev-id-%d", i), "pk-"+uuid.NewString()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s50.db.Exec(`INSERT INTO webauthn_credentials (id, user_id, credential_id, public_key_spki, name, created_at) VALUES (?, ?, ?, 'spki', ?, ?)`,
+			uuid.NewString(), u.ID, "cred-"+uuid.NewString(), fmt.Sprintf("Key-%d", i), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Require MFA at the organization scope so mfa_session_access exercises enrolled_factors.
+	if _, err := s50.db.Exec(`UPDATE enrollment_policies SET required=TRUE, allowed_mask=7, grace_seconds=0 WHERE scope='organization'`); err != nil {
+		t.Fatal(err)
+	}
+
 	client := &OAuthClient{
 		ID:                "upgrade-app",
 		ClientName:        "Upgrade App",
@@ -643,38 +696,28 @@ func TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	if err := s50.SetAppPolicy(apps[0].ID, "all_active_users", true, apps[0].Revision, nil); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
 	for i := range 60 {
 		sid := fmt.Sprintf("seed-sess-%d", i)
-		if err := s50.CreateSession(&Session{
-			ID:                     sid,
-			UserID:                 u.ID,
-			SessionTokenHash:       fmt.Sprintf("seed-hash-%d", i),
-			ExpiresAt:              now.Add(time.Hour),
-			PrimaryAuthenticatedAt: &now,
-		}); err != nil {
+		method := "totp"
+		var factorAt any = now
+		if i%3 == 0 {
+			method = ""
+			factorAt = nil
+		}
+		if _, err := s50.db.Exec(`INSERT INTO sessions (id, user_id, session_token_hash, ip_address, user_agent, expires_at, primary_authenticated_at, factor_authenticated_at, factor_method) VALUES (?, ?, ?, '', '', ?, ?, ?, ?)`,
+			sid, u.ID, fmt.Sprintf("seed-hash-%d", i), now.Add(time.Hour), now, factorAt, method); err != nil {
 			t.Fatalf("seed session %d: %v", i, err)
 		}
+		if _, err := s50.db.Exec(`UPDATE sessions SET enrollment_only = NOT (SELECT allowed FROM mfa_session_access WHERE id=?) WHERE id=?`, sid, sid); err != nil {
+			t.Fatalf("seed session enrollment_only %d: %v", i, err)
+		}
 		codeID := fmt.Sprintf("seed-code-%d", i)
-		if err := s50.CreateAuthorizationCode(&AuthorizationCode{
-			ID:                     codeID,
-			CodeHash:               codeID,
-			ClientID:               client.ID,
-			UserID:                 u.ID,
-			RedirectURI:            "https://app.example/cb",
-			SessionID:              sid,
-			ExpiresAt:              now.Add(5 * time.Minute),
-			AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &now},
-		}); err != nil {
+		if _, err := s50.db.Exec(`INSERT INTO authorization_codes (id, code_hash, client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at, session_id) VALUES (?, ?, ?, ?, 'https://app.example/cb', 'openid', 'chal', 'S256', ?, ?)`,
+			codeID, codeID, client.ID, u.ID, now.Add(5*time.Minute), sid); err != nil {
 			t.Fatalf("seed code %d: %v", i, err)
 		}
-		if err := s50.RecordIssuedToken(&IssuedToken{
-			JTI:       fmt.Sprintf("seed-tok-%d", i),
-			UserID:    u.ID,
-			ClientID:  client.ID,
-			SessionID: sid,
-			ExpiresAt: now.Add(time.Hour),
-		}); err != nil {
+		if _, err := s50.db.Exec(`INSERT INTO issued_tokens (jti, user_id, client_id, expires_at, created_at, session_id) VALUES (?, ?, ?, ?, ?, ?)`,
+			fmt.Sprintf("seed-tok-%d", i), u.ID, client.ID, now.Add(time.Hour), now, sid); err != nil {
 			t.Fatalf("seed token %d: %v", i, err)
 		}
 		if err := s50.CreateMFAToken(&MFAToken{
@@ -687,36 +730,77 @@ func TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery(t *tes
 		}
 	}
 
-	// Start concurrent live sign-in / session writes through the existing v50 handle while
-	// migrating to v51 + running the online concurrent index builds.
-	stopWriters := make(chan struct{})
-	var writesOK atomic.Int64
-	var firstWriteErr atomic.Value
+	ctx := context.Background()
+	rawURL, err := PostgresURLForTest(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlockedConn, err := pgdialect.NewUnlockedConnector(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB := sql.OpenDB(unlockedConn)
+	rawDB.SetMaxOpenConns(8)
+	defer rawDB.Close()
+
+	// Connection A: hold a long-running REPEATABLE READ transaction that reads
+	// mfa_session_access (acquiring AccessShareLock on mfa_session_access and
+	// enrolled_factors) for the ENTIRE upgrade. If migration 51 tried CREATE OR REPLACE
+	// VIEW enrolled_factors, it would queue behind Connection A and block Connection C.
+	connATx, err := rawDB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		t.Fatalf("connA begin: %v", err)
+	}
+	defer connATx.Rollback()
+	var connACount int
+	if err := connATx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mfa_session_access`).Scan(&connACount); err != nil || connACount != 60 {
+		t.Fatalf("connA initial mfa_session_access read: count=%d err=%v", connACount, err)
+	}
+
+	// Connection C workers: continuously read mfa_session_access and run v50-style session
+	// writes concurrently throughout migration 51 + concurrent index creation.
+	stopWorkers := make(chan struct{})
+	var writesOK, readsOK atomic.Int64
+	var firstWorkerErr atomic.Value
 	var wg sync.WaitGroup
-	for worker := range 4 {
+	for worker := range 2 {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
 			for seq := 0; ; seq++ {
 				select {
-				case <-stopWriters:
+				case <-stopWorkers:
+					return
+				default:
+				}
+				var allowed bool
+				if err := rawDB.QueryRowContext(ctx, `SELECT allowed FROM mfa_session_access WHERE id='seed-sess-1'`).Scan(&allowed); err != nil || !allowed {
+					firstWorkerErr.CompareAndSwap(nil, fmt.Errorf("reader %d seq %d: allowed=%v err=%w", id, seq, allowed, err))
+					return
+				}
+				readsOK.Add(1)
+			}
+		}(worker)
+	}
+	for worker := range 3 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for seq := 0; ; seq++ {
+				select {
+				case <-stopWorkers:
 					return
 				default:
 				}
 				ts := time.Now().UTC()
 				sid := fmt.Sprintf("live-%d-%d", id, seq)
-				if err := s50.CreateSession(&Session{
-					ID:                     sid,
-					UserID:                 u.ID,
-					SessionTokenHash:       "live-hash-" + sid,
-					ExpiresAt:              ts.Add(time.Hour),
-					PrimaryAuthenticatedAt: &ts,
-				}); err != nil {
-					firstWriteErr.CompareAndSwap(nil, fmt.Errorf("worker %d CreateSession %d: %w", id, seq, err))
+				if _, err := rawDB.ExecContext(ctx, `INSERT INTO sessions (id, user_id, session_token_hash, ip_address, user_agent, expires_at, primary_authenticated_at, factor_authenticated_at, factor_method) VALUES (?, ?, ?, '', '', ?, ?, ?, 'totp')`,
+					sid, u.ID, "live-hash-"+sid, ts.Add(time.Hour), ts, ts); err != nil {
+					firstWorkerErr.CompareAndSwap(nil, fmt.Errorf("writer %d insert %d: %w", id, seq, err))
 					return
 				}
 				if err := s50.TouchSession(sid); err != nil {
-					firstWriteErr.CompareAndSwap(nil, fmt.Errorf("worker %d TouchSession %d: %w", id, seq, err))
+					firstWorkerErr.CompareAndSwap(nil, fmt.Errorf("writer %d TouchSession %d: %w", id, seq, err))
 					return
 				}
 				writesOK.Add(1)
@@ -724,39 +808,85 @@ func TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery(t *tes
 		}(worker)
 	}
 
-	// Wait until live writers are actively writing before starting the v51 rollout.
+	// Wait until live readers and writers are actively running before starting v51 rollout.
 	deadline := time.Now().Add(5 * time.Second)
-	for writesOK.Load() < 8 && time.Now().Before(deadline) {
+	for (writesOK.Load() < 8 || readsOK.Load() < 8) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if writesOK.Load() == 0 {
-		close(stopWriters)
+	if writesOK.Load() == 0 || readsOK.Load() == 0 {
+		close(stopWorkers)
 		wg.Wait()
-		t.Fatalf("concurrent writers produced 0 writes before upgrade (err=%v)", firstWriteErr.Load())
+		t.Fatalf("concurrent workers stalled before upgrade: writes=%d reads=%d err=%v", writesOK.Load(), readsOK.Load(), firstWorkerErr.Load())
 	}
 
-	// Restore migration 51 and open a v51 replica against the live database.
+	// Phase 1: Restore migration 51 and apply the transactional view migration WHILE
+	// Connection A STILL holds AccessShareLock on mfa_session_access and enrolled_factors.
+	// Because migration 51 only adds enrolled_factors_v2 and mfa_session_access_v2 (never
+	// replacing or locking the existing views), it must complete well under 500ms with
+	// zero blocking on Connection A or Connection C.
 	migrations = saved
+	viewStart := time.Now()
+	if err := s50.withMigrationLease(s50.migrate); err != nil {
+		close(stopWorkers)
+		wg.Wait()
+		t.Fatalf("migration 51 view DDL failed under AccessShareLock contention: %v", err)
+	}
+	if d := time.Since(viewStart); d >= 500*time.Millisecond {
+		close(stopWorkers)
+		wg.Wait()
+		t.Fatalf("migration 51 view DDL took %s under AccessShareLock contention, want < 500ms", d)
+	}
+
+	// While Connection A STILL holds its REPEATABLE READ transaction, verify
+	// mfa_session_access_v2 and enrolled_factors_v2 return identical results to the original views.
+	var diffCount int
+	if err := s50.rdb.QueryRow(`SELECT COUNT(*) FROM (
+ (SELECT id, user_id, allowed FROM mfa_session_access EXCEPT SELECT id, user_id, allowed FROM mfa_session_access_v2)
+ UNION ALL
+ (SELECT id, user_id, allowed FROM mfa_session_access_v2 EXCEPT SELECT id, user_id, allowed FROM mfa_session_access)
+) diff`).Scan(&diffCount); err != nil || diffCount != 0 {
+		close(stopWorkers)
+		wg.Wait()
+		t.Fatalf("mfa_session_access vs mfa_session_access_v2 diff = %d (err %v)", diffCount, err)
+	}
+	var factorDiff int
+	if err := s50.rdb.QueryRow(`SELECT COUNT(*) FROM (
+ (SELECT user_id, bit FROM enrolled_factors EXCEPT SELECT user_id, bit FROM enrolled_factors_v2)
+ UNION ALL
+ (SELECT user_id, bit FROM enrolled_factors_v2 EXCEPT SELECT user_id, bit FROM enrolled_factors)
+) diff`).Scan(&factorDiff); err != nil || factorDiff != 0 {
+		close(stopWorkers)
+		wg.Wait()
+		t.Fatalf("enrolled_factors vs enrolled_factors_v2 diff = %d (err %v)", factorDiff, err)
+	}
+
+	// Phase 2: Close Connection A's long-running read snapshot so CREATE INDEX CONCURRENTLY's
+	// phase-2 wait can complete, while Connection C continues live reads and session writes
+	// throughout all 11 concurrent index builds.
+	if err := connATx.Rollback(); err != nil {
+		close(stopWorkers)
+		wg.Wait()
+		t.Fatalf("connA rollback: %v", err)
+	}
 	s51, err := New(dbPath)
 	if err != nil {
-		close(stopWriters)
+		close(stopWorkers)
 		wg.Wait()
-		t.Fatalf("online upgrade to schema 51 failed: %v", err)
+		t.Fatalf("online concurrent index phase failed: %v", err)
 	}
 	defer s51.Close()
 
-	close(stopWriters)
+	close(stopWorkers)
 	wg.Wait()
-	if errVal := firstWriteErr.Load(); errVal != nil {
-		t.Fatalf("live sign-in write failed during online migration 51: %v", errVal)
+	if errVal := firstWorkerErr.Load(); errVal != nil {
+		t.Fatalf("live auth read/write failed during online migration 51: %v", errVal)
 	}
-	if writesOK.Load() < 8 {
-		t.Fatalf("expected concurrent writes during upgrade, got %d", writesOK.Load())
+	if writesOK.Load() < 8 || readsOK.Load() < 8 {
+		t.Fatalf("expected concurrent reads and writes during upgrade, got writes=%d reads=%d", writesOK.Load(), readsOK.Load())
 	}
 
 	assertAllValid := func(t *testing.T, s *Store, phase string) {
 		t.Helper()
-		ctx := context.Background()
 		conn, err := s.free.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -780,19 +910,6 @@ func TestPostgresOnlineMigration51ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	_ = s51Repeat.Close()
 
 	// Test recovery from an existing INVALID index left by an interrupted concurrent build.
-	ctx := context.Background()
-	rawURL, err := PostgresURLForTest(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unlockedConn, err := pgdialect.NewUnlockedConnector(rawURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rawDB := sql.OpenDB(unlockedConn)
-	rawDB.SetMaxOpenConns(3)
-	defer rawDB.Close()
-
 	const targetIdx = "idx_sessions_expires_at"
 	if _, err := rawDB.ExecContext(ctx, `DROP INDEX IF EXISTS "`+targetIdx+`"`); err != nil {
 		t.Fatalf("drop %s: %v", targetIdx, err)
@@ -856,7 +973,7 @@ func BenchmarkEnrolledFactorsLookup(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		var mask int
-		if err := s.rdb.QueryRow(`SELECT COALESCE(SUM(bit),0) FROM enrolled_factors WHERE user_id=?`, u.ID).Scan(&mask); err != nil {
+		if err := s.rdb.QueryRow(`SELECT COALESCE(SUM(bit),0) FROM enrolled_factors_v2 WHERE user_id=?`, u.ID).Scan(&mask); err != nil {
 			b.Fatal(err)
 		}
 	}

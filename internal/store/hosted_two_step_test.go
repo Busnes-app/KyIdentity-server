@@ -233,8 +233,12 @@ func TestHostedTwoStepMigration(t *testing.T) {
 				t.Fatalf("%s: %+v", name, g)
 			}
 		}
-		if st, err := s.SessionEnrollmentStatus(member.ID, ""); err != nil || !st.Required || st.Deadline > time.Now().Unix() {
-			t.Fatalf("business member keeps a grace: %+v %v", st, err)
+		// Schema is pinned at version 40 here (before migration 51 adds *_v2 views); check
+		// enrollment_requirements directly just as a version-40 binary would.
+		var req bool
+		var due int64
+		if err := s.db.QueryRow(`SELECT required, due_at FROM enrollment_requirements WHERE user_id=?`, member.ID).Scan(&req, &due); err != nil || !req || due > time.Now().Unix() {
+			t.Fatalf("business member keeps a grace: required=%v due=%d err=%v", req, due, err)
 		}
 		famMember := &User{ID: "fam-" + orgs["family-default"].String()[:8], Username: "fam-" + orgs["family-default"].String()[:8], DisplayName: "F",
 			Email: "f-" + orgs["family-default"].String()[:8] + "@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}

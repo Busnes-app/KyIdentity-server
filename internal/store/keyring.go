@@ -133,7 +133,7 @@ type KeyringGrant struct {
 }
 
 const keyringAccountFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
- JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access m ON m.id=s.id AND m.allowed
+ JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access_v2 m ON m.id=s.id AND m.allowed
  WHERE u.status='active' AND NOT u.pending
  AND NOT u.password_change_required AND (u.ends_at IS NULL OR u.ends_at>unixepoch())
  AND o.kind IN ('default','customer')`
