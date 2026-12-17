@@ -76,16 +76,24 @@ How the record key is set and changed:
 - **Rotation.** `POST /api/v1/drive/seen-heads/record-key` takes `{new_key, signature,
   new_signature}`: the old key and the new key both sign `rotate`. The generation then
   rises by one.
-- **Reset.** `DELETE /api/user/keyring/seen-heads/record-key` clears the pinned key. It
-  needs a KyIdentity session on this origin plus a step-up grant for that operation; a
-  hosted org requires a real second factor. It is audited as
-  `keyring.seen_heads_key_reset`. A KyDrive token cannot reach it.
+- **Reset.** `DELETE /api/user/keyring/seen-heads/record-key` clears the pinned key. A
+  KyDrive token cannot reach it. It needs:
+  - a KyIdentity session on this origin;
+  - a step-up grant for exactly this operation, created within the last 5 minutes;
+  - in a hosted (customer) org, a grant that proved TOTP, KyAuth push or a passkey.
+    Password-only and recovery-code grants are refused and left unspent.
 
   The account owner uses reset when the vault key is lost, or when someone else's key was
-  pinned. The generation rises, so nothing signed before the reset applies. The next
-  append pins the new key and must start a new log (`continuity: none` in the spec).
-  Entries and pins are kept. Reset has no screen yet; the KyDrive client or a later
-  KyIdentity page calls it.
+  pinned. In one transaction, the reset:
+  - raises the generation, so nothing signed before it applies;
+  - deletes **every** device pin and counter, whoever made them;
+  - compacts down to the newest log.
+
+  The next append pins the new key and must start a new log (`continuity: none` in the
+  spec); the owner's devices then pin again. Reset is audited as
+  `keyring.seen_heads_key_reset` with opaque IDs only: the account as actor and target,
+  and no IP, user agent or username, in the stored row or the console copy. Reset has no
+  screen yet; the KyDrive client or a later KyIdentity page calls it.
 
 ### What a stolen KyDrive token can and cannot do
 
@@ -94,8 +102,10 @@ Someone who holds an account's KyDrive access token, but not its vault key, **ca
 - read the sealed entries and the metadata below;
 - spend the account's rate-limit budget while the token lasts;
 - pin their own key on an account whose record is still **empty**, before its first
-  append. The owner's devices then get `403 record_key_refused`, and the owner resets
-  the key with step-up. Records with any entry are not exposed to this.
+  append. While that key is pinned, they can also fill device slots and append under it.
+  The owner's devices get `403 record_key_refused`. One step-up reset then removes all of
+  it: the key, every pin, and the thief's entries once the owner's first append starts a
+  new log. Records with any entry are not exposed to this.
 
 They **cannot**:
 
@@ -105,9 +115,10 @@ They **cannot**:
   compaction or release entries early;
 - rotate or reset the key.
 
-A captured pin or unlink cannot be replayed, because the per-device counter must rise. A
-captured append cannot be replayed either: it names the exact head, and a reset changes
-the generation.
+A captured pin or unlink can't be replayed while the device's counter is kept, because the
+counter must rise; an unlinked device's counter is kept for 180 days. Nothing signed
+under an earlier generation (before a rotation or reset) verifies. A captured append
+names the exact head, so it can't be replayed.
 
 ## Routes
 

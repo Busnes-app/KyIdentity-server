@@ -478,6 +478,7 @@ func (h keyringHandler) resetSeenHeadsKey(w http.ResponseWriter, r *http.Request
 	if !keyringNoBody(w, r) {
 		return
 	}
-	p := h.audit(r, "seen_heads_key_reset", a.login.UserID)
+	// Opaque IDs only: no IP, user agent or username, in the row or the console copy.
+	p := h.s.audit.Prepare("keyring.seen_heads_key_reset", a.login.UserID, "", a.login.UserID, "keyring", "", "", "success", nil)
 	keyringWritten(w, p, a.org.SeenHeadsResetKey(a.login, a.grant, p.Row))
 }

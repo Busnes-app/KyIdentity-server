@@ -574,19 +574,38 @@ func (o *OrgStore) SeenHeadsRotate(c SeenCaller, newKey []byte, verify, newVerif
 }
 
 // SeenHeadsResetKey clears the pinned record key for the session's account, as the
-// account owner does after losing the key or when a key they do not hold was pinned. It
-// spends a step-up grant (a real second factor in a hosted org), like the keyring's
-// writes. The generation rises, so nothing signed before applies; the next append pins
-// a new key and must start a new log. Entries and pins stay.
+// account owner does after losing the key or when a key they do not hold was pinned.
+//
+// It spends a step-up grant for the exact operation, made within the last StepUpTTL of a
+// fresh sign-in; in a hosted (customer) org that grant must have proved a real second
+// factor (TOTP, KyAuth push or a passkey), never a password or recovery code alone. The
+// generation rises, so nothing signed before applies. Every device pin and counter is
+// deleted, whoever made it, and compaction then keeps only the newest log: the owner's
+// devices pin again under the new key. The next append pins a new key and must start a
+// new log. The audit row carries only opaque IDs.
 func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, audit *AuditEvent) error {
-	return o.keyringTx(p, &grant, audit, func(tx *sql.Tx, _ time.Time) error {
+	return o.keyringTxAs(browserKeyringWriter, p, nil, audit, func(tx *sql.Tx, now time.Time) error {
+		res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation=?
+ AND used_at IS NULL AND expires_at>? AND created_at>?`+factorGrantSQL,
+			now, grant.Hash, p.UserID, p.SessionID, grant.Operation, now, now.Add(-seenHeadsResetGrantAge))
+		if err := keyringAffected(res, err, ErrKeyringStepUp); err != nil {
+			return err
+		}
 		var logs int
 		if err := tx.QueryRow(`SELECT count(*) FROM seen_head_logs WHERE user_id=?`, p.UserID).Scan(&logs); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO seen_head_accounts(user_id,record_key,key_generation,new_log_required) VALUES(?,'',1,?)
+		if _, err := tx.Exec(`INSERT INTO seen_head_accounts(user_id,record_key,key_generation,new_log_required) VALUES(?,'',1,?)
  ON CONFLICT(user_id) DO UPDATE SET record_key='',key_generation=seen_head_accounts.key_generation+1,new_log_required=excluded.new_log_required`,
-			p.UserID, logs > 0)
-		return err
+			p.UserID, logs > 0); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM seen_head_devices WHERE user_id=?`, p.UserID); err != nil {
+			return err
+		}
+		return compactSeenHeadsTx(tx, p.UserID, now)
 	})
 }
+
+// seenHeadsResetGrantAge is api.StepUpTTL: a reset grant is at most this old.
+const seenHeadsResetGrantAge = 5 * time.Minute

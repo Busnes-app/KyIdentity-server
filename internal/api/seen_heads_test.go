@@ -357,6 +357,20 @@ func TestSeenHeadsRecordKeyResetNeedsStepUp(t *testing.T) {
 	}
 	call("", http.StatusForbidden)
 	call(f.grant(t, "DELETE "+resetPath), http.StatusNoContent)
+	// Council round 2, finding 3: the persisted reset audit row holds opaque IDs only.
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var actor, username, target, ip, agent string
+	if err := raw.QueryRow(`SELECT actor_id, COALESCE(actor_username,''), target_id, COALESCE(ip_address,''), COALESCE(user_agent,'') FROM audit_events WHERE action='keyring.seen_heads_key_reset'`).
+		Scan(&actor, &username, &target, &ip, &agent); err != nil {
+		t.Fatalf("reset audit row: %v", err)
+	}
+	if actor != f.user.ID || target != f.user.ID || username != "" || ip != "" || agent != "" {
+		t.Fatalf("reset audit row carries more than opaque IDs: %q %q %q %q %q", actor, username, target, ip, agent)
+	}
 	// A KyDrive bearer token reaches no reset route.
 	req := httptest.NewRequest("DELETE", resetPath, nil)
 	req.Header.Set("Authorization", "Bearer not-a-session")

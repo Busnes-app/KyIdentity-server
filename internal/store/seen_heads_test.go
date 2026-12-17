@@ -242,6 +242,12 @@ func TestSeenHeadsResetAndRotate(t *testing.T) {
 	if _, _, err := f.appendOne(0, accountKey, accountKey, now); !errors.Is(err, ErrSeenHeadsKey) {
 		t.Fatalf("owner append under the thief's key: %v", err)
 	}
+	// Council round 2, finding 1: while its key is pinned the thief fills every device slot.
+	for i := range SeenHeadsMaxDevices {
+		if err := f.org.SeenHeadsPin(f.caller(), dev(i), 1, 0, 1, signedBy(thiefKey), now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	session := uuid.NewString()
 	if err := f.s.CreateSession(&Session{ID: session, UserID: f.user.ID, SessionTokenHash: uuid.NewString(), ExpiresAt: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
@@ -258,8 +264,21 @@ func TestSeenHeadsResetAndRotate(t *testing.T) {
 	if _, _, err := f.appendOne(0, accountKey, accountKey, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 		t.Fatalf("append into the old log after a reset: %v", err)
 	}
+	var devices int
+	if err := f.s.db.QueryRow(`SELECT count(*) FROM seen_head_devices WHERE user_id=?`, f.user.ID).Scan(&devices); err != nil || devices != 0 {
+		t.Fatalf("reset kept %d device rows (%v)", devices, err)
+	}
 	if _, _, err := f.appendOne(1, accountKey, accountKey, now); err != nil {
 		t.Fatal(err)
+	}
+	// The thief's log is released, and the owner's devices pin again, slot 0 included.
+	if f.entries(0) != 0 {
+		t.Fatal("the thief's log survived the reset and the owner's first append")
+	}
+	for i := range SeenHeadsMaxDevices {
+		if err := f.pin(dev(i), 1, 1, 1, now); err != nil {
+			t.Fatalf("owner pin %d after reset: %v", i, err)
+		}
 	}
 	page, err := f.org.SeenHeadsRead(f.caller(), 1, 0, now)
 	if err != nil || page.RecordKey.Fingerprint != digestHex(accountKey) || page.RecordKey.Generation != 1 || page.RecordKey.NewLogRequired {
@@ -434,5 +453,55 @@ func TestSeenLinkMatchesKyDriveVector(t *testing.T) {
 	if l1.Hash() != "dc734d22f92cdefa8e7cbd1d2429b6e7583b9b03db2a46ba7e93db902c1b94a1" ||
 		l2.Hash() != "1ffd57b96a74448a8ba202d8cb758ef4417db0b52b8f4b0d19cafe13a9d19e21" {
 		t.Fatalf("link hashes %s %s", l1.Hash(), l2.Hash())
+	}
+}
+
+// Council round 2, finding 2: in a hosted org the reset spends only a fresh grant that
+// proved a real second factor; a password-only, recovery-code or stale grant is refused
+// and left unspent.
+func TestSeenHeadsHostedResetNeedsARealFactor(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	t.Cleanup(cleanup)
+	tenant, err := CreateOrgForTest(s, customerKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := s.Org(tenant)
+	u := &User{ID: uuid.NewString(), Username: "hosted-reset", Email: "hosted-reset@example.test", Role: "user", Status: "active", PasswordHash: "hash"}
+	if err := o.CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	p := keyringTestSession(t, s, u.ID)
+	const op = "DELETE /api/user/keyring/seen-heads/record-key"
+	grant := func(factor string, age time.Duration) KeyringGrant {
+		t.Helper()
+		g := keyringTestGrant(t, s, p, op)
+		if _, err := s.db.Exec(`UPDATE step_up_tokens SET factor_method=?,created_at=? WHERE token_hash=?`, factor, time.Now().UTC().Add(-age), g.Hash); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	unspent := func(g KeyringGrant) bool {
+		var used bool
+		if err := s.db.QueryRow(`SELECT used_at IS NOT NULL FROM step_up_tokens WHERE token_hash=?`, g.Hash).Scan(&used); err != nil {
+			t.Fatal(err)
+		}
+		return !used
+	}
+	for _, factor := range []string{"", "password", "recovery"} {
+		g := grant(factor, 0)
+		if err := o.SeenHeadsResetKey(p, g, nil); !errors.Is(err, ErrKeyringStepUp) || !unspent(g) {
+			t.Fatalf("hosted reset with a %q grant: %v", factor, err)
+		}
+	}
+	stale := grant("totp", 6*time.Minute)
+	if err := o.SeenHeadsResetKey(p, stale, nil); !errors.Is(err, ErrKeyringStepUp) {
+		t.Fatalf("hosted reset with a stale grant: %v", err)
+	}
+	for _, factor := range []string{"totp", "push", "webauthn"} {
+		if err := o.SeenHeadsResetKey(p, grant(factor, 0), nil); err != nil {
+			t.Fatalf("hosted reset with a %s grant: %v", factor, err)
+		}
 	}
 }
