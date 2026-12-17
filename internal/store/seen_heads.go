@@ -13,15 +13,22 @@ import (
 // Seen-heads record (KyDrive vault rollback protection, kydrive-server
 // docs/superpowers/specs/2026-12-17-vault-rollback-protection-design.md §4.2; contract
 // docs/SEEN-HEADS.md). Per account, a sequence of logs, each a vault.Link hash chain of
-// sealed, fixed-size entries KyIdentity cannot read. KyIdentity checks only the chain
-// shape: exact append at seq+1 with prev = head, and a new log only after the latest.
+// sealed entries KyIdentity cannot read.
 //
-// Compaction deletes a log's sealed entries only when every linked device's needed
-// position is in a later log, or the device is unlinked (its own DELETE, or 90 days
-// without a read). The newest log is never compacted. A device's needed position is the
-// earliest `after` it requested in its current and previous 24-hour read windows, so a
-// device that pages into log i+1 and then crashes before saving its pin still finds log i.
+// Every change is signed by the account's record key (its vault signing key), which
+// KyIdentity pins on the record's first append: appends, device pins, unlinks and key
+// rotation. A bearer token alone reads, but cannot write or reserve anything. The
+// account owner resets the pinned key with a KyIdentity session and step-up; the next
+// append then starts a new log under the new key.
+//
+// Compaction keeps every entry from the earliest live device pin onward. A pin is a
+// position the device saved durably and then reported, signed; reads move nothing. The
+// newest log is never compacted. A pin not renewed for 90 days is the idle unlink.
 const seenHeadsSchema = `
+CREATE TABLE IF NOT EXISTS seen_head_accounts (
+ user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ record_key TEXT NOT NULL, key_generation BIGINT NOT NULL, new_log_required BOOLEAN NOT NULL
+);
 CREATE TABLE IF NOT EXISTS seen_head_logs (
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, log_index BIGINT NOT NULL,
  log_id TEXT NOT NULL, head_seq BIGINT NOT NULL, head_hash TEXT NOT NULL,
@@ -36,11 +43,10 @@ CREATE TABLE IF NOT EXISTS seen_head_entries (
 );
 CREATE TABLE IF NOT EXISTS seen_head_devices (
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, device TEXT NOT NULL,
- cur_log BIGINT NOT NULL, cur_seq BIGINT NOT NULL, window_start_ms BIGINT NOT NULL,
- prev_log BIGINT, prev_seq BIGINT, last_read_ms BIGINT NOT NULL,
- PRIMARY KEY (user_id, device)
+ counter BIGINT NOT NULL, pin_log BIGINT, pin_seq BIGINT, changed_ms BIGINT NOT NULL,
+ PRIMARY KEY (user_id, device),
+ CHECK ((pin_log IS NULL) = (pin_seq IS NULL))
 );
-CREATE INDEX IF NOT EXISTS seen_head_devices_idle ON seen_head_devices(last_read_ms);
 `
 
 func migrateSeenHeads(tx *sql.Tx) error {
@@ -60,26 +66,30 @@ const (
 	SeenHeadsMaxLogEntries = 1024
 	// SeenHeadsMaxStoredBytes bounds an account's retained sealed entries.
 	SeenHeadsMaxStoredBytes = 512 << 20
-	// SeenHeadsMaxDevices bounds the devices whose needed positions are kept.
-	SeenHeadsMaxDevices = 64
-	// SeenHeadsIdleUnlink unlinks a device that has not read the record for this long.
+	// SeenHeadsMaxDevices bounds the live pins; seenHeadsMaxDeviceRows bounds them with
+	// the unlinked devices whose counters are kept against replay.
+	SeenHeadsMaxDevices    = 64
+	seenHeadsMaxDeviceRows = 256
+	// SeenHeadsIdleUnlink unlinks a device whose pin was not renewed for this long.
 	SeenHeadsIdleUnlink = 90 * 24 * time.Hour
-	// seenHeadsWindow is one read window for needed positions.
-	seenHeadsWindow = 24 * time.Hour
+	// seenHeadsForget drops an unlinked device's counter after this long.
+	seenHeadsForget = 2 * SeenHeadsIdleUnlink
 )
 
 var (
 	// ErrSeenHeadsDenied: the token, session, account or app access does not admit the call.
 	ErrSeenHeadsDenied = errors.New("seen-heads access denied")
-	// ErrSeenHeadsPrecondition: If-Match, sequence or previous hash is not the exact head.
+	// ErrSeenHeadsKey: the record-key signature does not verify, or a pinned key is needed.
+	ErrSeenHeadsKey = errors.New("seen-heads record key refused")
+	// ErrSeenHeadsPrecondition: If-Match, sequence, previous hash or counter is not exact.
 	ErrSeenHeadsPrecondition = errors.New("seen-heads head changed")
 	// ErrSeenHeadsGap: the requested log's entries were compacted.
 	ErrSeenHeadsGap = errors.New("seen-heads entries compacted")
-	// ErrSeenHeadsNoLog: the requested log does not exist.
+	// ErrSeenHeadsNoLog: the requested log or entry does not exist.
 	ErrSeenHeadsNoLog = errors.New("seen-heads log not found")
 	// ErrSeenHeadsFull: a per-account bound (bytes, devices or log length) is reached.
 	ErrSeenHeadsFull = errors.New("seen-heads record full")
-	// ErrSeenHeadsInvalid: the link is malformed or does not commit to the sealed entry.
+	// ErrSeenHeadsInvalid: the request is malformed.
 	ErrSeenHeadsInvalid = errors.New("seen-heads entry invalid")
 )
 
@@ -134,6 +144,10 @@ type SeenEntry struct {
 // SeenSigner signs the receipt for link in the log with ID logID.
 type SeenSigner func(logID string, link SeenLink) ([]byte, error)
 
+// SeenVerify checks the operation's record-key signature against key and the account's
+// key generation. Building the signed message is the caller's: it names the operation.
+type SeenVerify func(key []byte, generation int64) bool
+
 // SeenHead is the account's newest entry. Log is the log's ID (the hash of its first
 // link, as the witness names it); Hash is the head link's hash, the If-Match value.
 type SeenHead struct {
@@ -143,22 +157,31 @@ type SeenHead struct {
 	Hash     string `json:"hash"`
 }
 
-// SeenPage answers a GET: up to SeenHeadsPageEntries entries after the requested
-// sequence of one log, that log's ID, and the account head (nil with no entries).
-type SeenPage struct {
-	LogIndex int64       `json:"log_index"`
-	Log      string      `json:"log"`
-	Entries  []SeenEntry `json:"entries"`
-	More     bool        `json:"more"`
-	Head     *SeenHead   `json:"head"`
+// SeenKey describes the pinned record key: its fingerprint (hex SHA-256, "" when none
+// is pinned), the generation every signature names, and whether the next append must
+// start a new log (after a reset).
+type SeenKey struct {
+	Fingerprint    string `json:"fingerprint"`
+	Generation     int64  `json:"generation"`
+	NewLogRequired bool   `json:"new_log_required"`
 }
 
-// SeenCaller is a bearer token's account and the device that proved its key.
+// SeenPage answers a GET: up to SeenHeadsPageEntries entries after the requested
+// sequence of one log, that log's ID, the account head (nil with no entries) and the key.
+type SeenPage struct {
+	LogIndex  int64       `json:"log_index"`
+	Log       string      `json:"log"`
+	Entries   []SeenEntry `json:"entries"`
+	More      bool        `json:"more"`
+	Head      *SeenHead   `json:"head"`
+	RecordKey SeenKey     `json:"record_key"`
+}
+
+// SeenCaller is a bearer token's account.
 type SeenCaller struct {
 	UserID string
 	Client string
 	JTI    string
-	Device string // hex SHA-256 of the device public key
 }
 
 const seenHeadsClient = "kydrive"
@@ -191,6 +214,46 @@ func (o *OrgStore) seenHeadsTx(c SeenCaller, now time.Time, run func(*sql.Tx) er
 	return tx.Commit()
 }
 
+type seenAccount struct {
+	key        []byte // nil when none is pinned
+	generation int64
+	newLog     bool
+}
+
+func seenAccountTx(tx *sql.Tx, user string) (seenAccount, error) {
+	var a seenAccount
+	var key string
+	err := tx.QueryRow(`SELECT record_key,key_generation,new_log_required FROM seen_head_accounts WHERE user_id=?`, user).Scan(&key, &a.generation, &a.newLog)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, nil
+	}
+	if err != nil {
+		return a, err
+	}
+	if key != "" {
+		if a.key, err = base64.StdEncoding.DecodeString(key); err != nil {
+			return a, err
+		}
+	}
+	return a, nil
+}
+
+func (a seenAccount) public() SeenKey {
+	k := SeenKey{Generation: a.generation, NewLogRequired: a.newLog}
+	if a.key != nil {
+		k.Fingerprint = digestHex(a.key)
+	}
+	return k
+}
+
+// verifyPinned checks a signature by the pinned key; with none pinned nothing is signed.
+func (a seenAccount) verifyPinned(verify SeenVerify) error {
+	if a.key == nil || !verify(a.key, a.generation) {
+		return ErrSeenHeadsKey
+	}
+	return nil
+}
+
 func seenHeadTx(tx *sql.Tx, user string) (*SeenHead, error) {
 	var h SeenHead
 	err := tx.QueryRow(`SELECT log_index,log_id,head_seq,head_hash FROM seen_head_logs WHERE user_id=? ORDER BY log_index DESC LIMIT 1`, user).
@@ -201,23 +264,21 @@ func seenHeadTx(tx *sql.Tx, user string) (*SeenHead, error) {
 	return &h, err
 }
 
-// SeenHeadsRead returns one page of log logIndex after sequence after, and records the
-// caller's needed position. A compacted log is ErrSeenHeadsGap and a missing one
-// ErrSeenHeadsNoLog; neither moves the needed position.
+// SeenHeadsRead returns one page of log logIndex after sequence after. It changes
+// nothing. A compacted log is ErrSeenHeadsGap and a missing one ErrSeenHeadsNoLog.
 func (o *OrgStore) SeenHeadsRead(c SeenCaller, logIndex, after int64, now time.Time) (SeenPage, error) {
 	page := SeenPage{LogIndex: logIndex, Entries: []SeenEntry{}}
 	if logIndex < 0 || after < 0 {
 		return page, ErrSeenHeadsInvalid
 	}
 	err := o.seenHeadsTx(c, now, func(tx *sql.Tx) error {
-		head, err := seenHeadTx(tx, c.UserID)
+		account, err := seenAccountTx(tx, c.UserID)
 		if err != nil {
 			return err
 		}
-		page.Head = head
-		if head == nil {
-			// No record yet: nothing to read and nothing to keep.
-			return nil
+		page.RecordKey = account.public()
+		if page.Head, err = seenHeadTx(tx, c.UserID); err != nil || page.Head == nil {
+			return err
 		}
 		var compacted bool
 		err = tx.QueryRow(`SELECT log_id,compacted FROM seen_head_logs WHERE user_id=? AND log_index=?`, c.UserID, logIndex).Scan(&page.Log, &compacted)
@@ -235,11 +296,11 @@ func (o *OrgStore) SeenHeadsRead(c SeenCaller, logIndex, after int64, now time.T
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		bytes := 0
 		for rows.Next() {
 			var e SeenEntry
 			if err := rows.Scan(&e.Link.Sequence, &e.Link.Previous, &e.Link.Record, &e.Sealed, &e.Receipt); err != nil {
-				rows.Close()
 				return err
 			}
 			if len(page.Entries) == SeenHeadsPageEntries || len(page.Entries) > 0 && bytes+len(e.Sealed) > SeenHeadsPageBytes {
@@ -249,92 +310,56 @@ func (o *OrgStore) SeenHeadsRead(c SeenCaller, logIndex, after int64, now time.T
 			bytes += len(e.Sealed)
 			page.Entries = append(page.Entries, e)
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := recordNeededTx(tx, c.UserID, c.Device, logIndex, after, now); err != nil {
-			return err
-		}
-		return compactSeenHeadsTx(tx, c.UserID, now)
+		return rows.Err()
 	})
 	return page, err
 }
 
-// recordNeededTx moves the device's read window. The needed position is the earlier of
-// the current and previous windows' earliest reads.
-func recordNeededTx(tx *sql.Tx, user, device string, logIndex, after int64, now time.Time) error {
-	ms := now.UnixMilli()
-	var cur struct {
-		log, seq, start int64
-	}
-	err := tx.QueryRow(`SELECT cur_log,cur_seq,window_start_ms FROM seen_head_devices WHERE user_id=? AND device=?`, user, device).
-		Scan(&cur.log, &cur.seq, &cur.start)
-	if errors.Is(err, sql.ErrNoRows) {
-		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM seen_head_devices WHERE user_id=? AND last_read_ms>?`, user, now.Add(-SeenHeadsIdleUnlink).UnixMilli()).Scan(&n); err != nil {
-			return err
-		}
-		if n >= SeenHeadsMaxDevices {
-			return ErrSeenHeadsFull
-		}
-		_, err := tx.Exec(`INSERT INTO seen_head_devices(user_id,device,cur_log,cur_seq,window_start_ms,prev_log,prev_seq,last_read_ms) VALUES(?,?,?,?,?,NULL,NULL,?)`,
-			user, device, logIndex, after, ms, ms)
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	if ms-cur.start >= seenHeadsWindow.Milliseconds() || ms < cur.start {
-		_, err = tx.Exec(`UPDATE seen_head_devices SET prev_log=cur_log,prev_seq=cur_seq,cur_log=?,cur_seq=?,window_start_ms=?,last_read_ms=? WHERE user_id=? AND device=?`,
-			logIndex, after, ms, ms, user, device)
-		return err
-	}
-	if logIndex < cur.log || logIndex == cur.log && after < cur.seq {
-		cur.log, cur.seq = logIndex, after
-	}
-	_, err = tx.Exec(`UPDATE seen_head_devices SET cur_log=?,cur_seq=?,last_read_ms=? WHERE user_id=? AND device=?`, cur.log, cur.seq, ms, user, device)
-	return err
-}
-
-// compactSeenHeadsTx unlinks idle devices, then deletes the entries of every log before
-// the earliest needed log (and before the newest log). With no linked device only the
-// newest log is kept.
+// compactSeenHeadsTx unlinks devices whose pin was not renewed for 90 days, forgets
+// long-unlinked counters, then deletes the entries of every log before the earliest
+// live pin's log (and before the newest log).
 func compactSeenHeadsTx(tx *sql.Tx, user string, now time.Time) error {
-	if _, err := tx.Exec(`DELETE FROM seen_head_devices WHERE user_id=? AND last_read_ms<=?`, user, now.Add(-SeenHeadsIdleUnlink).UnixMilli()); err != nil {
+	if _, err := tx.Exec(`UPDATE seen_head_devices SET pin_log=NULL,pin_seq=NULL,changed_ms=? WHERE user_id=? AND pin_log IS NOT NULL AND changed_ms<=?`,
+		now.UnixMilli(), user, now.Add(-SeenHeadsIdleUnlink).UnixMilli()); err != nil {
 		return err
 	}
-	var newest sql.NullInt64
+	if _, err := tx.Exec(`DELETE FROM seen_head_devices WHERE user_id=? AND pin_log IS NULL AND changed_ms<=?`, user, now.Add(-seenHeadsForget).UnixMilli()); err != nil {
+		return err
+	}
+	var newest, pinned sql.NullInt64
 	if err := tx.QueryRow(`SELECT MAX(log_index) FROM seen_head_logs WHERE user_id=?`, user).Scan(&newest); err != nil || !newest.Valid {
 		return err
 	}
-	keep := newest.Int64
-	var needed sql.NullInt64
-	err := tx.QueryRow(`SELECT MIN(CASE WHEN prev_log IS NOT NULL AND prev_log<cur_log THEN prev_log ELSE cur_log END) FROM seen_head_devices WHERE user_id=?`, user).Scan(&needed)
-	if err != nil {
+	if err := tx.QueryRow(`SELECT MIN(pin_log) FROM seen_head_devices WHERE user_id=? AND pin_log IS NOT NULL`, user).Scan(&pinned); err != nil {
 		return err
 	}
-	if needed.Valid && needed.Int64 < keep {
-		keep = needed.Int64
+	keep := newest.Int64
+	if pinned.Valid && pinned.Int64 < keep {
+		keep = pinned.Int64
 	}
 	if _, err := tx.Exec(`DELETE FROM seen_head_entries WHERE user_id=? AND log_index<?`, user, keep); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE seen_head_logs SET compacted=TRUE,stored_bytes=0 WHERE user_id=? AND log_index<? AND NOT compacted`, user, keep)
+	_, err := tx.Exec(`UPDATE seen_head_logs SET compacted=TRUE,stored_bytes=0 WHERE user_id=? AND log_index<? AND NOT compacted`, user, keep)
 	return err
 }
 
 // SeenHeadsAppend appends one entry at exactly the head: the next sequence of the newest
 // log, or the first of the next log. ifMatch must be the head link's hash (SeenHeadsZero
-// with no entries). sign makes the receipt inside the transaction, so no committed
-// entry lacks one. It returns the new head and the receipt signature.
-func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64, link SeenLink, sealed string, sign SeenSigner, now time.Time) (SeenHead, []byte, error) {
+// with no entries). verify must pass for the pinned record key; with none pinned it must
+// pass for genesisKey, which is then pinned. After a reset the append must start a new
+// log. sign makes the receipt inside the transaction, so no committed entry lacks one.
+func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64, link SeenLink, sealed string, genesisKey []byte, verify SeenVerify, sign SeenSigner, now time.Time) (SeenHead, []byte, error) {
 	var out SeenHead
 	var receipt []byte
 	if !link.valid() || logIndex < 0 || len(sealed) == 0 || len(sealed) > SeenHeadsMaxSealed || !ValidDigest(ifMatch) {
 		return out, nil, ErrSeenHeadsInvalid
 	}
 	err := o.seenHeadsTx(c, now, func(tx *sql.Tx) error {
+		account, err := seenAccountTx(tx, c.UserID)
+		if err != nil {
+			return err
+		}
 		head, err := seenHeadTx(tx, c.UserID)
 		if err != nil {
 			return err
@@ -346,6 +371,17 @@ func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64,
 		if ifMatch != current {
 			return ErrSeenHeadsPrecondition
 		}
+		if account.key == nil {
+			if len(genesisKey) == 0 || !verify(genesisKey, account.generation) {
+				return ErrSeenHeadsKey
+			}
+			if _, err := tx.Exec(`INSERT INTO seen_head_accounts(user_id,record_key,key_generation,new_log_required) VALUES(?,?,?,FALSE)
+ ON CONFLICT(user_id) DO UPDATE SET record_key=excluded.record_key`, c.UserID, base64.StdEncoding.EncodeToString(genesisKey), account.generation); err != nil {
+				return err
+			}
+		} else if err := account.verifyPinned(verify); err != nil {
+			return err
+		}
 		var stored int64
 		if err := tx.QueryRow(`SELECT COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, c.UserID).Scan(&stored); err != nil {
 			return err
@@ -355,7 +391,7 @@ func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64,
 		}
 		hash := link.Hash()
 		switch {
-		case head != nil && logIndex == head.LogIndex:
+		case head != nil && logIndex == head.LogIndex && !account.newLog:
 			if link.Sequence != head.Sequence+1 || link.Previous != head.Hash {
 				return ErrSeenHeadsPrecondition
 			}
@@ -372,6 +408,9 @@ func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64,
 			out = SeenHead{LogIndex: logIndex, Log: hash, Sequence: 1, Hash: hash}
 			if _, err := tx.Exec(`INSERT INTO seen_head_logs(user_id,log_index,log_id,head_seq,head_hash,stored_bytes,compacted) VALUES(?,?,?,?,?,?,FALSE)`,
 				c.UserID, logIndex, hash, 1, hash, len(sealed)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE seen_head_accounts SET new_log_required=FALSE WHERE user_id=?`, c.UserID); err != nil {
 				return err
 			}
 		default:
@@ -401,13 +440,153 @@ func affectedOne(res sql.Result, err error) error {
 	return nil
 }
 
-// SeenHeadsUnlink forgets the calling device's needed position. Its later reads start
-// a new one; a pin into a log compacted meanwhile is a gap.
-func (o *OrgStore) SeenHeadsUnlink(c SeenCaller, now time.Time) error {
+// SeenDeviceID is a device's own random 128-bit ID, 32 lowercase hex digits.
+func SeenDeviceID(s string) bool {
+	return len(s) == 32 && ValidDigest(s+s)
+}
+
+// seenCounterTx checks that counter is above the device's last one, so a replayed pin
+// or unlink is refused. It reports whether the device has a row.
+func seenCounterTx(tx *sql.Tx, user, device string, counter int64) (bool, error) {
+	var last int64
+	err := tx.QueryRow(`SELECT counter FROM seen_head_devices WHERE user_id=? AND device=?`, user, device).Scan(&last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if counter <= last {
+		return true, ErrSeenHeadsPrecondition
+	}
+	return true, nil
+}
+
+// SeenHeadsPin records the device's durable pin: the entry (logIndex, seq) it saved
+// locally before this call. The entry must exist and not be compacted, the counter must
+// rise, and the pinned key must sign. Entries from the earliest live pin onward are kept.
+func (o *OrgStore) SeenHeadsPin(c SeenCaller, device string, counter, logIndex, seq int64, verify SeenVerify, now time.Time) error {
+	if !SeenDeviceID(device) || counter < 1 || logIndex < 0 || seq < 1 {
+		return ErrSeenHeadsInvalid
+	}
 	return o.seenHeadsTx(c, now, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM seen_head_devices WHERE user_id=? AND device=?`, c.UserID, c.Device); err != nil {
+		account, err := seenAccountTx(tx, c.UserID)
+		if err != nil {
+			return err
+		}
+		if err := account.verifyPinned(verify); err != nil {
+			return err
+		}
+		if err := compactSeenHeadsTx(tx, c.UserID, now); err != nil {
+			return err
+		}
+		var headSeq int64
+		var compacted bool
+		err = tx.QueryRow(`SELECT head_seq,compacted FROM seen_head_logs WHERE user_id=? AND log_index=?`, c.UserID, logIndex).Scan(&headSeq, &compacted)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && seq > headSeq {
+			return ErrSeenHeadsNoLog
+		}
+		if err != nil {
+			return err
+		}
+		if compacted {
+			return ErrSeenHeadsGap
+		}
+		exists, err := seenCounterTx(tx, c.UserID, device, counter)
+		if err != nil {
+			return err
+		}
+		ms := now.UnixMilli()
+		if exists {
+			_, err = tx.Exec(`UPDATE seen_head_devices SET counter=?,pin_log=?,pin_seq=?,changed_ms=? WHERE user_id=? AND device=?`,
+				counter, logIndex, seq, ms, c.UserID, device)
+			if err != nil {
+				return err
+			}
+		} else {
+			var live, rows int
+			if err := tx.QueryRow(`SELECT count(pin_log),count(*) FROM seen_head_devices WHERE user_id=?`, c.UserID).Scan(&live, &rows); err != nil {
+				return err
+			}
+			if live >= SeenHeadsMaxDevices || rows >= seenHeadsMaxDeviceRows {
+				return ErrSeenHeadsFull
+			}
+			if _, err := tx.Exec(`INSERT INTO seen_head_devices(user_id,device,counter,pin_log,pin_seq,changed_ms) VALUES(?,?,?,?,?,?)`,
+				c.UserID, device, counter, logIndex, seq, ms); err != nil {
+				return err
+			}
+		}
+		return compactSeenHeadsTx(tx, c.UserID, now)
+	})
+}
+
+// SeenHeadsUnlink drops the device's pin, keeping its counter so the pin cannot be
+// replayed. The pinned key must sign.
+func (o *OrgStore) SeenHeadsUnlink(c SeenCaller, device string, counter int64, verify SeenVerify, now time.Time) error {
+	if !SeenDeviceID(device) || counter < 1 {
+		return ErrSeenHeadsInvalid
+	}
+	return o.seenHeadsTx(c, now, func(tx *sql.Tx) error {
+		account, err := seenAccountTx(tx, c.UserID)
+		if err != nil {
+			return err
+		}
+		if err := account.verifyPinned(verify); err != nil {
+			return err
+		}
+		exists, err := seenCounterTx(tx, c.UserID, device, counter)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return ErrSeenHeadsNoLog
+		}
+		if _, err := tx.Exec(`UPDATE seen_head_devices SET counter=?,pin_log=NULL,pin_seq=NULL,changed_ms=? WHERE user_id=? AND device=?`,
+			counter, now.UnixMilli(), c.UserID, device); err != nil {
 			return err
 		}
 		return compactSeenHeadsTx(tx, c.UserID, now)
+	})
+}
+
+// SeenHeadsRotate replaces the pinned key. verify must pass for the pinned key (the old
+// key's signature) and newVerify for newKey; both name the current generation, which
+// then rises.
+func (o *OrgStore) SeenHeadsRotate(c SeenCaller, newKey []byte, verify, newVerify SeenVerify, now time.Time) error {
+	if len(newKey) == 0 {
+		return ErrSeenHeadsInvalid
+	}
+	return o.seenHeadsTx(c, now, func(tx *sql.Tx) error {
+		account, err := seenAccountTx(tx, c.UserID)
+		if err != nil {
+			return err
+		}
+		if err := account.verifyPinned(verify); err != nil {
+			return err
+		}
+		if !newVerify(newKey, account.generation) {
+			return ErrSeenHeadsKey
+		}
+		_, err = tx.Exec(`UPDATE seen_head_accounts SET record_key=?,key_generation=key_generation+1 WHERE user_id=? AND key_generation=?`,
+			base64.StdEncoding.EncodeToString(newKey), c.UserID, account.generation)
+		return err
+	})
+}
+
+// SeenHeadsResetKey clears the pinned record key for the session's account, as the
+// account owner does after losing the key or when a key they do not hold was pinned. It
+// spends a step-up grant (a real second factor in a hosted org), like the keyring's
+// writes. The generation rises, so nothing signed before applies; the next append pins
+// a new key and must start a new log. Entries and pins stay.
+func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, audit *AuditEvent) error {
+	return o.keyringTx(p, &grant, audit, func(tx *sql.Tx, _ time.Time) error {
+		var logs int
+		if err := tx.QueryRow(`SELECT count(*) FROM seen_head_logs WHERE user_id=?`, p.UserID).Scan(&logs); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO seen_head_accounts(user_id,record_key,key_generation,new_log_required) VALUES(?,'',1,?)
+ ON CONFLICT(user_id) DO UPDATE SET record_key='',key_generation=seen_head_accounts.key_generation+1,new_log_required=excluded.new_log_required`,
+			p.UserID, logs > 0)
+		return err
 	})
 }

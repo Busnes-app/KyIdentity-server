@@ -63,6 +63,7 @@ type seenHTTP struct {
 	srv   *Server
 	jti   string
 	token string
+	sub   string
 }
 
 // newSeenHTTP is an ordinary user with an access token for client, issued and recorded.
@@ -83,7 +84,7 @@ func newSeenHTTP(t *testing.T, srv *Server, db *store.Store, client string) *see
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &seenHTTP{t: t, srv: srv, jti: jti, token: jwt}
+	return &seenHTTP{t: t, srv: srv, jti: jti, token: jwt, sub: u.ID}
 }
 
 // seenOpt edits the request after signing inputs are chosen (date, nonce) or after the
@@ -136,10 +137,32 @@ func (c *seenHTTP) want(w *httptest.ResponseRecorder, code int) string {
 	return w.Body.String()
 }
 
-func seenBody(logIndex int64, link store.SeenLink, sealed []byte) []byte {
-	b, _ := json.Marshal(map[string]any{"log_index": logIndex, "link": link, "sealed": base64.StdEncoding.EncodeToString(sealed)})
+// opSig is a record-key signature over one seen-heads operation.
+func (c *seenHTTP) opSig(key *hybridsig.PrivateKey, generation int64, op string, fields ...string) string {
+	c.t.Helper()
+	sig, err := key.Sign(SeenHeadsOpDomain, SeenOpMessage(op, seenHeadsOrigin(c.srv.cfg.IssuerURL), c.sub, generation, fields...))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
+// appendBody is a PUT body signed by key; genesis also offers key as the record key.
+func (c *seenHTTP) appendBody(key *hybridsig.PrivateKey, generation int64, genesis bool, logIndex int64, link store.SeenLink, sealed []byte) []byte {
+	prev := link.Previous
+	if prev == "" {
+		prev = "-"
+	}
+	body := map[string]any{"log_index": logIndex, "link": link, "sealed": base64.StdEncoding.EncodeToString(sealed),
+		"signature": c.opSig(key, generation, "append", i64(logIndex), i64(link.Sequence), prev, link.Record)}
+	if genesis {
+		body["record_key"] = base64.StdEncoding.EncodeToString(key.Public().Bytes())
+	}
+	b, _ := json.Marshal(body)
 	return b
 }
+
+const seenTestDevice = "00112233445566778899aabbccddeeff"
 
 func seenLink(seq int64, prev string, sealed []byte) store.SeenLink {
 	return store.SeenLink{Sequence: seq, Previous: prev, Record: hexSHA256(sealed)}
@@ -166,14 +189,20 @@ func TestSeenHeadsHTTPAppendReadAndReceipts(t *testing.T) {
 	if got := c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200); !strings.Contains(got, `"head":null`) {
 		t.Fatalf("empty record: %s", got)
 	}
+	account, _ := hybridsig.Generate()
+	thief, _ := hybridsig.Generate()
 	sealed1 := bytes.Repeat([]byte{1}, 4096)
 	l1 := seenLink(1, "", sealed1)
-	c.want(c.do(dev, "PUT", seenHeadsPath, "", seenBody(0, l1, sealed1)), 428)
+	c.want(c.do(dev, "PUT", seenHeadsPath, "", c.appendBody(account, 0, true, 0, l1, sealed1)), 428)
+	// A genesis append whose signature is not by the offered key is refused.
+	forged, _ := json.Marshal(map[string]any{"log_index": 0, "link": l1, "sealed": base64.StdEncoding.EncodeToString(sealed1),
+		"record_key": base64.StdEncoding.EncodeToString(account.Public().Bytes()), "signature": c.opSig(thief, 0, "append", "0", "1", "-", l1.Record)})
+	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, forged), 403)
 	var put struct {
 		Receipt SeenReceipt    `json:"receipt"`
 		Head    store.SeenHead `json:"head"`
 	}
-	if err := json.Unmarshal([]byte(c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, seenBody(0, l1, sealed1)), 200)), &put); err != nil {
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, c.appendBody(account, 0, true, 0, l1, sealed1)), 200)), &put); err != nil {
 		t.Fatal(err)
 	}
 	if put.Receipt.Log != l1.Hash() || put.Receipt.Link != l1 || put.Head.Hash != l1.Hash() ||
@@ -185,14 +214,18 @@ func TestSeenHeadsHTTPAppendReadAndReceipts(t *testing.T) {
 	l2 := seenLink(2, l1.Hash(), sealed2)
 	bad := l2
 	bad.Record = hexSHA256(sealed1)
-	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), seenBody(0, bad, sealed2)), 400)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, bad, sealed2)), 400)
 	// Three stale writers in a row each get 412.
 	for range 3 {
-		c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, seenBody(0, l2, sealed2)), 412)
+		c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, c.appendBody(account, 0, false, 0, l2, sealed2)), 412)
 	}
-	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), seenBody(0, l2, sealed2)), 200)
+	// Council round 1, finding 1: a token holder with its own key cannot append, pin or unlink.
+	c.want(c.do(p256Device(t), "PUT", seenHeadsPath, l1.Hash(), c.appendBody(thief, 0, true, 0, l2, sealed2)), 403)
+	thiefPin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 0, "sequence": 1, "signature": c.opSig(thief, 0, "pin", seenTestDevice, "1", "0", "1")})
+	c.want(c.do(p256Device(t), "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", thiefPin), 403)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, l2, sealed2)), 200)
 	// A lost response: the retry is 412, and a re-read shows the entry with its receipt.
-	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), seenBody(0, l2, sealed2)), 412)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, l2, sealed2)), 412)
 	var page store.SeenPage
 	if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=1", "", nil), 200)), &page); err != nil {
 		t.Fatal(err)
@@ -207,7 +240,22 @@ func TestSeenHeadsHTTPAppendReadAndReceipts(t *testing.T) {
 	c.want(c.do(dev, "GET", seenHeadsPath+"?log=1&after=0", "", nil), 404)
 	c.want(c.do(dev, "GET", seenHeadsPath+"?log=0", "", nil), 400)
 	c.want(c.do(dev, "GET", seenHeadsPath+"?log=-1&after=0", "", nil), 400)
-	c.want(c.do(dev, "DELETE", seenHeadsDevicePath, "", nil), 204)
+	// The account key pins and unlinks a device; a replayed pin is refused.
+	pin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 0, "sequence": 2, "signature": c.opSig(account, 0, "pin", seenTestDevice, "1", "0", "2")})
+	c.want(c.do(dev, "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", pin), 204)
+	c.want(c.do(dev, "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", pin), 412)
+	unlink, _ := json.Marshal(map[string]any{"counter": 2, "signature": c.opSig(account, 0, "unlink", seenTestDevice, "2")})
+	c.want(c.do(dev, "DELETE", seenHeadsPath+"/pins/"+seenTestDevice, "", unlink), 204)
+	// Rotation: both keys sign; afterwards only the new key appends, at generation 1.
+	next, _ := hybridsig.Generate()
+	oldFP, newFP := hexSHA256(account.Public().Bytes()), hexSHA256(next.Public().Bytes())
+	rotate, _ := json.Marshal(map[string]any{"new_key": base64.StdEncoding.EncodeToString(next.Public().Bytes()),
+		"signature": c.opSig(account, 0, "rotate", oldFP, newFP), "new_signature": c.opSig(next, 0, "rotate", oldFP, newFP)})
+	c.want(c.do(dev, "POST", seenHeadsPath+"/record-key", "", rotate), 204)
+	sealed3 := []byte("third")
+	l3 := seenLink(3, l2.Hash(), sealed3)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), c.appendBody(account, 1, false, 0, l3, sealed3)), 403)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), c.appendBody(next, 1, false, 0, l3, sealed3)), 200)
 	// A hybrid device key works the same way.
 	c.want(c.do(hybridDevice(t), "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200)
 }
@@ -281,5 +329,40 @@ func TestSeenHeadsCORSOnlyForKyDrive(t *testing.T) {
 		if got := w.Header().Get("Access-Control-Allow-Origin"); (got == origin) != allowed || w.Header().Get("Access-Control-Allow-Credentials") != "" {
 			t.Fatalf("%s: Allow-Origin %q", origin, got)
 		}
+	}
+}
+
+// The record key is reset only from a KyIdentity session with step-up, never with a
+// KyDrive token; afterwards nothing is pinned and the next append must start a new log.
+func TestSeenHeadsRecordKeyResetNeedsStepUp(t *testing.T) {
+	t.Parallel()
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	resetPath := keyringPath + "/seen-heads/record-key"
+	call := func(grant string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("DELETE", resetPath, nil)
+		csrf := f.srv.middleware.IssueCSRFToken(f.cookie.Value)
+		req.AddCookie(f.cookie)
+		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+		req.Header.Set("X-CSRF-Token", csrf)
+		if grant != "" {
+			req.Header.Set(StepUpHeader, grant)
+		}
+		w := httptest.NewRecorder()
+		f.srv.httpServer.Handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("reset: %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+	}
+	call("", http.StatusForbidden)
+	call(f.grant(t, "DELETE "+resetPath), http.StatusNoContent)
+	// A KyDrive bearer token reaches no reset route.
+	req := httptest.NewRequest("DELETE", resetPath, nil)
+	req.Header.Set("Authorization", "Bearer not-a-session")
+	w := httptest.NewRecorder()
+	f.srv.httpServer.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+		t.Fatalf("bearer reset: %d", w.Code)
 	}
 }

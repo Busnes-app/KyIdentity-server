@@ -21,11 +21,14 @@ import (
 
 // Seen-heads record routes (docs/SEEN-HEADS.md; kydrive-server vault rollback protection
 // design §4.2). Every call carries a KyIdentity access token issued to KyDrive and a
-// signature by the calling device's key over the request and that token. Nothing about
-// a body (its size included) is logged or audited.
+// signature by a device key over the request and that token: request integrity and
+// replay binding only, since the key is taken on first use. What a token holder may do
+// is limited by the record key instead: every write is signed by the account's record key
+// (see seenOpMessage). Nothing about a body (its size included) is logged or audited.
 const (
 	seenHeadsPath          = "/api/v1/drive/seen-heads"
-	seenHeadsDevicePath    = seenHeadsPath + "/device"
+	seenHeadsPinsPath      = seenHeadsPath + "/pins/{device}"
+	seenHeadsKeyPath       = seenHeadsPath + "/record-key"
 	seenHeadsPublisherPath = seenHeadsPath + "/publisher-key"
 
 	seenHeadsRequestPrefix = "kyidentity-seen-heads-request-v1"
@@ -36,6 +39,8 @@ const (
 	// receiptDomain is KyDrive's vault.SignReceipt domain: the seen-heads witness is an
 	// unchanged vault-witness with this server's publisher key.
 	seenHeadsReceiptDomain = "kydrive-vault-receipt-v1"
+	// SeenHeadsOpDomain is the hybridsig domain of a record-key signature.
+	SeenHeadsOpDomain = "kydrive-seen-heads-op-v1"
 )
 
 type seenHeadsHandler struct {
@@ -60,9 +65,12 @@ func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 	write := s.middleware.RateLimit("seen_heads_write", 60, 2)
 	mux.Handle("GET "+seenHeadsPath, h.cors(read(h.authenticated(h.get))))
 	mux.Handle("PUT "+seenHeadsPath, h.cors(write(h.authenticated(h.put))))
-	mux.Handle("DELETE "+seenHeadsDevicePath, h.cors(write(h.authenticated(h.unlink))))
-	mux.Handle("OPTIONS "+seenHeadsPath, h.cors(http.HandlerFunc(preflightDone)))
-	mux.Handle("OPTIONS "+seenHeadsDevicePath, h.cors(http.HandlerFunc(preflightDone)))
+	mux.Handle("PUT "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.pin))))
+	mux.Handle("DELETE "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.unlink))))
+	mux.Handle("POST "+seenHeadsKeyPath, h.cors(write(h.authenticated(h.rotate))))
+	for _, p := range []string{seenHeadsPath, seenHeadsPinsPath, seenHeadsKeyPath} {
+		mux.Handle("OPTIONS "+p, h.cors(http.HandlerFunc(preflightDone)))
+	}
 	mux.Handle("GET "+seenHeadsPublisherPath, read(http.HandlerFunc(h.publisherKey)))
 }
 
@@ -79,7 +87,7 @@ func (h *seenHeadsHandler) cors(next http.Handler) http.Handler {
 			client, err := h.s.store.GetOAuthClientByID("kydrive")
 			if err == nil && client != nil && client.Enabled && isRedirectOrigin(*client, strings.ToLower(origin)) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, DELETE")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE")
 				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, KyIdentity-Device-Key, KyIdentity-Date, KyIdentity-Nonce, KyIdentity-Signature")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}
@@ -135,6 +143,43 @@ type seenHeadsRequest struct {
 	body   []byte
 	now    time.Time
 }
+
+// seenOpMessage is what the record key signs: SeenHeadsOpDomain, the operation, the
+// issuer origin, the account (sub), the record key's generation and the operation's
+// fields, joined by "|".
+//
+//	append|origin|sub|generation|log_index|sequence|previous or "-"|record
+//	pin|origin|sub|generation|device|counter|log_index|sequence
+//	unlink|origin|sub|generation|device|counter
+//	rotate|origin|sub|generation|old key fingerprint|new key fingerprint
+func SeenOpMessage(op, origin, sub string, generation int64, fields ...string) []byte {
+	return []byte(strings.Join(append([]string{SeenHeadsOpDomain, op, origin, sub, strconv.FormatInt(generation, 10)}, fields...), "|"))
+}
+
+// seenVerifier checks a base64 hybridsig signature by a record key over the operation.
+func (h *seenHeadsHandler) seenVerifier(req seenHeadsRequest, sig, op string, fields ...string) store.SeenVerify {
+	raw, err := base64.StdEncoding.Strict().DecodeString(sig)
+	return func(key []byte, generation int64) bool {
+		if err != nil || len(raw) == 0 {
+			return false
+		}
+		pub, perr := hybridsig.ParsePublicKey(key)
+		if perr != nil {
+			return false
+		}
+		msg := SeenOpMessage(op, seenHeadsOrigin(h.s.cfg.IssuerURL), req.caller.UserID, generation, fields...)
+		return pub.Verify(SeenHeadsOpDomain, msg, raw) == nil
+	}
+}
+
+// strictJSON decodes one JSON object with no unknown fields.
+func strictJSON(body []byte, v any) bool {
+	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v) == nil && !dec.More()
+}
+
+func i64(v int64) string { return strconv.FormatInt(v, 10) }
 
 // singleHeader is the value of a header sent exactly once.
 func singleHeader(r *http.Request, name string) (string, bool) {
@@ -206,9 +251,8 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			seenHeadsUnauthorized(w)
 			return
 		}
-		device := hexSHA256(keyRaw)
 		// Held past the whole skew window on both sides, in the table device sign-on uses.
-		fresh, err := h.s.store.ConsumeDeviceSignOnJTI("seen-heads:"+device+":"+nonce, now.Add(2*seenHeadsSkew))
+		fresh, err := h.s.store.ConsumeDeviceSignOnJTI("seen-heads:"+hexSHA256(keyRaw)+":"+nonce, now.Add(2*seenHeadsSkew))
 		if err != nil {
 			log.Printf("seen-heads: nonce check failed: %v", err)
 			writeAPIError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Try again shortly.")
@@ -237,7 +281,7 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			return
 		}
 		next(w, r, seenHeadsRequest{
-			caller: store.SeenCaller{UserID: user.ID, Client: client, JTI: jti, Device: device},
+			caller: store.SeenCaller{UserID: user.ID, Client: client, JTI: jti},
 			org:    h.s.store.Org(user.Org()), body: body, now: now,
 		})
 	})
@@ -248,6 +292,8 @@ func seenHeadsFail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrSeenHeadsDenied):
 		writeAPIError(w, http.StatusForbidden, "access_denied", "")
+	case errors.Is(err, store.ErrSeenHeadsKey):
+		writeAPIError(w, http.StatusForbidden, "record_key_refused", "The record key did not sign this change.")
 	case errors.Is(err, store.ErrSeenHeadsPrecondition):
 		writeAPIError(w, http.StatusPreconditionFailed, "precondition_failed", "The record's head changed. Read it again.")
 	case errors.Is(err, store.ErrSeenHeadsGap):
@@ -308,22 +354,35 @@ func (h *seenHeadsHandler) put(w http.ResponseWriter, r *http.Request, req seenH
 		return
 	}
 	var in struct {
-		LogIndex *int64          `json:"log_index"`
-		Link     *store.SeenLink `json:"link"`
-		Sealed   string          `json:"sealed"`
+		LogIndex  *int64          `json:"log_index"`
+		Link      *store.SeenLink `json:"link"`
+		Sealed    string          `json:"sealed"`
+		Signature string          `json:"signature"`
+		RecordKey string          `json:"record_key"`
 	}
-	dec := json.NewDecoder(strings.NewReader(string(req.body)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || dec.More() || in.LogIndex == nil || in.Link == nil {
+	if !strictJSON(req.body, &in) || in.LogIndex == nil || in.Link == nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
+	var genesis []byte
+	if in.RecordKey != "" {
+		var err error
+		if genesis, err = base64.StdEncoding.Strict().DecodeString(in.RecordKey); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+			return
+		}
+	}
+	previous := in.Link.Previous
+	if previous == "" {
+		previous = "-"
+	}
+	verify := h.seenVerifier(req, in.Signature, "append", i64(*in.LogIndex), i64(in.Link.Sequence), previous, in.Link.Record)
 	sealed, err := base64.StdEncoding.Strict().DecodeString(in.Sealed)
 	if err != nil || len(sealed) == 0 || hexSHA256(sealed) != in.Link.Record {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
-	head, sig, err := req.org.SeenHeadsAppend(req.caller, ifMatch, *in.LogIndex, *in.Link, in.Sealed, func(logID string, link store.SeenLink) ([]byte, error) {
+	head, sig, err := req.org.SeenHeadsAppend(req.caller, ifMatch, *in.LogIndex, *in.Link, in.Sealed, genesis, verify, func(logID string, link store.SeenLink) ([]byte, error) {
 		return h.publisher.Sign(seenHeadsReceiptDomain, SeenReceiptMessage(logID, link))
 	}, req.now)
 	if err != nil {
@@ -336,14 +395,89 @@ func (h *seenHeadsHandler) put(w http.ResponseWriter, r *http.Request, req seenH
 	})
 }
 
-func (h *seenHeadsHandler) unlink(w http.ResponseWriter, _ *http.Request, req seenHeadsRequest) {
-	if len(req.body) != 0 {
+func (h *seenHeadsHandler) pin(w http.ResponseWriter, r *http.Request, req seenHeadsRequest) {
+	device := r.PathValue("device")
+	var in struct {
+		Counter   *int64 `json:"counter"`
+		LogIndex  *int64 `json:"log_index"`
+		Sequence  *int64 `json:"sequence"`
+		Signature string `json:"signature"`
+	}
+	if !store.SeenDeviceID(device) || !strictJSON(req.body, &in) || in.Counter == nil || in.LogIndex == nil || in.Sequence == nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
-	if err := req.org.SeenHeadsUnlink(req.caller, req.now); err != nil {
+	verify := h.seenVerifier(req, in.Signature, "pin", device, i64(*in.Counter), i64(*in.LogIndex), i64(*in.Sequence))
+	if err := req.org.SeenHeadsPin(req.caller, device, *in.Counter, *in.LogIndex, *in.Sequence, verify, req.now); err != nil {
 		seenHeadsFail(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *seenHeadsHandler) unlink(w http.ResponseWriter, r *http.Request, req seenHeadsRequest) {
+	device := r.PathValue("device")
+	var in struct {
+		Counter   *int64 `json:"counter"`
+		Signature string `json:"signature"`
+	}
+	if !store.SeenDeviceID(device) || !strictJSON(req.body, &in) || in.Counter == nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	verify := h.seenVerifier(req, in.Signature, "unlink", device, i64(*in.Counter))
+	if err := req.org.SeenHeadsUnlink(req.caller, device, *in.Counter, verify, req.now); err != nil {
+		seenHeadsFail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// rotate replaces the pinned record key: the old key and the new one both sign.
+func (h *seenHeadsHandler) rotate(w http.ResponseWriter, _ *http.Request, req seenHeadsRequest) {
+	var in struct {
+		NewKey       string `json:"new_key"`
+		Signature    string `json:"signature"`
+		NewSignature string `json:"new_signature"`
+	}
+	if !strictJSON(req.body, &in) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	newKey, err := base64.StdEncoding.Strict().DecodeString(in.NewKey)
+	if err != nil || len(newKey) == 0 {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
+		return
+	}
+	newFP := hexSHA256(newKey)
+	// The old key's fingerprint is the pinned key's; each verifier sees that key.
+	oldVerify := func(key []byte, generation int64) bool {
+		return h.seenVerifier(req, in.Signature, "rotate", hexSHA256(key), newFP)(key, generation)
+	}
+	var oldFP string
+	captureOld := func(key []byte, generation int64) bool {
+		if !oldVerify(key, generation) {
+			return false
+		}
+		oldFP = hexSHA256(key)
+		return true
+	}
+	newVerify := func(key []byte, generation int64) bool {
+		return oldFP != "" && h.seenVerifier(req, in.NewSignature, "rotate", oldFP, newFP)(key, generation)
+	}
+	if err := req.org.SeenHeadsRotate(req.caller, newKey, captureOld, newVerify, req.now); err != nil {
+		seenHeadsFail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// resetSeenHeadsKey clears the pinned record key: KyIdentity session plus step-up, on
+// this origin, never with a KyDrive token. Audited.
+func (h keyringHandler) resetSeenHeadsKey(w http.ResponseWriter, r *http.Request, a keyringAccount) {
+	if !keyringNoBody(w, r) {
+		return
+	}
+	p := h.audit(r, "seen_heads_key_reset", a.login.UserID)
+	keyringWritten(w, p, a.org.SeenHeadsResetKey(a.login, a.grant, p.Row))
 }

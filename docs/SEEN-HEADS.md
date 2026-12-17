@@ -3,35 +3,38 @@
 KyIdentity keeps each account's cross-device seen-heads record for KyDrive vault rollback
 protection. The design is kydrive-server
 `docs/superpowers/specs/2026-12-17-vault-rollback-protection-design.md` §4.2. KyIdentity
-stores sealed entries it cannot read, checks only the hash-chain shape, and signs a receipt
-for each append. A second instance of KyDrive's unchanged `vault-witness` binary checks
-those receipts.
+stores sealed entries it cannot read, checks the hash-chain shape and the account's
+record-key signature on every change, and signs a receipt for each append. A second
+instance of KyDrive's unchanged `vault-witness` binary checks those receipts.
 
 Code: `internal/api/seen_heads.go` and `internal/store/seen_heads.go`.
 
-## Authentication
+## Request authentication
 
-Every route except the publisher key needs both of these:
+Every `/api/v1/drive/seen-heads` route except the publisher key needs two things.
 
-- `Authorization: Bearer <access token>`, issued by this KyIdentity to the `kydrive`
-  client. The token must be signed, unrevoked and not export-only. Inside the store
-  transaction, the issued token, its live session, the active ordinary user and current
-  KyDrive app access are all checked again, as for `GET /api/keyring/app`.
-- A **device proof**: the device's key signs the request and the token. The headers are:
-  - `KyIdentity-Device-Key`: the public key, standard base64. It is either a
-    `ky-primitives/hybridsig` key (ML-DSA-65+Ed25519) or a P-256 key (SPKI DER or an
-    uncompressed point).
-  - `KyIdentity-Date`: Unix milliseconds, within 5 minutes of the server's clock.
-  - `KyIdentity-Nonce`: 16 random bytes, base64url without padding. Each nonce is
-    accepted once per device across all replicas, using the `device_signon_jtis` table.
-  - `KyIdentity-Signature`: standard base64. A hybrid key signs under the label
-    `kyidentity/1/seen-heads-request`. A P-256 key gives an ASN.1 DER ECDSA signature over
-    SHA-256 of the message.
+**A bearer token.** `Authorization: Bearer <access token>`, issued by this KyIdentity to
+the `kydrive` client. The token must be signed, unrevoked and not export-only. Inside
+the store transaction KyIdentity checks again, as for `GET /api/keyring/app`:
 
-The signed message is `kyidentity-seen-heads-request-v1`, then these fields, each after a
+- the issued token;
+- its live session;
+- the active ordinary user;
+- current KyDrive app access.
+
+**A request signature by a device key.** It uses these headers:
+
+| Header | Value |
+|---|---|
+| `KyIdentity-Device-Key` | Standard base64 public key: `ky-primitives/hybridsig` or P-256 (SPKI DER or an uncompressed point) |
+| `KyIdentity-Date` | Unix milliseconds, within 5 minutes of the server clock |
+| `KyIdentity-Nonce` | 16 random bytes, base64url without padding. Accepted once per key across all replicas, using `device_signon_jtis` |
+| `KyIdentity-Signature` | Standard base64. A hybridsig key signs under the label `kyidentity/1/seen-heads-request`. A P-256 key gives ASN.1 DER ECDSA over SHA-256 of the message |
+
+The message is `kyidentity-seen-heads-request-v1` followed by these fields, each after a
 `|`:
 
-1. the issuer's origin (`scheme://host[:port]`, lowercase, default port dropped);
+1. the issuer origin (`scheme://host[:port]`, lowercase, with the default port dropped);
 2. the method;
 3. the request URI, exactly as sent;
 4. the date;
@@ -41,45 +44,109 @@ The signed message is `kyidentity-seen-heads-request-v1`, then these fields, eac
 8. the hex SHA-256 of the bearer token.
 
 Each header must appear exactly once. Every failure before the account check is the same
-`401 invalid_token`. The device's identity is the hex SHA-256 of its decoded key.
+`401 invalid_token`.
 
-This stands in for the #286 binding token until that token is built. The device key is
-taken on first use under a valid KyDrive token. It identifies a device for needed
-positions and binds each request to one token, but it does not prove the device is one
-KyDrive linked. Cross-origin calls are allowed only from the `kydrive` client's
-registered redirect origins, and never with credentials.
+The device key is taken on first use. It binds a request to one token and stops replay.
+**It does not stop a token thief**, who can make a key of their own. The record key
+below does that.
+
+## The record key
+
+Every change to the record is signed by the account's **record key**, the account's vault
+signing key (`hybridsig`), under the domain `kydrive-seen-heads-op-v1`. That covers
+appends, pins, unlinks and rotation. The signed message is the domain and then these
+fields, joined by `|`:
+
+```
+append|origin|sub|generation|log_index|sequence|previous (or -)|record
+pin|origin|sub|generation|device|counter|log_index|sequence
+unlink|origin|sub|generation|device|counter
+rotate|origin|sub|generation|old key fingerprint|new key fingerprint
+```
+
+- `origin` is the issuer origin as above.
+- `sub` is the account's KyIdentity subject.
+- `generation` is the record key's generation, which GET returns as `record_key.generation`.
+- A key fingerprint is the hex SHA-256 of the raw public key.
+
+How the record key is set and changed:
+
+- **Pinning.** KyIdentity pins the record key on the record's first append. That PUT
+  carries `record_key` (standard base64), and its signature must verify under that key.
+- **Rotation.** `POST /api/v1/drive/seen-heads/record-key` takes `{new_key, signature,
+  new_signature}`: the old key and the new key both sign `rotate`. The generation then
+  rises by one.
+- **Reset.** `DELETE /api/user/keyring/seen-heads/record-key` clears the pinned key. It
+  needs a KyIdentity session on this origin plus a step-up grant for that operation; a
+  hosted org requires a real second factor. It is audited as
+  `keyring.seen_heads_key_reset`. A KyDrive token cannot reach it.
+
+  The account owner uses reset when the vault key is lost, or when someone else's key was
+  pinned. The generation rises, so nothing signed before the reset applies. The next
+  append pins the new key and must start a new log (`continuity: none` in the spec).
+  Entries and pins are kept. Reset has no screen yet; the KyDrive client or a later
+  KyIdentity page calls it.
+
+### What a stolen KyDrive token can and cannot do
+
+Someone who holds an account's KyDrive access token, but not its vault key, **can**:
+
+- read the sealed entries and the metadata below;
+- spend the account's rate-limit budget while the token lasts;
+- pin their own key on an account whose record is still **empty**, before its first
+  append. The owner's devices then get `403 record_key_refused`, and the owner resets
+  the key with step-up. Records with any entry are not exposed to this.
+
+They **cannot**:
+
+- append an entry, so they cannot poison the chain or move the head (which also rules
+  out 412 griefing);
+- create, move or unlink a device pin, so they cannot reserve device slots, hold back
+  compaction or release entries early;
+- rotate or reset the key.
+
+A captured pin or unlink cannot be replayed, because the per-device counter must rise. A
+captured append cannot be replayed either: it names the exact head, and a reset changes
+the generation.
 
 ## Routes
 
-- `GET /api/v1/drive/seen-heads?log=<i>&after=<seq>` returns
-  `{log_index, log, entries, more, head}`:
+- **`GET /api/v1/drive/seen-heads?log=<i>&after=<seq>`** returns `{log_index, log,
+  entries, more, head, record_key}`. It changes nothing.
   - `entries` holds up to 64 entries of log *i* after `seq`. A page also stops before
-    8 MiB, but always holds at least one entry.
-  - Each entry is `{link: {sequence, previous, record}, sealed, receipt_signature}`.
+    8 MiB, but always holds at least one entry. Each entry is `{link: {sequence,
+    previous, record}, sealed, receipt_signature}`.
   - `log` is the log's ID: the hash of its first link.
-  - `head` is the account's newest entry, `{log_index, log, sequence, hash}`, or `null`
-    when there is no record.
-
-  A compacted log answers `410 seen_heads_gap`, and a missing one `404 log_not_found`.
-  The client refuses on either. Neither moves the device's needed position.
-- `PUT /api/v1/drive/seen-heads` takes the body `{log_index, link, sealed}` and needs
-  `If-Match: <head hash>`.
-  - On an account with no entries, `If-Match` is 64 zeros. With no `If-Match` at all, the
-    answer is `428`.
+  - `head` is the account's newest entry, `{log_index, log, sequence, hash}`, or `null`.
+  - `record_key` is `{fingerprint, generation, new_log_required}`. The fingerprint is
+    `""` when no key is pinned.
+  - A compacted log answers `410 seen_heads_gap`, and a missing one `404 log_not_found`.
+    A device with a pin refuses on either. A device with no pin restarts at the head's log.
+- **`PUT /api/v1/drive/seen-heads`** appends one entry.
+  - The body is `{log_index, link, sealed, signature, record_key?}`, with `If-Match: <head
+    hash>`. An empty record uses 64 zeros; a missing `If-Match` is `428`.
   - `record` must be the hex SHA-256 of the decoded `sealed`.
-  - The entry is appended only at exactly `sequence = head + 1` with `previous = head` in
-    the newest log, or at sequence 1 of the next log (log 0 first). Anything else is
-    `412 precondition_failed`.
+  - The entry goes only at exactly `sequence = head + 1` with `previous = head` in the
+    newest log, or at sequence 1 of the next log (log 0 first; a new log only, after a
+    reset). Anything else is `412 precondition_failed`.
+  - A signature that does not verify under the pinned key (or the offered genesis key) is
+    `403 record_key_refused`.
   - The answer is `{receipt: {log, link, signature}, head}`. The receipt is KyDrive's
-    `vault.Receipt`, signed under `kydrive-vault-receipt-v1`.
-  - The receipt is signed inside the append transaction and stored with the entry. A
-    client that lost the response re-reads and forwards the stored receipt.
-- `DELETE /api/v1/drive/seen-heads/device` unlinks the calling device: its needed position
-  is forgotten.
-- `GET /api/v1/drive/seen-heads/publisher-key` returns `{publisher_key}`: the base64
+    `vault.Receipt`, signed under `kydrive-vault-receipt-v1`. It is signed inside the
+    append transaction and stored with the entry, so a client that lost the response
+    re-reads and forwards the stored receipt.
+- **`PUT /api/v1/drive/seen-heads/pins/{device}`** records a device pin.
+  - The body is `{counter, log_index, sequence, signature}`. `device` is the device's own
+    random 128-bit ID, as 32 lowercase hex digits.
+  - The counter must exceed the device's last one (`412` otherwise).
+  - The entry must exist (`404`) and not be compacted (`410`).
+- **`DELETE /api/v1/drive/seen-heads/pins/{device}`** unlinks the device. The body is
+  `{counter, signature}`. The device's counter is kept, so an old pin cannot be replayed.
+- **`POST /api/v1/drive/seen-heads/record-key`** rotates the key (see above).
+- **`GET /api/v1/drive/seen-heads/publisher-key`** returns `{publisher_key}`, the base64
   publisher public key that the seen-heads witness's `-publisher-key` takes. It needs no
-  authentication. The key is derived from the server encryption key (labels
-  `kyidentity:seen-heads-publisher:*`). Every replica signs with it, and rotating the
+  authentication. It is derived from the server encryption key (labels
+  `kyidentity:seen-heads-publisher:*`), so every replica signs with it, and rotating the
   encryption key rotates it.
 
 ## Limits
@@ -89,28 +156,41 @@ registered redirect origins, and never with credentials.
 | Sealed entry | 2 MiB (base64) |
 | Entries per log | 1,024 (the client rolls over at 512) |
 | Retained sealed bytes per account | 512 MiB |
-| Linked devices per account | 64 |
+| Live device pins | 64 |
+| Device rows, including unlinked counters | 256 |
 
-A full record answers `409 seen_heads_full`. Rate limits apply per IP and per account.
+Hitting any of these limits returns `409 seen_heads_full`. Rate limits apply per IP and
+per account.
 
-## Compaction
+## Pins and compaction
 
-- **Needed position.** Every successful GET records the device's position.
-  - The **needed position** is the earliest `(log, after)` the device asked for in its
-    current or previous 24-hour read window.
-  - A window starts at the device's first read after the previous one has run for 24 hours.
-  - So a device that pages into log *i+1* and then crashes before saving its pin still
-    finds log *i* on its retry. The spec's "records the `after` position" is applied this
-    way so that the guarantee holds.
-- **What is deleted.** After every read, append and unlink, the store deletes the sealed
-  entries of every log before the earliest needed log of any linked device. The newest log
-  is always kept. With no linked device, only the newest log is kept.
-- **Unlinking.** A device is unlinked by its own `DELETE`, or after 90 days without a read.
-- **Account deletion.** Deleting the account deletes its logs, entries and devices (a
-  foreign-key cascade).
+**A pin is the device's durable position.** The client sends it in this order:
+
+1. Verify the record from its old pin to the head.
+2. Save the new pin locally.
+3. Report it with a signed `PUT .../pins/{device}`.
+
+So the server's pin is never ahead of the device's saved pin. A crash between steps 2 and
+3 leaves the server pin older, which keeps more entries, never fewer. Reads move nothing.
+
+**Compaction.** After every append, pin and unlink, the store deletes the sealed entries
+of every log before the earliest live pin's log. The newest log is always kept. With no
+live pin, only the newest log is kept.
+
+**Unlinking.** A device is unlinked by its signed `DELETE`. A pin not renewed for
+90 days is also unlinked (the spec's idle unlink). A client renews its pin whenever it
+verifies the record. An unlinked device's counter is kept for 180 days.
+
+**Account deletion.** Deleting the account deletes its record key, logs, entries and pins,
+through a foreign-key cascade.
 
 ## Privacy
 
 Nothing about a request body, sealed entry or entry size is logged or audited. Errors log
-only the store error. KyIdentity sees the account, append times, sequence numbers and the
-sealed size, which shows the vault-count bucket.
+only the store error. KyIdentity sees:
+
+- the account;
+- the times of appends and pins;
+- sequence numbers;
+- the sealed size, which reveals the vault-count bucket;
+- device IDs, which are random and chosen by the client.

@@ -200,7 +200,8 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO recovery_sends (id,channel,user_id,dest,source,prefix,notice,at) VALUES('copy-send','sms',?,'dest-digest','192.0.2.1','192.0.2.1',TRUE,?)`, []any{userID, time.Now().Unix()}},
 		{`INSERT INTO seen_head_logs (user_id,log_index,log_id,head_seq,head_hash,stored_bytes,compacted) VALUES(?,0,'copy-log',1,'copy-log',8,FALSE)`, []any{userID}},
 		{`INSERT INTO seen_head_entries (user_id,log_index,seq,previous,record,sealed,receipt) VALUES(?,0,1,'','copy-record','c2VhbGVk','c2ln')`, []any{userID}},
-		{`INSERT INTO seen_head_devices (user_id,device,cur_log,cur_seq,window_start_ms,prev_log,prev_seq,last_read_ms) VALUES(?,'copy-device',0,0,1700000000000,0,0,1700000000000)`, []any{userID}},
+		{`INSERT INTO seen_head_accounts (user_id,record_key,key_generation,new_log_required) VALUES(?,'a2V5',0,FALSE)`, []any{userID}},
+		{`INSERT INTO seen_head_devices (user_id,device,counter,pin_log,pin_seq,changed_ms) VALUES(?,'copy-device',1,0,1,1700000000000)`, []any{userID}},
 		{`INSERT INTO recovery_outbox (id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES('copy-message','email',?,'dest-digest',FALSE,'sealed-message',?,?)`, []any{userID, time.Now().Add(time.Hour).Unix(), time.Now().Unix()}},
 	} {
 		if _, err := s.db.Exec(q.sql, q.args...); err != nil {

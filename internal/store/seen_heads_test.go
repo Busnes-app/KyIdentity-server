@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
@@ -14,6 +16,7 @@ type seenFixture struct {
 	user *User
 	org  *OrgStore
 	jti  string
+	t    *testing.T
 }
 
 // newSeenFixture is an ordinary user with a session and a KyDrive access token that both
@@ -22,10 +25,10 @@ func newSeenFixture(t *testing.T) seenFixture {
 	t.Helper()
 	s, cleanup := setupTestStore(t)
 	t.Cleanup(cleanup)
-	return seenAccount(t, s)
+	return seenTestAccount(t, s)
 }
 
-func seenAccount(t *testing.T, s *Store) seenFixture {
+func seenTestAccount(t *testing.T, s *Store) seenFixture {
 	t.Helper()
 	u := createTestUser(t, s)
 	if c, _ := s.GetOAuthClientByID(seenHeadsClient); c == nil {
@@ -41,7 +44,7 @@ func seenAccount(t *testing.T, s *Store) seenFixture {
 			t.Fatal(err)
 		}
 	}
-	far := time.Now().UTC().Add(200 * 24 * time.Hour)
+	far := time.Now().UTC().Add(400 * 24 * time.Hour)
 	session := uuid.NewString()
 	if err := s.CreateSession(&Session{ID: session, UserID: u.ID, SessionTokenHash: uuid.NewString(), ExpiresAt: far}); err != nil {
 		t.Fatal(err)
@@ -50,47 +53,69 @@ func seenAccount(t *testing.T, s *Store) seenFixture {
 	if err := s.RecordIssuedToken(&IssuedToken{JTI: jti, UserID: u.ID, ClientID: seenHeadsClient, SessionID: session, ExpiresAt: far}); err != nil {
 		t.Fatal(err)
 	}
-	return seenFixture{s: s, user: u, org: s.DefaultOrg(), jti: jti}
+	return seenFixture{s: s, user: u, org: s.DefaultOrg(), jti: jti, t: t}
 }
 
-func (f seenFixture) caller(device string) SeenCaller {
-	return SeenCaller{UserID: f.user.ID, Client: seenHeadsClient, JTI: f.jti, Device: device}
+func (f seenFixture) caller() SeenCaller {
+	return SeenCaller{UserID: f.user.ID, Client: seenHeadsClient, JTI: f.jti}
+}
+
+// Record keys in these tests are opaque byte strings; a "signature" is valid when it was
+// made with the key the verifier is handed (the API tests use real hybridsig keys).
+var (
+	accountKey = []byte("account-record-key")
+	thiefKey   = []byte("thief-record-key")
+)
+
+func signedBy(signer []byte) SeenVerify {
+	return func(key []byte, _ int64) bool { return bytes.Equal(key, signer) }
 }
 
 func noSign(string, SeenLink) ([]byte, error) { return []byte("sig"), nil }
 
-// appendN appends n entries to log, starting a new log when it is past the head's.
-func (f seenFixture) appendN(t *testing.T, logIndex int64, n int, now time.Time) {
-	t.Helper()
+func dev(n int) string { return fmt.Sprintf("%032x", n) }
+
+// appendN appends n entries signed by the account key to logIndex (starting it when it
+// is past the head's log); the first append of an empty record pins the key.
+func (f seenFixture) appendN(logIndex int64, n int, now time.Time) {
+	f.t.Helper()
 	for range n {
-		head, err := f.org.SeenHeadsRead(f.caller("writer"), 0, 0, now)
-		ifMatch, link := SeenHeadsZero, SeenLink{Sequence: 1}
-		if err == nil || errors.Is(err, ErrSeenHeadsGap) {
-			if h := head.Head; h != nil {
-				ifMatch = h.Hash
-				if h.LogIndex == logIndex {
-					link = SeenLink{Sequence: h.Sequence + 1, Previous: h.Hash}
-				}
-			}
-		} else if !errors.Is(err, ErrSeenHeadsNoLog) {
-			t.Fatal(err)
+		if _, _, err := f.appendOne(logIndex, accountKey, accountKey, now); err != nil {
+			f.t.Fatalf("append to log %d: %v", logIndex, err)
 		}
-		link.Record = digestHex([]byte(uuid.NewString()))
-		if _, _, err := f.org.SeenHeadsAppend(f.caller("writer"), ifMatch, logIndex, link, "c2VhbGVk", noSign, now); err != nil {
-			t.Fatalf("append to log %d: %v", logIndex, err)
-		}
-	}
-	// The writer only writes in these tests; forget its read position.
-	if err := f.org.SeenHeadsUnlink(f.caller("writer"), now); err != nil {
-		t.Fatal(err)
 	}
 }
 
-func (f seenFixture) entries(t *testing.T, logIndex int64) int {
-	t.Helper()
+func (f seenFixture) appendOne(logIndex int64, signer, genesis []byte, now time.Time) (SeenHead, []byte, error) {
+	f.t.Helper()
+	var head *SeenHead
+	if err := f.s.inTx(func(tx *sql.Tx) error {
+		var err error
+		head, err = seenHeadTx(tx, f.user.ID)
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	ifMatch, link := SeenHeadsZero, SeenLink{Sequence: 1}
+	if head != nil {
+		ifMatch = head.Hash
+		if head.LogIndex == logIndex {
+			link = SeenLink{Sequence: head.Sequence + 1, Previous: head.Hash}
+		}
+	}
+	link.Record = digestHex([]byte(uuid.NewString()))
+	return f.org.SeenHeadsAppend(f.caller(), ifMatch, logIndex, link, "c2VhbGVk", genesis, signedBy(signer), noSign, now)
+}
+
+func (f seenFixture) pin(device string, counter, logIndex, seq int64, now time.Time) error {
+	return f.org.SeenHeadsPin(f.caller(), device, counter, logIndex, seq, signedBy(accountKey), now)
+}
+
+func (f seenFixture) entries(logIndex int64) int {
+	f.t.Helper()
 	var n int
 	if err := f.s.db.QueryRow(`SELECT count(*) FROM seen_head_entries WHERE user_id=? AND log_index=?`, f.user.ID, logIndex).Scan(&n); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
 	return n
 }
@@ -99,74 +124,160 @@ func TestSeenHeadsCompactionWaitsForPins(t *testing.T) {
 	t.Parallel()
 	f := newSeenFixture(t)
 	t0 := time.Now().UTC()
-	at := func(h time.Duration) time.Time { return t0.Add(h) }
-	read := func(device string, logIndex, after int64, now time.Time) error {
-		_, err := f.org.SeenHeadsRead(f.caller(device), logIndex, after, now)
-		return err
-	}
+	at := func(h time.Duration) time.Time { return t0.Add(h * time.Hour) }
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	f.appendN(t, 0, 3, t0)
-	must(read("a", 0, 1, t0)) // A's pin is in log 0
-	must(read("b", 0, 3, t0))
-	f.appendN(t, 1, 2, t0)
-	must(read("b", 1, 0, t0))
-	if f.entries(t, 0) != 3 {
-		t.Fatal("log 0 compacted while device A's needed position is in it")
+	read := func(logIndex, after int64, now time.Time) error {
+		_, err := f.org.SeenHeadsRead(f.caller(), logIndex, after, now)
+		return err
 	}
-	// A pages into log 1 and crashes before saving its pin: log 0 stays for its retry.
-	must(read("a", 1, 0, at(time.Hour)))
-	must(read("a", 1, 2, at(25*time.Hour)))
-	if f.entries(t, 0) != 3 {
-		t.Fatal("log 0 compacted within A's previous read window")
+	f.appendN(0, 3, t0)
+	must(f.pin(dev(1), 1, 0, 1, t0)) // A's durable pin is in log 0
+	must(f.pin(dev(2), 1, 0, 3, t0))
+	f.appendN(1, 2, t0)
+	must(f.pin(dev(2), 2, 1, 2, t0))
+
+	// Council round 1, finding 2: A keeps reading later pages over many days without
+	// advancing its durable pin (a crash or a failed local save). Reads move nothing, so
+	// log 0 stays however many read windows pass.
+	for h := time.Duration(1); h <= 200; h += 25 {
+		must(read(1, 0, at(h)))
+		must(read(1, 2, at(h)))
 	}
-	must(read("a", 0, 1, at(26*time.Hour))) // the crashed retry still finds it
-	// A has moved on: two windows of reads from log 1 release log 0.
-	for _, h := range []time.Duration{50, 75} {
-		must(read("a", 1, 2, at(h*time.Hour)))
-		must(read("b", 1, 0, at(h*time.Hour)))
+	f.appendN(2, 1, at(200))
+	if f.entries(0) != 3 {
+		t.Fatal("log 0 compacted while device A's durable pin is in it")
 	}
-	if f.entries(t, 0) != 0 || f.entries(t, 1) != 2 {
-		t.Fatalf("log 0 not compacted after every device moved on: %d, %d", f.entries(t, 0), f.entries(t, 1))
+	must(read(0, 1, at(201))) // A's retry from its saved pin still finds every entry
+	// A saves its new pin locally, then reports it: log 0 goes, log 1 stays for B.
+	must(f.pin(dev(1), 2, 2, 1, at(202)))
+	if f.entries(0) != 0 || f.entries(1) != 2 {
+		t.Fatalf("after A moved on: log 0 has %d, log 1 has %d", f.entries(0), f.entries(1))
 	}
-	if err := read("a", 0, 1, at(76*time.Hour)); !errors.Is(err, ErrSeenHeadsGap) {
+	if err := read(0, 1, at(202)); !errors.Is(err, ErrSeenHeadsGap) {
 		t.Fatalf("GET into a compacted log = %v, want a gap", err)
 	}
-
-	// Unlinking releases a log the device still needed.
-	f.appendN(t, 2, 1, at(76*time.Hour))
-	must(read("a", 2, 0, at(76*time.Hour)))
-	must(read("a", 2, 1, at(101*time.Hour)))
-	must(read("a", 2, 1, at(126*time.Hour)))
-	if f.entries(t, 1) != 2 {
-		t.Fatal("log 1 compacted while device B's needed position is in it")
+	// A pin into a compacted log is refused; so is a replayed (non-rising) counter.
+	if err := f.pin(dev(3), 1, 0, 1, at(202)); !errors.Is(err, ErrSeenHeadsGap) {
+		t.Fatalf("pin into a compacted log: %v", err)
 	}
-	must(f.org.SeenHeadsUnlink(f.caller("b"), at(126*time.Hour)))
-	if f.entries(t, 1) != 0 {
+	if err := f.pin(dev(2), 2, 1, 1, at(202)); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		t.Fatalf("replayed pin counter: %v", err)
+	}
+
+	// Unlinking releases a log the device still pinned, and its old pin cannot be replayed.
+	must(f.org.SeenHeadsUnlink(f.caller(), dev(2), 3, signedBy(accountKey), at(203)))
+	if f.entries(1) != 0 {
 		t.Fatal("log 1 not compacted after device B unlinked")
 	}
+	if err := f.pin(dev(2), 2, 2, 1, at(203)); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		t.Fatalf("replayed pin after unlink: %v", err)
+	}
 
-	// The 90-day idle unlink releases one too.
-	must(read("c", 2, 0, at(127*time.Hour)))
-	f.appendN(t, 3, 1, at(127*time.Hour))
-	must(read("a", 3, 0, at(128*time.Hour)))
-	must(read("a", 3, 1, at(153*time.Hour)))
-	must(read("a", 3, 1, at(178*time.Hour)))
-	if f.entries(t, 2) != 1 {
-		t.Fatal("log 2 compacted while idle-but-linked device C needs it")
+	// The 90-day idle unlink releases one too; renewing a pin keeps it.
+	must(f.pin(dev(4), 1, 2, 1, at(204)))
+	f.appendN(3, 1, at(204))
+	must(f.pin(dev(1), 3, 3, 1, at(205)))
+	must(f.pin(dev(4), 2, 2, 1, at(204).Add(SeenHeadsIdleUnlink-time.Hour))) // renewed
+	must(read(3, 0, at(204).Add(SeenHeadsIdleUnlink+time.Hour)))
+	must(f.pin(dev(1), 4, 3, 1, at(204).Add(SeenHeadsIdleUnlink+time.Hour)))
+	if f.entries(2) != 1 {
+		t.Fatal("log 2 compacted while device D renewed its pin")
 	}
-	must(read("a", 3, 1, at(127*time.Hour+SeenHeadsIdleUnlink+time.Hour)))
-	if f.entries(t, 2) != 0 {
-		t.Fatal("log 2 not compacted after device C's 90-day idle unlink")
+	must(f.pin(dev(1), 5, 3, 1, at(204).Add(2*SeenHeadsIdleUnlink)))
+	if f.entries(2) != 0 {
+		t.Fatal("log 2 not compacted after device D's 90-day idle unlink")
 	}
-	// The newest log is never compacted, even with no linked device.
-	must(f.org.SeenHeadsUnlink(f.caller("a"), at(127*time.Hour+SeenHeadsIdleUnlink+time.Hour)))
-	if f.entries(t, 3) != 1 {
+	// The newest log is never compacted, even with no live pin.
+	must(f.org.SeenHeadsUnlink(f.caller(), dev(1), 6, signedBy(accountKey), at(204).Add(2*SeenHeadsIdleUnlink)))
+	if f.entries(3) != 1 {
 		t.Fatal("newest log compacted")
+	}
+}
+
+// Council round 1, finding 1: a KyDrive token without the record key can neither write
+// the record nor reserve a device position.
+func TestSeenHeadsStolenTokenCannotWrite(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	f.appendN(0, 2, now)
+	if _, _, err := f.appendOne(0, thiefKey, thiefKey, now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("thief append with its own key: %v", err)
+	}
+	if _, _, err := f.appendOne(0, thiefKey, nil, now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("thief append: %v", err)
+	}
+	if err := f.org.SeenHeadsPin(f.caller(), dev(9), 1, 0, 1, signedBy(thiefKey), now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("thief pin: %v", err)
+	}
+	if err := f.org.SeenHeadsUnlink(f.caller(), dev(9), 1, signedBy(thiefKey), now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("thief unlink: %v", err)
+	}
+	if err := f.org.SeenHeadsRotate(f.caller(), thiefKey, signedBy(thiefKey), signedBy(thiefKey), now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("thief rotation: %v", err)
+	}
+	var devices int
+	if err := f.s.db.QueryRow(`SELECT count(*) FROM seen_head_devices WHERE user_id=?`, f.user.ID).Scan(&devices); err != nil || devices != 0 {
+		t.Fatalf("thief reserved %d device rows (%v)", devices, err)
+	}
+	// The account key still appends.
+	f.appendN(0, 1, now)
+}
+
+// A key pinned by someone else (a thief racing an empty record) or a lost key is reset by
+// the account owner with a session and step-up; the next append pins the new key and
+// starts a new log.
+func TestSeenHeadsResetAndRotate(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	if _, _, err := f.appendOne(0, thiefKey, thiefKey, now); err != nil {
+		t.Fatal(err) // the empty-record race: the thief's key is pinned
+	}
+	if _, _, err := f.appendOne(0, accountKey, accountKey, now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("owner append under the thief's key: %v", err)
+	}
+	session := uuid.NewString()
+	if err := f.s.CreateSession(&Session{ID: session, UserID: f.user.ID, SessionTokenHash: uuid.NewString(), ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	p := KeyringSession{UserID: f.user.ID, SessionID: session}
+	if err := f.org.SeenHeadsResetKey(p, KeyringGrant{Hash: "none", Operation: "reset"}, nil); !errors.Is(err, ErrKeyringStepUp) {
+		t.Fatalf("reset without step-up: %v", err)
+	}
+	grant := keyringTestGrant(t, f.s, p, "reset")
+	if err := f.org.SeenHeadsResetKey(p, grant, nil); err != nil {
+		t.Fatal(err)
+	}
+	// After the reset the append must start a new log; the owner's key is then pinned.
+	if _, _, err := f.appendOne(0, accountKey, accountKey, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		t.Fatalf("append into the old log after a reset: %v", err)
+	}
+	if _, _, err := f.appendOne(1, accountKey, accountKey, now); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.org.SeenHeadsRead(f.caller(), 1, 0, now)
+	if err != nil || page.RecordKey.Fingerprint != digestHex(accountKey) || page.RecordKey.Generation != 1 || page.RecordKey.NewLogRequired {
+		t.Fatalf("after reset: %+v, %v", page.RecordKey, err)
+	}
+	// Rotation needs both keys' signatures, and moves the generation on.
+	next := []byte("next-record-key")
+	if err := f.org.SeenHeadsRotate(f.caller(), next, signedBy(accountKey), signedBy(thiefKey), now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("rotation without the new key's signature: %v", err)
+	}
+	if err := f.org.SeenHeadsRotate(f.caller(), next, signedBy(accountKey), signedBy(next), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.appendOne(1, accountKey, nil, now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("old key after rotation: %v", err)
+	}
+	if _, _, err := f.appendOne(1, next, nil, now); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -174,13 +285,17 @@ func TestSeenHeadsAppendIsExact(t *testing.T) {
 	t.Parallel()
 	f := newSeenFixture(t)
 	now := time.Now().UTC()
-	c := f.caller("d")
+	c := f.caller()
+	ok := signedBy(accountKey)
 	rec := func(s string) string { return digestHex([]byte(s)) }
 	first := SeenLink{Sequence: 1, Record: rec("1")}
-	if _, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 1, first, "eA==", noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+	if _, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 0, first, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("first append without a record key: %v", err)
+	}
+	if _, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 1, first, "eA==", accountKey, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 		t.Fatalf("first log must be 0: %v", err)
 	}
-	head, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 0, first, "eA==", noSign, now)
+	head, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 0, first, "eA==", accountKey, ok, noSign, now)
 	if err != nil || head.Log != first.Hash() || head.Hash != first.Hash() || head.Sequence != 1 {
 		t.Fatalf("first append: %+v, %v", head, err)
 	}
@@ -196,31 +311,29 @@ func TestSeenHeadsAppendIsExact(t *testing.T) {
 		"skipped log":      {first.Hash(), 2, SeenLink{Sequence: 1, Record: rec("2")}},
 		"new log not at 1": {first.Hash(), 1, second},
 	} {
-		if _, _, err := f.org.SeenHeadsAppend(c, tc.ifMatch, tc.log, tc.link, "eA==", noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		if _, _, err := f.org.SeenHeadsAppend(c, tc.ifMatch, tc.log, tc.link, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 			t.Errorf("%s: %v, want a precondition failure", name, err)
 		}
 	}
-	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, SeenLink{Sequence: 2, Record: rec("2")}, "eA==", noSign, now); !errors.Is(err, ErrSeenHeadsInvalid) {
+	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, SeenLink{Sequence: 2, Record: rec("2")}, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsInvalid) {
 		t.Fatalf("link without previous: %v", err)
 	}
-	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", noSign, now); err != nil {
+	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", nil, ok, noSign, now); err != nil {
 		t.Fatal(err)
 	}
 	// Repeating the append (a lost response) is refused; the record already holds it.
-	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 		t.Fatalf("replayed append: %v", err)
 	}
 	newLog := SeenLink{Sequence: 1, Record: rec("3")}
-	if _, _, err := f.org.SeenHeadsAppend(c, second.Hash(), 1, newLog, "eA==", noSign, now); err != nil {
+	if _, _, err := f.org.SeenHeadsAppend(c, second.Hash(), 1, newLog, "eA==", nil, ok, noSign, now); err != nil {
 		t.Fatal(err)
 	}
-	// Only the newest log takes appends.
-	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 0, SeenLink{Sequence: 3, Previous: second.Hash(), Record: rec("4")}, "eA==", noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 0, SeenLink{Sequence: 3, Previous: second.Hash(), Record: rec("4")}, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 		t.Fatalf("append to an older log: %v", err)
 	}
-	// A failed signer commits nothing.
 	failing := func(string, SeenLink) ([]byte, error) { return nil, errors.New("no key") }
-	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 1, SeenLink{Sequence: 2, Previous: newLog.Hash(), Record: rec("5")}, "eA==", failing, now); err == nil {
+	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 1, SeenLink{Sequence: 2, Previous: newLog.Hash(), Record: rec("5")}, "eA==", nil, ok, failing, now); err == nil {
 		t.Fatal("append committed without a receipt")
 	}
 	page, err := f.org.SeenHeadsRead(c, 1, 0, now)
@@ -232,13 +345,13 @@ func TestSeenHeadsAppendIsExact(t *testing.T) {
 func TestSeenHeadsPagingAndIsolation(t *testing.T) {
 	t.Parallel()
 	f := newSeenFixture(t)
-	other := seenAccount(t, f.s)
+	other := seenTestAccount(t, f.s)
 	now := time.Now().UTC()
-	f.appendN(t, 0, 130, now)
+	f.appendN(0, 130, now)
 	var got []int64
 	after := int64(0)
 	for {
-		page, err := f.org.SeenHeadsRead(f.caller("d"), 0, after, now)
+		page, err := f.org.SeenHeadsRead(f.caller(), 0, after, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,17 +369,16 @@ func TestSeenHeadsPagingAndIsolation(t *testing.T) {
 	if len(got) != 130 || got[0] != 1 || got[129] != 130 {
 		t.Fatalf("paged %d entries", len(got))
 	}
-	// Another account sees nothing of this one, and its token does not open it.
-	page, err := other.org.SeenHeadsRead(other.caller("d"), 0, 0, now)
+	page, err := other.org.SeenHeadsRead(other.caller(), 0, 0, now)
 	if err != nil || page.Head != nil || len(page.Entries) != 0 {
 		t.Fatalf("other account read: %+v, %v", page, err)
 	}
-	stolen := other.caller("d")
+	stolen := other.caller()
 	stolen.UserID = f.user.ID
 	if _, err := f.org.SeenHeadsRead(stolen, 0, 0, now); !errors.Is(err, ErrSeenHeadsDenied) {
 		t.Fatalf("another account's token: %v", err)
 	}
-	wrongApp := f.caller("d")
+	wrongApp := f.caller()
 	wrongApp.Client = "kypost"
 	if _, err := f.org.SeenHeadsRead(wrongApp, 0, 0, now); !errors.Is(err, ErrSeenHeadsDenied) {
 		t.Fatalf("another app's token: %v", err)
@@ -277,19 +389,19 @@ func TestSeenHeadsDeviceCap(t *testing.T) {
 	t.Parallel()
 	f := newSeenFixture(t)
 	now := time.Now().UTC()
-	f.appendN(t, 0, 1, now)
+	f.appendN(0, 1, now)
 	for i := range SeenHeadsMaxDevices {
-		if _, err := f.org.SeenHeadsRead(f.caller(fmt.Sprint(i)), 0, 0, now); err != nil {
+		if err := f.pin(dev(i), 1, 0, 1, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := f.org.SeenHeadsRead(f.caller("one more"), 0, 0, now); !errors.Is(err, ErrSeenHeadsFull) {
+	if err := f.pin(dev(SeenHeadsMaxDevices), 1, 0, 1, now); !errors.Is(err, ErrSeenHeadsFull) {
 		t.Fatalf("device past the cap: %v", err)
 	}
-	if err := f.org.SeenHeadsUnlink(f.caller("0"), now); err != nil {
+	if err := f.org.SeenHeadsUnlink(f.caller(), dev(0), 2, signedBy(accountKey), now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.org.SeenHeadsRead(f.caller("one more"), 0, 0, now); err != nil {
+	if err := f.pin(dev(SeenHeadsMaxDevices), 1, 0, 1, now); err != nil {
 		t.Fatalf("device after an unlink: %v", err)
 	}
 }
@@ -298,15 +410,15 @@ func TestSeenHeadsAccountDeletionRemovesLogs(t *testing.T) {
 	t.Parallel()
 	f := newSeenFixture(t)
 	now := time.Now().UTC()
-	f.appendN(t, 0, 2, now)
-	f.appendN(t, 1, 1, now)
-	if _, err := f.org.SeenHeadsRead(f.caller("d"), 1, 0, now); err != nil {
+	f.appendN(0, 2, now)
+	f.appendN(1, 1, now)
+	if err := f.pin(dev(1), 1, 1, 1, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.org.DeleteUserWithSyncEvents(f.user.ID, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"seen_head_logs", "seen_head_entries", "seen_head_devices"} {
+	for _, table := range []string{"seen_head_accounts", "seen_head_logs", "seen_head_entries", "seen_head_devices"} {
 		var n int
 		if err := f.s.db.QueryRow(`SELECT count(*) FROM `+table+` WHERE user_id=?`, f.user.ID).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("%s kept %d rows after account deletion (%v)", table, n, err)
