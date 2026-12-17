@@ -38,6 +38,8 @@ var (
 		"mfa_reset_requests": "users",
 		// Guided recovery (#347): verified contacts, pending proofs and queued messages.
 		"recovery_contacts": "users", "recovery_proofs": "users", "recovery_outbox": "users",
+		// KyDrive seen-heads record: logs and devices per account, entries per log.
+		"seen_head_logs": "users", "seen_head_entries": "seen_head_logs", "seen_head_devices": "users",
 	}
 	platformTables = []string{"schema_migrations", "leases", "installer_setup_resources", "paired_systems",
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",

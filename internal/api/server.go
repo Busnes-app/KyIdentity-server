@@ -304,6 +304,7 @@ func (s *Server) routes() *http.ServeMux {
 	// Authenticated User Routes
 	authM := s.middleware.RequireAuth
 	s.registerKeyring(mux)
+	s.registerSeenHeads(mux)
 	mux.Handle("POST /api/auth/logout", authM(http.HandlerFunc(authH.Logout)))
 	mux.Handle("GET /api/auth/me", authM(http.HandlerFunc(authH.Me)))
 	// Its own bucket: a step-up is two requests, and must not halve the allowance.
