@@ -1,6 +1,6 @@
 # Seen-heads backup stream and budgets
 
-Status: design, revision 2, 18 Dec 2026, for the owner's review. Nothing is built. It follows
+Status: design, revision 3, 18 Dec 2026, for the owner's review. Nothing is built. It follows
 the owner's decision of 18 Dec, **"Own backup stream"**:
 
 - Seen-heads entries are backed up in their own chunked stream, outside the 256 MiB
@@ -8,6 +8,39 @@ the owner's decision of 18 Dec, **"Own backup stream"**:
 - There is an instance-wide seen-heads budget.
 - Rollback protection survives a restore. A restore never quietly hands devices a
   seen-heads log older than one they have pinned.
+
+## Changes in revision 3
+
+1. **Generations never move backward across restores (§7.2, §7.6 case 11, §12).** Revision 2
+   took the new generation from the restored snapshot plus the restore time, so restoring a
+   newer snapshot and then an older one could serve a generation below a device's floor. A
+   restore now takes its generation from a **restore floor** held outside every backed-up
+   snapshot (a floor file on the host), the restoring host's clock plus a 24-hour skew
+   allowance, an operator-supplied minimum and the snapshot's own highest generation, whichever
+   is highest. A cap on rotations and resets bounds every generation any server serves, so
+   §7.2 can show that every restore, in any order, lands strictly above every generation any
+   device could have seen. If the floor file is lost, `restore` stops until the operator
+   chooses the clock fallback or a minimum. Values stay below 2^53 so web clients read them
+   exactly.
+2. **A complete restore point is off-host (§4.4, §5.3, §5.4, §6.4).** A point counts as
+   complete only when its capsule is deposited with KyRecovery **and** every chunk of its stream
+   is stored, read back and verified on an off-host S3 destination. The local backup directory
+   still receives the stream for fast restores, but it never makes a point complete. Status,
+   the Backup page, the 7-day policy, pruning protection and the drill all use this definition.
+   The design requires S3 for the stream whenever the capsule goes to KyRecovery. It does not
+   deposit chunks with KyRecovery, and §4.4 says why. A restore from the off-host copies alone,
+   with the host gone, is a named test.
+3. **Discard is gated in code (§6.3, §10).** `-discard-seen-heads` is unavailable until a
+   KyIdentity release compiles in the minimum KyDrive release that carries K1 to K4 and K7 with
+   their conformance tests passing, **and** the operator sets
+   `KYIDENTITY_SEEN_HEADS_DISCARD_KYDRIVE` to a KyDrive release at or above that minimum after
+   checking what is deployed. §10's rollout order now matches.
+4. **Byte rate ships observe-only (§8.5 to §8.7).** The rate is measured and logged as "would
+   refuse" before it refuses anything. Enforcement waits on 30 days of measured publish sizes
+   and frequencies and numeric acceptance criteria. Hitting the rate gets a `429` that carries
+   the refill time. KyDrive retries on its own and tells the user the workspace is held, not
+   broken. Operators get a per-account rate status and a visible, expiring per-account raise.
+5. **Open questions (§13)** are updated to match.
 
 ## Changes in revision 2
 
@@ -127,13 +160,13 @@ bytes are not in the org storage pool.
 | D2 | The entries travel in a **stream**: chunk objects, each an ordinary `kycap/3` capsule sealed to the suite recovery key, plus a reference inside the instance capsule that names every chunk by digest. Each chunk names its stream and its capsule's database digest, and is accepted only through that reference | §4 |
 | D3 | The stream is cut from the **same scratch snapshot** as the capsule's database, never from the live database. Capsule and stream are one point in time | §5 |
 | D4 | A stream failure never stops the instance capsule. The capsule is delivered and marked "not a complete restore point"; the run is reported failed, with an alert | §5.3 |
-| D5 | The latest complete restore point (capsule and stream) is never pruned until a newer one exists. A restore-point policy fails the run when none lies inside the window; it is on by default | §5.3, §5.4 |
-| D6 | `restore` refuses a capsule whose stream is missing or does not match it, unless the operator discards the record with a confirmation that names its effect. Discard is audited with operator, capsule, stream and reason | §6 |
-| D7 | Every restore path stamps a seen-heads **restore marker** and raises every account's record-key generation. The generation stops replayed writes; it proves nothing to a device | §7 |
+| D5 | A **complete restore point** is a capsule deposited with KyRecovery whose every stream chunk is stored, read back and verified on an off-host S3 destination. The newest one is never pruned until a newer one exists. A restore-point policy fails the run when none lies inside the window; it is on by default | §4.4, §5.3, §5.4 |
+| D6 | `restore` refuses a capsule whose stream is missing or does not match it. A discard is possible only once the code-level gate of §6.3 is open, and then only with a confirmation that names its effect. Discard is audited with operator, capsule, stream and reason | §6 |
+| D7 | Every restore path stamps a seen-heads **restore marker** and raises every account's record-key generation above a **restore floor** that no restore can roll back. The generation stops replayed writes; it proves nothing to a device | §7.2, §7.4 |
 | D8 | KyDrive devices follow the state machine of §7.5. The client changes are follow-up items K1 to K8 | §7.5, §11 |
-| D9 | One byte measure for every limit. Per-account limit 1.5 GiB. Instance budget with alerts at 70% and 85%, a soft limit at 100% for accounts above a 128 MiB floor, a reserve to 110% for small accounts, and recovery writes allowed past it. Per-org caps are configurable, in absolute bytes | §8 |
-| D10 | A per-account byte rate, starting at 64 MiB a day with a 32 MiB burst, charged only for committed appends, tuned from telemetry | §8.7 |
-| D11 | On hosted cells, pgBackRest already backs up the rows. The stream runs there only as a bridge, until KyIdentity's keys-only hosted capsule ships (Q1) | §4.4 |
+| D9 | One byte measure for every limit. Per-account limit 1.5 GiB. Instance budget with alerts at 70% and 85%, a soft limit at 100% for accounts above a 128 MiB floor, a reserve to 110% for small accounts, and recovery writes allowed past it. Per-org caps are configurable, in absolute bytes. Budget figures are provisional until measured (Q2) | §8 |
+| D10 | A per-account byte rate, measured in **observe-only** mode first. It is enforced only after 30 days of telemetry meet §8.7's criteria. It is charged only for committed appends, and every raise is visible and expires | §8.7 |
+| D11 | On hosted cells, pgBackRest already backs up the rows, off the cell. The stream runs there only as an on-cell bridge, never counted as a restore point, until KyIdentity's keys-only hosted capsule ships (Q1) | §4.4, §5.3 |
 
 ## 3. What moves where
 
@@ -146,6 +179,7 @@ bytes are not in the org storage pool.
 | Stream reference (`data/seen-heads-stream.json`) | — | Capsule |
 | Budget counters and overrides (`seen_heads_usage`, §8.5) | — | Capsule |
 | Restore points (`seen_heads_streams`, §5.4) | — | Live database only; rebuilt from the backup directory after a restore |
+| Restore floor (`seen-heads-restore-floor`, §7.2) | — | A file on the host, outside the data directory and outside every backup. Never in a capsule or a stream |
 
 The three tables that stay are small. `seen_head_devices` is bounded at 256 rows per account.
 `seen_head_logs` grows by one row per 512 appends, and a compacted row is a few hundred
@@ -277,6 +311,7 @@ The instance capsule gains one member, `data/seen-heads-stream.json`:
   "format": "kyidentity-seen-heads-stream/1",
   "stream": "<32 hex>",
   "state": "complete",
+  "offhost": true,
   "database_sha256": "<hex>",
   "entries": 18432,
   "logs": 211,
@@ -292,6 +327,11 @@ The instance capsule gains one member, `data/seen-heads-stream.json`:
 - `state` is `complete`, `empty` (no entries: `chunks` is `[]`, so "no seen-heads data" and
   "stream missing" never look alike) or `missing` (§5.3), with a fixed `reason` code when
   missing.
+- `offhost` is true only when every chunk was stored and read back on an off-host S3
+  destination (§4.4) before the capsule was sealed. It is false when only the local directory
+  holds the stream. It is informational for `restore`, which checks every chunk by digest
+  wherever it is fetched from. Status uses it, together with the KyRecovery receipt, to decide
+  whether the point is complete (§5.3).
 - `sha256` and `size` are over the **sealed chunk bytes**. A missing, truncated or
   substituted chunk is caught before any key is used, exactly as `restore -expect-digest`
   checks the instance capsule.
@@ -310,20 +350,58 @@ The instance capsule gains one member, `data/seen-heads-stream.json`:
 
 ### 4.4 Where chunks live
 
-The stream goes to the destinations the instance capsule goes to, with one exception.
+| Destination | Off-host? | Capsule | Stream | Layout |
+|---|---|---|---|---|
+| `KYIDENTITY_BACKUP_DIR` (self-hosted default) | **No**: same host | `<prefix><capsule-id>.kycap` (`recoveryclient.LocalPrefix`) | Yes, for fast restores | `seen-heads/<stream-id>/chunk-NNNNNN.kycap`, plus `seen-heads/<stream-id>/stream.json` written last |
+| S3, when configured (new, §4.5) | **Yes**, unless the endpoint is on this host (§4.5) | — | Yes | `<app prefix>/backups/seen-heads/<stream-id>/…`, same names |
+| KyRecovery deposit | **Yes** | Yes | No (below) | — |
+| Admin "Export capsule" download | Not counted: KyIdentity cannot know where the file goes | Yes | No; the download page names the stream and where it is | — |
 
-| Destination | Capsule | Stream | Layout |
-|---|---|---|---|
-| `KYIDENTITY_BACKUP_DIR` (self-hosted default) | `<prefix><capsule-id>.kycap` (`recoveryclient.LocalPrefix`) | Yes | `seen-heads/<stream-id>/chunk-NNNNNN.kycap`, plus `seen-heads/<stream-id>/stream.json` written last |
-| S3, when configured (new, §4.5) | — | Yes | `<app prefix>/backups/seen-heads/<stream-id>/…`, same names |
-| KyRecovery deposit | Yes | **No** (Q6) | — |
-| Admin "Export capsule" download | Yes | No; the download page names the stream and where it is | — |
+**What "off-host" means.** A copy is off-host when losing this host, its disks and its data
+directory cannot lose it. KyIdentity counts exactly two destinations as off-host: a KyRecovery
+deposit (the capsule) and an S3 destination that passes §4.5's checks (the stream). The local
+backup directory never counts, even when it is a network mount, because KyIdentity cannot
+check where a mount lives.
 
-**Whenever any account has a record, at least one stream destination is required** (Q6).
-With KyRecovery as the only destination, every run's stream is `missing` with reason
-`no_destination`; startup logs a warning naming the setting, and the Backup page says
-"Seen-heads record not backed up: KyRecovery takes capsules only. Set a backup directory or
-S3."
+**The rule: whenever the capsule goes off-host, the stream must too.** With KyRecovery paired
+and any account holding a record, an off-host S3 stream destination is **required**:
+
+- startup logs a warning naming `KYIDENTITY_BACKUP_S3_*`, and the Backup page shows "Seen-heads
+  record not backed up off this host. Configure S3 for the seen-heads stream." in place of the
+  restore-point line;
+- every run without one records the stream as `missing` with reason `no_offhost_destination`,
+  even when the local directory holds a full copy. The reference then says
+  `"state":"complete","offhost":false` (below), and the policy in §5.3 applies.
+
+An install with no off-host capsule destination (no KyRecovery pairing) has no complete
+restore point, whatever happens to the stream. That is already true of its capsules today. The
+Backup page says "No off-host restore point: pair KyRecovery and configure S3", and §5.3's
+policy applies.
+
+**Why not deposit the chunks with KyRecovery (rejected for v1).** Depositing the stream
+wherever the capsule goes would make KyRecovery the one off-host destination. It needs:
+
+- **KyRecovery:** a multi-object deposit. That means a deposit group created by the capsule
+  deposit, chunk uploads bound to the group by stream ID and index, and a commit that
+  KyRecovery checks against the chunk list. It also needs retention by group, so a capsule is
+  never kept without its chunks or the reverse, a per-service storage quota that counts the
+  chunks, and drill and ceremony support for fetching a group. The ceremony page must also
+  name the stream. KyRecovery today takes one container per deposit
+  (`recoveryclient.Client.Deposit`, `recoveryclient/client.go:280`, under a 24-hour deadline,
+  `client.go:29`).
+- **ky-primitives:** `Client.DepositGroup` (open, put chunk, commit, abort) with the same
+  redirect, address and timeout rules, a `RunConfig` hook so `Run` deposits the chunks before
+  the capsule commits, and `Restore` support for fetching a group's chunks by digest.
+- **Size:** KyRecovery's storage per service grows from at most one 384 MiB container
+  (`MaxContainerBytes`) per deposit to that **plus the whole stream**. At Q2's placeholder
+  budgets, a full stream is up to 8 GiB self-hosted and 16 GiB per hosted cell. That is
+  about 21 to 43 times today's largest deposit. With daily runs and KyRecovery keeping, say,
+  14 deposits, it comes to 112 to 224 GiB per instance, against about 5 GiB now. Upload time
+  per run grows the same way, inside the one 24-hour deposit deadline.
+
+Requiring S3 needs no change in KyRecovery or ky-primitives (§9), and it keeps KyRecovery's
+storage bounded as it is today. Q6 revisits deposit groups once KyRecovery has quotas and
+retention by group.
 
 **`stream.json`** is clear text: `{"stream","capsule_id","created_at","chunks"}`. It is written
 after the instance capsule is sealed, because only then is the capsule ID known. It drives
@@ -334,13 +412,23 @@ pruning only and is never trusted for restore. It holds no per-account data.
 **Writes never overwrite.** S3 chunks use `PutIfAbsent`; local chunks use the library's
 temporary file and rename. A stream ID is never reused.
 
+**Durably stored means read back.** An S3 chunk counts as stored only after `PutIfAbsent`
+returns a version ID **and** a `GET` of that exact version, hashed by KyIdentity, matches the
+reference's `sha256` and `size`. An `ETag` is never taken as a digest (`docs/S3.md`). A local
+chunk counts after fsync, rename and a re-read hash. The read-back doubles the stream's S3
+transfer per run. That cost is accepted, because it is the only way the point's status can
+claim a verified off-host copy.
+
 **Hosted cells.** On a hosted cell PostgreSQL is backed up by pgBackRest with 14 days of
-PITR, and the rows are in it (assumptions A1 and A2, §4.6). D12 says a hosted capsule holds
-keys only, which removes the database, and so seen-heads, from the capsule path. KyIdentity
-has not built that yet. Until it does, a hosted capsule still carries the database export,
-and the stream keeps it under the cap. Q1 recommends that the hosted stream be a bridge only,
-written to the cell's local backup volume, and ended by the keys-only hosted capsule.
-KyIdentity has no S3 key on hosted cells (A4); this design adds none.
+PITR, off the cell, and the rows are in it (assumptions A1, A2 and A6, §4.6). D12 says a
+hosted capsule holds keys only, which removes the database, and so seen-heads, from the
+capsule path. KyIdentity has not built that yet. Until it does, a hosted capsule still
+carries the database export, and the stream keeps it under the cap. Q1 recommends that the
+hosted stream be a bridge only, written to the cell's local backup volume, and ended by the
+keys-only hosted capsule. KyIdentity has no S3 key on hosted cells (A4), and this design adds
+none. So the bridge stream is **never off-host and never a complete restore point**. On a
+hosted cell, the off-host copy of the seen-heads rows is pgBackRest's, and the restore-point
+policy runs in `pitr` mode (§5.3).
 
 ### 4.5 S3 configuration (new, self-hosted)
 
@@ -350,6 +438,19 @@ shared ones in the replica fingerprint, because a host may use a different key. 
 must end in `/` and is checked at start. Startup refuses a bucket whose versioning is not
 `Enabled`, because the drill's guarantee rests on versioning. The secret key is never logged,
 never in the capsule and never in the config manifest.
+
+**Off-host check.** An endpoint whose host is a loopback or link-local address, or resolves to
+one of this host's own interface addresses, is refused as a stream destination. Startup names
+it, and the Backup page shows "S3 endpoint is on this host". KyIdentity cannot prove that a
+LAN address is another machine. `docs/RESTORE.md` says the bucket must live where losing this
+host cannot lose it. It also advises a key that cannot delete object versions, so that a
+compromised host cannot erase the stream (the drill still detects a hidden or deleted chunk,
+§6.4).
+
+**Restore on a new host** reads the same `KYIDENTITY_BACKUP_S3_*` settings from the restoring
+environment, or takes `-seen-heads s3://<bucket>/<prefix>` with the key files given by
+`-s3-access-key-file` and `-s3-secret-key-file`. Nothing from the lost host is needed except
+the custodians' shares and the capsule's expected digest, which KyRecovery recorded at deposit.
 
 ### 4.6 Deployment assumptions (ky-kubernetes)
 
@@ -364,7 +465,11 @@ change with it.
 | A4 | Per-app S3 keys are proposed for six apps (KyCalendar, KyMessages, KyPost, KyNotes, KyDrive, KyVault), not KyIdentity, behind a cutover gate (`s3_per_app_keys`, off). Until the cutover the shared key is in use, and an app key **can** delete versions; the "app keys cannot delete versions" property holds only after it | [ky-kubernetes #114](https://github.com/Busnes-app/ky-kubernetes/pull/114) (open, head `8a306be`), [HOSTED-BACKUPS.md §2](https://github.com/Busnes-app/ky-kubernetes/blob/daaec4380a078c2daadf8802e18bd7871f9e477e/docs/HOSTED-BACKUPS.md#L92) |
 | A5 | Noncurrent S3 versions are kept 35 days by the bucket's lifecycle rule | [HOSTED-BACKUPS.md §3](https://github.com/Busnes-app/ky-kubernetes/blob/daaec4380a078c2daadf8802e18bd7871f9e477e/docs/HOSTED-BACKUPS.md#L133) |
 
+| A6 | pgBackRest's repository is off the cell, and ky-kubernetes alerts when the newest pgBackRest backup is older than its schedule allows. **To confirm** at approval: §5.3's `pitr` mode leans on it | ky-kubernetes owner, at approval; recorded in `HOSTED-BACKUPS.md` §1 |
+| A7 | KyRecovery keeps each service's deposits for at least twice the restore-point window (14 days at the default), counted by age, not by count. KyIdentity cannot protect a deposit inside KyRecovery (§5.4). **To confirm** against KyRecovery's retention at approval | KyRecovery owner, at approval |
+
 A4 is why the hosted bridge stays on the cell's local volume and does not wait for an S3 key.
+The bridge is therefore on-host only (§4.4).
 
 ## 5. Consistency: one point in time
 
@@ -399,11 +504,14 @@ budget (§8) is what keeps this bounded.
 
 ### 5.2 Ordering of a run
 
-Chunks go first, then the capsule, then `stream.json`, then the restore-point record (§5.4),
-then pruning. If a run dies after chunks but before the capsule, it leaves an unreferenced
-directory without `stream.json`, which pruning removes after 24 hours. A capsule is never
-delivered referencing chunks that were not all written and confirmed: each local write is
-fsynced and renamed, and each S3 `PutIfAbsent` succeeded with a version ID.
+Chunks go first, each written and read back (§4.4). Then the capsule is sealed, written
+locally and deposited with KyRecovery. Then `stream.json` is written to every stream
+destination, then the restore-point record (§5.4), and then pruning runs. If a run dies after
+chunks but before the capsule, it leaves an unreferenced directory or S3 prefix without
+`stream.json`, which pruning removes after 24 hours. A capsule is never delivered
+referencing chunks that were not all written and confirmed. Each local write is fsynced,
+renamed and re-read. Each S3 `PutIfAbsent` returned a version ID, and that version was read
+back and hashed.
 
 The run's context is the lease's. The stream writer checks `ctx.Err()` before every chunk,
 so a lost lease or shutdown stops the stream. The library's known gap (`Run` writes and
@@ -422,35 +530,49 @@ is not a restore point, and status must say so.
 | Term | Meaning |
 |---|---|
 | **Capsule created** | The instance capsule was sealed and delivered to at least one destination |
-| **Complete restore point** | A capsule whose reference is `complete` or `empty`, and whose every chunk was confirmed written to at least one stream destination that is still configured |
+| **Local restore point** | A capsule whose stream is `complete` or `empty` in this host's backup directory. Useful for a fast restore on this host. **Never** reported as a restore point, and never satisfies the policy |
+| **Complete restore point** | All of these hold. (1) KyRecovery returned a receipt for the capsule's deposit, whose digest equals the sealed capsule's SHA-256. (2) The reference is `empty`, or it is `complete` with `offhost: true`. (3) Every chunk the reference lists was read back and verified on an off-host S3 destination (§4.4), and that destination is still configured. Nothing on this host is needed to restore it: §12's `TestRestoreFromOffHostCopiesOnly` proves it |
 
-**When the stream fails** (a chunk write, the scratch check, or no destination):
+A pre-stream capsule (§10, item 3) is complete when its KyRecovery receipt exists, because its
+entries are inside it. An `empty` reference needs no S3 destination. That is the only case
+where a point is complete without S3.
+
+**When the stream fails** (a chunk write or read-back, the scratch check, or no off-host
+destination):
 
 - The capsule is still sealed and delivered with `"state":"missing","reason":"<fixed code>"`
-  in its reference. Codes: `write_failed`, `inconsistent`, `no_destination`, `scratch_space`,
-  `cancelled`.
+  in its reference. Codes: `write_failed`, `readback_failed`, `inconsistent`,
+  `no_destination`, `no_offhost_destination`, `scratch_space`, `cancelled`. If only the off-host
+  write fails and the local copy succeeds, the reference is `complete` with `offhost: false`.
+  The point is then a local restore point, and the run is audited as failed in the same way.
 - The run is audited `admin.backup_run`, outcome `failure`, details `capsule: created`,
-  `restorePoint: false`, `seenHeads: missing`, the reason code, entry and byte totals, and
-  the age of the newest complete restore point. It is never `success`.
+  `restorePoint: false`, `seenHeads: missing | local_only`, the reason code, entry and byte
+  totals, and the age of the newest complete restore point. It is never `success`. A run
+  whose capsule deposit fails is audited the same way, with `restorePoint: false` and
+  `capsuleOffhost: false`.
 - Alert `seen_heads_backup`, key `install`, is raised (severity in §5.3 policy). It resolves
   when a later run makes a complete restore point.
-- The Backup page shows each capsule as "Capsule created" or "Complete restore point", and
-  above the list, "Newest complete restore point: <date>". A capsule without one reads
-  "Capsule created. Not a complete restore point: the seen-heads record is missing
-  (<reason>). Restoring it discards every account's device record."
-- `GET /api/admin/backup/status` returns `lastCapsuleAt` and `lastRestorePointAt` separately.
-  Gauges `kyidentity_backup_capsule_success_timestamp` and
-  `kyidentity_backup_restore_point_timestamp` are separate too.
+- The Backup page shows each capsule as "Capsule created", "Local restore point (this host
+  only)" or "Complete restore point (off-host)". Above the list it says "Newest complete
+  restore point: <date>", or "None off-host". A capsule without one reads "Capsule created.
+  Not a complete restore point: <the seen-heads stream is missing (<reason>) | the seen-heads
+  stream is only on this host | the capsule is not deposited off-host>."
+- `GET /api/admin/backup/status` returns `lastCapsuleAt`, `lastLocalRestorePointAt` and
+  `lastRestorePointAt` separately. The last of these is the off-host definition, and it is the
+  only one called a restore point. The gauges `kyidentity_backup_capsule_success_timestamp` and
+  `kyidentity_backup_restore_point_timestamp` (off-host) are separate too.
 
 **Restore-point policy.** Two settings, shared across replicas:
 
 - `KYIDENTITY_SEEN_HEADS_RESTORE_POINT_WINDOW`, default **7 days**, and never less than twice
   the backup interval.
-- `KYIDENTITY_SEEN_HEADS_RESTORE_POINT_POLICY`, `fail` or `warn`. Default **`fail`**, on
-  hosted cells and on self-hosted installs alike.
+- `KYIDENTITY_SEEN_HEADS_RESTORE_POINT_POLICY`, which is `fail`, `warn` or `pitr`. The default
+  is **`fail`** on self-hosted installs and **`pitr`** on hosted cells (below). `pitr` is
+  refused at start unless the build is the hosted build.
 
-After every run, KyIdentity finds the newest complete restore point. If none exists while any
-account has a record, or the newest is older than the window:
+After every run, KyIdentity finds the newest **complete** (off-host) restore point. A local
+restore point never counts. If none exists while any account has a record, or the newest is
+older than the window:
 
 - under **`fail`**: the run fails outright. `kyidentity backup` and `deposit` exit non-zero,
   Back up now answers `500 restore_point_missing` (the capsule was still delivered, and the
@@ -459,20 +581,39 @@ account has a record, or the newest is older than the window:
 - under **`warn`**: the same audit and status, the alert stays at warning, and the commands
   succeed with a warning line.
 
-Hosted defaults to `fail` because the bridge runs there unattended. Self-hosted also defaults
-to `fail`: a self-hosted install's only copy of the record is its own backups, and a week of
-capsules that cannot restore the record without a discard is exactly the gap to surface. An
-operator who knowingly accepts it sets `warn`.
+- under **`pitr`** (hosted only): the capsule bridge's stream is reported as "On-cell bridge;
+  seen-heads off-host copy is the cell's PITR" and never as a restore point. Runs do not fail
+  for it. The off-host guarantee for seen-heads on a hosted cell is pgBackRest's (A2), and
+  its staleness alert is ky-kubernetes' (A6). A stream write failure on the bridge still
+  raises `seen_heads_backup` at warning.
+
+Self-hosted defaults to `fail`. A self-hosted install's only copies of the record are its own
+backups, and a week with no off-host copy of the record is exactly the gap to surface. An
+operator who knowingly accepts it sets `warn`. That value can be set only as the stored
+setting `seen_heads_restore_point_policy`: from the System page (`permAdmin`, step-up), or
+with `kyidentity seen-heads-policy --set warn`, run with the server's environment (actor
+`kyidentity-cli`). Either way it is audited `admin.seen_heads_restore_point_policy_changed`
+and shown on the Backup page as "Policy: warn". The environment variable accepts only `fail`
+or `pitr`, so an unaudited `warn` cannot exist. Hosted uses `pitr` because the bridge cannot
+be off-host without an S3 key (A4), and pgBackRest already holds the rows off the cell.
 
 ### 5.4 Pruning and the protected restore point
 
 Pruning runs in `RunBackup` under `Lease`.
 
-1. **The protected point.** The newest complete restore point is never pruned, capsule or
-   stream, until a newer complete restore point exists. It is kept **in addition to** the
-   `KEEP` newest capsules, so a run of failed streams cannot push the only restorable copy
-   out. The library prunes local capsules inside `WriteLocalCopy` (`recoveryclient/local.go:86`),
-   so it gains a protect list (§9, item 4).
+1. **The protected point.** The newest complete (off-host) restore point is never pruned,
+   until a newer complete restore point exists. That covers its S3 stream, its local capsule
+   and its local stream. It is kept **in addition to** the `KEEP` newest capsules, so a run of
+   failed or local-only streams cannot push the only off-host restorable copy out. The library
+   prunes local capsules inside `WriteLocalCopy` (`recoveryclient/local.go:86`), so it gains a
+   protect list (§9, item 4). The newest local restore point is protected the same way on
+   this host, for a fast restore.
+
+   **KyRecovery's copy** of the protected capsule is outside KyIdentity's control. Its
+   survival rests on A7: KyRecovery keeps deposits for at least twice the window. Under the
+   default `fail` policy, a gap longer than the window fails every run with a critical alert
+   well before A7's retention expires. The quarterly manual drill (§6.4) restores the protected
+   point from KyRecovery and S3, and so checks A7 in practice.
 2. **Capsules** are pruned by the library to `KEEP`, skipping the protected one.
 3. **A stream directory** is deleted when its `stream.json` names a capsule that is no longer
    kept and is not protected. A directory with no `stream.json` (an abandoned run) is deleted
@@ -481,18 +622,27 @@ Pruning runs in `RunBackup` under `Lease`.
    as the capsule rules already require. On S3 a delete is a delete marker, and versioning
    keeps the old versions (A5 for hosted; the operator's bucket rule for self-hosted).
 
-**Restore-point record.** `seen_heads_streams(stream_id, capsule_id, created_at, chunks_json,
-state, restore_point)` records what each run wrote, for the drill and for protection. It is
-not trusted for restore. After a restore it is empty, and the first run rebuilds it from the
-backup directory's `stream.json` files, each checked against its capsule's reference before
-the row is written.
+**Restore-point record.** `seen_heads_streams(stream_id, capsule_id, capsule_sha256,
+created_at, chunks_json, state, offhost_verified_at, kyrecovery_receipt_json, restore_point)`
+records what each run wrote, for status, the drill and protection. `restore_point` is one of
+`none`, `local` or `complete`, with §5.3's definitions. It is not trusted for restore. After
+a restore it is empty, and the first run rebuilds it. It reads the S3 prefix's and the backup
+directory's `stream.json` files and checks each one against its capsule's reference before
+writing the row. `stream.json` therefore also carries `capsule_sha256` and the KyRecovery
+receipt's deposit time and digest. These are not secret, and they are checked against the
+capsule's own bytes wherever a copy of the capsule is at hand. A rebuilt row starts as
+`local` or `none`. It becomes `complete` only after the drill's next presence check (§6.4)
+has re-verified its chunks on S3.
 
 ## 6. Restore and drills
 
 ### 6.1 Restore order
 
-`kyidentity restore` gains `-seen-heads <dir or s3 URL>`, which defaults to
-`<backup dir>/seen-heads`.
+`kyidentity restore` gains `-seen-heads <dir or s3 URL>`. It defaults to the configured S3
+destination when there is one, and otherwise to `<backup dir>/seen-heads`. Chunks are trusted
+only by the reference's digests, so where they are fetched from never changes what is
+accepted. Step 0 is §7.2's restore floor: `restore` resolves it before opening anything, and
+stops if it cannot.
 
 1. Check the instance capsule's digest (`-expect-digest`) and gather the shares, as today.
 2. Open the instance capsule into the empty target directory and join the database parts.
@@ -512,8 +662,9 @@ the row is written.
    its entries into the restored snapshot's `seen_head_entries`.
 8. Run §6.2 against the restored snapshot, and check the entry count, `stored_bytes` and
    `set_digest` against the reference. Any difference stops the restore.
-9. Write `data/restored.json` with `seen_heads: complete | empty | discarded`. The server
-   applies it at start (§7).
+9. Write `data/restored.json` with `seen_heads: complete | empty | discarded` and the new
+   generation `N` (§7.2), after the floor file has been raised to `N + Δ` and fsynced. The
+   server applies it at start (§7).
 
 **A stream from another capsule is refused at three independent points**, even when every
 chunk opens: its chunk digests are not in this reference (step 6); its headers name another
@@ -554,11 +705,46 @@ bytes are the bytes the devices sealed (§4.2, "What KyIdentity checks").
 When the reference says `missing`, or the chunks cannot be found, `restore` stops with:
 
 > The seen-heads record for this capsule is not available (stream `<id>`: `<reason>`).
-> Restore it with `-seen-heads <location>`, restore an older capsule that is a complete
-> restore point, or discard the record with `-discard-seen-heads`. See docs/RESTORE.md,
-> "Seen-heads record".
+> Restore it with `-seen-heads <location>`, or restore an older capsule that is a complete
+> restore point. See docs/RESTORE.md, "Seen-heads record".
 
-**Discard needs four things.**
+While the gate below is closed, that is the whole message: discard is not offered. Once the
+gate is open, the message adds "or discard the record with `-discard-seen-heads`".
+
+**The discard gate (code level).** Until KyDrive clients can recover from a discard, a discard
+closes every vault of every account with a record (§7.6). So the discard path does not exist
+until KyDrive has shipped and proven K1 to K4 and K7. Two keys open it, and both are checked
+in code:
+
+1. **A compiled minimum.** `store.SeenHeadsDiscardMinKyDrive` is a KyDrive release version,
+   compiled into KyIdentity. It is the empty string in every release until a KyIdentity
+   change sets it. That change must cite three things: the KyDrive release that carries K1 to
+   K4 and K7, the CI run in which `vaulttest`'s K7 scenarios and
+   `TestSuiteCatchesMissingChecks` passed for that release (web and `pkg/vaultclient`), and the
+   owner's approval. While it is empty, `restore -discard-seen-heads` exits with "Discard is not
+   available in this release: KyDrive clients cannot yet recover from it (docs/RESTORE.md,
+   Seen-heads record)". It does so before reading shares and before any other flag is
+   checked. The server refuses to start on a `restored.json` that says `discarded`, so a
+   hand-edited marker cannot get around the gate. `TestDiscardGate` checks that both
+   `restore` and the server refuse whenever the constant is empty.
+   `TestDiscardGateHasEvidence` fails unless a non-empty constant appears in
+   `docs/SEEN-HEADS.md`, "Discard gate", with the KyDrive release, the CI run and the approval
+   date.
+2. **An operator attestation.** `KYIDENTITY_SEEN_HEADS_DISCARD_KYDRIVE=<KyDrive release>` must
+   be set in the restoring environment, and in the server's when it applies the marker. It
+   must parse as a release version **at or above** the compiled minimum. The operator sets it
+   only after checking that the KyDrive deployment serving this KyIdentity runs that release or
+   newer. Hosted cells check their KyDrive image tag. Self-hosted installs check the KyDrive
+   server's version on its health page. KyIdentity cannot see which client builds users run.
+   Clients older than the release fail closed (they refuse, §7.5), so the attestation covers
+   the deployment, not every device. An unset, unparsable or lower value refuses the discard
+   with the same message, naming the variable. The value goes into the discard audit
+   (`kydriveAttested`).
+
+The gate governs only the discard. It does not affect a complete restore, or the owner's own
+reset (which needs K1 too, §7.5).
+
+**Once the gate is open, discard needs four more things.**
 
 1. **`-discard-seen-heads`.**
 2. **`-operator <user ID or username>`**: an active administrator in the **restored**
@@ -595,11 +781,12 @@ transaction:
 - `system.restored` with `seenHeads: "discarded"`;
 - `system.seen_heads_discarded`, actor the operator's user ID, details `capsuleId`,
   `streamId` (or `"none"` for a pre-stream capsule that cannot apply), `reason`, `ticket`,
-  `accounts`, `pinnedDevices` and `confirmation` (`interactive` or `token`). It raises the
-  alert `seen_heads_discarded`, mailed to administrators.
+  `accounts`, `pinnedDevices`, `confirmation` (`interactive` or `token`) and
+  `kydriveAttested`. It raises the alert `seen_heads_discarded`, mailed to administrators.
 
 Exactly one of `-seen-heads` (explicit or default) and `-discard-seen-heads` takes effect. A
-restore never falls back to an empty record silently.
+restore never falls back to an empty record silently. With the gate closed, the only ways
+forward are the stream, or an older complete restore point.
 
 ### 6.4 What a drill proves
 
@@ -617,7 +804,10 @@ inside the window (§5.3).
 
 This catches a lost, truncated, overwritten or hidden chunk, at a cost in reads equal to
 the streams' size, so it is bounded by the budget. A failure fails the drill and raises
-`seen_heads_backup`.
+`seen_heads_backup`. A failure on the off-host S3 copy also **demotes** the point. It drops to
+`local` or `none` in `seen_heads_streams`, status and the gauge move back to the previous
+complete point (or to none), and §5.3's policy is re-evaluated at once. A point is never
+reported complete on the strength of a check that has since failed.
 
 **Stream format.** The drill already seals the payload to a throwaway key and opens it
 (`recoveryclient.Drill`). It now also:
@@ -633,8 +823,11 @@ chunk.
 
 **What the drill cannot prove** is the same as for the capsule: that the custodians' cards
 open the real chunks. Only the quarterly manual drill in `docs/RESTORE.md` ("Drill it") does
-that. It now runs `restore` against the protected restore point **with its stream**, and
-records the chunk count and time taken.
+that. It now runs `restore` against the protected restore point **with its stream**, **on a
+machine that is not the instance's host**. It uses only the capsule fetched from KyRecovery,
+the digest KyRecovery recorded, the chunks from S3 and the custodians' cards. It records the
+chunk count, the time taken and the restore floor it used (§7.2). This is the host-loss
+rehearsal.
 
 **Loudly.** A drill check failure is a failed `admin.backup_drill` audit and an open alert,
 never a log line only. The Backup page shows each stream's state beside its capsule:
@@ -668,11 +861,120 @@ unlink can move compaction (a denial of service within the account), and a repla
 can bring back a key the owner had rotated away. (An append cannot be replayed harmfully: it
 names its exact predecessor.)
 
-So every restore sets each account's `key_generation` to `generation + restored_ms`. Every
-signed operation names the generation (`docs/SEEN-HEADS.md`, "The record key"), so nothing
-signed before the restore verifies afterwards, on the original server or on an earlier
-restored copy (whose generations are bounded by its own, smaller `restored_ms` plus its
-rotations, which are rate-limited to far fewer than one per millisecond).
+So every restore raises every account's `key_generation` to one new value `N`. Every signed
+operation names the generation (`docs/SEEN-HEADS.md`, "The record key"), so nothing signed
+before the restore verifies afterwards. `N` must also be **strictly above every generation any
+device could have seen**, on the original server or on any restored copy, or devices refuse
+under their generation floor (§7.5 step 2). Revision 2 took `N` from the restored snapshot
+plus the restore time. Restoring a newer snapshot A and then an older snapshot B could
+therefore serve less than A's copy had served. Revision 3 takes `N` from a floor that no
+snapshot carries.
+
+**Constants.**
+
+| Name | Value | Meaning |
+|---|---|---|
+| `Δ` | 2^20 = 1,048,576 | Key changes (rotations plus resets) one account may make between two restores |
+| `S` | 86,400,000 (24 h in ms) | Clock allowance added at every restore |
+| `R` | 43,200,000 (12 h in ms) | How far a restore floor may run ahead of `W + S` without the operator's explicit acceptance |
+| `ε` | 1 h | The clock error the runbook requires every host to stay within (NTP). The clock fallback stays sound up to about 5.8 h |
+| `MAX` | 2^53 − 1 | Generations stay at or below it, so JSON readers in the web client read them exactly |
+
+**Where generations come from.** A generation is written only by:
+
+1. **a restore** (capsule or hosted PITR), which sets every account to `N` and stores `N` as
+   the instance setting `seen_heads_generation_base` (0 on a database never restored);
+2. **a new record**, whose first `seen_head_accounts` row takes `seen_heads_generation_base`
+   (the genesis path, `internal/store/seen_heads.go`, today inserts the account's loaded
+   generation). Without this, an account whose record began after the snapshot would restart
+   at a generation its devices had already passed;
+3. **a rotation or reset**, which adds 1 (unchanged; clients sign `generation + 1`). It is
+   **refused** (`409 generation_limit`) when the new value would pass
+   `seen_heads_generation_base + Δ`. A new per-account bucket, `seen_heads_key_change:<user>`
+   (burst 5, 20 a day), makes `Δ` unreachable: at that rate an account needs more than 140
+   years to reach it. The refusal exists so that the bound below is enforced, not assumed.
+
+**Invariant I.** Every generation stored by a database descended from a restore with base
+`N_k` is at most `N_k + Δ`. A database never restored stores at most `Δ`. This follows
+directly from the three writers above: restores and new records write `N_k`, and key changes
+are capped at `N_k + Δ`. Every generation a device has ever seen was stored by some database
+in some lineage, so it is bounded the same way.
+
+**The restore floor.** A file outside the data directory and outside every backup:
+`KYIDENTITY_SEEN_HEADS_FLOOR_FILE`, default `<KYIDENTITY_BACKUP_DIR>/seen-heads-restore-floor`.
+On hosted cells it lives on the cell's backup volume, which a database PITR does not touch.
+It holds `{"format":"kyidentity-restore-floor/1","floor":<C>,"anchored":<bool>,"updated_at":"…"}`.
+It is only ever raised: read, take the maximum, write a temporary file, fsync it, rename it
+and fsync the directory, all under an exclusive lock. No capsule, stream or database holds
+it, so no restore can roll it back.
+
+**Computing `N`** (`restore` step 0, and the hosted restore-hold). Let `W` be the restoring
+host's UTC clock in ms. Let `G_snap` be the restored snapshot's
+`max(max key_generation, seen_heads_generation_base + Δ)`.
+
+- **Floor file present and readable:**
+  `N = max(C, G_snap, M, W + S) + 1`, where `M` is `-generation-floor <n>` if given, else 0.
+- **Floor file absent, unreadable or of another format:** `restore` **stops** before opening
+  the capsule and names three ways forward:
+  - `-generation-floor <n>`: the operator supplies the last floor `C` on record. Every
+    restore prints it, and the server mails it to administrators when it applies the restore
+    (alert `seen_heads_restore_floor`, below), so a copy exists off the host.
+    `N = max(G_snap, n, W + S) + 1`.
+  - `-generation-floor clock`: `N = max(G_snap, W + 2S) + 1`. The proof below shows when this
+    is sound. The confirmation text states those conditions, and the audit records
+    `floorSource: clock`.
+  - restore the floor file from the operator's own record and run again.
+- **Ahead-of-clock guard:** if `N > W + S + R + 1` and no explicit `-generation-floor <n>` was
+  given, `restore` stops. The message is: "The restore floor is more than 36 hours ahead of this
+  host's clock. Check the clock. If it is right, pass `-generation-floor <N>` to accept." The
+  guard holds only with a clock this host can trust. Accepting past it writes
+  `"anchored": false` to the floor file and to the alert, so the clock fallback is known not to
+  cover that lineage.
+- **Bound:** if `N + Δ > MAX`, `restore` stops (a mistyped `-generation-floor`, for example).
+- **Write order:** the floor file is raised to `max(C, N + Δ)` and fsynced **before**
+  `restored.json` names `N`, and so before any server can serve `N`. A restore that stops after
+  this point leaves the floor raised, which is harmless: a floor that is too high costs
+  nothing but a larger number.
+
+**Proof: every restore, in any order, lands above every generation any device saw.** Let `g`
+be any generation a device saw. By Invariant I, `g ≤ N_k + Δ` for the restore `k` that
+started that database's lineage, or `g ≤ Δ` if it was never restored.
+
+1. **Floor file present.** Restore `k` raised the floor to at least `N_k + Δ` before anything
+   could serve `N_k`, and the floor never falls. So `C ≥ N_k + Δ ≥ g`, and `N = max(C, …) + 1
+   > g`. This does not depend on which snapshot is restored, or in what order: A then an older
+   B gives `N_B > C ≥ N_A + Δ`, which is above everything A's copy served. Never-restored
+   lineages have `g ≤ Δ < W + S`.
+2. **Operator minimum.** If `n` is the last floor on record, then `n ≥ N_k + Δ ≥ g` for every
+   earlier restore, and case 1 applies.
+3. **Clock fallback.** Every restore that passed the ahead-of-clock guard has
+   `N_k ≤ W_k + S + R + 1`, so `g ≤ W_k + S + R + Δ + 1`. A later restore has `W ≥ W_k − 2ε`
+   (each clock within `ε`; the restore happens later in true time). Then
+   `W + 2S ≥ W_k − 2ε + 2S > W_k + S + R + Δ + 1`, since `S − R − Δ − 1 − 2ε ≈ 9.7 h > 0`.
+   So `N > g`. The fallback is sound exactly when (a) every host's clock was within about
+   5.8 h of true time (`ε` ≤ 1 h is what the runbook requires), and (b) no restore in the lost
+   lineage was accepted past the guard. The last mailed `seen_heads_restore_floor` alert says
+   `anchored: yes` or `no`. If it says `no`, only `-generation-floor <n>` is safe.
+
+**Fail-safe detection and repair.** If a floor is ever wrong, the failure is a refusal, never
+silent acceptance. Devices refuse at §7.5 step 2 and change nothing stored. To make that
+visible and recoverable without any device losing data:
+
+- K3 has devices send their floor `G` as the header `KyDrive-Seen-Generation-Floor` on every
+  read. When `G` exceeds the served generation, KyIdentity counts
+  `kyidentity_seen_heads_generation_behind_total` and raises the critical alert
+  `seen_heads_generation_behind`, with the highest `G` reported. There is no per-account label.
+  A device can lie about `G`, so it only ever informs an operator decision.
+- `kyidentity seen-heads-raise-generation --to <n>` (CLI, run with the server's environment,
+  audited `admin.seen_heads_generation_raised` as `kyidentity-cli`) raises every account and
+  `seen_heads_generation_base` to `n`. It raises the floor file to `n + Δ` first. It refuses
+  `n` at or below the current base, or `n + Δ > MAX`. The devices that refused then open on
+  their next read: a refusal at step 2 kept their pins and floors, so no re-check is needed.
+
+**What the restore alert carries.** When the server applies `restored.json`, it commits
+`system.restored` with `generation`, `floor` (the new `C`), `floorSource` (`file`, `operator`
+or `clock`) and `anchored`. It raises the alert `seen_heads_restore_floor` with the same
+values, mailed to administrators. That mail is the off-host record that case 2 relies on.
 
 **The generation is a server-side control on replayed writes, and nothing else.** It is a
 number KyIdentity chooses and serves. A device that sees it rise has learned nothing about
@@ -711,7 +1013,8 @@ both to tell "the record was discarded or reset, start the next log" from "a gap
 Every restore path writes one instance setting, `seen_heads_restore`:
 
 ```json
-{"restored_ms": 1766000000000, "snapshot_ms": 1765990000000, "record": "complete"}
+{"restored_ms": 1766000000000, "snapshot_ms": 1765990000000, "record": "complete",
+ "generation": 1766086400001}
 ```
 
 `record` is `complete`, `empty` or `discarded`. The paths that write it:
@@ -719,8 +1022,11 @@ Every restore path writes one instance setting, `seen_heads_restore`:
 - **Capsule restore:** `ApplyRestoredState`, in the same transaction as the rest of the
   restore.
 - **Hosted whole-cell PITR** (A3): KyIdentity's restore-hold start. It writes the marker with
-  `snapshot_ms` set to the recovery target time and raises the generation. PITR restores the
-  rows exactly as of T, so `record` is `complete`.
+  `snapshot_ms` set to the recovery target time, and raises the generation to `N` computed
+  exactly as in §7.2 from the floor file on the cell's backup volume. PITR restores the rows
+  exactly as of T, so `record` is `complete`. If the floor file is missing, the restore-hold
+  does not finish. KyIdentity stays held until staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR`
+  to `<n>` or `clock`, with §7.2's meanings.
 - **A per-org import** (D12 §5), when it is built. It writes the marker for the imported
   org's accounts only.
 
@@ -750,9 +1056,11 @@ and cancelled lists (KyDrive §4.3, §4.4), and, new, the **generation floor** `
    pin, from the start of the head's log. `record_key` and `restore` are taken from this
    answer only.
 2. **Generation.** Let `g` be the served generation.
-   - `g < G`: **refuse.** No honest restore, rotation or reset lowers the generation (§7.2),
-     so this is a rollback that skipped KyIdentity's restore procedure, or tampering. This is
-     a tripwire, not a guarantee: a dishonest server can serve any `g ≥ G`.
+   - `g < G`: **refuse.** No honest restore, rotation or reset lowers the generation (§7.2
+     proves restores land above every served value), so this is a rollback that skipped
+     KyIdentity's restore procedure, a lost restore floor, or tampering. The refusal changes
+     nothing stored, and §7.2's raise command repairs an honest mistake without a re-check.
+     This is a tripwire, not a guarantee: a dishonest server can serve any `g ≥ G`.
    - `g ≥ G`: carry on. **A jump is accepted for one purpose only:** the device signs this
      open's writes (append, pin, unlink) with `g`. A jump never relaxes a check, never moves a
      pin and never counts as evidence of freshness.
@@ -816,20 +1124,29 @@ until the re-check.
 | 8 | Discard, key unchanged | No pin, no local floor | **Reduced assurance** for that vault | KyDrive §4.5's prompt: "This device has no earlier record of this workspace to compare with…" with Open and Cancel | K7 `discard/unpinned-no-floor` |
 | 9 | Served generation below the device's `G` | Any | **Refused** (step 2) | Refusal text | K7 `generation/lower` |
 | 10 | Served generation above `G` (any restore, rotation or reset) | Any | Signs with it; nothing else changes | Nothing | K7 `generation/jump-relaxes-nothing`: a jump with an older head is still refused |
+| 11 | Restore snapshot A, devices read and rotate on A's copy, then restore an **older** snapshot B | Any device that read A's copy | `N_B` is above every generation A's copy served (§7.2), so step 2 passes. The outcome is then that of cases 1 to 4 for B's snapshot time | As cases 1 to 4. **Never** a generation refusal | KyIdentity `TestRestoreGenerationNeverMovesBackward`; K7 `generation/restore-older-after-newer` |
 
-Until K1 ships, cases 6 to 8 all refuse: no client can start the next log, so a discard
-closes every vault of every account with a record until the client update reaches them.
-`docs/RESTORE.md` says so beside the discard flag.
+Cases 6 to 8 are unreachable until the discard gate opens (§6.3). The gate opens only once
+K1 to K4 and K7 have shipped in a KyDrive release that the operator attests is deployed.
+Clients older than that release refuse in cases 6 to 8 (fail closed) until they update.
 
 ### 7.7 The runbook
 
 `docs/RESTORE.md` gains "Seen-heads record":
 
-- Restore a complete restore point with its stream. If the stream is lost, the choice is a
-  discard or an older complete restore point; the Backup page names the newest.
-- A discard costs every user one re-check per device with a record pin, plus a
-  reduced-assurance prompt on devices with no local record of a workspace. It needs the
-  KyDrive client update (K1).
+- Restore a complete restore point with its stream. After losing the host, use only
+  off-host copies: the capsule from KyRecovery with the digest KyRecovery recorded, the stream
+  from S3, and the custodians' cards (§4.5, "Restore on a new host"). If the stream is lost,
+  restore an older complete restore point. A discard is possible only once the gate in §6.3
+  is open; the Backup page names the newest complete point.
+- **Restore floor.** Keep `seen-heads-restore-floor` with the host's persistent data, and copy
+  it when moving to a new host. Record the floor that each restore prints and mails. With the
+  file lost, give `-generation-floor <last recorded floor>`. Use `-generation-floor clock` only
+  when the last mailed floor says `anchored: yes` and the clock is synchronised (§7.2). If
+  devices report a generation above the served one (alert `seen_heads_generation_behind`),
+  run `kyidentity seen-heads-raise-generation`.
+- A discard, once allowed, costs every user one re-check per device with a record pin, plus a
+  reduced-assurance prompt on devices with no local record of a workspace.
 - After any restore, announce it to users (the KyDrive restore-notice channel), with the
   snapshot time. Users whose devices refuse re-check them from a device they trust. Nobody
   needs to reset the record key.
@@ -839,7 +1156,9 @@ closes every vault of every account with a record until the client update reache
   stream is involved.
 
 KyDrive's §6.1 drill gains the KyIdentity cases: a restore with a complete stream (a device
-pinned after T refuses and recovers by re-check), and a restore with `-discard-seen-heads`.
+pinned after T refuses and recovers by re-check), a restore of a newer snapshot followed by
+an older one (case 11: no generation refusal), and, once the gate is open, a restore with
+`-discard-seen-heads`.
 
 ## 8. Quotas and budgets
 
@@ -904,7 +1223,8 @@ the pre-append total.
 | Reserve `R` | Operator | `seen_heads_budget_reserve`, percent of `B`, 0 to 50 |
 | Org cap `C` | Staff (multi-tenant) | Per org, in absolute bytes, audited `staff.seen_heads_org_budget_changed`. New orgs take `KYIDENTITY_SEEN_HEADS_ORG_BUDGET_DEFAULT` (Q3) |
 | Account limit | Administrator of the account's org | Lower only (§8.2), step-up, audited |
-| Account byte rate | Administrator | Raise or lower one account's rate (§8.7), step-up, audited |
+| Account byte rate | Administrator | Raise or lower one account's rate, with a reason and an expiry (§8.7, "Per-account raise"), step-up, audited |
+| Byte-rate mode | Operator | `observe` (default) or `enforce`, stored setting `seen_heads_byte_rate_mode`, `permAdmin` with step-up, audited `admin.seen_heads_byte_rate_mode_changed`. Enforcement needs §8.7's criteria to be met and recorded first |
 
 **When the instance is full**, the way out does not depend on any device: the operator raises
 `B` (no restart), or a large account's owner unlinks old devices or resets the record
@@ -920,18 +1240,37 @@ free scratch space (§5.1) and warns when the next backup would not fit.
   the counter adds no new contention.
 - Housekeeping recomputes the rows from `seen_head_logs.stored_bytes` once a day, corrects
   any drift, and logs only that a correction happened.
-- `seen_heads_daily(user_id, day, bytes, appends)` keeps per-account committed bytes for 35
-  days, for the byte-rate measurement (§8.7). Only aggregates leave the database.
+- `seen_heads_daily(user_id, day, bytes, appends, peak_hour_bytes, would_refuse_appends,
+  would_refuse_bytes, refused_appends)` keeps per-account committed bytes, append counts, the
+  busiest clock hour's bytes, and what the byte rate would have refused (observe mode) or did
+  refuse (enforce mode). It keeps 35 days, for the byte-rate measurement (§8.7). Only
+  aggregates leave the database, except the per-account rate status that administrators
+  read (§8.7).
 - Metrics, with no per-account labels:
   - gauges `kyidentity_seen_heads_bytes`, `kyidentity_seen_heads_budget_bytes`,
     `kyidentity_backup_restore_point_timestamp`;
   - counter `kyidentity_seen_heads_appends_total{outcome}`, with `outcome` one of
     `committed`, `precondition`, `full_account`, `full_org`, `full_instance`,
-    `rate_bytes`, `rate_requests`, `invalid`, `key_refused`;
+    `rate_bytes`, `rate_bytes_observed` (committed, but enforce mode would have refused it),
+    `rate_requests`, `invalid`, `key_refused`, `generation_limit`;
   - histogram `kyidentity_seen_heads_append_bytes` of committed appends, with buckets at
-    the entry sizes of §1;
-  - gauges `kyidentity_seen_heads_account_daily_bytes{quantile}` for p50, p95, p99 and max
-    over accounts that appended that day, computed by housekeeping.
+    the entry sizes of §1 (the **publish-size distribution**);
+  - gauges `kyidentity_seen_heads_account_daily_bytes{quantile}`,
+    `kyidentity_seen_heads_account_daily_appends{quantile}` and
+    `kyidentity_seen_heads_account_peak_hour_bytes{quantile}`, for p50, p95, p99 and max over
+    accounts that appended that day, computed by housekeeping (the **publish-frequency
+    distribution**);
+  - gauges `kyidentity_seen_heads_rate_would_refuse_accounts` and
+    `kyidentity_seen_heads_rate_overrides` (accounts with a raised rate);
+  - for capacity (Q8): `kyidentity_backup_seen_heads_stream_bytes`,
+    `kyidentity_backup_seen_heads_stream_seconds` (cut, upload and read-back) and
+    `kyidentity_seen_heads_weekly_growth_bytes`.
+- **Staff cost reporting** (multi-tenant, Q3): the staff org view and the staff usage export
+  show, per org, retained seen-heads bytes, bytes committed in the last 30 days (churn), and
+  backup bytes attributable to the org. The last is retained bytes times the stream copies
+  currently kept: `KEEP` local streams, plus the protected point, plus S3 versions within
+  their lifecycle. They sit beside the storage pool figures, labelled "Seen-heads (not in
+  pool)". The instance total is on the System page. Contents are never shown.
 
 ### 8.6 What a refused append means for KyDrive
 
@@ -946,7 +1285,8 @@ The refusal stays `409 seen_heads_full`, with a new field `scope`: `account`, `o
 - **KyDrive's message** names the cause, since retrying will not help. For `account`: "This
   account's device record is full. Remove devices you no longer use, or ask your
   administrator." For `org` and `instance`: "Your organisation's device records are full.
-  Tell your administrator." (K6.)
+  Tell your administrator." (K6.) The byte rate is different: retrying does help, and its
+  messaging is in §8.7.
 - **Freeing space.** An account fills mainly because an old pin keeps a previous log alive.
   The device unlinks itself (signed), or the 90-day idle unlink releases it, or the owner
   resets the record (step-up), which starts a new log. An administrator cannot unlink
@@ -967,7 +1307,7 @@ At 2 appends a second of 2 MiB each, one account can write 4 MiB/s: 1.5 GiB in u
 minutes, then churn (roll logs, compact, write again), costing database writes, WAL and
 backup volume indefinitely.
 
-**New limit, conservative to start:**
+**New limit, placeholders until measured:**
 
 | Bucket | Refill | Burst |
 |---|---|---|
@@ -985,34 +1325,110 @@ backup volume indefinitely.
 | 1024 / 256 | about 215 | about 108 |
 | 4096 / 4096 | about 48 | about 24 |
 
-Accounts with up to 256 vaults get hundreds of publishes a day, which is far above what one
-person makes. An account at the largest buckets gets about two an hour; such accounts are
-rare and get a per-account raise (§8.4) until measurement says otherwise. The worst case one
-account can then reach is 64 MiB of churn a day, against 1.5 GiB before.
+These are arithmetic, not measurements. No real publish-size or publish-frequency
+distribution exists yet, because the web client that writes records (KyDrive #315) is not
+merged. So the rate ships in **observe-only** mode.
+
+**Modes.** `seen_heads_byte_rate_mode` is `observe` (the default in every build) or `enforce`
+(§8.4).
+
+- **`observe`:** the buckets are computed and spent exactly as in `enforce`, in the same
+  statement, with the same shared rows. An append the bucket would refuse is **committed**
+  anyway. It counts `kyidentity_seen_heads_appends_total{outcome="rate_bytes_observed"}`, adds
+  to `seen_heads_daily.would_refuse_*`, and logs one line per account per day,
+  `seen_heads_byte_rate_would_refuse`. That line carries the opaque user ID, the bytes and the
+  bucket, and is allowed by `docs/SEEN-HEADS.md`'s logging list, which this design extends. No
+  client sees any difference.
+- **`enforce`:** as below, "What is charged" and "When the rate is hit".
+
+**Enforcement gate.** The operator may switch to `enforce` only after every one of these is
+met. The owner approves the switch, and the figures, dated, go in `docs/SEEN-HEADS.md`, "Byte
+rate", before the setting changes:
+
+1. **At least 30 consecutive days** of observe-mode telemetry on hosted, and the two-week
+   staging run of KyDrive's §6.1 drill profiles.
+2. **At least 100 accounts** that appended during those 30 days, so p99 means something. With
+   fewer, enforcement waits.
+3. **The refill** is at least **4×** the measured p99 of per-account daily bytes, and at least
+   the measured **maximum** daily bytes of any account the operator has not classified as
+   abusive.
+4. **The burst** is at least **2×** the measured p99 of per-account peak-hour bytes, and at
+   least 4 MiB (two of the largest entries).
+5. **Would-refuse rate:** replaying the 30 days against the chosen values gives would-refuse
+   appends of at most **0.01%** of committed appends, and would-refuse accounts of at most
+   **0.1%** of accounts that appended, on every day. Housekeeping computes the replay from
+   `seen_heads_daily` and shows it on the System page beside the mode switch.
+6. Nothing above **256 MiB a day** per account without the owner, as before. The org rate is
+   set from the org-level figures in the same way.
+
+Until all six hold, the mode stays `observe`, and the placeholders above are only what
+observe mode measures against. Revisit at 90 days, and whenever the p99 moves by more than 2×.
 
 **What is charged.** The bucket is spent by the committed append's retained bytes (§8.1), in
 the append transaction's statement (the `store.Rates` pattern of `RateLimitWithWrite`), so:
 
-- before the transaction, the bucket is only peeked; an entry it cannot admit is answered
-  `429 rate_limit_exceeded` with no write;
+- before the transaction, the bucket is only peeked. In `enforce`, an entry it cannot admit
+  is answered `429` with no write (below);
 - a refused append (`400`, `403`, `409`, `412`, `428`, `429`) spends no bytes. It still spends
   the request buckets above, which bound retries;
 - a retry after a lost response re-reads first (KyDrive §4.4). If the first attempt
-  committed, nothing new is written or charged; if the retry appends a new entry, that entry
+  committed, nothing new is written or charged. If the retry appends a new entry, that entry
   is charged;
 - with replicas the bucket is a `rate_limits` row, shared, as every per-account limit is.
 
-A `429` holds the vault like an outage (§8.6).
+**When the rate is hit (`enforce`).** The answer is:
 
-**Tuning plan.** The numbers above are placeholders until measured:
+```
+429 Too Many Requests
+Retry-After: <seconds>
+{"error":"rate_limit_exceeded","scope":"account_bytes" | "org_bytes",
+ "retry_at":"<RFC 3339 UTC>","retry_after_seconds":<n>}
+```
 
-1. Ship with the telemetry of §8.5 and the placeholders.
-2. Collect two weeks on staging (KyDrive's §6.1 drill profiles) and the first 30 days hosted.
-3. Set the account refill to at least four times the p99 of per-account daily bytes and the
-   burst to at least twice the p99 hourly peak, never above 256 MiB a day without the owner.
-   Set the org rate from the org-level p99 the same way.
-4. Record the measured figures and the chosen values, dated, in `docs/SEEN-HEADS.md`, and
-   revisit at 90 days.
+- `retry_at` is the earliest moment the bucket admits **this** entry's bytes, computed from the
+  GCRA row (`tat` minus the burst, plus this entry's cost). `Retry-After` is the same moment,
+  rounded up to whole seconds. Both are exact for this entry. A smaller entry might be
+  admitted sooner, but the client does not guess.
+- **KyDrive retries by itself (K6).** It keeps its write intent (KyDrive §4.4), waits until
+  `retry_at` plus up to 10% jitter, re-reads, and publishes again. It never retries sooner than
+  `Retry-After`, and makes at most one attempt per `Retry-After` period. It does not ask the
+  user to act.
+- **The vault is held, not broken.** The append rolled back whole. The chain, head, pins and
+  counters are unchanged, and the device's local copy and write intent are intact. KyDrive
+  shows: "Your changes to this workspace are saved on this device. KyDrive is pausing before it
+  records them for your other devices, because this account has recorded a lot of changes
+  today. It will try again automatically at <local time> (in about <duration>). Nothing is
+  lost, and you don't need to do anything." For `org_bytes`, the reason reads "because your
+  organisation has recorded a lot of changes today". It never says "full", "error" or
+  "failed". "Remove devices" is the full-record message, not this one.
+- While held, the workspace behaves as KyDrive §4.4 holds any unpublished head. Other devices
+  keep the last published head until the retry succeeds.
+
+**Per-account rate status (operators).** `GET /api/admin/users/{id}/seen-heads` (`permRead`,
+scoped to the administrator's org, and staff for any org) returns, per account: the mode;
+the effective refill and burst, and whether they are the default or a raise; bytes available
+now and the time until the bucket is full; committed bytes and appends for each of the last 7
+days, with that day's peak hour; would-refuse (observe) or refused (enforce) appends and bytes
+per day; and any active raise, with who set it, why, and when it expires. The admin user page
+shows the same as "Device record: rate". It never shows contents. Reading it writes
+`staff.read` in multi-tenant mode, as other staff reads do.
+
+**Per-account raise (transparent).** `PUT /api/admin/users/{id}/seen-heads/rate`
+(`permAdmin`, step-up) takes `{refill_bytes_per_day, burst_bytes, reason, expires_at}`:
+
+- `reason` is a fixed code (`large_account`, `migration`, `incident`, `other`) plus an
+  optional ticket reference. No free text, as for discard;
+- `expires_at` is required and at most 90 days out. At expiry the account returns to the
+  default, and housekeeping writes `system.seen_heads_rate_expired`. Renewing is a new,
+  audited raise;
+- raises above 256 MiB a day need a staff administrator (multi-tenant) or the operator
+  (single-tenant), and are listed separately;
+- the change commits with `admin.seen_heads_rate_changed`, carrying the old and new values,
+  reason, ticket, expiry and actor. A new alert rule, `seen_heads_rate_raised`, mails it to
+  administrators, and to staff administrators for a raise above 256 MiB;
+- every active raise appears on the instance-wide "Seen-heads rate overrides" list (System
+  page, and the staff org view per org) with its actor, reason and expiry, and in the
+  `kyidentity_seen_heads_rate_overrides` gauge. A raise is never silent and never permanent.
 
 **Who can abuse it, and the bound:**
 
@@ -1023,9 +1439,13 @@ A `429` holds the vault like an outage (§8.6).
   instance past the soft limit, where only accounts above the floor are held, and the reserve
   keeps small accounts writing. Abusive accounts are found by the admin view's per-account
   bytes. Remedies: disable the account, lower its limit or rate, or reset its record.
-- **Many accounts in one org** acting together are stopped by the org cap and org byte rate
-  before the instance is affected. Across orgs, the hard limit is the last bound and the 70%
-  and 85% alerts are the warning.
+  **While the rate is in `observe` mode it bounds nothing.** The bounds are then the 1.5 GiB
+  account limit and the org and instance levels. An account whose would-refuse bytes in one
+  day exceed 4× its refill raises the warning alert `seen_heads_rate_observed` (keyed by the
+  opaque account ID), so heavy churn is visible before enforcement exists.
+- **Many accounts in one org** acting together are stopped by the org cap (and, once
+  enforced, the org byte rate) before the instance is affected. Across orgs, the hard limit
+  is the last bound and the 70% and 85% alerts are the warning.
 - **Pins** cannot add bytes. They can hold old logs alive, but only within the account's
   limit.
 
@@ -1062,8 +1482,13 @@ The repository then bumps to the release that carries 1 to 4.
 ## 10. Migration
 
 1. **Schema version N+1** (appended to `migrations`, both backends):
-   - create `seen_heads_usage`, `seen_heads_streams` and `seen_heads_daily`;
+   - create `seen_heads_usage`, `seen_heads_streams`, `seen_heads_daily` and
+     `seen_heads_rate_overrides(user_id, refill, burst, reason, ticket, expires_at, set_by,
+     set_at)`;
    - add `seen_head_accounts.limit_bytes` (NULL);
+   - set `seen_heads_generation_base` to 0 when it is absent. Existing generations are left
+     alone: they are already at most `Δ` on a database never restored, and revision 2's
+     formula was never shipped;
    - recompute `seen_head_logs.stored_bytes` for every non-compacted log as the §8.1 measure
      (sealed plus receipt text lengths), and backfill `seen_heads_usage` from it, grouped by
      the user's org;
@@ -1073,7 +1498,8 @@ The repository then bumps to the release that carries 1 to 4.
 2. **Constants:** `SeenHeadsMaxStoredBytes` becomes 1.5 GiB on the new measure.
 3. **The first backup after upgrade** writes a stream. Capsules sealed before it hold their
    entries inside the snapshot, and still restore as before: step 3 of §6.1 sees no
-   reference. A pre-stream capsule counts as a complete restore point.
+   reference. A pre-stream capsule counts as a complete restore point when KyRecovery holds
+   it (§5.3).
 4. **Older binaries** must not restore a new capsule. They would start on a record whose
    logs have no entries. The new schema version already stops that: a database whose
    highest version is newer than the binary knows refuses to start. `docs/RESTORE.md` says
@@ -1084,10 +1510,27 @@ The repository then bumps to the release that carries 1 to 4.
 6. **Existing data volume is small.** The web client that writes records (KyDrive #315) is
    not merged, so live records today come from tests and staging. The rollout needs no
    backfill job and no maintenance window.
-7. **Order of rollout:** ky-primitives release (§9), then KyIdentity (stream, restore points,
-   restore, drill, budgets, byte rate, S1 and the marker, in one release), then KyDrive's
-   client changes (§11), then the runbook. The quota rise ships with the stream, never
-   before it: a 1.5 GiB account without the stream would break the capsule.
+7. **Order of rollout.** Each step starts only when the one before it is done:
+   1. **ky-primitives** release (§9).
+   2. **KyIdentity release A:** the stream with off-host restore points and S3 read-back,
+      restore and the drill, the restore floor and the generation cap, budgets, the byte rate
+      in `observe` mode, S1, the marker, and the `KyDrive-Seen-Generation-Floor` header. The
+      discard gate is **closed** (`SeenHeadsDiscardMinKyDrive = ""`), so `-discard-seen-heads`
+      refuses in every install. The quota rise ships here, with the stream, never before it:
+      a 1.5 GiB account without the stream would break the capsule.
+   3. **Operators** configure an off-host S3 stream destination wherever KyRecovery is paired
+      (§4.4), and confirm A6 and A7.
+   4. **KyDrive** ships K1 to K8. K7's conformance scenarios and `TestSuiteCatchesMissingChecks`
+      pass in CI for `pkg/vaultclient` and the web client, in one tagged KyDrive release.
+   5. **KyDrive deployed:** hosted cells run that release, and self-hosted release notes name
+      it.
+   6. **KyIdentity release B:** sets `SeenHeadsDiscardMinKyDrive` to that KyDrive release,
+      with the evidence `TestDiscardGateHasEvidence` requires. This opens the gate in code.
+   7. **Operators** set `KYIDENTITY_SEEN_HEADS_DISCARD_KYDRIVE` only after checking that
+      their KyDrive deployment is at or above it (§6.3).
+   8. **Runbook:** the discard section of `docs/RESTORE.md` is published with release B. Until
+      then, the runbook says discard is unavailable.
+   9. **Byte-rate enforcement,** independently, once §8.7's six criteria are met and recorded.
 
 ## 11. Changes needed outside KyIdentity
 
@@ -1098,11 +1541,11 @@ the matching web (#315) and `vaulttest` changes.
 |---|---|---|
 | K1 | Start log *i* > 0: generalise `StartSeen` (`seen.go:874`) to take the log index, written with `NoContinuity` true under the device's current key, for §7.5 step 6. Needed for discard and for the owner's reset | `pkg/vaultclient`, web |
 | K2 | Read S1's `410`/`404` bodies (`head`, `record_key`, `restore`) and route them as §7.5 step 3: pinned refuses; unpinned with `new_log_required` and a matching fingerprint starts the next log; anything else refuses | transport, web, `vaulttest.Transport` |
-| K3 | The generation floor `G`: store it per account; refuse when the served generation is below it; sign every write with this open's served generation; never let a jump change anything else | web, `vaulttest.Reference` |
+| K3 | The generation floor `G`: store it per account; refuse when the served generation is below it; sign every write with this open's served generation; never let a jump change anything else. Send `G` as `KyDrive-Seen-Generation-Floor` on every read (§7.2, detection only). A refusal for `g < G` keeps everything, so the next read after an operator raise opens without a re-check | web, `vaulttest.Reference` |
 | K4 | Re-check keeps `G` along with floors and cancelled lists, and drops only the record pin | web, `vaulttest` |
 | K5 | Show `restore` in the refusal (advisory text only), and "discarded" when the marker says so | web |
-| K6 | Map `409 seen_heads_full` by `scope` to the messages in §8.6, and treat the byte-rate `429` as an outage | web |
-| K7 | Conformance scenarios for §7.6 cases 1 to 4 and 6 to 10, each in its `launch/` copy, with `TestSuiteCatchesMissingChecks` failing a named scenario when a check is dropped | `pkg/vaultclient/vaulttest` |
+| K6 | Map `409 seen_heads_full` by `scope` to the messages in §8.6. For the byte-rate `429`, keep the write intent, retry by itself at `retry_at` (plus jitter, never before `Retry-After`), and show §8.7's "held, not broken" text with the retry time | web, `vaulttest` (a scenario asserting no retry before `Retry-After` and no state change) |
+| K7 | Conformance scenarios for §7.6 cases 1 to 4 and 6 to 11, each in its `launch/` copy, with `TestSuiteCatchesMissingChecks` failing a named scenario when a check is dropped. Passing K7 for K1 to K4 in a tagged release is what the discard gate's compiled minimum cites (§6.3) | `pkg/vaultclient/vaulttest` |
 | K8 | The §7.7 cases in the §6.1 staging drill | KyDrive runbook |
 
 **Elsewhere.**
@@ -1110,7 +1553,9 @@ the matching web (#315) and `vaulttest` changes.
 | Where | Change |
 |---|---|
 | ky-primitives | §9, items 1 to 4 |
-| ky-kubernetes `HOSTED-BACKUPS.md` §6 | KyIdentity's restore-hold writes the seen-heads restore marker and raises the generation (§7.4, A3) |
+| ky-kubernetes `HOSTED-BACKUPS.md` §6 | KyIdentity's restore-hold writes the seen-heads restore marker and raises the generation from the restore floor (§7.2, §7.4, A3). The floor file sits on the cell's backup volume, which a PITR does not roll back. Staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR` only when the file is lost |
+| ky-kubernetes `HOSTED-BACKUPS.md` §1 | Record A6: pgBackRest's repository is off the cell, and its staleness alert exists, because §5.3's `pitr` mode relies on it |
+| KyRecovery | Nothing for this design, given A7. Deposit groups are Q6's later option (§4.4) |
 | ky-kubernetes #114 | Nothing for this design (A4, Q1) |
 
 ## 12. Tests and verification
@@ -1140,25 +1585,58 @@ Store (`internal/store`, both backends):
   restart, needs step-up and is audited.
 - `TestSeenHeadsOrgBudget` (multi-tenant): one org at its cap does not affect another; new
   orgs take the default. `TestSingleTenantHasNoSeenHeadsOrgBudget`.
-- `TestSeenHeadsByteRate`: a committed append spends its retained bytes; a refused append
-  (`400`, `403`, `409`, `412`) spends none; an entry the bucket cannot admit is a `429` with
-  no write; replicas share the bucket; a per-account raise applies.
+- `TestSeenHeadsByteRate`: in both modes a committed append spends its retained bytes, a
+  refused append (`400`, `403`, `409`, `412`) spends none, and replicas share the bucket. In
+  `observe`, an append past the bucket commits, counts `rate_bytes_observed`, adds to
+  `would_refuse_*` and logs once per account per day. In `enforce`, it is a `429` with no write,
+  and `retry_at` and `Retry-After` are the exact moment the bucket admits that entry: an append
+  at `retry_at` passes and one a second earlier does not.
+- `TestSeenHeadsByteRateModeGate`: the mode defaults to `observe`; changing it needs step-up
+  and is audited; the System page's replay figures match a planted 30-day `seen_heads_daily`.
+- `TestSeenHeadsRateStatusAndRaise`: the status route returns the effective rate, bytes
+  available, time to full, seven days of history and the active raise; a raise needs a reason
+  code and an expiry at most 90 days out, is audited and alerted, and appears on the overrides
+  list; at expiry the default returns and `system.seen_heads_rate_expired` is written; a raise
+  above 256 MiB a day needs staff (multi-tenant).
 - `TestSeenHeadsUsageCounterExact`: the counter after appends, compaction, idle unlink, reset,
   discard and account deletion equals the recomputed sum; housekeeping repairs a planted drift.
 - `TestSeenHeadsGapBodyCarriesHead` (S1): `410` and `404` carry `head`, `record_key` and
   `restore`, and no entries.
 - `TestRestoreRaisesSeenHeadsGeneration`: a pin, unlink and rotate signed before the restore
-  are refused after it; a fresh one at the new generation passes; a second restore from an
-  older capsule is above the first restored copy's generations.
+  are refused after it; a fresh one at the new generation passes; a record created after the
+  restore starts at `seen_heads_generation_base`.
+- `TestRestoreGenerationNeverMovesBackward` (§7.6 case 11). Take snapshot B, restore once,
+  then take snapshot A. Restore A. On A's copy, simulated devices read and rotate, and each
+  records its floor `G`. Then restore the **older** B. Every device's `G` is strictly below
+  B's new generation, every device's next open passes §7.5 step 2 (no generation refusal), and
+  the floor file reads at least `N_B + Δ`. Run three ways: with the floor file;
+  with it deleted and `-generation-floor <the mailed floor>`; and with it deleted,
+  `-generation-floor clock`, and the restoring clock set 5 hours behind the first host's.
+- `TestRestoreGenerationOrderProperty`: random sequences of up to 20 restores of randomly
+  chosen earlier snapshots, with random rotations, resets and new records between them, over
+  one floor file. After each restore, the new generation is above every generation any
+  earlier copy served. Also with the file deleted at a random point and the clock fallback,
+  provided no restore was accepted past the guard.
+- `TestRestoreFloorFailsSafe`: with the floor file absent, unreadable or of another format,
+  `restore` stops before reading shares and names the three ways forward; the hosted
+  restore-hold stays held; a floor more than 36 h ahead of the clock stops without
+  `-generation-floor <n>`; `N + Δ > 2^53 − 1` stops; the floor file is raised and fsynced
+  before `restored.json` is written; it never decreases.
+- `TestSeenHeadsGenerationCap`: a rotation or reset that would pass base + `Δ` is
+  `409 generation_limit`; the `seen_heads_key_change` bucket holds 20 a day.
+- `TestSeenHeadsGenerationBehindAlert`: a read whose `KyDrive-Seen-Generation-Floor` exceeds
+  the served generation counts the metric and raises `seen_heads_generation_behind` with no
+  per-account label; `seen-heads-raise-generation` raises every account, the base and the
+  floor file, refuses a value at or below the base, and is audited.
 - `TestRestoredRecordAnswersPinsPastT` (§7.6 case 1): after a restore to T, a GET from a pin
   in a log created after T is `404`, and from a pin past the head in an existing log is an
   empty page.
-- `TestRestoreDiscardSeenHeads`: logs compacted and kept, pins cleared, counters kept,
-  `new_log_required` set, key unchanged, usage 0, GET answers `410` with S1's body for a
+- `TestRestoreDiscardSeenHeads` (the gate opened by a test-only constant, as in every
+  discard test): logs compacted and kept, pins cleared, counters kept, `new_log_required` set, key unchanged, usage 0, GET answers `410` with S1's body for a
   pinned log, the next append must start the next log index and passes at the hard limit,
   and a replayed pin is still refused.
-- `TestRestoreMarkerOnEveryPath`: capsule restore and the restore-hold start write it, and GET
-  returns it.
+- `TestRestoreMarkerOnEveryPath`: capsule restore and the restore-hold start write it, with
+  the generation, floor and floor source, and GET returns it.
 
 Backup and restore (`internal/backup`, `cmd/kyidentity`):
 
@@ -1170,14 +1648,38 @@ Backup and restore (`internal/backup`, `cmd/kyidentity`):
   with `missing`, audits a failed run with `restorePoint: false`, and opens
   `seen_heads_backup`.
 - `TestRestorePointStatus`: status, audit, gauges and the Backup page distinguish "capsule
-  created" from "complete restore point".
+  created", "local restore point" and "complete restore point (off-host)". A run with only a
+  local stream, a run whose KyRecovery deposit failed, a run whose S3 read-back failed and a
+  run with S3 on a loopback endpoint are each **not** complete. A pre-stream capsule held
+  by KyRecovery is complete. An `empty` reference with a KyRecovery receipt is complete
+  without S3.
+- `TestRestoreFromOffHostCopiesOnly`: the host-loss test. Back up to a fake KyRecovery and
+  MinIO, plus a local directory. Then **delete the data directory, the backup directory and
+  the floor file**, and start from a fresh scratch root as a new host. Restore with only the
+  capsule fetched from the fake KyRecovery, the digest from its receipt, the chunks from
+  MinIO, the shares and `-generation-floor <the mailed floor>`. The record is byte-identical
+  row for row, §6.2 passes, and the server starts. The same with the MinIO copy of one chunk
+  deleted stops the restore and names that chunk.
+- `TestOffHostReadBack`: a chunk whose S3 `GET` of the returned version differs (a fault
+  injected by a MinIO proxy) keeps the point from being complete, with `readback_failed`.
 - `TestPruneKeepsLatestCompleteRestorePoint`: after more than `KEEP` runs with a missing
   stream, the last complete capsule and its stream are still present; once a newer complete
   point exists, they are pruned normally.
-- `TestRestorePointPolicy`: under `fail`, a run with no complete point in the window exits
-  non-zero, Back up now answers `500 restore_point_missing`, the alert is critical and the
-  drill fails; under `warn`, the alert is a warning and the run succeeds with a warning;
-  KyRecovery as the only destination gives `no_destination`.
+- `TestRestorePointPolicy`: under `fail`, a run with no complete (off-host) point in the
+  window exits non-zero, Back up now answers `500 restore_point_missing`, the alert is critical
+  and the drill fails; a fresh **local** restore point does not satisfy it. Under `warn`, set
+  only through the audited setting, the alert is a warning and the run succeeds with a warning;
+  the environment variable refuses `warn`. KyRecovery without S3 gives
+  `no_offhost_destination`. `pitr` is refused outside the hosted build, and under it a bridge
+  failure warns and never fails the run.
+- `TestDrillDemotesALostOffHostCopy`: deleting a chunk's S3 object makes the next drill fail,
+  demotes the point, moves `lastRestorePointAt` back and re-applies the policy.
+- `TestDiscardGate`: with `SeenHeadsDiscardMinKyDrive` empty, `restore -discard-seen-heads`
+  refuses before reading shares, whatever the other flags; the refusal message does not offer
+  discard; the server refuses to start on a `restored.json` that says `discarded`. With the
+  constant set (test build), an unset, unparsable or lower `KYIDENTITY_SEEN_HEADS_DISCARD_KYDRIVE`
+  refuses, and an equal or higher one proceeds to the confirmation. `TestDiscardGateHasEvidence`
+  checks that `docs/SEEN-HEADS.md` cites a non-empty constant's release, CI run and approval.
 - `TestRestoreWithStream`: a round trip on both backends; the restored record is
   byte-identical, row for row.
 - `TestRestoreRefusesIncompleteStream`: a missing chunk, a truncated chunk, a reordered chunk
@@ -1199,6 +1701,8 @@ Backup and restore (`internal/backup`, `cmd/kyidentity`):
   directories, plus foreign files.
 - `TestDrillDetectsMissingChunk` (local and MinIO S3): a deleted, truncated or hidden
   (delete marker) chunk fails the drill.
+- `TestStaffSeenHeadsCostReport` (multi-tenant): the staff org view and export show retained
+  bytes, 30-day churn and attributable backup bytes per org, beside the pool and not in it.
 - `TestNothingInTheServerDecrypts` still passes with the new library calls.
 
 KyDrive (K7): the scenarios named in §7.6.
@@ -1207,8 +1711,11 @@ End to end, and recorded as dated evidence:
 
 - `kyidentity backup-drill` on a throwaway data directory holding a generated 2 GiB of
   seen-heads.
-- The manual `docs/RESTORE.md` drill with real cards: restore the protected restore point and
-  its stream, with the chunk count and time taken.
+- The manual `docs/RESTORE.md` drill with real cards, on a machine that is not the instance's
+  host: restore the protected restore point from KyRecovery and S3 only, recording the chunk
+  count, the time taken and the floor used.
+- The Q8 capacity check: measured stream bytes and stream seconds against the destination's
+  capacity and the backup interval, as Q8 states.
 - KyDrive's §6.1 staging drill with the two KyIdentity cases from §7.7, using two profiles of
   one account.
 
@@ -1216,31 +1723,42 @@ End to end, and recorded as dated evidence:
 
 | # | Question | Recommended answer |
 |---|---|---|
-| Q1 | On hosted cells, pgBackRest already backs up the seen-heads rows, and D12 says hosted capsules hold keys only. Should the hosted stream exist at all? | **Bridge only, with a named owner and an end.** Write it to the cell's local backup volume while KyIdentity's hosted capsule still carries the database. The keys-only hosted capsule (D12 §4) is a KyIdentity work item owned by the maintainer of KyIdentity's backup adapter (`internal/backup`), whom the owner names at approval, tracked as its own issue. When it ships, the hosted stream is off and pgBackRest is the seen-heads backup. Do not add KyIdentity to #114 for this (A4) |
-| Q2 | The instance budget defaults | **Set from measurement, with conservative placeholders.** Placeholders: 8 GiB self-hosted, 16 GiB per hosted cell, reserve 10%, floor 128 MiB, alerts at 70% and 85%. Measurement plan: the §8.5 gauges weekly on staging and the first 30 days hosted (accounts with a record, p50/p95/p99/max retained bytes, weekly growth); then set each cell's budget to twice the projected 90-day usage, never below the scratch space it can back up, and record the figures in `docs/SEEN-HEADS.md` |
-| Q3 | Org caps, and should seen-heads bytes count in the org storage pool? | **Configurable per org, in absolute bytes; not in the pool.** Staff set a cap per org; new orgs take `KYIDENTITY_SEEN_HEADS_ORG_BUDGET_DEFAULT`, 2 GiB until Q2's measurement sets it. Drive files must not close every vault in the org, so the pool does not enforce seen-heads bytes; the staff org view reports them beside it |
-| Q4 | A restore whose stream is lost: block it, or allow it? | **Refuse by default; allow a confirmed, audited discard (§6.3)**, on condition that the KyDrive client items K1 to K4 and their K7 tests pass first. Until they do, a discard closes every vault of every account with a record |
-| Q5 | A stream failure during a backup: fail the whole backup? | **Deliver the capsule, but never call it a restore point.** Mark the stream `missing`, audit the run as failed, raise `seen_heads_backup`, protect the latest complete restore point from pruning, and under the restore-point policy (default `fail`, hosted and self-hosted) fail the run outright when no complete point lies inside the 7-day window |
-| Q6 | Should the stream also go to KyRecovery? | **Not in v1, with a required second destination and clear UI.** KyRecovery takes one capsule per deposit. Whenever any record exists, a backup directory or S3 is required for the stream; without one, every run is `no_destination` and the policy applies. The Backup page shows, per destination, what it holds ("capsule" or "capsule and seen-heads stream"). Revisit once KyRecovery can take multi-object deposits |
+| Q1 | On hosted cells, pgBackRest already backs up the seen-heads rows, and D12 says hosted capsules hold keys only. Should the hosted stream exist at all? | **Bridge only, with a named owner, an end condition and an off-switch.** **Owner role:** the maintainer of KyIdentity's backup adapter (`internal/backup`). The owner names the person at approval, and a tracking issue carries the role. **What it is:** the stream is written to the cell's local backup volume while KyIdentity's hosted capsule still carries the database. It is never off-host and never a restore point (§4.4), and the policy runs in `pitr` mode, leaning on pgBackRest (A2, A6). **End condition:** the keys-only hosted capsule (D12 §4) is deployed to every hosted cell, **and** a whole-cell PITR drill has restored a cell whose seen-heads rows pass §6.2 and whose generations rose above the floor. **Off-switch:** `KYIDENTITY_SEEN_HEADS_STREAM=off`, hosted build only. With it, the capsule still carries `seen_head_entries` empty, and the reference says `state: missing, reason: hosted_pitr`. The switch is set on every cell in the release that ships the keys-only capsule, and the bridge code is deleted one release later. Do not add KyIdentity to #114 for this (A4) |
+| Q2 | The instance budget defaults | **Provisional placeholders until telemetry exists, then set from measurement.** Placeholders: 8 GiB self-hosted, 16 GiB per hosted cell, reserve 10%, floor 128 MiB, alerts at 70% and 85%. They are enforced from release A, because an unbounded instance can fail its own backups, but every status page and `docs/SEEN-HEADS.md` labels them "provisional". No one may change them for any reason except a measured one. The plan: §8.5's gauges weekly on staging and for the first 30 days hosted (accounts with a record, p50/p95/p99/max retained bytes, weekly growth). Then set each cell's budget to twice the projected 90-day usage, never below what its scratch space and backup window can carry (Q8), and record the figures, dated, in `docs/SEEN-HEADS.md`. That record ends "provisional" |
+| Q3 | Org caps, and should seen-heads bytes count in the org storage pool? | **Configurable per org, in absolute bytes; not in the pool; the cost is reported to staff.** Staff set a cap per org. New orgs take `KYIDENTITY_SEEN_HEADS_ORG_BUDGET_DEFAULT`, 2 GiB, provisional until Q2's measurement sets it. Drive files must not close every vault in the org, so the pool does not enforce seen-heads bytes. The staff org view and staff usage export show, per org, retained bytes, 30-day churn, and backup bytes attributable to the org (retained bytes times the stream copies kept), beside the pool and labelled "not in pool" (§8.5). So the cost is visible for billing even though it is not charged to the pool |
+| Q4 | A restore whose stream is lost: block it, or allow it? | **Refuse. Discard stays unavailable, by a code-level gate, until KyDrive proves recovery.** The gate opens only when a KyIdentity release compiles in the minimum KyDrive release carrying K1 to K4 and K7 with passing conformance tests, **and** the operator attests `KYIDENTITY_SEEN_HEADS_DISCARD_KYDRIVE` at or above it (§6.3). Until then, the ways forward are the stream or an older complete (off-host) restore point. After that, a discard needs §6.3's confirmation and is audited |
+| Q5 | A stream failure during a backup: fail the whole backup? | **Deliver the capsule, but never call it a restore point unless the stream is off-host.** A complete restore point is a KyRecovery-deposited capsule whose every chunk is stored, read back and verified on an off-host S3 destination (§5.3). A local-only stream is a "local restore point" and never satisfies the policy. Mark a failed stream `missing`, audit the run as failed, raise `seen_heads_backup`, and protect the newest complete point from pruning. Under the restore-point policy (default `fail` self-hosted, `pitr` hosted), fail the run outright when no complete point lies inside the 7-day window |
+| Q6 | Should the stream also go to KyRecovery? | **No. Require an off-host S3 stream destination whenever the capsule goes to KyRecovery.** Without one, every run is `no_offhost_destination`, and no point is complete. Depositing chunks with KyRecovery would need multi-object deposit groups, retention by group and a quota in KyRecovery, a group API in ky-primitives, and 21 to 43 times today's per-deposit storage (§4.4). Revisit once KyRecovery has quotas and retention by group. The Backup page shows, per destination, what it holds and whether it is off-host |
 | Q7 | The restore marker is KyIdentity's unsigned claim. Should it be signed? | **Advisory now, signed with row 5.** Devices never relax a check because of it, and the re-check stays a user action. When the seen-heads witness ships, bind the marker to an operator-signed notice, as KyDrive §5.1 does |
-| Q8 | Full stream on every backup, or reuse chunks of closed logs? | **Full streams in v1.** Closed logs never change, so their chunks could be referenced from earlier streams. Do that once an instance's seen-heads passes about 16 GiB. The reference format can name an earlier stream's chunk without a version change |
-| Q9 | The per-account byte rate | **64 MiB a day with a 32 MiB burst per account, and 1 GiB a day with a 256 MiB burst per org**, charged only for committed appends, with per-account raises for very large accounts. Tune from the §8.5 telemetry as in §8.7, and record the result |
+| Q8 | Full stream on every backup, or reuse chunks of closed logs? | **Full streams in v1, confirmed against measured growth.** From the §8.5 gauges (`stream_bytes`, `stream_seconds`, weekly growth), project usage 90 days ahead. Keep full streams only while both hold: (a) projected stream bytes times the copies kept (`KEEP` local, the protected point, and S3 versions within their lifecycle) stay at most 50% of each destination's capacity; and (b) cut, upload and read-back take at most 50% of the backup interval and finish well inside the lease-held run. Review monthly with the Q2 review. Switch to reusing closed-log chunks when either is projected to fail within 90 days, or at 16 GiB of seen-heads, whichever comes first. The reference format can name an earlier stream's chunk without a version change |
+| Q9 | The per-account byte rate | **Observe-only first.** Ship with `seen_heads_byte_rate_mode = observe` and placeholders of 64 MiB a day with a 32 MiB burst per account, and 1 GiB a day with 256 MiB per org. Measure publish sizes and frequencies, and what would be refused. Enforce only after 30 days with at least 100 appending accounts, with refill ≥ 4× p99 daily bytes and ≥ the largest non-abusive account's daily bytes, burst ≥ 2× p99 peak-hour bytes, and would-refuse ≤ 0.01% of appends and ≤ 0.1% of accounts on every day (§8.7). When enforced, a `429` carries the refill time; KyDrive retries by itself and tells the user the workspace is held, not broken. Operators see each account's rate status, and per-account raises are reasoned, audited, alerted, listed and expire within 90 days |
 
 ## Trust boundary
 
 - **KyIdentity** still never reads an entry. The stream carries the rows as stored.
   KyIdentity checks structure and hashes only (§4.2, §6.2), and devices check content. Its new
-  knowledge is aggregate: instance and org totals and daily per-account bytes, which it could
-  already compute. Nothing per account enters a log, an alert or a metric beyond what
-  `docs/SEEN-HEADS.md` lists. The admin view shows per-account bytes, logs kept and pin age,
-  never contents.
+  knowledge is aggregate: instance and org totals, and daily per-account bytes, appends and
+  peak hour, which it could already compute. Per account, beyond what `docs/SEEN-HEADS.md`
+  lists today, only these are added, each keyed by the opaque user ID: the daily
+  `seen_heads_byte_rate_would_refuse` log line, the `seen_heads_rate_observed` alert, and
+  the rate status administrators read (§8.7). `docs/SEEN-HEADS.md` is extended to list them.
+  Metrics carry no per-account label. The admin view shows per-account bytes, logs kept, pin
+  age and rate status, never contents. A device's reported generation floor feeds only an
+  instance-wide count and alert.
 - **The generation** is KyIdentity's own control against replayed writes. It gives devices
-  no assurance, and devices treat it as none (§7.2, §7.5).
+  no assurance, and devices treat it as none (§7.2, §7.5). Its monotonicity across restores
+  rests on the restore floor file, which lives on the host outside every backup, or, after
+  losing the host, on the operator's mailed record or the clock under §7.2's stated bounds. A
+  wrong floor makes devices refuse, never accept; the raise command repairs it.
 - **Backup destinations** (the local directory, S3, the app key) hold chunks sealed to the
   suite recovery key. They can delete or hide chunks, which the drill and `restore` detect;
   they cannot read, forge or substitute them, because each chunk's digest is inside the
   authenticated instance capsule and each chunk names its capsule's database. `stream.json`
-  is clear text and is used only for pruning.
+  is clear text and is used only for pruning and for rebuilding status. Only KyRecovery and a
+  checked S3 destination count as off-host. A restore point is called complete only when both
+  hold a verified copy (§5.3). An S3 key that can delete versions lets a compromised host
+  erase the off-host stream. The drill detects that, and the runbook advises a key that
+  cannot.
 - **Custodians** open the chunks with the same shares, in the same `restore` call. There is
   no new key, card or ceremony.
 - **A restore** cannot quietly serve an older or partial record. The restored rows are proven
@@ -1248,8 +1766,11 @@ End to end, and recorded as dated evidence:
   sets an advisory marker. Devices pinned past the snapshot refuse, as KyDrive designed.
 - **Residuals.** These are unchanged: a device with no record pin and no local floor accepts
   the restored head (KyDrive's launch residual, closed by row 5), and the marker is
-  KyIdentity's unsigned claim (Q7). These are new: an operator can discard the record
-  (confirmed, audited and visible to every device, §7.6); a dishonest KyIdentity can claim a
+  KyIdentity's unsigned claim (Q7). These are new: once the code-level gate is open (§6.3),
+  an operator can discard the record (confirmed, audited and visible to every device, §7.6);
+  KyIdentity trusts the operator's attestation of the deployed KyDrive release; after losing
+  the host, the clock fallback for the generation is sound only within §7.2's clock bound;
+  a dishonest KyIdentity can claim a
   discard, which makes pinned devices refuse and unpinned ones show reduced assurance, never
   silent acceptance; and on hosted cells, while Q1's bridge runs, the stream lives on the
   same cell as the database it backs up.
