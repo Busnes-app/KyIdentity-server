@@ -115,6 +115,10 @@ const (
 	SeenReserveHold SeenReserve = "hold"
 )
 
+// SeenReserveTiers are the tiers an append may claim, as every read names them: the
+// capability KyDrive checks before it opens an encrypted workspace.
+var SeenReserveTiers = []SeenReserve{SeenReserveEvidence, SeenReserveHold}
+
 // Valid reports whether r is a known tier, SeenReserveNone included.
 func (r SeenReserve) Valid() bool {
 	return r == SeenReserveNone || r == SeenReserveEvidence || r == SeenReserveHold
@@ -214,6 +218,9 @@ type SeenPage struct {
 	More      bool        `json:"more"`
 	Head      *SeenHead   `json:"head"`
 	RecordKey SeenKey     `json:"record_key"`
+	// Reserve lists the cancellation reserve tiers this server takes (SeenReserveTiers).
+	// KyDrive opens no encrypted workspace against a server whose reads lack it.
+	Reserve []SeenReserve `json:"reserve"`
 }
 
 // SeenCaller is a bearer token's account.
@@ -306,7 +313,7 @@ func seenHeadTx(tx *sql.Tx, user string) (*SeenHead, error) {
 // SeenHeadsRead returns one page of log logIndex after sequence after. It changes
 // nothing. A compacted log is ErrSeenHeadsGap and a missing one ErrSeenHeadsNoLog.
 func (o *OrgStore) SeenHeadsRead(c SeenCaller, logIndex, after int64, now time.Time) (SeenPage, error) {
-	page := SeenPage{LogIndex: logIndex, Entries: []SeenEntry{}}
+	page := SeenPage{LogIndex: logIndex, Entries: []SeenEntry{}, Reserve: SeenReserveTiers}
 	if logIndex < 0 || after < 0 {
 		return page, ErrSeenHeadsInvalid
 	}
@@ -390,6 +397,8 @@ func compactSeenHeadsTx(tx *sql.Tx, user string, now time.Time) error {
 // log. sign makes the receipt inside the transaction, so no committed entry lacks one.
 // reserve is the cancellation reserve tier the append claims, which verify must cover: it
 // raises only the stored-bytes limit, never the entry size, log length or If-Match checks.
+// An append, claim or not, adds no device pin or device row and is never counted against
+// their limits (SeenHeadsMaxDevices, seenHeadsMaxDeviceRows): only SeenHeadsPin adds them.
 func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64, link SeenLink, sealed string, reserve SeenReserve, genesisKey []byte, verify SeenVerify, sign SeenSigner, now time.Time) (SeenHead, []byte, error) {
 	var out SeenHead
 	var receipt []byte

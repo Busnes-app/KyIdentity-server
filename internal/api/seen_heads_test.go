@@ -307,6 +307,14 @@ func TestSeenHeadsHTTPReserveClaimIsSigned(t *testing.T) {
 	// An unknown tier is a 400, signed or not.
 	refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("everything", append(four, "everything")...)), 400, "invalid_request")
 	refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("Evidence", append(four, "Evidence")...)), 400, "invalid_request")
+	// A claim cannot name a device or a pin: an append adds neither, so it never needs a slot.
+	for _, field := range []string{"device", "pin"} {
+		var body map[string]any
+		_ = json.Unmarshal(claim("evidence", append(four, "evidence")...), &body)
+		body[field] = seenTestDevice
+		extra, _ := json.Marshal(body)
+		refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), extra), 400, "invalid_request")
+	}
 	// A claim signed with its tier as the fifth field appends.
 	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("evidence", append(four, "evidence")...)), 200)
 	sealed3 := []byte("third")
@@ -314,6 +322,14 @@ func TestSeenHeadsHTTPReserveClaimIsSigned(t *testing.T) {
 	hold, _ := json.Marshal(map[string]any{"log_index": 0, "link": l3, "sealed": base64.StdEncoding.EncodeToString(sealed3),
 		"reserve": "hold", "signature": c.opSig(account, 0, "append", "0", "3", l2.Hash(), l3.Record, "hold")})
 	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), hold), 200)
+	// Every read names the tiers, the capability KyDrive checks before it opens a workspace.
+	var page struct {
+		Reserve []string `json:"reserve"`
+	}
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200)), &page); err != nil ||
+		strings.Join(page.Reserve, ",") != "evidence,hold" {
+		t.Fatalf("read names reserve %v (%v)", page.Reserve, err)
+	}
 }
 
 // A full record answers 409 seen_heads_full with the account scope KyDrive reads.

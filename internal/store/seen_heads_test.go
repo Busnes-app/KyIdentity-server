@@ -865,3 +865,61 @@ func TestSeenHeadsRepinAfterUnlinkKeepsTheCap(t *testing.T) {
 		t.Fatalf("%d live pins (%v)", live, err)
 	}
 }
+
+// Council at db5ea7f1: the reserve covers the live-pin and device-row limits as well as the
+// bytes. An append, claim or not, adds no pin or device row and is not counted against them,
+// so with both counts and the bytes full an ordinary append is refused (bytes) while each
+// tier is accepted, and the counts are unchanged.
+func TestSeenHeadsReserveCoversTheCountLimits(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	f.appendN(0, 1, now)
+	// 256 device rows, the last 64 of them live pins.
+	for i := range seenHeadsMaxDeviceRows {
+		if err := f.pin(dev(i), 1, 0, 1, now); err != nil {
+			t.Fatalf("pin %d: %v", i, err)
+		}
+		if i < seenHeadsMaxDeviceRows-SeenHeadsMaxDevices {
+			if err := f.org.SeenHeadsUnlink(f.caller(), dev(i), 2, signedBy(accountKey), now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	counts := func() (live, rows int) {
+		t.Helper()
+		if err := f.s.db.QueryRow(`SELECT count(pin_log),count(*) FROM seen_head_devices WHERE user_id=?`, f.user.ID).Scan(&live, &rows); err != nil {
+			t.Fatal(err)
+		}
+		return live, rows
+	}
+	if live, rows := counts(); live != SeenHeadsMaxDevices || rows != seenHeadsMaxDeviceRows {
+		t.Fatalf("%d live pins, %d rows", live, rows)
+	}
+	// Both count limits are reached: a new device and an unlinked one are refused.
+	if err := f.pin(dev(seenHeadsMaxDeviceRows), 1, 0, 1, now); !errors.Is(err, ErrSeenHeadsFull) {
+		t.Fatalf("new device past the row limit: %v", err)
+	}
+	if err := f.pin(dev(0), 3, 0, 1, now); !errors.Is(err, ErrSeenHeadsFull) {
+		t.Fatalf("unlinked device past the live-pin limit: %v", err)
+	}
+	// The counts alone never refuse an append.
+	if _, _, err := f.appendOne(0, accountKey, nil, now); err != nil {
+		t.Fatalf("ordinary append with the counts full: %v", err)
+	}
+	// With the bytes full too, the ordinary append is refused and each tier is accepted.
+	if _, err := f.s.db.Exec(`UPDATE seen_head_logs SET stored_bytes=? WHERE user_id=? AND log_index=0`, SeenHeadsMaxStoredBytes, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.appendOne(0, accountKey, nil, now); !errors.Is(err, ErrSeenHeadsFull) {
+		t.Fatalf("ordinary append with everything full: %v", err)
+	}
+	for _, tier := range SeenReserveTiers {
+		if _, _, err := f.appendClaim(0, tier, accountKey, nil, now); err != nil {
+			t.Fatalf("claim %q with the counts full: %v", tier, err)
+		}
+	}
+	if live, rows := counts(); live != SeenHeadsMaxDevices || rows != seenHeadsMaxDeviceRows {
+		t.Fatalf("claims changed the counts: %d live pins, %d rows", live, rows)
+	}
+}

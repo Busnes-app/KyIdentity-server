@@ -144,7 +144,7 @@ clears or moves a hold, so devices that follow the protocol fail closed.
 ## Routes
 
 - **`GET /api/v1/drive/seen-heads?log=<i>&after=<seq>`** returns `{log_index, log,
-  entries, more, head, record_key}`. It changes nothing.
+  entries, more, head, record_key, reserve}`. It changes nothing.
   - `entries` holds up to 64 entries of log *i* after `seq`. A page also stops before
     8 MiB, but always holds at least one entry. Each entry is `{link: {sequence,
     previous, record}, sealed, receipt_signature}`.
@@ -152,6 +152,8 @@ clears or moves a hold, so devices that follow the protocol fail closed.
   - `head` is the account's newest entry, `{log_index, log, sequence, hash}`, or `null`.
   - `record_key` is `{fingerprint, generation, new_log_required}`. The fingerprint is
     `""` when no key is pinned.
+  - `reserve` is `["evidence", "hold"]`, the cancellation reserve tiers this server takes
+    (see Limits). KyDrive opens no encrypted workspace against a server whose reads lack it.
   - A compacted log answers `410 seen_heads_gap`, and a missing one `404 log_not_found`.
     A device with a pin refuses on either. A device with no pin restarts at the head's log.
 - **`PUT /api/v1/drive/seen-heads`** appends one entry.
@@ -195,7 +197,7 @@ clears or moves a hold, so devices that follow the protocol fail closed.
 | Device rows, including unlinked counters | 256 |
 | Cancellation reserve, past the retained bytes | 4 MiB (`evidence`), then 4 MiB + 16 KiB more (`hold`) |
 
-Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. Rate limits apply per IP and
+Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. The live-pin and device-row limits apply to the pin route only, never to an append. Rate limits apply per IP and
 per account.
 
 **The cancellation reserve.** When KyDrive cancels a write but its evidence append is
@@ -209,13 +211,18 @@ the device appends again claiming the reserve (`reserve` in the PUT body):
   next log's first entry. KyDrive claims it for one entry that holds every vault, after
   which no cancellation needs space, so the hold always fits.
 - A claim raises only the stored-bytes limit. It still needs an exact `If-Match`, and
-  the entry size and log length limits still apply. The org and instance budgets of the
+  the entry size and log length limits still apply.
+- The live-pin and device-row limits never refuse an append, ordinary or claiming a tier:
+  an append adds no pin or device row, and only the pin route does. So when those counts are
+  used up, a claim is still accepted, and no claim can grow them. A PUT body has no device or
+  pin field; one that names either is `400 invalid_request`. The org and instance budgets of the
   backup-stream design are not on this server yet. When they land, a claim must not be
   refused by them.
 
 The record key signs the tier, so a bearer token alone cannot spend the reserve. Only the
-account's own devices can. A KyIdentity without the reserve refuses the unknown field with
-`400`, and KyDrive keeps the vault held.
+account's own devices can. Every read names the tiers in `reserve`; a KyIdentity without the
+reserve names none, and KyDrive then opens no encrypted workspace, with a message for the
+administrator. (Such a server would also refuse a claim's unknown field with `400`.)
 
 **What the ceilings bound.** They bound the **peak retained bytes**: at no point does an
 account hold more than the limit plus about 8.02 MiB (4 MiB + 2 × 2,056 KiB). They do not
