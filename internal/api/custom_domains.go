@@ -2,10 +2,14 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -293,6 +297,52 @@ func (h *SuiteHandler) SuiteDomains(w http.ResponseWriter, r *http.Request, call
 		body["next"] = strconv.FormatInt(last.Revision, 10) + "." + last.ID
 	}
 	suiteJSON(w, http.StatusOK, body)
+}
+
+// DomainCells is the domain → cell table, GET /api/suite/v1/domain-cells[?cell=]: every
+// cell's domains for the shared MX, or one cell's for its outbound gateway. The ETag is a
+// hash of the body, so an unchanged table answers 304. Only the kypost client.
+func (h *SuiteHandler) DomainCells(w http.ResponseWriter, r *http.Request, caller *store.OAuthClient) {
+	if !h.multiTenant || caller.ID != "kypost" {
+		suiteJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	cell := r.URL.Query().Get("cell")
+	if cell != "" && !store.ValidHomeRegion(cell) {
+		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	rows, err := h.store.Platform().DomainCells(caller.ID, cell)
+	if err != nil {
+		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+	var body any = map[string]any{"domains": rows}
+	if cell != "" {
+		names := make([]string, len(rows))
+		for i, d := range rows {
+			names[i] = d.Domain
+		}
+		body = map[string]any{"cell": cell, "domains": names}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+	sum := sha256.Sum256(raw)
+	tag := `"` + base64.RawURLEncoding.EncodeToString(sum[:]) + `"`
+	w.Header().Set("ETag", tag)
+	for _, header := range r.Header.Values("If-None-Match") {
+		for value := range strings.SplitSeq(header, ",") {
+			if strings.TrimSpace(value) == tag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(append(raw, '\n'))
 }
 
 // SuiteDomainReport is KyPost's report on one binding: PUT .../{id}/mail-status with

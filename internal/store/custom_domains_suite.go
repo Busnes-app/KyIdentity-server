@@ -113,6 +113,40 @@ func (p *PlatformStore) SuiteDomains(clientID, org string, afterRevision int64, 
 	return out, rows.Err()
 }
 
+// DomainCell is one row of the routing table: a verified custom domain and its org's cell.
+type DomainCell struct {
+	Domain string `json:"domain"`
+	Cell   string `json:"cell"`
+}
+
+// DomainCells is the domain → cell table (owner, 18 Dec): verified bindings of active
+// customer orgs KyPost serves, in a cell registered for it. The cell is the org's
+// home_region read at query time, so an org move changes this answer and nothing in DNS.
+// cell, when set, limits it to that cell. Only the kypost client is answered.
+func (p *PlatformStore) DomainCells(clientID, cell string) ([]DomainCell, error) {
+	if clientID != "kypost" {
+		return nil, ErrNotFound
+	}
+	rows, err := p.s.rdb.Query(`SELECT d.domain,o.home_region FROM org_domains d JOIN orgs o ON o.id=d.org_id JOIN app_registry a ON a.client_id=?
+ WHERE d.state='verified' AND o.kind='customer' AND o.status='active' AND (?='' OR o.home_region=?)
+ AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id))
+ AND EXISTS(SELECT 1 FROM client_region_origins r WHERE r.client_id=a.client_id AND r.region=o.home_region)
+ ORDER BY d.domain`, clientID, cell, cell)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DomainCell{}
+	for rows.Next() {
+		var d DomainCell
+		if err := rows.Scan(&d.Domain, &d.Cell); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // DomainMailStatus is KyPost's report on a binding: the SES identity, its Easy DKIM
 // tokens, the bounce domain, and whether the cell's MX accepts the domain.
 type DomainMailStatus struct {

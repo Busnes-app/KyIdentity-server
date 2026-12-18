@@ -131,7 +131,7 @@ func TestNormalizeCustomDomain(t *testing.T) {
 			t.Errorf("%q normalised to %q", bad, d)
 		}
 	}
-	long := strings.Repeat(strings.Repeat("a", 60)+".", 3) + strings.Repeat("b", 55) + ".com" // 242 octets
+	long := strings.Repeat(strings.Repeat("a", 60)+".", 3) + strings.Repeat("b", 61) + ".com" // 248 octets
 	if _, err := NormalizeCustomDomain(long); err == nil {
 		t.Errorf("a %d-octet domain leaves no room for its proof record", len(long))
 	}
@@ -295,7 +295,7 @@ func TestCustomDomainBindAndReclaim(t *testing.T) {
 	a, ah := f.org("bind-a")
 	b, bh := f.org("bind-b")
 	da := f.mustAdd(a, ah, "Acme.com")
-	if da.State != DomainPending || da.RecordName != "_krotri-domain.acme.com" || len(da.RecordText) != len("krotri-domain-verify=")+52 {
+	if da.State != DomainPending || da.RecordName != "_kcdx.acme.com" || len(da.RecordText) != len("kcdx-v1=")+52 {
 		t.Fatalf("challenge %+v", da)
 	}
 	db := f.mustAdd(b, bh, "acme.com") // a squatter's challenge blocks nobody

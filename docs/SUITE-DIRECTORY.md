@@ -232,8 +232,9 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
   switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
   gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits
   are `409 domain_limit`.
-- **Proof.** TXT `_krotri-domain.<domain>` = `krotri-domain-verify=<token>`, read through
-  `KYIDENTITY_DOMAIN_RESOLVER` only. States: `pending` (14 days), `verified`, `lapsed`
+- **Proof.** TXT `_kcdx.<domain>` = `kcdx-v1=<token>`, a random token per binding that
+  names no org or cell, read through `KYIDENTITY_DOMAIN_RESOLVER` only. During the transition
+  the first label, `_krotri-domain.<domain>` = `krotri-domain-verify=<token>`, still proves. States: `pending` (14 days), `verified`, `lapsed`
   (two definitive misses at least an hour apart; ends after 30 days), `releasing` (another
   org proved it and this org's record is gone; ends after 72 hours, and serves no mail)
   and `removed`. A domain is in at most one of `verified`, `lapsed` or `releasing` across
@@ -259,8 +260,8 @@ any other and on a single-tenant install.
   org holds a bound row on the same domain; filter by your `KY_CELLS` on `home_region`.
   ```json
   {"domains": [{"id": "…", "org_id": "…", "home_region": "us-east-2", "domain": "acme.example",
-    "state": "verified", "proof_name": "_krotri-domain.acme.example",
-    "proof": "krotri-domain-verify=…", "revision": 17, "lapsed_at": 1796250000}]}
+    "state": "verified", "proof_name": "_kcdx.acme.example",
+    "proof": "kcdx-v1=…", "revision": 17, "lapsed_at": 1796250000}]}
   ```
   `proof_name` and `proof` are included only on `verified` rows and omitted on `pending`,
   `lapsed`, `releasing` and `removed` rows. `revision` rises on every state change, not on a recheck that changes nothing, and is
@@ -277,6 +278,17 @@ any other and on a single-tenant install.
   - `pending`: defer `RCPT TO` with `451 4.7.0` for an org you serve.
   - An org erased from `/api/suite/orgs` (`deleted`) loses its rows here. End its domains
     from the org tombstone.
+- **`GET /api/suite/v1/domain-cells`** is the domain → cell routing table (owner,
+  18 Dec), read live from the directory: `verified` bindings of `active` customer orgs
+  KyPost serves, in a cell registered for KyPost, sorted by domain. It holds only lowercase
+  A-label domains and cell slugs.
+  ```json
+  {"domains": [{"domain": "acme.example", "cell": "us-east-2"}]}
+  ```
+  `?cell=<slug>` gives one cell's list, for its outbound gateway:
+  `{"cell": "us-east-2", "domains": ["acme.example"]}`. A bad slug is `400`. The `ETag` is a
+  hash of the body: send it back in `If-None-Match` and an unchanged table answers `304`. An
+  org move changes the answer with no DNS change. A `lapsed` domain is not listed.
 - **Before every allocation and send,** match `proof` at `proof_name` yourself, with the
   existing 5-minute evidence window of `NativeDomainStore`. On a definitive miss
   (NXDOMAIN, no data, other values only, or DNSSEC-bogus), stop sending and call

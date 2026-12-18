@@ -35,8 +35,13 @@ const (
 	DomainReleasing = "releasing"
 	DomainRemoved   = "removed"
 
-	domainProofPrefix = "_krotri-domain."
-	domainProofValue  = "krotri-domain-verify="
+	// The proof is a random per-binding token at _kcdx.<domain> (owner, 18 Dec): it names
+	// no org, cell or region, so an org move needs no DNS change.
+	domainProofPrefix = "_kcdx."
+	domainProofValue  = "kcdx-v1="
+	// The first label, still accepted during the transition; its value maps to the new one.
+	legacyProofPrefix = "_krotri-domain."
+	legacyProofValue  = "krotri-domain-verify="
 
 	domainPendingTTL   = 14 * 24 * time.Hour
 	domainRecheck      = 24 * time.Hour
@@ -170,7 +175,27 @@ func NormalizeCustomDomain(raw string) (string, error) {
 }
 
 func domainProofName(domain string) string { return domainProofPrefix + domain }
-func domainProofText(token string) string  { return domainProofValue + token }
+
+// lookupProof reads both proof labels. Any TXT answer wins (legacy values rewritten to the
+// current form), then a temporary error, then a DNSSEC-bogus answer, then absence.
+func lookupProof(ctx context.Context, look TXTLookup, domain string) ([]string, dnscheck.Result) {
+	values, result := look(ctx, domainProofName(domain))
+	old, oldResult := look(ctx, legacyProofPrefix+domain)
+	for _, v := range old {
+		if token, ok := strings.CutPrefix(v, legacyProofValue); ok && oldResult == dnscheck.Found {
+			values = append(values, domainProofValue+token)
+		}
+	}
+	rank := map[dnscheck.Result]int{dnscheck.Found: 3, dnscheck.Temporary: 2, dnscheck.Bogus: 1, dnscheck.Absent: 0}
+	if rank[oldResult] > rank[result] {
+		result = oldResult
+	}
+	if result != dnscheck.Found {
+		values = nil
+	}
+	return values, result
+}
+func domainProofText(token string) string { return domainProofValue + token }
 
 func underOrAt(domain, parent string) bool {
 	return domain == parent || strings.HasSuffix(domain, "."+parent)
@@ -608,7 +633,7 @@ func (s *Store) VerifyOrgDomain(ctx context.Context, org, userID, id string, loo
 	if err != nil {
 		return nil, nil, err
 	}
-	values, result := look(ctx, domainProofName(domain))
+	values, result := lookupProof(ctx, look, domain)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -979,7 +1004,7 @@ func (s *Store) recheckOne(ctx context.Context, org, id string, look TXTLookup) 
 	if err := s.db.QueryRowContext(ctx, `SELECT domain FROM org_domains WHERE org_id=? AND id=?`, org, id).Scan(&domain); err != nil {
 		return nil, err
 	}
-	values, result := look(ctx, domainProofName(domain))
+	values, result := lookupProof(ctx, look, domain)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

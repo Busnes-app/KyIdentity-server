@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Custom domains route from KyIdentity's directory (owner, 18 Dec; hosted only).** The ownership record moves to TXT `_kcdx.<domain>` = `kcdx-v1=<token>`, with the same random per-binding token, and names no org, cell or region. Records already published at `_krotri-domain.<domain>` keep proving during the transition. New `GET /api/suite/v1/domain-cells[?cell=]` (kypost suite client only) returns verified domains of active orgs with their home cell, read live, so an org move needs no customer DNS change. It is for the shared MX (all cells) and the out1 gateway (one cell). It carries only domain names and cell slugs, plus an `ETag` for `304` polls. No schema change.
 - **KyDrive's seen-heads record lives in KyIdentity (vault rollback protection, row 4; schema version 51).** These routes take a KyDrive access token plus a device-key request signature:
   - `GET /api/v1/drive/seen-heads?log=&after=` reads 64 entries a page.
   - `PUT /api/v1/drive/seen-heads` is an exact `If-Match` append and returns a KyDrive vault receipt.
