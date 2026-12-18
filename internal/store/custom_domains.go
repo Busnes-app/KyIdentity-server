@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
 	"errors"
@@ -35,8 +36,13 @@ const (
 	DomainReleasing = "releasing"
 	DomainRemoved   = "removed"
 
-	domainProofPrefix = "_krotri-domain."
-	domainProofValue  = "krotri-domain-verify="
+	// The proof is a random per-binding token at _kcdx.<domain> (owner, 18 Dec): it names
+	// no org, cell or region, so an org move needs no DNS change.
+	domainProofPrefix = "_kcdx."
+	domainProofValue  = "kcdx-v1="
+	// The first label, still accepted during the transition; its value maps to the new one.
+	legacyProofPrefix = "_krotri-domain."
+	legacyProofValue  = "krotri-domain-verify="
 
 	domainPendingTTL   = 14 * 24 * time.Hour
 	domainRecheck      = 24 * time.Hour
@@ -170,7 +176,70 @@ func NormalizeCustomDomain(raw string) (string, error) {
 }
 
 func domainProofName(domain string) string { return domainProofPrefix + domain }
-func domainProofText(token string) string  { return domainProofValue + token }
+
+// lookupProof reads both proof labels. Any TXT answer wins (legacy values rewritten to the
+// current form), then a temporary error, then a DNSSEC-bogus answer, then absence.
+func lookupProof(ctx context.Context, look TXTLookup, domain string) ([]string, dnscheck.Result) {
+	values, result := look(ctx, domainProofName(domain))
+	// A name too long for DNS cannot hold a record; asking would only time out.
+	old, oldResult := []string(nil), dnscheck.Absent
+	if len(legacyProofPrefix+domain) <= 253 {
+		old, oldResult = look(ctx, legacyProofPrefix+domain)
+	}
+	for _, v := range old {
+		if token, ok := strings.CutPrefix(v, legacyProofValue); ok && oldResult == dnscheck.Found {
+			values = append(values, domainProofValue+token)
+		}
+	}
+	rank := map[dnscheck.Result]int{dnscheck.Found: 3, dnscheck.Temporary: 2, dnscheck.Bogus: 1, dnscheck.Absent: 0}
+	if rank[oldResult] > rank[result] {
+		result = oldResult
+	}
+	if result != dnscheck.Found {
+		values = nil
+	}
+	return values, result
+}
+func domainProofText(token string) string { return domainProofValue + token }
+
+// domainTokenLen is the length of newDomainToken's output: 32 random bytes in unpadded,
+// lower-case base32.
+const domainTokenLen = 52
+
+// wellFormedDomainToken reports whether tok has newDomainToken's shape. It looks only at
+// length and alphabet, never at a stored token's bytes, so it leaks nothing about one.
+func wellFormedDomainToken(tok string) bool {
+	if len(tok) != domainTokenLen {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		if c := tok[i]; (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
+// proofMatches reports whether any TXT value is the kcdx proof for token. Each value's
+// form is checked first (the kcdx-v1= prefix, then the token's length and alphabet); the
+// token itself is compared in constant time, and every answer is compared, so neither the
+// time taken nor the order of the answers says how much of the stored token a value
+// shares. Legacy values reach here already rewritten to the kcdx-v1= form by lookupProof.
+func proofMatches(values []string, token string) bool {
+	if !wellFormedDomainToken(token) {
+		return false
+	}
+	want := []byte(token)
+	match := 0
+	for _, v := range values {
+		got, ok := strings.CutPrefix(v, domainProofValue)
+		if !ok || !wellFormedDomainToken(got) {
+			continue
+		}
+		match |= subtle.ConstantTimeCompare([]byte(got), want)
+	}
+	return match == 1
+}
 
 func underOrAt(domain, parent string) bool {
 	return domain == parent || strings.HasSuffix(domain, "."+parent)
@@ -608,7 +677,7 @@ func (s *Store) VerifyOrgDomain(ctx context.Context, org, userID, id string, loo
 	if err != nil {
 		return nil, nil, err
 	}
-	values, result := look(ctx, domainProofName(domain))
+	values, result := lookupProof(ctx, look, domain)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -655,7 +724,7 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 	if err != nil {
 		return nil, err
 	}
-	matched := result == dnscheck.Found && slices.Contains(values, domainProofText(r.token))
+	matched := result == dnscheck.Found && proofMatches(values, r.token)
 	miss := result == dnscheck.Absent || result == dnscheck.Bogus || result == dnscheck.Found && !matched
 	if _, err := tx.Exec(`UPDATE org_domains SET checked_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return nil, err
@@ -812,7 +881,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		if oldToken != "" && slices.Contains(values, domainProofText(oldToken)) {
+		if oldToken != "" && proofMatches(values, oldToken) {
 			return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "both_proofs_present"}, now)
 		}
 	}
@@ -820,7 +889,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		if otherState == DomainReleasing {
 			return nil, nil
 		}
-		if slices.Contains(values, domainProofText(otherToken)) {
+		if proofMatches(values, otherToken) {
 			return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "both_proofs_present"}, now)
 		}
 		if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='releasing',release_at=? WHERE org_id=? AND id=?`, now.Add(domainReleaseDelay).Unix(), otherOrg, otherID); err != nil {
@@ -979,7 +1048,7 @@ func (s *Store) recheckOne(ctx context.Context, org, id string, look TXTLookup) 
 	if err := s.db.QueryRowContext(ctx, `SELECT domain FROM org_domains WHERE org_id=? AND id=?`, org, id).Scan(&domain); err != nil {
 		return nil, err
 	}
-	values, result := look(ctx, domainProofName(domain))
+	values, result := lookupProof(ctx, look, domain)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

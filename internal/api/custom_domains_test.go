@@ -82,7 +82,7 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 		t.Fatalf("member added a domain: %d", code)
 	}
 	code, d := add(hc, "acme.com", true)
-	if code != http.StatusCreated || d["state"] != "pending" || d["record_name"] != "_krotri-domain.acme.com" {
+	if code != http.StatusCreated || d["state"] != "pending" || d["record_name"] != "_kcdx.acme.com" {
 		t.Fatalf("add: %d %v", code, d)
 	}
 	// One refusal for every rule: a platform domain and a lookalike read the same.
@@ -100,7 +100,7 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 
 	id := d["id"].(string)
 	verify := "/api/user/org-domains/" + id + "/verify"
-	records["_krotri-domain.acme.com"] = []string{d["record_value"].(string)}
+	records["_kcdx.acme.com"] = []string{d["record_value"].(string)}
 	rr := staffRequest(t, srv, "POST", verify, hc, "", "", false)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"state":"verified"`) {
 		t.Fatalf("verify: %d %s", rr.Code, rr.Body)
@@ -207,7 +207,7 @@ func TestCustomDomainFeedOverHTTP(t *testing.T) {
 		t.Fatalf("feed: %d %s", rr.Code, rr.Body)
 	}
 	got := feed.Domains[0]
-	if got.ID != idB || got.Org != orgB.String() || got.State != "verified" || got.HomeRegion != "local" || got.Proof != records["_krotri-domain.b-post.com"][0] {
+	if got.ID != idB || got.Org != orgB.String() || got.State != "verified" || got.HomeRegion != "local" || got.Proof != records["_kcdx.b-post.com"][0] {
 		t.Fatalf("feed row %+v", got)
 	}
 	if rr := call("GET", fmt.Sprintf("/api/suite/v1/org-domains?since=%d", got.Revision), "kypost", ""); !strings.Contains(rr.Body.String(), `"domains":[]`) {
