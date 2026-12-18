@@ -175,12 +175,35 @@ names the exact head, so it can't be replayed.
 |---|---|
 | Sealed entry | 2 MiB (base64) |
 | Entries per log | 1,024 (the client rolls over at 512) |
-| Retained sealed bytes per account | 512 MiB |
+| Retained sealed bytes per account | 1.5 GiB (1,610,612,736 bytes) |
 | Live device pins | 64 |
 | Device rows, including unlinked counters | 256 |
 
+The per-account quota is 1.5 GiB because KyDrive measured that a full log plus the next
+entry needs at least 706,622,528 bytes at the largest buckets (1,374,752 base64 bytes per
+entry). The 2 MiB entry bound holds that entry with room to spare. The limits are
+constants, not settings: KyDrive relies on them.
+
 Hitting any of these limits returns `409 seen_heads_full`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. Rate limits apply per IP and
 per account.
+
+### Capacity and what the quota does not cover
+
+- **Not in the org storage pool.** Seen-heads bytes live in KyIdentity's own database.
+  They are not reported to the org storage pool (`POST /api/suite/storage`), which counts
+  what apps report, so they do not use an org's storage.
+- **No org or instance cap.** The quota is per account only. The worst case is 1.5 GiB
+  times the number of KyDrive accounts. Filling it takes the account's record key (the
+  vault signing key), so a stolen KyDrive token cannot do it; the account owner, or a
+  client holding their vault key, can. The per-account write limit (30 at once, then 2 a
+  second) lets one account fill its quota in minutes. Watch the database size.
+- **Database rows.** Each entry is one row of at most 2 MiB of text, well inside SQLite's
+  and Postgres's value limits. `stored_bytes` is `BIGINT`. A read returns at most 8 MiB.
+- **Backups.** Seen-heads entries are in the database, so they are in every backup. A
+  backup capsule holds at most 256 MiB expanded (`capsule.MaxExpandedBytes`, which this
+  repository must not raise), so one account near its quota is enough to make backups
+  fail. This was already true at 512 MiB. Watch for the collection warning at 80% of the
+  limit.
 
 ## Pins and compaction
 
