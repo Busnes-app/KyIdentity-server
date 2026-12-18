@@ -138,7 +138,7 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	// sent to it.
 	if !h.oauthEngine.ValidateRedirectURI(client, redirectURI) {
 		h.audit.Observe("oauth.authorize", "", "", clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "denied",
-			map[string]any{"reason": "redirect_uri_not_registered", "redirectUri": redirectURI})
+			map[string]any{"clientId": clientID, "reason": "redirect_uri_not_registered"})
 		http.Error(w, `{"error":"invalid_redirect_uri","error_description":"Redirect URI does not match a registered URI for this client"}`, http.StatusBadRequest)
 		return
 	}
@@ -269,7 +269,7 @@ func (h *OAuthHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, store.ErrInvalidRedirectURI) {
 			h.audit.Observe("oauth.authorize", user.ID, user.Username, clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "denied",
-				map[string]any{"reason": "redirect_uri_not_registered", "redirectUri": redirectURI})
+				map[string]any{"clientId": clientID, "reason": "redirect_uri_not_registered"})
 			http.Error(w, `{"error":"invalid_redirect_uri","error_description":"Redirect URI does not match a registered URI for this client"}`, http.StatusBadRequest)
 			return
 		}
