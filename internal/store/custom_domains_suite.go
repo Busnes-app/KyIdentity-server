@@ -120,7 +120,7 @@ type DomainCell struct {
 }
 
 // DomainCells is the domain → cell table (owner, 18 Dec): verified bindings of active
-// customer orgs KyPost serves, in a cell registered for it. The cell is the org's
+// customer orgs with KyPost enabled, in a cell registered for it. The cell is the org's
 // home_region read at query time, so an org move changes this answer and nothing in DNS.
 // cell, when set, limits it to that cell. Only the kypost client is answered.
 func (p *PlatformStore) DomainCells(clientID, cell string) ([]DomainCell, error) {
@@ -129,7 +129,7 @@ func (p *PlatformStore) DomainCells(clientID, cell string) ([]DomainCell, error)
 	}
 	rows, err := p.s.rdb.Query(`SELECT d.domain,o.home_region FROM org_domains d JOIN orgs o ON o.id=d.org_id JOIN app_registry a ON a.client_id=?
  WHERE d.state='verified' AND o.kind='customer' AND o.status='active' AND (?='' OR o.home_region=?)
- AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id))
+ AND (o.all_apps OR EXISTS(SELECT 1 FROM org_apps x WHERE x.org_id=o.id AND x.app_id=a.id AND x.enabled))
  AND EXISTS(SELECT 1 FROM client_region_origins r WHERE r.client_id=a.client_id AND r.region=o.home_region)
  ORDER BY d.domain`, clientID, cell, cell)
 	if err != nil {

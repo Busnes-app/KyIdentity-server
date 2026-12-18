@@ -3,6 +3,7 @@ package store
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/dnscheck"
 )
@@ -83,5 +84,30 @@ func TestLookupProofPrecedence(t *testing.T) {
 		if r != c.want || strings.Join(v, ",") != strings.Join(c.wantV, ",") {
 			t.Errorf("%s: %v %v", c.name, r, v)
 		}
+	}
+}
+
+// A domain whose legacy name is too long for DNS is judged on _kcdx alone: the legacy
+// name is never asked, so a resolver's error for it cannot hold off a lapse.
+func TestCustomDomainLongNameSkipsLegacyLabel(t *testing.T) {
+	t.Parallel()
+	f := newDomainFixture(t)
+	org, h := f.org("kcdx-long")
+	long := strings.Repeat(strings.Repeat("a", 60)+".", 3) + strings.Repeat("b", 60) + ".com" // 247 octets
+	d := f.mustAdd(org, h, long)
+	if len(d.RecordName) > 253 || len(legacyProofPrefix+long) <= 253 {
+		t.Fatalf("boundary: %d %d", len(d.RecordName), len(legacyProofPrefix+long))
+	}
+	f.dns.fail(legacyProofPrefix+long, dnscheck.Temporary) // what a resolver says for it
+	f.publish(d)
+	if got, err := f.verify(org, h, d); err != nil || got.State != DomainVerified {
+		t.Fatalf("bind: %+v %v", got, err)
+	}
+	f.dns.set(d.RecordName)
+	f.verify(org, h, d)
+	f.backdate(org, d.ID, "miss_at", 2*time.Hour)
+	f.verify(org, h, d)
+	if st := f.state(org, d.ID); st != DomainLapsed {
+		t.Fatalf("record gone, binding %s", st)
 	}
 }

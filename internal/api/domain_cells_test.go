@@ -184,6 +184,17 @@ func TestDomainCells(t *testing.T) {
 		t.Fatalf("DNS changed: %v", records[dMoved.RecordName])
 	}
 
+	// An org whose KyPost is switched off leaves both views.
+	if _, err := raw.Exec(`UPDATE org_apps SET enabled=FALSE WHERE org_id=?`, orgC.String()); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := read(path); strings.Contains(all, "c-mail.com") || !strings.Contains(all, "d-mail.com") {
+		t.Fatalf("KyPost disabled, still listed: %s", all)
+	}
+	if one, _ := read(path + "?cell=us-east-2"); one != `{"cell":"us-east-2","domains":["d-mail.com"]}` {
+		t.Fatalf("KyPost disabled, per cell: %s", one)
+	}
+
 	// A suspended org's domains leave the table.
 	if _, err := raw.Exec(`UPDATE orgs SET status='suspended' WHERE id=?`, orgB.String()); err != nil {
 		t.Fatal(err)

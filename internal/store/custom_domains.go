@@ -180,7 +180,11 @@ func domainProofName(domain string) string { return domainProofPrefix + domain }
 // current form), then a temporary error, then a DNSSEC-bogus answer, then absence.
 func lookupProof(ctx context.Context, look TXTLookup, domain string) ([]string, dnscheck.Result) {
 	values, result := look(ctx, domainProofName(domain))
-	old, oldResult := look(ctx, legacyProofPrefix+domain)
+	// A name too long for DNS cannot hold a record; asking would only time out.
+	old, oldResult := []string(nil), dnscheck.Absent
+	if len(legacyProofPrefix+domain) <= 253 {
+		old, oldResult = look(ctx, legacyProofPrefix+domain)
+	}
 	for _, v := range old {
 		if token, ok := strings.CutPrefix(v, legacyProofValue); ok && oldResult == dnscheck.Found {
 			values = append(values, domainProofValue+token)

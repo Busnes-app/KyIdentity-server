@@ -727,11 +727,12 @@ Mail routing comes from KyIdentity's own org → cell directory, not from DNS.
   32 random bytes. It names no org, cell or region, and no hash of one, so it stays valid when
   an org moves cells. During the transition a check also reads the first label,
   `_krotri-domain.<domain>` = `krotri-domain-verify=<token>`, with the same token. Any TXT
-  answer at either label counts, then a temporary error, then a DNSSEC-bogus answer. The
-  holder's page shows only `_kcdx`. A later change drops the old label.
+  answer at either label counts, then a temporary error, then a DNSSEC-bogus answer. A
+  legacy name over 253 octets is never asked and counts as absent. The holder's page shows
+  only `_kcdx`. A later change drops the old label.
 - **The table.** `GET /api/suite/v1/domain-cells` (`docs/SUITE-DIRECTORY.md`) is a query
   over `org_domains` and `orgs`, not a copy. It lists `verified` bindings of `active` customer
-  orgs that KyPost serves, each with the org's `home_region`, for cells registered for KyPost.
+  orgs with KyPost enabled, each with the org's `home_region`, for cells registered for KyPost.
   Pending, lapsed, releasing and removed bindings, and erased or suspended orgs, never appear.
   An org move changes `orgs.home_region` only, and the next read follows it; the customer does
   nothing. (`home_region` stays immutable until the audited move flow exists.)

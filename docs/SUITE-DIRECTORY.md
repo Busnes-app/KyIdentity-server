@@ -280,7 +280,7 @@ any other and on a single-tenant install.
     from the org tombstone.
 - **`GET /api/suite/v1/domain-cells`** is the domain → cell routing table (owner,
   18 Dec), read live from the directory: `verified` bindings of `active` customer orgs
-  KyPost serves, in a cell registered for KyPost, sorted by domain. It holds only lowercase
+  with KyPost enabled, in a cell registered for KyPost, sorted by domain. It holds only lowercase
   A-label domains and cell slugs.
   ```json
   {"domains": [{"domain": "acme.example", "cell": "us-east-2"}]}
