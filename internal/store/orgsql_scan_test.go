@@ -203,6 +203,8 @@ var orgSQLAllowlist = map[string]string{
 	"migrateSuiteGroupRevisionsPostgres":            "migration: adds the revision column",
 	"suiteRevisionColumnsSQL":                       "migration: revision indexes",
 	"migrateCustomDomainFeed":                       "migration: adds the feed revision column",
+	"migrateStorageFence":                           "migration: adds the shrink fence columns to org_storage for every org",
+	"migrateStorageFencePostgres":                   "migration: adds the shrink fence columns to org_storage for every org",
 	"migrateCustomDomainFeedPostgres":               "migration: adds the feed revision column",
 	"customDomainFeedDDL":                           "migration: feed revision backfill and index",
 	"refusedIndex":                                  "migration: the refused-delivery index over every org",
