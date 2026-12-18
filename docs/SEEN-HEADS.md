@@ -131,6 +131,16 @@ counter must rise; an unlinked device's counter is kept for 180 days. Nothing si
 under an earlier generation (before a rotation or reset) verifies. A captured append
 names the exact head, so it can't be replayed.
 
+### What a device holding the record key can do
+
+The record key is the account's own vault signing key, so the server treats whoever holds
+it as one of the account's devices. KyIdentity cannot read the sealed entries, so it
+cannot tell a correct entry from a wrong one. A device with the key can append any validly
+sealed content, including under either reserve tier, up to the per-account ceilings (see
+the cancellation reserve under [Limits](#limits)). The defence is on the client: KyDrive's
+floor rules (kydrive-server #315) refuse any later entry that drops earlier evidence or
+clears or moves a hold, so devices that follow the protocol fail closed.
+
 ## Routes
 
 - **`GET /api/v1/drive/seen-heads?log=<i>&after=<seq>`** returns `{log_index, log,
@@ -204,9 +214,24 @@ the device appends again claiming the reserve (`reserve` in the PUT body):
   refused by them.
 
 The record key signs the tier, so a bearer token alone cannot spend the reserve. Only the
-account's own devices can, and at most about 8.02 MiB (4 MiB + 2 × 2,056 KiB) past the
-limit per account. A KyIdentity without the reserve refuses the unknown field with `400`,
-and KyDrive keeps the vault held.
+account's own devices can. A KyIdentity without the reserve refuses the unknown field with
+`400`, and KyDrive keeps the vault held.
+
+**What the ceilings bound.** They bound the **peak retained bytes**: at no point does an
+account hold more than the limit plus about 8.02 MiB (4 MiB + 2 × 2,056 KiB). They do not
+bound total spending over time. Each ceiling is a fixed number, not an allowance, so when
+compaction frees space, later claims can fill up to the same ceiling again, never past it.
+
+**What the server cannot check.** KyIdentity cannot decrypt an entry, so it cannot tell
+whether a claim really records a cancellation or a hold. A device holding the record key
+can put any validly sealed content under either tier. This is inherent in an opaque
+record; no server rule can close it. The compensating control is on the client:
+KyDrive's floor rules (kydrive-server #315) refuse any later entry that drops earlier
+evidence or clears or moves a hold. So devices that follow the protocol fail closed:
+
+- if the reserve was spent on other content, a real claim gets `409 seen_heads_full` and
+  KyDrive keeps the vault held;
+- if an entry drops evidence or clears or moves a hold, the other devices refuse it.
 
 ## Pins and compaction
 

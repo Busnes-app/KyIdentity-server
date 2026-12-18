@@ -110,6 +110,12 @@ func (f seenFixture) appendOne(logIndex int64, signer, genesis []byte, now time.
 // appendClaim is appendOne claiming the reserve tier; each entry stores 8 sealed bytes.
 func (f seenFixture) appendClaim(logIndex int64, reserve SeenReserve, signer, genesis []byte, now time.Time) (SeenHead, []byte, error) {
 	f.t.Helper()
+	return f.appendSealed(logIndex, reserve, "c2VhbGVk", signer, genesis, now)
+}
+
+// appendSealed is appendClaim storing the given sealed text.
+func (f seenFixture) appendSealed(logIndex int64, reserve SeenReserve, sealed string, signer, genesis []byte, now time.Time) (SeenHead, []byte, error) {
+	f.t.Helper()
 	var head *SeenHead
 	if err := f.s.inTx(func(tx *sql.Tx) error {
 		var err error
@@ -126,7 +132,7 @@ func (f seenFixture) appendClaim(logIndex int64, reserve SeenReserve, signer, ge
 		}
 	}
 	link.Record = digestHex([]byte(uuid.NewString()))
-	return f.org.SeenHeadsAppend(f.caller(), ifMatch, logIndex, link, "c2VhbGVk", reserve, genesis, signedBy(signer), noSign, now)
+	return f.org.SeenHeadsAppend(f.caller(), ifMatch, logIndex, link, sealed, reserve, genesis, signedBy(signer), noSign, now)
 }
 
 func (f seenFixture) pin(device string, counter, logIndex, seq int64, now time.Time) error {
@@ -672,6 +678,162 @@ func TestSeenHeadsCancellationReserve(t *testing.T) {
 	}
 	if after := snapshot(); after != before {
 		t.Fatalf("a refused claim committed: %+v, was %+v", after, before)
+	}
+}
+
+// Council at 855e80bf: the tier ceilings bound the peak retained bytes. Repeated claims,
+// across log rollovers and the compaction that a moved pin or an unlink releases, never
+// leave more than a tier's ceiling retained at any point, and freed space never raises a
+// ceiling: claims fill back up to the same fixed number. Total bytes claimed over time
+// are not bounded, and the test shows it.
+func TestSeenHeadsReserveCeilingHoldsAcrossCompaction(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	evidenceCeiling := SeenReserveEvidence.limit()
+	holdCeiling := SeenReserveHold.limit()
+	if evidenceCeiling != SeenHeadsMaxStoredBytes+SeenHeadsCancelReserve ||
+		holdCeiling != evidenceCeiling+SeenHeadsHoldReserve {
+		t.Fatalf("ceilings %d and %d", evidenceCeiling, holdCeiling)
+	}
+	stored := func() int64 {
+		t.Helper()
+		var n int64
+		if err := f.s.db.QueryRow(`SELECT COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, f.user.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	logs := func() int {
+		t.Helper()
+		var n int
+		if err := f.s.db.QueryRow(`SELECT count(*) FROM seen_head_logs WHERE user_id=?`, f.user.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// retain sets one log's retained bytes, as if it held that much.
+	retain := func(logIndex, n int64) {
+		t.Helper()
+		if _, err := f.s.db.Exec(`UPDATE seen_head_logs SET stored_bytes=? WHERE user_id=? AND log_index=?`, n, f.user.ID, logIndex); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ceiling := map[SeenReserve]int64{SeenReserveNone: SeenHeadsMaxStoredBytes, SeenReserveEvidence: evidenceCeiling, SeenReserveHold: holdCeiling}
+	var claimed int64 // bytes accepted under a tier, over the whole test
+	// claim appends one entry of size bytes and checks the retained bytes after it: an
+	// accepted append leaves at most its tier's ceiling, and a refused one changes nothing.
+	claim := func(logIndex int64, reserve SeenReserve, size int) bool {
+		t.Helper()
+		before, beforeLogs := stored(), logs()
+		_, _, err := f.appendSealed(logIndex, reserve, strings.Repeat("A", size), accountKey, nil, now)
+		after := stored()
+		switch {
+		case err == nil:
+			if after > ceiling[reserve] {
+				t.Fatalf("claim %q retained %d, past its ceiling %d", reserve, after, ceiling[reserve])
+			}
+			if reserve != SeenReserveNone {
+				claimed += int64(size)
+			}
+			return true
+		case errors.Is(err, ErrSeenHeadsFull):
+			if after != before || logs() != beforeLogs {
+				t.Fatalf("refused claim %q changed retained bytes %d -> %d, logs %d -> %d", reserve, before, after, beforeLogs, logs())
+			}
+			return false
+		default:
+			t.Fatalf("claim %q into log %d: %v", reserve, logIndex, err)
+			return false
+		}
+	}
+	// fill claims size-byte entries into logIndex until refused, then expects the
+	// retained bytes to be exactly want and the accepted count n.
+	fill := func(logIndex int64, reserve SeenReserve, size, n int, want int64) {
+		t.Helper()
+		got := 0
+		for claim(logIndex, reserve, size) {
+			got++
+			if got > n {
+				t.Fatalf("claim %q accepted more than %d entries of %d bytes", reserve, n, size)
+			}
+		}
+		if got != n || stored() != want {
+			t.Fatalf("claim %q accepted %d entries of %d bytes (want %d), retained %d (want %d)", reserve, got, size, n, stored(), want)
+		}
+	}
+	const chunk = 512 << 10
+	evidenceChunks := int(SeenHeadsCancelReserve / chunk)
+
+	// Log 0 is at the limit and pinned by device 1, so later logs cannot release it.
+	f.appendN(0, 1, now)
+	if err := f.pin(dev(1), 1, 0, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	retain(0, SeenHeadsMaxStoredBytes)
+	if claim(0, SeenReserveNone, 8) {
+		t.Fatal("an ordinary append at the limit was accepted")
+	}
+	// Repeated evidence claims fill the evidence tier exactly, then are refused.
+	fill(0, SeenReserveEvidence, chunk, evidenceChunks, evidenceCeiling)
+	// A rollover is still an append: an evidence claim starting log 1 is refused and
+	// leaves no log behind; hold claims take log 1 up to the hold ceiling.
+	if claim(1, SeenReserveEvidence, chunk) {
+		t.Fatal("an evidence claim past its ceiling was accepted by rolling over")
+	}
+	if !claim(1, SeenReserveHold, SeenHeadsMaxSealed) {
+		t.Fatal("hold claim starting log 1 refused")
+	}
+	fill(1, SeenReserveHold, SeenHeadsMaxSealed, 1, evidenceCeiling+2*SeenHeadsMaxSealed)
+	// The hold tier's 8 KiB margins take the last two small claims, up to the ceiling.
+	fill(1, SeenReserveHold, 8<<10, 2, holdCeiling)
+
+	// Device 1 moves its pin to log 1: log 0 is compacted and its bytes are freed.
+	if err := f.pin(dev(1), 2, 1, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	if f.entries(0) != 0 {
+		t.Fatal("log 0 kept after the pin moved on")
+	}
+	freed := stored()
+	if freed >= SeenHeadsMaxStoredBytes {
+		t.Fatalf("retained %d after compaction", freed)
+	}
+	// Freed space admits ordinary appends again, but no tier's ceiling has moved: from
+	// the limit, evidence claims fill exactly the same 4 MiB, not 4 MiB plus what was freed.
+	if !claim(1, SeenReserveNone, 8) {
+		t.Fatal("ordinary append refused after compaction freed space")
+	}
+	retain(1, SeenHeadsMaxStoredBytes)
+	if claim(1, SeenReserveNone, 8) {
+		t.Fatal("an ordinary append at the limit was accepted after compaction")
+	}
+	fill(1, SeenReserveEvidence, chunk, evidenceChunks, evidenceCeiling)
+
+	// Rollover into log 2 while device 1 still pins log 1, then the hold tier again.
+	fill(2, SeenReserveHold, SeenHeadsMaxSealed, 2, evidenceCeiling+2*SeenHeadsMaxSealed)
+	if logs() != 3 {
+		t.Fatalf("%d logs, want 3", logs())
+	}
+	// Unlinking device 1 releases log 1; the hold ceiling, too, stays where it was.
+	if err := f.org.SeenHeadsUnlink(f.caller(), dev(1), 3, signedBy(accountKey), now); err != nil {
+		t.Fatal(err)
+	}
+	if f.entries(1) != 0 {
+		t.Fatal("log 1 kept after the unlink")
+	}
+	retain(2, evidenceCeiling)
+	fill(2, SeenReserveHold, SeenHeadsMaxSealed, 2, evidenceCeiling+2*SeenHeadsMaxSealed)
+	retain(2, holdCeiling-8)
+	fill(2, SeenReserveHold, 8, 1, holdCeiling)
+	if claim(2, SeenReserveEvidence, 8) || claim(2, SeenReserveNone, 8) {
+		t.Fatal("a lower tier was accepted at the hold ceiling")
+	}
+
+	// The peak never passed a ceiling, yet far more than the reserve was claimed in total:
+	// the ceilings bound retained bytes, not spending over time.
+	if claimed <= SeenHeadsCancelReserve+SeenHeadsHoldReserve {
+		t.Fatalf("claimed %d in total, want more than the reserve", claimed)
 	}
 }
 
