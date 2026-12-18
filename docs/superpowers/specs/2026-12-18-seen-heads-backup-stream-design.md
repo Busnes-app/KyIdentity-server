@@ -1,6 +1,6 @@
 # Seen-heads backup stream and budgets
 
-Status: design, revision 3, 18 Dec 2026, for the owner's review. Nothing is built. It follows
+Status: design, revision 4, 18 Dec 2026, for the owner's review. Nothing is built. It follows
 the owner's decision of 18 Dec, **"Own backup stream"**:
 
 - Seen-heads entries are backed up in their own chunked stream, outside the 256 MiB
@@ -8,6 +8,35 @@ the owner's decision of 18 Dec, **"Own backup stream"**:
 - There is an instance-wide seen-heads budget.
 - Rollback protection survives a restore. A restore never quietly hands devices a
   seen-heads log older than one they have pinned.
+
+## Changes in revision 4
+
+A narrow round limited to four items. Nothing else changed.
+
+1. **The clock fallback passes its own guard (§7.2, §12).** Revision 3 set the fallback's
+   `N` to `W + 2S + 1`, 48 hours ahead of the clock, and then stopped every restore more than
+   36 hours ahead, so the fallback could never complete. Each path now has its own guard. The
+   36-hour **standard guard** applies to restores from the floor file or a given floor. The
+   **fallback guard** requires the restoring host's clock to be checked and the snapshot and
+   floor record to lie below `W + 2S`, so the clock term decides `N`. The proof covers both,
+   and shows why a fallback's own result is never anchored. Tests cover a completed fallback
+   and the refusals.
+2. **The lost-floor workflow (§7.2, §7.4, §7.7, §12).** The mailed floor record is the required
+   recovery input. `restore` reads it (`-floor-record`), and refuses the clock fallback when
+   the record says `anchored: no`. Without any record, the clock fallback needs
+   `-accept-generation-refusal-risk` and a typed confirmation. The refusal and raise that may
+   follow need one alert and one command, with no restart and no device action. The clock
+   bound is now checked in code (the kernel's synchronisation state on every restore, and a
+   reference time for the fallback) and in the runbook on every host involved.
+3. **Quota sizing (§1, §2, §8.1, §8.2, §8.7, §10, §12).** The per-account quota stays
+   **512 MiB**, which the owner set on 18 Dec with KyDrive's launch caps. Two full logs at
+   those caps take 468,163,536 bytes (87%). The 1.5 GiB figure and its claim to cover the
+   earlier caps are removed. Any later rise in KyDrive's caps needs a new joint calculation
+   and an approved change to KyIdentity's quota and budgets.
+4. **Hosted `pitr` is gated on A6, A7 and two drills (§2, §4.4, §4.6, §5.3, §5.4, §10,
+   §11, §12, Q1).** Until a per-cell confirmation record names A6, A7, a whole-cell PITR drill
+   and a capsule-retention drill, hosted cells report their seen-heads backup as
+   **unverified**, with a critical alert, and nothing says the off-host guarantee holds.
 
 ## Changes in revision 3
 
@@ -138,9 +167,16 @@ The sealed entries and their receipts live in `seen_head_entries`.
 - KyDrive rolls a log over at 512 entries. Compaction keeps every log from the earliest live
   device pin onward, and always the newest log. A device pinned in the previous log therefore
   keeps two logs alive.
-- The per-account limit is 512 MiB today (`SeenHeadsMaxStoredBytes`). It must become
-  **1.5 GiB** (1,610,612,736 bytes), measured as in §8.1. That holds two full logs at the
-  largest buckets with about 190 MB to spare.
+- **The per-account quota stays 512 MiB** (536,870,912 bytes, `SeenHeadsMaxStoredBytes`),
+  now measured as in §8.1. The owner set it on 18 Dec, with KyDrive's launch caps: 256
+  vaults per account, 4,096 evidence items per vault and 5,632 per account. At those caps the
+  largest entry stores 455,412 bytes, so two full logs (1,028 entries) take **468,163,536
+  bytes, 87% of the quota**. The table's last two rows lie beyond the launch caps. The
+  earlier caps (4,096 vaults, 12,288 items) would need about 1.96 GB for two logs, which no
+  quota in this design covers.
+- **Any later rise in KyDrive's caps** needs a new joint calculation of the two-log worst
+  case by KyDrive and KyIdentity, and an approved change to KyIdentity's quota and budgets
+  (§8.2, §8.3, Q2), before KyDrive ships it.
 
 **The capsule cannot hold it.** `CollectSealable` snapshots the whole database into the
 instance capsule (`data/kyidentity.db`, split into 64 MiB parts by `SplitFile` when larger).
@@ -164,9 +200,9 @@ bytes are not in the org storage pool.
 | D6 | `restore` refuses a capsule whose stream is missing or does not match it. A discard is possible only once the code-level gate of §6.3 is open, and then only with a confirmation that names its effect. Discard is audited with operator, capsule, stream and reason | §6 |
 | D7 | Every restore path stamps a seen-heads **restore marker** and raises every account's record-key generation above a **restore floor** that no restore can roll back. The generation stops replayed writes; it proves nothing to a device | §7.2, §7.4 |
 | D8 | KyDrive devices follow the state machine of §7.5. The client changes are follow-up items K1 to K8 | §7.5, §11 |
-| D9 | One byte measure for every limit. Per-account limit 1.5 GiB. Instance budget with alerts at 70% and 85%, a soft limit at 100% for accounts above a 128 MiB floor, a reserve to 110% for small accounts, and recovery writes allowed past it. Per-org caps are configurable, in absolute bytes. Budget figures are provisional until measured (Q2) | §8 |
+| D9 | One byte measure for every limit. Per-account limit 512 MiB, sized to KyDrive's launch caps (§1). Instance budget with alerts at 70% and 85%, a soft limit at 100% for accounts above a 128 MiB floor, a reserve to 110% for small accounts, and recovery writes allowed past it. Per-org caps are configurable, in absolute bytes. Budget figures are provisional until measured (Q2) | §8 |
 | D10 | A per-account byte rate, measured in **observe-only** mode first. It is enforced only after 30 days of telemetry meet §8.7's criteria. It is charged only for committed appends, and every raise is visible and expires | §8.7 |
-| D11 | On hosted cells, pgBackRest already backs up the rows, off the cell. The stream runs there only as an on-cell bridge, never counted as a restore point, until KyIdentity's keys-only hosted capsule ships (Q1) | §4.4, §5.3 |
+| D11 | On hosted cells, pgBackRest is meant to back up the rows off the cell (A6). Until §4.6's hosted gate is met, a cell reports its seen-heads backup as `unverified`. The stream runs there only as an on-cell bridge, never counted as a restore point, until KyIdentity's keys-only hosted capsule ships (Q1) | §4.4, §4.6, §5.3 |
 
 ## 3. What moves where
 
@@ -427,8 +463,11 @@ carries the database export, and the stream keeps it under the cap. Q1 recommend
 hosted stream be a bridge only, written to the cell's local backup volume, and ended by the
 keys-only hosted capsule. KyIdentity has no S3 key on hosted cells (A4), and this design adds
 none. So the bridge stream is **never off-host and never a complete restore point**. On a
-hosted cell, the off-host copy of the seen-heads rows is pgBackRest's, and the restore-point
-policy runs in `pitr` mode (§5.3).
+hosted cell, the off-host copy of the seen-heads rows is meant to be pgBackRest's, and the
+restore-point policy is `pitr` (§5.3). That rests on A6 and A7, which nobody has confirmed
+yet. So `pitr` is active on a cell only while that cell's confirmation record (§4.6) is
+valid. Until then, the cell reports its seen-heads backup as **unverified**, with a critical
+alert, and claims no off-host copy.
 
 ### 4.5 S3 configuration (new, self-hosted)
 
@@ -465,11 +504,36 @@ change with it.
 | A4 | Per-app S3 keys are proposed for six apps (KyCalendar, KyMessages, KyPost, KyNotes, KyDrive, KyVault), not KyIdentity, behind a cutover gate (`s3_per_app_keys`, off). Until the cutover the shared key is in use, and an app key **can** delete versions; the "app keys cannot delete versions" property holds only after it | [ky-kubernetes #114](https://github.com/Busnes-app/ky-kubernetes/pull/114) (open, head `8a306be`), [HOSTED-BACKUPS.md §2](https://github.com/Busnes-app/ky-kubernetes/blob/daaec4380a078c2daadf8802e18bd7871f9e477e/docs/HOSTED-BACKUPS.md#L92) |
 | A5 | Noncurrent S3 versions are kept 35 days by the bucket's lifecycle rule | [HOSTED-BACKUPS.md §3](https://github.com/Busnes-app/ky-kubernetes/blob/daaec4380a078c2daadf8802e18bd7871f9e477e/docs/HOSTED-BACKUPS.md#L133) |
 
-| A6 | pgBackRest's repository is off the cell, and ky-kubernetes alerts when the newest pgBackRest backup is older than its schedule allows. **To confirm** at approval: §5.3's `pitr` mode leans on it | ky-kubernetes owner, at approval; recorded in `HOSTED-BACKUPS.md` §1 |
-| A7 | KyRecovery keeps each service's deposits for at least twice the restore-point window (14 days at the default), counted by age, not by count. KyIdentity cannot protect a deposit inside KyRecovery (§5.4). **To confirm** against KyRecovery's retention at approval | KyRecovery owner, at approval |
+| A6 | pgBackRest's repository is off the cell, and ky-kubernetes alerts when the newest pgBackRest backup is older than its schedule allows. **Unconfirmed.** §5.3's `pitr` mode leans on it, so it gates hosted rollout and `pitr` (below) | ky-kubernetes owner; to be recorded in `HOSTED-BACKUPS.md` §1 |
+| A7 | KyRecovery keeps each service's deposits for at least twice the restore-point window (14 days at the default), counted by age, not by count. KyIdentity cannot protect a deposit inside KyRecovery (§5.4). **Unconfirmed.** It gates hosted rollout and `pitr` (below) | KyRecovery owner; to be recorded in KyRecovery's retention documentation |
 
 A4 is why the hosted bridge stays on the cell's local volume and does not wait for an S3 key.
 The bridge is therefore on-host only (§4.4).
+
+**The hosted gate.** Hosted rollout and `pitr` both wait on four recorded confirmations:
+
+1. **A6**, recorded in `HOSTED-BACKUPS.md` §1 by the ky-kubernetes owner: the pgBackRest
+   repository is off the cell, and its staleness alert exists and pages.
+2. **A7**, recorded by the KyRecovery owner: deposit retention by age, in days, at least
+   twice `KYIDENTITY_SEEN_HEADS_RESTORE_POINT_WINDOW`.
+3. **A whole-cell PITR drill** that passed: the cell (or a scratch clone of it) is restored by
+   pgBackRest to a target time, KyIdentity's restore-hold finishes, the seen-heads rows pass
+   §6.2, and every generation rose above the restore floor (§7.2).
+4. **A capsule-retention drill** that passed: a KyIdentity capsule deposited at least twice
+   the window ago is fetched from KyRecovery by its recorded digest and opened by the drill.
+
+**Rollout.** Release A (§10) goes to hosted production cells only after 1 and 2 are recorded,
+and 3 and 4 have passed on a staging cell built from the same ky-kubernetes release.
+
+**Per cell.** The hosted build keeps a confirmation record per cell, in the stored setting
+`seen_heads_hosted_backup_confirmation`. Only `kyidentity seen-heads-hosted-confirm` writes it
+(hosted build only, run with the server's environment, actor `kyidentity-cli`, audited
+`admin.seen_heads_hosted_backup_confirmed`). It needs all four items, each with its owner or
+operator, its date and an evidence link, with both drills run on this cell. It refuses an A7
+retention under twice the current window, and a drill dated in the future. The record is
+**valid** while both drills are at most 100 days old, so the quarterly drill keeps it
+current, and while the window is at most half the recorded retention. When it lapses, the
+cell goes back to `unverified` (§5.3) at once.
 
 ## 5. Consistency: one point in time
 
@@ -568,7 +632,9 @@ destination):
   the backup interval.
 - `KYIDENTITY_SEEN_HEADS_RESTORE_POINT_POLICY`, which is `fail`, `warn` or `pitr`. The default
   is **`fail`** on self-hosted installs and **`pitr`** on hosted cells (below). `pitr` is
-  refused at start unless the build is the hosted build.
+  refused at start unless the build is the hosted build. On a hosted cell it is **active**
+  only while the cell's confirmation record is valid (§4.6, "The hosted gate"). Otherwise the
+  cell is in the **`unverified`** state below, whatever the setting says.
 
 After every run, KyIdentity finds the newest **complete** (off-host) restore point. A local
 restore point never counts. If none exists while any account has a record, or the newest is
@@ -581,11 +647,24 @@ older than the window:
 - under **`warn`**: the same audit and status, the alert stays at warning, and the commands
   succeed with a warning line.
 
-- under **`pitr`** (hosted only): the capsule bridge's stream is reported as "On-cell bridge;
-  seen-heads off-host copy is the cell's PITR" and never as a restore point. Runs do not fail
-  for it. The off-host guarantee for seen-heads on a hosted cell is pgBackRest's (A2), and
-  its staleness alert is ky-kubernetes' (A6). A stream write failure on the bridge still
-  raises `seen_heads_backup` at warning.
+- under **`pitr`**, active (hosted only, with a valid confirmation record): the capsule
+  bridge's stream is reported as "On-cell bridge; seen-heads off-host copy is the cell's
+  PITR (confirmed <date>)" and never as a restore point. Runs do not fail for it. The
+  off-host guarantee for seen-heads on a hosted cell is pgBackRest's (A2), and its staleness
+  alert is ky-kubernetes' (A6). A stream write failure on the bridge still raises
+  `seen_heads_backup` at warning.
+- **`unverified`** (hosted, with no valid confirmation record): nothing claims an off-host
+  copy of the seen-heads record. The Backup page reads "Seen-heads off-host backup:
+  unverified. This cell's PITR is not confirmed to hold the record off the cell. Missing:
+  <A6 | A7 | whole-cell PITR drill | capsule-retention drill | a drill over 100 days old>."
+  Status returns `seenHeadsHostedBackup: "unverified"`, and the gauge
+  `kyidentity_seen_heads_hosted_backup_verified` is 0. Each run is audited with
+  `restorePoint: false` and `hostedBackup: unverified`. The platform alert
+  `seen_heads_hosted_unverified` (key `install`) is **critical**, mailed to staff at once,
+  and stays open until a valid record exists. Runs still deliver the capsule and do not fail
+  for this, because no run can fix it. The `pitr` bridge text above is never shown in this
+  state. Status fields and `docs/RESTORE.md`'s hosted section say "unverified", never that
+  PITR holds the record.
 
 Self-hosted defaults to `fail`. A self-hosted install's only copies of the record are its own
 backups, and a week with no off-host copy of the record is exactly the gap to surface. An
@@ -595,7 +674,8 @@ with `kyidentity seen-heads-policy --set warn`, run with the server's environmen
 `kyidentity-cli`). Either way it is audited `admin.seen_heads_restore_point_policy_changed`
 and shown on the Backup page as "Policy: warn". The environment variable accepts only `fail`
 or `pitr`, so an unaudited `warn` cannot exist. Hosted uses `pitr` because the bridge cannot
-be off-host without an S3 key (A4), and pgBackRest already holds the rows off the cell.
+be off-host without an S3 key (A4), and pgBackRest is meant to hold the rows off the cell.
+That is an assumption until the hosted gate is passed, which is why `unverified` exists.
 
 ### 5.4 Pruning and the protected restore point
 
@@ -610,7 +690,9 @@ Pruning runs in `RunBackup` under `Lease`.
    this host, for a fast restore.
 
    **KyRecovery's copy** of the protected capsule is outside KyIdentity's control. Its
-   survival rests on A7: KyRecovery keeps deposits for at least twice the window. Under the
+   survival rests on A7: KyRecovery keeps deposits for at least twice the window. A7 is
+   unconfirmed. Hosted cells stay `unverified` until it is recorded and a capsule-retention
+   drill has passed (§4.6). Under the
    default `fail` policy, a gap longer than the window fails every run with a critical alert
    well before A7's retention expires. The quarterly manual drill (§6.4) restores the protected
    point from KyRecovery and S3, and so checks A7 in practice.
@@ -875,9 +957,9 @@ snapshot carries.
 | Name | Value | Meaning |
 |---|---|---|
 | `Δ` | 2^20 = 1,048,576 | Key changes (rotations plus resets) one account may make between two restores |
-| `S` | 86,400,000 (24 h in ms) | Clock allowance added at every restore |
-| `R` | 43,200,000 (12 h in ms) | How far a restore floor may run ahead of `W + S` without the operator's explicit acceptance |
-| `ε` | 1 h | The clock error the runbook requires every host to stay within (NTP). The clock fallback stays sound up to about 5.8 h |
+| `S` | 86,400,000 (24 h in ms) | Clock allowance added at every restore. The clock fallback adds `2S` |
+| `R` | 43,200,000 (12 h in ms) | How far a restore may run ahead of `W + S` under the standard guard without the operator's explicit acceptance |
+| `ε` | 1 h (3,600,000 ms) | The clock error every restoring host must stay within. The clock check enforces it on the restoring host (below). The proof needs only about 5.8 h on every host |
 | `MAX` | 2^53 − 1 | Generations stay at or below it, so JSON readers in the web client read them exactly |
 
 **Where generations come from.** A generation is written only by:
@@ -903,58 +985,141 @@ in some lineage, so it is bounded the same way.
 **The restore floor.** A file outside the data directory and outside every backup:
 `KYIDENTITY_SEEN_HEADS_FLOOR_FILE`, default `<KYIDENTITY_BACKUP_DIR>/seen-heads-restore-floor`.
 On hosted cells it lives on the cell's backup volume, which a database PITR does not touch.
-It holds `{"format":"kyidentity-restore-floor/1","floor":<C>,"anchored":<bool>,"updated_at":"…"}`.
+It holds `{"format":"kyidentity-restore-floor/1","floor":<C>,"anchored":<bool>,"floor_source":"…","updated_at":"…"}`.
 It is only ever raised: read, take the maximum, write a temporary file, fsync it, rename it
 and fsync the directory, all under an exclusive lock. No capsule, stream or database holds
 it, so no restore can roll it back.
 
+**The clock check** (every restore path, before `N` is computed). `restore` and the hosted
+restore-hold read the kernel's clock state (`adjtimex` with no modes, which needs no
+privilege). The check passes when the kernel reports the clock synchronised (no
+`STA_UNSYNC`) and its maximum error (`maxerror`) is at most `ε`. It prints `W`, the state and
+the maximum error, and the audit records `clockChecked`. A failed check stops the clock
+fallback. On the other paths the restore proceeds, but is not anchored.
+
+**Anchored.** A restore, or a raise (below), is **anchored** when its clock check passed and
+its `N` passed the standard guard without an explicit acceptance. A clock-fallback restore is
+never anchored: its `N` is `W + 2S + 1`, beyond the standard guard by construction, and the
+proof's step 4 shows that it must be. `anchored` is written to the floor file, the
+`system.restored` audit and the floor record.
+
 **Computing `N`** (`restore` step 0, and the hosted restore-hold). Let `W` be the restoring
 host's UTC clock in ms. Let `G_snap` be the restored snapshot's
-`max(max key_generation, seen_heads_generation_base + Δ)`.
+`max(max key_generation, seen_heads_generation_base + Δ)`. Let `M` be `-generation-floor <n>`
+if given, else 0.
 
-- **Floor file present and readable:**
-  `N = max(C, G_snap, M, W + S) + 1`, where `M` is `-generation-floor <n>` if given, else 0.
-- **Floor file absent, unreadable or of another format:** `restore` **stops** before opening
-  the capsule and names three ways forward:
-  - `-generation-floor <n>`: the operator supplies the last floor `C` on record. Every
-    restore prints it, and the server mails it to administrators when it applies the restore
-    (alert `seen_heads_restore_floor`, below), so a copy exists off the host.
-    `N = max(G_snap, n, W + S) + 1`.
-  - `-generation-floor clock`: `N = max(G_snap, W + 2S) + 1`. The proof below shows when this
-    is sound. The confirmation text states those conditions, and the audit records
-    `floorSource: clock`.
-  - restore the floor file from the operator's own record and run again.
-- **Ahead-of-clock guard:** if `N > W + S + R + 1` and no explicit `-generation-floor <n>` was
-  given, `restore` stops. The message is: "The restore floor is more than 36 hours ahead of this
-  host's clock. Check the clock. If it is right, pass `-generation-floor <N>` to accept." The
-  guard holds only with a clock this host can trust. Accepting past it writes
-  `"anchored": false` to the floor file and to the alert, so the clock fallback is known not to
-  cover that lineage.
+- **Floor file present and readable:** `N = max(C, G_snap, M, W + S) + 1`, under the standard
+  guard.
+- **Floor file absent, unreadable or of another format:** `restore` stops before opening the
+  capsule unless one of these is given. The stop message names them in this order:
+  1. **`-floor-record <file>`, the normal recovery.** The newest floor record (below): the mail
+     as received (`.eml`), or its record block alone. `N = max(C_rec, G_snap, M, W + S) + 1`,
+     under the standard guard. `floorSource: record`.
+  2. **`-floor-record <file> -generation-floor clock`.** It adds the clock term, for when a
+     later restore's record may never have arrived. `N = max(C_rec, G_snap, W + 2S) + 1`,
+     under the fallback guard. `floorSource: clock`. It is **refused** when the record says
+     `anchored: no`, with "The last floor record is not anchored, so the clock cannot cover
+     it. Run again without `-generation-floor clock`." A record counts as `anchored: no` too
+     when its `written_at` differs by more than 2 hours from the time the mail was received.
+     That time is the date of the topmost `Received:` header, added by the recipient's own
+     mail server, or `-floor-record-received <UTC>` for a bare record block. This checks the
+     writing host's clock after the fact.
+  3. **`-generation-floor <n>`**, a floor copied by hand from a record: as option 1 with
+     `C_rec = n`. The clock term cannot be combined with it, because a bare number carries no
+     `anchored` state.
+  4. **No record at all: `-generation-floor clock -accept-generation-refusal-risk`.**
+     `N = max(G_snap, W + 2S) + 1`, under the fallback guard. `floorSource: clock_unrecorded`.
+     Before opening the capsule, `restore` prints, in a box: "No floor record. This restore
+     assumes every earlier restore of this instance was anchored and every host's clock was
+     within about 6 hours of true time. If that is wrong, KyDrive devices will refuse this
+     workspace until you run `kyidentity seen-heads-raise-generation` (alert
+     `seen_heads_generation_behind`). Nothing is lost, but users are locked out until then."
+     The operator must type `accept generation refusal risk <first 8 characters of the
+     capsule ID>` at the terminal. There is no non-interactive form. A mistyped phrase stops.
+     The audit records `riskAccepted: true`, and the restore is unanchored (it is a fallback).
+  5. Restore the floor file from the operator's own copy and run again.
+- **Standard guard** (floor file, options 1 and 3): if `N > W + S + R + 1` and no explicit
+  `-generation-floor <n>` was given, `restore` stops. The message is: "The restore floor is
+  more than 36 hours ahead of this host's clock. Check the clock. If it is right, pass
+  `-generation-floor <N>` to accept." When the floor file or record names a clock fallback
+  (`floor_source` `clock` or `clock_unrecorded`) written under 13 hours ago, the message adds
+  "A clock fallback on <date> explains this." With an explicit `-generation-floor <n>` the
+  restore proceeds, and if `N` is past the bound it is unanchored (accepted past the guard).
+- **Fallback guard** (options 2 and 4 only; the standard guard does not apply to them). The
+  fallback stops, naming the check that failed, unless all three hold:
+  1. the clock check passed;
+  2. the operator gives the current UTC time from a clock that is not this host
+     (`-reference-utc 2026-12-18T15:04Z`, or typed at the prompt), and it is within `ε` of `W`;
+  3. `max(G_snap, C_rec) < W + 2S` (`C_rec = 0` in option 4). So the clock term decides `N`,
+     and `N = W + 2S + 1`.
+
+  Check 3 is the justified bound for this path. By step 3 of the proof, every value from an
+  anchored lineage is below `W + 2S` while clocks are within the bound. So the check refuses
+  nothing a sound fallback needs, and a value at or above `W + 2S` shows the fallback's
+  assumption is false: this clock is behind, or the snapshot or record descends from an
+  unanchored restore. Only option 1 or 3 is safe then.
 - **Bound:** if `N + Δ > MAX`, `restore` stops (a mistyped `-generation-floor`, for example).
 - **Write order:** the floor file is raised to `max(C, N + Δ)` and fsynced **before**
   `restored.json` names `N`, and so before any server can serve `N`. A restore that stops after
   this point leaves the floor raised, which is harmless: a floor that is too high costs
   nothing but a larger number.
 
+**The floor record.** Every write of the floor file by a restore, the restore-hold or
+`seen-heads-raise-generation` raises the alert `seen_heads_restore_floor`, mailed to
+administrators. The mail carries this block, which is what `-floor-record` reads:
+
+```
+-----BEGIN KYIDENTITY RESTORE FLOOR RECORD-----
+format: kyidentity-restore-floor-record/1
+issuer: <KYIDENTITY_ISSUER_URL>
+floor: <C>
+anchored: yes | no
+floor_source: file | record | operator | clock | clock_unrecorded | raise
+written_at: <UTC, from the writing host's clock>
+-----END KYIDENTITY RESTORE FLOOR RECORD-----
+```
+
+`restore` refuses a record whose issuer differs from the restored instance's. The record is unsigned: it is the
+operator's own note, read only by `restore`, and a wrong value costs refusals, never
+acceptance (below). The newest record is the one to use, so the runbook keeps them all.
+
 **Proof: every restore, in any order, lands above every generation any device saw.** Let `g`
 be any generation a device saw. By Invariant I, `g ≤ N_k + Δ` for the restore `k` that
-started that database's lineage, or `g ≤ Δ` if it was never restored.
+started that database's lineage, or `g ≤ Δ` if it was never restored. Let `ε_j` be host `j`'s
+clock error.
 
 1. **Floor file present.** Restore `k` raised the floor to at least `N_k + Δ` before anything
    could serve `N_k`, and the floor never falls. So `C ≥ N_k + Δ ≥ g`, and `N = max(C, …) + 1
    > g`. This does not depend on which snapshot is restored, or in what order: A then an older
    B gives `N_B > C ≥ N_A + Δ`, which is above everything A's copy served. Never-restored
    lineages have `g ≤ Δ < W + S`.
-2. **Operator minimum.** If `n` is the last floor on record, then `n ≥ N_k + Δ ≥ g` for every
-   earlier restore, and case 1 applies.
-3. **Clock fallback.** Every restore that passed the ahead-of-clock guard has
-   `N_k ≤ W_k + S + R + 1`, so `g ≤ W_k + S + R + Δ + 1`. A later restore has `W ≥ W_k − 2ε`
-   (each clock within `ε`; the restore happens later in true time). Then
-   `W + 2S ≥ W_k − 2ε + 2S > W_k + S + R + Δ + 1`, since `S − R − Δ − 1 − 2ε ≈ 9.7 h > 0`.
-   So `N > g`. The fallback is sound exactly when (a) every host's clock was within about
-   5.8 h of true time (`ε` ≤ 1 h is what the runbook requires), and (b) no restore in the lost
-   lineage was accepted past the guard. The last mailed `seen_heads_restore_floor` alert says
-   `anchored: yes` or `no`. If it says `no`, only `-generation-floor <n>` is safe.
+2. **Floor record or operator minimum.** If `C_rec` (or `n`) is the newest floor written, then
+   it is at least `N_k + Δ ≥ g` for every earlier restore and raise, and case 1 applies.
+3. **The clock term covers every anchored restore.** An anchored restore or raise `k` has
+   `N_k ≤ W_k + S + R + 1`, so its lineage serves `g ≤ W_k + S + R + Δ + 1`. A later restore
+   has `W ≥ W_k − ε_k − ε` (true time moves forward). So
+   `W + 2S ≥ W_k + 2S − ε_k − ε > W_k + S + R + Δ + 1 ≥ g`
+   whenever `ε_k + ε < S − R − Δ − 1 ≈ 11.7 h`. Every host within about 5.8 h is enough. The
+   runbook requires `ε ≤ 1 h`, and the clock check enforces it on the restoring host, so an
+   earlier host may be off by up to about 10.7 h. The same inequality puts `G_snap` and
+   `C_rec` of an anchored lineage below `W + 2S`, so the fallback guard's check 3 passes, and
+   so does the fallback's `N = W + 2S + 1`.
+4. **Why a fallback's own result is never anchored.** To cover step 3's values, a fallback
+   must land more than `S + R + Δ + 1 + ε_k + ε` ahead of its clock. If a guard loose enough
+   to admit that also marked it anchored, the next fallback, which may follow at once, would
+   have to clear that result, and the one after that a higher one, without bound. So a
+   fallback is unanchored, its record says `anchored: no`, and a second clock fallback is
+   refused until an anchored restore or raise follows. A later restore from the floor file
+   passes the standard guard once `W ≥ W_f + S − R + Δ + 1`, about 12.3 hours after the
+   fallback at `W_f`.
+5. **Option 2.** `C_rec` covers everything up to the record (step 2). The clock term covers
+   anchored restores after it (step 3). It is sound when every clock was within the bound
+   and the record is anchored, and when no unanchored restore followed the record without
+   its own record arriving. The last condition is the residual. The record's `written_at`
+   and received-time check, and the runbook's newest-record rule, narrow it.
+6. **Option 4.** Sound only when every restore in the lineage was anchored, which nobody can
+   check without a record. Hence the risk acceptance. If it is wrong, the failure is a
+   refusal, never acceptance, and the next paragraph repairs it.
 
 **Fail-safe detection and repair.** If a floor is ever wrong, the failure is a refusal, never
 silent acceptance. Devices refuse at §7.5 step 2 and change nothing stored. To make that
@@ -963,18 +1128,30 @@ visible and recoverable without any device losing data:
 - K3 has devices send their floor `G` as the header `KyDrive-Seen-Generation-Floor` on every
   read. When `G` exceeds the served generation, KyIdentity counts
   `kyidentity_seen_heads_generation_behind_total` and raises the critical alert
-  `seen_heads_generation_behind`, with the highest `G` reported. There is no per-account label.
-  A device can lie about `G`, so it only ever informs an operator decision.
+  `seen_heads_generation_behind`, mailed at once. The alert carries the highest reported `G`
+  at or below `MAX − Δ − 1` and the exact command to run:
+  `kyidentity seen-heads-raise-generation --to <that G + 1>`. A higher report is counted, never
+  suggested. There is no per-account label. A device can lie about `G`, so it only ever
+  informs an operator decision. A lie costs only a larger number.
+- While the newest floor record says `anchored: no`, the Backup page and the System page show
+  "Generation floor unanchored since <date>. Watch for `seen_heads_generation_behind`."
 - `kyidentity seen-heads-raise-generation --to <n>` (CLI, run with the server's environment,
   audited `admin.seen_heads_generation_raised` as `kyidentity-cli`) raises every account and
-  `seen_heads_generation_base` to `n`. It raises the floor file to `n + Δ` first. It refuses
-  `n` at or below the current base, or `n + Δ > MAX`. The devices that refused then open on
-  their next read: a refusal at step 2 kept their pins and floors, so no re-check is needed.
+  `seen_heads_generation_base` to `n`. It runs the clock check, raises the floor file to
+  `n + Δ` first, and mails a new floor record with `floor_source: raise`. The raise is
+  anchored when its clock check passes and `n ≤ W + S + R + 1`. It refuses `n` at or below the
+  current base, or `n + Δ > MAX`. Servers read the served generation from the database on
+  each request, so it takes effect on every replica without a restart. The devices that
+  refused open on their next read: a refusal at step 2 kept their pins and floors, so no
+  re-check and no user action are needed. Recovery from a wrong floor is one alert and one
+  command.
 
 **What the restore alert carries.** When the server applies `restored.json`, it commits
-`system.restored` with `generation`, `floor` (the new `C`), `floorSource` (`file`, `operator`
-or `clock`) and `anchored`. It raises the alert `seen_heads_restore_floor` with the same
-values, mailed to administrators. That mail is the off-host record that case 2 relies on.
+`system.restored` with `generation`, `floor` (the new `C`), `floorSource` (`file`, `record`,
+`operator`, `clock` or `clock_unrecorded`), `anchored`, `clockChecked` and, for option 4,
+`riskAccepted`. It raises the alert `seen_heads_restore_floor` with the same values and the
+floor record block, mailed to administrators. That mail is the off-host record that options
+1 to 3 rely on.
 
 **The generation is a server-side control on replayed writes, and nothing else.** It is a
 number KyIdentity chooses and serves. A device that sees it rise has learned nothing about
@@ -1026,7 +1203,10 @@ Every restore path writes one instance setting, `seen_heads_restore`:
   exactly as in §7.2 from the floor file on the cell's backup volume. PITR restores the rows
   exactly as of T, so `record` is `complete`. If the floor file is missing, the restore-hold
   does not finish. KyIdentity stays held until staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR`
-  to `<n>` or `clock`, with §7.2's meanings.
+  to `record:<path>` (a mounted floor record, §7.2 option 1) or `<n>` (option 3). The
+  restore-hold is not interactive, so it offers no clock fallback (options 2 and 4): those
+  need a reference time and, without a record, a typed confirmation. Staff keep the cell's
+  floor-record mails for this.
 - **A per-org import** (D12 §5), when it is built. It writes the marker for the imported
   org's accounts only.
 
@@ -1140,11 +1320,30 @@ Clients older than that release refuse in cases 6 to 8 (fail closed) until they 
   restore an older complete restore point. A discard is possible only once the gate in §6.3
   is open; the Backup page names the newest complete point.
 - **Restore floor.** Keep `seen-heads-restore-floor` with the host's persistent data, and copy
-  it when moving to a new host. Record the floor that each restore prints and mails. With the
-  file lost, give `-generation-floor <last recorded floor>`. Use `-generation-floor clock` only
-  when the last mailed floor says `anchored: yes` and the clock is synchronised (§7.2). If
-  devices report a generation above the served one (alert `seen_heads_generation_behind`),
-  run `kyidentity seen-heads-raise-generation`.
+  it when moving to a new host. Keep every `seen_heads_restore_floor` mail as received, outside
+  the host: the floor record in it is the required input when the file is lost.
+- **Clock check, on every host involved, before any restore or raise.** The proof in §7.2
+  needs every clock within about 5.8 hours of true time, and the runbook requires 1 hour.
+  1. **The restoring host:** `timedatectl` (or `chronyc tracking`) shows the clock
+     synchronised, and its UTC time is within 1 hour of a clock that is not this host.
+     `restore` checks the kernel's state itself and, for a clock fallback, asks for that
+     reference time (§7.2, fallback guard).
+  2. **Every replica, and every host that may later run a restore, a restore-hold or a raise:**
+     the same check, before the servers start. A later anchored restore relies on these clocks.
+  3. **The hosts that wrote earlier records:** for the record you use, its `written_at` is
+     within 2 hours of the mail's received time. `restore` checks this for `-floor-record`,
+     and treats a record that fails as `anchored: no`.
+- **Floor file lost.** In this order (§7.2):
+  1. `-floor-record <newest mail>`. This is the normal recovery.
+  2. Add `-generation-floor clock` only when restores after that record may not have mailed,
+     the record says `anchored: yes`, and the clock checks above pass. `restore` refuses it
+     otherwise.
+  3. With no record at all, `-generation-floor clock -accept-generation-refusal-risk` and the
+     typed confirmation. Do this only when users may be locked out of KyDrive until a raise,
+     and watch for `seen_heads_generation_behind` afterwards.
+- **If devices refuse** (alert `seen_heads_generation_behind`): run the command the alert
+  names, `kyidentity seen-heads-raise-generation --to <n>`, with the server's environment.
+  No restart is needed. The refusing devices open on their next read, without a re-check.
 - A discard, once allowed, costs every user one re-check per device with a record pin, plus a
   reduced-assurance prompt on devices with no local record of a workspace.
 - After any restore, announce it to users (the KyDrive restore-notice channel), with the
@@ -1167,21 +1366,29 @@ an older one (case 11: no generation refusal), and, once the gate is open, a res
 Every limit, counter, alert and rate in this section counts the same thing, the **retained
 bytes** of §4.2's `stored_bytes`: for each non-compacted entry, `len(sealed) + len(receipt)`
 as stored base64 text. The account quota, the floor, the org and instance budgets, the usage
-counters and the byte rate all use it. A receipt is a few KiB (a hybrid signature, about
+counters and the byte rate all use it. The 512 MiB quota's sizing (two full logs at
+KyDrive's launch caps, 468,163,536 bytes, §1) is on this measure. A receipt is a few KiB (a hybrid signature, about
 4.5 KB as base64); on the smallest bucket it is about a sixth of the entry.
 
 ### 8.2 Per account
 
 | Limit | Today | New |
 |---|---|---|
-| Retained bytes | 512 MiB (sealed text only) | **1.5 GiB** (`SeenHeadsMaxStoredBytes = 1536 << 20`), §8.1 measure |
+| Retained bytes | 512 MiB (sealed text only) | **512 MiB** (`SeenHeadsMaxStoredBytes = 512 << 20`), §8.1 measure (sealed plus receipt) |
 | Sealed entry | 2 MiB (base64) | Unchanged |
 | Entries per log | 1,024 (the client rolls over at 512) | Unchanged |
 | Live pins / device rows | 64 / 256 | Unchanged |
 
 An administrator can **lower** one account's limit (`seen_head_accounts.limit_bytes`, NULL
-for the default), but never raise it above 1.5 GiB, which is what the capsule-free stream and
-the scratch space are sized for.
+for the default), but never raise it above 512 MiB.
+
+**Sizing rule.** 512 MiB is the launch quota for KyDrive's launch caps (256 vaults per
+account, 4,096 evidence items per vault, 5,632 per account), where two full logs take
+468,163,536 bytes, 87% of it (§1). It is not sized for any larger cap set. A rise in any
+KyDrive cap needs, before KyDrive ships it: a new joint calculation of the two-full-log worst
+case, agreed by KyDrive and KyIdentity; and an approved change to KyIdentity's quota, its
+budgets (§8.3, Q2) and the scratch space and backup window that carry them (§5.1, Q8).
+`docs/SEEN-HEADS.md` records the caps the quota was sized for, beside the constant.
 
 ### 8.3 Instance and org levels
 
@@ -1303,7 +1510,7 @@ Requests are bounded today; bytes are not.
 | Write | burst 60, 2/s (`seen_heads_write`) | burst 30, 2/s (`seen_heads_user_write:`) |
 | Read | burst 120, 4/s (`seen_heads_read`) | burst 60, 2/s (`seen_heads_user_read:`) |
 
-At 2 appends a second of 2 MiB each, one account can write 4 MiB/s: 1.5 GiB in under seven
+At 2 appends a second of 2 MiB each, one account can write 4 MiB/s: 512 MiB in about two
 minutes, then churn (roll logs, compact, write again), costing database writes, WAL and
 backup volume indefinitely.
 
@@ -1439,7 +1646,7 @@ shows the same as "Device record: rate". It never shows contents. Reading it wri
   instance past the soft limit, where only accounts above the floor are held, and the reserve
   keeps small accounts writing. Abusive accounts are found by the admin view's per-account
   bytes. Remedies: disable the account, lower its limit or rate, or reset its record.
-  **While the rate is in `observe` mode it bounds nothing.** The bounds are then the 1.5 GiB
+  **While the rate is in `observe` mode it bounds nothing.** The bounds are then the 512 MiB
   account limit and the org and instance levels. An account whose would-refuse bytes in one
   day exceed 4× its refill raises the warning alert `seen_heads_rate_observed` (keyed by the
   opaque account ID), so heavy churn is visible before enforcement exists.
@@ -1495,7 +1702,7 @@ The repository then bumps to the release that carries 1 to 4.
    - add `org_budget` to the org's settings (multi-tenant).
 
    `TestShippedMigrationsUnchanged` gets the two new lines after it merges.
-2. **Constants:** `SeenHeadsMaxStoredBytes` becomes 1.5 GiB on the new measure.
+2. **Constants:** `SeenHeadsMaxStoredBytes` stays 512 MiB, now on the §8.1 measure.
 3. **The first backup after upgrade** writes a stream. Capsules sealed before it hold their
    entries inside the snapshot, and still restore as before: step 3 of §6.1 sees no
    reference. A pre-stream capsule counts as a complete restore point when KyRecovery holds
@@ -1516,10 +1723,13 @@ The repository then bumps to the release that carries 1 to 4.
       restore and the drill, the restore floor and the generation cap, budgets, the byte rate
       in `observe` mode, S1, the marker, and the `KyDrive-Seen-Generation-Floor` header. The
       discard gate is **closed** (`SeenHeadsDiscardMinKyDrive = ""`), so `-discard-seen-heads`
-      refuses in every install. The quota rise ships here, with the stream, never before it:
-      a 1.5 GiB account without the stream would break the capsule.
+      refuses in every install. The quota stays 512 MiB; only its measure changes (§8.1).
+      Any later rise follows §8.2's sizing rule and ships with the stream, never before it.
    3. **Operators** configure an off-host S3 stream destination wherever KyRecovery is paired
-      (§4.4), and confirm A6 and A7.
+      (§4.4). **Hosted:** release A reaches production cells only once §4.6's hosted gate
+      is met: A6 and A7 recorded, and the whole-cell PITR drill and capsule-retention drill
+      passed on staging. Each cell then reports `unverified` until its own confirmation
+      record is written (§5.3).
    4. **KyDrive** ships K1 to K8. K7's conformance scenarios and `TestSuiteCatchesMissingChecks`
       pass in CI for `pkg/vaultclient` and the web client, in one tagged KyDrive release.
    5. **KyDrive deployed:** hosted cells run that release, and self-hosted release notes name
@@ -1553,9 +1763,9 @@ the matching web (#315) and `vaulttest` changes.
 | Where | Change |
 |---|---|
 | ky-primitives | §9, items 1 to 4 |
-| ky-kubernetes `HOSTED-BACKUPS.md` §6 | KyIdentity's restore-hold writes the seen-heads restore marker and raises the generation from the restore floor (§7.2, §7.4, A3). The floor file sits on the cell's backup volume, which a PITR does not roll back. Staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR` only when the file is lost |
-| ky-kubernetes `HOSTED-BACKUPS.md` §1 | Record A6: pgBackRest's repository is off the cell, and its staleness alert exists, because §5.3's `pitr` mode relies on it |
-| KyRecovery | Nothing for this design, given A7. Deposit groups are Q6's later option (§4.4) |
+| ky-kubernetes `HOSTED-BACKUPS.md` §6 | KyIdentity's restore-hold writes the seen-heads restore marker and raises the generation from the restore floor (§7.2, §7.4, A3). The floor file sits on the cell's backup volume, which a PITR does not roll back. Staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR` (`record:<path>` or `<n>`, §7.4) only when the file is lost |
+| ky-kubernetes `HOSTED-BACKUPS.md` §1 | Record A6: pgBackRest's repository is off the cell, and its staleness alert exists, because §5.3's `pitr` mode relies on it. Run the whole-cell PITR drill of §4.6 per cell. Both gate hosted rollout |
+| KyRecovery | Record A7: deposit retention by age, at least twice the restore-point window. It gates hosted rollout. Deposit groups are Q6's later option (§4.4) |
 | ky-kubernetes #114 | Nothing for this design (A4, Q1) |
 
 ## 12. Tests and verification
@@ -1573,8 +1783,9 @@ Store (`internal/store`, both backends):
   `|`-delimited text (a user ID containing `|`) give different digests.
 - `TestSeenHeadsOneByteMeasure`: the account quota, the floor, the budgets, `stored_bytes`
   and the byte rate all equal the sum of sealed and receipt text lengths.
-- `TestSeenHeadsQuota1_5GiB`: an append that reaches exactly 1.5 GiB passes, one byte more
-  is refused, a rollover that compacts below the quota passes, and a lowered account limit
+- `TestSeenHeadsQuota512MiB`: an append that reaches exactly 512 MiB (536,870,912 bytes on
+  the §8.1 measure) passes, one byte more is refused; two full logs of 455,412-byte entries
+  (468,163,536 bytes, KyDrive's launch-cap worst case) fit, a rollover that compacts below the quota passes, and a lowered account limit
   applies.
 - `TestSeenHeadsBudgetLevels`: warning and critical alerts; checks are post-append (an
   append whose own compaction keeps the total under a level passes); the soft limit refuses
@@ -1610,24 +1821,52 @@ Store (`internal/store`, both backends):
   records its floor `G`. Then restore the **older** B. Every device's `G` is strictly below
   B's new generation, every device's next open passes §7.5 step 2 (no generation refusal), and
   the floor file reads at least `N_B + Δ`. Run three ways: with the floor file;
-  with it deleted and `-generation-floor <the mailed floor>`; and with it deleted,
-  `-generation-floor clock`, and the restoring clock set 5 hours behind the first host's.
+  with it deleted and `-floor-record <the newest mail>`; and with it deleted,
+  `-floor-record <the newest mail> -generation-floor clock`, the host that restored A running
+  5 hours ahead of true time, and the restoring host on true time with a matching
+  `-reference-utc`.
 - `TestRestoreGenerationOrderProperty`: random sequences of up to 20 restores of randomly
   chosen earlier snapshots, with random rotations, resets and new records between them, over
   one floor file. After each restore, the new generation is above every generation any
-  earlier copy served. Also with the file deleted at a random point and the clock fallback,
-  provided no restore was accepted past the guard.
+  earlier copy served. Also with the file deleted at a random point and the clock fallback
+  given the newest record, whenever `restore` admits it; and checking that it refuses the
+  fallback exactly when the newest record is unanchored.
 - `TestRestoreFloorFailsSafe`: with the floor file absent, unreadable or of another format,
-  `restore` stops before reading shares and names the three ways forward; the hosted
-  restore-hold stays held; a floor more than 36 h ahead of the clock stops without
-  `-generation-floor <n>`; `N + Δ > 2^53 − 1` stops; the floor file is raised and fsynced
-  before `restored.json` is written; it never decreases.
+  `restore` stops before reading shares and names the ways forward in §7.2's order; the hosted
+  restore-hold stays held until `record:<path>` or `<n>` is set, and refuses `clock`; a floor
+  more than 36 h ahead of the clock stops under the standard guard without
+  `-generation-floor <n>`, and accepting it writes `anchored: false`; `N + Δ > 2^53 − 1`
+  stops; the floor file is raised and fsynced before `restored.json` is written; it never
+  decreases.
+- `TestRestoreClockFallbackCompletes`: back up and restore once (anchored; its mail is the
+  record), rotate, then **delete the floor file**. Restore with `-floor-record <that mail>
+  -generation-floor clock`, a synchronised clock (fake `adjtimex`, `maxerror` 30 min) and
+  `-reference-utc` 20 minutes off `W`. The restore **completes**: the fallback guard passes,
+  `N = W + 2S + 1` exactly, the standard guard is not applied, the floor file holds `N + Δ`,
+  and the audit and new mail say `floorSource: clock`, `anchored: no`. Every generation the
+  earlier copy served is below `N`, and a device holding the highest of them opens. The same
+  with a restore after the record whose mail was dropped (anchored, its host 5 hours ahead)
+  also lands above it. Repeated with no record, `-accept-generation-refusal-risk` and the
+  typed phrase: it completes with `floorSource: clock_unrecorded`, `riskAccepted: true`.
+- `TestRestoreClockFallbackRefusals`: the fallback guard and the record rules still stop bad
+  values, each before reading shares and naming the failed check. A kernel clock reported
+  unsynchronised, or with `maxerror` over 1 h; a `-reference-utc` 3 hours off `W`; a snapshot
+  whose `G_snap` is at or above `W + 2S` (its lineage began with a fallback 10 minutes earlier);
+  a record whose floor is at or above `W + 2S`; a record saying `anchored: no`; a record whose
+  `written_at` is 3 hours from its `Received:` date; a record for another issuer; no record
+  without `-accept-generation-refusal-risk`; and the flag with a mistyped phrase. A second
+  clock fallback straight after a first is refused, because the first's record is unanchored.
+  A restore from the floor file 6 hours after a fallback stops under the standard guard with
+  the "clock fallback" line; 13 hours after, it passes and is anchored.
 - `TestSeenHeadsGenerationCap`: a rotation or reset that would pass base + `Δ` is
   `409 generation_limit`; the `seen_heads_key_change` bucket holds 20 a day.
 - `TestSeenHeadsGenerationBehindAlert`: a read whose `KyDrive-Seen-Generation-Floor` exceeds
   the served generation counts the metric and raises `seen_heads_generation_behind` with no
-  per-account label; `seen-heads-raise-generation` raises every account, the base and the
-  floor file, refuses a value at or below the base, and is audited.
+  per-account label, is mailed at once, and names `--to <highest reported G + 1>`, ignoring a
+  report above `MAX − Δ − 1`; `seen-heads-raise-generation` raises every account, the base and
+  the floor file, mails a floor record with `floor_source: raise` and the right `anchored`,
+  takes effect on a second replica without a restart, refuses a value at or below the base,
+  and is audited. After it, a device that refused opens on its next read with no re-check.
 - `TestRestoredRecordAnswersPinsPastT` (§7.6 case 1): after a restore to T, a GET from a pin
   in a log created after T is `404`, and from a pin past the head in an existing log is an
   empty page.
@@ -1636,7 +1875,8 @@ Store (`internal/store`, both backends):
   pinned log, the next append must start the next log index and passes at the hard limit,
   and a replayed pin is still refused.
 - `TestRestoreMarkerOnEveryPath`: capsule restore and the restore-hold start write it, with
-  the generation, floor and floor source, and GET returns it.
+  the generation, floor and floor source, and GET returns it. The audit carries `anchored`
+  and `clockChecked`, and the mail carries a floor record block that `-floor-record` parses.
 
 Backup and restore (`internal/backup`, `cmd/kyidentity`):
 
@@ -1657,7 +1897,7 @@ Backup and restore (`internal/backup`, `cmd/kyidentity`):
   MinIO, plus a local directory. Then **delete the data directory, the backup directory and
   the floor file**, and start from a fresh scratch root as a new host. Restore with only the
   capsule fetched from the fake KyRecovery, the digest from its receipt, the chunks from
-  MinIO, the shares and `-generation-floor <the mailed floor>`. The record is byte-identical
+  MinIO, the shares and `-floor-record <the mailed record>`. The record is byte-identical
   row for row, §6.2 passes, and the server starts. The same with the MinIO copy of one chunk
   deleted stops the restore and names that chunk.
 - `TestOffHostReadBack`: a chunk whose S3 `GET` of the returned version differs (a fault
@@ -1672,6 +1912,14 @@ Backup and restore (`internal/backup`, `cmd/kyidentity`):
   the environment variable refuses `warn`. KyRecovery without S3 gives
   `no_offhost_destination`. `pitr` is refused outside the hosted build, and under it a bridge
   failure warns and never fails the run.
+- `TestHostedPitrGate` (hosted build): with no confirmation record, `pitr` is not active.
+  Status, the Backup page, the audit and the gauge say `unverified` and name what is
+  missing; `seen_heads_hosted_unverified` is critical and mailed to staff; no response, page
+  or log line says the cell's PITR holds the record. `seen-heads-hosted-confirm` refuses a
+  missing item, an A7 retention under twice the window, a drill dated in the future and a
+  drill on another cell, and is audited. With a valid record, `pitr` is active, the bridge
+  text carries the date and the alert resolves. A drill 101 days old, or a window raised above
+  half the recorded retention, sends the cell back to `unverified` and reopens the alert.
 - `TestDrillDemotesALostOffHostCopy`: deleting a chunk's S3 object makes the next drill fail,
   demotes the point, moves `lastRestorePointAt` back and re-applies the policy.
 - `TestDiscardGate`: with `SeenHeadsDiscardMinKyDrive` empty, `restore -discard-seen-heads`
@@ -1723,7 +1971,7 @@ End to end, and recorded as dated evidence:
 
 | # | Question | Recommended answer |
 |---|---|---|
-| Q1 | On hosted cells, pgBackRest already backs up the seen-heads rows, and D12 says hosted capsules hold keys only. Should the hosted stream exist at all? | **Bridge only, with a named owner, an end condition and an off-switch.** **Owner role:** the maintainer of KyIdentity's backup adapter (`internal/backup`). The owner names the person at approval, and a tracking issue carries the role. **What it is:** the stream is written to the cell's local backup volume while KyIdentity's hosted capsule still carries the database. It is never off-host and never a restore point (§4.4), and the policy runs in `pitr` mode, leaning on pgBackRest (A2, A6). **End condition:** the keys-only hosted capsule (D12 §4) is deployed to every hosted cell, **and** a whole-cell PITR drill has restored a cell whose seen-heads rows pass §6.2 and whose generations rose above the floor. **Off-switch:** `KYIDENTITY_SEEN_HEADS_STREAM=off`, hosted build only. With it, the capsule still carries `seen_head_entries` empty, and the reference says `state: missing, reason: hosted_pitr`. The switch is set on every cell in the release that ships the keys-only capsule, and the bridge code is deleted one release later. Do not add KyIdentity to #114 for this (A4) |
+| Q1 | On hosted cells, pgBackRest is meant to back up the seen-heads rows off the cell (A6, unconfirmed), and D12 says hosted capsules hold keys only. Should the hosted stream exist at all? | **Bridge only, with a named owner, an end condition and an off-switch.** **Owner role:** the maintainer of KyIdentity's backup adapter (`internal/backup`). The owner names the person at approval, and a tracking issue carries the role. **What it is:** the stream is written to the cell's local backup volume while KyIdentity's hosted capsule still carries the database. It is never off-host and never a restore point (§4.4), and the policy runs in `pitr` mode, leaning on pgBackRest (A2, A6). **Gate:** hosted rollout and an active `pitr` both wait on A6 and A7 being recorded and on a whole-cell PITR drill and a capsule-retention drill passing (§4.6). Until a cell has a valid confirmation record, it reports its seen-heads backup as `unverified` with a critical alert, and nothing says the off-host guarantee holds (§5.3). **End condition:** the keys-only hosted capsule (D12 §4) is deployed to every hosted cell, **and** a whole-cell PITR drill has restored a cell whose seen-heads rows pass §6.2 and whose generations rose above the floor. **Off-switch:** `KYIDENTITY_SEEN_HEADS_STREAM=off`, hosted build only. With it, the capsule still carries `seen_head_entries` empty, and the reference says `state: missing, reason: hosted_pitr`. The switch is set on every cell in the release that ships the keys-only capsule, and the bridge code is deleted one release later. Do not add KyIdentity to #114 for this (A4) |
 | Q2 | The instance budget defaults | **Provisional placeholders until telemetry exists, then set from measurement.** Placeholders: 8 GiB self-hosted, 16 GiB per hosted cell, reserve 10%, floor 128 MiB, alerts at 70% and 85%. They are enforced from release A, because an unbounded instance can fail its own backups, but every status page and `docs/SEEN-HEADS.md` labels them "provisional". No one may change them for any reason except a measured one. The plan: §8.5's gauges weekly on staging and for the first 30 days hosted (accounts with a record, p50/p95/p99/max retained bytes, weekly growth). Then set each cell's budget to twice the projected 90-day usage, never below what its scratch space and backup window can carry (Q8), and record the figures, dated, in `docs/SEEN-HEADS.md`. That record ends "provisional" |
 | Q3 | Org caps, and should seen-heads bytes count in the org storage pool? | **Configurable per org, in absolute bytes; not in the pool; the cost is reported to staff.** Staff set a cap per org. New orgs take `KYIDENTITY_SEEN_HEADS_ORG_BUDGET_DEFAULT`, 2 GiB, provisional until Q2's measurement sets it. Drive files must not close every vault in the org, so the pool does not enforce seen-heads bytes. The staff org view and staff usage export show, per org, retained bytes, 30-day churn, and backup bytes attributable to the org (retained bytes times the stream copies kept), beside the pool and labelled "not in pool" (§8.5). So the cost is visible for billing even though it is not charged to the pool |
 | Q4 | A restore whose stream is lost: block it, or allow it? | **Refuse. Discard stays unavailable, by a code-level gate, until KyDrive proves recovery.** The gate opens only when a KyIdentity release compiles in the minimum KyDrive release carrying K1 to K4 and K7 with passing conformance tests, **and** the operator attests `KYIDENTITY_SEEN_HEADS_DISCARD_KYDRIVE` at or above it (§6.3). Until then, the ways forward are the stream or an older complete (off-host) restore point. After that, a discard needs §6.3's confirmation and is audited |
@@ -1769,7 +2017,9 @@ End to end, and recorded as dated evidence:
   KyIdentity's unsigned claim (Q7). These are new: once the code-level gate is open (§6.3),
   an operator can discard the record (confirmed, audited and visible to every device, §7.6);
   KyIdentity trusts the operator's attestation of the deployed KyDrive release; after losing
-  the host, the clock fallback for the generation is sound only within §7.2's clock bound;
+  the host, the clock fallback for the generation is sound only within §7.2's clock bound,
+  and, without a floor record, only if every earlier restore was anchored (an accepted risk
+  whose failure is a refusal);
   a dishonest KyIdentity can claim a
   discard, which makes pinned devices refuse and unpinned ones show reduced assurance, never
   silent acceptance; and on hosted cells, while Q1's bridge runs, the stream lives on the
