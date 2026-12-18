@@ -90,14 +90,24 @@ How the record key is set and changed:
   pinned. In one transaction, the reset:
   - pins `new_key` at a raised generation, so the record is **never unpinned** and
     nothing signed before applies;
-  - deletes every device pin and counter, whoever made them, and compacts;
+  - deletes every device pin and counter, whoever made them;
+  - compacts **every** log and keeps its row, as a discard does (backup-stream spec §7.3):
+    no log index is reused, a device pinned in any log gets `410`, and the retained bytes
+    drop to 0;
   - revokes every KyDrive access and refresh token of the account, deletes its pending
     KyDrive authorization codes, denies approved device codes, and queues KyDrive
     back-channel logout.
 
   A stolen token therefore dies with the reset. The owner signs in to KyDrive again, and
   the next append, signed by the new key, must start a new log (`continuity: none` in
-  the spec). Reset is audited as `keyring.seen_heads_key_reset` with opaque IDs only: the
+  the spec): sequence 1 of log `head.log_index + 1`, with `If-Match` on the old head. A
+  device with no pin learns that head and the key from the `410` body (below).
+
+  `new_key` may be the pinned key itself. That is the **record reset**: the owner keeps
+  their vault key and starts the record afresh, for example when KyDrive's lifetime
+  cancellation-evidence cap for the account is reached (kydrive-server
+  `docs/VAULT-INTEGRATION.md`, "Record caps"). The generation still rises, so nothing
+  signed before the reset verifies, and every log is still compacted. Reset is audited as `keyring.seen_heads_key_reset` with opaque IDs only: the
   account as actor and target, and no IP, user agent or username, in the stored row or
   the console copy. Reset has no screen yet; a KyIdentity page that holds the owner's
   vault key calls it.
@@ -132,7 +142,7 @@ names the exact head, so it can't be replayed.
 ## Routes
 
 - **`GET /api/v1/drive/seen-heads?log=<i>&after=<seq>`** returns `{log_index, log,
-  entries, more, head, record_key}`. It changes nothing.
+  entries, more, head, record_key, restore}`. It changes nothing.
   - `entries` holds up to 64 entries of log *i* after `seq`. A page also stops before
     8 MiB, but always holds at least one entry. Each entry is `{link: {sequence,
     previous, record}, sealed, receipt_signature}`.
@@ -140,8 +150,16 @@ names the exact head, so it can't be replayed.
   - `head` is the account's newest entry, `{log_index, log, sequence, hash}`, or `null`.
   - `record_key` is `{fingerprint, generation, new_log_required}`. The fingerprint is
     `""` when no key is pinned.
+  - `restore` is the restore marker (backup-stream spec §7.4). It is always `null` until
+    that marker is built.
   - A compacted log answers `410 seen_heads_gap`, and a missing one `404 log_not_found`.
-    A device with a pin refuses on either. A device with no pin restarts at the head's log.
+    When the record has a head, the body carries `head`, `record_key` and `restore`
+    exactly as a `200` would, beside `error`, and no `entries` (S1 of the backup-stream
+    spec, §7.3). A device with a pin refuses on either. A device with no pin restarts at
+    the head's log; if that log itself answers `410` or `404`, `new_log_required` is
+    true and the fingerprint is of a key the device holds, the record was reset (or,
+    later, discarded) and the device starts the next log (§7.5). Anything else is a gap,
+    which it refuses.
 - **`PUT /api/v1/drive/seen-heads`** appends one entry.
   - The body is `{log_index, link, sealed, signature, record_key?}`, with `If-Match: <head
     hash>`. An empty record uses 64 zeros; a missing `If-Match` is `428`.

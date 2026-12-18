@@ -326,6 +326,21 @@ func (h *seenHeadsHandler) get(w http.ResponseWriter, r *http.Request, req seenH
 		return
 	}
 	page, err := req.org.SeenHeadsRead(req.caller, logIndex, after, req.now)
+	gap, missing := errors.Is(err, store.ErrSeenHeadsGap), errors.Is(err, store.ErrSeenHeadsNoLog)
+	if (gap || missing) && page.Head != nil {
+		// S1 (backup-stream spec §7.3): the head, the key and the marker as a 200 has them, and
+		// no entries, so a device with no pin can tell a reset or discard from a gap.
+		status, code, text := http.StatusGone, "seen_heads_gap", "These entries were compacted."
+		if missing {
+			status, code, text = http.StatusNotFound, "log_not_found", ""
+		}
+		body := map[string]any{"error": code, "head": page.Head, "record_key": page.RecordKey, "restore": page.Restore}
+		if text != "" {
+			body["error_description"] = text
+		}
+		writeJSON(w, status, body)
+		return
+	}
 	if err != nil {
 		seenHeadsFail(w, err)
 		return
