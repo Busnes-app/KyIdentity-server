@@ -1,7 +1,7 @@
 # Seen-heads backup stream and budgets
 
-Status: design, revision 7, 18 Dec 2026. The owner approved Q1 to Q9 on 18 Dec (§13), and no
-questions remain open. Revision 7 is for review. Nothing is built. It follows the owner's
+Status: design, revision 8, 18 Dec 2026. The owner approved Q1 to Q9 on 18 Dec (§13), and no
+questions remain open. Revision 8 is for review. Nothing is built. It follows the owner's
 decision of 18 Dec, **"Own backup stream"**:
 
 - Seen-heads entries are backed up in their own chunked stream, outside the 256 MiB
@@ -9,6 +9,22 @@ decision of 18 Dec, **"Own backup stream"**:
 - There is an instance-wide seen-heads budget.
 - Rollback protection survives a restore. A restore never quietly hands devices a
   seen-heads log older than one they have pinned.
+
+## Changes in revision 8
+
+A narrow round limited to one item. Nothing else changed.
+
+1. **Cancellation-reserve claims are never refused by a budget (§8.2, §8.3, §8.6, §8.7, §12,
+   Trust boundary).** KyIdentity #475 adds the cancellation reserve: an append signed with
+   the tier `evidence` or `hold` may go past the account's retained-bytes limit, up to a fixed
+   ceiling per tier. Revision 7's budgets did not mention these claims, so the org budget, the
+   instance budget or an enforced byte rate could refuse one. A refused claim leaves KyDrive's
+   cancellation evidence out of the shared record, which is the case #475 exists to close. Now
+   an append that claims a tier is never refused by the org budget, the instance budget or the
+   byte rate. Each budget keeps a protected reserve for these claims, and only the per-account
+   tier ceilings bound them. `TestSeenHeadsReserveClaimsPassEveryBudget` is added. This
+   revision depends on #475, which defines the tiers, their ceilings and the signed `reserve`
+   field.
 
 ## Changes in revision 7
 
@@ -204,6 +220,10 @@ A narrow round limited to four items. Nothing else changed.
 - KyDrive's client on master, `0d3778e` (#316):
   [`pkg/vaultclient/seen.go`](https://github.com/Busnes-app/kydrive-server/blob/0d3778eda4d4456823655074ae170d199b235878/pkg/vaultclient/seen.go)
   and the conformance device `pkg/vaultclient/vaulttest/device.go`.
+- KyIdentity #475, the cancellation reserve: the signed `reserve` field on an append, the
+  `evidence` and `hold` tiers and their ceilings (`SeenHeadsCancelReserve`,
+  `SeenHeadsHoldReserve`), and the reserve section of `docs/SEEN-HEADS.md`. §8.2, §8.3 and
+  §8.7 depend on it.
 - KyIdentity's backup adapter, `internal/backup/AGENTS.md`, and the operator runbook
   [`docs/RESTORE.md`](../../RESTORE.md).
 - ky-primitives v0.14.0: `capsule` (`docs/CAPSULE.md`), `recoveryclient` and `s3`
@@ -1739,6 +1759,17 @@ reset and compacting rollovers still pass. The §6.2 structural check at backup,
 drill time compares each account with the 512 MiB maximum, never with the lowered limit. So
 a lowered limit never makes a stream `inconsistent`, fails a run or stops a restore.
 
+**The cancellation reserve (KyIdentity #475).** An append that claims a reserve tier
+(`evidence` or `hold`, signed by the record key) may go past the account's limit up to that
+tier's ceiling: 512 MiB plus 4 MiB for `evidence`, and plus 4 MiB + 16 KiB more for `hold`,
+about 8.02 MiB in all. These **per-account tier ceilings are the only limits that bound a
+claim.** They are fixed numbers counted from the 512 MiB maximum, so a lowered account limit
+does not refuse a claim either. The org budget, the instance budget and the byte rate never
+refuse one (§8.3, §8.7). A claim still needs an exact `If-Match`, and the entry size and log
+length limits still apply. On §8.1's measure the hold tier's 8 KiB margin per entry covers
+that entry's receipt. KyDrive's sizing of the evidence tier (nine entries at its largest
+buckets) must be checked again on §8.1's measure before release A.
+
 **Sizing rule.** 512 MiB is the launch quota for KyDrive's launch caps (256 vaults per
 account, 4,096 evidence items per vault, 5,632 per account), where two full logs take
 468,163,536 bytes, 87% of it (§1). It is not sized for any larger cap set. A rise in any
@@ -1758,7 +1789,7 @@ floor, 128 MiB: two full logs at the 256-vault bucket are about 94 MB (§1).
 | Critical | ≥ 85% of `B` | The same alert, critical, mailed at once |
 | Soft limit | An append would take usage above `B` | Growth refused for an account whose retained bytes after the append exceed `F` |
 | Reserve | Between `B` and `B + R` | Only accounts at or below `F` grow. This is the headroom kept for small accounts |
-| Hard limit | An append would take usage above `B + R` | Growth refused for every account, **except recovery writes** |
+| Hard limit | An append would take usage above `B + R` | Growth refused for every account, **except recovery writes and cancellation-reserve claims** |
 | Org (multi-tenant) | An append would take the org above its cap `C`, or `C` + 10% | As soft limit and hard limit, scoped to the org |
 
 **Every check is post-append.** The append transaction computes the account's, the org's and
@@ -1770,6 +1801,15 @@ the pre-append total.
 - **Growth** means the account's retained bytes after the append and its compaction exceed
   those before it. Pins, unlinks, rotation, reset and a compacting rollover are never refused
   for budget.
+- **Cancellation-reserve claims are never refused by the org budget, the instance budget or
+  the byte rate.** An append that claims a tier (`evidence` or `hold`, §8.2, KyIdentity #475)
+  passes the soft limit, the reserve `R`, the hard limit and the org cap and its 10%, at
+  every level. Put another way, each budget keeps a protected reserve for these claims, apart
+  from `R` (which is headroom for small accounts, not for claims). Only the per-account tier
+  ceilings bound them, so claims add at most about 8.02 MiB per account past any budget, at
+  peak. The bytes a claim adds count in usage like any other bytes, so they can bring a level
+  closer for ordinary appends. A claim's only refusal for size is `409 seen_heads_full` with
+  `scope: account`, at its tier's ceiling.
 - **Recovery writes** are never refused for budget at any level: the first entry of a new log
   while `new_log_required` is true (after a reset or a discard, §7.5 step 6). Each needs a
   step-up reset or an operator discard first, and writes at most one entry, so they cannot be
@@ -1839,7 +1879,8 @@ free scratch space (§5.1) and warns when the next backup would not fit.
 ### 8.6 What a refused append means for KyDrive
 
 The refusal stays `409 seen_heads_full`, with a new field `scope`: `account`, `org` or
-`instance`. Nothing else in the body says how full anything is.
+`instance`. Nothing else in the body says how full anything is. An append that claims a
+cancellation-reserve tier gets only `scope: account`, at its tier's ceiling (§8.3).
 
 - **The vault is held, not corrupted.** The append transaction rolls back whole. The chain,
   head, pins and counters are as they were. The device's write intent stays stored (KyDrive
@@ -1938,7 +1979,14 @@ the append transaction's statement (the `store.Rates` pattern of `RateLimitWithW
 - a retry after a lost response re-reads first (KyDrive §4.4). If the first attempt
   committed, nothing new is written or charged. If the retry appends a new entry, that entry
   is charged;
-- with replicas the bucket is a `rate_limits` row, shared, as every per-account limit is.
+- with replicas the bucket is a `rate_limits` row, shared, as every per-account limit is;
+- **an append that claims a cancellation-reserve tier (§8.2, KyIdentity #475) is never refused
+  by the byte rate**, in either mode, at the account or the org bucket. It neither waits for
+  nor spends the byte buckets, it is never a would-refuse append in `observe`, and it is never
+  answered with the byte-rate `429`. It still counts in `seen_heads_daily` bytes and appends
+  and in the metrics as a committed append. Only the per-account tier ceilings bound it. The
+  request buckets above still apply, because they bound retries, and KyDrive retries after
+  their `Retry-After`.
 
 **When the rate is hit (`enforce`).** The answer is:
 
@@ -2012,6 +2060,12 @@ shows the same as "Device record: rate". It never shows contents. Reading it wri
   is the last bound and the 70% and 85% alerts are the warning.
 - **Pins** cannot add bytes. They can hold old logs alive, but only within the account's
   limit.
+- **Cancellation-reserve claims** pass every budget and the byte rate (§8.3), so a device
+  holding the record key can add about 8.02 MiB per account past them, at peak. KyIdentity
+  cannot read what a claim holds, so it cannot tell a real cancellation from other content.
+  The ceilings bound peak retained bytes, not spending over time. The compensating control is
+  on the client: KyDrive's floor rules (kydrive-server #315) refuse any later entry that drops
+  earlier evidence or clears or moves a hold, so devices that follow the protocol fail closed.
 
 ## 9. Changes in ky-primitives
 
@@ -2174,6 +2228,16 @@ Store (`internal/store`, both backends):
   only accounts above the floor; the reserve admits accounts at or below the floor; the hard
   limit refuses all growth; a recovery write passes at every level; pins, unlinks, reset and
   compacting rollovers pass at every level; `scope` is right.
+- `TestSeenHeadsReserveClaimsPassEveryBudget` (multi-tenant, with a single-tenant variant
+  without the org level): with the account limit, the org cap and its 10%, the instance hard
+  limit and both byte-rate buckets in `enforce` mode all at their refusal thresholds, an
+  ordinary append is refused at each level in turn (`409` with each `scope`, and the
+  byte-rate `429`). A full-record cancellation's reserve append, an `evidence` claim and then
+  a `hold` claim, still commits, and a second device's read of the shared record then
+  returns it at the head. Neither claim spends the byte buckets or counts as would-refuse,
+  and both count in `seen_heads_daily`. At each tier's ceiling a further claim is `409` with
+  `scope: account`, and nothing commits. The same holds in `observe` mode, where the ordinary
+  append is a would-refuse append and the claims are not.
 - `TestSeenHeadsBudgetOverride`: raising `B` takes effect on every replica without a
   restart, needs step-up and is audited.
 - `TestSeenHeadsOrgBudget` (multi-tenant): one org at its cap does not affect another; new
@@ -2491,6 +2555,13 @@ numbers Q1 to Q9 stay, because the sections above cite them.
   Metrics carry no per-account label. The admin view shows per-account bytes, logs kept, pin
   age and rate status, never contents. A device's reported generation floor feeds only an
   instance-wide count and alert.
+- **Cancellation-reserve claims** (KyIdentity #475) are never refused by the org budget, the
+  instance budget or the byte rate (§8.3, §8.7). Only the per-account tier ceilings bound
+  them, at about 8.02 MiB per account past the limit, at peak. KyIdentity cannot decrypt an
+  entry, so a device holding the record key can put any validly sealed content under either
+  tier. KyDrive's floor rules (kydrive-server #315) are the compensating control: they refuse
+  any later entry that drops earlier evidence or clears or moves a hold, so devices that
+  follow the protocol fail closed.
 - **The generation** is KyIdentity's own control against replayed writes. It gives devices
   no assurance, and devices treat it as none (§7.2, §7.5). Its monotonicity across restores
   rests on the restore floor file, which lives on the host outside every backup, or, after
