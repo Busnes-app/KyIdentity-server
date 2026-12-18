@@ -211,6 +211,7 @@ type SeenKey struct {
 
 // SeenPage answers a GET: up to SeenHeadsPageEntries entries after the requested
 // sequence of one log, that log's ID, the account head (nil with no entries) and the key.
+// Restore is the restore marker (backup-stream spec §7.4), always null until it is built.
 type SeenPage struct {
 	LogIndex  int64       `json:"log_index"`
 	Log       string      `json:"log"`
@@ -218,6 +219,7 @@ type SeenPage struct {
 	More      bool        `json:"more"`
 	Head      *SeenHead   `json:"head"`
 	RecordKey SeenKey     `json:"record_key"`
+	Restore   any         `json:"restore"`
 	// Reserve lists the cancellation reserve tiers this server takes (SeenReserveTiers).
 	// KyDrive opens no encrypted workspace against a server whose reads lack it.
 	Reserve []SeenReserve `json:"reserve"`
@@ -311,7 +313,9 @@ func seenHeadTx(tx *sql.Tx, user string) (*SeenHead, error) {
 }
 
 // SeenHeadsRead returns one page of log logIndex after sequence after. It changes
-// nothing. A compacted log is ErrSeenHeadsGap and a missing one ErrSeenHeadsNoLog.
+// nothing. A compacted log is ErrSeenHeadsGap and a missing one ErrSeenHeadsNoLog; the
+// page still carries the head and the key then (S1), so a device with no pin can tell a
+// reset from a gap.
 func (o *OrgStore) SeenHeadsRead(c SeenCaller, logIndex, after int64, now time.Time) (SeenPage, error) {
 	page := SeenPage{LogIndex: logIndex, Entries: []SeenEntry{}, Reserve: SeenReserveTiers}
 	if logIndex < 0 || after < 0 {
@@ -643,7 +647,8 @@ func (o *OrgStore) SeenHeadsRotate(c SeenCaller, newKey []byte, verify, newVerif
 //     factor (TOTP, KyAuth push or a passkey), never a password or recovery code alone;
 //   - pins newKey at a raised generation, so the record is never unpinned and nothing
 //     signed before applies;
-//   - deletes every device pin and counter, whoever made them, and compacts;
+//   - deletes every device pin and counter, whoever made them, and compacts every log,
+//     keeping its row, so the next append starts the next log index;
 //   - revokes every KyDrive access and refresh token of the account, deletes its pending
 //     KyDrive codes and denies approved device codes, and queues KyDrive back-channel
 //     logout, so a stolen token dies with the reset. The owner signs in to KyDrive again.
@@ -684,7 +689,14 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKe
 		if err := revokeSeenHeadsClientTx(tx, p.UserID, now); err != nil {
 			return err
 		}
-		return compactSeenHeadsTx(tx, p.UserID, now)
+		// Every log is compacted and its row kept (backup-stream spec §7.3, as a discard): no
+		// log index is reused, a device pinned in any log gets 410, and a device with no pin
+		// reads the 410's head and key and starts the next log (§7.5 step 6).
+		if _, err := tx.Exec(`DELETE FROM seen_head_entries WHERE user_id=?`, p.UserID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE seen_head_logs SET compacted=TRUE,stored_bytes=0 WHERE user_id=?`, p.UserID)
+		return err
 	})
 }
 

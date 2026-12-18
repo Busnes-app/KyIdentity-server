@@ -493,3 +493,89 @@ func TestSeenHeadsRecordKeyResetNeedsStepUp(t *testing.T) {
 		t.Fatalf("reset audit row carries more than opaque IDs: %q %q %q %q %q", actor, username, target, ip, agent)
 	}
 }
+
+// S1 (backup-stream spec §7.3, §7.5): after an owner reset (here with the same key, the
+// record reset for KyDrive's lifetime evidence cap), every log answers 410 and a missing one
+// 404, each carrying the head, the record key and the restore marker as a 200 would, and no
+// entries. A device with no pin then starts the next log at its sequence 1 on that head; a
+// replay into the old log is refused.
+func TestSeenHeadsGapBodyCarriesHead(t *testing.T) {
+	t.Parallel()
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	newClient(t, f.store, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	c := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive")
+	key, _ := hybridsig.Generate()
+	dev := p256Device(t)
+	s1, s2 := []byte("anchor"), []byte("first entry")
+	l1 := seenLink(1, "", s1)
+	l2 := seenLink(2, l1.Hash(), s2)
+	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, c.appendBody(key, 0, true, 0, l1, s1)), 200)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(key, 0, false, 0, l2, s2)), 200)
+	// Before any reset, a missing log's 404 carries the live head too.
+	type gapBody struct {
+		Error     string          `json:"error"`
+		Head      *store.SeenHead `json:"head"`
+		RecordKey store.SeenKey   `json:"record_key"`
+		Restore   json.RawMessage `json:"restore"`
+		Entries   json.RawMessage `json:"entries"`
+	}
+	read := func(c *seenHTTP, target string, status int) gapBody {
+		t.Helper()
+		var b gapBody
+		if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", target, "", nil), status)), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	fp := hexSHA256(key.Public().Bytes())
+	if b := read(c, seenHeadsPath+"?log=3&after=1", 404); b.Error != "log_not_found" || b.Head == nil || b.Head.Hash != l2.Hash() ||
+		b.RecordKey != (store.SeenKey{Fingerprint: fp}) || string(b.Restore) != "null" || b.Entries != nil {
+		t.Fatalf("404 body: %+v", b)
+	}
+
+	// The owner resets the record with the same key: a new generation, every log compacted.
+	sig, _ := key.Sign(SeenHeadsOpDomain, SeenOpMessage("reset", seenHeadsOrigin(f.srv.cfg.IssuerURL), f.user.ID, 1, fp))
+	body, _ := json.Marshal(map[string]string{"new_key": base64.StdEncoding.EncodeToString(key.Public().Bytes()), "signature": base64.StdEncoding.EncodeToString(sig)})
+	req := httptest.NewRequest("DELETE", keyringPath+"/seen-heads/record-key", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	csrf := f.srv.middleware.IssueCSRFToken(f.cookie.Value)
+	req.AddCookie(f.cookie)
+	req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+	req.Header.Set("X-CSRF-Token", csrf)
+	req.Header.Set(StepUpHeader, f.grant(t, "DELETE "+keyringPath+"/seen-heads/record-key"))
+	w := httptest.NewRecorder()
+	f.srv.httpServer.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("reset: %d %s", w.Code, w.Body.String())
+	}
+
+	c = seenHTTPFor(t, f.srv, f.store, f.user, "kydrive") // the reset revoked the old token
+	want := store.SeenKey{Fingerprint: fp, Generation: 1, NewLogRequired: true}
+	for _, at := range []string{"?log=0&after=1", "?log=0&after=0"} {
+		if b := read(c, seenHeadsPath+at, 410); b.Error != "seen_heads_gap" || b.Head == nil || *b.Head != (store.SeenHead{LogIndex: 0, Log: l1.Hash(), Sequence: 2, Hash: l2.Hash()}) ||
+			b.RecordKey != want || string(b.Restore) != "null" || b.Entries != nil {
+			t.Fatalf("410 body after the reset: %+v", b)
+		}
+	}
+	if b := read(c, seenHeadsPath+"?log=1&after=1", 404); b.Head == nil || b.Head.Hash != l2.Hash() || b.RecordKey != want {
+		t.Fatalf("404 body after the reset: %+v", b)
+	}
+	// A replay of the old log's next entry, signed before the reset, is refused.
+	s3 := []byte("old log")
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), c.appendBody(key, 0, false, 0, seenLink(3, l2.Hash(), s3), s3)), 403)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), c.appendBody(key, 1, false, 0, seenLink(3, l2.Hash(), s3), s3)), 412)
+	// The next log starts at sequence 1 on the served head, at the served generation.
+	n1, n2 := []byte("next anchor"), []byte("next first")
+	m1 := seenLink(1, "", n1)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), c.appendBody(key, 1, false, 1, m1, n1)), 200)
+	c.want(c.do(dev, "PUT", seenHeadsPath, m1.Hash(), c.appendBody(key, 1, false, 1, seenLink(2, m1.Hash(), n2), n2)), 200)
+	var page store.SeenPage
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", seenHeadsPath+"?log=1&after=1", "", nil), 200)), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Entries) != 1 || page.Log != m1.Hash() || page.RecordKey != (store.SeenKey{Fingerprint: fp, Generation: 1}) || page.Restore != nil {
+		t.Fatalf("the new log: %+v", page)
+	}
+	read(c, seenHeadsPath+"?log=0&after=1", 410)
+}
