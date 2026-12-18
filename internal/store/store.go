@@ -68,6 +68,10 @@ type Store struct {
 	ipHasher    *iphash.Hasher
 	ownIPHasher bool
 	ipClosed    bool
+
+	// refreshFault, set only by FailRefreshRotationForTest, is what every refresh
+	// rotation returns before it begins its transaction.
+	refreshFault atomic.Pointer[error]
 }
 
 var ErrLastActiveAdmin = errors.New("cannot remove the last active administrator")

@@ -663,6 +663,28 @@ func (e *Engine) newRefreshFamily(code *store.AuthorizationCode, policy store.Ap
 // ErrRefreshReuse reports a replayed refresh token; the family has been revoked.
 var ErrRefreshReuse = store.ErrRefreshReuse
 
+// ErrTemporarilyUnavailable marks a refresh that failed on the server's side before the
+// presented token was spent: the database could not be reached, timed out or was busy
+// (store.IsUnavailable), or the server could not draw randomness. The token is still good,
+// so the client retries later instead of signing the user in again. A refused grant never
+// carries it.
+var ErrTemporarilyUnavailable = errors.New("temporarily unavailable")
+
+type unavailableError struct{ err error }
+
+func (u *unavailableError) Error() string   { return "temporarily unavailable: " + u.err.Error() }
+func (u *unavailableError) Unwrap() []error { return []error{ErrTemporarilyUnavailable, u.err} }
+
+// serverFault marks err as ErrTemporarilyUnavailable only when store.IsUnavailable
+// recognises it as the database failing to serve. Every other error, including each grant
+// refusal the store answers, is returned unchanged and stays invalid_grant.
+func serverFault(err error) error {
+	if store.IsUnavailable(err) {
+		return &unavailableError{err}
+	}
+	return err
+}
+
 // ExchangeRefreshToken rotates a refresh token for a confidential client, or for a
 // workstation app (the one public-client exception: its families slide by the app's
 // offline window), and reports the token's user when known, for the audit. Every check
@@ -672,11 +694,11 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 	userID := ""
 	client, err := e.store.GetOAuthClientByID(clientID)
 	if err != nil {
-		return nil, userID, err
+		return nil, userID, serverFault(err)
 	}
 	ws, err := e.store.GetWorkstationApp(clientID)
 	if err != nil {
-		return nil, userID, err
+		return nil, userID, serverFault(err)
 	}
 	if client == nil || !client.Enabled || (client.ClientType != "confidential" && ws == nil) {
 		return nil, userID, errors.New("refresh requires an enabled confidential client")
@@ -690,7 +712,7 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 	oldHash := crypto.HashSHA256(raw)
 	peek, err := e.store.LookupRefreshFamily(oldHash)
 	if err != nil {
-		return nil, userID, err
+		return nil, userID, serverFault(err)
 	}
 	userID = peek.UserID
 	granted := peek.Scope
@@ -705,13 +727,13 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 	now := time.Now().UTC()
 	exp := now.Add(AccessTokenTTL)
 	if end, err := e.store.AccessEndsAt(peek.UserID, clientID); err != nil {
-		return nil, userID, err
+		return nil, userID, serverFault(err)
 	} else if end != nil && end.Before(exp) {
 		exp = *end
 	}
 	next, err := crypto.GenerateRandomHex(32)
 	if err != nil {
-		return nil, userID, err
+		return nil, userID, &unavailableError{err}
 	}
 	clientAuth := store.ClientAuthBinding{
 		Checked:    true,
@@ -729,14 +751,14 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 		}
 		slide := now.Add(time.Duration(window) * time.Second)
 		if end, err := e.store.AccessEndsAt(peek.UserID, clientID); err != nil {
-			return nil, userID, err
+			return nil, userID, serverFault(err)
 		} else if end != nil && end.Before(slide) {
 			slide = *end
 		}
 		// Sliding never outlives the app's re-authentication deadline for the original login.
 		policy, perr := e.store.ClientAuthenticationPolicy(clientID)
 		if perr != nil {
-			return nil, userID, perr
+			return nil, userID, serverFault(perr)
 		}
 		if at := policy.Deadline(peek.AuthenticationEvidence); at != nil && at.Before(slide) {
 			slide = *at
@@ -749,7 +771,10 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 		family, err = e.store.RotateRefreshToken(oldHash, clientID, crypto.HashSHA256(next), access)
 	}
 	if err != nil {
-		return nil, userID, err
+		// A failed rotation rolled back, so the presented token is unspent and a retry is
+		// sound. Past this point the token is spent: a later failure stays invalid_grant,
+		// because presenting the spent token again would be reuse and end the family.
+		return nil, userID, serverFault(err)
 	}
 	user, err := e.store.PrincipalByID(family.UserID)
 	if err != nil {

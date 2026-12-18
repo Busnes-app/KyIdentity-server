@@ -60,7 +60,7 @@ of sender-constraining by client secret.
 
 Refresh is opt-in per app: an app that never asks for it, and existing installations,
 see no change. The exceptions are hosted (multi-tenant) installs, where the confidential
-`kyvault` client (schema version 44) and `kydrive` client (schema version 53) start at
+`kyvault` client (schema version 44) and `kydrive` client (schema version 54) start at
 8h idle / 24h absolute when their refresh is off. KyDrive needs it to keep reading the
 seen-heads record ([SEEN-HEADS.md](SEEN-HEADS.md)) after its first access token
 expires. A self-hosted KyDrive needs an administrator to turn refresh on for the app. The global and per-app settings use the existing step-up, revision and
@@ -162,11 +162,32 @@ audit log. No additional error code is needed or sent. The other answers are:
 | `400 invalid_grant` | Token or family unusable | Stop; sign in again |
 | `400 invalid_request` | `refresh_token` or `client_id` missing | Fix the request; do not retry as is |
 | `429` | Rate limited | Retry the same token after `Retry-After` |
-| `503`, other `5xx`, no answer | Outcome unknown | Retry the same token once; if the first attempt had already rotated it, the retry is reuse and gets `invalid_grant` |
+| `503 temporarily_unavailable` | KyIdentity failed before it spent the token | Keep the token and session; retry the same token after `Retry-After` (5 s), backing off |
+| Other `5xx` (including `503 request_timeout` or `database_busy`), no answer | Outcome unknown | Retry the same token once; if the first attempt had already rotated it, the retry is reuse and gets `invalid_grant` |
 
-A failure KyIdentity cannot classify during the exchange (a database error, say) also
-answers `invalid_grant`, so an app that follows this table may sometimes sign in again
-needlessly, but it can never loop.
+The `503` body is the standard OAuth error shape:
+
+```
+HTTP/1.1 503 Service Unavailable
+Cache-Control: no-store
+Retry-After: 5
+
+{"error":"temporarily_unavailable","error_description":"The server could not complete the refresh. Keep the refresh token and try again shortly."}
+```
+
+KyIdentity answers it only when the database failed to serve (unreachable, a broken
+connection, a lock or statement timeout, a serialization failure or deadlock, out of
+resources, shutting down; `store.IsUnavailable`) or the server could not draw randomness,
+and only up to and including the rotation transaction, which then rolled back. So the
+token was not spent and the same request can succeed later. The list is positive: an
+expired, revoked, spent or unknown token, the wrong client or secret, lost app access, an
+inactive account, and any failure KyIdentity does not recognise all stay `invalid_grant`.
+A revoked token therefore never earns a retry, and retrying a `503` ends in `200` or
+`invalid_grant` once the database answers. Two edge cases can still sign the user in
+again: a failure after the rotation committed (the token is spent, so presenting it again
+would be reuse) answers `invalid_grant`, and a connection lost during the commit itself
+answers `503` though the commit may have landed, so the retry is reuse and gets
+`invalid_grant`. Neither can loop.
 
 **What the app must do so this never happens in normal operation.** Allow one refresh at
 a time per sign-in across every replica (a lock keyed on the sign-in, or one replica
