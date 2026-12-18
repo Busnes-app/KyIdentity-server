@@ -64,13 +64,8 @@ const (
 	SeenHeadsMaxSealed = 2 << 20
 	// SeenHeadsMaxLogEntries bounds one log; the client rolls over at 512.
 	SeenHeadsMaxLogEntries = 1024
-	// SeenHeadsMaxStoredBytes bounds an account's retained sealed entries: 1.5 GiB.
-	// KyDrive measured that a full log plus the next entry needs at least 706,622,528
-	// bytes at the largest buckets (1,374,752 base64 bytes per entry), and 512 MiB held
-	// only 390 such entries. 1.5 GiB holds 1,171, more than one 1,024-entry log. It is a
-	// constant, like the other limits here, because KyDrive relies on it. It is not
-	// counted against any org storage pool (docs/SEEN-HEADS.md, Limits).
-	SeenHeadsMaxStoredBytes = 1536 << 20
+	// SeenHeadsMaxStoredBytes bounds an account's retained sealed entries.
+	SeenHeadsMaxStoredBytes = 512 << 20
 	// SeenHeadsMaxDevices bounds the live pins; seenHeadsMaxDeviceRows bounds them with
 	// the unlinked devices whose counters are kept against replay.
 	SeenHeadsMaxDevices    = 64

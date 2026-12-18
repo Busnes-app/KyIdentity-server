@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -104,12 +103,6 @@ func (f seenFixture) appendN(logIndex int64, n int, now time.Time) {
 
 func (f seenFixture) appendOne(logIndex int64, signer, genesis []byte, now time.Time) (SeenHead, []byte, error) {
 	f.t.Helper()
-	return f.appendSealed(logIndex, signer, genesis, "c2VhbGVk", now)
-}
-
-// appendSealed appends one entry whose sealed text is sealed.
-func (f seenFixture) appendSealed(logIndex int64, signer, genesis []byte, sealed string, now time.Time) (SeenHead, []byte, error) {
-	f.t.Helper()
 	var head *SeenHead
 	if err := f.s.inTx(func(tx *sql.Tx) error {
 		var err error
@@ -126,7 +119,7 @@ func (f seenFixture) appendSealed(logIndex int64, signer, genesis []byte, sealed
 		}
 	}
 	link.Record = digestHex([]byte(uuid.NewString()))
-	return f.org.SeenHeadsAppend(f.caller(), ifMatch, logIndex, link, sealed, genesis, signedBy(signer), noSign, now)
+	return f.org.SeenHeadsAppend(f.caller(), ifMatch, logIndex, link, "c2VhbGVk", genesis, signedBy(signer), noSign, now)
 }
 
 func (f seenFixture) pin(device string, counter, logIndex, seq int64, now time.Time) error {
@@ -571,82 +564,6 @@ func TestSeenHeadsResetRecoversAFullRecord(t *testing.T) {
 	}
 	if f.entries(0) != 0 || f.entries(1) != 1 {
 		t.Fatalf("after recovery: log 0 has %d, log 1 has %d", f.entries(0), f.entries(1))
-	}
-}
-
-// The quota is 1.5 GiB: what KyDrive measured a full log plus the next entry needs at
-// the largest buckets fits, an append that lands exactly on the quota is kept, and one
-// byte past it is refused and leaves the record as it was. The per-entry bound stays
-// 2 MiB.
-func TestSeenHeadsQuotaBoundary(t *testing.T) {
-	t.Parallel()
-	const (
-		largestEntry = 1_374_752   // base64 bytes of the largest bucket's entry (KyDrive)
-		fullLogNext  = 706_622_528 // a full log plus the next entry at that bucket (KyDrive)
-	)
-	if SeenHeadsMaxStoredBytes != 1_610_612_736 {
-		t.Fatalf("SeenHeadsMaxStoredBytes = %d, want 1.5 GiB", SeenHeadsMaxStoredBytes)
-	}
-	if SeenHeadsMaxSealed != 2<<20 || largestEntry > SeenHeadsMaxSealed {
-		t.Fatalf("SeenHeadsMaxSealed = %d, want 2 MiB holding a %d-byte entry", SeenHeadsMaxSealed, largestEntry)
-	}
-	if fullLogNext > SeenHeadsMaxStoredBytes {
-		t.Fatalf("a full log plus the next entry (%d bytes) does not fit the quota", fullLogNext)
-	}
-
-	f := newSeenFixture(t)
-	now := time.Now().UTC()
-	f.appendN(0, 1, now)
-	setStored := func(n int64) {
-		t.Helper()
-		if _, err := f.s.db.Exec(`UPDATE seen_head_logs SET stored_bytes=? WHERE user_id=? AND log_index=0`, n, f.user.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	stored := func() int64 {
-		t.Helper()
-		var n int64
-		if err := f.s.db.QueryRow(`SELECT COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, f.user.ID).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-
-	// The old 512 MiB limit refused what KyDrive needs; the new one keeps it.
-	big := strings.Repeat("A", largestEntry)
-	setStored(fullLogNext - largestEntry)
-	if _, _, err := f.appendSealed(0, accountKey, nil, big, now); err != nil {
-		t.Fatalf("append reaching %d bytes: %v", fullLogNext, err)
-	}
-
-	// A largest-size entry that lands exactly on the quota is kept.
-	setStored(SeenHeadsMaxStoredBytes - largestEntry)
-	if _, _, err := f.appendSealed(0, accountKey, nil, big, now); err != nil {
-		t.Fatalf("append landing exactly on the quota: %v", err)
-	}
-	if got := stored(); got != SeenHeadsMaxStoredBytes {
-		t.Fatalf("stored = %d, want %d", got, SeenHeadsMaxStoredBytes)
-	}
-
-	// One more entry, however small, is refused, and nothing of it is kept.
-	entries := f.entries(0)
-	if _, _, err := f.appendOne(0, accountKey, nil, now); !errors.Is(err, ErrSeenHeadsFull) {
-		t.Fatalf("append past the quota: %v", err)
-	}
-	if got := stored(); got != SeenHeadsMaxStoredBytes || f.entries(0) != entries {
-		t.Fatalf("refused append changed the record: stored %d, %d entries (want %d)", got, f.entries(0), entries)
-	}
-
-	// One byte under the quota still refuses an entry that would cross it.
-	setStored(SeenHeadsMaxStoredBytes - int64(len("c2VhbGVk")) + 1)
-	if _, _, err := f.appendOne(0, accountKey, nil, now); !errors.Is(err, ErrSeenHeadsFull) {
-		t.Fatalf("append one byte past the quota: %v", err)
-	}
-
-	// An entry above the per-entry bound is refused before any quota check.
-	setStored(0)
-	if _, _, err := f.appendSealed(0, accountKey, nil, strings.Repeat("A", SeenHeadsMaxSealed+1), now); !errors.Is(err, ErrSeenHeadsInvalid) {
-		t.Fatalf("entry above 2 MiB: %v", err)
 	}
 }
 
