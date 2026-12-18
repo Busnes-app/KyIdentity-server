@@ -586,6 +586,17 @@ A report that lowered the ceiling (see Safe shrink) answers, until the old grant
   whose ceiling reaches the reserved one ends the reservation. Other apps get the bytes
   only on a report after it ends.
 - The grant expires `ttl_seconds` after the app **sent** the request, by the app's clock.
+  Take that time before the request leaves, never when the answer arrives, and never keep
+  a grant past it. Time the grant with a monotonic clock, or with the same clock the
+  writes are checked against (the app's database clock, or one host's). The 60 s in Safe
+  shrink covers only bounded clock skew. A fixed offset between the app and KyIdentity
+  cancels out, because each side checks its own clock. But if the clock that checks a write
+  runs more than 60 s behind the clock that stamped the grant (two app replicas, or a
+  worker and its server), or KyIdentity replicas differ by that much, an old grant can
+  outlive its reservation and the shrink window reopens. Keep every host NTP-synchronised
+  and alert on an offset over 30 s. KyIdentity cannot check this itself: a report carries
+  no client timestamp. The clients checked against this rule are listed under "Grant
+  timing by client" below.
   Allow a write that adds `n` bytes only when committed usage plus `n` is at most
   `ceiling_bytes` and the grant has not expired, checked inside the write's own transaction.
   Writes that add nothing are always allowed. Report about every 60 s for each organisation
@@ -595,6 +606,26 @@ A report that lowered the ceiling (see Safe shrink) answers, until the old grant
   is back within, it is cleared. Each flip is audited in the organisation's log with the
   two byte figures. Reports themselves are not audited. Nothing is ever deleted: over the
   pool, refuse new stored content and keep reads, deletes and exports working.
+
+#### Grant timing by client
+
+Checked on 18 Dec 2026 against each default branch at the commit shown (lines refer to that
+commit). In every client, the time the grant starts from is taken before the request is
+sent, and the stored expiry is checked on each write. None times a grant from the answer's
+arrival, and none uses a grant past `ttl_seconds`.
+
+| Client | Send time taken before the request | Expiry = send time + TTL | Clock |
+|---|---|---|---|
+| ky-primitives `suitedir` (`2798b7ae`, library) | `suitedir/storage.go:23` (contract), `:37` (the caller owns admission) | n/a: it returns `ttl_seconds`, refused unless 1–900 (`:86`), and stores nothing | caller's |
+| kydrive-server (`0d3778ed`) | `internal/drive/pool.go:290` (`report_sent` = `unixepoch()`, committed at `:292`), sent at `internal/api/storage_pool.go:79` | `internal/drive/pool.go:322` (`report_sent + ttl`), checked at `:177` | database |
+| KyCalendar (`5d23a9f1`) | `internal/store/storage_pool.go:243` (`pool_sent_at` = database now, `:247`), sent at `internal/api/storage_pool.go:107` after `BeginStorageReports` (`:69`) | `internal/store/storage_pool.go:325` (`sent + TTL`) | database |
+| KyNotes-server (`4aa7aae3`) | `internal/orgsync/report.go:262` (`sent := r.clock()`), sent at `:263` | `internal/orgsync/report.go:312` (TTL must be 900, `:295`) | host wall clock |
+| KyMessages-Native (`9a4867bb`) | `internal/api/pool.go:158` (`sentAt := time.Now()`), sent at `:159` | `internal/api/pool.go:174` (TTL 1 s–`maxPoolTTL`, `:171`) | host wall clock |
+| KyPost-Server (`1e49e75b`) | `backend/internal/api/tenancy_storage.go:294` (`sent := time.Now()`), sent at `:295` | `backend/internal/api/tenancy_storage.go:308` (TTL capped at `GrantTTL` 900 s), checked at `backend/internal/tenancy/storage.go:318` and `:362` | host wall clock, shared through the database |
+| KyVault (`f48e1bde`) | `worker/internal/syncer/storage.go:66` (`sentAt`), sent at `:67` | `src/tenancy/ops.rs:1569`; `sent_at` is clamped to the server's clock (`:1538`), TTL to 900 s | worker clock, clamped by the server |
+
+Drive and Calendar stamp and check with the database clock. Notes, Messages, KyPost and
+Vault rely on their hosts' wall clocks agreeing to within the 60 s margin (see above).
 
 ### Storage pool read: `GET /api/suite/storage?sub=`
 

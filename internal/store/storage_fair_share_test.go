@@ -400,3 +400,51 @@ func TestStorageShareDivisor(t *testing.T) {
 		t.Fatalf("all_apps grant %+v, want the cap %d over %d apps", r, pool/8, n)
 	}
 }
+
+// Migration 53 completes after a partial apply: a table that already has
+// fence_ceiling_bytes but not fence_until gets fence_until, and reports work after it.
+// Before the fix the SQLite form saw the first column and skipped the second.
+func TestStorageFenceMigrationCompletesAPartialApply(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	var m migration
+	for _, c := range migrations {
+		if c.version == 53 {
+			m = c
+		}
+	}
+	if m.name != "storage_fence" {
+		t.Fatalf("migration 53 is %q", m.name)
+	}
+	tenancyExec(t, s, `ALTER TABLE org_storage DROP COLUMN fence_until`, `DELETE FROM schema_migrations WHERE version=53`)
+	if err := s.applyMigration(m); err != nil {
+		t.Fatalf("re-run after a partial apply: %v", err)
+	}
+	if _, err := s.db.Exec(`SELECT fence_ceiling_bytes,fence_until FROM org_storage WHERE 1=0`); err != nil {
+		t.Fatalf("columns after the re-run: %v", err)
+	}
+	// A re-run on the complete table changes nothing.
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := m.up
+	if s.postgres {
+		up = m.pgUp
+	}
+	if err := up(tx); err != nil {
+		tx.Rollback()
+		t.Fatalf("re-run on the complete table: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 16 * gib})
+	if r := report(t, s, "kydrive", StorageReport{OrgID: org.id, UsedBytes: gib, Seq: 1, WantBytes: 3 * gib})[0]; r.Result != "ok" || r.CeilingBytes != 2*gib {
+		t.Fatalf("report after the migration %+v %+v", r, r.StorageGrant)
+	}
+	if r := report(t, s, "kydrive", StorageReport{OrgID: org.id, UsedBytes: gib, Seq: 2, WantBytes: gib / 2})[0]; !r.Shrunk || *r.PreviousCeilingBytes != 2*gib {
+		t.Fatalf("shrink after the migration %+v %+v", r, r.StorageGrant)
+	}
+}

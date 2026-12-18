@@ -122,16 +122,24 @@ func migrateOrgStorage(tx *sql.Tx) error {
 
 // migrateStorageFence adds the shrink fence (schema version 53, storage_fence): the larger
 // ceiling an app held before a report lowered it, reserved until fence_until (Unix
-// seconds) because the app may still write against it (see nextFence). Both forms skip
-// columns that are already there, as a re-run on an upgraded file finds them.
+// seconds) because the app may still write against it (see nextFence). Both forms check
+// each column on its own and skip it when it is there, so a re-run finds either or both.
 func migrateStorageFence(tx *sql.Tx) error {
-	var n int
-	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('org_storage') WHERE name='fence_ceiling_bytes'`).Scan(&n); err != nil || n == 1 {
-		return err
+	for _, c := range []struct{ name, def string }{
+		{"fence_ceiling_bytes", "INTEGER NOT NULL DEFAULT 0 CHECK (fence_ceiling_bytes>=0)"},
+		{"fence_until", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('org_storage') WHERE name=?`, c.name).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := tx.Exec(`ALTER TABLE org_storage ADD COLUMN ` + c.name + ` ` + c.def); err != nil {
+				return err
+			}
+		}
 	}
-	_, err := tx.Exec(`ALTER TABLE org_storage ADD COLUMN fence_ceiling_bytes INTEGER NOT NULL DEFAULT 0 CHECK (fence_ceiling_bytes>=0);
-ALTER TABLE org_storage ADD COLUMN fence_until INTEGER NOT NULL DEFAULT 0;`)
-	return err
+	return nil
 }
 
 func migrateStorageFencePostgres(tx *sql.Tx) error {
