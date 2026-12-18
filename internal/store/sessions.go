@@ -25,7 +25,7 @@ func (o *OrgStore) ListUserSessions(userID string, idleTTL time.Duration) ([]Ses
 	s := o.s
 	now := time.Now().UTC()
 	// Workstation sessions have their own sliding expiry and no browser limits.
-	rows, err := s.db.Query(`SELECT id, user_id, ip_address, user_agent, expires_at, created_at, last_active_at, factor_method, COALESCE(workstation_client_id,''), COALESCE((SELECT client_name FROM oauth_clients c WHERE c.id=sessions.workstation_client_id),'') FROM sessions WHERE user_id=? AND user_id IN (SELECT id FROM users WHERE org_id=?) AND expires_at>? AND (workstation_client_id IS NOT NULL OR (last_active_at>? AND created_at>? AND `+exportOnlyAgeSQL("sessions")+`)) ORDER BY last_active_at DESC`, userID, o.org, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL()), now.Add(-ExportOnlySessionTTL))
+	rows, err := s.rdb.Query(`SELECT id, user_id, ip_address, user_agent, expires_at, created_at, last_active_at, factor_method, COALESCE(workstation_client_id,''), COALESCE((SELECT client_name FROM oauth_clients c WHERE c.id=sessions.workstation_client_id),'') FROM sessions WHERE user_id=? AND user_id IN (SELECT id FROM users WHERE org_id=?) AND expires_at>? AND (workstation_client_id IS NOT NULL OR (last_active_at>? AND created_at>? AND `+exportOnlyAgeSQL("sessions")+`)) ORDER BY last_active_at DESC`, userID, o.org, now, now.Add(-idleTTL), now.Add(-s.SessionLimits().AbsoluteTTL()), now.Add(-ExportOnlySessionTTL))
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,7 @@ func (o *OrgStore) ListUserSessions(userID string, idleTTL time.Duration) ([]Ses
 // ListUserAppGrants groups a user's live tokens by client, most recently issued first.
 // Grouping happens here because SQLite aggregates over DATETIME columns come back as text.
 func (o *OrgStore) ListUserAppGrants(userID string) ([]AppGrant, error) {
-	rows, err := o.s.db.Query(`SELECT t.client_id, COALESCE(c.client_name, t.client_id), t.created_at, t.expires_at FROM issued_tokens t LEFT JOIN oauth_clients c ON c.id=t.client_id WHERE t.user_id=? AND t.user_id IN (SELECT id FROM users WHERE org_id=?) AND t.revoked_at IS NULL AND t.expires_at>? ORDER BY t.created_at DESC`, userID, o.org, time.Now().UTC())
+	rows, err := o.s.rdb.Query(`SELECT t.client_id, COALESCE(c.client_name, t.client_id), t.created_at, t.expires_at FROM issued_tokens t LEFT JOIN oauth_clients c ON c.id=t.client_id WHERE t.user_id=? AND t.user_id IN (SELECT id FROM users WHERE org_id=?) AND t.revoked_at IS NULL AND t.expires_at>? ORDER BY t.created_at DESC`, userID, o.org, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -100,13 +100,19 @@ func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) er
 	})
 }
 
-// RevokeOtherSessions signs out every session of userID except keepSessionID.
+// RevokeOtherSessions signs out every session of userID except keepSessionID. It touches
+// only userID's rows, so it takes the user-scoped narrow write lock rather than the global lock.
 func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *AuditEvent) error {
-	return o.s.auditedTx(audit, func(tx *sql.Tx) error {
+	o.s.prepareAuditForWrite(audit)
+	tx, err := o.s.beginNarrowWrite(o.org, "user:"+userID)
+	if err != nil {
+		return err
+	}
+	return commitAuditedWrite(tx, "", audit, func(tx *sql.Tx) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		if _, err := revokeSessionsTx(tx, time.Now().UTC(), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
 		// Forward sessions outlive their login row; end those whose login is already gone.

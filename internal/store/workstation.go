@@ -170,7 +170,7 @@ func scanWorkstationApp(sc interface{ Scan(...any) error }) (*WorkstationApp, er
 
 // GetWorkstationApp returns the client's workstation settings, or nil when it is not one.
 func (s *Store) GetWorkstationApp(clientID string) (*WorkstationApp, error) {
-	w, err := scanWorkstationApp(s.db.QueryRow(workstationAppSelect+` WHERE w.client_id=?`, clientID))
+	w, err := scanWorkstationApp(s.rdb.QueryRow(workstationAppSelect+` WHERE w.client_id=?`, clientID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -181,7 +181,7 @@ func (s *Store) GetWorkstationApp(clientID string) (*WorkstationApp, error) {
 }
 
 func (s *Store) ListWorkstationApps() ([]WorkstationApp, error) {
-	rows, err := s.db.Query(workstationAppSelect + ` ORDER BY c.client_name`)
+	rows, err := s.rdb.Query(workstationAppSelect + ` ORDER BY c.client_name`)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +207,7 @@ func (s *Store) ListWorkstationApps() ([]WorkstationApp, error) {
 }
 
 func (s *Store) workstationGroups(w *WorkstationApp) error {
-	rows, err := s.db.Query(`SELECT g.name FROM app_group_assignments x JOIN directory_groups g ON g.id=x.group_id WHERE x.app_id=? ORDER BY g.name`, w.AppID)
+	rows, err := s.rdb.Query(`SELECT g.name FROM app_group_assignments x JOIN directory_groups g ON g.id=x.group_id WHERE x.app_id=? ORDER BY g.name`, w.AppID)
 	if err != nil {
 		return err
 	}
@@ -491,7 +491,7 @@ func startWorkstationSessionTx(tx *sql.Tx, sess *Session, userID, clientID strin
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrAppAccessDenied
 	}
-	if _, err = tx.Exec(`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access WHERE id=?) WHERE id=?`, sess.ID, sess.ID); err != nil {
+	if _, err = tx.Exec(`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access_v2 WHERE id=?) WHERE id=?`, sess.ID, sess.ID); err != nil {
 		return err
 	}
 	access.SessionID, access.Policy = sess.ID, policy
@@ -542,8 +542,10 @@ func (s *Store) StartCodeWorkstationSession(code *AuthorizationCode, sess *Sessi
 
 // DeleteExpiredDeviceCodes sweeps codes an hour past their expiry.
 func (s *Store) DeleteExpiredDeviceCodes() error {
-	_, err := s.db.Exec(`DELETE FROM device_codes WHERE expires_at<?`, time.Now().UTC().Add(-deviceCodeSweepRetain))
-	return err
+	return s.deleteExpiredBatched(
+		`DELETE FROM device_codes WHERE expires_at<?`,
+		`DELETE FROM device_codes WHERE ctid IN (SELECT ctid FROM device_codes WHERE expires_at<? LIMIT 1000)`,
+		time.Now().UTC().Add(-deviceCodeSweepRetain))
 }
 
 // denyApprovedDeviceCodesTx withdraws approvals not yet redeemed, for revocations that keep

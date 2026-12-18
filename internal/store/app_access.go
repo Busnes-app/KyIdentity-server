@@ -113,7 +113,7 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 }
 func (s *Store) ClientAccessAllowed(userID, clientID string) (bool, error) {
 	var allowed bool
-	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id JOIN oauth_clients c ON c.id=a.client_id WHERE e.user_id=? AND c.id=? AND c.enabled)`, userID, clientID).Scan(&allowed)
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id JOIN oauth_clients c ON c.id=a.client_id WHERE e.user_id=? AND c.id=? AND c.enabled)`, userID, clientID).Scan(&allowed)
 	return allowed, err
 }
 func (s *Store) LauncherAppAccess(userID string) (map[string]bool, error) {
@@ -126,7 +126,7 @@ func (s *Store) EnabledAppKeys() (map[string]bool, error) {
 }
 
 func (s *Store) appKeys(query string, args ...any) (map[string]bool, error) {
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.rdb.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

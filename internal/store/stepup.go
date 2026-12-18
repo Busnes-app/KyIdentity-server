@@ -64,7 +64,7 @@ func createStepUpTokenTx(tx *sql.Tx, t *StepUpToken, audit *AuditEvent) error {
 }
 
 func (s *Store) CreateStepUpToken(t *StepUpToken, audit *AuditEvent) error {
-	tx, err := s.beginUserWrite(t.UserID)
+	tx, err := s.beginSignInWrite(t.UserID)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (s *Store) CreateStepUpToken(t *StepUpToken, audit *AuditEvent) error {
 }
 
 func (s *Store) CreateStepUpChallenge(c *StepUpChallenge, audit *AuditEvent) error {
-	tx, err := s.beginUserWrite(c.UserID)
+	tx, err := s.beginSignInWrite(c.UserID)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (s *Store) CreateStepUpChallenge(c *StepUpChallenge, audit *AuditEvent) err
 
 func (s *Store) GetStepUpChallenge(hash, userID, sessionID string) (*StepUpChallenge, error) {
 	c := &StepUpChallenge{}
-	err := s.db.QueryRow(`SELECT token_hash,user_id,session_id,operation,method,proof,primary_authenticated_at,expires_at,attempts
+	err := s.rdb.QueryRow(`SELECT token_hash,user_id,session_id,operation,method,proof,primary_authenticated_at,expires_at,attempts
  FROM step_up_challenges WHERE token_hash = ? AND user_id = ? AND session_id = ? AND used_at IS NULL AND expires_at > ? AND attempts < 5`, hash, userID, sessionID, time.Now().UTC()).Scan(
 		&c.TokenHash, &c.UserID, &c.SessionID, &c.Operation, &c.Method, &c.Proof, &c.PrimaryAuthenticatedAt, &c.ExpiresAt, &c.Attempts)
 	if err == sql.ErrNoRows {
@@ -105,7 +105,7 @@ func (s *Store) GetStepUpChallenge(hash, userID, sessionID string) (*StepUpChall
 }
 
 func (s *Store) FailStepUpChallenge(hash string) error {
-	_, err := s.db.Exec(`UPDATE step_up_challenges SET attempts = attempts + 1 WHERE token_hash = ? AND used_at IS NULL`, hash)
+	_, err := s.atomicDB().Exec(`UPDATE step_up_challenges SET attempts = attempts + 1 WHERE token_hash = ? AND used_at IS NULL`, hash)
 	return err
 }
 
@@ -113,7 +113,7 @@ func (s *Store) FailStepUpChallenge(hash string) error {
 // competing completion cannot mint a second grant. The opaque token changes purpose
 // only after this commit, and is accepted by neither ordinary login nor OAuth.
 func (s *Store) CompleteStepUpChallenge(c *StepUpChallenge, t *StepUpToken, audit *AuditEvent) (bool, error) {
-	tx, err := s.beginUserWrite(t.UserID)
+	tx, err := s.beginSignInWrite(t.UserID)
 	if err != nil {
 		return false, err
 	}
@@ -134,7 +134,7 @@ func (s *Store) CompleteStepUpChallenge(c *StepUpChallenge, t *StepUpToken, audi
 
 // Cancel also burns a grant whose completion response raced the browser's cancel.
 func (s *Store) CancelStepUp(hash, userID, sessionID string) error {
-	tx, err := s.beginUserWrite(userID)
+	tx, err := s.beginSignInWrite(userID)
 	if err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func (s *Store) ConsumeFactorStepUpToken(hash, userID, sessionID, operation stri
 func (s *Store) HasValidFactorStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
 	now := time.Now().UTC()
 	var ok bool
-	err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
+	err := s.rdb.QueryRow(`SELECT EXISTS (SELECT 1 FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
  AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`+factorGrantSQL+`)`,
 		hash, userID, sessionID, operation, now, now).Scan(&ok)
 	return ok, err
@@ -175,27 +175,40 @@ const factorGrantSQL = `
  AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS (SELECT 1 FROM users fu JOIN orgs fo ON fo.id = fu.org_id WHERE fu.id = step_up_tokens.user_id AND fo.kind = '` + customerKind + `'))`
 
 func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor string) (bool, error) {
+	tx, err := s.beginSignInWrite(userID)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	now := time.Now().UTC()
-	res, err := s.db.Exec(`UPDATE step_up_tokens SET used_at = ? WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
+	res, err := tx.Exec(`UPDATE step_up_tokens SET used_at = ? WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
  AND EXISTS (SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.id = step_up_tokens.session_id AND sessions.expires_at > ? AND users.status = 'active' AND `+sessionOrgSQL("sessions")+`)`+factor, now, hash, userID, sessionID, operation, now, now)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	if err != nil || n != 1 {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *Store) HasValidStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
 	var count int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?`, hash, userID, sessionID, operation, time.Now().UTC()).Scan(&count)
+	err := s.rdb.QueryRow(`SELECT COUNT(*) FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?`, hash, userID, sessionID, operation, time.Now().UTC()).Scan(&count)
 	return count > 0, err
 }
 
 func (s *Store) DeleteExpiredStepUpTokens() error {
-	for _, table := range []string{"step_up_tokens", "step_up_challenges"} {
-		if _, err := s.db.Exec("DELETE FROM "+table+" WHERE expires_at < ?", time.Now().UTC()); err != nil {
-			return err
-		}
+	now := time.Now().UTC()
+	if err := s.deleteExpiredBatched(
+		`DELETE FROM step_up_tokens WHERE expires_at < ?`,
+		`DELETE FROM step_up_tokens WHERE ctid IN (SELECT ctid FROM step_up_tokens WHERE expires_at < ? LIMIT 1000)`,
+		now); err != nil {
+		return err
 	}
-	return nil
+	return s.deleteExpiredBatched(
+		`DELETE FROM step_up_challenges WHERE expires_at < ?`,
+		`DELETE FROM step_up_challenges WHERE ctid IN (SELECT ctid FROM step_up_challenges WHERE expires_at < ? LIMIT 1000)`,
+		now)
 }

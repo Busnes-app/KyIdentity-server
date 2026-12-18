@@ -354,7 +354,7 @@ func forwardAccess(q interface {
  AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=u.org_id AND o.status='active')),
  EXISTS(SELECT 1 FROM effective_app_access e WHERE e.app_id=r.id AND e.user_id=u.id),
  r.auth_mode,r.auth_primary_max_age,r.auth_factor,r.auth_factor_max_age,
- er.required,er.allowed_mask,er.due_at,COALESCE((SELECT SUM(f.bit) FROM enrolled_factors f WHERE f.user_id=u.id),0)
+ er.required,er.allowed_mask,er.due_at,COALESCE((SELECT SUM(f.bit) FROM enrolled_factors_v2 f WHERE f.user_id=u.id),0)
  FROM users u JOIN enrollment_requirements er ON er.user_id=u.id CROSS JOIN app_registry r WHERE u.id=? AND r.launcher_id=?`, userID, appID).Scan(&a.Active, &a.Allowed,
 		&a.Policy.Mode, &a.Policy.PrimaryMaxAge, &a.Policy.Factor, &a.Policy.FactorMaxAge,
 		&a.Enrollment.Required, &a.Enrollment.Allowed, &a.Enrollment.Due, &a.Enrollment.Enrolled)

@@ -91,11 +91,15 @@ type Config struct {
 	// at DBPath. It holds a password: never log it or put it in an error.
 	DatabaseURL   string
 	PostgresPools PostgresPoolConfig
-	DataDir       string
-	SecretKey     []byte
-	EncryptionKey []byte
-	RSAKeyPath    string
-	MLDSAKeyPath  string
+	// MaxInflightRequests (KYIDENTITY_MAX_INFLIGHT_REQUESTS) caps concurrent DB-backed HTTP
+	// requests in the admission queue, decoupled from the SQL connection budget. Zero uses
+	// DefaultMaxInflightRequests(PostgresPools.MaxOpen) when loaded via Load().
+	MaxInflightRequests int
+	DataDir             string
+	SecretKey           []byte
+	EncryptionKey       []byte
+	RSAKeyPath          string
+	MLDSAKeyPath        string
 	// VAPIDKeyPath is the UnifiedPush VAPID private key. VAPIDKeyMounted is set when the
 	// operator named the path (a mounted Secret) rather than leaving it in the data directory.
 	VAPIDKeyPath    string
@@ -458,6 +462,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	maxInflight, err := loadMaxInflightRequests(postgresPools.MaxOpen)
+	if err != nil {
+		return nil, err
+	}
 	tenancy := getEnv("KYIDENTITY_TENANCY", "single")
 	switch tenancy {
 	case "single":
@@ -568,6 +576,7 @@ func Load() (*Config, error) {
 		DBPath:                     dbPath,
 		DatabaseURL:                databaseURL,
 		PostgresPools:              postgresPools,
+		MaxInflightRequests:        maxInflight,
 		DataDir:                    dataDir,
 		SecretKey:                  secretKey,
 		EncryptionKey:              encKey,

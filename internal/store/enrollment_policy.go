@@ -74,7 +74,7 @@ func enrollmentStatus(row interface{ Scan(...any) error }) (EnrollmentStatus, er
 	return s, err
 }
 
-var enrollmentStatusSQL = `SELECT r.required,r.allowed_mask,r.due_at,EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=r.user_id AND (f.bit&r.allowed_mask)<>0),NOT COALESCE((SELECT allowed FROM mfa_session_access WHERE id=? AND user_id=r.user_id),FALSE),
+var enrollmentStatusSQL = `SELECT r.required,r.allowed_mask,r.due_at,EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=r.user_id AND (f.bit&r.allowed_mask)<>0),NOT COALESCE((SELECT allowed FROM mfa_session_access_v2 WHERE id=? AND user_id=r.user_id),FALSE),
  COALESCE((SELECT ` + exportOnlyNowSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE) FROM enrollment_requirements r WHERE r.user_id=?`
 
 func (s *Store) SessionEnrollmentStatus(userID, sessionID string) (EnrollmentStatus, error) {
@@ -150,8 +150,8 @@ type EnrollmentPreview struct {
 func previewEnrollmentTx(tx *sql.Tx, sessionID, scope string) (EnrollmentPreview, error) {
 	var p EnrollmentPreview
 	err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM enrollment_requirements r JOIN users u ON u.id=r.user_id WHERE r.required AND u.status='active' AND (? NOT LIKE 'org:%' OR 'org:'||u.org_id=?) AND (? NOT LIKE 'group:%' OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.user_id=r.user_id AND 'group:'||m.group_id=?))),
- (SELECT COUNT(*) FROM enrollment_requirements r JOIN users u ON u.id=r.user_id WHERE r.required AND u.status='active' AND NOT EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=r.user_id AND (f.bit&r.allowed_mask)<>0) AND (? NOT LIKE 'org:%' OR 'org:'||u.org_id=?) AND (? NOT LIKE 'group:%' OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.user_id=r.user_id AND 'group:'||m.group_id=?))),
- (SELECT COUNT(*) FROM mfa_session_access a JOIN sessions s ON s.id=a.id WHERE NOT a.allowed AND s.expires_at>? AND (? NOT LIKE 'org:%' OR EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND 'org:'||u.org_id=?)) AND (? NOT LIKE 'group:%' OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.user_id=a.user_id AND 'group:'||m.group_id=?)))`, scope, scope, scope, scope, scope, scope, scope, scope, time.Now().UTC(), scope, scope, scope, scope).Scan(&p.Affected, &p.MissingFactor, &p.RestrictedSessions)
+ (SELECT COUNT(*) FROM enrollment_requirements r JOIN users u ON u.id=r.user_id WHERE r.required AND u.status='active' AND NOT EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=r.user_id AND (f.bit&r.allowed_mask)<>0) AND (? NOT LIKE 'org:%' OR 'org:'||u.org_id=?) AND (? NOT LIKE 'group:%' OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.user_id=r.user_id AND 'group:'||m.group_id=?))),
+ (SELECT COUNT(*) FROM mfa_session_access_v2 a JOIN sessions s ON s.id=a.id WHERE NOT a.allowed AND s.expires_at>? AND (? NOT LIKE 'org:%' OR EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND 'org:'||u.org_id=?)) AND (? NOT LIKE 'group:%' OR EXISTS(SELECT 1 FROM group_memberships m WHERE m.user_id=a.user_id AND 'group:'||m.group_id=?)))`, scope, scope, scope, scope, scope, scope, scope, scope, time.Now().UTC(), scope, scope, scope, scope).Scan(&p.Affected, &p.MissingFactor, &p.RestrictedSessions)
 	if err != nil {
 		return p, err
 	}
@@ -163,7 +163,7 @@ func previewEnrollmentTx(tx *sql.Tx, sessionID, scope string) (EnrollmentPreview
 	var mask int
 	var enrolled bool
 	err = tx.QueryRow(`SELECT s.primary_authenticated_at,s.factor_authenticated_at,s.factor_method,r.required,r.allowed_mask,
- EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=s.user_id AND f.bit=CASE s.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END)
+ EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=s.user_id AND f.bit=CASE s.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END)
  FROM sessions s JOIN users u ON u.id=s.user_id JOIN enrollment_requirements r ON r.user_id=s.user_id WHERE s.id=? AND u.role='admin' AND u.status='active' AND NOT s.enrollment_only AND s.expires_at>?`, sessionID, time.Now().UTC()).Scan(&primary, &factor, &method, &required, &mask, &enrolled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
@@ -238,7 +238,7 @@ func (s *Store) SetEnrollmentPolicy(p EnrollmentPolicy, sessionID string, audit 
 
 func compliantEnrollmentTx(tx *sql.Tx, userID string) (bool, error) {
 	var yes bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM enrollment_requirements r JOIN enrolled_factors f ON f.user_id=r.user_id WHERE r.user_id=? AND r.required AND (r.allowed_mask&f.bit)<>0)`, userID).Scan(&yes)
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM enrollment_requirements r JOIN enrolled_factors_v2 f ON f.user_id=r.user_id WHERE r.user_id=? AND r.required AND (r.allowed_mask&f.bit)<>0)`, userID).Scan(&yes)
 	return yes, err
 }
 func preserveCompliantEnrollmentTx(tx *sql.Tx, userID string, wasCompliant bool) error {
@@ -305,10 +305,10 @@ func (s *Store) changeEnrollmentDeviceTx(userID string, audit *AuditEvent, after
 // syncPushMethodTx makes the mfa_methods push row, which login and step-up offer, follow
 // enrolled_factors: present exactly while an approver device with a key remains.
 func syncPushMethodTx(tx *sql.Tx, userID string) error {
-	if _, err := tx.Exec(`DELETE FROM mfa_methods WHERE user_id=? AND method_type='push' AND NOT EXISTS(SELECT 1 FROM enrolled_factors WHERE user_id=? AND bit=2)`, userID, userID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM mfa_methods WHERE user_id=? AND method_type='push' AND NOT EXISTS(SELECT 1 FROM enrolled_factors_v2 WHERE user_id=? AND bit=2)`, userID, userID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT OR IGNORE INTO mfa_methods(id,user_id,method_type,encrypted_secret,created_at) SELECT ?,?,'push','',? WHERE EXISTS(SELECT 1 FROM enrolled_factors WHERE user_id=? AND bit=2)`, uuid.NewString(), userID, time.Now().UTC(), userID)
+	_, err := tx.Exec(`INSERT OR IGNORE INTO mfa_methods(id,user_id,method_type,encrypted_secret,created_at) SELECT ?,?,'push','',? WHERE EXISTS(SELECT 1 FROM enrolled_factors_v2 WHERE user_id=? AND bit=2)`, uuid.NewString(), userID, time.Now().UTC(), userID)
 	return err
 }
 

@@ -493,13 +493,16 @@ func (m *MiddlewareManager) RequireAuth(next http.Handler) http.Handler {
 // /oauth/authorize, which redirects anonymous callers to the login UI.
 func (m *MiddlewareManager) OptionalAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, sess, _, err := m.authenticate(r)
+		user, sess, enrollment, err := m.authenticate(r)
 		if err != nil {
 			writeSessionUnavailable(w, err)
 			return
 		}
 		if user != nil {
 			r = m.withIdentity(r, user, sess)
+			if enrollment != nil {
+				r = r.WithContext(context.WithValue(r.Context(), enrollmentContextKey, *enrollment))
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

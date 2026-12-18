@@ -15,6 +15,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,16 +52,18 @@ func (b *syncBuffer) String() string {
 // actorUsername resolution (including "<deleted>" fallback).
 func TestLogPrivacyCanaryEndToEnd(t *testing.T) {
 	const (
-		canaryIP         = "203.0.113.42"
-		canaryUA         = "CanaryUA/9.9-SecretBrowser"
-		canaryAdmin      = "canary_admin_99"
-		canaryAdminEmail = "canary-admin-99@test.invalid"
-		canaryUser       = "canary_user_99"
-		canaryUserEmail  = "canary-pii-99@test.invalid"
-		canaryGroup      = "CanarySecretGroup99"
-		canaryGroupDesc  = "CanaryGroupDesc99"
-		canaryDevice     = "CanaryPhoneDevice99"
-		canaryUnknown    = "canary_unknown_99@test.invalid"
+		canaryIP            = "203.0.113.42"
+		canaryUA            = "CanaryUA/9.9-SecretBrowser"
+		canaryAdmin         = "canary_admin_99"
+		canaryAdminEmail    = "canary-admin-99@test.invalid"
+		canaryUser          = "canary_user_99"
+		canaryUserEmail     = "canary-pii-99@test.invalid"
+		canaryGroup         = "CanarySecretGroup99"
+		canaryGroupDesc     = "CanaryGroupDesc99"
+		canaryDevice        = "CanaryPhoneDevice99"
+		canaryUnknown       = "canary_unknown_99@test.invalid"
+		canaryRedirectHost  = "unregistered.canary.invalid"
+		canaryRedirectToken = "CanaryRedirectSecret99"
 	)
 
 	srv, db, _, _, _, cleanup := setupTestServer(t)
@@ -223,6 +226,12 @@ func TestLogPrivacyCanaryEndToEnd(t *testing.T) {
 		t.Fatalf("delete user: %d %s", r.Code, r.Body.String())
 	}
 
+	// Rejected OAuth redirect_uri carrying a secret token must never persist the caller URI.
+	canaryRedirectURI := "https://" + canaryRedirectHost + "/cb?token=" + canaryRedirectToken
+	if r := doReq("GET", "/oauth/authorize?client_id=canary-ws&response_type=code&redirect_uri="+url.QueryEscape(canaryRedirectURI), "", adminCookie, false); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "invalid_redirect_uri") {
+		t.Fatalf("rejected redirect_uri: got %d %s", r.Code, r.Body.String())
+	}
+
 	if err := db.EvaluateAlerts(time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +240,7 @@ func TestLogPrivacyCanaryEndToEnd(t *testing.T) {
 	canaries := []string{
 		canaryIP, canaryUA, canaryAdmin, canaryAdminEmail, canaryUser,
 		canaryUserEmail, canaryGroup, canaryGroupDesc, canaryDevice, canaryUnknown,
+		canaryRedirectHost, canaryRedirectToken,
 	}
 	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
 	if err != nil {
@@ -244,7 +254,7 @@ func TestLogPrivacyCanaryEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantIPHash := hasher.Hash(canaryIP)
-	var sawHashedFailure bool
+	var sawHashedFailure, sawRedirectDenial bool
 	for rows.Next() {
 		var id, actorID, actorUsername, action, targetID, targetType, ipAddr, ua, outcome, details string
 		if err := rows.Scan(&id, &actorID, &actorUsername, &action, &targetID, &targetType, &ipAddr, &ua, &outcome, &details); err != nil {
@@ -267,6 +277,9 @@ func TestLogPrivacyCanaryEndToEnd(t *testing.T) {
 				sawHashedFailure = true
 			}
 		}
+		if action == "oauth.authorize" && outcome == "denied" && strings.Contains(details, `"reason":"redirect_uri_not_registered"`) && strings.Contains(details, `"clientId":"canary-ws"`) {
+			sawRedirectDenial = true
+		}
 		joined := actorID + " " + actorUsername + " " + targetID + " " + ipAddr + " " + ua + " " + details
 		for _, c := range canaries {
 			if strings.Contains(joined, c) {
@@ -277,6 +290,9 @@ func TestLogPrivacyCanaryEndToEnd(t *testing.T) {
 	rows.Close()
 	if !sawHashedFailure {
 		t.Fatalf("expected failure/denied audit row with ip_address=%q", wantIPHash)
+	}
+	if !sawRedirectDenial {
+		t.Fatalf("expected oauth.authorize denied audit row for redirect_uri_not_registered")
 	}
 
 	// Check alerts raw columns.

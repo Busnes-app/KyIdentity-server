@@ -2,13 +2,17 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -318,5 +322,365 @@ func TestPoWAdmissionDoesNotConsumeTheGeneralQueue(t *testing.T) {
 	srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/auth/me", nil))
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("full PoW queue denied a general request: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDBAdmissionUsesMaxInflightRequests(t *testing.T) {
+	srv, _, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) {
+		c.PostgresPools.MaxOpen = 10
+		c.MaxInflightRequests = 48
+	})
+	defer cleanup()
+	if srv.admission == nil || cap(srv.admission.active) != 48 || cap(srv.admission.waiting) != 48 {
+		t.Fatalf("admission capacities = active:%d waiting:%d, want 48/48", cap(srv.admission.active), cap(srv.admission.waiting))
+	}
+}
+
+func TestPoWAdmissionReservesAtomicSlotAndBoundsWaitingQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		atomicOpen  int
+		maxInflight int
+		wantActive  int
+		wantWaiting int
+	}{
+		{"zero floor never unbounded", 0, 128, 1, 64},
+		{"one floor never unbounded", 1, 128, 1, 64},
+		{"one floor raw pool", 1, 0, 1, 1},
+		{"atomic two", 2, 128, 1, 64},
+		{"raw pool fallback", 4, 0, 3, 3},
+		{"default postgres atomic 8", 8, 0, 7, 7},
+		{"production 128", 8, 128, 7, 64},
+		{"production 48", 4, 48, 3, 24},
+		{"waiting capped at 64", 8, 256, 7, 64},
+		{"waiting never shrinks below active", 80, 128, 79, 79},
+		{"small inflight floor", 4, 1, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotActive, gotWaiting := powAdmissionLimits(tc.atomicOpen, tc.maxInflight)
+			if gotActive != tc.wantActive || gotWaiting != tc.wantWaiting {
+				t.Fatalf("powAdmissionLimits(%d, %d) = (%d, %d), want (%d, %d)",
+					tc.atomicOpen, tc.maxInflight, gotActive, gotWaiting, tc.wantActive, tc.wantWaiting)
+			}
+		})
+	}
+
+	if !store.OnPostgresTest() {
+		return
+	}
+
+	t.Run("explicit atomic and inflight", func(t *testing.T) {
+		f := newPoWFixture(t, func(c *config.Config) {
+			c.Replicated = true
+			c.PostgresPools.MaxOpen, c.PostgresPools.AtomicOpen = 24, 8
+			c.MaxInflightRequests = 128
+		})
+		if f.srv.powAdmission == nil || cap(f.srv.powAdmission.active) != 7 || cap(f.srv.powAdmission.waiting) != 64 {
+			t.Fatalf("powAdmission capacities = active:%d waiting:%d, want 7/64",
+				cap(f.srv.powAdmission.active), cap(f.srv.powAdmission.waiting))
+		}
+	})
+
+	t.Run("unset PostgresPools uses default effective AtomicOpen=8", func(t *testing.T) {
+		f := newPoWFixture(t, func(c *config.Config) {
+			c.Replicated = true
+			c.PostgresPools = config.PostgresPoolConfig{}
+			c.MaxInflightRequests = 0
+		})
+		if f.srv.powAdmission == nil || cap(f.srv.powAdmission.active) != 7 || cap(f.srv.powAdmission.waiting) != 7 {
+			t.Fatalf("default Postgres powAdmission = %v (want active:7 waiting:7)", f.srv.powAdmission)
+		}
+	})
+
+	t.Run("unset AtomicOpen with MaxOpen=20 uses derived effective AtomicOpen=4", func(t *testing.T) {
+		f := newPoWFixture(t, func(c *config.Config) {
+			c.Replicated = true
+			c.PostgresPools = config.PostgresPoolConfig{MaxOpen: 20}
+			c.MaxInflightRequests = 80
+		})
+		if f.srv.powAdmission == nil || cap(f.srv.powAdmission.active) != 3 || cap(f.srv.powAdmission.waiting) != 40 {
+			t.Fatalf("derived Postgres powAdmission = active:%d waiting:%d, want 3/40",
+				cap(f.srv.powAdmission.active), cap(f.srv.powAdmission.waiting))
+		}
+	})
+
+	t.Run("MaxOpen=4 degrades cleanly to AtomicOpen=2 and reserves 1 atomic slot for non-PoW work", func(t *testing.T) {
+		f := newPoWFixture(t, func(c *config.Config) {
+			c.Replicated = true
+			c.PostgresPools = config.PostgresPoolConfig{MaxOpen: 4}
+			c.MaxInflightRequests = config.DefaultMaxInflightRequests(4)
+		})
+		if f.srv.powAdmission == nil || cap(f.srv.powAdmission.active) != 1 || cap(f.srv.powAdmission.waiting) != 24 {
+			t.Fatalf("MaxOpen=4 Postgres powAdmission = active:%d waiting:%d, want 1/24",
+				cap(f.srv.powAdmission.active), cap(f.srv.powAdmission.waiting))
+		}
+	})
+
+	t.Run("explicit AtomicOpen=1 is refused by NewServer", func(t *testing.T) {
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("expected NewServer to reject explicit AtomicOpen=1 on PostgreSQL")
+			}
+			if !strings.Contains(fmt.Sprint(r), "KYIDENTITY_DB_ATOMIC_OPEN_CONNS") {
+				t.Fatalf("unexpected panic message: %v", r)
+			}
+		}()
+		_ = newPoWFixture(t, func(c *config.Config) {
+			c.Replicated = true
+			c.PostgresPools.MaxOpen, c.PostgresPools.AtomicOpen = 10, 1
+		})
+	})
+}
+
+// TestPostgresPoWSaturationWithDefaultUnsetAtomicOpen proves that when PostgresPools.AtomicOpen
+// is omitted (0, default Postgres config -> effective AtomicOpen=8, general admission nil),
+// /api/auth/pow still runs behind powAdmission capped at 7 active + 7 waiting, rejects overflow
+// immediately with 503, and reserves the 8th atomic connection for non-PoW work.
+func TestPostgresPoWSaturationWithDefaultUnsetAtomicOpen(t *testing.T) {
+	if !store.OnPostgresTest() {
+		t.Skip("real PostgreSQL atomic pool reservation test")
+	}
+	f := newPoWFixture(t, func(c *config.Config) {
+		c.Replicated = true
+		c.PostgresPools = config.PostgresPoolConfig{}
+		c.MaxInflightRequests = 0
+	})
+	srv := f.srv
+	db := f.store
+	// Effective default atomic pool size is 8 (with general admission nil).
+	db.SetPoolSizesForTest(6, 4, 8)
+	if srv.admission != nil {
+		t.Fatalf("expected nil general admission for unset PostgresPools, got %+v", srv.admission)
+	}
+	if srv.powAdmission == nil || cap(srv.powAdmission.active) != 7 || cap(srv.powAdmission.waiting) != 7 {
+		t.Fatalf("powAdmission capacities = active:%d waiting:%d, want 7/7",
+			cap(srv.powAdmission.active), cap(srv.powAdmission.waiting))
+	}
+
+	const floodIP = "192.0.2.88"
+	warmReq := httptest.NewRequest(http.MethodGet, "/api/auth/pow?purpose=login", nil)
+	warmReq.RemoteAddr = floodIP + ":12345"
+	warmW := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(warmW, warmReq)
+	if warmW.Code != http.StatusOK {
+		t.Fatalf("warmup /api/auth/pow status = %d, body = %s", warmW.Code, warmW.Body.String())
+	}
+
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	ctx := context.Background()
+	lockTx, err := raw.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockTx.Rollback()
+	var lockedBucket string
+	if err := lockTx.QueryRowContext(ctx, `SELECT bucket FROM rate_limits WHERE bucket LIKE 'pow:%' FOR UPDATE`).Scan(&lockedBucket); err != nil {
+		t.Fatalf("lock PoW rate_limits row: %v", err)
+	}
+
+	// 20 concurrent PoW requests -> 7 active + 7 waiting + 6 immediate 503 overflow.
+	var okCount, busyCount, otherCount atomic.Int64
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/auth/pow?purpose=login", nil)
+			req.RemoteAddr = floodIP + ":54321"
+			w := httptest.NewRecorder()
+			srv.httpServer.Handler.ServeHTTP(w, req)
+			switch w.Code {
+			case http.StatusOK:
+				okCount.Add(1)
+			case http.StatusServiceUnavailable:
+				busyCount.Add(1)
+			default:
+				otherCount.Add(1)
+			}
+		}()
+	}
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if len(srv.powAdmission.active) == 7 && len(srv.powAdmission.waiting) == 7 && busyCount.Load() == 6 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(srv.powAdmission.active) != 7 || len(srv.powAdmission.waiting) != 7 || busyCount.Load() != 6 {
+		_ = lockTx.Rollback()
+		wg.Wait()
+		t.Fatalf("unexpected default-config PoW saturation state: active=%d waiting=%d busy=%d (want 7/7/6)",
+			len(srv.powAdmission.active), len(srv.powAdmission.waiting), busyCount.Load())
+	}
+
+	// Non-PoW atomic work must complete promptly using the reserved 8th atomic connection.
+	nonPoWStart := time.Now()
+	for i := range 5 {
+		spent, err := db.SpendPoW(ctx, fmt.Sprintf("default-nonpow-salt-%d", i), time.Now().UTC().Add(time.Minute))
+		if err != nil || !spent {
+			_ = lockTx.Rollback()
+			wg.Wait()
+			t.Fatalf("non-PoW SpendPoW %d failed: spent=%v err=%v", i, spent, err)
+		}
+	}
+	if d := time.Since(nonPoWStart); d > 500*time.Millisecond {
+		_ = lockTx.Rollback()
+		wg.Wait()
+		t.Fatalf("non-PoW atomic work starved behind default-config PoW flood: took %s", d)
+	}
+
+	if err := lockTx.Rollback(); err != nil {
+		t.Fatalf("release lockTx: %v", err)
+	}
+	wg.Wait()
+	if otherCount.Load() != 0 || okCount.Load() != 14 || busyCount.Load() != 6 {
+		t.Fatalf("default-config PoW outcomes: 200=%d 503=%d other=%d, want 14/6/0",
+			okCount.Load(), busyCount.Load(), otherCount.Load())
+	}
+}
+
+// TestPostgresPoWSaturationPreservesAtomicPoolForNonPoWWork proves on real PostgreSQL with a
+// small atomic pool (AtomicOpen=4) that saturating /api/auth/pow with 20 concurrent requests
+// never consumes more than AtomicOpen-1 (3) atomic connections, bounds overflow in memory
+// (returning immediate 503 database_busy past active+waiting), and leaves at least one atomic
+// connection immediately available for non-PoW work (SpendPoW, leases, rate limits).
+func TestPostgresPoWSaturationPreservesAtomicPoolForNonPoWWork(t *testing.T) {
+	if !store.OnPostgresTest() {
+		t.Skip("real PostgreSQL atomic pool reservation test")
+	}
+	const (
+		atomicOpen  = 4
+		maxInflight = 24 // waiting cap = min(24/2, 64) = 12; active cap = atomicOpen-1 = 3
+		totalPoW    = 20 // 3 active + 12 waiting + 5 immediate 503 overflow
+	)
+	f := newPoWFixture(t, func(c *config.Config) {
+		c.Replicated = true
+		c.PostgresPools.MaxOpen, c.PostgresPools.AtomicOpen = 12, atomicOpen
+		c.MaxInflightRequests = maxInflight
+	})
+	srv := f.srv
+	db := f.store
+	// Match the actual underlying PostgreSQL atomic pool to AtomicOpen=4.
+	db.SetPoolSizesForTest(6, 4, atomicOpen)
+
+	if srv.powAdmission == nil || cap(srv.powAdmission.active) != 3 || cap(srv.powAdmission.waiting) != 12 {
+		t.Fatalf("powAdmission capacities = active:%d waiting:%d, want 3/12",
+			cap(srv.powAdmission.active), cap(srv.powAdmission.waiting))
+	}
+
+	// Warm up one PoW challenge from 192.0.2.77 so its rate_limits bucket row exists.
+	const floodIP = "192.0.2.77"
+	warmReq := httptest.NewRequest(http.MethodGet, "/api/auth/pow?purpose=login", nil)
+	warmReq.RemoteAddr = floodIP + ":12345"
+	warmW := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(warmW, warmReq)
+	if warmW.Code != http.StatusOK {
+		t.Fatalf("warmup /api/auth/pow status = %d, body = %s", warmW.Code, warmW.Body.String())
+	}
+
+	// Lock that PoW rate_limits bucket row in an external PG transaction so active PoW
+	// handlers genuinely block inside PostgreSQL while holding their atomic pool connections.
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	ctx := context.Background()
+	lockTx, err := raw.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockTx.Rollback()
+	var lockedBucket string
+	if err := lockTx.QueryRowContext(ctx, `SELECT bucket FROM rate_limits WHERE bucket LIKE 'pow:%' FOR UPDATE`).Scan(&lockedBucket); err != nil {
+		t.Fatalf("lock PoW rate_limits row: %v", err)
+	}
+
+	// Flood /api/auth/pow with 20 concurrent requests hitting the locked bucket.
+	var okCount, busyCount, otherCount atomic.Int64
+	var wg sync.WaitGroup
+	for range totalPoW {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/auth/pow?purpose=login", nil)
+			req.RemoteAddr = floodIP + ":54321"
+			w := httptest.NewRecorder()
+			srv.httpServer.Handler.ServeHTTP(w, req)
+			switch w.Code {
+			case http.StatusOK:
+				okCount.Add(1)
+			case http.StatusServiceUnavailable:
+				busyCount.Add(1)
+			default:
+				otherCount.Add(1)
+			}
+		}()
+	}
+
+	// Wait until all 3 active slots and all 12 waiting slots are occupied, and the 5 overflow
+	// requests have already been rejected with 503 database_busy.
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if len(srv.powAdmission.active) == 3 && len(srv.powAdmission.waiting) == 12 && busyCount.Load() == 5 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(srv.powAdmission.active) != 3 || len(srv.powAdmission.waiting) != 12 || busyCount.Load() != 5 {
+		_ = lockTx.Rollback()
+		wg.Wait()
+		t.Fatalf("unexpected PoW saturation state: active=%d waiting=%d busy=%d (want 3/12/5)",
+			len(srv.powAdmission.active), len(srv.powAdmission.waiting), busyCount.Load())
+	}
+
+	// While PoW is completely saturated and holding 3 of 4 atomic connections in PostgreSQL,
+	// non-PoW atomic operations MUST complete promptly using the reserved 4th atomic connection.
+	nonPoWStart := time.Now()
+	for i := range 5 {
+		spent, err := db.SpendPoW(ctx, fmt.Sprintf("nonpow-salt-%d", i), time.Now().UTC().Add(time.Minute))
+		if err != nil || !spent {
+			_ = lockTx.Rollback()
+			wg.Wait()
+			t.Fatalf("non-PoW SpendPoW %d failed while PoW saturated: spent=%v err=%v", i, spent, err)
+		}
+		allowed, err := db.AllowRate("nonpow:auth:192.0.2.99", 100, 10, time.Now().UTC(), true)
+		if err != nil || !allowed {
+			_ = lockTx.Rollback()
+			wg.Wait()
+			t.Fatalf("non-PoW AllowRate %d failed while PoW saturated: allowed=%v err=%v", i, allowed, err)
+		}
+	}
+	if d := time.Since(nonPoWStart); d > 500*time.Millisecond {
+		_ = lockTx.Rollback()
+		wg.Wait()
+		t.Fatalf("non-PoW atomic work starved behind saturated PoW route: took %s", d)
+	}
+
+	// Verify the atomic pool never exceeded AtomicOpen and PoW never took the 4th slot while waiting.
+	stats := db.PostgresPoolStats()["atomic"]
+	if stats.InUse > atomicOpen {
+		_ = lockTx.Rollback()
+		wg.Wait()
+		t.Fatalf("atomic pool InUse=%d exceeded AtomicOpen=%d", stats.InUse, atomicOpen)
+	}
+
+	// Release the row lock so the 3 active + 12 queued PoW requests finish cleanly.
+	if err := lockTx.Rollback(); err != nil {
+		t.Fatalf("release lockTx: %v", err)
+	}
+	wg.Wait()
+
+	if otherCount.Load() != 0 {
+		t.Fatalf("unexpected non-200/503 PoW statuses: %d", otherCount.Load())
+	}
+	if okCount.Load() != 15 || busyCount.Load() != 5 {
+		t.Fatalf("PoW outcomes: 200=%d 503=%d, want 15/5", okCount.Load(), busyCount.Load())
 	}
 }
