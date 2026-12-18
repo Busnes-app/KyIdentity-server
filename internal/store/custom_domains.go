@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
 	"errors"
@@ -200,6 +201,45 @@ func lookupProof(ctx context.Context, look TXTLookup, domain string) ([]string, 
 	return values, result
 }
 func domainProofText(token string) string { return domainProofValue + token }
+
+// domainTokenLen is the length of newDomainToken's output: 32 random bytes in unpadded,
+// lower-case base32.
+const domainTokenLen = 52
+
+// wellFormedDomainToken reports whether tok has newDomainToken's shape. It looks only at
+// length and alphabet, never at a stored token's bytes, so it leaks nothing about one.
+func wellFormedDomainToken(tok string) bool {
+	if len(tok) != domainTokenLen {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		if c := tok[i]; (c < 'a' || c > 'z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
+// proofMatches reports whether any TXT value is the kcdx proof for token. Each value's
+// form is checked first (the kcdx-v1= prefix, then the token's length and alphabet); the
+// token itself is compared in constant time, and every answer is compared, so neither the
+// time taken nor the order of the answers says how much of the stored token a value
+// shares. Legacy values reach here already rewritten to the kcdx-v1= form by lookupProof.
+func proofMatches(values []string, token string) bool {
+	if !wellFormedDomainToken(token) {
+		return false
+	}
+	want := []byte(token)
+	match := 0
+	for _, v := range values {
+		got, ok := strings.CutPrefix(v, domainProofValue)
+		if !ok || !wellFormedDomainToken(got) {
+			continue
+		}
+		match |= subtle.ConstantTimeCompare([]byte(got), want)
+	}
+	return match == 1
+}
 
 func underOrAt(domain, parent string) bool {
 	return domain == parent || strings.HasSuffix(domain, "."+parent)
@@ -684,7 +724,7 @@ func applyProofTx(tx *sql.Tx, org, id string, values []string, result dnscheck.R
 	if err != nil {
 		return nil, err
 	}
-	matched := result == dnscheck.Found && slices.Contains(values, domainProofText(r.token))
+	matched := result == dnscheck.Found && proofMatches(values, r.token)
 	miss := result == dnscheck.Absent || result == dnscheck.Bogus || result == dnscheck.Found && !matched
 	if _, err := tx.Exec(`UPDATE org_domains SET checked_at=? WHERE org_id=? AND id=?`, now.Unix(), org, id); err != nil {
 		return nil, err
@@ -841,7 +881,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		if oldToken != "" && slices.Contains(values, domainProofText(oldToken)) {
+		if oldToken != "" && proofMatches(values, oldToken) {
 			return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "both_proofs_present"}, now)
 		}
 	}
@@ -849,7 +889,7 @@ func bindTx(tx *sql.Tx, r *domainRow, values []string, actor *AuditEvent, now ti
 		if otherState == DomainReleasing {
 			return nil, nil
 		}
-		if slices.Contains(values, domainProofText(otherToken)) {
+		if proofMatches(values, otherToken) {
 			return nil, domainAudit(tx, r.org, r.id, "custom_domain.review_needed", actor, map[string]any{"domain": r.domain, "reason": "both_proofs_present"}, now)
 		}
 		if _, err := domainExec(tx, `UPDATE org_domains SET revision=`+nextDomainRevisionSQL+`,state='releasing',release_at=? WHERE org_id=? AND id=?`, now.Add(domainReleaseDelay).Unix(), otherOrg, otherID); err != nil {

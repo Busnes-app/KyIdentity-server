@@ -111,3 +111,81 @@ func TestCustomDomainLongNameSkipsLegacyLabel(t *testing.T) {
 		t.Fatalf("record gone, binding %s", st)
 	}
 }
+
+// proofMatches checks each TXT value's form, then compares the token in constant time
+// across every answer.
+func TestProofMatches(t *testing.T) {
+	t.Parallel()
+	token, err := newDomainToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := newDomainToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wellFormedDomainToken(token) || len(token) != domainTokenLen {
+		t.Fatalf("newDomainToken shape: %q", token)
+	}
+	// Same length and alphabet as token, differing only in the last character.
+	last := byte('a')
+	if token[len(token)-1] == 'a' {
+		last = 'b'
+	}
+	nearMiss := token[:len(token)-1] + string(last)
+	for _, c := range []struct {
+		name   string
+		values []string
+		want   bool
+	}{
+		{"match", []string{domainProofValue + token}, true},
+		{"no answers", nil, false},
+		{"other token", []string{domainProofValue + other}, false},
+		{"last character differs", []string{domainProofValue + nearMiss}, false},
+		{"missing prefix", []string{token}, false},
+		{"legacy prefix not rewritten", []string{legacyProofValue + token}, false},
+		{"wrong prefix version", []string{"kcdx-v2=" + token}, false},
+		{"too short", []string{domainProofValue + token[:len(token)-1]}, false},
+		{"too long", []string{domainProofValue + token + "a"}, false},
+		{"token is a prefix of the value", []string{domainProofValue + token + token}, false},
+		{"upper case", []string{domainProofValue + strings.ToUpper(token)}, false},
+		{"bad alphabet", []string{domainProofValue + token[:len(token)-1] + "1"}, false},
+		{"trailing space", []string{domainProofValue + token + " "}, false},
+		{"empty token", []string{domainProofValue}, false},
+		{"only the last of several answers matches", []string{
+			"v=spf1 -all",
+			domainProofValue + other,
+			domainProofValue + nearMiss,
+			domainProofValue + token[:10],
+			legacyProofValue + token,
+			domainProofValue + token,
+		}, true},
+		{"several answers, none match", []string{"unrelated", domainProofValue + other, domainProofValue + nearMiss}, false},
+	} {
+		if got := proofMatches(c.values, token); got != c.want {
+			t.Errorf("%s: proofMatches = %v, want %v", c.name, got, c.want)
+		}
+	}
+	// A stored token that is not newDomainToken's shape never matches, even itself.
+	for _, bad := range []string{"", "short", strings.ToUpper(token), token + "a"} {
+		if proofMatches([]string{domainProofValue + bad}, bad) {
+			t.Errorf("malformed stored token %q matched", bad)
+		}
+	}
+}
+
+// A legacy value, rewritten by lookupProof, still proves through proofMatches.
+func TestProofMatchesLegacyRewrite(t *testing.T) {
+	t.Parallel()
+	token, err := newDomainToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dns := newFakeDNS()
+	dns.fail("_kcdx.p.com", dnscheck.Absent)
+	dns.set("_krotri-domain.p.com", "unrelated", legacyProofValue+token)
+	values, result := lookupProof(t.Context(), dns.lookup, "p.com")
+	if result != dnscheck.Found || !proofMatches(values, token) {
+		t.Fatalf("legacy proof: %v %v", result, values)
+	}
+}
