@@ -116,9 +116,65 @@ step-up                       ^ new authorize max_age/acr_values -> new session 
   second replica of the same app, is reuse and revokes the family. An app that runs more
   than one replica must serialize refreshes of one sign-in (a lock or a single owner per
   session) and persist the rotated token before any other replica can read the old one.
+  See [Concurrent refreshes](#concurrent-refreshes-and-sign-in-again).
 - `POST /oauth/revoke` accepts a refresh token (RFC 7009) and revokes its family.
 - Discovery adds `grant_types_supported`.
 - `offline_access` is not supported: these tokens are bound to the browser session.
+
+## Concurrent refreshes and sign in again
+
+KyIdentity rotates one refresh token in one write transaction, serialized per user on
+both backends, so two presentations of the same token never both succeed. When two
+replicas of an app (or two requests of one replica) present the same token at once:
+
+1. The first to commit rotates it: `200` with a new access token and a new refresh token.
+2. The second finds the token already spent. That is reuse: in its own transaction it
+   revokes the family (the family row, the first caller's new refresh token, and every
+   access token the family minted, including the one just returned in step 1), audits
+   `oauth.refresh_reuse`, and answers:
+
+   ```
+   HTTP/1.1 400 Bad Request
+   Cache-Control: no-store
+
+   {"error":"invalid_grant","error_description":"The refresh token or client credentials are invalid"}
+   ```
+
+3. From then on every presentation of either token, the stale one or the one step 1
+   returned, gets that same `400 invalid_grant`. Nothing is minted, and presenting the
+   stale token again only repeats an idempotent revocation and its audit row, so no
+   sequence of retries can bring the family back or loop on the server.
+
+The access token step 1 returned is revoked too, so the app's next KyIdentity call with
+it is refused (`401 invalid_token` at UserInfo and on the seen-heads routes).
+
+**How a client recognises "sign in again".** `400` with `"error":"invalid_grant"` from
+`POST /oauth/token` with `grant_type=refresh_token` is the one signal. It is terminal: no
+retry of that token, or of any token from the same family, can succeed. The app drops the
+stored tokens, ends its local session and sends the user through sign-in. The response
+does not say whether the token was reused, expired, revoked or presented with the wrong
+client secret, and the app needs no such distinction; operators find the reason in the
+audit log. No additional error code is needed or sent. The other answers are:
+
+| Answer | Meaning | What the app does |
+|---|---|---|
+| `200` | Rotated | Persist the new refresh token before using the new access token |
+| `400 invalid_grant` | Token or family unusable | Stop; sign in again |
+| `400 invalid_request` | `refresh_token` or `client_id` missing | Fix the request; do not retry as is |
+| `429` | Rate limited | Retry the same token after `Retry-After` |
+| `503`, other `5xx`, no answer | Outcome unknown | Retry the same token once; if the first attempt had already rotated it, the retry is reuse and gets `invalid_grant` |
+
+A failure KyIdentity cannot classify during the exchange (a database error, say) also
+answers `invalid_grant`, so an app that follows this table may sometimes sign in again
+needlessly, but it can never loop.
+
+**What the app must do so this never happens in normal operation.** Allow one refresh at
+a time per sign-in across every replica (a lock keyed on the sign-in, or one replica
+owning each session), and persist the rotated token before releasing it. A second
+replica that needs a fresh access token waits for the holder and uses its result.
+KyIdentity does not add a reuse grace window and has none for any other single-use
+credential (authorization codes, device codes, device sign-on assertions), so a race the
+app does not prevent always ends the family.
 
 ## What each Ky product must change
 

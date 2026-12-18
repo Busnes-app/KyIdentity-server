@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,5 +119,131 @@ func TestSingleTenantKyDriveHasNoRefreshByDefault(t *testing.T) {
 	kydrive := f.newClient("kydrive", "confidential")
 	if resp := f.exchange(kydrive.ID); resp.RefreshToken != "" {
 		t.Fatal("single-tenant kydrive received a refresh token without an administrator turning it on")
+	}
+}
+
+// hostedKyDrive switches the fixture to a hosted install whose confidential kydrive client
+// got refresh at registration, signed in on a fresh session.
+func (f *refreshFixture) hostedKyDrive() {
+	f.t.Helper()
+	if err := f.db.SetSetting(store.TenancySetting, "multi"); err != nil {
+		f.t.Fatal(err)
+	}
+	f.e.SetMultiTenant(true)
+	f.client = f.newClient("kydrive", "confidential")
+	f.session = f.newSession(time.Now().UTC().Add(-5 * time.Minute))
+}
+
+// A public kydrive client on a hosted install gets no refresh token at sign-in, cannot
+// have refresh turned on, and cannot redeem a refresh token, its own or another app's.
+func TestHostedPublicKyDriveGetsNoRefresh(t *testing.T) {
+	t.Parallel()
+	f := newRefreshFixture(t)
+	// A refresh token of another (confidential) app, issued before the switch.
+	other := f.login("openid")
+	if err := f.db.SetSetting(store.TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	f.e.SetMultiTenant(true)
+	kydrive := f.newClient("kydrive", "public")
+	if p, err := f.db.ClientAuthenticationPolicy(kydrive.ID); err != nil || p.RefreshEnabled() {
+		t.Fatalf("hosted public kydrive refresh policy: %+v %v", p, err)
+	}
+	if resp := f.exchange(kydrive.ID); resp.RefreshToken != "" || resp.AccessToken == "" {
+		t.Fatalf("hosted public kydrive sign-in: refresh %q, access %q", resp.RefreshToken, resp.AccessToken)
+	}
+	a := f.app(kydrive.ID)
+	if err := f.db.SetAppAuthenticationPolicy(a.ID, refreshPolicy, a.Revision, nil); !errors.Is(err, store.ErrRefreshNeedsConfidential) {
+		t.Fatalf("refresh turned on for a public kydrive: %v", err)
+	}
+	for _, token := range []string{other.RefreshToken, "not-a-refresh-token"} {
+		if resp, _, err := f.e.ExchangeRefreshToken(token, kydrive.ID, "", ""); err == nil || resp != nil {
+			t.Fatalf("public kydrive redeemed a refresh token: %v", err)
+		}
+	}
+	// The refusal comes before the token is looked at, so it neither spends nor ends the
+	// other app's family.
+	if _, err := f.refresh(other.RefreshToken); err != nil {
+		t.Fatalf("other app's family after a public kydrive presented its token: %v", err)
+	}
+}
+
+// Two KyDrive replicas refresh one hosted sign-in at once (docs/refresh-tokens-and-reauth.md,
+// Concurrent refreshes and sign in again). One rotates; the other is reuse and revokes
+// the family. Afterwards both tokens fail (both answered invalid_grant on the wire, see
+// api TestConcurrentRefreshRevokesTheFamilyViaHTTP) and nothing more is minted.
+func TestHostedKyDriveConcurrentRefreshRevokesTheFamily(t *testing.T) {
+	t.Parallel()
+	f := newRefreshFixture(t)
+	f.hostedKyDrive()
+	first := f.login("openid")
+
+	type result struct {
+		resp *TokenResponse
+		err  error
+	}
+	results := make([]result, 2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i].resp, results[i].err = f.refresh(first.RefreshToken)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var won, lost result
+	switch {
+	case results[0].err == nil:
+		won, lost = results[0], results[1]
+	case results[1].err == nil:
+		won, lost = results[1], results[0]
+	default:
+		t.Fatalf("neither racing refresh rotated: %v / %v", results[0].err, results[1].err)
+	}
+	if !errors.Is(lost.err, ErrRefreshReuse) {
+		t.Fatalf("racing refresh that lost: %v, want ErrRefreshReuse", lost.err)
+	}
+	if won.resp.RefreshToken == "" || won.resp.RefreshToken == first.RefreshToken {
+		t.Fatal("the winning refresh did not rotate")
+	}
+
+	live := func() int {
+		t.Helper()
+		var n int
+		if err := f.raw.QueryRow(`SELECT COUNT(*) FROM issued_tokens WHERE user_id=? AND client_id='kydrive' AND revoked_at IS NULL`, f.user.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	issued := func() int {
+		t.Helper()
+		var n int
+		if err := f.raw.QueryRow(`SELECT COUNT(*) FROM issued_tokens WHERE user_id=?`, f.user.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := live(); n != 0 {
+		t.Fatalf("%d KyDrive tokens survived the reuse", n)
+	}
+	if _, err := f.e.GetUserinfo(won.resp.AccessToken); err == nil {
+		t.Fatal("the winner's access token outlived its family")
+	}
+	before := issued()
+	for range 3 {
+		if _, err := f.refresh(first.RefreshToken); !errors.Is(err, ErrRefreshReuse) {
+			t.Fatalf("stale token after the family ended: %v", err)
+		}
+		if _, err := f.refresh(won.resp.RefreshToken); !errors.Is(err, store.ErrRefreshInvalid) {
+			t.Fatalf("rotated token after the family ended: %v", err)
+		}
+	}
+	if n := issued(); n != before || live() != 0 {
+		t.Fatalf("tokens minted after the family ended: %d -> %d, %d live", before, n, live())
 	}
 }
