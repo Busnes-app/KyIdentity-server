@@ -30,7 +30,7 @@ func TestPostgresStorageWritersByOrg(t *testing.T) {
 	defer cancel()
 	r := StorageReport{OrgID: b.id, Seq: 1, WantBytes: gib}
 	out, err := other.Platform().ReportStorage(ctx, "kydrive", []StorageReport{r}, time.Now())
-	if err != nil || len(out) != 1 || out[0].StorageGrant == nil || out[0].StorageGrant.CeilingBytes != gib {
+	if err != nil || len(out) != 1 || out[0].StorageGrant == nil || out[0].StorageGrant.CeilingBytes != gib/2 { // two apps share the 1 GiB limit
 		t.Fatalf("org B must commit a storage grant while org A holds its lock: %+v, %v", out, err)
 	}
 

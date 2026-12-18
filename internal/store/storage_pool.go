@@ -31,7 +31,11 @@ const (
 	MaxReportBytes = int64(1) << 53
 	// StorageGrantTTL is how long an app may use a grant, by its own clock.
 	StorageGrantTTL = 900
-	grantCapBytes   = int64(64) << 30
+	// StorageShrinkMargin is added to StorageGrantTTL before the ceiling a renewal lowered
+	// is released to other apps: clock skew between KyIdentity replicas, and an app clock
+	// that steps back while it holds the old grant.
+	StorageShrinkMargin = 60
+	grantCapBytes       = int64(64) << 30
 )
 
 var (
@@ -116,6 +120,34 @@ func migrateOrgStorage(tx *sql.Tx) error {
 	return err
 }
 
+// migrateStorageFence adds the shrink fence (schema version 53, storage_fence): the larger
+// ceiling an app held before a report lowered it, reserved until fence_until (Unix
+// seconds) because the app may still write against it (see nextFence). Both forms check
+// each column on its own and skip it when it is there, so a re-run finds either or both.
+func migrateStorageFence(tx *sql.Tx) error {
+	for _, c := range []struct{ name, def string }{
+		{"fence_ceiling_bytes", "INTEGER NOT NULL DEFAULT 0 CHECK (fence_ceiling_bytes>=0)"},
+		{"fence_until", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('org_storage') WHERE name=?`, c.name).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := tx.Exec(`ALTER TABLE org_storage ADD COLUMN ` + c.name + ` ` + c.def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func migrateStorageFencePostgres(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE org_storage ADD COLUMN IF NOT EXISTS fence_ceiling_bytes BIGINT NOT NULL DEFAULT 0 CHECK (fence_ceiling_bytes>=0);
+ALTER TABLE org_storage ADD COLUMN IF NOT EXISTS fence_until BIGINT NOT NULL DEFAULT 0;`)
+	return err
+}
+
 func migrateOrgStoragePostgres(tx *sql.Tx) error {
 	var b strings.Builder
 	b.WriteString(orgStorageColumnsSQL("BIGINT") + orgStorageSQL("BIGINT") + "\n")
@@ -132,11 +164,58 @@ func PoolBytes(storageBytes, perSeatBytes, maxSeats int64) int64 {
 }
 
 // grantBytes is the headroom an accepted report gets: never more than the pool leaves
-// after every other app's reservation, nor more than the org's cap on all grants at once.
-func grantBytes(want, pool, used, held int64) int64 {
+// after every other app's reservation (its grant, or a lowered grant's live fence), nor more than the org's cap on all grants at once,
+// nor more than this app's fair share of that cap among the org's enabled apps.
+// Shares sum to at most the cap, so once every app has renewed under it (one TTL) each
+// enabled app finds at least its share free: first-come apps cannot starve the rest.
+func grantBytes(want, pool, used, held, apps int64) int64 {
 	limit := min(pool/8, grantCapBytes)
-	return max(0, min(want, pool-used-held, limit-held))
+	return max(0, min(want, pool-used-held, limit-held, limit/max(apps, 1)))
 }
+
+// reservedCeilingSQL is the ceiling an org_storage row reserves at the bound Unix time:
+// its ceiling, or its fence while the fence is live and larger. Others' grants are
+// computed against it, so bytes a renewal gave back stay held until the old grant expires.
+const reservedCeilingSQL = `CASE WHEN fence_until>? AND fence_ceiling_bytes>ceiling_bytes THEN fence_ceiling_bytes ELSE ceiling_bytes END`
+
+// storageFence is a lowered grant's old ceiling and the Unix second it is released.
+type storageFence struct{ ceiling, until int64 }
+
+// nextFence is the fence a report leaves on its own row when its ceiling goes from old to
+// next at now. The app may still write against any ceiling it was given until that grant
+// expires: it keeps the old grant until it applies the answer, and an answer can be lost
+// or late. Every earlier grant was sent before this report was processed, and an app times
+// a grant from when it sent the request, so each one has expired by now + StorageGrantTTL;
+// StorageShrinkMargin covers clocks. A lower ceiling, for any reason (a smaller share, a
+// release, a grant of 0, usage that dropped), therefore keeps the largest live one
+// reserved until then. A ceiling at or above every live one ends the fence.
+func nextFence(old, next int64, f storageFence, now int64) storageFence {
+	held := old
+	if f.until > now && f.ceiling > held {
+		held = f.ceiling
+	}
+	switch {
+	case next >= held:
+		return storageFence{}
+	case next < old:
+		return storageFence{held, now + StorageGrantTTL + StorageShrinkMargin}
+	default: // old <= next < a live fence: that fence still covers the largest grant
+		return f
+	}
+}
+
+// storageReporterSQL holds for an app_registry row r whose OAuth client POST
+// /api/suite/storage admits: an enabled confidential client (the check in
+// oauth.Engine.AuthenticateConfidentialClient). Disabled clients and public ones
+// (workstation and other browser apps) can never report, so they take no share.
+const storageReporterSQL = `EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=r.client_id AND c.enabled AND c.client_type='confidential')`
+
+// enabledAppsSQL counts the apps that can get a grant from org o: the fair-share
+// divisor. Both branches count the same kind of app, storage reporters, and differ only
+// in which are enabled for o: all of them for an all_apps org, else its enabled org_apps
+// rows. Every app that can get a grant is counted, so the shares sum to at most the cap.
+const enabledAppsSQL = `CASE WHEN o.all_apps THEN (SELECT COUNT(*) FROM app_registry r WHERE ` + storageReporterSQL + `)
+ ELSE (SELECT COUNT(*) FROM org_apps e JOIN app_registry r ON r.id=e.app_id WHERE e.org_id=o.id AND e.enabled AND ` + storageReporterSQL + `) END`
 
 // StorageReport is one app's usage of one org (POST /api/suite/storage).
 type StorageReport struct {
@@ -161,6 +240,18 @@ type StorageGrant struct {
 	PoolBytes    int64  `json:"pool_bytes"`
 	OrgUsedBytes int64  `json:"org_used_bytes"`
 	OverSince    *int64 `json:"over_since"`
+	// Shrunk and PreviousCeilingBytes are present only while a larger ceiling this app
+	// was given earlier is still reserved for it (nextFence): the app must use
+	// CeilingBytes from now on; the old bytes go to other apps once that grant expires.
+	Shrunk               bool   `json:"shrunk,omitempty"`
+	PreviousCeilingBytes *int64 `json:"previous_ceiling_bytes,omitempty"`
+}
+
+// fenced marks g shrunk while f still reserves more than g's ceiling.
+func (g *StorageGrant) fenced(f storageFence, now int64) {
+	if f.until > now && f.ceiling > g.CeilingBytes {
+		g.Shrunk, g.PreviousCeilingBytes = true, &f.ceiling
+	}
 }
 
 // ReportStorage commits the whole batch under locks for the reported orgs. Two apps
@@ -215,10 +306,11 @@ func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app str
 	res := StorageResult{OrgID: r.OrgID, Result: "unknown_org"}
 	var o poolOrg
 	var enabled bool
-	err := tx.QueryRowContext(ctx, `SELECT o.status,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,(o.all_apps OR COALESCE(oa.enabled,FALSE))
+	var apps int64
+	err := tx.QueryRowContext(ctx, `SELECT o.status,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,(o.all_apps OR COALESCE(oa.enabled,FALSE)),`+enabledAppsSQL+`
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.id=? AND o.kind='`+customerKind+`' AND o.status<>'deleted' AND `+suiteOrgVisibleSQL, app, r.OrgID, app).
-		Scan(&o.status, &o.storage, &o.perSeat, &o.seats, &o.overSince, &enabled)
+		Scan(&o.status, &o.storage, &o.perSeat, &o.seats, &o.overSince, &enabled, &apps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return res, nil
 	}
@@ -227,7 +319,9 @@ func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app str
 	}
 	o.pool = PoolBytes(o.storage, o.perSeat, o.seats)
 	var used, seq, ceiling int64
-	err = tx.QueryRowContext(ctx, `SELECT used_bytes,seq,ceiling_bytes FROM org_storage WHERE org_id=? AND app_id=?`, r.OrgID, app).Scan(&used, &seq, &ceiling)
+	var fence storageFence
+	err = tx.QueryRowContext(ctx, `SELECT used_bytes,seq,ceiling_bytes,fence_ceiling_bytes,fence_until FROM org_storage WHERE org_id=? AND app_id=?`, r.OrgID, app).
+		Scan(&used, &seq, &ceiling, &fence.ceiling, &fence.until)
 	found := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return res, err
@@ -239,20 +333,24 @@ func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app str
 		res.Result = "ok"
 	default:
 		var otherUsed, held int64
-		if err := tx.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT),CAST(COALESCE(SUM(ceiling_bytes-used_bytes),0) AS BIGINT)
- FROM org_storage WHERE org_id=? AND app_id<>?`, r.OrgID, app).Scan(&otherUsed, &held); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT),CAST(COALESCE(SUM(`+reservedCeilingSQL+`-used_bytes),0) AS BIGINT)
+ FROM org_storage WHERE org_id=? AND app_id<>?`, now.Unix(), r.OrgID, app).Scan(&otherUsed, &held); err != nil {
 			return res, err
 		}
 		total := otherUsed + r.UsedBytes
 		var grant int64
 		if o.status == "active" && enabled && total <= o.pool {
-			grant = grantBytes(r.WantBytes, o.pool, total, held)
+			grant = grantBytes(r.WantBytes, o.pool, total, held, apps)
 		}
-		seq, ceiling = r.Seq, r.UsedBytes+grant
+		next := r.UsedBytes + grant
+		if found {
+			fence = nextFence(ceiling, next, fence, now.Unix())
+		}
+		seq, ceiling = r.Seq, next
 		var q sql.Result
 		if found {
-			q, err = tx.ExecContext(ctx, `UPDATE org_storage SET used_bytes=?,seq=?,ceiling_bytes=?,reported_at=? WHERE org_id=? AND app_id=? AND seq<?`,
-				r.UsedBytes, r.Seq, ceiling, now.Unix(), r.OrgID, app, r.Seq)
+			q, err = tx.ExecContext(ctx, `UPDATE org_storage SET used_bytes=?,seq=?,ceiling_bytes=?,fence_ceiling_bytes=?,fence_until=?,reported_at=? WHERE org_id=? AND app_id=? AND seq<?`,
+				r.UsedBytes, r.Seq, ceiling, fence.ceiling, fence.until, now.Unix(), r.OrgID, app, r.Seq)
 		} else {
 			q, err = tx.ExecContext(ctx, `INSERT INTO org_storage(org_id,app_id,used_bytes,seq,ceiling_bytes,reported_at) VALUES(?,?,?,?,?,?)`,
 				r.OrgID, app, r.UsedBytes, r.Seq, ceiling, now.Unix())
@@ -276,6 +374,7 @@ func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app str
 	if o.overSince.Valid {
 		g.OverSince = &o.overSince.Int64
 	}
+	g.fenced(fence, now.Unix())
 	res.StorageGrant = g
 	return res, nil
 }

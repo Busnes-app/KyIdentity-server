@@ -87,7 +87,10 @@ func TestSuiteStorage(t *testing.T) {
 	if code, body := suiteStoragePost(t, srv, "kypost", "post-secret", fmt.Sprintf(`{"reports":[{"org_id":%q,"used_bytes":%d,"seq":1,"want_bytes":%d}]}`, org, gib, gib)); code != http.StatusOK || !strings.Contains(body, fmt.Sprintf(`"result":"ok","seq":1,"ceiling_bytes":%d,`, 2*gib)) {
 		t.Fatalf("stored usage changed by a refused request: %d %s", code, body)
 	}
-	if code, body := suiteStoragePost(t, srv, "kypost", "post-secret", fmt.Sprintf(`{"reports":[{"org_id":%q,"used_bytes":0,"seq":2,"want_bytes":0}]}`, org)); code != http.StatusOK || !strings.Contains(body, `"result":"ok","seq":2,`) {
+	// A release lowers the ceiling at once; the answer says the 2 GiB ceiling before it is
+	// still reserved for this app until that grant has expired.
+	if code, body := suiteStoragePost(t, srv, "kypost", "post-secret", fmt.Sprintf(`{"reports":[{"org_id":%q,"used_bytes":0,"seq":2,"want_bytes":0}]}`, org)); code != http.StatusOK ||
+		!strings.Contains(body, `"result":"ok","seq":2,"ceiling_bytes":0,`) || !strings.HasSuffix(body, fmt.Sprintf(`"over_since":null,"shrunk":true,"previous_ceiling_bytes":%d}]}`, 2*gib)) {
 		t.Fatalf("after refusals: %d %s", code, body)
 	}
 	if code, _ := suiteStoragePost(t, srv, "kypost", "wrong", `{"reports":[`+entry(org)+`]}`); code != http.StatusUnauthorized {
