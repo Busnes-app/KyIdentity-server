@@ -10,6 +10,14 @@ decision of 18 Dec, **"Own backup stream"**:
 - Rollback protection survives a restore. A restore never quietly hands devices a
   seen-heads log older than one they have pinned.
 
+## Changes in revision 9
+
+- **The completeness check accepts the cancellation reserve (§6.2, §8.2, §12).** A valid signed
+  reserve claim (KyIdentity #475) may take an account past 512 MiB, up to the top tier's
+  ceiling. §6.2 now bounds each account by that ceiling (512 MiB plus about 8.02 MiB), not by
+  512 MiB, so a reserve-using account backs up, drills and restores as `complete`. New test
+  `TestSeenHeadsReserveSurvivesBackupAndRestore`.
+
 ## Changes in revision 8
 
 A narrow round limited to one item. Nothing else changed.
@@ -110,7 +118,8 @@ A narrow round limited to four items. Nothing else changed.
    after opening, reads `G_snap` and finishes `N` with its guards and the record's issuer
    check. `TestRestoreClockFallbackRefusals` says which refusals come at which step.
 4. **A lowered account limit never fails the check (§5.1, §6.2, §8.2, §12).** §6.2 compares
-   each account against the 512 MiB maximum, not its own `limit_bytes`. An administrator may
+   each account against the 512 MiB maximum plus the cancellation reserve tiers (about
+   8.02 MiB, revision 9), not its own `limit_bytes`. An administrator may
    still lower the limit below what the account retains: growth is refused, and backups,
    restores and drills of that account go on as normal.
 
@@ -906,9 +915,13 @@ The check is the same at backup, restore and drill time, and uses only §4.2. Fo
   - the sum of `len(sealed) + len(receipt)`, as stored text, is `stored_bytes`.
 - **Every log:** no entry belongs to a log that has no row.
 - **Every device pin** names an existing, non-compacted entry.
-- **Every account:** the sum of its logs' `stored_bytes` is at most `SeenHeadsMaxStoredBytes`
-  (512 MiB, §8.2), the most any account may hold. The account's own `limit_bytes` is not
-  used here. An administrator may lower it below what the account already retains (§8.2),
+- **Every account:** the sum of its logs' `stored_bytes` is at most the top reserve tier's
+  ceiling, `SeenHeadsMaxStoredBytes + SeenHeadsCancelReserve + SeenHeadsHoldReserve`
+  (512 MiB plus about 8.02 MiB, §8.2 "The cancellation reserve"), the most any account may
+  hold, since a valid signed reserve claim may take it past 512 MiB. The store cannot tell
+  from the snapshot which appends claimed a tier, and does not need to: the record key signed
+  each claim when it was made, and the tier ceilings are the hard bound. The account's own
+  `limit_bytes` is not used here. An administrator may lower it below what the account already retains (§8.2),
   and the record is still exactly what was stored.
 
 This proves that the restored record is exactly the one the capsule's snapshot described,
@@ -1756,7 +1769,8 @@ Lowering is allowed at any time, including below the bytes the account already r
 limits growth only. An append that grows the account past its own limit is refused, by
 §8.3's post-append rule. Nothing already stored is removed, and pins, unlinks, rotation,
 reset and compacting rollovers still pass. The §6.2 structural check at backup, restore and
-drill time compares each account with the 512 MiB maximum, never with the lowered limit. So
+drill time compares each account with the top reserve tier's ceiling (512 MiB plus about
+8.02 MiB), never with the lowered limit. So
 a lowered limit never makes a stream `inconsistent`, fails a run or stops a restore.
 
 **The cancellation reserve (KyIdentity #475).** An append that claims a reserve tier
@@ -2215,6 +2229,10 @@ Store (`internal/store`, both backends):
   `|`-delimited text (a user ID containing `|`) give different digests.
 - `TestSeenHeadsOneByteMeasure`: the account quota, the floor, the budgets, `stored_bytes`
   and the byte rate all equal the sum of sealed and receipt text lengths.
+- `TestSeenHeadsReserveSurvivesBackupAndRestore`: an account past 512 MiB through valid
+  `evidence` and `hold` claims, up to the top tier ceiling, is backed up, drilled and restored
+  with its stream `complete`; one byte past the top ceiling makes the stream `inconsistent`
+  (mutation: compare with 512 MiB again, and the reserve account fails).
 - `TestSeenHeadsQuota512MiB`: an append that reaches exactly 512 MiB (536,870,912 bytes on
   the §8.1 measure) passes, one byte more is refused; two full logs of 455,412-byte entries
   (468,163,536 bytes, KyDrive's launch-cap worst case) fit, a rollover that compacts below the quota passes, and a lowered account limit
