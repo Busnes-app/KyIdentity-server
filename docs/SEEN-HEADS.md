@@ -179,7 +179,7 @@ names the exact head, so it can't be replayed.
 | Live device pins | 64 |
 | Device rows, including unlinked counters | 256 |
 
-Hitting any of these limits returns `409 seen_heads_full`. Rate limits apply per IP and
+Hitting any of these limits returns `409 seen_heads_full`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. Rate limits apply per IP and
 per account.
 
 ## Pins and compaction

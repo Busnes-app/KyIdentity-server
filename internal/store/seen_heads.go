@@ -382,13 +382,6 @@ func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64,
 		} else if err := account.verifyPinned(verify); err != nil {
 			return err
 		}
-		var stored int64
-		if err := tx.QueryRow(`SELECT COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, c.UserID).Scan(&stored); err != nil {
-			return err
-		}
-		if stored+int64(len(sealed)) > SeenHeadsMaxStoredBytes {
-			return ErrSeenHeadsFull
-		}
 		hash := link.Hash()
 		switch {
 		case head != nil && logIndex == head.LogIndex && !account.newLog:
@@ -423,7 +416,19 @@ func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64,
 			c.UserID, logIndex, link.Sequence, link.Previous, link.Record, sealed, base64.StdEncoding.EncodeToString(receipt)); err != nil {
 			return err
 		}
-		return compactSeenHeadsTx(tx, c.UserID, now)
+		if err := compactSeenHeadsTx(tx, c.UserID, now); err != nil {
+			return err
+		}
+		// The quota counts what is retained after this append and its compaction, so the
+		// first append of a new log (after a reset, say) can release a full old log.
+		var stored int64
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, c.UserID).Scan(&stored); err != nil {
+			return err
+		}
+		if stored > SeenHeadsMaxStoredBytes {
+			return ErrSeenHeadsFull
+		}
+		return nil
 	})
 	return out, receipt, err
 }
@@ -497,6 +502,17 @@ func (o *OrgStore) SeenHeadsPin(c SeenCaller, device string, counter, logIndex, 
 			return err
 		}
 		ms := now.UnixMilli()
+		// The live-pin cap counts this device only if it is not pinned now: re-pinning a
+		// live device never needs a slot, re-pinning an unlinked one does.
+		var live, rows int
+		var pinned bool
+		if err := tx.QueryRow(`SELECT count(pin_log),count(*),COALESCE(MAX(CASE WHEN device=? AND pin_log IS NOT NULL THEN 1 ELSE 0 END),0)=1 FROM seen_head_devices WHERE user_id=?`,
+			device, c.UserID).Scan(&live, &rows, &pinned); err != nil {
+			return err
+		}
+		if !pinned && live >= SeenHeadsMaxDevices || !exists && rows >= seenHeadsMaxDeviceRows {
+			return ErrSeenHeadsFull
+		}
 		if exists {
 			_, err = tx.Exec(`UPDATE seen_head_devices SET counter=?,pin_log=?,pin_seq=?,changed_ms=? WHERE user_id=? AND device=?`,
 				counter, logIndex, seq, ms, c.UserID, device)
@@ -504,13 +520,6 @@ func (o *OrgStore) SeenHeadsPin(c SeenCaller, device string, counter, logIndex, 
 				return err
 			}
 		} else {
-			var live, rows int
-			if err := tx.QueryRow(`SELECT count(pin_log),count(*) FROM seen_head_devices WHERE user_id=?`, c.UserID).Scan(&live, &rows); err != nil {
-				return err
-			}
-			if live >= SeenHeadsMaxDevices || rows >= seenHeadsMaxDeviceRows {
-				return ErrSeenHeadsFull
-			}
 			if _, err := tx.Exec(`INSERT INTO seen_head_devices(user_id,device,counter,pin_log,pin_seq,changed_ms) VALUES(?,?,?,?,?,?)`,
 				c.UserID, device, counter, logIndex, seq, ms); err != nil {
 				return err

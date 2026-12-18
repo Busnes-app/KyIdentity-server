@@ -539,3 +539,59 @@ func TestSeenHeadsHostedResetNeedsARealFactor(t *testing.T) {
 		}
 	}
 }
+
+// Security P2 at 3a3d3339: a record whose newest log fills the quota is recoverable. A
+// reset, then the owner's first append in the new log, compacts the full log in the same
+// transaction, and the quota counts what remains.
+func TestSeenHeadsResetRecoversAFullRecord(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	f.appendN(0, 2, now)
+	if _, err := f.s.db.Exec(`UPDATE seen_head_logs SET stored_bytes=? WHERE user_id=? AND log_index=0`, SeenHeadsMaxStoredBytes, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.appendOne(0, accountKey, nil, now); !errors.Is(err, ErrSeenHeadsFull) {
+		t.Fatalf("append past the quota: %v", err)
+	}
+	p := keyringTestSession(t, f.s, f.user.ID)
+	if err := f.org.SeenHeadsResetKey(p, keyringTestGrant(t, f.s, p, "reset"), accountKey, signedBy(accountKey), nil); err != nil {
+		t.Fatal(err)
+	}
+	f = f.withNewToken()
+	if _, _, err := f.appendOne(1, accountKey, nil, now); err != nil {
+		t.Fatalf("first append after the reset: %v", err)
+	}
+	if f.entries(0) != 0 || f.entries(1) != 1 {
+		t.Fatalf("after recovery: log 0 has %d, log 1 has %d", f.entries(0), f.entries(1))
+	}
+}
+
+// Guide at 3a3d3339: re-pinning an unlinked device needs a live slot, as a new one does.
+func TestSeenHeadsRepinAfterUnlinkKeepsTheCap(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	f.appendN(0, 1, now)
+	for i := range SeenHeadsMaxDevices {
+		if err := f.pin(dev(i), 1, 0, 1, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.org.SeenHeadsUnlink(f.caller(), dev(0), 2, signedBy(accountKey), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pin(dev(SeenHeadsMaxDevices), 1, 0, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pin(dev(0), 3, 0, 1, now); !errors.Is(err, ErrSeenHeadsFull) {
+		t.Fatalf("re-pin of an unlinked device past the cap: %v", err)
+	}
+	if err := f.pin(dev(1), 2, 0, 1, now); err != nil {
+		t.Fatalf("re-pin of a live device at the cap: %v", err)
+	}
+	var live int
+	if err := f.s.db.QueryRow(`SELECT count(pin_log) FROM seen_head_devices WHERE user_id=?`, f.user.ID).Scan(&live); err != nil || live != SeenHeadsMaxDevices {
+		t.Fatalf("%d live pins (%v)", live, err)
+	}
+}
