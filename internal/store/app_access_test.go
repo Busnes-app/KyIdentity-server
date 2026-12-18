@@ -27,7 +27,7 @@ func appAccessFixture(t *testing.T) (*Store, *User, AppRecord) {
 }
 func accessCode(t *testing.T, s *Store, u *User, id string) {
 	t.Helper()
-	if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: id, CodeHash: id, ClientID: "client", UserID: u.ID, SessionID: "session", ExpiresAt: time.Now().UTC().Add(time.Minute)}); err != nil {
+	if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: id, CodeHash: id, ClientID: "client", UserID: u.ID, RedirectURI: "https://example.com/cb", SessionID: "session", ExpiresAt: time.Now().UTC().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 }

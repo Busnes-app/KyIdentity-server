@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,106 +15,128 @@ import (
 
 func TestPostgresConnectionBudget(t *testing.T) {
 	requirePostgres(t)
-	path := filepath.Join(t.TempDir(), "db")
 	if err := testSetup(); err != nil {
 		t.Fatal(err)
 	}
-	schema, note, err := testSchema(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	raw := testDatabaseURL()
-	if err := createTestSchema(raw, schema, note); err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := u.Query()
-	q.Set("application_name", schema)
-	u.RawQuery = q.Encode()
-	t.Setenv("KYIDENTITY_DATA_DIR", filepath.Dir(path))
-	t.Setenv("KYIDENTITY_DATABASE_URL", u.String())
-	t.Setenv("KYIDENTITY_DATABASE_URL_FILE", "")
-	t.Setenv("KYIDENTITY_DB_MAX_OPEN_CONNS", "5")
-	t.Setenv("KYIDENTITY_DB_MAX_IDLE_CONNS", "3")
-	t.Setenv("KYIDENTITY_DB_CONN_MAX_LIFETIME", "0")
-	t.Setenv("KYIDENTITY_DB_CONN_MAX_IDLE_TIME", "0")
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := openPostgres(cfg.DatabaseURL, schema+",public", true, false, false, cfg.PostgresPools)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
 	observer, err := sql.Open("pgx", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer observer.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	defer cancel()
-	count := func() int {
-		t.Helper()
-		var n int
-		if err := observer.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE application_name=$1 AND backend_type='client backend'`, schema).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 
-	const perPool = 4
-	pools := []*sql.DB{s.db, s.rdb, s.free}
-	finished := make(chan error, len(pools)*perPool)
-	release := make(chan struct{})
-	for _, pool := range pools {
-		for range perPool {
-			go func() {
-				c, err := pool.Conn(ctx)
-				if err == nil {
-					select {
-					case <-release:
-					case <-ctx.Done():
-					}
-					err = c.Close()
+	for _, tc := range []struct {
+		name      string
+		maxOpen   int
+		maxIdle   int
+		wantWrite int
+		wantRead  int
+		wantAtom  int
+	}{
+		{name: "min_4", maxOpen: 4, maxIdle: 3, wantWrite: 1, wantRead: 1, wantAtom: 2},
+		{name: "budget_5", maxOpen: 5, maxIdle: 3, wantWrite: 2, wantRead: 1, wantAtom: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db")
+			schema, note, err := testSchema(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := createTestSchema(raw, schema, note); err != nil {
+				t.Fatal(err)
+			}
+			u, err := url.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := u.Query()
+			q.Set("application_name", schema)
+			u.RawQuery = q.Encode()
+			t.Setenv("KYIDENTITY_DATA_DIR", filepath.Dir(path))
+			t.Setenv("KYIDENTITY_DATABASE_URL", u.String())
+			t.Setenv("KYIDENTITY_DATABASE_URL_FILE", "")
+			t.Setenv("KYIDENTITY_DB_MAX_OPEN_CONNS", strconv.Itoa(tc.maxOpen))
+			t.Setenv("KYIDENTITY_DB_MAX_IDLE_CONNS", strconv.Itoa(tc.maxIdle))
+			t.Setenv("KYIDENTITY_DB_CONN_MAX_LIFETIME", "0")
+			t.Setenv("KYIDENTITY_DB_CONN_MAX_IDLE_TIME", "0")
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wp, rp, ap := cfg.PostgresPools.Pools()
+			if wp.Open != tc.wantWrite || rp.Open != tc.wantRead || ap.Open != tc.wantAtom {
+				t.Fatalf("pool split = %d/%d/%d, want %d/%d/%d", wp.Open, rp.Open, ap.Open, tc.wantWrite, tc.wantRead, tc.wantAtom)
+			}
+			s, err := openPostgres(cfg.DatabaseURL, schema+",public", true, false, false, cfg.PostgresPools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			count := func() int {
+				t.Helper()
+				var n int
+				if err := observer.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE application_name=$1 AND backend_type='client backend'`, schema).Scan(&n); err != nil {
+					t.Fatal(err)
 				}
-				finished <- err
-			}()
-		}
-	}
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		n := count()
-		if n > 5 {
-			t.Fatalf("PostgreSQL saw %d connections from one process, budget is 5", n)
-		}
-		w, r, a := s.db.Stats(), s.rdb.Stats(), s.free.Stats()
-		if n == 5 && w.WaitCount >= 2 && r.WaitCount >= 2 && a.WaitCount >= 3 {
-			t.Logf("PostgreSQL saw exactly %d connections while all three pools had waiters", n)
-			break
-		}
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			t.Fatalf("did not saturate the pools: connections=%d, writer=%+v, reader=%+v, atomic=%+v", n, w, r, a)
-		}
-	}
-	close(release)
-	for range cap(finished) {
-		if err := <-finished; err != nil {
-			t.Fatal(err)
-		}
-	}
-	for n := count(); n != 3; n = count() {
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			t.Fatalf("PostgreSQL retained %d idle connections, want 3", n)
-		}
+				return n
+			}
+
+			const perPool = 4
+			pools := []*sql.DB{s.db, s.rdb, s.free}
+			finished := make(chan error, len(pools)*perPool)
+			release := make(chan struct{})
+			for _, pool := range pools {
+				for range perPool {
+					go func() {
+						c, err := pool.Conn(ctx)
+						if err == nil {
+							select {
+							case <-release:
+							case <-ctx.Done():
+							}
+							err = c.Close()
+						}
+						finished <- err
+					}()
+				}
+			}
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			wantWaitW := int64(perPool - tc.wantWrite)
+			wantWaitR := int64(perPool - tc.wantRead)
+			wantWaitA := int64(perPool - tc.wantAtom)
+			for {
+				n := count()
+				if n > tc.maxOpen {
+					t.Fatalf("PostgreSQL saw %d connections from one process, budget is %d", n, tc.maxOpen)
+				}
+				w, r, a := s.db.Stats(), s.rdb.Stats(), s.free.Stats()
+				if n == tc.maxOpen && w.WaitCount >= wantWaitW && r.WaitCount >= wantWaitR && a.WaitCount >= wantWaitA {
+					t.Logf("PostgreSQL saw exactly %d connections while all three pools had waiters", n)
+					break
+				}
+				select {
+				case <-tick.C:
+				case <-ctx.Done():
+					t.Fatalf("did not saturate the pools: connections=%d, writer=%+v, reader=%+v, atomic=%+v", n, w, r, a)
+				}
+			}
+			close(release)
+			for range cap(finished) {
+				if err := <-finished; err != nil {
+					t.Fatal(err)
+				}
+			}
+			for n := count(); n != tc.maxIdle; n = count() {
+				select {
+				case <-tick.C:
+				case <-ctx.Done():
+					t.Fatalf("PostgreSQL retained %d idle connections, want %d", n, tc.maxIdle)
+				}
+			}
+		})
 	}
 }
 

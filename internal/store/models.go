@@ -282,17 +282,30 @@ type AuthorizationCode struct {
 
 // IssuedToken records an access token so it can be revoked before it expires.
 type IssuedToken struct {
-	AuthorizationCodeID string           `json:"-"` // Checked at registration, not stored.
-	Policy              AppPolicyBinding `json:"-"` // Code-less grants: checked at registration, not stored.
-	Device              DeviceBinding    `json:"-"` // Device sign-on: checked at registration, not stored.
-	FamilyJTI           string           `json:"-"` // Refresh family the token belongs to; revoked with it.
-	SessionID           string           `json:"-"`
-	JTI                 string           `json:"jti"`
-	UserID              string           `json:"userId"`
-	ClientID            string           `json:"clientId"`
-	ExpiresAt           time.Time        `json:"expiresAt"`
-	RevokedAt           *time.Time       `json:"revokedAt,omitempty"`
-	CreatedAt           time.Time        `json:"createdAt"`
+	AuthorizationCodeID string            `json:"-"` // Checked at registration, not stored.
+	Policy              AppPolicyBinding  `json:"-"` // Code-less grants: checked at registration, not stored.
+	Device              DeviceBinding     `json:"-"` // Device sign-on: checked at registration, not stored.
+	ClientAuth          ClientAuthBinding `json:"-"` // Client state checked inside the token write transaction.
+	FamilyJTI           string            `json:"-"` // Refresh family the token belongs to; revoked with it.
+	SessionID           string            `json:"-"`
+	JTI                 string            `json:"jti"`
+	UserID              string            `json:"userId"`
+	ClientID            string            `json:"clientId"`
+	ExpiresAt           time.Time         `json:"expiresAt"`
+	RevokedAt           *time.Time        `json:"revokedAt,omitempty"`
+	CreatedAt           time.Time         `json:"createdAt"`
+}
+
+// ClientAuthBinding binds token registration to the live OAuth client state verified by
+// the token endpoint. When Checked is true, recordIssuedTokenTx rechecks inside its write
+// transaction that the client is still enabled, still has ClientType, still matches
+// ClientSecretHash (for confidential clients), and (when RedirectURI is non-empty) still
+// allows RedirectURI.
+type ClientAuthBinding struct {
+	Checked          bool
+	ClientType       string
+	ClientSecretHash string
+	RedirectURI      string
 }
 
 // DeviceBinding names the native device a sign-on token was verified against.

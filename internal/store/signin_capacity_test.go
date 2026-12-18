@@ -44,7 +44,7 @@ func signInSteps(s *Store, u *User, n string) []signInStep {
 	now := time.Now().UTC()
 	ih, bh, src := "i-"+n, "b-"+n, "192.0.2.1"
 	sess := &Session{ID: "s-" + n, UserID: u.ID, SessionTokenHash: "s-" + n, ExpiresAt: now.Add(time.Hour), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &now}}
-	code := &AuthorizationCode{ID: "c-" + n, CodeHash: "c-" + n, ClientID: "client", UserID: u.ID, SessionID: sess.ID, InteractionHash: ih, ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: sess.AuthenticationEvidence}
+	code := &AuthorizationCode{ID: "c-" + n, CodeHash: "c-" + n, ClientID: "client", UserID: u.ID, RedirectURI: "https://example.com/cb", SessionID: sess.ID, InteractionHash: ih, ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: sess.AuthenticationEvidence}
 	family := &RefreshFamily{JTI: "f-" + n, UserID: u.ID, ClientID: "client", SessionID: sess.ID, Scope: "openid", AuthenticationEvidence: sess.AuthenticationEvidence, Idle: time.Hour, ExpiresAt: now.Add(24 * time.Hour)}
 	return []signInStep{
 		{"authorization interaction create", func() error {

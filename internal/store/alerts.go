@@ -848,9 +848,14 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 // DeleteAlertsOlderThan trims resolved alerts (their deliveries cascade) and finished
 // deliveries of live alerts past the cutoff. Live alerts are kept whatever their age.
 func (s *Store) DeleteAlertsOlderThan(cutoff time.Time) error {
-	if _, err := s.db.Exec(`DELETE FROM alerts WHERE status='resolved' AND resolved_at<?`, cutoff); err != nil {
+	if err := s.deleteExpiredBatched(
+		`DELETE FROM alerts WHERE status='resolved' AND resolved_at<?`,
+		`DELETE FROM alerts WHERE ctid IN (SELECT ctid FROM alerts WHERE status='resolved' AND resolved_at<? LIMIT 1000)`,
+		cutoff); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM alert_deliveries WHERE status<>'pending' AND updated_at<?`, cutoff)
-	return err
+	return s.deleteExpiredBatched(
+		`DELETE FROM alert_deliveries WHERE status<>'pending' AND updated_at<?`,
+		`DELETE FROM alert_deliveries WHERE ctid IN (SELECT ctid FROM alert_deliveries WHERE status<>'pending' AND updated_at<? LIMIT 1000)`,
+		cutoff)
 }

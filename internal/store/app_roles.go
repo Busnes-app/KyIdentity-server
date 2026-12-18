@@ -444,7 +444,7 @@ func appClaimsTx(tx *sql.Tx, userID, appID string) (AppClaims, error) {
 // UserAppClaims resolves the claims a token for clientID may carry about userID. A
 // client with no app record yields nothing but the legacy role.
 func (s *Store) UserAppClaims(userID, clientID string) (AppClaims, error) {
-	tx, err := s.db.Begin()
+	tx, err := s.rdb.Begin()
 	if err != nil {
 		return AppClaims{}, err
 	}

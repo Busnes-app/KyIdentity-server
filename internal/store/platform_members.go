@@ -149,7 +149,7 @@ func (p *PlatformStore) CheckHolderStepUp(tx *sql.Tx, now time.Time, org, user, 
 	err := tx.QueryRow(`SELECT sess.created_at,sess.primary_authenticated_at,sess.factor_authenticated_at,sess.factor_method,
  COALESCE(sess.workstation_client_id,''),t.created_at,COALESCE(t.family_jti,''),COALESCE(rf.jti,''),
  rf.primary_authenticated_at,rf.factor_authenticated_at,COALESCE(rf.factor_method,''),
- EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=t.user_id AND f.bit=CASE
+ EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=t.user_id AND f.bit=CASE
   WHEN COALESCE(t.family_jti,'')<>'' THEN CASE rf.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END
   ELSE CASE sess.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END
  END)

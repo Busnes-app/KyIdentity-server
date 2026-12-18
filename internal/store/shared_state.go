@@ -55,7 +55,7 @@ func (s *Store) AcquireLease(name string, ttl time.Duration) (release func(), ok
 
 func (s *Store) takeLease(ctx context.Context, name, token string, ttl time.Duration) (bool, error) {
 	now := s.leaseNow()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO leases(name, token, until_ms) VALUES(?,?,`+now+`+?)
+	res, err := s.atomicDB().ExecContext(ctx, `INSERT INTO leases(name, token, until_ms) VALUES(?,?,`+now+`+?)
  ON CONFLICT(name) DO UPDATE SET token=excluded.token, until_ms=excluded.until_ms WHERE leases.until_ms<=`+now,
 		name, token, ttl.Milliseconds())
 	if err != nil {
@@ -72,7 +72,7 @@ const leaseDropTimeout = 5 * time.Second
 func (s *Store) dropLease(name, token string) {
 	ctx, cancel := context.WithTimeout(context.Background(), leaseDropTimeout)
 	defer cancel()
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM leases WHERE name=? AND token=?`, name, token)
+	_, _ = s.atomicDB().ExecContext(ctx, `DELETE FROM leases WHERE name=? AND token=?`, name, token)
 }
 
 // leaseTicks, set only by LeaseTicksForTest, replaces the renewal ticker.
@@ -105,7 +105,7 @@ func (s *Store) HoldLease(parent context.Context, name string, ttl time.Duration
 	go func() {
 		defer close(stopped)
 		keepLease(ctx, stop, cancel, ttl, start.Add(ttl), func(rctx context.Context) (bool, error) {
-			res, err := s.db.ExecContext(rctx, `UPDATE leases SET until_ms=`+s.leaseNow()+`+? WHERE name=? AND token=?`, ttl.Milliseconds(), name, token)
+			res, err := s.atomicDB().ExecContext(rctx, `UPDATE leases SET until_ms=`+s.leaseNow()+`+? WHERE name=? AND token=?`, ttl.Milliseconds(), name, token)
 			if err != nil {
 				return false, err
 			}
@@ -331,7 +331,7 @@ func (s *Store) SweepRateLimits(now time.Time) (int, error) {
 		return 0, err
 	}
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM rate_limits`).Scan(&n)
+	err := s.rdb.QueryRow(`SELECT COUNT(*) FROM rate_limits`).Scan(&n)
 	return n, err
 }
 

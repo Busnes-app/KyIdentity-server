@@ -84,7 +84,7 @@ func TestGrantsNeedAnActiveOrgOrExportOnly(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	erasureOrg(t, s, "home", map[string]string{"kid": "active"})
-	if err := s.CreateOAuthClient(&OAuthClient{ID: "c", ClientName: "c", ClientType: "public", RedirectURIsJSON: "[]", AllowedScopesJSON: "[]", Enabled: true}, nil); err != nil {
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "c", ClientName: "c", ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: "[]", Enabled: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	tenancyExec(t, s, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='c'`,
@@ -94,7 +94,7 @@ func TestGrantsNeedAnActiveOrgOrExportOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := func() error {
-		return s.CreateAuthorizationCode(&AuthorizationCode{ID: uuid.NewString(), CodeHash: uuid.NewString(), ClientID: "c", UserID: "home-kid", SessionID: full.ID, ExpiresAt: time.Now().UTC().Add(time.Minute)})
+		return s.CreateAuthorizationCode(&AuthorizationCode{ID: uuid.NewString(), CodeHash: uuid.NewString(), ClientID: "c", UserID: "home-kid", RedirectURI: "https://example.com/cb", SessionID: full.ID, ExpiresAt: time.Now().UTC().Add(time.Minute)})
 	}
 	token := func() error {
 		return s.RecordIssuedToken(&IssuedToken{JTI: uuid.NewString(), UserID: "home-kid", ClientID: "c", ExpiresAt: time.Now().UTC().Add(time.Minute), SessionID: full.ID})
