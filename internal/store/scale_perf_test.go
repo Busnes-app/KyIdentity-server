@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 	"github.com/google/uuid"
 )
@@ -1202,4 +1204,345 @@ func TestPostgresOnlineIndexesNonFatalStartupAndBackgroundRetry(t *testing.T) {
 			t.Fatalf("Store.Close took %s while cancelling background retry, want < 2s", d)
 		}
 	})
+}
+
+// TestPostgresOnlineIndexBuildDoesNotPinAtomicPool proves on PostgreSQL with the minimum
+// budget (MaxOpen = 4: write=1, read=1, atomic=2) that a blocked background online index
+// build runs on its own dedicated standalone connection outside Store.free:
+//  1. While CREATE INDEX CONCURRENTLY is actively blocked in PostgreSQL on sessions,
+//     Store.free.Stats().InUse == 0 (no atomic-pool slot is pinned).
+//  2. Saturating PoW (active = 1 holding 1 of the 2 atomic connections in-flight) while
+//     concurrently executing non-PoW atomic writes (SpendPoW, AllowRate, AcquireLease)
+//     completes both promptly with zero starvation and zero wait on Store.free.
+//  3. Releasing the blocking lock lets the dedicated connection finish building the index
+//     (indisvalid = true) and close cleanly on completion and Store.Close().
+func TestPostgresOnlineIndexBuildDoesNotPinAtomicPool(t *testing.T) {
+	requirePostgres(t)
+	if err := testSetup(); err != nil {
+		t.Fatal(err)
+	}
+
+	prevLockTimeout := pgOnlineIndexLockTimeout
+	prevMaxAttempts := pgOnlineIndexMaxAttempts
+	prevRetryBackoff := pgOnlineIndexRetryBackoff
+	prevStartupBudget := pgOnlineIndexStartupBudget
+	prevBgInitial := pgOnlineIndexBgInitialBackoff
+	prevBgMax := pgOnlineIndexBgMaxBackoff
+	// Short startup budget defers promptly to the background goroutine; longer lock_timeout
+	// keeps the background CREATE INDEX CONCURRENTLY actively blocked on the sessions lock
+	// while we verify Store.free isolation and concurrent PoW + non-PoW atomic writes.
+	pgOnlineIndexLockTimeout = "10s"
+	pgOnlineIndexMaxAttempts = 2
+	pgOnlineIndexRetryBackoff = 20 * time.Millisecond
+	pgOnlineIndexStartupBudget = 250 * time.Millisecond
+	pgOnlineIndexBgInitialBackoff = 20 * time.Millisecond
+	pgOnlineIndexBgMaxBackoff = 100 * time.Millisecond
+	t.Cleanup(func() {
+		pgOnlineIndexLockTimeout = prevLockTimeout
+		pgOnlineIndexMaxAttempts = prevMaxAttempts
+		pgOnlineIndexRetryBackoff = prevRetryBackoff
+		pgOnlineIndexStartupBudget = prevStartupBudget
+		pgOnlineIndexBgInitialBackoff = prevBgInitial
+		pgOnlineIndexBgMaxBackoff = prevBgMax
+	})
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "online-idx-atomic-isolation.db")
+	schema, note, err := testSchema(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBase := testDatabaseURL()
+	if err := createTestSchema(rawBase, schema, note); err != nil {
+		t.Fatal(err)
+	}
+
+	withAppName := func(base, app string) string {
+		u, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("application_name", app)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+
+	storeAppName := schema + "_store"
+	storeURL := withAppName(rawBase, storeAppName)
+	searchPath := schema + ",public"
+	pools := config.PostgresPoolConfig{MaxOpen: 4}
+
+	// Seed the schema and one PoW rate-limit bucket row before dropping the target index.
+	sInit, err := openPostgres(storeURL, searchPath, true, false, false, pools)
+	if err != nil {
+		t.Fatalf("init store: %v", err)
+	}
+	now := time.Now().UTC()
+	const powBucket = "pow:192.0.2.99"
+	if ok, err := sInit.AllowRate(powBucket, 5, 1, now, true); err != nil || !ok {
+		_ = sInit.Close()
+		t.Fatalf("seed pow bucket: ok=%v err=%v", ok, err)
+	}
+	if err := sInit.Close(); err != nil {
+		t.Fatalf("close init store: %v", err)
+	}
+
+	rawURL := withSearchPath(withAppName(rawBase, schema+"_observer"), searchPath)
+	rawConn, err := pgdialect.NewUnlockedConnector(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB := sql.OpenDB(rawConn)
+	rawDB.SetMaxOpenConns(4)
+	defer rawDB.Close()
+
+	const targetIdx = "idx_sessions_expires_at"
+	if _, err := rawDB.ExecContext(ctx, `DROP INDEX IF EXISTS "`+targetIdx+`"`); err != nil {
+		t.Fatalf("drop %s: %v", targetIdx, err)
+	}
+
+	// Hold SHARE UPDATE EXCLUSIVE on sessions so CREATE INDEX CONCURRENTLY blocks in phase 1.
+	blockerTx, err := rawDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin blocker tx: %v", err)
+	}
+	blockerReleased := false
+	defer func() {
+		if !blockerReleased {
+			_ = blockerTx.Rollback()
+		}
+	}()
+	if _, err := blockerTx.ExecContext(ctx, `LOCK TABLE sessions IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock sessions: %v", err)
+	}
+
+	// Open the store with MaxOpen = 4 (write=1, read=1, atomic=2). Startup defers the blocked
+	// online index build to the background retry goroutine after startupBudget (250ms).
+	s, err := openPostgres(storeURL, searchPath, true, false, false, pools)
+	if err != nil {
+		t.Fatalf("openPostgres with MaxOpen=4 under blocked index: %v", err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = s.Close()
+		}
+	}()
+
+	if w, r, a := s.db.Stats().MaxOpenConnections, s.rdb.Stats().MaxOpenConnections, s.free.Stats().MaxOpenConnections; w != 1 || r != 1 || a != 2 {
+		t.Fatalf("MaxOpen=4 pool split = write:%d read:%d atomic:%d, want 1/1/2", w, r, a)
+	}
+
+	// Wait deterministically until the background online index build is actively blocked on
+	// its dedicated connection inside PostgreSQL waiting for the sessions lock.
+	activeBlockedDDL := func() (int, error) {
+		var n int
+		err := rawDB.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+ WHERE application_name = ? AND backend_type = 'client backend'
+   AND state = 'active' AND wait_event_type = 'Lock'
+   AND query ILIKE '%CREATE INDEX CONCURRENTLY%idx_sessions_expires_at%'`, storeAppName).Scan(&n)
+		return n, err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n, err := activeBlockedDDL()
+		if err != nil {
+			t.Fatalf("query pg_stat_activity for blocked DDL: %v", err)
+		}
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background CREATE INDEX CONCURRENTLY did not reach blocked Lock wait in time (count=%d)", n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 1. The blocked online index build must NOT pin any Store.free atomic-pool slot.
+	if inUse := s.free.Stats().InUse; inUse != 0 {
+		t.Fatalf("Store.free.Stats().InUse = %d while background index build is blocked, want 0", inUse)
+	}
+
+	// 2. Occupy 1 of the 2 atomic-pool connections with an in-flight PoW rate-limit check
+	// (matching active = effectiveAtomicOpen - 1 = 1 at MaxOpen = 4) and verify non-PoW
+	// atomic writes (SpendPoW, AllowRate, AcquireLease) execute simultaneously without
+	// starvation or waiting on Store.free.
+	powLockTx, err := rawDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin pow row lock tx: %v", err)
+	}
+	powLockReleased := false
+	defer func() {
+		if !powLockReleased {
+			_ = powLockTx.Rollback()
+		}
+	}()
+	var lockedBucket string
+	if err := powLockTx.QueryRowContext(ctx, `SELECT bucket FROM rate_limits WHERE bucket = ? FOR UPDATE`, powBucket).Scan(&lockedBucket); err != nil {
+		t.Fatalf("lock pow bucket row: %v", err)
+	}
+
+	type powResult struct {
+		ok  bool
+		err error
+	}
+	powDone := make(chan powResult, 1)
+	go func() {
+		ok, err := s.AllowRate(powBucket, 5, 1, now.Add(time.Second), true)
+		powDone <- powResult{ok: ok, err: err}
+	}()
+
+	// Wait until the PoW call genuinely holds 1 atomic-pool connection in-flight.
+	powDeadline := time.Now().Add(3 * time.Second)
+	for s.free.Stats().InUse < 1 {
+		select {
+		case res := <-powDone:
+			t.Fatalf("PoW AllowRate returned unexpectedly while bucket row was locked: ok=%v err=%v", res.ok, res.err)
+		default:
+		}
+		if time.Now().After(powDeadline) {
+			t.Fatalf("PoW AllowRate did not acquire an atomic-pool slot in time: %+v", s.free.Stats())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if inUse := s.free.Stats().InUse; inUse != 1 {
+		t.Fatalf("Store.free.Stats().InUse = %d with 1 in-flight PoW and 1 blocked index build, want 1", inUse)
+	}
+	// Confirm the background DDL is STILL actively blocked while we run the non-PoW writes.
+	if n, err := activeBlockedDDL(); err != nil || n != 1 {
+		t.Fatalf("expected background DDL to remain actively blocked during atomic test, got count=%d err=%v", n, err)
+	}
+
+	waitBefore := s.free.Stats().WaitCount
+	nonPoWDone := make(chan error, 1)
+	go func() {
+		opCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		spent, err := s.SpendPoW(opCtx, "non-pow-salt-1", now.Add(time.Minute))
+		if err != nil {
+			nonPoWDone <- fmt.Errorf("SpendPoW: %w", err)
+			return
+		}
+		if !spent {
+			nonPoWDone <- errors.New("SpendPoW returned false for fresh salt")
+			return
+		}
+		ok, err := s.AllowRate("login:198.51.100.42", 5, 1, now.Add(time.Second), true)
+		if err != nil || !ok {
+			nonPoWDone <- fmt.Errorf("AllowRate non-PoW: ok=%v err=%v", ok, err)
+			return
+		}
+		releaseLease, gotLease, err := s.AcquireLease("online-idx-atomic-test", 10*time.Second)
+		if err != nil || !gotLease {
+			nonPoWDone <- fmt.Errorf("AcquireLease: got=%v err=%v", gotLease, err)
+			return
+		}
+		releaseLease()
+		nonPoWDone <- nil
+	}()
+
+	select {
+	case err := <-nonPoWDone:
+		if err != nil {
+			t.Fatalf("non-PoW atomic writes failed while PoW + blocked index build active: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("non-PoW atomic writes starved while PoW + blocked index build active: atomic=%+v", s.free.Stats())
+	}
+	if waitAfter := s.free.Stats().WaitCount; waitAfter != waitBefore {
+		t.Fatalf("non-PoW atomic writes waited on Store.free (WaitCount %d -> %d), want 0 waits", waitBefore, waitAfter)
+	}
+
+	// Release the PoW row lock and verify the in-flight PoW call finishes promptly too.
+	if err := powLockTx.Rollback(); err != nil {
+		t.Fatalf("release pow lock tx: %v", err)
+	}
+	powLockReleased = true
+	select {
+	case res := <-powDone:
+		if res.err != nil || !res.ok {
+			t.Fatalf("in-flight PoW AllowRate after unlock: ok=%v err=%v", res.ok, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight PoW AllowRate did not complete promptly after releasing row lock")
+	}
+
+	// 3. Release the sessions lock: the dedicated connection completes building the index
+	// (indisvalid = true) and closes cleanly with zero extra steady-state connections.
+	if err := blockerTx.Rollback(); err != nil {
+		t.Fatalf("release blocker tx: %v", err)
+	}
+	blockerReleased = true
+
+	checkConn, err := rawDB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkConn.Close()
+
+	validDeadline := time.Now().Add(5 * time.Second)
+	for {
+		validMap, err := pgIndexValidityMap(ctx, checkConn)
+		if err != nil {
+			t.Fatalf("pgIndexValidityMap: %v", err)
+		}
+		allValid := true
+		for _, idx := range pgOnlineIndexes {
+			if !validMap[idx.name] {
+				allValid = false
+				break
+			}
+		}
+		if allValid {
+			break
+		}
+		if time.Now().After(validDeadline) {
+			t.Fatalf("background index build did not complete all indexes after unlock: %v", validMap)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	countStoreBackends := func() (int, error) {
+		var n int
+		err := rawDB.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+ WHERE application_name = ? AND backend_type = 'client backend'`, storeAppName).Scan(&n)
+		return n, err
+	}
+
+	// Wait for the dedicated DDL backend to close cleanly and confirm steady-state stays <= 4.
+	closeDDLDeadline := time.Now().Add(3 * time.Second)
+	for {
+		n, err := countStoreBackends()
+		if err != nil {
+			t.Fatalf("count store backends: %v", err)
+		}
+		if n <= 4 {
+			break
+		}
+		if time.Now().After(closeDDLDeadline) {
+			t.Fatalf("dedicated DDL connection did not close cleanly after index build: store backends = %d, want <= 4", n)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Store.Close: %v", err)
+	}
+	closed = true
+
+	zeroDeadline := time.Now().Add(3 * time.Second)
+	for {
+		n, err := countStoreBackends()
+		if err != nil {
+			t.Fatalf("count store backends after Close: %v", err)
+		}
+		if n == 0 {
+			break
+		}
+		if time.Now().After(zeroDeadline) {
+			t.Fatalf("PostgreSQL still shows %d backends after Store.Close(), want 0", n)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }

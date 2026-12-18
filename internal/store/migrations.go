@@ -311,50 +311,29 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// ensurePostgresOnlineIndexes idempotently builds PostgreSQL indexes listed in
-// pgOnlineIndexes outside any transaction using CREATE INDEX CONCURRENTLY. It runs after
-// schema migrations commit (under the migration advisory lock), cleans up any INVALID
-// index left by a previously interrupted build, and applies a bounded lock_timeout with
-// retry/backoff so index builds never stall live authentication writes.
-func (s *Store) ensurePostgresOnlineIndexes() error {
-	return s.ensurePostgresOnlineIndexesWithConfig(context.Background(), nil, currentPGOnlineIndexConfig())
+type pgContextQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func (s *Store) ensurePostgresOnlineIndexesOnConn(ctx context.Context, conn *sql.Conn) error {
-	return s.ensurePostgresOnlineIndexesWithConfig(ctx, conn, currentPGOnlineIndexConfig())
-}
-
-func (s *Store) ensurePostgresOnlineIndexesWithConfig(ctx context.Context, conn *sql.Conn, cfg pgOnlineIndexConfig) error {
-	if !s.postgres || s.free == nil || len(pgOnlineIndexes) == 0 {
-		return nil
-	}
-	if conn == nil {
-		var err error
-		conn, err = s.free.Conn(ctx)
-		if err != nil {
-			return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "conn", err)}}
-		}
-		defer conn.Close()
-	}
-
+func pendingPostgresOnlineIndexes(ctx context.Context, q pgContextQuerier) ([]pgOnlineIndex, error) {
 	applied := map[int]bool{}
-	rows, err := conn.QueryContext(ctx, `SELECT version FROM schema_migrations`)
+	rows, err := q.QueryContext(ctx, `SELECT version FROM schema_migrations`)
 	if err != nil {
-		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
+		return nil, &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 	}
 	for rows.Next() {
 		var v int
 		if err := rows.Scan(&v); err != nil {
 			rows.Close()
-			return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
+			return nil, &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 		}
 		applied[v] = true
 	}
 	if err := rows.Close(); err != nil {
-		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
+		return nil, &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 	}
 	if err := rows.Err(); err != nil {
-		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
+		return nil, &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 	}
 	var applicable []pgOnlineIndex
 	for _, idx := range pgOnlineIndexes {
@@ -363,14 +342,12 @@ func (s *Store) ensurePostgresOnlineIndexesWithConfig(ctx context.Context, conn 
 		}
 	}
 	if len(applicable) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	// Fast path on warm startups: inspect current_schema() indexes once and skip if all
-	// applicable online indexes are already present and valid.
-	valid, err := pgIndexValidityMap(ctx, conn)
+	valid, err := pgIndexValidityMap(ctx, q)
 	if err != nil {
-		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "inspect", err)}}
+		return nil, &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "inspect", err)}}
 	}
 	var pending []pgOnlineIndex
 	for _, idx := range applicable {
@@ -378,46 +355,80 @@ func (s *Store) ensurePostgresOnlineIndexesWithConfig(ctx context.Context, conn 
 			pending = append(pending, idx)
 		}
 	}
+	return pending, nil
+}
+
+// ensurePostgresOnlineIndexes idempotently builds PostgreSQL indexes listed in
+// pgOnlineIndexes outside any transaction using CREATE INDEX CONCURRENTLY. It runs a
+// fast catalog check on Store.rdb (zero extra connections on warm startups) and, when
+// any index is missing or INVALID, opens a dedicated standalone connection outside
+// Store.db / Store.rdb / Store.free to hold the migration advisory lock, drop any
+// INVALID index, and build concurrently with bounded lock_timeout and retry/backoff.
+func (s *Store) ensurePostgresOnlineIndexes() error {
+	return s.ensurePostgresOnlineIndexesWithConfig(context.Background(), currentPGOnlineIndexConfig())
+}
+
+func (s *Store) ensurePostgresOnlineIndexesWithConfig(ctx context.Context, cfg pgOnlineIndexConfig) error {
+	if !s.postgres || s.ddlConnector == nil || len(pgOnlineIndexes) == 0 {
+		return nil
+	}
+	// Fast path on warm startups and already-completed retries: inspect current_schema()
+	// on the read pool (<1ms) and skip opening a dedicated DDL connection if all
+	// applicable online indexes are already present and valid.
+	checkPool := s.rdb
+	if checkPool == nil {
+		checkPool = s.db
+	}
+	pending, err := pendingPostgresOnlineIndexes(ctx, checkPool)
+	if err != nil {
+		return err
+	}
 	if len(pending) == 0 {
 		return nil
 	}
 
-	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '`+cfg.lockTimeout+`'`); err != nil {
-		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "lock_timeout", err)}}
-	}
-	defer func() {
-		resetCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, _ = conn.ExecContext(resetCtx, `RESET lock_timeout`)
-	}()
-
-	var failed []pgOnlineIndexError
-	for i, idx := range pending {
-		if err := ctx.Err(); err != nil {
-			for _, rem := range pending[i:] {
-				failed = append(failed, newPGOnlineIndexError(rem.name, "deferred", err))
-			}
-			break
+	return s.withPostgresDedicatedMigrationLock(ctx, func(ddlConn *sql.Conn) error {
+		// Re-check pending indexes under the migration advisory lock in case another
+		// replica finished building them while we waited for the lock.
+		pending, err := pendingPostgresOnlineIndexes(ctx, ddlConn)
+		if err != nil {
+			return err
 		}
-		if err := ensurePostgresOnlineIndex(ctx, conn, idx, cfg); err != nil {
-			var idxErr pgOnlineIndexError
-			if errors.As(err, &idxErr) {
-				failed = append(failed, idxErr)
-			} else {
-				failed = append(failed, newPGOnlineIndexError(idx.name, "create", err))
-			}
-			if ctx.Err() != nil {
-				for _, rem := range pending[i+1:] {
-					failed = append(failed, newPGOnlineIndexError(rem.name, "deferred", ctx.Err()))
+		if len(pending) == 0 {
+			return nil
+		}
+		if _, err := ddlConn.ExecContext(ctx, `SET lock_timeout = '`+cfg.lockTimeout+`'`); err != nil {
+			return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "lock_timeout", err)}}
+		}
+
+		var failed []pgOnlineIndexError
+		for i, idx := range pending {
+			if err := ctx.Err(); err != nil {
+				for _, rem := range pending[i:] {
+					failed = append(failed, newPGOnlineIndexError(rem.name, "deferred", err))
 				}
 				break
 			}
+			if err := ensurePostgresOnlineIndex(ctx, ddlConn, idx, cfg); err != nil {
+				var idxErr pgOnlineIndexError
+				if errors.As(err, &idxErr) {
+					failed = append(failed, idxErr)
+				} else {
+					failed = append(failed, newPGOnlineIndexError(idx.name, "create", err))
+				}
+				if ctx.Err() != nil {
+					for _, rem := range pending[i+1:] {
+						failed = append(failed, newPGOnlineIndexError(rem.name, "deferred", ctx.Err()))
+					}
+					break
+				}
+			}
 		}
-	}
-	if len(failed) > 0 {
-		return &pgOnlineIndexBatchError{errs: failed}
-	}
-	return nil
+		if len(failed) > 0 {
+			return &pgOnlineIndexBatchError{errs: failed}
+		}
+		return nil
+	})
 }
 
 func (s *Store) startPostgresOnlineIndexRetry(cfg pgOnlineIndexConfig) {
@@ -453,9 +464,7 @@ func (s *Store) runPostgresOnlineIndexRetry(ctx context.Context, cfg pgOnlineInd
 		if err := sleepContext(ctx, backoff); err != nil {
 			return
 		}
-		err := s.withPostgresMigrationLockCtx(ctx, func(lockConn *sql.Conn) error {
-			return s.ensurePostgresOnlineIndexesWithConfig(ctx, lockConn, cfg)
-		})
+		err := s.ensurePostgresOnlineIndexesWithConfig(ctx, cfg)
 		if err == nil {
 			log.Printf("database: online index build completed in background")
 			return
@@ -469,8 +478,8 @@ func (s *Store) runPostgresOnlineIndexRetry(ctx context.Context, cfg pgOnlineInd
 	}
 }
 
-func pgIndexValidityMap(ctx context.Context, conn *sql.Conn) (map[string]bool, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT c.relname, i.indisvalid
+func pgIndexValidityMap(ctx context.Context, q pgContextQuerier) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT c.relname, i.indisvalid
  FROM pg_class c
  JOIN pg_index i ON i.indexrelid = c.oid
  WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'i'`)

@@ -541,16 +541,20 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 		return res, err
 	}
 	s.free = openPool(free, config.PostgresPool{Open: 1, Idle: 0, Lifetime: time.Minute})
+	s.ddlConnector = free
 	defer s.Close()
-	err = s.withPostgresMigrationLockCtx(context.Background(), func(lockConn *sql.Conn) error {
+	err = s.withPostgresMigrationLockCtx(context.Background(), func() error {
 		var err error
 		res, err = s.importTx(src, opt, unchanged)
-		if err != nil {
-			return err
-		}
-		return s.ensurePostgresOnlineIndexesOnConn(context.Background(), lockConn)
+		return err
 	})
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	if err := s.ensurePostgresOnlineIndexes(); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 // sourceState is what the import knows of its file at open: a server still writing it shows

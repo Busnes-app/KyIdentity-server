@@ -80,15 +80,15 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 			return nil, err
 		}
 		// Atomic statements are short; a few connections keep them off the locked pool,
-		// whose connections can all be waiting for the writer lock. Also used for
-		// non-transactional CREATE/DROP INDEX CONCURRENTLY during startup.
+		// whose connections can all be waiting for the writer lock.
 		s.free = openPool(free, atomicLimits)
+		s.ddlConnector = free
 	}
 	var needOnlineIndexRetry bool
 	var onlineIndexCfg pgOnlineIndexConfig
 	if migrate {
 		onlineIndexCfg = currentPGOnlineIndexConfig()
-		if err := s.withPostgresMigrationLockCtx(context.Background(), func(lockConn *sql.Conn) error {
+		if err := s.withPostgresMigrationLockCtx(context.Background(), func() error {
 			if _, err := s.db.Exec(`CREATE EXTENSION IF NOT EXISTS citext`); err != nil {
 				return fmt.Errorf("creating the citext extension: %w", err)
 			}
@@ -100,23 +100,7 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 					return fmt.Errorf("initializing multi-tenant schema: %w", err)
 				}
 			}
-			if err := s.migrate(); err != nil {
-				return err
-			}
-			// Online indexes are purely an optimization: try synchronously on startup so
-			// warm or uncontended upgrades finish immediately, but never abort startup if
-			// a concurrent long-running transaction causes lock_timeout.
-			startupCtx := context.Background()
-			var cancel context.CancelFunc
-			if onlineIndexCfg.startupBudget > 0 {
-				startupCtx, cancel = context.WithTimeout(startupCtx, onlineIndexCfg.startupBudget)
-				defer cancel()
-			}
-			if err := s.ensurePostgresOnlineIndexesWithConfig(startupCtx, lockConn, onlineIndexCfg); err != nil {
-				logPostgresOnlineIndexWarning("startup", err, 0)
-				needOnlineIndexRetry = true
-			}
-			return nil
+			return s.migrate()
 		}); err != nil {
 			_ = s.Close()
 			return nil, fmt.Errorf("schema creation failed on %s: %w", where, err)
@@ -129,6 +113,22 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 		}
 	}
 	s.rdb = openPool(read, readLimits)
+	if migrate {
+		// Online indexes are purely an optimization: check validity on s.rdb and, if any
+		// index is missing or INVALID, run CREATE/DROP INDEX CONCURRENTLY on a dedicated
+		// standalone connection outside Store.free/db/rdb. Never abort startup if a
+		// concurrent long-running transaction causes lock_timeout.
+		startupCtx := context.Background()
+		var cancel context.CancelFunc
+		if onlineIndexCfg.startupBudget > 0 {
+			startupCtx, cancel = context.WithTimeout(startupCtx, onlineIndexCfg.startupBudget)
+			defer cancel()
+		}
+		if err := s.ensurePostgresOnlineIndexesWithConfig(startupCtx, onlineIndexCfg); err != nil {
+			logPostgresOnlineIndexWarning("startup", err, 0)
+			needOnlineIndexRetry = true
+		}
+	}
 	if !readOnly {
 		probe, err := pgdialect.NewUnlockedConnector(u)
 		if err != nil {
@@ -221,19 +221,36 @@ func checkPostgresCollation(q interface{ QueryRow(string, ...any) *sql.Row }) er
 // withPostgresMigrationLock is withMigrationLease on Postgres: a session advisory lock held
 // on one pinned connection, so a holder that dies releases it with its connection.
 func (s *Store) withPostgresMigrationLock(fn func() error) error {
-	return s.withPostgresMigrationLockCtx(context.Background(), func(*sql.Conn) error { return fn() })
+	return s.withPostgresMigrationLockCtx(context.Background(), fn)
 }
 
 // withPostgresMigrationLockCtx acquires the session migration advisory lock on Store.free
 // (falling back to Store.db when free is nil) so a single-connection writer pool
-// (KYIDENTITY_DB_MAX_OPEN_CONNS=4) never deadlocks against its own migration lock. The
-// pinned connection is passed to fn so non-transactional work like CONCURRENTLY index builds
-// can run on the same session without consuming a second atomic pool slot.
-func (s *Store) withPostgresMigrationLockCtx(ctx context.Context, fn func(lockConn *sql.Conn) error) error {
+// (KYIDENTITY_DB_MAX_OPEN_CONNS=4) never deadlocks against its own short schema migrations.
+func (s *Store) withPostgresMigrationLockCtx(ctx context.Context, fn func() error) error {
 	pool := s.free
 	if pool == nil {
 		pool = s.db
 	}
+	return s.withPostgresMigrationLockOnPool(ctx, pool, false, func(*sql.Conn) error { return fn() })
+}
+
+// withPostgresDedicatedMigrationLock opens a temporary single-connection PostgreSQL handle
+// outside Store.db / Store.rdb / Store.free, acquires the session migration advisory lock
+// on that dedicated connection, runs fn, unlocks, and immediately closes the connection on
+// exit or context cancellation so long-running CONCURRENTLY index builds never pin a pool slot.
+func (s *Store) withPostgresDedicatedMigrationLock(ctx context.Context, fn func(ddlConn *sql.Conn) error) error {
+	if s.ddlConnector == nil {
+		return errors.New("dedicated postgres DDL connector is not configured")
+	}
+	ddlDB := sql.OpenDB(s.ddlConnector)
+	ddlDB.SetMaxOpenConns(1)
+	ddlDB.SetMaxIdleConns(0)
+	defer ddlDB.Close()
+	return s.withPostgresMigrationLockOnPool(ctx, ddlDB, true, fn)
+}
+
+func (s *Store) withPostgresMigrationLockOnPool(ctx context.Context, pool *sql.DB, dedicated bool, fn func(lockConn *sql.Conn) error) error {
 	c, err := pool.Conn(ctx)
 	if err != nil {
 		return err
@@ -256,6 +273,12 @@ func (s *Store) withPostgresMigrationLockCtx(ctx context.Context, fn func(lockCo
 		}
 	}
 	defer func() {
+		// On a dedicated single-use connection whose context was canceled, closing the
+		// connection releases the session advisory lock immediately without waiting on
+		// a canceled socket.
+		if dedicated && ctx.Err() != nil {
+			return
+		}
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_, _ = c.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(?)`, s.migrationKey)
@@ -464,6 +487,7 @@ func newTestPostgresFast(rawURL, path string) (*Store, error) {
 		return nil, err
 	}
 	s.free = openPool(free, atomicLimits)
+	s.ddlConnector = free
 	if err := s.ensurePostgresOnlineIndexes(); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("online index creation failed on %s: %w", pgdialect.Describe(rawURL), err)

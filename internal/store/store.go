@@ -39,6 +39,10 @@ type Store struct {
 	migrationKey int64
 	// free is the Postgres pool without the writer lock (atomicDB); nil on SQLite.
 	free *sql.DB
+	// ddlConnector opens standalone single-use Postgres connections outside the
+	// write/read/atomic pools for non-transactional CONCURRENTLY index builds;
+	// nil on SQLite and in read-only inspection.
+	ddlConnector driver.Connector
 	// probe is readiness's own connection, so a full pool or a lock queue reads as busy,
 	// never as unready; nil on SQLite and in read-only inspection.
 	probe *sql.DB
