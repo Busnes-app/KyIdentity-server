@@ -75,7 +75,8 @@ var migrations = []migration{
 	{version: 48, name: "email_verification_inserts", up: migrateEmailVerificationInserts, pgUp: migrateEmailVerificationInsertsPostgres},
 	{version: 49, name: "account_recipient_local_case", up: migrateAccountRecipientLocalCase, pgUp: migrateAccountRecipientLocalCasePostgres},
 	{version: 50, name: "keyring_kyt3", up: migrateKeyringKYT3, pgUp: migrateKeyringKYT3Postgres},
-	{version: 51, name: "scale_indexes_and_enrolled_factors", up: migrateScaleIndexes, pgUp: migrateScaleIndexesPostgres},
+	{version: 51, name: "seen_heads", up: migrateSeenHeads},
+	{version: 52, name: "scale_indexes_and_enrolled_factors", up: migrateScaleIndexes, pgUp: migrateScaleIndexesPostgres},
 }
 
 const scaleIndexesSQL = `
@@ -123,21 +124,21 @@ type pgOnlineIndex struct {
 // pgOnlineIndexes are built outside any transaction on PostgreSQL using
 // CREATE INDEX CONCURRENTLY so upgrades never block live authentication writes.
 var pgOnlineIndexes = []pgOnlineIndex{
-	{51, "idx_sessions_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`},
-	{51, "idx_auth_codes_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_auth_codes_expires_at ON authorization_codes(expires_at)`},
-	{51, "idx_auth_codes_session_id", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_auth_codes_session_id ON authorization_codes(session_id)`},
-	{51, "idx_issued_tokens_session_active", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_issued_tokens_session_active ON issued_tokens(session_id) WHERE revoked_at IS NULL`},
-	{51, "idx_opaque_records_user", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_opaque_records_user ON opaque_records(user_id)`},
-	{51, "idx_step_up_tokens_session", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_tokens_session ON step_up_tokens(session_id)`},
-	{51, "idx_step_up_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_tokens_expires_at ON step_up_tokens(expires_at)`},
-	{51, "idx_step_up_challenges_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_challenges_expires_at ON step_up_challenges(expires_at)`},
-	{51, "idx_mfa_challenges_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_challenges_expires_at ON mfa_challenges(expires_at)`},
-	{51, "idx_mfa_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at)`},
-	{51, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
+	{52, "idx_sessions_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`},
+	{52, "idx_auth_codes_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_auth_codes_expires_at ON authorization_codes(expires_at)`},
+	{52, "idx_auth_codes_session_id", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_auth_codes_session_id ON authorization_codes(session_id)`},
+	{52, "idx_issued_tokens_session_active", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_issued_tokens_session_active ON issued_tokens(session_id) WHERE revoked_at IS NULL`},
+	{52, "idx_opaque_records_user", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_opaque_records_user ON opaque_records(user_id)`},
+	{52, "idx_step_up_tokens_session", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_tokens_session ON step_up_tokens(session_id)`},
+	{52, "idx_step_up_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_tokens_expires_at ON step_up_tokens(expires_at)`},
+	{52, "idx_step_up_challenges_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_step_up_challenges_expires_at ON step_up_challenges(expires_at)`},
+	{52, "idx_mfa_challenges_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_challenges_expires_at ON mfa_challenges(expires_at)`},
+	{52, "idx_mfa_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at)`},
+	{52, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
 }
 
 var (
-	pgMigration51LockTimeout  = "500ms"
+	pgMigration52LockTimeout  = "500ms"
 	pgOnlineIndexLockTimeout  = "5s"
 	pgOnlineIndexMaxAttempts  = 5
 	pgOnlineIndexRetryBackoff = 100 * time.Millisecond
@@ -160,7 +161,7 @@ CREATE VIEW IF NOT EXISTS enrolled_factors_v2 AS` + enrolledFactorsBodySQL + `;`
 // Its eleven indexes are built outside any transaction via ensurePostgresOnlineIndexes
 // using CREATE INDEX CONCURRENTLY.
 func migrateScaleIndexesPostgres(tx *sql.Tx) error {
-	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration51LockTimeout + `'`); err != nil {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
 		return err
 	}
 	for _, v := range []struct{ name, ddl string }{

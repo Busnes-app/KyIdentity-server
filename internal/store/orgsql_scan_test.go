@@ -378,6 +378,7 @@ var preOrgCallers = map[string]string{
 	"internal/api/auth_handlers.go:AuthHandler.resolveMFAToken":                  "the user an MFA token names",
 	"internal/api/onboarding_handlers.go:OnboardingHandler.forgot":               "forgot-password",
 	"internal/api/keyring.go:keyringHandler.appForToken":                         "org binding for the subject from a verified keyring access token",
+	"internal/api/seen_heads.go:seenHeadsHandler.authenticated":                  "org binding for the subject from a verified KyDrive access token",
 	"internal/api/middleware.go:MiddlewareManager.authenticate":                  "the user a session names",
 	"internal/api/suite_handlers.go:SuiteHandler.Apps":                           "a suite call's sub; its org picks a regioned app's home-region URL",
 	"internal/api/suite_handlers.go:SuiteHandler.People":                         "a suite call's sub; the people listed are in that user's org",

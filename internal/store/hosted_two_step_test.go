@@ -233,7 +233,7 @@ func TestHostedTwoStepMigration(t *testing.T) {
 				t.Fatalf("%s: %+v", name, g)
 			}
 		}
-		// Schema is pinned at version 40 here (before migration 51 adds *_v2 views); check
+		// Schema is pinned at version 40 here (before migration 52 adds *_v2 views); check
 		// enrollment_requirements directly just as a version-40 binary would.
 		var req bool
 		var due int64
