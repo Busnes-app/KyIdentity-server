@@ -397,7 +397,7 @@ func TestGroupEnrollmentSessionQueryPlan(t *testing.T) {
 	if _, err := s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) INSERT INTO users(id,username,email,password_hash,role,status,display_name) SELECT 'plan-'||i,'plan-'||i,'plan-'||i||'@example.com','test','user','active','Plan user' FROM n`); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT allowed FROM mfa_session_access WHERE id=?`, "admin-session")
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT allowed FROM mfa_session_access_v2 WHERE id=?`, "admin-session")
 	if err != nil {
 		t.Fatal(err)
 	}

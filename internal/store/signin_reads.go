@@ -59,7 +59,7 @@ const primaryFactsSQL = `,
  EXISTS(SELECT 1 FROM mfa_methods m WHERE m.user_id=users.id AND m.method_type='totp'),
  EXISTS(SELECT 1 FROM mfa_methods m WHERE m.user_id=users.id AND m.method_type='push'),
  EXISTS(SELECT 1 FROM webauthn_credentials c WHERE c.user_id=users.id),
- r.required, r.allowed_mask, r.due_at, EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=r.user_id AND (f.bit&r.allowed_mask)<>0)
+ r.required, r.allowed_mask, r.due_at, EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=r.user_id AND (f.bit&r.allowed_mask)<>0)
  FROM users JOIN enrollment_requirements r ON r.user_id=users.id`
 
 // SignInSubject is login/finish's one read: the account the name finds (nil if none) and
@@ -137,8 +137,8 @@ func (s *Store) SessionSubject(tokenHash string, idleTTL time.Duration) (*Sessio
 	var mask, due sql.NullInt64
 	var st EnrollmentStatus
 	u, err := scanUser(extraScan(s.rdb.QueryRow(`SELECT `+userColumns+`, s.sid, s.suser, s.shash, s.sip, s.sua, s.sexp, s.screated, s.sactive, s.sprimary, s.sfactor, s.smethod,
- r.rreq, r.rmask, r.rdue, EXISTS(SELECT 1 FROM enrolled_factors f WHERE f.user_id=r.ruser AND (f.bit&r.rmask)<>0),
- NOT COALESCE((SELECT allowed FROM mfa_session_access WHERE id=s.sid AND user_id=r.ruser),FALSE),
+ r.rreq, r.rmask, r.rdue, EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=r.ruser AND (f.bit&r.rmask)<>0),
+ NOT COALESCE((SELECT allowed FROM mfa_session_access_v2 WHERE id=s.sid AND user_id=r.ruser),FALSE),
  COALESCE((SELECT `+exportOnlyNowSQL("xs")+` FROM sessions xs WHERE xs.id=s.sid AND xs.user_id=r.ruser),FALSE)
  FROM (SELECT id AS sid, user_id AS suser, session_token_hash AS shash, ip_address AS sip, user_agent AS sua, expires_at AS sexp, created_at AS screated,
   last_active_at AS sactive, primary_authenticated_at AS sprimary, factor_authenticated_at AS sfactor, factor_method AS smethod

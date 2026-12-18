@@ -139,7 +139,10 @@ func TestAuthorizeRefusesWithoutRedirectingToUnverifiedURI(t *testing.T) {
 	denied := auditRows(t, db, "oauth.authorize")
 	found := 0
 	for _, e := range denied {
-		if e.Outcome == "denied" && strings.Contains(e.DetailsJSON, "redirect_uri_not_registered") && strings.Contains(e.DetailsJSON, "evil") {
+		if e.Outcome == "denied" && strings.Contains(e.DetailsJSON, `"reason":"redirect_uri_not_registered"`) && strings.Contains(e.DetailsJSON, `"clientId":"notes"`) {
+			if strings.Contains(e.DetailsJSON, "evil") || strings.Contains(e.DetailsJSON, "redirectUri") {
+				t.Fatalf("unregistered redirect denial leaked caller URI into details_json: %s", e.DetailsJSON)
+			}
 			found++
 		}
 	}

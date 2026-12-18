@@ -81,7 +81,7 @@ func orgRefusedTx(tx *sql.Tx, userID string) (bool, error) {
 // SessionExportOnly reports whether the session is export-only now.
 func (s *Store) SessionExportOnly(sessionID string) (bool, error) {
 	var on bool
-	err := s.db.QueryRow(`SELECT `+exportOnlyNowSQL("sessions")+` FROM sessions WHERE id=?`, sessionID).Scan(&on)
+	err := s.rdb.QueryRow(`SELECT `+exportOnlyNowSQL("sessions")+` FROM sessions WHERE id=?`, sessionID).Scan(&on)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

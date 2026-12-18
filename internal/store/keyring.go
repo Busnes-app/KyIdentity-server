@@ -133,7 +133,7 @@ type KeyringGrant struct {
 }
 
 const keyringAccountFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
- JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access m ON m.id=s.id AND m.allowed
+ JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access_v2 m ON m.id=s.id AND m.allowed
  WHERE u.status='active' AND NOT u.pending
  AND NOT u.password_change_required AND (u.ends_at IS NULL OR u.ends_at>unixepoch())
  AND o.kind IN ('default','customer')`
@@ -171,7 +171,27 @@ func (o *OrgStore) keyringTx(p KeyringSession, grant *KeyringGrant, audit *Audit
 }
 
 func (o *OrgStore) keyringReadTx(p KeyringSession, run func(*sql.Tx, time.Time) error) error {
-	return o.keyringTxAs(browserKeyringReader, p, nil, nil, run)
+	tx, err := o.s.rdb.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	var allowed bool
+	limits := o.s.sessionLimits(tx)
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1`+browserKeyringReader+`
+ AND s.id=? AND s.workstation_client_id IS NULL AND s.last_active_at>? AND s.created_at>?)`,
+		o.org, p.UserID, now, p.SessionID, now.Add(-limits.IdleTTL()), now.Add(-limits.AbsoluteTTL())).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrKeyringDenied
+	}
+	if err := run(tx, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (o *OrgStore) keyringTxAs(principal string, p KeyringSession, grant *KeyringGrant, audit *AuditEvent, run func(*sql.Tx, time.Time) error) error {
@@ -370,22 +390,27 @@ func keyringCheckApp(tx *sql.Tx, user, client string) error {
 // token. The issued-token binding and live grant are checked in the ciphertext read.
 func (o *OrgStore) KeyringAppKeyForToken(user, client, jti string) (KeyringAppKey, error) {
 	var out KeyringAppKey
-	err := o.s.inTx(func(tx *sql.Tx) error {
-		now := time.Now().UTC()
-		var allowed bool
-		err := tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+`
+	tx, err := o.s.rdb.Begin()
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	var allowed bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+`
  AND EXISTS(SELECT 1 FROM issued_tokens t WHERE t.user_id=u.id AND t.client_id=? AND t.session_id=s.id AND t.jti=? AND t.revoked_at IS NULL AND t.expires_at>?))
  AND `+keyringAppAccessSQL, o.org, user, now, client, jti, now, user, client).Scan(&allowed)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			return ErrKeyringDenied
-		}
-		out, err = keyringAppKeyTx(tx, o.org, user, client)
-		return err
-	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	if !allowed {
+		return out, ErrKeyringDenied
+	}
+	out, err = keyringAppKeyTx(tx, o.org, user, client)
+	if err != nil {
+		return out, err
+	}
+	return out, tx.Commit()
 }
 
 // PutKeyringAppKey advances one app's version, even for revocation (empty sealed).

@@ -281,13 +281,20 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 }
 
 // ChangePassword stores a new OPAQUE record for a signed-in owner: the session that proved
-// itself stays, every other session, token, code and outstanding link ends.
+// itself stays, every other session, token, code and outstanding link ends. It touches
+// only userID's rows, so it takes the user-scoped narrow write lock rather than serializing
+// every sign-in in the organisation.
 func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, next int64, record []byte, audit *AuditEvent) error {
 	if len(record) == 0 {
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
-	return o.s.auditedTxInOrg("", o.org, audit, func(tx *sql.Tx) error {
+	o.s.prepareAuditForWrite(audit)
+	tx, err := o.s.beginNarrowWrite(o.org, "user:"+userID)
+	if err != nil {
+		return err
+	}
+	return commitAuditedWrite(tx, "", audit, func(tx *sql.Tx) error {
 		// The session that proved itself must still be live under the write lock: a request
 		// held open past a reset or revocation must not overwrite the recovered password.
 		// A change replaces a password the account holds; it never adds a first one.
@@ -303,13 +310,13 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 		if err := putOpaqueRecordTx(tx, o.org, userID, version, next, record, now); err != nil {
 			return err
 		}
-		if _, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL`, now, userID); err != nil {
 			return err
 		}
-		if err := revokeSessionGrantsTx(tx, `user_id=?`, now, userID); err != nil {
+		if err := revokeSessionGrantsPipelineTx(tx, o.s.postgres, `user_id=?`, now, userID); err != nil {
 			return err
 		}
 		if err := spendMFATokensTx(tx, now, userID); err != nil {
@@ -326,6 +333,20 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 // org with no other live link queues org.holder_invite_expired as it goes, once: the row
 // goes in the same transaction. The holder stays; billing re-invites or names another.
 func (s *Store) DeleteExpiredAccountTokens() error {
+	now := time.Now().UTC()
+	// Sweep spent tokens and expired non-activation (reset) tokens on s.atomicDB() without
+	// taking the global writer lock.
+	if err := s.deleteExpiredBatched(
+		`DELETE FROM account_tokens WHERE used_at IS NOT NULL OR (kind<>'activation' AND expires_at<?)`,
+		`DELETE FROM account_tokens WHERE ctid IN (SELECT ctid FROM account_tokens WHERE used_at IS NOT NULL OR (kind<>'activation' AND expires_at<?) LIMIT 1000)`,
+		now); err != nil {
+		return err
+	}
+	// Only take the writer transaction when expired unused activation tokens actually exist.
+	ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_tokens WHERE kind='activation' AND used_at IS NULL AND expires_at<?)`, now)
+	if err != nil || !ready {
+		return err
+	}
 	return s.auditedTx(nil, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		orgs, err := scanStrings(tx.Query(`SELECT DISTINCT o.id FROM account_tokens t JOIN users u ON u.id=t.user_id JOIN orgs o ON o.account_holder_user_id=u.id

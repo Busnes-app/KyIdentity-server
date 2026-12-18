@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
 
@@ -530,13 +531,40 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 	if err != nil {
 		return res, err
 	}
-	defer s.db.Close()
-	err = s.withPostgresMigrationLock(func() error {
+	u := rawURL
+	if searchPath != "" {
+		u = withSearchPath(rawURL, searchPath)
+	}
+	free, err := pgdialect.NewUnlockedConnector(u)
+	if err != nil {
+		_ = s.Close()
+		return res, err
+	}
+	s.free = openPool(free, config.PostgresPool{Open: 1, Idle: 0, Lifetime: time.Minute})
+	s.ddlConnector = free
+	defer s.Close()
+	err = s.withPostgresMigrationLockCtx(context.Background(), func() error {
 		var err error
 		res, err = s.importTx(src, opt, unchanged)
 		return err
 	})
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	// Best-effort bounded online index build after importTx has committed. Never report a
+	// failure after data commit if a concurrent transaction hits lock_timeout or another
+	// replica holds s.onlineIndexKey; the next openPostgres finishes any deferred indexes.
+	onlineIndexCfg := currentPGOnlineIndexConfig()
+	idxCtx := context.Background()
+	var cancel context.CancelFunc
+	if onlineIndexCfg.startupBudget > 0 {
+		idxCtx, cancel = context.WithTimeout(idxCtx, onlineIndexCfg.startupBudget)
+		defer cancel()
+	}
+	if err := s.ensurePostgresOnlineIndexesWithConfig(idxCtx, onlineIndexCfg); err != nil {
+		logPostgresOnlineIndexWarning("import", err, 0)
+	}
+	return res, nil
 }
 
 // sourceState is what the import knows of its file at open: a server still writing it shows

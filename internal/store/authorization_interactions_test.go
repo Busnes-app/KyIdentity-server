@@ -54,7 +54,7 @@ func TestAuthorizationInteractionAtomicity(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			id := fmt.Sprint(n)
-			results <- s.CreateAuthorizationCode(&AuthorizationCode{ID: id, CodeHash: id, ClientID: "client", UserID: u.ID, SessionID: sess.ID, InteractionHash: "login", ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: sess.AuthenticationEvidence})
+			results <- s.CreateAuthorizationCode(&AuthorizationCode{ID: id, CodeHash: id, ClientID: "client", UserID: u.ID, RedirectURI: "https://example.com/cb", SessionID: sess.ID, InteractionHash: "login", ExpiresAt: now.Add(time.Minute), AuthenticationEvidence: sess.AuthenticationEvidence})
 		}()
 	}
 	wg.Wait()
@@ -99,7 +99,7 @@ func TestAuthorizationCodeMaximumAgeAtRegistration(t *testing.T) {
 	}{{"fresh", time.Second, true}, {"stale", time.Hour, false}} {
 		at := time.Now().UTC().Add(-tt.ago)
 		until := at.Add(time.Minute)
-		if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: tt.id, CodeHash: tt.id, ClientID: "client", UserID: u.ID, SessionID: "session", AuthenticationExpiresAt: &until, ExpiresAt: time.Now().UTC().Add(time.Minute), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &at}}); err != nil {
+		if err := s.CreateAuthorizationCode(&AuthorizationCode{ID: tt.id, CodeHash: tt.id, ClientID: "client", UserID: u.ID, RedirectURI: "https://example.com/cb", SessionID: "session", AuthenticationExpiresAt: &until, ExpiresAt: time.Now().UTC().Add(time.Minute), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &at}}); err != nil {
 			t.Fatal(err)
 		}
 		if ok, err := s.ConsumeAuthorizationCode(tt.id); err != nil || !ok {
