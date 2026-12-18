@@ -1006,3 +1006,200 @@ func BenchmarkHotOIDCReads(b *testing.B) {
 		}
 	}
 }
+
+// TestPostgresOnlineIndexesNonFatalStartupAndBackgroundRetry verifies that a long-running
+// transaction blocking CREATE INDEX CONCURRENTLY during openPostgres does NOT abort startup:
+//  1. openPostgres succeeds promptly and immediately serves auth/session queries;
+//  2. Once the blocking transaction releases, the background retry drops any INVALID index
+//     left behind and builds all 11 online indexes to indisvalid = true;
+//  3. Store.Close cancels an active background retry cleanly with zero goroutine leaks.
+func TestPostgresOnlineIndexesNonFatalStartupAndBackgroundRetry(t *testing.T) {
+	requirePostgres(t)
+
+	prevLockTimeout := pgOnlineIndexLockTimeout
+	prevMaxAttempts := pgOnlineIndexMaxAttempts
+	prevRetryBackoff := pgOnlineIndexRetryBackoff
+	prevStartupBudget := pgOnlineIndexStartupBudget
+	prevBgInitial := pgOnlineIndexBgInitialBackoff
+	prevBgMax := pgOnlineIndexBgMaxBackoff
+	pgOnlineIndexLockTimeout = "150ms"
+	pgOnlineIndexMaxAttempts = 2
+	pgOnlineIndexRetryBackoff = 20 * time.Millisecond
+	pgOnlineIndexStartupBudget = 1 * time.Second
+	pgOnlineIndexBgInitialBackoff = 50 * time.Millisecond
+	pgOnlineIndexBgMaxBackoff = 200 * time.Millisecond
+	t.Cleanup(func() {
+		pgOnlineIndexLockTimeout = prevLockTimeout
+		pgOnlineIndexMaxAttempts = prevMaxAttempts
+		pgOnlineIndexRetryBackoff = prevRetryBackoff
+		pgOnlineIndexStartupBudget = prevStartupBudget
+		pgOnlineIndexBgInitialBackoff = prevBgInitial
+		pgOnlineIndexBgMaxBackoff = prevBgMax
+	})
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "nonfatal-online-idx.db")
+	sInit, err := New(dbPath)
+	if err != nil {
+		t.Fatalf("init store: %v", err)
+	}
+	u := &User{
+		ID:           uuid.NewString(),
+		Username:     "nonfatal-user",
+		DisplayName:  "Nonfatal User",
+		Email:        "nonfatal@example.com",
+		PasswordHash: "hash",
+		Role:         "user",
+		Status:       "active",
+	}
+	if err := sInit.DefaultOrg().CreateUser(u); err != nil {
+		_ = sInit.Close()
+		t.Fatalf("create user: %v", err)
+	}
+	now := time.Now().UTC()
+	const seedHash = "nonfatal-seed-token-hash"
+	if _, err := sInit.db.Exec(`INSERT INTO sessions (id, user_id, session_token_hash, ip_address, user_agent, expires_at, primary_authenticated_at) VALUES (?, ?, ?, '', '', ?, ?)`,
+		"nonfatal-seed-sess", u.ID, seedHash, now.Add(time.Hour), now); err != nil {
+		_ = sInit.Close()
+		t.Fatalf("seed session: %v", err)
+	}
+	if err := sInit.Close(); err != nil {
+		t.Fatalf("close init store: %v", err)
+	}
+
+	rawURL, err := PostgresURLForTest(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlockedConn, err := pgdialect.NewUnlockedConnector(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB := sql.OpenDB(unlockedConn)
+	rawDB.SetMaxOpenConns(4)
+	defer rawDB.Close()
+
+	const targetIdx = "idx_sessions_expires_at"
+
+	t.Run("blocking tx deferred to background and recovers INVALID index", func(t *testing.T) {
+		if _, err := rawDB.ExecContext(ctx, `DROP INDEX IF EXISTS "`+targetIdx+`"`); err != nil {
+			t.Fatalf("drop %s: %v", targetIdx, err)
+		}
+
+		// Hold an open write transaction on sessions so CREATE INDEX CONCURRENTLY completes
+		// phase 1 (marking the index INVALID) and times out on lock_timeout in phase 2.
+		blockerTx, err := rawDB.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin blocker tx: %v", err)
+		}
+		blockerReleased := false
+		defer func() {
+			if !blockerReleased {
+				_ = blockerTx.Rollback()
+			}
+		}()
+		if _, err := blockerTx.ExecContext(ctx, `INSERT INTO sessions (id, user_id, session_token_hash, ip_address, user_agent, expires_at) VALUES (?, ?, ?, '', '', ?)`,
+			"blocker-tx-sess", u.ID, "blocker-tx-hash", now.Add(time.Hour)); err != nil {
+			t.Fatalf("blocker insert: %v", err)
+		}
+
+		openStart := time.Now()
+		s, err := New(dbPath)
+		if err != nil {
+			t.Fatalf("openPostgres must not fail when online index hits lock_timeout: %v", err)
+		}
+		defer s.Close()
+		if d := time.Since(openStart); d > 3*time.Second {
+			t.Fatalf("openPostgres took %s under blocked online index, want prompt startup", d)
+		}
+
+		// While the blocking transaction is STILL open, the store must immediately serve
+		// auth/session queries and the blocked index should be INVALID/not yet valid.
+		sess, err := s.GetSessionByTokenHash(seedHash, time.Hour)
+		if err != nil || sess == nil || sess.UserID != u.ID {
+			t.Fatalf("immediate GetSessionByTokenHash while blocker held: sess=%+v err=%v", sess, err)
+		}
+		gotUser, err := s.DefaultOrg().GetUserByID(u.ID)
+		if err != nil || gotUser == nil || gotUser.ID != u.ID {
+			t.Fatalf("immediate GetUserByID while blocker held: user=%+v err=%v", gotUser, err)
+		}
+
+		checkConn, err := rawDB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer checkConn.Close()
+		exists, valid, err := pgIndexStatus(ctx, checkConn, targetIdx)
+		if err != nil {
+			t.Fatalf("pgIndexStatus while blocked: %v", err)
+		}
+		if !exists || valid {
+			t.Fatalf("expected %s to be left INVALID while blocker tx is open, got exists=%v valid=%v", targetIdx, exists, valid)
+		}
+
+		// Release the blocking transaction and wait for the background retry to drop the
+		// INVALID index and rebuild all 11 online indexes to indisvalid = true.
+		if err := blockerTx.Rollback(); err != nil {
+			t.Fatalf("release blocker tx: %v", err)
+		}
+		blockerReleased = true
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			validMap, err := pgIndexValidityMap(ctx, checkConn)
+			if err != nil {
+				t.Fatalf("pgIndexValidityMap: %v", err)
+			}
+			allValid := true
+			for _, idx := range pgOnlineIndexes {
+				if !validMap[idx.name] {
+					allValid = false
+					break
+				}
+			}
+			if allValid {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("background retry did not complete all online indexes in time: %v", validMap)
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+
+		if err := s.Close(); err != nil {
+			t.Fatalf("Store.Close after background index completion: %v", err)
+		}
+	})
+
+	t.Run("Store.Close cancels active background retry promptly", func(t *testing.T) {
+		if _, err := rawDB.ExecContext(ctx, `DROP INDEX IF EXISTS "`+targetIdx+`"`); err != nil {
+			t.Fatalf("drop %s: %v", targetIdx, err)
+		}
+
+		// Hold SHARE UPDATE EXCLUSIVE on sessions so CREATE INDEX CONCURRENTLY fails phase 1
+		// on lock_timeout throughout the test.
+		lockTx, err := rawDB.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin lock tx: %v", err)
+		}
+		defer lockTx.Rollback()
+		if _, err := lockTx.ExecContext(ctx, `LOCK TABLE sessions IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+			t.Fatalf("lock sessions: %v", err)
+		}
+
+		s, err := New(dbPath)
+		if err != nil {
+			t.Fatalf("openPostgres under SHARE UPDATE EXCLUSIVE lock: %v", err)
+		}
+		// Allow at least one background retry tick while the lock is still held.
+		time.Sleep(100 * time.Millisecond)
+
+		closeStart := time.Now()
+		if err := s.Close(); err != nil {
+			t.Fatalf("Store.Close while background retry active: %v", err)
+		}
+		if d := time.Since(closeStart); d > 2*time.Second {
+			t.Fatalf("Store.Close took %s while cancelling background retry, want < 2s", d)
+		}
+	})
+}

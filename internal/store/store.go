@@ -52,6 +52,11 @@ type Store struct {
 	// store one.
 	sealKey []byte
 
+	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
+	bgMu     sync.Mutex
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+
 	// Ephemeral 24-hour rotating IP hasher for failure/denied audit events and alerts.
 	ipHasherMu  sync.Mutex
 	ipHasher    *iphash.Hasher
@@ -130,6 +135,7 @@ func newSQLite(dbPath string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.stopBackground()
 	s.closeIPHasher()
 	if s.postgres {
 		var free, probe error

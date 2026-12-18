@@ -475,9 +475,9 @@ statement pools. They require a PostgreSQL URL. Leave them unset to keep the def
 
 | Variable | Meaning when set | Default |
 |---|---|---|
-| `KYIDENTITY_DB_MAX_OPEN_CONNS` | Total open connections, including idle ones. Minimum 5: two writer connections for startup migrations, one read and two for atomic statements. | Visible CPUs plus 4 each for writer and read; 8 for atomic statements. |
-| `KYIDENTITY_DB_ATOMIC_OPEN_CONNS` | Atomic share of an explicit open budget, from 2 to the total minus 3 (reserving at least one atomic slot for non-PoW work). Does not raise the total. | One fifth of an explicit budget, at least 2. |
-| `KYIDENTITY_DB_READ_OPEN_CONNS` | Read-pool share of an explicit open budget, from 1 to the remaining budget minus 2 (reserving two writer connections). Does not raise the total. | Half of the non-atomic budget (rounded down). |
+| `KYIDENTITY_DB_MAX_OPEN_CONNS` | Total open connections, including idle ones. Minimum 4: at 4, splits to 1 writer, 1 read and 2 atomic; at 5 or more, reserves at least 2 writer, 1 read and 2 atomic. | Visible CPUs plus 4 each for writer and read; 8 for atomic statements. |
+| `KYIDENTITY_DB_ATOMIC_OPEN_CONNS` | Atomic share of an explicit open budget, at least 2 (reserving at least one atomic slot for non-PoW work), up to total minus 2 when budget is 4 or total minus 3 when budget is 5 or more. Does not raise the total. | One fifth of an explicit budget, at least 2. |
+| `KYIDENTITY_DB_READ_OPEN_CONNS` | Read-pool share of an explicit open budget, from 1 to the remaining budget minus 1 (when total is 4) or minus 2 (when total is 5 or more). Does not raise the total. | Half of the non-atomic budget (rounded down). |
 | `KYIDENTITY_DB_MAX_IDLE_CONNS` | Total idle connections the pools may retain, from 0 to the effective open limit, split proportionally to each pool's open limit. 0 closes connections on return. | Each pool's open limit when `KYIDENTITY_DB_MAX_OPEN_CONNS` is set; otherwise 4 per pool. |
 | `KYIDENTITY_MAX_INFLIGHT_REQUESTS` | Maximum concurrent DB-backed HTTP requests admitted before queueing/503, decoupled from the SQL pool size. | `max(KYIDENTITY_DB_MAX_OPEN_CONNS * 4, 48)` when an open budget is set; unlimited otherwise. |
 | `KYIDENTITY_DB_CONN_MAX_LIFETIME` | Maximum reuse lifetime per connection. Use a Go duration such as `5m`, or `0` for no lifetime limit. | `5m`. |
@@ -488,7 +488,7 @@ Each process also opens one more connection, for `/readyz` only, outside this bu
 If the deployment already connects through **session-mode PgBouncer**, keep **replicas × (per-replica open budget + 1) ≤ the database
 pool size**. Count overlapping replicas during rollout, one-off commands, and any other
 clients sharing that pool. For example, three replicas against 18 available slots can set
-`KYIDENTITY_DB_MAX_OPEN_CONNS=5` each (2 writer, 2 read, 1 atomic, plus readiness) only if no fourth replica
+`KYIDENTITY_DB_MAX_OPEN_CONNS=5` each (2 writer, 1 read, 2 atomic, plus readiness) only if no fourth replica
 or other client takes a slot. Otherwise leave headroom or roll without overlap. An idle
 application connection can still occupy a PgBouncer server slot in session mode.
 

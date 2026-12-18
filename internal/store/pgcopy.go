@@ -542,13 +542,13 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 	}
 	s.free = openPool(free, config.PostgresPool{Open: 1, Idle: 0, Lifetime: time.Minute})
 	defer s.Close()
-	err = s.withPostgresMigrationLock(func() error {
+	err = s.withPostgresMigrationLockCtx(context.Background(), func(lockConn *sql.Conn) error {
 		var err error
 		res, err = s.importTx(src, opt, unchanged)
 		if err != nil {
 			return err
 		}
-		return s.ensurePostgresOnlineIndexes()
+		return s.ensurePostgresOnlineIndexesOnConn(context.Background(), lockConn)
 	})
 	return res, err
 }

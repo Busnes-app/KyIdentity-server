@@ -138,11 +138,47 @@ var pgOnlineIndexes = []pgOnlineIndex{
 }
 
 var (
-	pgMigration52LockTimeout  = "500ms"
-	pgOnlineIndexLockTimeout  = "5s"
-	pgOnlineIndexMaxAttempts  = 5
-	pgOnlineIndexRetryBackoff = 100 * time.Millisecond
+	pgMigration52LockTimeout      = "500ms"
+	pgOnlineIndexLockTimeout      = "5s"
+	pgOnlineIndexMaxAttempts      = 5
+	pgOnlineIndexRetryBackoff     = 100 * time.Millisecond
+	pgOnlineIndexStartupBudget    = 10 * time.Second
+	pgOnlineIndexBgInitialBackoff = 2 * time.Second
+	pgOnlineIndexBgMaxBackoff     = 60 * time.Second
 )
+
+type pgOnlineIndexConfig struct {
+	lockTimeout      string
+	maxAttempts      int
+	retryBackoff     time.Duration
+	startupBudget    time.Duration
+	bgInitialBackoff time.Duration
+	bgMaxBackoff     time.Duration
+}
+
+func currentPGOnlineIndexConfig() pgOnlineIndexConfig {
+	cfg := pgOnlineIndexConfig{
+		lockTimeout:      pgOnlineIndexLockTimeout,
+		maxAttempts:      max(1, pgOnlineIndexMaxAttempts),
+		retryBackoff:     pgOnlineIndexRetryBackoff,
+		startupBudget:    pgOnlineIndexStartupBudget,
+		bgInitialBackoff: pgOnlineIndexBgInitialBackoff,
+		bgMaxBackoff:     pgOnlineIndexBgMaxBackoff,
+	}
+	if cfg.lockTimeout == "" {
+		cfg.lockTimeout = "5s"
+	}
+	if cfg.retryBackoff <= 0 {
+		cfg.retryBackoff = 100 * time.Millisecond
+	}
+	if cfg.bgInitialBackoff <= 0 {
+		cfg.bgInitialBackoff = 2 * time.Second
+	}
+	if cfg.bgMaxBackoff < cfg.bgInitialBackoff {
+		cfg.bgMaxBackoff = cfg.bgInitialBackoff
+	}
+	return cfg
+}
 
 // migrateScaleIndexes adds indexes for expiry sweeps, session revocation and OPAQUE
 // lookups, and adds additive enrolled_factors_v2 / mfa_session_access_v2 views using
@@ -181,33 +217,144 @@ func migrateScaleIndexesPostgres(tx *sql.Tx) error {
 	return nil
 }
 
+type pgOnlineIndexError struct {
+	index  string
+	op     string
+	pgCode string
+	err    error
+}
+
+func newPGOnlineIndexError(index, op string, err error) pgOnlineIndexError {
+	code := ""
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		code = pg.Code
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		code = "deadline_exceeded"
+	} else if errors.Is(err, context.Canceled) {
+		code = "canceled"
+	}
+	return pgOnlineIndexError{index: index, op: op, pgCode: code, err: err}
+}
+
+func (e pgOnlineIndexError) Error() string {
+	if e.index == "" {
+		return fmt.Sprintf("online index %s: %v", e.op, e.err)
+	}
+	return fmt.Sprintf("online index %s (%s): %v", e.index, e.op, e.err)
+}
+
+func (e pgOnlineIndexError) Unwrap() error { return e.err }
+
+type pgOnlineIndexBatchError struct {
+	errs []pgOnlineIndexError
+}
+
+func (e *pgOnlineIndexBatchError) Error() string {
+	if len(e.errs) == 0 {
+		return "online index build incomplete"
+	}
+	if len(e.errs) == 1 {
+		return e.errs[0].Error()
+	}
+	return fmt.Sprintf("%s (and %d more)", e.errs[0].Error(), len(e.errs)-1)
+}
+
+func (e *pgOnlineIndexBatchError) Unwrap() error {
+	if len(e.errs) == 0 {
+		return nil
+	}
+	return e.errs[0].err
+}
+
+// logPostgresOnlineIndexWarning logs only opaque compile-time index names, operation tags,
+// and SQLSTATE/context codes — never raw error messages or PII.
+func logPostgresOnlineIndexWarning(phase string, err error, nextBackoff time.Duration) {
+	var batch *pgOnlineIndexBatchError
+	if errors.As(err, &batch) && len(batch.errs) > 0 {
+		for _, item := range batch.errs {
+			code := item.pgCode
+			if code == "" {
+				code = "transient"
+			}
+			if nextBackoff > 0 {
+				log.Printf("database: online index deferred phase=%s index=%s op=%s code=%s next_backoff=%s", phase, item.index, item.op, code, nextBackoff)
+			} else {
+				log.Printf("database: online index deferred phase=%s index=%s op=%s code=%s retrying=background", phase, item.index, item.op, code)
+			}
+		}
+		return
+	}
+	item := newPGOnlineIndexError("all", "prepare", err)
+	code := item.pgCode
+	if code == "" {
+		code = "transient"
+	}
+	if nextBackoff > 0 {
+		log.Printf("database: online index deferred phase=%s index=%s op=%s code=%s next_backoff=%s", phase, item.index, item.op, code, nextBackoff)
+	} else {
+		log.Printf("database: online index deferred phase=%s index=%s op=%s code=%s retrying=background", phase, item.index, item.op, code)
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // ensurePostgresOnlineIndexes idempotently builds PostgreSQL indexes listed in
 // pgOnlineIndexes outside any transaction using CREATE INDEX CONCURRENTLY. It runs after
 // schema migrations commit (under the migration advisory lock), cleans up any INVALID
 // index left by a previously interrupted build, and applies a bounded lock_timeout with
 // retry/backoff so index builds never stall live authentication writes.
 func (s *Store) ensurePostgresOnlineIndexes() error {
+	return s.ensurePostgresOnlineIndexesWithConfig(context.Background(), nil, currentPGOnlineIndexConfig())
+}
+
+func (s *Store) ensurePostgresOnlineIndexesOnConn(ctx context.Context, conn *sql.Conn) error {
+	return s.ensurePostgresOnlineIndexesWithConfig(ctx, conn, currentPGOnlineIndexConfig())
+}
+
+func (s *Store) ensurePostgresOnlineIndexesWithConfig(ctx context.Context, conn *sql.Conn, cfg pgOnlineIndexConfig) error {
 	if !s.postgres || s.free == nil || len(pgOnlineIndexes) == 0 {
 		return nil
 	}
+	if conn == nil {
+		var err error
+		conn, err = s.free.Conn(ctx)
+		if err != nil {
+			return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "conn", err)}}
+		}
+		defer conn.Close()
+	}
+
 	applied := map[int]bool{}
-	rows, err := s.db.Query(`SELECT version FROM schema_migrations`)
+	rows, err := conn.QueryContext(ctx, `SELECT version FROM schema_migrations`)
 	if err != nil {
-		return err
+		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 	}
 	for rows.Next() {
 		var v int
 		if err := rows.Scan(&v); err != nil {
 			rows.Close()
-			return err
+			return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 		}
 		applied[v] = true
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "migrations", err)}}
 	}
 	var applicable []pgOnlineIndex
 	for _, idx := range pgOnlineIndexes {
@@ -219,18 +366,11 @@ func (s *Store) ensurePostgresOnlineIndexes() error {
 		return nil
 	}
 
-	ctx := context.Background()
-	conn, err := s.free.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("acquiring unlocked connection for online indexes: %w", err)
-	}
-	defer conn.Close()
-
 	// Fast path on warm startups: inspect current_schema() indexes once and skip if all
 	// applicable online indexes are already present and valid.
 	valid, err := pgIndexValidityMap(ctx, conn)
 	if err != nil {
-		return err
+		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "inspect", err)}}
 	}
 	var pending []pgOnlineIndex
 	for _, idx := range applicable {
@@ -242,17 +382,91 @@ func (s *Store) ensurePostgresOnlineIndexes() error {
 		return nil
 	}
 
-	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '`+pgOnlineIndexLockTimeout+`'`); err != nil {
-		return fmt.Errorf("setting lock_timeout for online indexes: %w", err)
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '`+cfg.lockTimeout+`'`); err != nil {
+		return &pgOnlineIndexBatchError{errs: []pgOnlineIndexError{newPGOnlineIndexError("all", "lock_timeout", err)}}
 	}
-	defer func() { _, _ = conn.ExecContext(ctx, `RESET lock_timeout`) }()
+	defer func() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(resetCtx, `RESET lock_timeout`)
+	}()
 
-	for _, idx := range pending {
-		if err := ensurePostgresOnlineIndex(ctx, conn, idx); err != nil {
-			return err
+	var failed []pgOnlineIndexError
+	for i, idx := range pending {
+		if err := ctx.Err(); err != nil {
+			for _, rem := range pending[i:] {
+				failed = append(failed, newPGOnlineIndexError(rem.name, "deferred", err))
+			}
+			break
+		}
+		if err := ensurePostgresOnlineIndex(ctx, conn, idx, cfg); err != nil {
+			var idxErr pgOnlineIndexError
+			if errors.As(err, &idxErr) {
+				failed = append(failed, idxErr)
+			} else {
+				failed = append(failed, newPGOnlineIndexError(idx.name, "create", err))
+			}
+			if ctx.Err() != nil {
+				for _, rem := range pending[i+1:] {
+					failed = append(failed, newPGOnlineIndexError(rem.name, "deferred", ctx.Err()))
+				}
+				break
+			}
 		}
 	}
+	if len(failed) > 0 {
+		return &pgOnlineIndexBatchError{errs: failed}
+	}
 	return nil
+}
+
+func (s *Store) startPostgresOnlineIndexRetry(cfg pgOnlineIndexConfig) {
+	s.bgMu.Lock()
+	if s.bgCancel != nil {
+		s.bgMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.bgCancel = cancel
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+	go func() {
+		defer s.bgWG.Done()
+		defer cancel()
+		s.runPostgresOnlineIndexRetry(ctx, cfg)
+	}()
+}
+
+func (s *Store) stopBackground() {
+	s.bgMu.Lock()
+	cancel := s.bgCancel
+	s.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.bgWG.Wait()
+}
+
+func (s *Store) runPostgresOnlineIndexRetry(ctx context.Context, cfg pgOnlineIndexConfig) {
+	backoff := cfg.bgInitialBackoff
+	for {
+		if err := sleepContext(ctx, backoff); err != nil {
+			return
+		}
+		err := s.withPostgresMigrationLockCtx(ctx, func(lockConn *sql.Conn) error {
+			return s.ensurePostgresOnlineIndexesWithConfig(ctx, lockConn, cfg)
+		})
+		if err == nil {
+			log.Printf("database: online index build completed in background")
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		nextBackoff := min(backoff*2, cfg.bgMaxBackoff)
+		logPostgresOnlineIndexWarning("background", err, nextBackoff)
+		backoff = nextBackoff
+	}
 }
 
 func pgIndexValidityMap(ctx context.Context, conn *sql.Conn) (map[string]bool, error) {
@@ -302,16 +516,16 @@ func isPostgresOnlineIndexRetryable(err error) bool {
 	return false
 }
 
-func ensurePostgresOnlineIndex(ctx context.Context, conn *sql.Conn, idx pgOnlineIndex) error {
-	maxAttempts := max(1, pgOnlineIndexMaxAttempts)
-	backoff := pgOnlineIndexRetryBackoff
+func ensurePostgresOnlineIndex(ctx context.Context, conn *sql.Conn, idx pgOnlineIndex, cfg pgOnlineIndexConfig) error {
+	maxAttempts := max(1, cfg.maxAttempts)
+	backoff := cfg.retryBackoff
 	if backoff <= 0 {
 		backoff = 100 * time.Millisecond
 	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		exists, valid, err := pgIndexStatus(ctx, conn, idx.name)
 		if err != nil {
-			return fmt.Errorf("checking online index %s: %w", idx.name, err)
+			return newPGOnlineIndexError(idx.name, "check", err)
 		}
 		if exists && valid {
 			return nil
@@ -320,31 +534,37 @@ func ensurePostgresOnlineIndex(ctx context.Context, conn *sql.Conn, idx pgOnline
 			log.Printf("database: dropping invalid index %s before rebuilding concurrently", idx.name)
 			if _, err := conn.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS "`+idx.name+`"`); err != nil {
 				if isPostgresOnlineIndexRetryable(err) && attempt < maxAttempts {
-					time.Sleep(min(backoff<<(attempt-1), 2*time.Second))
+					if sleepErr := sleepContext(ctx, min(backoff<<(attempt-1), 2*time.Second)); sleepErr != nil {
+						return newPGOnlineIndexError(idx.name, "drop", sleepErr)
+					}
 					continue
 				}
-				return fmt.Errorf("dropping invalid online index %s: %w", idx.name, err)
+				return newPGOnlineIndexError(idx.name, "drop", err)
 			}
 		}
 		if _, err := conn.ExecContext(ctx, idx.createSQL); err != nil {
 			if isPostgresOnlineIndexRetryable(err) && attempt < maxAttempts {
-				time.Sleep(min(backoff<<(attempt-1), 2*time.Second))
+				if sleepErr := sleepContext(ctx, min(backoff<<(attempt-1), 2*time.Second)); sleepErr != nil {
+					return newPGOnlineIndexError(idx.name, "create", sleepErr)
+				}
 				continue
 			}
-			return fmt.Errorf("creating online index %s: %w", idx.name, err)
+			return newPGOnlineIndexError(idx.name, "create", err)
 		}
 		exists, valid, err = pgIndexStatus(ctx, conn, idx.name)
 		if err != nil {
-			return fmt.Errorf("verifying online index %s: %w", idx.name, err)
+			return newPGOnlineIndexError(idx.name, "verify", err)
 		}
 		if exists && valid {
 			return nil
 		}
 		if attempt < maxAttempts {
-			time.Sleep(min(backoff<<(attempt-1), 2*time.Second))
+			if sleepErr := sleepContext(ctx, min(backoff<<(attempt-1), 2*time.Second)); sleepErr != nil {
+				return newPGOnlineIndexError(idx.name, "verify", sleepErr)
+			}
 		}
 	}
-	return fmt.Errorf("online index %s remained invalid after %d attempts", idx.name, maxAttempts)
+	return newPGOnlineIndexError(idx.name, "verify", fmt.Errorf("index remained invalid after %d attempts", maxAttempts))
 }
 
 func migrateSuiteOrgRevisionIndex(tx *sql.Tx) error {
@@ -508,6 +728,13 @@ func createPostgresSchemaTx(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, ?)`, m.version, m.name, time.Now().UTC()); err != nil {
 			return err
 		}
+	}
+	// Brand-new schemas have no concurrent readers/writers yet, so creating the scale
+	// indexes inside the same transaction avoids cross-schema CREATE INDEX CONCURRENTLY
+	// snapshot waits during parallel test setup and fresh installs. Live upgrades still
+	// build them non-transactionally via ensurePostgresOnlineIndexes.
+	if _, err := tx.Exec(scaleIndexesSQL); err != nil {
+		return fmt.Errorf("creating scale indexes: %w", err)
 	}
 	return nil
 }

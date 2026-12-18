@@ -404,6 +404,18 @@ func TestPoWAdmissionReservesAtomicSlotAndBoundsWaitingQueue(t *testing.T) {
 		}
 	})
 
+	t.Run("MaxOpen=4 degrades cleanly to AtomicOpen=2 and reserves 1 atomic slot for non-PoW work", func(t *testing.T) {
+		f := newPoWFixture(t, func(c *config.Config) {
+			c.Replicated = true
+			c.PostgresPools = config.PostgresPoolConfig{MaxOpen: 4}
+			c.MaxInflightRequests = config.DefaultMaxInflightRequests(4)
+		})
+		if f.srv.powAdmission == nil || cap(f.srv.powAdmission.active) != 1 || cap(f.srv.powAdmission.waiting) != 24 {
+			t.Fatalf("MaxOpen=4 Postgres powAdmission = active:%d waiting:%d, want 1/24",
+				cap(f.srv.powAdmission.active), cap(f.srv.powAdmission.waiting))
+		}
+	})
+
 	t.Run("explicit AtomicOpen=1 is refused by NewServer", func(t *testing.T) {
 		defer func() {
 			r := recover()

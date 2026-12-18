@@ -24,15 +24,16 @@ func TestPostgresPoolSettings(t *testing.T) {
 		t.Fatalf("unset settings changed the default pools: %v %v %v", w, r, a)
 	}
 
-	t.Setenv(pgMaxOpen, "5")
+	t.Setenv(pgMaxOpen, "4")
 	for _, bad := range []struct{ name, value, want string }{
-		{pgMaxOpen, "4", pgMaxOpen},
 		{pgMaxOpen, "3", pgMaxOpen},
 		{pgMaxOpen, "0", pgMaxOpen},
-		{pgMaxOpen, "five", pgMaxOpen},
+		{pgMaxOpen, "four", pgMaxOpen},
 		{pgAtomicOpen, "1", pgAtomicOpen},
+		{pgAtomicOpen, "3", pgAtomicOpen},
+		{pgReadOpen, "2", pgReadOpen},
 		{pgMaxIdle, "-1", pgMaxIdle},
-		{pgMaxIdle, "6", pgMaxIdle},
+		{pgMaxIdle, "5", pgMaxIdle},
 		{pgMaxLifetime, "-1s", pgMaxLifetime},
 		{pgMaxLifetime, "100", pgMaxLifetime},
 		{pgMaxIdleTime, "-1s", pgMaxIdleTime},
@@ -54,21 +55,51 @@ func TestPostgresPoolSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	w, r, a = cfg.PostgresPools.Pools()
-	if cfg.PostgresPools.MaxOpen != 5 || w.Open != 2 || r.Open != 1 || a.Open != 2 {
-		t.Fatalf("five connections split as %v %v %v", w, r, a)
+	if cfg.PostgresPools.MaxOpen != 4 || w.Open != 1 || r.Open != 1 || a.Open != 2 {
+		t.Fatalf("four connections split as %v %v %v, want write=1 read=1 atomic=2", w, r, a)
 	}
 	for _, p := range []PostgresPool{w, r, a} {
 		if p.Idle != 0 || p.Lifetime != 0 || p.IdleTime != 30*time.Second {
 			t.Fatalf("pool settings = %v", p)
 		}
 	}
+
+	// Explicit AtomicOpen=2 and ReadOpen=1 are accepted at MaxOpen=4.
+	t.Setenv(pgAtomicOpen, "2")
+	t.Setenv(pgReadOpen, "1")
+	t.Setenv(pgMaxIdle, "")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("MaxOpen=4 with AtomicOpen=2 ReadOpen=1: %v", err)
+	}
+	w, r, a = cfg.PostgresPools.Pools()
+	if w.Open != 1 || r.Open != 1 || a.Open != 2 || w.Idle != 1 || r.Idle != 1 || a.Idle != 2 {
+		t.Fatalf("explicit MaxOpen=4 split = %+v %+v %+v", w, r, a)
+	}
+
+	// MaxOpen=5 keeps write=2, read=1, atomic=2.
+	t.Setenv(pgMaxOpen, "5")
+	t.Setenv(pgAtomicOpen, "")
+	t.Setenv(pgReadOpen, "")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, r, a = cfg.PostgresPools.Pools()
+	if cfg.PostgresPools.MaxOpen != 5 || w.Open != 2 || r.Open != 1 || a.Open != 2 {
+		t.Fatalf("five connections split as %v %v %v", w, r, a)
+	}
 }
 
 func TestPostgresPoolSplitRespectsBothTotals(t *testing.T) {
-	for open := 5; open <= 64; open++ {
+	for open := 4; open <= 64; open++ {
+		minWrite := 2
+		if open == 4 {
+			minWrite = 1
+		}
 		for idle := 0; idle <= open; idle++ {
 			w, r, a := (PostgresPoolConfig{MaxOpen: open, maxIdle: &idle}).Pools()
-			if w.Open < 2 || r.Open < 1 || a.Open < 2 || w.Open+r.Open+a.Open != open ||
+			if w.Open < minWrite || r.Open < 1 || a.Open < 2 || w.Open+r.Open+a.Open != open ||
 				w.Idle > w.Open || r.Idle > r.Open || a.Idle > a.Open || w.Idle+r.Idle+a.Idle != idle {
 				t.Fatalf("budget %d open/%d idle split as %v %v %v", open, idle, w, r, a)
 			}
@@ -94,11 +125,14 @@ func TestPostgresAtomicPoolOverrideRespectsConnectionBudget(t *testing.T) {
 			t.Fatalf("total %q: want rejection naming %s, got %v", v, pgAtomicOpen, err)
 		}
 	}
-	// Explicit AtomicOpen=1 is refused so PoW always leaves at least one atomic slot free.
-	t.Setenv(pgMaxOpen, "12")
-	t.Setenv(pgAtomicOpen, "1")
-	if _, err := loadPostgresPools("postgres://localhost/kyidentity"); err == nil || !strings.Contains(err.Error(), pgAtomicOpen) || !strings.Contains(err.Error(), "2") {
-		t.Fatalf("atomicOpen=1: want rejection requiring at least 2, got %v", err)
+	// Explicit AtomicOpen=1 is refused (both at MaxOpen=4 and larger budgets) so PoW
+	// always leaves at least one atomic slot free.
+	for _, total := range []string{"4", "12"} {
+		t.Setenv(pgMaxOpen, total)
+		t.Setenv(pgAtomicOpen, "1")
+		if _, err := loadPostgresPools("postgres://localhost/kyidentity"); err == nil || !strings.Contains(err.Error(), pgAtomicOpen) || !strings.Contains(err.Error(), "2") {
+			t.Fatalf("maxOpen=%s atomicOpen=1: want rejection requiring at least 2, got %v", total, err)
+		}
 	}
 }
 

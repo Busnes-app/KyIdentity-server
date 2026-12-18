@@ -84,8 +84,11 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 		// non-transactional CREATE/DROP INDEX CONCURRENTLY during startup.
 		s.free = openPool(free, atomicLimits)
 	}
+	var needOnlineIndexRetry bool
+	var onlineIndexCfg pgOnlineIndexConfig
 	if migrate {
-		if err := s.withMigrationLease(func() error {
+		onlineIndexCfg = currentPGOnlineIndexConfig()
+		if err := s.withPostgresMigrationLockCtx(context.Background(), func(lockConn *sql.Conn) error {
 			if _, err := s.db.Exec(`CREATE EXTENSION IF NOT EXISTS citext`); err != nil {
 				return fmt.Errorf("creating the citext extension: %w", err)
 			}
@@ -100,7 +103,20 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 			if err := s.migrate(); err != nil {
 				return err
 			}
-			return s.ensurePostgresOnlineIndexes()
+			// Online indexes are purely an optimization: try synchronously on startup so
+			// warm or uncontended upgrades finish immediately, but never abort startup if
+			// a concurrent long-running transaction causes lock_timeout.
+			startupCtx := context.Background()
+			var cancel context.CancelFunc
+			if onlineIndexCfg.startupBudget > 0 {
+				startupCtx, cancel = context.WithTimeout(startupCtx, onlineIndexCfg.startupBudget)
+				defer cancel()
+			}
+			if err := s.ensurePostgresOnlineIndexesWithConfig(startupCtx, lockConn, onlineIndexCfg); err != nil {
+				logPostgresOnlineIndexWarning("startup", err, 0)
+				needOnlineIndexRetry = true
+			}
+			return nil
 		}); err != nil {
 			_ = s.Close()
 			return nil, fmt.Errorf("schema creation failed on %s: %w", where, err)
@@ -122,6 +138,9 @@ func openPostgres(rawURL, searchPath string, migrate, readOnly, initializeMulti 
 		// One connection beyond KYIDENTITY_DB_MAX_OPEN_CONNS, for readiness only.
 		s.probe = openPool(probe, config.PostgresPool{Open: 1, Idle: 1, Lifetime: atomicLimits.Lifetime})
 		s.idle = map[*sql.DB]int{s.db: writeLimits.Idle, s.rdb: readLimits.Idle, s.free: atomicLimits.Idle}
+	}
+	if needOnlineIndexRetry {
+		s.startPostgresOnlineIndexRetry(onlineIndexCfg)
 	}
 	log.Printf("database: Postgres at %s", where)
 	return s, nil
@@ -202,13 +221,25 @@ func checkPostgresCollation(q interface{ QueryRow(string, ...any) *sql.Row }) er
 // withPostgresMigrationLock is withMigrationLease on Postgres: a session advisory lock held
 // on one pinned connection, so a holder that dies releases it with its connection.
 func (s *Store) withPostgresMigrationLock(fn func() error) error {
-	ctx := context.Background()
-	c, err := s.db.Conn(ctx)
+	return s.withPostgresMigrationLockCtx(context.Background(), func(*sql.Conn) error { return fn() })
+}
+
+// withPostgresMigrationLockCtx acquires the session migration advisory lock on Store.free
+// (falling back to Store.db when free is nil) so a single-connection writer pool
+// (KYIDENTITY_DB_MAX_OPEN_CONNS=4) never deadlocks against its own migration lock. The
+// pinned connection is passed to fn so non-transactional work like CONCURRENTLY index builds
+// can run on the same session without consuming a second atomic pool slot.
+func (s *Store) withPostgresMigrationLockCtx(ctx context.Context, fn func(lockConn *sql.Conn) error) error {
+	pool := s.free
+	if pool == nil {
+		pool = s.db
+	}
+	c, err := pool.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	for waited := false; ; time.Sleep(50 * time.Millisecond) {
+	for waited := false; ; {
 		var ok bool
 		if err := c.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(?)`, s.migrationKey).Scan(&ok); err != nil {
 			return err
@@ -220,9 +251,16 @@ func (s *Store) withPostgresMigrationLock(fn func() error) error {
 			waited = true
 			log.Printf("database: another process is migrating; waiting for it")
 		}
+		if err := sleepContext(ctx, 50*time.Millisecond); err != nil {
+			return err
+		}
 	}
-	defer func() { _, _ = c.ExecContext(ctx, `SELECT pg_advisory_unlock(?)`, s.migrationKey) }()
-	return fn()
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = c.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(?)`, s.migrationKey)
+	}()
+	return fn(c)
 }
 
 func withSearchPath(rawURL, searchPath string) string {
