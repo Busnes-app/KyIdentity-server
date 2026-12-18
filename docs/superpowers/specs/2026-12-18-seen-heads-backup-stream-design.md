@@ -1,13 +1,39 @@
 # Seen-heads backup stream and budgets
 
-Status: design, revision 5, 18 Dec 2026, for the owner's review. Nothing is built. It follows
-the owner's decision of 18 Dec, **"Own backup stream"**:
+Status: design, revision 6, 18 Dec 2026. The owner approved Q1 to Q9 on 18 Dec (§13), and no
+questions remain open. Revision 6 is for review. Nothing is built. It follows the owner's
+decision of 18 Dec, **"Own backup stream"**:
 
 - Seen-heads entries are backed up in their own chunked stream, outside the 256 MiB
   instance capsule. Restore and restore drills understand the stream.
 - There is an instance-wide seen-heads budget.
 - Rollback protection survives a restore. A restore never quietly hands devices a
   seen-heads log older than one they have pinned.
+
+## Changes in revision 6
+
+A narrow round limited to three items. Nothing else changed.
+
+1. **Raises leave room for many later restores (§7.2, §7.7, §12).** Revision 5 capped a raise
+   at `G_raise = MAX − 2Δ − 1`. An authenticated device could report a floor just below it,
+   and following the alert would leave room for one more restore only. `G_raise` is removed.
+   A raise, suggested or accepted, is now at most `L = max(B + Δ, C, T) + A`: the current
+   base, floor file and checked clock term plus a bounded advance `A = 64Δ`. A reserve
+   `H = 1,024 × (Δ + 1)` below `MAX` is kept from every raise and every explicit
+   `-generation-floor` above the computed `N`, so at least 1,024 restores always remain. A
+   device report beyond `L` (or the reserve) is an investigation case with no suggested
+   command. Tests cover the highest suggestion followed by two successive restores, and the
+   reserve's arithmetic.
+2. **The floor file exists from the first start (§7.2, §7.4, §7.7, §10, §12).** An ordinary
+   start or backup run creates it, with floor `Δ`, for a database whose own record shows no
+   restore, and mails an `initial` floor record. §7.2 defines the never-restored lineage, and
+   explains why the snapshot's record alone does not make a missing floor safe. `restore` and
+   the hosted restore-hold recognise the case from the snapshot's record together with the
+   `initial` record, and complete anchored without the clock fallback. §10 adds the upgrade
+   step. `TestRestoreFloorFailsSafe` is updated, and `TestNeverRestoredFirstDisasterRestore`
+   is added.
+3. **Decisions (§13).** The owner approved Q1 to Q9 as recommended on 18 Dec. §13 now records
+   them as decisions, and no questions remain open.
 
 ## Changes in revision 5
 
@@ -635,7 +661,7 @@ is not a restore point, and status must say so.
 | **Local restore point** | A capsule whose stream is `complete` or `empty` in this host's backup directory. Useful for a fast restore on this host. **Never** reported as a restore point, and never satisfies the policy |
 | **Complete restore point** | All of these hold. (1) KyRecovery returned a receipt for the capsule's deposit, whose digest equals the sealed capsule's SHA-256. (2) The reference is `empty`, or it is `complete` with `offhost: true`. (3) Every chunk the reference lists was read back and verified on an off-host S3 destination (§4.4), and that destination is still configured. Nothing on this host is needed to restore it: §12's `TestRestoreFromOffHostCopiesOnly` proves it |
 
-A pre-stream capsule (§10, item 3) is complete when its KyRecovery receipt exists, because its
+A pre-stream capsule (§10, item 4) is complete when its KyRecovery receipt exists, because its
 entries are inside it. An `empty` reference needs no S3 destination. That is the only case
 where a point is complete without S3.
 
@@ -1018,7 +1044,8 @@ snapshot carries.
 | `R` | 43,200,000 (12 h in ms) | How far a restore may run ahead of `W + S` under the standard guard without the operator's explicit acceptance |
 | `ε` | 1 h (3,600,000 ms) | The clock error every restoring host must stay within. The clock check enforces it on the restoring host (below). The proof needs only about 5.8 h on every host |
 | `MAX` | 2^53 − 1 | Generations stay at or below it, so JSON readers in the web client read them exactly |
-| `G_raise` | `MAX − 2Δ − 1` | The highest generation a raise may set, and so the highest the alert suggests. A raise there puts the floor at `G_raise + Δ`, and the next restore's `N = G_raise + Δ + 1` still meets the bound (`N + Δ = MAX`) |
+| `A` | 64Δ = 2^26 = 67,108,864 | The bounded advance: the most a raise may set above the current base, floor and checked clock term (`L`, "Fail-safe detection and repair") |
+| `H` | 1,024 × (Δ + 1) = 1,073,742,848 | The reserve kept below `MAX` for restores. No raise and no explicit `-generation-floor` above the computed `N` may put the floor above `MAX − H` = 9,007,198,180,998,143 |
 
 **Where generations come from.** A generation is written only by:
 
@@ -1040,6 +1067,33 @@ directly from the three writers above: restores and new records write `N_k`, and
 are capped at `N_k + Δ`. Every generation a device has ever seen was stored by some database
 in some lineage, so it is bounded the same way.
 
+**The never-restored lineage.** A lineage is **never restored** when no restore, restore-hold
+or raise of this release or later has written to any database in it. Its base is 0, so by
+Invariant I every generation it served is at most `Δ`. That is far below `W + S` (about
+1.8 × 10^12 in December 2026), so the floor's value adds nothing there: any restore computes
+`N ≥ W + S + 1 > Δ`. Restores by earlier releases never raised a generation, so they leave a
+lineage never restored in this sense. A database carries its own record of this:
+`seen_heads_generation_base` is 0 and there is no `seen_heads_restore` marker (§7.4). Only the
+restore paths and the raise write either one, in the transaction that raises the generation.
+Migration N+1 writes the base explicitly (§10), so every snapshot carries the record.
+
+The snapshot's record covers only what happened **before** the snapshot. Snapshot S of a
+never-restored instance may be restored and served at `N_1`, and then restored again after
+both the floor file and `N_1`'s mail are lost. S still says "never restored", but devices saw
+`N_1`. So `restore` never treats a missing floor as safe on the snapshot's word alone. It
+recognises a never-restored lineage from two records together:
+
+- the snapshot's own record says never restored: nothing before the snapshot; and
+- the newest floor record the operator holds is the instance's **`initial`** record (below):
+  nothing after it, because every restore, restore-hold and raise mails a newer record.
+
+That is option 1 below with an `initial` record. It gives `N = max(Δ, G_snap, W + S) + 1 =
+W + S + 1`, within the standard guard, so it completes **anchored** without the clock
+fallback. If the snapshot's own record shows a restore while the newest record given is
+`initial`, a newer record must exist. `restore` then stops at step 2a with "This snapshot
+descends from a restore, so a newer floor record than the initial one exists. Use the newest
+`seen_heads_restore_floor` mail."
+
 **The restore floor.** A file outside the data directory and outside every backup:
 `KYIDENTITY_SEEN_HEADS_FLOOR_FILE`, default `<KYIDENTITY_BACKUP_DIR>/seen-heads-restore-floor`.
 On hosted cells it lives on the cell's backup volume, which a database PITR does not touch.
@@ -1047,6 +1101,31 @@ It holds `{"format":"kyidentity-restore-floor/1","floor":<C>,"anchored":<bool>,"
 It is only ever raised: read, take the maximum, write a temporary file, fsync it, rename it
 and fsync the directory, all under an exclusive lock. No capsule, stream or database holds
 it, so no restore can roll it back.
+
+**Creating the floor file.** It exists from the instance's first start, so a missing file
+always means a lost file or a new host, never "not yet created".
+
+- **An ordinary server start** creates it when it is absent **and** the database's own record
+  says never restored. It does so before the listener starts, with floor
+  `max(Δ, highest stored key_generation)` (that is `Δ` in every real database, §10),
+  `anchored: true` and `floor_source: initial`. The value needs no clock, so it is anchored.
+  The start raises `seen_heads_restore_floor` with the `initial` record, mailed to
+  administrators once a relay is configured. Until one delivery succeeds, the Backup page
+  shows "The initial floor record has not been mailed yet. Configure mail and keep that
+  message." The alert is keyed by the floor value, so replicas that each create the same
+  initial file raise one alert.
+- **Every backup run** checks the file as well, and creates it under the same rule. This
+  covers an instance whose backup directory or `KYIDENTITY_SEEN_HEADS_FLOOR_FILE` changed after
+  its first start.
+- **On a database whose record shows a restore,** neither a start nor a backup run ever
+  creates the file. A file created there could lie below the lost floor. They raise the
+  critical alert `seen_heads_floor_missing`, naming §7.7's "Floor file lost". The server
+  starts and the backup is delivered as usual: the floor is needed only at the next restore,
+  restore-hold or raise.
+- **A server applying `restored.json`, and the restore-hold, never create it.** `restore`
+  writes the floor before the marker. A PITR may have rolled the database back to before a
+  restore that only the lost file recorded, so a never-restored database there proves
+  nothing about later restores.
 
 **The clock check** (every restore path, before `N` is computed). `restore` and the hosted
 restore-hold read the kernel's clock state (`adjtimex` with no modes, which needs no
@@ -1072,7 +1151,9 @@ if given, else 0.
   capsule unless one of these is given. The stop message names them in this order:
   1. **`-floor-record <file>`, the normal recovery.** The newest floor record (below): the mail
      as received (`.eml`), or its record block alone. `N = max(C_rec, G_snap, M, W + S) + 1`,
-     under the standard guard. `floorSource: record`.
+     under the standard guard. `floorSource: record`. For an instance never restored, the
+     newest record is the `initial` one, and step 2a checks it against the snapshot's own
+     record ("The never-restored lineage", above).
   2. **`-floor-record <file> -generation-floor clock`.** It adds the clock term, for when a
      later restore's record may never have arrived. `N = max(C_rec, G_snap, W + 2S) + 1`,
      under the fallback guard. `floorSource: clock`. It is **refused** when the record says
@@ -1101,8 +1182,17 @@ if given, else 0.
   more than 36 hours ahead of this host's clock. Check the clock. If it is right, pass
   `-generation-floor <N>` to accept." When the floor file or record names a clock fallback
   (`floor_source` `clock` or `clock_unrecorded`) written under 13 hours ago, the message adds
-  "A clock fallback on <date> explains this." With an explicit `-generation-floor <n>` the
-  restore proceeds, and if `N` is past the bound it is unanchored (accepted past the guard).
+  "A clock fallback on <date> explains this." When it names a raise (`floor_source: raise`)
+  written under 32 hours ago, the message adds "A raise on <date> explains this." With an
+  explicit `-generation-floor <n>` the restore proceeds, and if `N` is past the bound it is
+  unanchored (accepted past the guard).
+- **Reserve** (every path): an explicit `-generation-floor <n>` above the `N` the restore would
+  compute without it is new operator input, as a raise is. `restore` refuses it when
+  `n + Δ > MAX − H`, with "This leaves less than the reserve for later restores." The check
+  runs at step 2a, once the `N` without it is known. Passing the
+  computed `N` itself, to accept the standard guard, never meets this check, and neither does
+  option 3's copied floor, which is a term of `N`. Values the system already holds (`C`,
+  `C_rec`, `G_snap` and the clock) are limited only by the bound below.
 - **Fallback guard** (options 2 and 4 only; the standard guard does not apply to them). The
   fallback stops, naming the check that failed, unless all three hold:
   1. the clock check passed;
@@ -1136,13 +1226,15 @@ the work in two (§6.1):
   here, before any custodian is needed.
 - **Step 2a, after opening and before anything is written to the restored database:**
   compare the record's issuer with the restored instance's. Read `G_snap`, compute `N`, and
-  apply the standard guard or fallback check 3, and the bound, in full. Only a `G_snap` that
-  decides the outcome, or an issuer mismatch, can stop the restore here. A stop removes what
+  apply the standard guard or fallback check 3, and the bound, in full. For an `initial`
+  record, check that the snapshot's own record says never restored. Only a `G_snap` that
+  decides the outcome, an issuer mismatch, or an `initial` record given for a snapshot that
+  descends from a restore can stop the restore here. A stop removes what
   the restore wrote (§6.1), so a retry needs the shares again.
 
-**The floor record.** Every write of the floor file by a restore, the restore-hold or
-`seen-heads-raise-generation` raises the alert `seen_heads_restore_floor`, mailed to
-administrators. The mail carries this block, which is what `-floor-record` reads:
+**The floor record.** Every write of the floor file, by its creation, a restore, the
+restore-hold or `seen-heads-raise-generation`, raises the alert `seen_heads_restore_floor`,
+mailed to administrators. The mail carries this block, which is what `-floor-record` reads:
 
 ```
 -----BEGIN KYIDENTITY RESTORE FLOOR RECORD-----
@@ -1150,7 +1242,7 @@ format: kyidentity-restore-floor-record/1
 issuer: <KYIDENTITY_ISSUER_URL>
 floor: <C>
 anchored: yes | no
-floor_source: file | record | operator | clock | clock_unrecorded | raise
+floor_source: initial | file | record | operator | clock | clock_unrecorded | raise
 written_at: <UTC, from the writing host's clock>
 -----END KYIDENTITY RESTORE FLOOR RECORD-----
 ```
@@ -1201,33 +1293,69 @@ clock error.
 silent acceptance. Devices refuse at §7.5 step 2 and change nothing stored. To make that
 visible and recoverable without any device losing data:
 
+- **The raise limit.** A raise to `n` needs `B < n ≤ L`, where
+  `L = min(max(B + Δ, C, T) + A, MAX − H − Δ)`. `B` is the current
+  `seen_heads_generation_base`, `C` the floor file's value where it is read, and `T` is
+  `W + 2S` when the clock check passes, else 0. So a raise is a bounded advance from the
+  current generation, floor and checked clock, never a jump to a value near `MAX`.
+  `A = 64Δ` (about 18.6 hours of the clock term) covers every honest report this design can
+  produce. A floor undershoots only when the restore that set it missed an earlier lineage
+  (the residuals of the proof's steps 5 and 6). For a missed anchored restore or raise `k`,
+  step 3 gives `g ≤ W_k + S + R + Δ + 1 < T`. For a missed clock fallback at `W_f`, with
+  `ε_f + ε < 11.7 h` (about 40.2Δ), `g ≤ W_f + 2S + Δ + 1 ≤ T + Δ + 1 + ε_f + ε < T + 42Δ`.
+  Both lie below `T + A`. Anything further, such as a missed restore that was itself
+  accepted past the standard guard, is an investigation case (below).
+- **The reserve.** A raise sets the floor to `n + Δ ≤ MAX − H`. From any floor `C ≤ MAX − H`,
+  a restore from the floor file gives `N = C + 1` and a new floor `C + Δ + 1`, because
+  `G_snap ≤ C` and the clock lies far below. Each restore therefore uses `Δ + 1`, and every
+  one of the next `H / (Δ + 1) = 1,024` restores meets the bound `N + Δ ≤ MAX`:
+
+  | | Value |
+  |---|---|
+  | `MAX` | 9,007,199,254,740,991 (2^53 − 1) |
+  | `H = 1,024 × (Δ + 1)` | 1,073,742,848 |
+  | `MAX − H`, the highest floor a raise may leave | 9,007,198,180,998,143 |
+  | Highest raise `n = MAX − H − Δ` | 9,007,198,179,949,567 |
+  | Floor after the 1,024th restore from `MAX − H` | exactly `MAX`; a 1,025th stops at the bound |
+
+  Restores are never refused by the reserve, only by the bound: the reserve exists for them.
+  It is far away in practice. On 18 Dec 2026, `W ≈ 1.7976 × 10^12`, so `L ≈ 1.7978 × 10^12`.
+  Each raise moves the floor by at most `A + Δ = 68,157,440`, so about 132 million maximal
+  raises, each an operator command, would be needed to reach `MAX − H`, and the clock term
+  alone reaches it in about 285,000 years.
 - K3 has devices send their floor `G` as the header `KyDrive-Seen-Generation-Floor` on every
   read. When `G` exceeds the served generation, KyIdentity counts
   `kyidentity_seen_heads_generation_behind_total` and raises the critical alert
   `seen_heads_generation_behind`, mailed at once. The alert carries the highest reported `G`
-  at or below `G_raise − 1` and the exact command to run:
-  `kyidentity seen-heads-raise-generation --to <that G + 1>`. So a suggested raise is at most
-  `G_raise`, and it always leaves room for a later restore and that restore's `Δ`.
-  There is no per-account label. A device can lie about `G`, so it only ever informs an
-  operator decision. A lie costs only a larger number.
-- A report at or above `G_raise` is counted, never suggested: a raise that high would leave
-  no room for a later restore. It raises the critical alert
+  with `G + 1 ≤ L_s`, and the exact command to run:
+  `kyidentity seen-heads-raise-generation --to <that G + 1>`. `L_s` is `L` as the server
+  computes it: `B` from the database and `T` from its own clock check, without `C`, which may
+  live on another host. The command's own `L` is at least `L_s` whenever its clock check
+  passes, because the clock only moves forward and `C` only adds, so the suggested command is
+  accepted. There is no per-account label. A device can lie about `G`, so it only ever
+  informs an operator decision. A lie costs at most `A + Δ` of headroom per operator raise,
+  and never the reserve.
+- **A report beyond the bounded advance is an investigation case.** A report with
+  `G + 1 > L_s` is counted, never suggested. It raises the critical alert
   `seen_heads_generation_investigate`, mailed at once, with no command. The alert says: "A
-  device reported a generation floor of at least <G_raise>. A raise that high would leave no
-  room for a later restore, so none is suggested. Compare the report with the newest floor
-  record and this instance's restore history before acting (docs/RESTORE.md, Seen-heads
-  record)."
-  That review is the operator's own. No command in this design moves the served generation
-  above `G_raise`.
+  device reported a generation floor of <G>, more than the bounded advance above this
+  instance's current generation, floor and clock allow (<L_s>). No raise is suggested.
+  Compare the report with the newest floor record and this instance's restore history before
+  acting (docs/RESTORE.md, Seen-heads record)." That review is the operator's own. If it
+  confirms an honest gap, the operator raises in steps, each `--to` at most that moment's
+  `L` and each its own audited command. No single command moves the served generation by
+  more than `A` above the current base, floor and checked clock.
 - While the newest floor record says `anchored: no`, the Backup page and the System page show
   "Generation floor unanchored since <date>. Watch for `seen_heads_generation_behind`."
 - `kyidentity seen-heads-raise-generation --to <n>` (CLI, run with the server's environment,
   audited `admin.seen_heads_generation_raised` as `kyidentity-cli`) raises every account and
-  `seen_heads_generation_base` to `n`. It runs the clock check, raises the floor file to
-  `n + Δ` first, and mails a new floor record with `floor_source: raise`. The raise is
+  `seen_heads_generation_base` to `n`. It runs the clock check, reads the floor file, raises it
+  to `n + Δ` first, and mails a new floor record with `floor_source: raise`. The raise is
   anchored when its clock check passes and `n ≤ W + S + R + 1`. It refuses `n` at or below the
-  current base, or `n > G_raise`, with "This leaves no room for a later restore. See alert
-  `seen_heads_generation_investigate`." Servers read the served generation from the database
+  current base, or above `L`, with "This is more than the bounded advance allows (at most
+  <L>), or leaves less than the reserve for later restores. See alert
+  `seen_heads_generation_investigate`." When its clock check fails, `T` is 0 and the message
+  also names the failed check. Servers read the served generation from the database
   on each request, so it takes effect on every replica without a restart. The devices that
   refused open on their next read: a refusal at step 2 kept their pins and floors, so no
   re-check and no user action are needed. Recovery from a wrong floor is one alert and one
@@ -1235,10 +1363,10 @@ visible and recoverable without any device losing data:
 
 **What the restore alert carries.** When the server applies `restored.json`, it commits
 `system.restored` with `generation`, `floor` (the new `C`), `floorSource` (`file`, `record`,
-`operator`, `clock` or `clock_unrecorded`), `anchored`, `clockChecked` and, for option 4,
-`riskAccepted`. It raises the alert `seen_heads_restore_floor` with the same values and the
-floor record block, mailed to administrators. That mail is the off-host record that options
-1 to 3 rely on.
+`operator`, `clock` or `clock_unrecorded`; `record` covers an `initial` record too),
+`anchored`, `clockChecked` and, for option 4, `riskAccepted`. It raises the alert
+`seen_heads_restore_floor` with the same values and the floor record block, mailed to
+administrators. That mail is the off-host record that options 1 to 3 rely on.
 
 **The generation is a server-side control on replayed writes, and nothing else.** It is a
 number KyIdentity chooses and serves. A device that sees it rise has learned nothing about
@@ -1288,12 +1416,19 @@ Every restore path writes one instance setting, `seen_heads_restore`:
 - **Hosted whole-cell PITR** (A3): KyIdentity's restore-hold start. It writes the marker with
   `snapshot_ms` set to the recovery target time, and raises the generation to `N` computed
   exactly as in §7.2 from the floor file on the cell's backup volume. PITR restores the rows
-  exactly as of T, so `record` is `complete`. If the floor file is missing, the restore-hold
-  does not finish. KyIdentity stays held until staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR`
-  to `record:<path>` (a mounted floor record, §7.2 option 1) or `<n>` (option 3). The
-  restore-hold is not interactive, so it offers no clock fallback (options 2 and 4): those
-  need a reference time and, without a record, a typed confirmation. Staff keep the cell's
-  floor-record mails for this.
+  exactly as of T, so `record` is `complete`. The floor file exists from the cell's first
+  start, or from release A's first start on an existing cell (§7.2, "Creating the floor
+  file"; §10). The restore-hold never creates it: a PITR target may lie before a restore that
+  only the lost file recorded. If the file is missing, the restore-hold does not finish.
+  KyIdentity stays held until staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR` to
+  `record:<path>` (a mounted floor record, §7.2 option 1) or `<n>` (option 3). On a cell never
+  restored, the newest record is the `initial` one. The hold checks it against the recovered
+  database's own record as `restore` does at step 2a: a database that descends from a restore
+  stays held with §7.2's "a newer floor record than the initial one exists" message, and a
+  never-restored one finishes anchored, with `N = W + S + 1`. The restore-hold is not
+  interactive, so it offers no clock fallback (options 2 and 4): those need a reference time
+  and, without a record, a typed confirmation. Staff keep the cell's floor-record mails,
+  the initial one included, for this.
 - **A per-org import** (D12 §5), when it is built. It writes the marker for the imported
   org's accounts only.
 
@@ -1406,9 +1541,13 @@ Clients older than that release refuse in cases 6 to 8 (fail closed) until they 
   from S3, and the custodians' cards (§4.5, "Restore on a new host"). If the stream is lost,
   restore an older complete restore point. A discard is possible only once the gate in §6.3
   is open; the Backup page names the newest complete point.
-- **Restore floor.** Keep `seen-heads-restore-floor` with the host's persistent data, and copy
-  it when moving to a new host. Keep every `seen_heads_restore_floor` mail as received, outside
-  the host: the floor record in it is the required input when the file is lost.
+- **Restore floor.** The first start creates `seen-heads-restore-floor` and mails its
+  `initial` record. Keep the file with the host's persistent data, and copy it when moving to
+  a new host. Keep every `seen_heads_restore_floor` mail as received, outside the host, the
+  initial one included: the floor record in it is the required input when the file is lost.
+  For an instance never restored, the initial record is that input, and the restore is
+  anchored. Alert `seen_heads_floor_missing` means the file is gone on a restored instance:
+  put back your copy, or keep the newest record ready for the next restore.
 - **Clock check, on every host involved, before any restore or raise.** The proof in §7.2
   needs every clock within about 5.8 hours of true time, and the runbook requires 1 hour.
   1. **The restoring host:** `timedatectl` (or `chronyc tracking`) shows the clock
@@ -1431,8 +1570,11 @@ Clients older than that release refuse in cases 6 to 8 (fail closed) until they 
 - **If devices refuse** (alert `seen_heads_generation_behind`): run the command the alert
   names, `kyidentity seen-heads-raise-generation --to <n>`, with the server's environment.
   No restart is needed. The refusing devices open on their next read, without a re-check.
-  The alert `seen_heads_generation_investigate` names no command: compare the reported value
-  with the newest floor record and the restore history before doing anything (§7.2).
+  The command accepts at most the bounded advance `L` (§7.2), so it always leaves the reserve
+  of 1,024 restores. The alert `seen_heads_generation_investigate` names no command: compare
+  the reported value with the newest floor record and the restore history before doing
+  anything (§7.2). If that confirms an honest gap, raise in steps, each within that moment's
+  `L`.
 - A discard, once allowed, costs every user one re-check per device with a record pin, plus a
   reduced-assurance prompt on devices with no local record of a workspace.
 - After any restore, announce it to users (the KyDrive restore-notice channel), with the
@@ -1798,22 +1940,31 @@ The repository then bumps to the release that carries 1 to 4.
    - add `org_budget` to the org's settings (multi-tenant).
 
    `TestShippedMigrationsUnchanged` gets the two new lines after it merges.
-2. **Constants:** `SeenHeadsMaxStoredBytes` stays 512 MiB, now on the §8.1 measure.
-3. **The first backup after upgrade** writes a stream. Capsules sealed before it hold their
+2. **The restore floor file.** Release A's first ordinary start creates it on every existing
+   instance whose database records no restore (§7.2, "Creating the floor file"). That is
+   every instance today: item 1 writes the base as 0, and no restore path of this design has
+   run yet. The floor is `max(Δ, highest stored key_generation)`, which is `Δ` by item 1, with
+   `floor_source: initial`, and the start mails the `initial` record. On hosted cells the file
+   goes on the cell's backup volume at that first start. A backup run creates it as well if
+   the start could not, for example because the backup directory was not yet mounted. The
+   release notes tell administrators to keep the initial mail outside the host. Until it is
+   delivered, the Backup page says so.
+3. **Constants:** `SeenHeadsMaxStoredBytes` stays 512 MiB, now on the §8.1 measure.
+4. **The first backup after upgrade** writes a stream. Capsules sealed before it hold their
    entries inside the snapshot, and still restore as before: step 3 of §6.1 sees no
    reference. A pre-stream capsule counts as a complete restore point when KyRecovery holds
    it (§5.3).
-4. **Older binaries** must not restore a new capsule. They would start on a record whose
+5. **Older binaries** must not restore a new capsule. They would start on a record whose
    logs have no entries. The new schema version already stops that: a database whose
    highest version is newer than the binary knows refuses to start. `docs/RESTORE.md` says
    "Use this release or newer", as it does for database parts.
-5. **Hosted:** no data moves, because the rows stay in PostgreSQL. The stream starts with the
+6. **Hosted:** no data moves, because the rows stay in PostgreSQL. The stream starts with the
    first hosted capsule after deployment, as Q1's bridge, and stops when the keys-only hosted
    capsule ships.
-6. **Existing data volume is small.** The web client that writes records (KyDrive #315) is
+7. **Existing data volume is small.** The web client that writes records (KyDrive #315) is
    not merged, so live records today come from tests and staging. The rollout needs no
    backfill job and no maintenance window.
-7. **Order of rollout.** Each step starts only when the one before it is done:
+8. **Order of rollout.** Each step starts only when the one before it is done:
    1. **ky-primitives** release (§9).
    2. **KyIdentity release A:** the stream with off-host restore points and S3 read-back,
       restore and the drill, the restore floor and the generation cap, budgets, the byte rate
@@ -1931,14 +2082,37 @@ Store (`internal/store`, both backends):
   earlier copy served. Also with the file deleted at a random point and the clock fallback
   given the newest record, whenever `restore` admits it; and checking that it refuses the
   fallback exactly when the newest record is unanchored.
-- `TestRestoreFloorFailsSafe`: with the floor file absent, unreadable or of another format,
-  `restore` stops before reading shares and names the ways forward in §7.2's order; the hosted
-  restore-hold stays held until `record:<path>` or `<n>` is set, and refuses `clock`; a floor
+- `TestRestoreFloorFailsSafe`: an ordinary first start on a never-restored database creates
+  the floor file before the listener starts, with floor `Δ`, `anchored: true` and
+  `floor_source: initial`, and raises one `seen_heads_restore_floor` alert carrying the
+  `initial` record, also when two replicas start at once; the Backup page says the record is
+  unmailed until a delivery succeeds; a backup run creates a missing file under the same rule;
+  a start or backup run on a database whose own record shows a restore never creates it, and
+  raises `seen_heads_floor_missing`; a server applying `restored.json` and the restore-hold
+  never create it. With the floor file absent, unreadable or of another format,
+  `restore` stops before reading shares and names the ways forward in §7.2's order; given the
+  `initial` record for a snapshot whose own record shows a restore (a non-zero base or a
+  marker), it stops at step 2a with the "newer floor record" message and leaves the target
+  empty; the hosted restore-hold stays held until `record:<path>` or `<n>` is set, refuses
+  `clock`, and stays held when given the `initial` record for a recovered database that
+  descends from a restore; a floor
   more than 36 h ahead of the clock stops under the standard guard without
   `-generation-floor <n>`, before reading shares, and accepting it writes `anchored: false`;
   a snapshot whose `G_snap` alone puts `N` more than 36 h ahead stops at step 2a, after the
   capsule is opened, and leaves the target directory empty; `N + Δ > 2^53 − 1` stops; the
   floor file is raised and fsynced before `restored.json` is written; it never decreases.
+- `TestNeverRestoredFirstDisasterRestore`: a fresh instance's first start creates the floor
+  file and mails the `initial` record. Records are written and rotated, then the instance backs
+  up to a fake KyRecovery and MinIO. **Delete the data directory, the backup directory and the
+  floor file**, and restore on a fresh scratch root with only the off-host copies, the shares
+  and `-floor-record <the initial mail>`: no `-generation-floor clock`, no
+  `-accept-generation-refusal-risk` and no `-reference-utc`. The restore **completes**:
+  step 2a finds the snapshot's own record never restored, `N = W + S + 1` exactly, the
+  standard guard passes, the floor file holds `N + Δ`, and the audit and new mail say
+  `floorSource: record` and `anchored: yes`. Every device's `G` (at most `Δ`) is below `N`, and
+  each opens. The hosted variant: a whole-cell PITR of a never-restored cell with the floor
+  file deleted and `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR=record:<the initial record>` finishes
+  the restore-hold anchored, with the same `N`.
 - `TestRestoreClockFallbackCompletes`: back up and restore once (anchored; its mail is the
   record), rotate, then **delete the floor file**. Restore with `-floor-record <that mail>
   -generation-floor clock`, a synchronised clock (fake `adjtimex`, `maxerror` 30 min) and
@@ -1970,15 +2144,28 @@ Store (`internal/store`, both backends):
   `seen-heads-raise-generation` raises every account, the base and the floor file, mails a
   floor record with `floor_source: raise` and the right `anchored`, takes effect on a second
   replica without a restart, refuses a value at or below the base, and is audited. After it,
-  a device that refused opens on its next read with no re-check. **At the boundary:** a
-  report of exactly `G_raise − 1` names `--to G_raise`. Running that command succeeds and
-  sets the floor file to `G_raise + Δ`. A later restore from the floor file, with
-  `-generation-floor <G_raise + Δ + 1>` given to accept the standard guard, then completes
-  with `N = G_raise + Δ + 1` and `N + Δ = MAX`, and a device holding `G_raise` opens.
-  **Above it:** a report of `G_raise` or higher counts the metric, names no command, and
-  raises `seen_heads_generation_investigate`. A behind alert open at the same time keeps
-  naming only the highest report below `G_raise`. `seen-heads-raise-generation --to
-  <G_raise + 1>` is refused with the "no room for a later restore" message.
+  a device that refused opens on its next read with no re-check. **At the highest
+  suggestion:** with a planted base `B` and a checked clock, a report of exactly `L_s − 1`
+  names `--to L_s`, where `L_s = max(B + Δ, W + 2S) + A`. Running that command succeeds and
+  sets the floor file to `L_s + Δ`. Then **two successive restores** from the floor file, each
+  giving `-generation-floor <N>` to accept the standard guard, both complete: the first with
+  `N_1 = L_s + Δ + 1`, the second with `N_2 = N_1 + Δ + 1`. The floor file ends at `N_2 + Δ`,
+  and a device holding `L_s` opens after each. **Beyond the bounded advance:** a report of
+  `L_s` or higher counts the metric, names no command, and raises
+  `seen_heads_generation_investigate` with the reported value and `L_s`. A behind alert open
+  at the same time keeps naming only the highest report within `L_s`.
+  `seen-heads-raise-generation --to <L + 1>` is refused with the "bounded advance" message,
+  and with a failed clock check the command's `L` drops the clock term and the message names
+  the check. **At the reserve:** with `B` planted so that `max(B + Δ, W + 2S) + A` exceeds
+  `MAX − H − Δ`, the suggestion is capped at `--to MAX − H − Δ`. Running it leaves the floor
+  at `MAX − H`, and two successive restores from it complete as above. An explicit
+  `-generation-floor` above the computed `N` that would pass `MAX − H` is refused at step 2a
+  with the reserve message, while passing the computed `N` itself is not.
+- `TestGenerationReserveArithmetic`: the constants are `A = 67,108,864`,
+  `H = 1,073,742,848` and `MAX − H = 9,007,198,180,998,143`; from a floor of `MAX − H`, the
+  restore computation of §7.2 admits exactly 1,024 successive restores (the last sets the
+  floor to `MAX`) and stops the 1,025th at the bound; every `L` the server or the command
+  computes is at most `MAX − H − Δ`.
 - `TestRestoredRecordAnswersPinsPastT` (§7.6 case 1): after a restore to T, a GET from a pin
   in a log created after T is `404`, and from a pin past the head in an existing log is an
   empty page.
@@ -2082,11 +2269,15 @@ End to end, and recorded as dated evidence:
 - KyDrive's §6.1 staging drill with the two KyIdentity cases from §7.7, using two profiles of
   one account.
 
-## 13. Open questions for the owner
+## 13. Decisions (owner, 18 Dec 2026)
 
-| # | Question | Recommended answer |
+The owner approved Q1 to Q9 as recommended on 18 Dec 2026. No questions remain open. Each
+decision binds the sections it names, and changing one needs a new owner decision. The
+numbers Q1 to Q9 stay, because the sections above cite them.
+
+| # | Question | Decision |
 |---|---|---|
-| Q1 | On hosted cells, pgBackRest is meant to back up the seen-heads rows off the cell (A6, unconfirmed), and D12 says hosted capsules hold keys only. Should the hosted stream exist at all? | **Bridge only, with a named owner, an end condition and an off-switch.** **Owner role:** the maintainer of KyIdentity's backup adapter (`internal/backup`). The owner names the person at approval, and a tracking issue carries the role. **What it is:** the stream is written to the cell's local backup volume while KyIdentity's hosted capsule still carries the database. It is never off-host and never a restore point (§4.4): its reference is `complete` with `offhost: false` and `no_offhost_destination` (§5.3). The policy runs in `pitr` mode, leaning on pgBackRest (A2, A6). **Gate:** hosted rollout and an active `pitr` both wait on A6 and A7 being recorded and on a whole-cell PITR drill and a capsule-retention drill passing (§4.6). Until a cell has a valid confirmation record, it reports its seen-heads backup as `unverified` with a critical alert, and nothing says the off-host guarantee holds (§5.3). **End condition:** the keys-only hosted capsule (D12 §4) is deployed to every hosted cell, **and** a whole-cell PITR drill has restored a cell whose seen-heads rows pass §6.2 and whose generations rose above the floor. **Off-switch:** `KYIDENTITY_SEEN_HEADS_STREAM=off`, hosted build only. With it, the capsule still carries `seen_head_entries` empty, and the reference says `state: missing, reason: hosted_pitr` (a §5.3 code). The switch is set on every cell in the release that ships the keys-only capsule, and the bridge code is deleted one release later. Do not add KyIdentity to #114 for this (A4) |
+| Q1 | On hosted cells, pgBackRest is meant to back up the seen-heads rows off the cell (A6, unconfirmed), and D12 says hosted capsules hold keys only. Should the hosted stream exist at all? | **Bridge only, with a named owner, an end condition and an off-switch.** **Owner role:** the maintainer of KyIdentity's backup adapter (`internal/backup`). A tracking issue carries the role and names the person holding it. **What it is:** the stream is written to the cell's local backup volume while KyIdentity's hosted capsule still carries the database. It is never off-host and never a restore point (§4.4): its reference is `complete` with `offhost: false` and `no_offhost_destination` (§5.3). The policy runs in `pitr` mode, leaning on pgBackRest (A2, A6). **Gate:** hosted rollout and an active `pitr` both wait on A6 and A7 being recorded and on a whole-cell PITR drill and a capsule-retention drill passing (§4.6). Until a cell has a valid confirmation record, it reports its seen-heads backup as `unverified` with a critical alert, and nothing says the off-host guarantee holds (§5.3). **End condition:** the keys-only hosted capsule (D12 §4) is deployed to every hosted cell, **and** a whole-cell PITR drill has restored a cell whose seen-heads rows pass §6.2 and whose generations rose above the floor. **Off-switch:** `KYIDENTITY_SEEN_HEADS_STREAM=off`, hosted build only. With it, the capsule still carries `seen_head_entries` empty, and the reference says `state: missing, reason: hosted_pitr` (a §5.3 code). The switch is set on every cell in the release that ships the keys-only capsule, and the bridge code is deleted one release later. Do not add KyIdentity to #114 for this (A4) |
 | Q2 | The instance budget defaults | **Provisional placeholders until telemetry exists, then set from measurement.** Placeholders: 8 GiB self-hosted, 16 GiB per hosted cell, reserve 10%, floor 128 MiB, alerts at 70% and 85%. They are enforced from release A, because an unbounded instance can fail its own backups, but every status page and `docs/SEEN-HEADS.md` labels them "provisional". No one may change them for any reason except a measured one. The plan: §8.5's gauges weekly on staging and for the first 30 days hosted (accounts with a record, p50/p95/p99/max retained bytes, weekly growth). Then set each cell's budget to twice the projected 90-day usage, never below what its scratch space and backup window can carry (Q8), and record the figures, dated, in `docs/SEEN-HEADS.md`. That record ends "provisional" |
 | Q3 | Org caps, and should seen-heads bytes count in the org storage pool? | **Configurable per org, in absolute bytes; not in the pool; the cost is reported to staff.** Staff set a cap per org. New orgs take `KYIDENTITY_SEEN_HEADS_ORG_BUDGET_DEFAULT`, 2 GiB, provisional until Q2's measurement sets it. Drive files must not close every vault in the org, so the pool does not enforce seen-heads bytes. The staff org view and staff usage export show, per org, retained bytes, 30-day churn, and backup bytes attributable to the org (retained bytes times the stream copies kept), beside the pool and labelled "not in pool" (§8.5). So the cost is visible for billing even though it is not charged to the pool |
 | Q4 | A restore whose stream is lost: block it, or allow it? | **Refuse. Discard stays unavailable, by a code-level gate, until KyDrive proves recovery.** The gate opens only when a KyIdentity release compiles in the minimum KyDrive release carrying K1 to K4 and K7 with passing conformance tests, **and** the operator attests `KYIDENTITY_SEEN_HEADS_DISCARD_KYDRIVE` at or above it (§6.3). Until then, the ways forward are the stream or an older complete (off-host) restore point. After that, a discard needs §6.3's confirmation and is audited |
@@ -2112,7 +2303,8 @@ End to end, and recorded as dated evidence:
   no assurance, and devices treat it as none (§7.2, §7.5). Its monotonicity across restores
   rests on the restore floor file, which lives on the host outside every backup, or, after
   losing the host, on the operator's mailed record or the clock under §7.2's stated bounds. A
-  wrong floor makes devices refuse, never accept; the raise command repairs it.
+  wrong floor makes devices refuse, never accept; the raise command repairs it, one bounded
+  advance at a time, and always leaves the reserve of 1,024 restores.
 - **Backup destinations** (the local directory, S3, the app key) hold chunks sealed to the
   suite recovery key. They can delete or hide chunks, which the drill and `restore` detect;
   they cannot read, forge or substitute them, because each chunk's digest is inside the
