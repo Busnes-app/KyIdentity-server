@@ -181,9 +181,9 @@ uses, so `domain_unavailable` gives away nothing an outsider cannot learn from D
 bound to another org can still be added as `pending`, for the reclaim flow below.
 
 **Challenge.** Adding a domain creates a *pending* row for `(org, domain)` with 32 random bytes
-of token. The customer publishes TXT `_krotri-domain.<domain>` with value
-`krotri-domain-verify=<base32 token>`. The token is unique per org and domain and is not
-reused after removal. Several orgs may hold a pending challenge for one domain at once, so a
+of token. The customer publishes TXT `_kcdx.<domain>` with value
+`kcdx-v1=<base32 token>` (revised 18 Dec; see "Routing from the directory"). The token is
+unique per org and domain and is not reused after removal. Several orgs may hold a pending challenge for one domain at once, so a
 squatter cannot block the real owner by adding it first. Pending rows expire after 14 days
 and are capped at 10 per org.
 
@@ -237,7 +237,7 @@ When an org proves a domain (or a parent of a domain) that another org has bound
 
 The requester sees the same text for every domain that is not yet bound to them, whether or
 not another org holds it: "Checking. If this domain is yours, make sure the only
-`_krotri-domain` value in your DNS is the one shown here." So the page is not an oracle for
+`_kcdx` value in your DNS is the one shown here." So the page is not an oracle for
 which domains other orgs use. Staff can end an old binding after
 reviewing evidence (a registrar record, the old holder's consent), with step-up and a case
 reference. The new org starts with an empty namespace on that domain: no address, alias,
@@ -254,7 +254,7 @@ and value, a copy button and a live status. The customer keeps their existing DN
 
 | Record | Name | Value | Gate |
 |---|---|---|---|
-| Ownership | `_krotri-domain.<domain>` TXT | `krotri-domain-verify=<token>` | Binding (section 1), unchanged |
+| Ownership | `_kcdx.<domain>` TXT | `kcdx-v1=<token>` | Binding (section 1); revised 18 Dec |
 | Receiving | `<domain>` MX | `10 mx.<cell>.krotrimail.com.` | Receiving works only when it points here; not a sending gate |
 | DKIM (three records) | `k1._domainkey.<domain>`, `k2._domainkey.<domain>`, `k3._domainkey.<domain>` CNAME | Respectively `k1.<binding-label>.dkim.krotrimail.com.`, `k2.<binding-label>.dkim.krotrimail.com.`, `k3.<binding-label>.dkim.krotrimail.com.` | Sending: each CNAME must match its exact assigned target; the active target's public key must match sealed custody |
 | SPF | `<domain>` TXT | Merge `ip4:<approved cell egress IPv4>` and, only if used, `ip6:<approved cell egress IPv6>` into the existing single SPF policy; for Krotri-only senders, `v=spf1 ip4:<IPv4> -all` | Recommended aligned SPF; exact deployment-owned IPs shown, never these placeholders |
@@ -718,6 +718,30 @@ every state change is in the org's audit log.
   move; no implicit key transfer/resealing is implemented by reconcile.
 - **Cross-cell sign-in** (after launch) changes nothing here: a domain still follows its org's
   cell.
+
+## Routing from the directory (owner, 18 Dec)
+
+Mail routing comes from KyIdentity's own org → cell directory, not from DNS.
+
+- **Proof.** TXT `_kcdx.<domain>` = `kcdx-v1=<token>`. The token is the binding's existing
+  32 random bytes. It names no org, cell or region, and no hash of one, so it stays valid when
+  an org moves cells. During the transition a check also reads the first label,
+  `_krotri-domain.<domain>` = `krotri-domain-verify=<token>`, with the same token. Any TXT
+  answer at either label counts, then a temporary error, then a DNSSEC-bogus answer. A
+  legacy name over 253 octets is never asked and counts as absent. The holder's page shows
+  only `_kcdx`. A later change drops the old label.
+- **The table.** `GET /api/suite/v1/domain-cells` (`docs/SUITE-DIRECTORY.md`) is a query
+  over `org_domains` and `orgs`, not a copy. It lists `verified` bindings of `active` customer
+  orgs with KyPost enabled, each with the org's `home_region`, for cells registered for KyPost.
+  Pending, lapsed, releasing and removed bindings, and erased or suspended orgs, never appear.
+  An org move changes `orgs.home_region` only, and the next read follows it; the customer does
+  nothing. (`home_region` stays immutable until the audited move flow exists.)
+- **Consumers.** The shared MX (KyPost `remote.json` domain table, shared-MX design "Routing
+  past one cell") reads the all-cells view; out1's per-cell sending-domain list (ky-cells
+  `gateway/render.py --domains`) reads `?cell=`. Neither keeps a hand-written list.
+- **Lapsed domains.** They leave the table at once, so past one cell the shared MX refuses
+  them without the 7-day receiving grace. The grace still applies in-cell through the
+  binding feed. The MX follow-up decides whether it needs the grace too.
 
 ## 9. Build plan
 
