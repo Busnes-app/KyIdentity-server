@@ -35,7 +35,7 @@ const (
 	// is released to other apps: clock skew between KyIdentity replicas, and an app clock
 	// that steps back while it holds the old grant.
 	StorageShrinkMargin = 60
-	grantCapBytes   = int64(64) << 30
+	grantCapBytes       = int64(64) << 30
 )
 
 var (
@@ -120,21 +120,23 @@ func migrateOrgStorage(tx *sql.Tx) error {
 	return err
 }
 
-// storageFenceSQL adds the shrink fence (schema version 53, storage_fence): the larger
+// migrateStorageFence adds the shrink fence (schema version 53, storage_fence): the larger
 // ceiling an app held before a report lowered it, reserved until fence_until (Unix
-// seconds) because the app may still write against it (see nextFence).
-func storageFenceSQL(num string) string {
-	return `ALTER TABLE org_storage ADD COLUMN fence_ceiling_bytes ` + num + ` NOT NULL DEFAULT 0 CHECK (fence_ceiling_bytes>=0);
-ALTER TABLE org_storage ADD COLUMN fence_until ` + num + ` NOT NULL DEFAULT 0;`
-}
-
+// seconds) because the app may still write against it (see nextFence). Both forms skip
+// columns that are already there, as a re-run on an upgraded file finds them.
 func migrateStorageFence(tx *sql.Tx) error {
-	_, err := tx.Exec(storageFenceSQL("INTEGER"))
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('org_storage') WHERE name='fence_ceiling_bytes'`).Scan(&n); err != nil || n == 1 {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE org_storage ADD COLUMN fence_ceiling_bytes INTEGER NOT NULL DEFAULT 0 CHECK (fence_ceiling_bytes>=0);
+ALTER TABLE org_storage ADD COLUMN fence_until INTEGER NOT NULL DEFAULT 0;`)
 	return err
 }
 
 func migrateStorageFencePostgres(tx *sql.Tx) error {
-	_, err := tx.Exec(storageFenceSQL("BIGINT"))
+	_, err := tx.Exec(`ALTER TABLE org_storage ADD COLUMN IF NOT EXISTS fence_ceiling_bytes BIGINT NOT NULL DEFAULT 0 CHECK (fence_ceiling_bytes>=0);
+ALTER TABLE org_storage ADD COLUMN IF NOT EXISTS fence_until BIGINT NOT NULL DEFAULT 0;`)
 	return err
 }
 
