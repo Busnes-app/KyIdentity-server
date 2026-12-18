@@ -265,6 +265,84 @@ func TestSeenHeadsHTTPAppendReadAndReceipts(t *testing.T) {
 	c.want(c.do(hybridDevice(t), "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200)
 }
 
+// The cancellation reserve tier is signed as the append's fifth field, as KyDrive's
+// seenOp signs it: a claim signed without it, or a tier added to an ordinary signature, is
+// refused, and an unknown tier is a 400.
+func TestSeenHeadsHTTPReserveClaimIsSigned(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	c := newSeenHTTP(t, srv, db, "kydrive")
+	dev := p256Device(t)
+	account, _ := hybridsig.Generate()
+	sealed1 := []byte("first")
+	l1 := seenLink(1, "", sealed1)
+	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, c.appendBody(account, 0, true, 0, l1, sealed1)), 200)
+
+	sealed2 := []byte("second")
+	l2 := seenLink(2, l1.Hash(), sealed2)
+	claim := func(reserve string, fields ...string) []byte {
+		b, _ := json.Marshal(map[string]any{"log_index": 0, "link": l2, "sealed": base64.StdEncoding.EncodeToString(sealed2),
+			"reserve": reserve, "signature": c.opSig(account, 0, "append", fields...)})
+		return b
+	}
+	four := []string{"0", "2", l1.Hash(), l2.Record}
+	refusal := func(w *httptest.ResponseRecorder, code int, want string) {
+		t.Helper()
+		var body struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(c.want(w, code)), &body); err != nil || body.Error != want {
+			t.Fatalf("refusal %q, want %q (%v)", body.Error, want, err)
+		}
+	}
+	// A claim signed over the four ordinary fields is refused.
+	refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("evidence", four...)), 403, "record_key_refused")
+	// A signature over a tier does not cover another tier or an ordinary append.
+	refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("hold", append(four, "evidence")...)), 403, "record_key_refused")
+	ordinary, _ := json.Marshal(map[string]any{"log_index": 0, "link": l2, "sealed": base64.StdEncoding.EncodeToString(sealed2),
+		"signature": c.opSig(account, 0, "append", append(four, "hold")...)})
+	refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), ordinary), 403, "record_key_refused")
+	// An unknown tier is a 400, signed or not.
+	refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("everything", append(four, "everything")...)), 400, "invalid_request")
+	refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("Evidence", append(four, "Evidence")...)), 400, "invalid_request")
+	// A claim cannot name a device or a pin: an append adds neither, so it never needs a slot.
+	for _, field := range []string{"device", "pin"} {
+		var body map[string]any
+		_ = json.Unmarshal(claim("evidence", append(four, "evidence")...), &body)
+		body[field] = seenTestDevice
+		extra, _ := json.Marshal(body)
+		refusal(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), extra), 400, "invalid_request")
+	}
+	// A claim signed with its tier as the fifth field appends.
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), claim("evidence", append(four, "evidence")...)), 200)
+	sealed3 := []byte("third")
+	l3 := seenLink(3, l2.Hash(), sealed3)
+	hold, _ := json.Marshal(map[string]any{"log_index": 0, "link": l3, "sealed": base64.StdEncoding.EncodeToString(sealed3),
+		"reserve": "hold", "signature": c.opSig(account, 0, "append", "0", "3", l2.Hash(), l3.Record, "hold")})
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), hold), 200)
+	// Every read names the tiers, the capability KyDrive checks before it opens a workspace.
+	var page struct {
+		Reserve []string `json:"reserve"`
+	}
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200)), &page); err != nil ||
+		strings.Join(page.Reserve, ",") != "evidence,hold" {
+		t.Fatalf("read names reserve %v (%v)", page.Reserve, err)
+	}
+}
+
+// A full record answers 409 seen_heads_full with the account scope KyDrive reads.
+func TestSeenHeadsFullNamesTheAccountScope(t *testing.T) {
+	t.Parallel()
+	w := httptest.NewRecorder()
+	seenHeadsFail(w, store.ErrSeenHeadsFull)
+	var body map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusConflict || body["error"] != "seen_heads_full" || body["scope"] != "account" {
+		t.Fatalf("%d %s (%v)", w.Code, w.Body.String(), err)
+	}
+}
+
 func TestSeenHeadsHTTPDeviceProofAndAccount(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)

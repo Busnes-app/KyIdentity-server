@@ -15,13 +15,18 @@ const gib = int64(1) << 30
 
 // poolFixture is a customer org with a pool and two suite apps enabled for it.
 func poolFixture(t testing.TB, s *Store, l OrgLimits) (org OrgID, apps map[string]string) {
+	return poolFixtureApps(t, s, l, "kydrive", "kypost")
+}
+
+// poolFixtureApps is a customer org with a pool and these suite apps enabled for it.
+func poolFixtureApps(t testing.TB, s *Store, l OrgLimits, clients ...string) (org OrgID, apps map[string]string) {
 	t.Helper()
 	org, err := CreateOrgForTest(s, customerKind)
 	if err != nil {
 		t.Fatal(err)
 	}
 	apps = map[string]string{}
-	for _, c := range []string{"kydrive", "kypost"} {
+	for _, c := range clients {
 		app, err := s.suiteAppID(c)
 		if err == nil && app == "" {
 			if err = s.CreateOAuthClient(&OAuthClient{ID: c, ClientName: c, ClientType: "confidential", RedirectURIsJSON: `["https://` + c + `.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err == nil {
@@ -131,26 +136,25 @@ func TestStorageReportSequence(t *testing.T) {
 }
 
 // Grants reserve bytes: two apps never hold more than the pool between them, and every
-// grant an org holds at once stays under min(pool/8, 64 GiB).
+// grant an org holds at once stays under min(pool/8, 64 GiB), each app's under its half.
 func TestStorageGrantsReserve(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	org, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 16 * gib})
-	a := report(t, s, "kydrive", StorageReport{OrgID: org.id, UsedBytes: 13 * gib, Seq: 1, WantBytes: 10 * gib})[0]
-	if a.CeilingBytes != 15*gib { // the cap: 16/8 = 2
+	a := report(t, s, "kydrive", StorageReport{OrgID: org.id, UsedBytes: 14 * gib, Seq: 1, WantBytes: 10 * gib})[0]
+	if a.CeilingBytes != 15*gib { // the cap 16/8 = 2, shared by two apps
 		t.Fatalf("drive %+v", a.StorageGrant)
 	}
 	b := report(t, s, "kypost", StorageReport{OrgID: org.id, UsedBytes: 0, Seq: 1, WantBytes: 10 * gib})[0]
-	if b.CeilingBytes != 0 { // 16 − 13 used − 2 held leaves 1, but the cap is spent
+	if b.CeilingBytes != gib { // 16 − 14 used − 1 held leaves 1
 		t.Fatalf("post %+v", b.StorageGrant)
 	}
-	report(t, s, "kydrive", StorageReport{OrgID: org.id, UsedBytes: 13 * gib, Seq: 2, WantBytes: 0})
-	b = report(t, s, "kypost", StorageReport{OrgID: org.id, UsedBytes: 0, Seq: 2, WantBytes: 10 * gib})[0]
-	if b.CeilingBytes != 2*gib {
-		t.Fatalf("post after release %+v", b.StorageGrant)
+	b = report(t, s, "kypost", StorageReport{OrgID: org.id, UsedBytes: gib, Seq: 2, WantBytes: 10 * gib})[0]
+	if b.CeilingBytes != gib { // the pool is full: 14 + 1 used, 1 held by kydrive
+		t.Fatalf("post at a full pool %+v", b.StorageGrant)
 	}
-	if grantBytes(100*gib, 1<<50, 0, 0) != grantCapBytes {
+	if grantBytes(100*gib, 1<<50, 0, 0, 1) != grantCapBytes || grantBytes(100*gib, 1<<50, 0, 0, 4) != grantCapBytes/4 {
 		t.Fatal("the 64 GiB cap")
 	}
 }
