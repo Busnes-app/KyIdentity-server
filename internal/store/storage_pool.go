@@ -132,11 +132,18 @@ func PoolBytes(storageBytes, perSeatBytes, maxSeats int64) int64 {
 }
 
 // grantBytes is the headroom an accepted report gets: never more than the pool leaves
-// after every other app's reservation, nor more than the org's cap on all grants at once.
-func grantBytes(want, pool, used, held int64) int64 {
+// after every other app's reservation, nor more than the org's cap on all grants at once,
+// nor more than this app's fair share of that cap among the org's enabled apps.
+// Shares sum to at most the cap, so once every app has renewed under it (one TTL) each
+// enabled app finds at least its share free: first-come apps cannot starve the rest.
+func grantBytes(want, pool, used, held, apps int64) int64 {
 	limit := min(pool/8, grantCapBytes)
-	return max(0, min(want, pool-used-held, limit-held))
+	return max(0, min(want, pool-used-held, limit-held, limit/max(apps, 1)))
 }
+
+// enabledAppsSQL counts the apps enabled for org o: the fair-share divisor.
+const enabledAppsSQL = `CASE WHEN o.all_apps THEN (SELECT COUNT(*) FROM app_registry r WHERE r.client_id IS NOT NULL)
+ ELSE (SELECT COUNT(*) FROM org_apps e WHERE e.org_id=o.id AND e.enabled) END`
 
 // StorageReport is one app's usage of one org (POST /api/suite/storage).
 type StorageReport struct {
@@ -215,10 +222,11 @@ func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app str
 	res := StorageResult{OrgID: r.OrgID, Result: "unknown_org"}
 	var o poolOrg
 	var enabled bool
-	err := tx.QueryRowContext(ctx, `SELECT o.status,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,(o.all_apps OR COALESCE(oa.enabled,FALSE))
+	var apps int64
+	err := tx.QueryRowContext(ctx, `SELECT o.status,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,(o.all_apps OR COALESCE(oa.enabled,FALSE)),`+enabledAppsSQL+`
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.id=? AND o.kind='`+customerKind+`' AND o.status<>'deleted' AND `+suiteOrgVisibleSQL, app, r.OrgID, app).
-		Scan(&o.status, &o.storage, &o.perSeat, &o.seats, &o.overSince, &enabled)
+		Scan(&o.status, &o.storage, &o.perSeat, &o.seats, &o.overSince, &enabled, &apps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return res, nil
 	}
@@ -246,7 +254,7 @@ func (p *PlatformStore) reportStorageTx(ctx context.Context, tx *sql.Tx, app str
 		total := otherUsed + r.UsedBytes
 		var grant int64
 		if o.status == "active" && enabled && total <= o.pool {
-			grant = grantBytes(r.WantBytes, o.pool, total, held)
+			grant = grantBytes(r.WantBytes, o.pool, total, held, apps)
 		}
 		seq, ceiling = r.Seq, r.UsedBytes+grant
 		var q sql.Result

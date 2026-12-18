@@ -19,7 +19,7 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 		out[i] = StorageResult{OrgID: r.OrgID, Result: "unknown_org"}
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT batch.ord, a.id, o.status, o.storage_bytes+o.storage_per_seat_bytes*o.max_seats,
- o.storage_over_since, (o.all_apps OR COALESCE(oa.enabled,FALSE)),
+ o.storage_over_since, (o.all_apps OR COALESCE(oa.enabled,FALSE)), `+enabledAppsSQL+`,
  COALESCE(own.used_bytes,0), COALESCE(own.seq,0), COALESCE(own.ceiling_bytes,0), other.used, other.held
  FROM unnest(CAST(? AS text[])) WITH ORDINALITY AS batch(id,ord)
  JOIN orgs o ON o.id=batch.id
@@ -43,10 +43,10 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 	for rows.Next() {
 		var ord int
 		var status string
-		var pool, used, seq, ceiling, otherUsed, held int64
+		var pool, apps, used, seq, ceiling, otherUsed, held int64
 		var enabled bool
 		var overSince *int64
-		if err := rows.Scan(&ord, &app, &status, &pool, &overSince, &enabled, &used, &seq, &ceiling, &otherUsed, &held); err != nil {
+		if err := rows.Scan(&ord, &app, &status, &pool, &overSince, &enabled, &apps, &used, &seq, &ceiling, &otherUsed, &held); err != nil {
 			return nil, err
 		}
 		r := reports[ord-1]
@@ -64,7 +64,7 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 		if advance {
 			ceiling = used
 			if status == "active" && enabled && total <= pool {
-				ceiling += grantBytes(r.WantBytes, pool, total, held)
+				ceiling += grantBytes(r.WantBytes, pool, total, held, apps)
 			}
 			ids, usedBytes, seqs, ceilings = append(ids, r.OrgID), append(usedBytes, used), append(seqs, seq), append(ceilings, ceiling)
 			if (total > pool) != (overSince != nil) {

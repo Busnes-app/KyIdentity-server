@@ -1368,8 +1368,12 @@ and `no-store`, as `/api/suite/orgs`. The app is the caller's `app_registry` row
     stays held after it expires, until that app's next report replaces it: an app may have
     filled it before expiry without reporting yet, so releasing it on a clock would
     under-count. No clock comparison happens in KyIdentity, so skew cannot matter;
-  - `grant = max(0, min(want_bytes, pool − used − held, cap − held))`, where
-    `cap = min(pool / 8, 64 GiB)` bounds every grant an org holds at once;
+  - `grant = max(0, min(want_bytes, pool − used − held, cap − held, cap / N))`, where
+    `cap = min(pool / 8, 64 GiB)` bounds every grant an org holds at once and `N` is the
+    number of apps enabled for the org. `cap / N` is each app's fair share (owner, 18 Dec
+    2026): first-come apps could otherwise hold the whole cap and leave later ones a `0`
+    grant on every renewal. Shares sum to at most `cap`, so once every holder has renewed
+    (one TTL) each enabled app finds at least its share free, pool room permitting;
   - the grant is `0` when the org is not `active`, the app is not enabled for it, or the org
     is over its pool (S5);
   - the row stores `ceiling_bytes = used_bytes + grant`. The answer carries

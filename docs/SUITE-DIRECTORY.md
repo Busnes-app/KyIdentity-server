@@ -545,8 +545,11 @@ client, never a body field.
   `seq`, or the same one with other bytes, is `stale` with the stored `seq` and grant, and
   changes nothing.
 - `ceiling_bytes` is `used_bytes` plus the grant. The grant is at most `want_bytes`, what
-  the pool leaves after every app's usage and every other app's grant, and the organisation's
-  cap on all grants at once (`min(pool / 8, 64 GiB)`). It is `0` while the organisation is
+  the pool leaves after every app's usage and every other app's grant, the organisation's
+  cap on all grants at once (`limit = min(pool / 8, 64 GiB)`) less every other app's grant,
+  and the app's fair share of that cap, `limit / N`, where `N` is the number of apps enabled
+  for the organisation. An app that held more than its share gets a smaller grant at its
+  next report, so within one `ttl_seconds` every enabled app can get its share. It is `0` while the organisation is
   not `active`, the app is turned off for it (its bytes still count), or its usage is over
   the pool. A grant stays reserved until the app's next report replaces it, expired or not.
 - The grant expires `ttl_seconds` after the app **sent** the request, by the app's clock.
