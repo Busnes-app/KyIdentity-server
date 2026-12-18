@@ -1,7 +1,7 @@
 # Seen-heads backup stream and budgets
 
-Status: design, revision 6, 18 Dec 2026. The owner approved Q1 to Q9 on 18 Dec (§13), and no
-questions remain open. Revision 6 is for review. Nothing is built. It follows the owner's
+Status: design, revision 7, 18 Dec 2026. The owner approved Q1 to Q9 on 18 Dec (§13), and no
+questions remain open. Revision 7 is for review. Nothing is built. It follows the owner's
 decision of 18 Dec, **"Own backup stream"**:
 
 - Seen-heads entries are backed up in their own chunked stream, outside the 256 MiB
@@ -9,6 +9,41 @@ decision of 18 Dec, **"Own backup stream"**:
 - There is an instance-wide seen-heads budget.
 - Rollback protection survives a restore. A restore never quietly hands devices a
   seen-heads log older than one they have pinned.
+
+## Changes in revision 7
+
+A narrow round limited to three items. Nothing else changed.
+
+1. **An `initial` record no longer stands in for a current floor (§7.2, §7.4, §7.7, §10, §12).**
+   Revision 6 let a missing floor file be replaced by the snapshot's own "never restored"
+   record plus an `initial` floor record, and completed that restore anchored at `W + S + 1`.
+   Neither record covers what happened after it was written. After later restores and raises
+   whose records are lost, the `initial` record can still be the newest one the operator
+   holds, and that path could serve a generation below what devices had pinned. Now only the
+   instance's own floor file, present and still `initial`, counts as never restored. Migration
+   N+1 adds `seen_heads_instance`, and the file and the records name it. An `initial` file must
+   name the snapshot's instance, so the `initial` file a fresh install writes on a replacement
+   host is never taken for the lost one. Options 1 and 3 refuse an `initial` floor. With only
+   the `initial` record, the ways forward are the guarded clock path (option 2) or, on hosted
+   cells, a floor staff set from the cell's history. `TestNeverRestoredFirstDisasterRestore`
+   is updated, and `TestInitialRecordCannotLowerTheGeneration` is added.
+2. **`-generation-floor <n>` is only a floor term (§7.2, §12).** In revision 6 the guard message
+   asked for the computed `N`, but `n` is a term of `N`, so passing it gave `N + 1`. That also
+   made a restore after a raise spend `Δ + 2` instead of the `Δ + 1` the reserve assumes. Now
+   `n` is always a floor term, and the message prints the floor that decides `N` (`N − 1`)
+   with the `N` it gives. Passing that floor accepts the standard guard and leaves `N`
+   unchanged, so every restore from the floor file spends exactly `Δ + 1`, and 1,024 restores
+   still fit in the reserve. A term above the restore's other terms is new input, and the
+   reserve check applies to it. `TestRestoreFloorFailsSafe`,
+   `TestSeenHeadsGenerationBehindAlert` and `TestGenerationReserveArithmetic` now use the
+   printed floor.
+3. **Capsules from before migration N+1 (§7.2, §10, §12).** These capsules have no
+   `seen_heads_generation_base`, no marker and no instance. Their record is unknown: it never
+   shows a restore and never proves there was none. Such a restore takes the path its floor
+   file gives: case 1 with a raised file present, otherwise options 1 to 4. An `initial` file
+   counts as absent, because it cannot be matched to the snapshot. `G_snap` counts the absent
+   base as 0, and no start creates the floor file while such a restore is applied.
+   `TestPreMigrationCapsuleRestores` is added.
 
 ## Changes in revision 6
 
@@ -801,7 +836,8 @@ fails.
 1. Check the instance capsule's digest (`-expect-digest`) and gather the shares, as today.
 2. Open the instance capsule into the empty target directory and join the database parts.
    Then **step 2a**: read `G_snap` from the joined database, without writing to it, and finish
-   §7.2's floor (the record's issuer, `N`, and the guards that need `G_snap`). A stop here
+   §7.2's floor (the record's issuer, whether a present floor file is this instance's, `N`,
+   and the guards that need `G_snap`). A stop here
    removes what the restore wrote, like every stop below.
 3. Read `data/seen-heads-stream.json`. A capsule from before this release has none; its
    snapshot already holds the entries, and the restore goes on as today.
@@ -1045,7 +1081,7 @@ snapshot carries.
 | `ε` | 1 h (3,600,000 ms) | The clock error every restoring host must stay within. The clock check enforces it on the restoring host (below). The proof needs only about 5.8 h on every host |
 | `MAX` | 2^53 − 1 | Generations stay at or below it, so JSON readers in the web client read them exactly |
 | `A` | 64Δ = 2^26 = 67,108,864 | The bounded advance: the most a raise may set above the current base, floor and checked clock term (`L`, "Fail-safe detection and repair") |
-| `H` | 1,024 × (Δ + 1) = 1,073,742,848 | The reserve kept below `MAX` for restores. No raise and no explicit `-generation-floor` above the computed `N` may put the floor above `MAX − H` = 9,007,198,180,998,143 |
+| `H` | 1,024 × (Δ + 1) = 1,073,742,848 | The reserve kept below `MAX` for restores. No raise and no `-generation-floor` term above the restore's other terms may put the floor above `MAX − H` = 9,007,198,180,998,143 |
 
 **Where generations come from.** A generation is written only by:
 
@@ -1075,29 +1111,63 @@ Invariant I every generation it served is at most `Δ`. That is far below `W + S
 lineage never restored in this sense. A database carries its own record of this:
 `seen_heads_generation_base` is 0 and there is no `seen_heads_restore` marker (§7.4). Only the
 restore paths and the raise write either one, in the transaction that raises the generation.
-Migration N+1 writes the base explicitly (§10), so every snapshot carries the record.
+Migration N+1 writes the base explicitly (§10), so every snapshot sealed after it carries the
+record.
 
-The snapshot's record covers only what happened **before** the snapshot. Snapshot S of a
-never-restored instance may be restored and served at `N_1`, and then restored again after
-both the floor file and `N_1`'s mail are lost. S still says "never restored", but devices saw
-`N_1`. So `restore` never treats a missing floor as safe on the snapshot's word alone. It
-recognises a never-restored lineage from two records together:
+**Only a current floor shows that no restore followed.** A snapshot's record covers only what
+happened **before** the snapshot, and a floor record only what happened before it was
+written. Neither shows that nothing happened later. Snapshot S of a never-restored instance
+may be restored and served at `N_1`, raised, and restored again. Then the host, the floor file
+and every later floor mail may be lost. S still says "never restored", and the `initial`
+record is still the newest record the operator holds, but devices saw generations above
+`N_1`. So `restore` and the restore-hold never infer that no restore occurred from the
+snapshot, from an `initial` record, or from both together:
 
-- the snapshot's own record says never restored: nothing before the snapshot; and
-- the newest floor record the operator holds is the instance's **`initial`** record (below):
-  nothing after it, because every restore, restore-hold and raise mails a newer record.
+- **The floor file, present and still `initial`, is the only never-restored case.** Every
+  restore, restore-hold and raise raises the file before it can serve a generation, and the
+  file never falls. So while the instance's own file still says `floor_source: initial`,
+  nothing has used it, and by the single-file premise of the proof's step 1 no restore,
+  restore-hold or raise has happened. This is case 1 below with `C = Δ`. When nothing else
+  decides, `N = max(Δ, G_snap, M, W + S) + 1 = W + S + 1`, within the standard guard, so the
+  restore completes **anchored** without the clock fallback. Any first start creates an
+  `initial` file (below), so such a file counts only when its `instance` equals the snapshot's
+  `seen_heads_instance` (§10). An `initial` file that names another instance is treated as
+  absent, and so is one that cannot be matched because the snapshot predates migration N+1. A
+  fresh install on a replacement host creates such a file for its own new database, and that
+  file says nothing about the instance being restored.
+- **A present `initial` file that the snapshot contradicts stops the restore.** If the
+  matching file says `initial` but the snapshot's own record shows a restore (a non-zero base
+  or a marker), the file is not the instance's current floor. `restore` stops at step 2a with
+  "The floor file says initial, but this snapshot descends from a restore, so the file is not
+  this instance's current floor. Restore the current file, or use the newest
+  `seen_heads_restore_floor` mail."
+- **After the file is lost, an `initial` record goes through the guarded path.** Its floor
+  (`Δ` in every real database) lies far below the clock term. Used in option 1, it would add
+  nothing to `N`: the restore would be a clock fallback at `S`, with none of the fallback
+  guard's checks. So options 1 and 3 refuse an `initial` floor at step 0, and the restore-hold
+  stays held. The ways forward are option 1 with a newer record, option 2 with the `initial`
+  record (the fallback guard; unanchored), or option 4. On hosted cells, staff set the floor
+  from the cell's history (§7.4).
+- **A snapshot with no record is unknown.** A capsule sealed by the previous release has no
+  `seen_heads_generation_base`, no marker and no `seen_heads_instance` (§10, item 4). Its
+  record never shows a restore, and never proves there was none. Its restore takes the path
+  its floor file gives:
+  - case 1 when a raised (not `initial`) file is present;
+  - options 1 to 4 when the file is absent, or is `initial`, because an `initial` file cannot
+    be matched to such a snapshot.
 
-That is option 1 below with an `initial` record. It gives `N = max(Δ, G_snap, W + S) + 1 =
-W + S + 1`, within the standard guard, so it completes **anchored** without the clock
-fallback. If the snapshot's own record shows a restore while the newest record given is
-`initial`, a newer record must exist. `restore` then stops at step 2a with "This snapshot
-descends from a restore, so a newer floor record than the initial one exists. Use the newest
-`seen_heads_restore_floor` mail."
+  For `G_snap`, an absent base counts as 0, so `G_snap = max(max key_generation, Δ)`. A
+  snapshot from before the seen-heads record (schema version 51) has no generations, and its
+  `G_snap` is `Δ`.
 
 **The restore floor.** A file outside the data directory and outside every backup:
 `KYIDENTITY_SEEN_HEADS_FLOOR_FILE`, default `<KYIDENTITY_BACKUP_DIR>/seen-heads-restore-floor`.
 On hosted cells it lives on the cell's backup volume, which a database PITR does not touch.
-It holds `{"format":"kyidentity-restore-floor/1","floor":<C>,"anchored":<bool>,"floor_source":"…","updated_at":"…"}`.
+It holds `{"format":"kyidentity-restore-floor/1","floor":<C>,"anchored":<bool>,"floor_source":"…","instance":"…","updated_at":"…"}`.
+`instance` is the `seen_heads_instance` of the database that the creating start or the writing
+restore, restore-hold or raise acted on. It is empty when a restore of a capsule from before
+migration N+1 wrote the file. It matters only while the file is `initial` (above). A file
+whose `instance` names a different instance from the snapshot never counts, `initial` or not.
 It is only ever raised: read, take the maximum, write a temporary file, fsync it, rename it
 and fsync the directory, all under an exclusive lock. No capsule, stream or database holds
 it, so no restore can roll it back.
@@ -1108,7 +1178,8 @@ always means a lost file or a new host, never "not yet created".
 - **An ordinary server start** creates it when it is absent **and** the database's own record
   says never restored. It does so before the listener starts, with floor
   `max(Δ, highest stored key_generation)` (that is `Δ` in every real database, §10),
-  `anchored: true` and `floor_source: initial`. The value needs no clock, so it is anchored.
+  `anchored: true`, `floor_source: initial` and `instance` set to the database's
+  `seen_heads_instance`. The value needs no clock, so it is anchored.
   The start raises `seen_heads_restore_floor` with the `initial` record, mailed to
   administrators once a relay is configured. Until one delivery succeeds, the Backup page
   shows "The initial floor record has not been mailed yet. Configure mail and keep that
@@ -1125,7 +1196,12 @@ always means a lost file or a new host, never "not yet created".
 - **A server applying `restored.json`, and the restore-hold, never create it.** `restore`
   writes the floor before the marker. A PITR may have rolled the database back to before a
   restore that only the lost file recorded, so a never-restored database there proves
-  nothing about later restores.
+  nothing about later restores. A start checks for a pending `restored.json` before it
+  considers creating the file. On a database restored from a capsule older than migration
+  N+1, that migration writes base 0 when the server opens the database. The marker then sets
+  the base to `N` in the same start. No creation check reads that 0 in between.
+- **A file that names another instance** is never rewritten by a start or a backup run. They
+  raise `seen_heads_floor_missing` as for a missing file.
 
 **The clock check** (every restore path, before `N` is computed). `restore` and the hosted
 restore-hold read the kernel's clock state (`adjtimex` with no modes, which needs no
@@ -1142,18 +1218,25 @@ proof's step 4 shows that it must be. `anchored` is written to the floor file, t
 
 **Computing `N`** (`restore` steps 0 and 2a, §6.1; and the hosted restore-hold). Let `W` be
 the restoring host's UTC clock in ms. Let `G_snap` be the restored snapshot's
-`max(max key_generation, seen_heads_generation_base + Δ)`. Let `M` be `-generation-floor <n>`
-if given, else 0.
+`max(max key_generation, seen_heads_generation_base + Δ)` (an absent base counts as 0, above).
+Let `M` be `n` from `-generation-floor <n>` if given, else 0. **`M` is only ever a floor
+term:** a generation that devices may have seen. It never names `N` itself. `N` is one more
+than the largest term, so passing `n` gives at most `n + 1`.
 
-- **Floor file present and readable:** `N = max(C, G_snap, M, W + S) + 1`, under the standard
-  guard.
-- **Floor file absent, unreadable or of another format:** `restore` stops before opening the
-  capsule unless one of these is given. The stop message names them in this order:
+- **Floor file present:** `N = max(C, G_snap, M, W + S) + 1`, under the standard guard. Present
+  means readable, of this format, and this instance's: an `initial` file must name the
+  snapshot's `seen_heads_instance`, and a file that names another instance never counts
+  ("Only a current floor shows that no restore followed", above).
+- **Floor file absent, unreadable, of another format or not this instance's:** `restore` stops
+  unless one of these is given. It stops before opening the capsule when it can already tell,
+  and at step 2a when only the snapshot shows that a present file is not the instance's. The
+  stop message names them in this order:
   1. **`-floor-record <file>`, the normal recovery.** The newest floor record (below): the mail
      as received (`.eml`), or its record block alone. `N = max(C_rec, G_snap, M, W + S) + 1`,
-     under the standard guard. `floorSource: record`. For an instance never restored, the
-     newest record is the `initial` one, and step 2a checks it against the snapshot's own
-     record ("The never-restored lineage", above).
+     under the standard guard. `floorSource: record`. It **refuses** a record with
+     `floor_source: initial` at step 0, with "An initial record cannot show that no restore
+     followed it. Use a newer `seen_heads_restore_floor` mail, or add `-generation-floor
+     clock`." With only the `initial` record, option 2 is the way forward.
   2. **`-floor-record <file> -generation-floor clock`.** It adds the clock term, for when a
      later restore's record may never have arrived. `N = max(C_rec, G_snap, W + 2S) + 1`,
      under the fallback guard. `floorSource: clock`. It is **refused** when the record says
@@ -1164,8 +1247,9 @@ if given, else 0.
      mail server, or `-floor-record-received <UTC>` for a bare record block. This checks the
      writing host's clock after the fact.
   3. **`-generation-floor <n>`**, a floor copied by hand from a record: as option 1 with
-     `C_rec = n`. The clock term cannot be combined with it, because a bare number carries no
-     `anchored` state.
+     `C_rec = n` (here `n` is `C_rec`, and there is no separate `M`). It refuses `n ≤ Δ`, an
+     `initial` floor, at step 0, with option 1's message. The clock term cannot be combined
+     with it, because a bare number carries no `anchored` state.
   4. **No record at all: `-generation-floor clock -accept-generation-refusal-risk`.**
      `N = max(G_snap, W + 2S) + 1`, under the fallback guard. `floorSource: clock_unrecorded`.
      Before opening the capsule, `restore` prints, in a box: "No floor record. This restore
@@ -1177,22 +1261,29 @@ if given, else 0.
      capsule ID>` at the terminal. There is no non-interactive form. A mistyped phrase stops.
      The audit records `riskAccepted: true`, and the restore is unanchored (it is a fallback).
   5. Restore the floor file from the operator's own copy and run again.
-- **Standard guard** (floor file, options 1 and 3): if `N > W + S + R + 1` and no explicit
-  `-generation-floor <n>` was given, `restore` stops. The message is: "The restore floor is
-  more than 36 hours ahead of this host's clock. Check the clock. If it is right, pass
-  `-generation-floor <N>` to accept." When the floor file or record names a clock fallback
-  (`floor_source` `clock` or `clock_unrecorded`) written under 13 hours ago, the message adds
-  "A clock fallback on <date> explains this." When it names a raise (`floor_source: raise`)
-  written under 32 hours ago, the message adds "A raise on <date> explains this." With an
-  explicit `-generation-floor <n>` the restore proceeds, and if `N` is past the bound it is
-  unanchored (accepted past the guard).
-- **Reserve** (every path): an explicit `-generation-floor <n>` above the `N` the restore would
-  compute without it is new operator input, as a raise is. `restore` refuses it when
-  `n + Δ > MAX − H`, with "This leaves less than the reserve for later restores." The check
-  runs at step 2a, once the `N` without it is known. Passing the
-  computed `N` itself, to accept the standard guard, never meets this check, and neither does
-  option 3's copied floor, which is a term of `N`. Values the system already holds (`C`,
-  `C_rec`, `G_snap` and the clock) are limited only by the bound below.
+- **Standard guard** (floor file, options 1 and 3): if `N > W + S + R + 1`, `restore` stops
+  unless the operator's floor term decides `N`, that is `M = N − 1` (in option 3, `n = N − 1`).
+  The message prints both numbers: "The restore floor is more than 36 hours ahead of this
+  host's clock. Check the clock. If it is right, pass `-generation-floor <N − 1>` to accept.
+  The restore then uses generation <N>." Passing that value restates the floor that already
+  decides `N`, so `N` does not change. Passing `N` itself would add a term one higher, give
+  `N + 1`, and meet the reserve check below. When the floor file or record names a clock
+  fallback (`floor_source` `clock` or `clock_unrecorded`) written under 13 hours ago, the
+  message adds "A clock fallback on <date> explains this." When it names a raise
+  (`floor_source: raise`) written under 32 hours ago, the message adds "A raise on <date>
+  explains this." When the operator's term decides `N`, the restore proceeds, and if `N` is
+  past the guard it is unanchored (accepted past the guard). A term that decided `N` at step 0
+  may stop deciding at step 2a, if `G_snap` is larger. The guard then applies to the new `N`,
+  and the restore stops there, printing that `N` and its floor.
+- **Reserve** (every path): a term `M` above every other term (`M > max(C, G_snap, W + S)`)
+  raises `N` beyond what the restore would compute without it. That is new operator input, as
+  a raise is. `restore` refuses it when the floor it would leave passes the reserve,
+  `N + Δ > MAX − H`, with "This leaves less than the reserve for later restores." A raise to
+  `n` leaves the floor at `n + Δ`, so the two limits agree. The check runs at step 2a, once
+  the other terms are known. Accepting the standard guard never meets it, because the
+  accepted value is the floor that already decides `N`. Option 3's `n` is `C_rec`, so the
+  check does not apply to it either. Values the system already holds (`C`, `C_rec`, `G_snap`
+  and the clock) are limited only by the bound below.
 - **Fallback guard** (options 2 and 4 only; the standard guard does not apply to them). The
   fallback stops, naming the check that failed, unless all three hold:
   1. the clock check passed;
@@ -1218,7 +1309,8 @@ the work in two (§6.1):
 
 - **Step 0, before opening the capsule and before reading shares:** read the floor file, or
   parse the floor record or `-generation-floor` value that the chosen option needs. Stop when
-  the floor file is unusable and none of options 1 to 4 is given. Apply the record's `anchored` and received-time rules, run
+  the floor file is unusable and none of options 1 to 4 is given. Refuse an `initial` record
+  (option 1) and `n ≤ Δ` (option 3). Apply the record's `anchored` and received-time rules, run
   the clock check (fallback check 1), take the reference time (check 2) and, for option 4,
   the typed confirmation. Then apply the standard guard, fallback check 3 and the bound to
   the terms already known (`C` or `C_rec`, `M`, and `W + S` or `W + 2S`). `N` can only be
@@ -1226,10 +1318,13 @@ the work in two (§6.1):
   here, before any custodian is needed.
 - **Step 2a, after opening and before anything is written to the restored database:**
   compare the record's issuer with the restored instance's. Read `G_snap`, compute `N`, and
-  apply the standard guard or fallback check 3, and the bound, in full. For an `initial`
-  record, check that the snapshot's own record says never restored. Only a `G_snap` that
-  decides the outcome, an issuer mismatch, or an `initial` record given for a snapshot that
-  descends from a restore can stop the restore here. A stop removes what
+  apply the standard guard or fallback check 3, the reserve, and the bound, in full. For a
+  present floor file, check that it is this instance's: a file naming another instance, or
+  an `initial` file that does not name the snapshot's `seen_heads_instance`, counts as absent.
+  The restore then stops with the message for a missing file. For a matching `initial` file,
+  check that the snapshot's own record shows no restore. Only these can stop the restore
+  here: a `G_snap` that decides the outcome, an issuer mismatch, the reserve, or a floor file
+  that the snapshot does not match or contradicts. A stop removes what
   the restore wrote (§6.1), so a retry needs the shares again.
 
 **The floor record.** Every write of the floor file, by its creation, a restore, the
@@ -1240,6 +1335,7 @@ mailed to administrators. The mail carries this block, which is what `-floor-rec
 -----BEGIN KYIDENTITY RESTORE FLOOR RECORD-----
 format: kyidentity-restore-floor-record/1
 issuer: <KYIDENTITY_ISSUER_URL>
+instance: <seen_heads_instance, or empty>
 floor: <C>
 anchored: yes | no
 floor_source: initial | file | record | operator | clock | clock_unrecorded | raise
@@ -1260,9 +1356,14 @@ clock error.
    could serve `N_k`, and the floor never falls. So `C ≥ N_k + Δ ≥ g`, and `N = max(C, …) + 1
    > g`. This does not depend on which snapshot is restored, or in what order: A then an older
    B gives `N_B > C ≥ N_A + Δ`, which is above everything A's copy served. Never-restored
-   lineages have `g ≤ Δ < W + S`.
+   lineages have `g ≤ Δ < W + S`. This needs the file to be the instance's own, with one file
+   per instance. So an `initial` file must name the snapshot's instance, and a file naming
+   another instance never counts. Every restore of the instance used the file, or, after the
+   file was lost, a record or the clock (steps 2 to 6).
 2. **Floor record or operator minimum.** If `C_rec` (or `n`) is the newest floor written, then
-   it is at least `N_k + Δ ≥ g` for every earlier restore and raise, and case 1 applies.
+   it is at least `N_k + Δ ≥ g` for every earlier restore and raise, and case 1 applies. An
+   `initial` floor is never taken as the newest: options 1 and 3 refuse it. Its only use is as
+   `C_rec` in option 2, where step 5 applies.
 3. **The clock term covers every anchored restore.** An anchored restore or raise `k` has
    `N_k ≤ W_k + S + R + 1`, so its lineage serves `g ≤ W_k + S + R + Δ + 1`. A later restore
    has `W ≥ W_k − ε_k − ε` (true time moves forward). So
@@ -1307,7 +1408,10 @@ visible and recoverable without any device losing data:
   accepted past the standard guard, is an investigation case (below).
 - **The reserve.** A raise sets the floor to `n + Δ ≤ MAX − H`. From any floor `C ≤ MAX − H`,
   a restore from the floor file gives `N = C + 1` and a new floor `C + Δ + 1`, because
-  `G_snap ≤ C` and the clock lies far below. Each restore therefore uses `Δ + 1`, and every
+  `G_snap ≤ C` and the clock lies far below. That holds whether or not the restore accepts the
+  standard guard, which it must once `C` is far ahead of the clock. To accept, it passes the
+  printed floor `C` itself, which leaves `N = C + 1`. Each restore therefore uses exactly
+  `Δ + 1`, and every
   one of the next `H / (Δ + 1) = 1,024` restores meets the bound `N + Δ ≤ MAX`:
 
   | | Value |
@@ -1363,8 +1467,9 @@ visible and recoverable without any device losing data:
 
 **What the restore alert carries.** When the server applies `restored.json`, it commits
 `system.restored` with `generation`, `floor` (the new `C`), `floorSource` (`file`, `record`,
-`operator`, `clock` or `clock_unrecorded`; `record` covers an `initial` record too),
-`anchored`, `clockChecked` and, for option 4, `riskAccepted`. It raises the alert
+`operator`, `clock` or `clock_unrecorded`; `file` covers a matching `initial` file, and an
+`initial` record is used only by option 2, so it shows as `clock`), `instance`, `anchored`,
+`clockChecked` and, for option 4, `riskAccepted`. It raises the alert
 `seen_heads_restore_floor` with the same values and the floor record block, mailed to
 administrators. That mail is the off-host record that options 1 to 3 rely on.
 
@@ -1419,16 +1524,22 @@ Every restore path writes one instance setting, `seen_heads_restore`:
   exactly as of T, so `record` is `complete`. The floor file exists from the cell's first
   start, or from release A's first start on an existing cell (§7.2, "Creating the floor
   file"; §10). The restore-hold never creates it: a PITR target may lie before a restore that
-  only the lost file recorded. If the file is missing, the restore-hold does not finish.
-  KyIdentity stays held until staff set `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR` to
-  `record:<path>` (a mounted floor record, §7.2 option 1) or `<n>` (option 3). On a cell never
-  restored, the newest record is the `initial` one. The hold checks it against the recovered
-  database's own record as `restore` does at step 2a: a database that descends from a restore
-  stays held with §7.2's "a newer floor record than the initial one exists" message, and a
-  never-restored one finishes anchored, with `N = W + S + 1`. The restore-hold is not
-  interactive, so it offers no clock fallback (options 2 and 4): those need a reference time
-  and, without a record, a typed confirmation. Staff keep the cell's floor-record mails,
-  the initial one included, for this.
+  only the lost file recorded. A present `initial` file that names the recovered database's
+  `seen_heads_instance` finishes the hold anchored, with `N = W + S + 1`. If that database's
+  own record shows a restore, the hold stays held with §7.2's "not this instance's current
+  floor" message instead. If the file is missing, or is not this instance's (an `initial` file
+  that does not match, which includes every target before migration N+1), the restore-hold
+  does not finish. KyIdentity stays held until staff set
+  `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR` to `record:<path>` (a mounted floor record, §7.2
+  option 1) or `<n>` (option 3). Both refuse an `initial` floor. On a cell whose newest
+  surviving record is the `initial` one, staff take the floor from the cell's restore history:
+  the staff archive of floor-record mails and the platform audit. If that history shows a
+  restore, restore-hold or raise, staff use its record. If it shows none, staff set `<n>` to
+  at least `W + 2S`, read from a clock that is not the cell's: the value option 2 would
+  compute. That `n` decides `N`, so it is accepted past the standard guard and is unanchored.
+  The restore-hold is not interactive, so it offers no clock fallback of its own (options 2
+  and 4): those need a reference time and, without a record, a typed confirmation. Staff keep
+  the cell's floor-record mails, the initial one included.
 - **A per-org import** (D12 §5), when it is built. It writes the marker for the imported
   org's accounts only.
 
@@ -1545,8 +1656,11 @@ Clients older than that release refuse in cases 6 to 8 (fail closed) until they 
   `initial` record. Keep the file with the host's persistent data, and copy it when moving to
   a new host. Keep every `seen_heads_restore_floor` mail as received, outside the host, the
   initial one included: the floor record in it is the required input when the file is lost.
-  For an instance never restored, the initial record is that input, and the restore is
-  anchored. Alert `seen_heads_floor_missing` means the file is gone on a restored instance:
+  The initial record alone never restores anchored, because it cannot show that no restore
+  followed it. With only that record, use `-generation-floor clock` (step 2 below). A
+  never-restored instance restores anchored only from its kept floor file. A fresh install on
+  a replacement host writes a floor file for its own new database; `restore` ignores it.
+  Alert `seen_heads_floor_missing` means the file is gone on a restored instance:
   put back your copy, or keep the newest record ready for the next restore.
 - **Clock check, on every host involved, before any restore or raise.** The proof in §7.2
   needs every clock within about 5.8 hours of true time, and the runbook requires 1 hour.
@@ -1560,10 +1674,15 @@ Clients older than that release refuse in cases 6 to 8 (fail closed) until they 
      within 2 hours of the mail's received time. `restore` checks this for `-floor-record`,
      and treats a record that fails as `anchored: no`.
 - **Floor file lost.** In this order (§7.2):
-  1. `-floor-record <newest mail>`. This is the normal recovery.
-  2. Add `-generation-floor clock` only when restores after that record may not have mailed,
-     the record says `anchored: yes`, and the clock checks above pass. `restore` refuses it
-     otherwise.
+  1. `-floor-record <newest mail>`. This is the normal recovery. `restore` refuses it for the
+     initial mail.
+  2. Add `-generation-floor clock` only when restores after that record may not have mailed
+     (always the case when the newest mail is the initial one), the record says
+     `anchored: yes`, and the clock checks above pass. `restore` refuses it otherwise.
+- **If the standard guard stops a restore** (a floor more than 36 hours ahead of the clock,
+  usually after a raise or a clock fallback): check the clock, then pass exactly the floor
+  the message prints, `-generation-floor <N − 1>`. That accepts the guard without changing
+  `N`. Never pass the printed `N`: that adds one, and near the reserve `restore` refuses it.
   3. With no record at all, `-generation-floor clock -accept-generation-refusal-risk` and the
      typed confirmation. Do this only when users may be locked out of KyDrive until a raise,
      and watch for `seen_heads_generation_behind` afterwards.
@@ -1934,6 +2053,9 @@ The repository then bumps to the release that carries 1 to 4.
    - set `seen_heads_generation_base` to 0 when it is absent. Existing generations are left
      alone: they are already at most `Δ` on a database never restored, and revision 2's
      formula was never shipped;
+   - set `seen_heads_instance` to a random 128-bit identifier when it is absent. No restore
+     path changes it, so every later snapshot carries it. Floor files and floor records name
+     it (§7.2);
    - recompute `seen_head_logs.stored_bytes` for every non-compacted log as the §8.1 measure
      (sealed plus receipt text lengths), and backfill `seen_heads_usage` from it, grouped by
      the user's org;
@@ -1944,7 +2066,8 @@ The repository then bumps to the release that carries 1 to 4.
    instance whose database records no restore (§7.2, "Creating the floor file"). That is
    every instance today: item 1 writes the base as 0, and no restore path of this design has
    run yet. The floor is `max(Δ, highest stored key_generation)`, which is `Δ` by item 1, with
-   `floor_source: initial`, and the start mails the `initial` record. On hosted cells the file
+   `floor_source: initial` and the database's `seen_heads_instance`, and the start mails the
+   `initial` record. On hosted cells the file
    goes on the cell's backup volume at that first start. A backup run creates it as well if
    the start could not, for example because the backup directory was not yet mounted. The
    release notes tell administrators to keep the initial mail outside the host. Until it is
@@ -1953,7 +2076,15 @@ The repository then bumps to the release that carries 1 to 4.
 4. **The first backup after upgrade** writes a stream. Capsules sealed before it hold their
    entries inside the snapshot, and still restore as before: step 3 of §6.1 sees no
    reference. A pre-stream capsule counts as a complete restore point when KyRecovery holds
-   it (§5.3).
+   it (§5.3). Its database has no `seen_heads_generation_base`, no marker and no
+   `seen_heads_instance`. §7.2's rule for such a snapshot applies ("A snapshot with no record
+   is unknown"). It never counts as never restored, and its absent base counts as 0 in
+   `G_snap`. It restores from a raised floor file (case 1) or through options 1 to 4. An
+   `initial` file counts as absent for it, because the file cannot be matched. On an instance
+   never restored since the upgrade, restoring such a capsule therefore takes the initial
+   record and `-generation-floor clock` (option 2), and is unanchored. When the server
+   applies the restore, migration N+1 writes the missing base and instance, and the marker
+   then sets the base to `N` in the same start.
 5. **Older binaries** must not restore a new capsule. They would start on a record whose
    logs have no entries. The new schema version already stops that: a database whose
    highest version is newer than the binary knows refuses to start. `docs/RESTORE.md` says
@@ -2090,29 +2221,85 @@ Store (`internal/store`, both backends):
   a start or backup run on a database whose own record shows a restore never creates it, and
   raises `seen_heads_floor_missing`; a server applying `restored.json` and the restore-hold
   never create it. With the floor file absent, unreadable or of another format,
-  `restore` stops before reading shares and names the ways forward in §7.2's order; given the
-  `initial` record for a snapshot whose own record shows a restore (a non-zero base or a
-  marker), it stops at step 2a with the "newer floor record" message and leaves the target
-  empty; the hosted restore-hold stays held until `record:<path>` or `<n>` is set, refuses
-  `clock`, and stays held when given the `initial` record for a recovered database that
-  descends from a restore; a floor
-  more than 36 h ahead of the clock stops under the standard guard without
-  `-generation-floor <n>`, before reading shares, and accepting it writes `anchored: false`;
+  `restore` stops before reading shares and names the ways forward in §7.2's order. Given an
+  `initial` record (option 1), or `-generation-floor <n>` with `n ≤ Δ` (option 3), it stops at
+  step 0 with the "initial record" message. A present `initial` file stops the restore at
+  step 2a, and leaves the target empty, in two cases:
+  - it names another instance: the message for a missing file;
+  - the snapshot's own record shows a restore (a non-zero base or a marker): the "not this
+    instance's current floor" message.
+
+  A start or backup run that finds a file naming another instance never rewrites it, and
+  raises `seen_heads_floor_missing`. A start with `restored.json` pending never creates the
+  file. The hosted restore-hold stays held until `record:<path>` or `<n>` is set. It refuses
+  `clock`, and it stays held when given an `initial` record or `n ≤ Δ`. A floor `C` more than
+  36 h ahead of the clock stops under the standard guard before reading shares. The message
+  prints `-generation-floor <C>` and `N = C + 1`. Passing exactly that value completes with
+  `N = C + 1` (not `C + 2`) and writes `anchored: false`, and a smaller value still stops;
   a snapshot whose `G_snap` alone puts `N` more than 36 h ahead stops at step 2a, after the
   capsule is opened, and leaves the target directory empty; `N + Δ > 2^53 − 1` stops; the
   floor file is raised and fsynced before `restored.json` is written; it never decreases.
 - `TestNeverRestoredFirstDisasterRestore`: a fresh instance's first start creates the floor
-  file and mails the `initial` record. Records are written and rotated, then the instance backs
-  up to a fake KyRecovery and MinIO. **Delete the data directory, the backup directory and the
-  floor file**, and restore on a fresh scratch root with only the off-host copies, the shares
-  and `-floor-record <the initial mail>`: no `-generation-floor clock`, no
-  `-accept-generation-refusal-risk` and no `-reference-utc`. The restore **completes**:
-  step 2a finds the snapshot's own record never restored, `N = W + S + 1` exactly, the
-  standard guard passes, the floor file holds `N + Δ`, and the audit and new mail say
-  `floorSource: record` and `anchored: yes`. Every device's `G` (at most `Δ`) is below `N`, and
-  each opens. The hosted variant: a whole-cell PITR of a never-restored cell with the floor
-  file deleted and `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR=record:<the initial record>` finishes
-  the restore-hold anchored, with the same `N`.
+  file, naming its `seen_heads_instance`, and mails the `initial` record. Records are written
+  and rotated, then the instance backs up to a fake KyRecovery and MinIO. **Delete the data
+  directory and the backup directory, keeping a copy of the floor file** as the runbook says.
+  Restore on a fresh scratch root with only the off-host copies, the shares and that file: no
+  record, no `-generation-floor clock`, no `-accept-generation-refusal-risk` and no
+  `-reference-utc`. The restore **completes**. Step 2a matches the file's instance and finds
+  the snapshot's own record never restored, `N = W + S + 1` exactly, and the standard guard
+  passes. The floor file holds `N + Δ`, and the audit and new mail say `floorSource: file` and
+  `anchored: yes`. Every device's `G` (at most `Δ`) is below `N`, and each opens. **Then delete
+  the floor file too,** leaving only the `initial` mail. `-floor-record <the initial mail>` is
+  refused at step 0, before any share is read, with the "initial record" message. Adding
+  `-generation-floor clock`, with the fallback guard's checks, completes with
+  `N = W + 2S + 1`, `floorSource: clock` and `anchored: no`. The hosted variant: a whole-cell
+  PITR of a never-restored cell finishes the restore-hold anchored with `N = W + S + 1` while
+  the floor file is kept. With the file deleted and
+  `KYIDENTITY_SEEN_HEADS_GENERATION_FLOOR=record:<the initial record>`, the hold stays held
+  with the same message.
+- `TestInitialRecordCannotLowerTheGeneration` (§7.2, "Only a current floor shows that no
+  restore followed"): a never-restored instance backs up snapshot S and mails the `initial`
+  record. Restore S, let devices pin, raise, and restore S twice more from the floor file. Each
+  of these is anchored, because the test's clock moves on between them. Devices pin the highest
+  generation served, `g_max`. Then delete the data directory, the backup directory, the floor
+  file and every floor mail but the `initial` one. On a fresh scratch root, S's own record still
+  says never restored, and:
+  - `-floor-record <the initial mail>` is refused at step 0, before any share is read, and so is
+    `-generation-floor <n>` for every `n ≤ Δ`;
+  - a fresh install started first on that root creates an `initial` file for its own database.
+    A restore of S with that file present stops at step 2a, because the file names another
+    instance, with the message for a missing file. It never computes `N = W + S + 1`, and the
+    file is not rewritten;
+  - the hosted restore-hold stays held when given `record:<the initial record>`, or with a
+    planted `initial` file that names another instance;
+  - `-floor-record <the initial mail> -generation-floor clock`, under the fallback guard,
+    completes with `N = W + 2S + 1 > g_max`, and every device holding `g_max` opens.
+
+  In no variant does the `initial` record or an unmatched `initial` file give an `N` at or below
+  `g_max`. With the original host's floor file kept instead, each restore computes
+  `N = C + 1 > g_max`. A planted `initial` file that names S's instance, beside a snapshot taken
+  after the first restore, stops at step 2a with the "not this instance's current floor"
+  message.
+- `TestPreMigrationCapsuleRestores` (§7.2, "A snapshot with no record is unknown"; §10, item 4):
+  a capsule sealed by the previous release holds seen-heads records but has no
+  `seen_heads_generation_base`, no `seen_heads_restore` marker and no `seen_heads_instance`.
+  Then the live instance is upgraded, and its first start creates the `initial` file. The cases:
+  - with that `initial` file present, the restore cannot match it and stops at step 2a with
+    the message for a missing file. With `-floor-record <the initial mail> -generation-floor
+    clock` it completes with `N = W + 2S + 1`, unanchored. The entries restore from the
+    snapshot (step 3 of §6.1 sees no reference);
+  - after one restore of a newer capsule has raised the file to `N_1 + Δ`, restoring the old
+    capsule takes case 1. `G_snap = max(max key_generation, Δ)`, and
+    `N = N_1 + Δ + 1` is above everything that restore served;
+  - with the file absent and only the `initial` record, option 1 is refused at step 0, and
+    option 2 completes as in the first case;
+  - when the server applies the restore, migration N+1 writes base 0 and a new instance, the
+    marker sets the base to `N` in the same start, and no start creates the floor file. A
+    later start sees a restored database;
+  - a capsule from before schema version 51 has `G_snap = Δ`.
+
+  The hosted variant: a restore-hold whose PITR target predates migration N+1 stays held
+  beside an `initial` file until staff set the floor.
 - `TestRestoreClockFallbackCompletes`: back up and restore once (anchored; its mail is the
   record), rotate, then **delete the floor file**. Restore with `-floor-record <that mail>
   -generation-floor clock`, a synchronised clock (fake `adjtimex`, `maxerror` 30 min) and
@@ -2147,9 +2334,11 @@ Store (`internal/store`, both backends):
   a device that refused opens on its next read with no re-check. **At the highest
   suggestion:** with a planted base `B` and a checked clock, a report of exactly `L_s − 1`
   names `--to L_s`, where `L_s = max(B + Δ, W + 2S) + A`. Running that command succeeds and
-  sets the floor file to `L_s + Δ`. Then **two successive restores** from the floor file, each
-  giving `-generation-floor <N>` to accept the standard guard, both complete: the first with
-  `N_1 = L_s + Δ + 1`, the second with `N_2 = N_1 + Δ + 1`. The floor file ends at `N_2 + Δ`,
+  sets the floor file to `L_s + Δ`. Then **two successive restores** from the floor file. Each
+  accepts the standard guard with the floor its message prints, `-generation-floor <N − 1>`
+  (the floor file's value), and both complete: the first with `N_1 = L_s + Δ + 1` (passing
+  `L_s + Δ`), the second with `N_2 = N_1 + Δ + 1` (passing `N_1 + Δ`). The floor file ends at
+  `N_2 + Δ`,
   and a device holding `L_s` opens after each. **Beyond the bounded advance:** a report of
   `L_s` or higher counts the metric, names no command, and raises
   `seen_heads_generation_investigate` with the reported value and `L_s`. A behind alert open
@@ -2158,14 +2347,17 @@ Store (`internal/store`, both backends):
   and with a failed clock check the command's `L` drops the clock term and the message names
   the check. **At the reserve:** with `B` planted so that `max(B + Δ, W + 2S) + A` exceeds
   `MAX − H − Δ`, the suggestion is capped at `--to MAX − H − Δ`. Running it leaves the floor
-  at `MAX − H`, and two successive restores from it complete as above. An explicit
-  `-generation-floor` above the computed `N` that would pass `MAX − H` is refused at step 2a
-  with the reserve message, while passing the computed `N` itself is not.
+  at `MAX − H`, and two successive restores from it complete as above, each spending exactly
+  `Δ + 1`. Passing the printed `N` instead of the printed floor adds a term one higher. The
+  floor it would leave passes `MAX − H`, so it is refused at step 2a with the reserve message.
+  Passing the printed floor itself is not refused.
 - `TestGenerationReserveArithmetic`: the constants are `A = 67,108,864`,
-  `H = 1,073,742,848` and `MAX − H = 9,007,198,180,998,143`; from a floor of `MAX − H`, the
+  `H = 1,073,742,848` and `MAX − H = 9,007,198,180,998,143`. From a floor of `MAX − H`, the
   restore computation of §7.2 admits exactly 1,024 successive restores (the last sets the
-  floor to `MAX`) and stops the 1,025th at the bound; every `L` the server or the command
-  computes is at most `MAX − H − Δ`.
+  floor to `MAX`) and stops the 1,025th at the bound. Each restore accepts the standard guard
+  by passing the floor the message prints, which equals the floor file's value, so each
+  spends exactly `Δ + 1`. Passing the printed `N` instead is refused by the reserve check from
+  the first of them. Every `L` the server or the command computes is at most `MAX − H − Δ`.
 - `TestRestoredRecordAnswersPinsPastT` (§7.6 case 1): after a restore to T, a GET from a pin
   in a log created after T is `404`, and from a pin past the head in an existing log is an
   empty page.
@@ -2302,7 +2494,9 @@ numbers Q1 to Q9 stay, because the sections above cite them.
 - **The generation** is KyIdentity's own control against replayed writes. It gives devices
   no assurance, and devices treat it as none (§7.2, §7.5). Its monotonicity across restores
   rests on the restore floor file, which lives on the host outside every backup, or, after
-  losing the host, on the operator's mailed record or the clock under §7.2's stated bounds. A
+  losing the host, on the operator's mailed record or the clock under §7.2's stated bounds.
+  An `initial` record, or an `initial` file that names another instance, never stands in for
+  the file. A
   wrong floor makes devices refuse, never accept; the raise command repairs it, one bounded
   advance at a time, and always leaves the reserve of 1,024 restores.
 - **Backup destinations** (the local directory, S3, the app key) hold chunks sealed to the
