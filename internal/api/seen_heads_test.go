@@ -1,0 +1,417 @@
+package api
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/google/uuid"
+)
+
+type seenDevice struct {
+	key  string
+	sign func(msg []byte) string
+}
+
+func p256Device(t *testing.T) *seenDevice {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	return &seenDevice{key: base64.StdEncoding.EncodeToString(der), sign: func(msg []byte) string {
+		d := sha256.Sum256(msg)
+		sig, err := ecdsa.SignASN1(rand.Reader, k, d[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(sig)
+	}}
+}
+
+func hybridDevice(t *testing.T) *seenDevice {
+	t.Helper()
+	k, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &seenDevice{key: base64.StdEncoding.EncodeToString(k.Public().Bytes()), sign: func(msg []byte) string {
+		sig, err := k.Sign(SeenHeadsRequestLabel, msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(sig)
+	}}
+}
+
+type seenHTTP struct {
+	t     *testing.T
+	srv   *Server
+	jti   string
+	token string
+	sub   string
+}
+
+// newSeenHTTP is an ordinary user with an access token for client, issued and recorded.
+func newSeenHTTP(t *testing.T, srv *Server, db *store.Store, client string) *seenHTTP {
+	t.Helper()
+	return seenHTTPFor(t, srv, db, newUser(t, db, "user"), client)
+}
+
+// seenHTTPFor issues an existing user a new access token for client.
+func seenHTTPFor(t *testing.T, srv *Server, db *store.Store, u *store.User, client string) *seenHTTP {
+	t.Helper()
+	expires := time.Now().UTC().Add(time.Hour)
+	session := uuid.NewString()
+	if err := db.CreateSession(&store.Session{ID: session, UserID: u.ID, SessionTokenHash: uuid.NewString(), ExpiresAt: expires}); err != nil {
+		t.Fatal(err)
+	}
+	jti := uuid.NewString()
+	if err := db.RecordIssuedToken(&store.IssuedToken{JTI: jti, UserID: u.ID, ClientID: client, SessionID: session, ExpiresAt: expires}); err != nil {
+		t.Fatal(err)
+	}
+	jwt, err := srv.keyManager.SignJWT(map[string]any{"iss": srv.cfg.IssuerURL, "sub": u.ID, "aud": client,
+		"exp": expires.Unix(), "jti": jti, "token_use": "access_token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &seenHTTP{t: t, srv: srv, jti: jti, token: jwt, sub: u.ID}
+}
+
+// seenOpt edits the request after signing inputs are chosen (date, nonce) or after the
+// headers are set (r), to forge one part of a request.
+type seenOpt func(r *http.Request, date, nonce *string, after bool)
+
+// do sends a request signed by dev (nil sends no proof) and returns the recorder.
+func (c *seenHTTP) do(dev *seenDevice, method, target, ifMatch string, body []byte, opts ...seenOpt) *httptest.ResponseRecorder {
+	c.t.Helper()
+	req := httptest.NewRequest(method, target, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
+	}
+	if dev != nil {
+		date := strconv.FormatInt(time.Now().UnixMilli(), 10)
+		nonce := base64.RawURLEncoding.EncodeToString([]byte(uuid.NewString())[:16])
+		for _, o := range opts {
+			o(req, &date, &nonce, false)
+		}
+		im := ifMatch
+		if im == "" {
+			im = "-"
+		}
+		msg, ok := SeenHeadsRequestMessage(seenHeadsOrigin(c.srv.cfg.IssuerURL), method, req.RequestURI, date, nonce, im, body, c.token)
+		if !ok {
+			c.t.Fatal("unsignable request")
+		}
+		req.Header.Set("KyIdentity-Device-Key", dev.key)
+		req.Header.Set("KyIdentity-Date", date)
+		req.Header.Set("KyIdentity-Nonce", nonce)
+		req.Header.Set("KyIdentity-Signature", dev.sign([]byte(msg)))
+	}
+	for _, o := range opts {
+		o(req, nil, nil, true)
+	}
+	w := httptest.NewRecorder()
+	c.srv.httpServer.Handler.ServeHTTP(w, req)
+	if w.Header().Get("Cache-Control") != "no-store" {
+		c.t.Fatalf("%s %s: no Cache-Control: no-store", method, target)
+	}
+	return w
+}
+
+func (c *seenHTTP) want(w *httptest.ResponseRecorder, code int) string {
+	c.t.Helper()
+	if w.Code != code {
+		c.t.Fatalf("status %d, want %d: %s", w.Code, code, w.Body.String())
+	}
+	return w.Body.String()
+}
+
+// opSig is a record-key signature over one seen-heads operation.
+func (c *seenHTTP) opSig(key *hybridsig.PrivateKey, generation int64, op string, fields ...string) string {
+	c.t.Helper()
+	sig, err := key.Sign(SeenHeadsOpDomain, SeenOpMessage(op, seenHeadsOrigin(c.srv.cfg.IssuerURL), c.sub, generation, fields...))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
+// appendBody is a PUT body signed by key; genesis also offers key as the record key.
+func (c *seenHTTP) appendBody(key *hybridsig.PrivateKey, generation int64, genesis bool, logIndex int64, link store.SeenLink, sealed []byte) []byte {
+	prev := link.Previous
+	if prev == "" {
+		prev = "-"
+	}
+	body := map[string]any{"log_index": logIndex, "link": link, "sealed": base64.StdEncoding.EncodeToString(sealed),
+		"signature": c.opSig(key, generation, "append", i64(logIndex), i64(link.Sequence), prev, link.Record)}
+	if genesis {
+		body["record_key"] = base64.StdEncoding.EncodeToString(key.Public().Bytes())
+	}
+	b, _ := json.Marshal(body)
+	return b
+}
+
+const seenTestDevice = "00112233445566778899aabbccddeeff"
+
+func seenLink(seq int64, prev string, sealed []byte) store.SeenLink {
+	return store.SeenLink{Sequence: seq, Previous: prev, Record: hexSHA256(sealed)}
+}
+
+func TestSeenHeadsHTTPAppendReadAndReceipts(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	c := newSeenHTTP(t, srv, db, "kydrive")
+	dev := p256Device(t)
+
+	var pk struct {
+		PublisherKey string `json:"publisher_key"`
+	}
+	_ = json.Unmarshal([]byte(c.want(c.do(nil, "GET", seenHeadsPublisherPath, "", nil), 200)), &pk)
+	raw, _ := base64.StdEncoding.DecodeString(pk.PublisherKey)
+	publisher, err := hybridsig.ParsePublicKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200); !strings.Contains(got, `"head":null`) {
+		t.Fatalf("empty record: %s", got)
+	}
+	account, _ := hybridsig.Generate()
+	thief, _ := hybridsig.Generate()
+	sealed1 := bytes.Repeat([]byte{1}, 4096)
+	l1 := seenLink(1, "", sealed1)
+	c.want(c.do(dev, "PUT", seenHeadsPath, "", c.appendBody(account, 0, true, 0, l1, sealed1)), 428)
+	// A genesis append whose signature is not by the offered key is refused.
+	forged, _ := json.Marshal(map[string]any{"log_index": 0, "link": l1, "sealed": base64.StdEncoding.EncodeToString(sealed1),
+		"record_key": base64.StdEncoding.EncodeToString(account.Public().Bytes()), "signature": c.opSig(thief, 0, "append", "0", "1", "-", l1.Record)})
+	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, forged), 403)
+	var put struct {
+		Receipt SeenReceipt    `json:"receipt"`
+		Head    store.SeenHead `json:"head"`
+	}
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, c.appendBody(account, 0, true, 0, l1, sealed1)), 200)), &put); err != nil {
+		t.Fatal(err)
+	}
+	if put.Receipt.Log != l1.Hash() || put.Receipt.Link != l1 || put.Head.Hash != l1.Hash() ||
+		publisher.Verify(seenHeadsReceiptDomain, SeenReceiptMessage(put.Receipt.Log, put.Receipt.Link), put.Receipt.Signature) != nil {
+		t.Fatalf("receipt does not verify as a KyDrive vault receipt: %+v", put)
+	}
+	// A record that does not commit to the sealed bytes is refused.
+	sealed2 := bytes.Repeat([]byte{2}, 4096)
+	l2 := seenLink(2, l1.Hash(), sealed2)
+	bad := l2
+	bad.Record = hexSHA256(sealed1)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, bad, sealed2)), 400)
+	// Three stale writers in a row each get 412.
+	for range 3 {
+		c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, c.appendBody(account, 0, false, 0, l2, sealed2)), 412)
+	}
+	// Council round 1, finding 1: a token holder with its own key cannot append, pin or unlink.
+	c.want(c.do(p256Device(t), "PUT", seenHeadsPath, l1.Hash(), c.appendBody(thief, 0, true, 0, l2, sealed2)), 403)
+	thiefPin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 0, "sequence": 1, "signature": c.opSig(thief, 0, "pin", seenTestDevice, "1", "0", "1")})
+	c.want(c.do(p256Device(t), "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", thiefPin), 403)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, l2, sealed2)), 200)
+	// A lost response: the retry is 412, and a re-read shows the entry with its receipt.
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, l2, sealed2)), 412)
+	var page store.SeenPage
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=1", "", nil), 200)), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Entries) != 1 || page.Entries[0].Link != l2 || page.Head.Hash != l2.Hash() || page.Log != l1.Hash() {
+		t.Fatalf("re-read: %+v", page)
+	}
+	sig, _ := base64.StdEncoding.DecodeString(page.Entries[0].Receipt)
+	if publisher.Verify(seenHeadsReceiptDomain, SeenReceiptMessage(page.Log, l2), sig) != nil {
+		t.Fatal("stored receipt does not verify")
+	}
+	c.want(c.do(dev, "GET", seenHeadsPath+"?log=1&after=0", "", nil), 404)
+	c.want(c.do(dev, "GET", seenHeadsPath+"?log=0", "", nil), 400)
+	c.want(c.do(dev, "GET", seenHeadsPath+"?log=-1&after=0", "", nil), 400)
+	// The account key pins and unlinks a device; a replayed pin is refused.
+	pin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 0, "sequence": 2, "signature": c.opSig(account, 0, "pin", seenTestDevice, "1", "0", "2")})
+	c.want(c.do(dev, "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", pin), 204)
+	c.want(c.do(dev, "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", pin), 412)
+	unlink, _ := json.Marshal(map[string]any{"counter": 2, "signature": c.opSig(account, 0, "unlink", seenTestDevice, "2")})
+	c.want(c.do(dev, "DELETE", seenHeadsPath+"/pins/"+seenTestDevice, "", unlink), 204)
+	// Rotation: both keys sign; afterwards only the new key appends, at generation 1.
+	next, _ := hybridsig.Generate()
+	oldFP, newFP := hexSHA256(account.Public().Bytes()), hexSHA256(next.Public().Bytes())
+	rotate, _ := json.Marshal(map[string]any{"new_key": base64.StdEncoding.EncodeToString(next.Public().Bytes()),
+		"signature": c.opSig(account, 0, "rotate", oldFP, newFP), "new_signature": c.opSig(next, 0, "rotate", oldFP, newFP)})
+	c.want(c.do(dev, "POST", seenHeadsPath+"/record-key", "", rotate), 204)
+	sealed3 := []byte("third")
+	l3 := seenLink(3, l2.Hash(), sealed3)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), c.appendBody(account, 1, false, 0, l3, sealed3)), 403)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l2.Hash(), c.appendBody(next, 1, false, 0, l3, sealed3)), 200)
+	// A hybrid device key works the same way.
+	c.want(c.do(hybridDevice(t), "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200)
+}
+
+func TestSeenHeadsHTTPDeviceProofAndAccount(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	newClient(t, db, "kypost", []string{"https://mail.example/cb"}, []string{"openid"})
+	c := newSeenHTTP(t, srv, db, "kydrive")
+	dev := p256Device(t)
+	get := seenHeadsPath + "?log=0&after=0"
+
+	c.want(c.do(nil, "GET", get, "", nil), 401)
+	c.want(c.do(dev, "GET", get, "", nil, func(_ *http.Request, date, _ *string, after bool) {
+		if !after {
+			*date = strconv.FormatInt(time.Now().Add(-6*time.Minute).UnixMilli(), 10)
+		}
+	}), 401)
+	// A proof signed for another URI.
+	c.want(c.do(dev, "GET", get, "", nil, func(r *http.Request, _, _ *string, after bool) {
+		if after {
+			r.RequestURI = seenHeadsPath + "?log=1&after=0"
+		}
+	}), 401)
+	// A replayed nonce.
+	fixed := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 16))
+	same := func(_ *http.Request, _, nonce *string, after bool) {
+		if !after {
+			*nonce = fixed
+		}
+	}
+	c.want(c.do(dev, "GET", get, "", nil, same), 200)
+	c.want(c.do(dev, "GET", get, "", nil, same), 401)
+	// The proof binds the token: one made for this token fails when sent with another.
+	other := newSeenHTTP(t, srv, db, "kydrive")
+	c.want(c.do(dev, "GET", get, "", nil, func(r *http.Request, _, _ *string, after bool) {
+		if after {
+			r.Header.Set("Authorization", "Bearer "+other.token)
+		}
+	}), 401)
+	// The device key header sent twice is refused.
+	c.want(c.do(dev, "GET", get, "", nil, func(r *http.Request, _, _ *string, after bool) {
+		if after {
+			r.Header.Add("KyIdentity-Device-Key", dev.key)
+		}
+	}), 401)
+	// Another app's token is refused even with a good device proof.
+	mail := newSeenHTTP(t, srv, db, "kypost")
+	mail.want(mail.do(dev, "GET", get, "", nil), 403)
+	// A revoked token is refused.
+	other.want(other.do(dev, "GET", get, "", nil), 200)
+	if err := db.RevokeToken(other.jti); err != nil {
+		t.Fatal(err)
+	}
+	other.want(other.do(dev, "GET", get, "", nil), 401)
+}
+
+func TestSeenHeadsCORSOnlyForKyDrive(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	for origin, allowed := range map[string]bool{"https://drive.example": true, "https://evil.example": false} {
+		req := httptest.NewRequest("OPTIONS", seenHeadsPath, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", "PUT")
+		w := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(w, req)
+		if got := w.Header().Get("Access-Control-Allow-Origin"); (got == origin) != allowed || w.Header().Get("Access-Control-Allow-Credentials") != "" {
+			t.Fatalf("%s: Allow-Origin %q", origin, got)
+		}
+	}
+}
+
+// The record key is replaced only from a KyIdentity session with step-up, never with a
+// KyDrive token. The reset pins the owner's new key in the same transaction and revokes
+// the account's KyDrive tokens, so a thief's token cannot win the record back.
+func TestSeenHeadsRecordKeyResetNeedsStepUp(t *testing.T) {
+	t.Parallel()
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	newClient(t, f.store, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	resetPath := keyringPath + "/seen-heads/record-key"
+	// The thief holds the account's KyDrive token and won the empty-record race.
+	thiefToken := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive")
+	thief, _ := hybridsig.Generate()
+	dev := p256Device(t)
+	sealed := []byte("thief")
+	l1 := seenLink(1, "", sealed)
+	thiefToken.want(thiefToken.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, thiefToken.appendBody(thief, 0, true, 0, l1, sealed)), 200)
+
+	owner, _ := hybridsig.Generate()
+	resetBody := func(key *hybridsig.PrivateKey, signer *hybridsig.PrivateKey, generation int64) []byte {
+		pub := key.Public().Bytes()
+		sig, err := signer.Sign(SeenHeadsOpDomain, SeenOpMessage("reset", seenHeadsOrigin(f.srv.cfg.IssuerURL), f.user.ID, generation, hexSHA256(pub)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(map[string]string{"new_key": base64.StdEncoding.EncodeToString(pub), "signature": base64.StdEncoding.EncodeToString(sig)})
+		return b
+	}
+	call := func(grant string, body []byte, want int) {
+		t.Helper()
+		req := httptest.NewRequest("DELETE", resetPath, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		csrf := f.srv.middleware.IssueCSRFToken(f.cookie.Value)
+		req.AddCookie(f.cookie)
+		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+		req.Header.Set("X-CSRF-Token", csrf)
+		if grant != "" {
+			req.Header.Set(StepUpHeader, grant)
+		}
+		w := httptest.NewRecorder()
+		f.srv.httpServer.Handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("reset: %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+	}
+	call("", resetBody(owner, owner, 1), http.StatusForbidden)
+	call(f.grant(t, "DELETE "+resetPath), resetBody(owner, thief, 1), http.StatusBadRequest) // no proof for the new key
+	call(f.grant(t, "DELETE "+resetPath), resetBody(owner, owner, 1), http.StatusNoContent)
+
+	// Right after the reset the thief's token is dead: it can neither append nor pin.
+	sealed2 := []byte("thief again")
+	thiefToken.want(thiefToken.do(p256Device(t), "PUT", seenHeadsPath, l1.Hash(), thiefToken.appendBody(thief, 1, true, 1, seenLink(1, "", sealed2), sealed2)), 401)
+	thiefPin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 0, "sequence": 1, "signature": thiefToken.opSig(thief, 1, "pin", seenTestDevice, "1", "0", "1")})
+	thiefToken.want(thiefToken.do(p256Device(t), "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", thiefPin), 401)
+	// The owner signs in to KyDrive again and its devices work with the new key.
+	ownerToken := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive")
+	thiefTwo := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive") // even a fresh token without the key fails
+	thiefTwo.want(thiefTwo.do(dev, "PUT", seenHeadsPath, l1.Hash(), thiefTwo.appendBody(thief, 1, true, 1, seenLink(1, "", sealed2), sealed2)), 403)
+	ownerSealed := []byte("owner")
+	ol := seenLink(1, "", ownerSealed)
+	ownerToken.want(ownerToken.do(dev, "PUT", seenHeadsPath, l1.Hash(), ownerToken.appendBody(owner, 1, false, 1, ol, ownerSealed)), 200)
+	pin, _ := json.Marshal(map[string]any{"counter": 1, "log_index": 1, "sequence": 1, "signature": ownerToken.opSig(owner, 1, "pin", seenTestDevice, "1", "1", "1")})
+	ownerToken.want(ownerToken.do(dev, "PUT", seenHeadsPath+"/pins/"+seenTestDevice, "", pin), 204)
+
+	// Council round 2, finding 3: the persisted reset audit row holds opaque IDs only.
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var actor, username, target, ip, agent string
+	if err := raw.QueryRow(`SELECT actor_id, COALESCE(actor_username,''), target_id, COALESCE(ip_address,''), COALESCE(user_agent,'') FROM audit_events WHERE action='keyring.seen_heads_key_reset'`).
+		Scan(&actor, &username, &target, &ip, &agent); err != nil {
+		t.Fatalf("reset audit row: %v", err)
+	}
+	if actor != f.user.ID || target != f.user.ID || username != "" || ip != "" || agent != "" {
+		t.Fatalf("reset audit row carries more than opaque IDs: %q %q %q %q %q", actor, username, target, ip, agent)
+	}
+}

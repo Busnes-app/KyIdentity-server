@@ -55,6 +55,7 @@ func (s *Server) registerKeyring(mux *http.ServeMux) {
 		{"PUT " + keyringPath + "/transfers/{id}/approve", h.approveTransfer},
 		{"POST " + keyringPath + "/transfers/{id}/claim", h.claimTransfer},
 		{"DELETE " + keyringPath + "/transfers/{id}", h.endTransfer},
+		{"DELETE " + keyringPath + "/seen-heads/record-key", h.resetSeenHeadsKey},
 	} {
 		handler := s.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
