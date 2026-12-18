@@ -58,7 +58,7 @@ appends, pins, unlinks and rotation. The signed message is the domain and then t
 fields, joined by `|`:
 
 ```
-append|origin|sub|generation|log_index|sequence|previous (or -)|record
+append|origin|sub|generation|log_index|sequence|previous (or -)|record[|reserve]
 pin|origin|sub|generation|device|counter|log_index|sequence
 unlink|origin|sub|generation|device|counter
 rotate|origin|sub|generation|old key fingerprint|new key fingerprint
@@ -68,6 +68,8 @@ reset|origin|sub|new generation|new key fingerprint
 - `origin` is the issuer origin as above.
 - `sub` is the account's KyIdentity subject.
 - `generation` is the record key's generation, which GET returns as `record_key.generation`.
+- `reserve` is present only on an append that claims the cancellation reserve (see
+  Limits): the tier, `evidence` or `hold`. An ordinary append signs four fields.
 - A key fingerprint is the hex SHA-256 of the raw public key.
 
 How the record key is set and changed:
@@ -129,10 +131,20 @@ counter must rise; an unlinked device's counter is kept for 180 days. Nothing si
 under an earlier generation (before a rotation or reset) verifies. A captured append
 names the exact head, so it can't be replayed.
 
+### What a device holding the record key can do
+
+The record key is the account's own vault signing key, so the server treats whoever holds
+it as one of the account's devices. KyIdentity cannot read the sealed entries, so it
+cannot tell a correct entry from a wrong one. A device with the key can append any validly
+sealed content, including under either reserve tier, up to the per-account ceilings (see
+the cancellation reserve under [Limits](#limits)). The defence is on the client: KyDrive's
+floor rules (kydrive-server #315) refuse any later entry that drops earlier evidence or
+clears or moves a hold, so devices that follow the protocol fail closed.
+
 ## Routes
 
 - **`GET /api/v1/drive/seen-heads?log=<i>&after=<seq>`** returns `{log_index, log,
-  entries, more, head, record_key}`. It changes nothing.
+  entries, more, head, record_key, reserve}`. It changes nothing.
   - `entries` holds up to 64 entries of log *i* after `seq`. A page also stops before
     8 MiB, but always holds at least one entry. Each entry is `{link: {sequence,
     previous, record}, sealed, receipt_signature}`.
@@ -140,11 +152,16 @@ names the exact head, so it can't be replayed.
   - `head` is the account's newest entry, `{log_index, log, sequence, hash}`, or `null`.
   - `record_key` is `{fingerprint, generation, new_log_required}`. The fingerprint is
     `""` when no key is pinned.
+  - `reserve` is `["evidence", "hold"]`, the cancellation reserve tiers this server takes
+    (see Limits). KyDrive opens no encrypted workspace against a server whose reads lack it.
   - A compacted log answers `410 seen_heads_gap`, and a missing one `404 log_not_found`.
     A device with a pin refuses on either. A device with no pin restarts at the head's log.
 - **`PUT /api/v1/drive/seen-heads`** appends one entry.
-  - The body is `{log_index, link, sealed, signature, record_key?}`, with `If-Match: <head
-    hash>`. An empty record uses 64 zeros; a missing `If-Match` is `428`.
+  - The body is `{log_index, link, sealed, signature, record_key?, reserve?}`, with
+    `If-Match: <head hash>`. An empty record uses 64 zeros; a missing `If-Match` is `428`.
+  - `reserve` claims the cancellation reserve: `evidence` or `hold`, signed as the append's
+    fifth field. Any other value is `400 invalid_request`; a claim whose signature does not
+    cover the tier is `403 record_key_refused`.
   - `record` must be the hex SHA-256 of the decoded `sealed`.
   - The entry goes only at exactly `sequence = head + 1` with `previous = head` in the
     newest log, or at sequence 1 of the next log (log 0 first; a new log only, after a
@@ -178,9 +195,50 @@ names the exact head, so it can't be replayed.
 | Retained sealed bytes per account | 512 MiB |
 | Live device pins | 64 |
 | Device rows, including unlinked counters | 256 |
+| Cancellation reserve, past the retained bytes | 4 MiB (`evidence`), then 4 MiB + 16 KiB more (`hold`) |
 
-Hitting any of these limits returns `409 seen_heads_full`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. Rate limits apply per IP and
+Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. The live-pin and device-row limits apply to the pin route only, never to an append. Rate limits apply per IP and
 per account.
+
+**The cancellation reserve.** When KyDrive cancels a write but its evidence append is
+refused as full, another device could accept the cancelled write once space is freed. So
+the device appends again claiming the reserve (`reserve` in the PUT body):
+
+- `evidence` is accepted while the retained bytes after the append and its compaction stay
+  within the limit plus 4 MiB (`SeenHeadsCancelReserve`).
+- `hold` is accepted within the limit plus 4 MiB plus `SeenHeadsHoldReserve`: two entries
+  of the largest sealed size (2 MiB) with 8 KiB each to spare. That is a rollover and the
+  next log's first entry. KyDrive claims it for one entry that holds every vault, after
+  which no cancellation needs space, so the hold always fits.
+- A claim raises only the stored-bytes limit. It still needs an exact `If-Match`, and
+  the entry size and log length limits still apply.
+- The live-pin and device-row limits never refuse an append, ordinary or claiming a tier:
+  an append adds no pin or device row, and only the pin route does. So when those counts are
+  used up, a claim is still accepted, and no claim can grow them. A PUT body has no device or
+  pin field; one that names either is `400 invalid_request`. The org and instance budgets of the
+  backup-stream design are not on this server yet. When they land, a claim must not be
+  refused by them.
+
+The record key signs the tier, so a bearer token alone cannot spend the reserve. Only the
+account's own devices can. Every read names the tiers in `reserve`; a KyIdentity without the
+reserve names none, and KyDrive then opens no encrypted workspace, with a message for the
+administrator. (Such a server would also refuse a claim's unknown field with `400`.)
+
+**What the ceilings bound.** They bound the **peak retained bytes**: at no point does an
+account hold more than the limit plus about 8.02 MiB (4 MiB + 2 × 2,056 KiB). They do not
+bound total spending over time. Each ceiling is a fixed number, not an allowance, so when
+compaction frees space, later claims can fill up to the same ceiling again, never past it.
+
+**What the server cannot check.** KyIdentity cannot decrypt an entry, so it cannot tell
+whether a claim really records a cancellation or a hold. A device holding the record key
+can put any validly sealed content under either tier. This is inherent in an opaque
+record; no server rule can close it. The compensating control is on the client:
+KyDrive's floor rules (kydrive-server #315) refuse any later entry that drops earlier
+evidence or clears or moves a hold. So devices that follow the protocol fail closed:
+
+- if the reserve was spent on other content, a real claim gets `409 seen_heads_full` and
+  KyDrive keeps the vault held;
+- if an entry drops evidence or clears or moves a hold, the other devices refuse it.
 
 ## Pins and compaction
 
