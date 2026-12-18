@@ -1,7 +1,7 @@
 # Seen-heads backup stream and budgets
 
-Status: design, revision 8, 18 Dec 2026. The owner approved Q1 to Q9 on 18 Dec (§13), and no
-questions remain open. Revision 8 is for review. Nothing is built. It follows the owner's
+Status: design, revision 10, 18 Dec 2026. The owner approved Q1 to Q9 on 18 Dec (§13), and no
+questions remain open. Revision 10 is for review. Nothing is built. It follows the owner's
 decision of 18 Dec, **"Own backup stream"**:
 
 - Seen-heads entries are backed up in their own chunked stream, outside the 256 MiB
@@ -9,6 +9,37 @@ decision of 18 Dec, **"Own backup stream"**:
 - There is an instance-wide seen-heads budget.
 - Rollback protection survives a restore. A restore never quietly hands devices a
   seen-heads log older than one they have pinned.
+
+## Changes in revision 10
+
+A narrow round limited to two items. Nothing else changed.
+
+1. **Only bytes above 512 MiB bypass the aggregate budgets (§8.2, §8.3, §8.4, §8.5, §8.6,
+   §8.7, §10, §12, Trust boundary).** Revision 8 exempted a whole cancellation-reserve claim
+   from the org budget, the instance budget and the byte rate. A claim can also be made
+   anywhere below the account's 512 MiB quota, so a device holding the record key could use
+   claims to fill capacity that no budget had set aside, and block other accounts' ordinary
+   appends. KyDrive's evidence checks bound only clients that follow the protocol. Now a
+   claim's bytes at or below 512 MiB are charged and refused exactly like an ordinary
+   append's. Only its bytes above 512 MiB, at most `X` = 8,404,992 bytes (about 8.02 MiB) per
+   account, bypass the aggregate levels and the byte rate. Each of those bytes is covered in
+   advance. An account's **committed bytes** are its retained bytes below 512 MiB, and
+   512 MiB plus `X` once it reaches 512 MiB. Every org and instance level compares committed
+   bytes, so the growth that takes an account to 512 MiB must also fit its `X`, and no budget
+   can be set below what is already committed. The protected reserve is `N × X`, where `N` is
+   the number of accounts at or above 512 MiB: the only accounts that can hold exempt bytes.
+   New test `TestSeenHeadsClaimsBelowTheQuotaAreOrdinary`.
+   `TestSeenHeadsReserveClaimsPassEveryBudget` is renamed
+   `TestSeenHeadsClaimsAboveTheQuotaPassEveryBudget`, and its account starts at 512 MiB.
+2. **A raise never lowers an account's generation (§7.2, §7.7, §12, Trust boundary).**
+   Rotations and resets can leave an account up to `Δ` above the base.
+   `seen-heads-raise-generation --to <n>` checked `n` only against the base and then set every
+   account to `n`, so a raise could lower some accounts. It now sets each account to
+   `max(its generation, n)`. The alert's suggestion takes the highest generation of any
+   account into account as well as the reported floor, capped at `L_s`. The reserve proof
+   still holds: after a raise every account is at most `n + Δ`, which is the floor, so each
+   later restore still spends exactly `Δ + 1` and 1,024 restores remain. New test
+   `TestSeenHeadsRaiseNeverLowersAnAccount`.
 
 ## Changes in revision 9
 
@@ -1129,11 +1160,15 @@ snapshot carries.
    `seen_heads_generation_base + Δ`. A new per-account bucket, `seen_heads_key_change:<user>`
    (burst 5, 20 a day), makes `Δ` unreachable: at that rate an account needs more than 140
    years to reach it. The refusal exists so that the bound below is enforced, not assumed.
+4. **a raise** (`seen-heads-raise-generation --to <n>`, "Fail-safe detection and repair"),
+   which sets the base to `n` and each account to `max(its generation, n)`. A raise never
+   lowers an account.
 
-**Invariant I.** Every generation stored by a database descended from a restore with base
-`N_k` is at most `N_k + Δ`. A database never restored stores at most `Δ`. This follows
-directly from the three writers above: restores and new records write `N_k`, and key changes
-are capped at `N_k + Δ`. Every generation a device has ever seen was stored by some database
+**Invariant I.** Every generation stored by a database whose latest base, written by a
+restore or a raise, is `N_k` is at most `N_k + Δ`. A database never restored stores at most
+`Δ`. This follows directly from the four writers above: restores and new records write
+`N_k`, key changes are capped at `N_k + Δ`, and a raise from base `N_k` to `n > N_k` leaves
+each account at `max(g, n) ≤ max(N_k + Δ, n) < n + Δ`, under the new base `n`. Every generation a device has ever seen was stored by some database
 in some lineage, so it is bounded the same way.
 
 **The never-restored lineage.** A lineage is **never restored** when no restore, restore-hold
@@ -1439,7 +1474,10 @@ visible and recoverable without any device losing data:
   `ε_f + ε < 11.7 h` (about 40.2Δ), `g ≤ W_f + 2S + Δ + 1 ≤ T + Δ + 1 + ε_f + ε < T + 42Δ`.
   Both lie below `T + A`. Anything further, such as a missed restore that was itself
   accepted past the standard guard, is an investigation case (below).
-- **The reserve.** A raise sets the floor to `n + Δ ≤ MAX − H`. From any floor `C ≤ MAX − H`,
+- **The reserve.** A raise sets the floor to `n + Δ ≤ MAX − H`. Every account is then at
+  most `n + Δ` as well. The raise leaves each one at `max(g, n)`, where `g ≤ B + Δ < n + Δ`,
+  and later key changes stop at the new base plus `Δ`, which is `n + Δ`. So every later
+  snapshot has `G_snap ≤ C`. From any floor `C ≤ MAX − H`,
   a restore from the floor file gives `N = C + 1` and a new floor `C + Δ + 1`, because
   `G_snap ≤ C` and the clock lies far below. That holds whether or not the restore accepts the
   standard guard, which it must once `C` is far ahead of the clock. To accept, it passes the
@@ -1464,8 +1502,13 @@ visible and recoverable without any device losing data:
   read. When `G` exceeds the served generation, KyIdentity counts
   `kyidentity_seen_heads_generation_behind_total` and raises the critical alert
   `seen_heads_generation_behind`, mailed at once. The alert carries the highest reported `G`
-  with `G + 1 ≤ L_s`, and the exact command to run:
-  `kyidentity seen-heads-raise-generation --to <that G + 1>`. `L_s` is `L` as the server
+  with `G + 1 ≤ L_s`, the highest generation of any account `G_acc` (instance-wide, read from
+  the database), and the exact command to run:
+  `kyidentity seen-heads-raise-generation --to <n_s>`, where
+  `n_s = min(max(G, G_acc) + 1, L_s)`. Because `G + 1 ≤ L_s`, `n_s` is at least `G + 1`, so
+  the refusing devices open. `G_acc ≤ B + Δ`, so `n_s` lies above every account, and the
+  raise leaves every account at `n_s`. The only exception is near the reserve, where `L_s` is
+  capped. Even there, the raise keeps any account above `n_s` where it is (below). `L_s` is `L` as the server
   computes it: `B` from the database and `T` from its own clock check, without `C`, which may
   live on another host. The command's own `L` is at least `L_s` whenever its clock check
   passes, because the clock only moves forward and `C` only adds, so the suggested command is
@@ -1485,8 +1528,12 @@ visible and recoverable without any device losing data:
 - While the newest floor record says `anchored: no`, the Backup page and the System page show
   "Generation floor unanchored since <date>. Watch for `seen_heads_generation_behind`."
 - `kyidentity seen-heads-raise-generation --to <n>` (CLI, run with the server's environment,
-  audited `admin.seen_heads_generation_raised` as `kyidentity-cli`) raises every account and
-  `seen_heads_generation_base` to `n`. It runs the clock check, reads the floor file, raises it
+  audited `admin.seen_heads_generation_raised` as `kyidentity-cli`) sets
+  `seen_heads_generation_base` to `n` and each account to `max(its generation, n)`, in one
+  transaction. It never lowers an account. Rotations and resets can leave an account up to
+  `Δ` above the base, so an `n` above the base may still be below some accounts. Those
+  accounts keep their generation, and the rest rise to `n`. The audit records `n`, the
+  previous base, and the number of accounts raised and kept. It runs the clock check, reads the floor file, raises it
   to `n + Δ` first, and mails a new floor record with `floor_source: raise`. The raise is
   anchored when its clock check passes and `n ≤ W + S + R + 1`. It refuses `n` at or below the
   current base, or above `L`, with "This is more than the bounded advance allows (at most
@@ -1721,7 +1768,7 @@ Clients older than that release refuse in cases 6 to 8 (fail closed) until they 
      and watch for `seen_heads_generation_behind` afterwards.
 - **If devices refuse** (alert `seen_heads_generation_behind`): run the command the alert
   names, `kyidentity seen-heads-raise-generation --to <n>`, with the server's environment.
-  No restart is needed. The refusing devices open on their next read, without a re-check.
+  It never lowers an account's generation. No restart is needed. The refusing devices open on their next read, without a re-check.
   The command accepts at most the bounded advance `L` (§7.2), so it always leaves the reserve
   of 1,024 restores. The alert `seen_heads_generation_investigate` names no command: compare
   the reported value with the newest floor record and the restore history before doing
@@ -1776,10 +1823,19 @@ a lowered limit never makes a stream `inconsistent`, fails a run or stops a rest
 **The cancellation reserve (KyIdentity #475).** An append that claims a reserve tier
 (`evidence` or `hold`, signed by the record key) may go past the account's limit up to that
 tier's ceiling: 512 MiB plus 4 MiB for `evidence`, and plus 4 MiB + 16 KiB more for `hold`,
-about 8.02 MiB in all. These **per-account tier ceilings are the only limits that bound a
-claim.** They are fixed numbers counted from the 512 MiB maximum, so a lowered account limit
-does not refuse a claim either. The org budget, the instance budget and the byte rate never
-refuse one (§8.3, §8.7). A claim still needs an exact `If-Match`, and the entry size and log
+about 8.02 MiB in all. The tier ceilings are fixed numbers counted from the 512 MiB maximum,
+so a lowered account limit does not refuse a claim either. Call the span above 512 MiB `X`:
+`SeenHeadsCancelReserve + SeenHeadsHoldReserve` = 4 MiB + 4 MiB + 16 KiB = 8,404,992 bytes.
+
+**Only a claim's bytes above 512 MiB are exempt.** A claim's **exempt bytes** are the bytes of
+its entry that lie above 512 MiB after the append and its compaction:
+`min(s, max(0, a' − 512 MiB))` for an entry of `s` bytes that leaves the account at `a'`.
+Only those bypass the org budget, the instance budget and the byte rate, and only the tier
+ceilings bound them. The claim's other bytes, at or below 512 MiB, are charged and refused
+exactly like an ordinary append's (§8.3, §8.7). So a claim from an account below 512 MiB is an
+ordinary append for every aggregate limit. Only an account that already holds 512 MiB, which
+it reached through budgeted growth, can claim past a full budget, and its `X` was set aside
+when it reached 512 MiB (§8.3, "Committed bytes"). A claim still needs an exact `If-Match`, and the entry size and log
 length limits still apply. On §8.1's measure the hold tier's 8 KiB margin per entry covers
 that entry's receipt. KyDrive's sizing of the evidence tier (nine entries at its largest
 buckets) must be checked again on §8.1's measure before release A.
@@ -1797,33 +1853,53 @@ budgets (§8.3, Q2) and the scratch space and backup window that carry them (§5
 Let `B` be the instance budget and `R` the reserve (default 10% of `B`). Let `F` be the
 floor, 128 MiB: two full logs at the 256-vault bucket are about 94 MB (§1).
 
+**Committed bytes.** Every level below compares **committed bytes**, not retained bytes. An
+account's committed bytes are its retained bytes `a` while `a < 512 MiB`, and `512 MiB + X`
+once `a ≥ 512 MiB` (§8.2), so they are never less than what it retains. An org's and the
+instance's committed bytes, `K`, are the sums over their accounts. Put another way, `K` is the
+ordinary bytes (each account's retained bytes up to 512 MiB) plus the **protected reserve**
+`P = N × X`, where `N` is the number of accounts at or above 512 MiB. Only those accounts can
+hold exempt bytes, and each holds at most `X` of them. So every exempt byte is inside `P`, and
+`P` is inside `K`. The System page shows retained bytes, `K` and `P` side by side.
+
 | Level | When | Effect |
 |---|---|---|
-| Warning | Instance usage ≥ 70% of `B` | Alert `seen_heads_budget`, warning, mailed |
+| Warning | Instance `K` ≥ 70% of `B` | Alert `seen_heads_budget`, warning, mailed |
 | Critical | ≥ 85% of `B` | The same alert, critical, mailed at once |
-| Soft limit | An append would take usage above `B` | Growth refused for an account whose retained bytes after the append exceed `F` |
+| Soft limit | An append would take `K` above `B` | Growth refused for an account whose retained bytes after the append exceed `F` |
 | Reserve | Between `B` and `B + R` | Only accounts at or below `F` grow. This is the headroom kept for small accounts |
-| Hard limit | An append would take usage above `B + R` | Growth refused for every account, **except recovery writes and cancellation-reserve claims** |
-| Org (multi-tenant) | An append would take the org above its cap `C`, or `C` + 10% | As soft limit and hard limit, scoped to the org |
+| Hard limit | An append would take `K` above `B + R` | Growth refused for every account, **except recovery writes**. A claim by an account already at 512 MiB adds nothing to `K`, so it is never refused here |
+| Org (multi-tenant) | An append would take the org's `K` above its cap `C`, or `C` + 10% | As soft limit and hard limit, scoped to the org |
 
-**Every check is post-append.** The append transaction computes the account's, the org's and
-the instance's retained bytes **after** the append and the compaction it causes, from the
-counters plus the exact delta, under the writer lock. The append is refused, and rolled back
+**Every check is post-append.** The append transaction computes the account's retained bytes,
+and the account's, the org's and the instance's committed bytes, **after** the append and the
+compaction it causes, from the counters plus the exact delta, under the writer lock. The append is refused, and rolled back
 whole, when that result passes a level and the append is growth. Nothing is checked against
 the pre-append total.
 
 - **Growth** means the account's retained bytes after the append and its compaction exceed
-  those before it. Pins, unlinks, rotation, reset and a compacting rollover are never refused
-  for budget.
-- **Cancellation-reserve claims are never refused by the org budget, the instance budget or
-  the byte rate.** An append that claims a tier (`evidence` or `hold`, §8.2, KyIdentity #475)
-  passes the soft limit, the reserve `R`, the hard limit and the org cap and its 10%, at
-  every level. Put another way, each budget keeps a protected reserve for these claims, apart
-  from `R` (which is headroom for small accounts, not for claims). Only the per-account tier
-  ceilings bound them, so claims add at most about 8.02 MiB per account past any budget, at
-  peak. The bytes a claim adds count in usage like any other bytes, so they can bring a level
-  closer for ordinary appends. A claim's only refusal for size is `409 seen_heads_full` with
+  those before it, for the account limit and the tier ceilings. For the org and instance
+  levels, it means the account's committed bytes do. Pins, unlinks, rotation, reset and a
+  compacting rollover are never refused for budget.
+- **Cancellation-reserve claims are charged below 512 MiB and exempt above it.** A claim
+  (`evidence` or `hold`, §8.2, KyIdentity #475) raises the account's committed bytes by its
+  bytes at or below 512 MiB, exactly as an ordinary append does, and is refused at the same
+  levels with the same `scope`. A claim that takes the account to 512 MiB or past it also
+  commits the account's `X`, so it must fit `512 MiB + X` within the level, as an ordinary
+  append that reaches 512 MiB must. Once the account is at or above 512 MiB, its committed
+  bytes stay at `512 MiB + X`. Its claims, up to the top tier's ceiling, then add nothing to
+  `K` and pass every level, the org cap and its 10% included. That is the protected reserve:
+  those bytes were committed when the account reached 512 MiB, so they never take capacity
+  that another account's ordinary appends rely on. `R` stays headroom for small accounts, not
+  for claims. Above 512 MiB, a claim's only refusal for size is `409 seen_heads_full` with
   `scope: account`, at its tier's ceiling.
+- **A budget is never set below committed bytes.** `seen-heads-budget --set`, the System page,
+  the reserve percentage and a staff org cap refuse a value that puts the hard limit (`B + R`,
+  or the org cap plus 10%) below that level's current `K`, with "This budget is below the
+  bytes already committed (<K>), which include the cancellation reserve of <N> full
+  accounts." Raising is never refused. So `K ≤ B + R` holds once it has held (§10), and the
+  bytes stored, which are at most `K`, stay within the hard limit except for recovery
+  writes.
 - **Recovery writes** are never refused for budget at any level: the first entry of a new log
   while `new_log_required` is true (after a reset or a discard, §7.5 step 6). Each needs a
   step-up reset or an operator discard first, and writes at most one entry, so they cannot be
@@ -1837,9 +1913,9 @@ the pre-append total.
 
 | Control | Who | How |
 |---|---|---|
-| Instance budget `B` | Operator | `KYIDENTITY_SEEN_HEADS_BUDGET` is the default. The setting `seen_heads_budget` overrides it live on every replica, from the System page or `kyidentity seen-heads-budget --set <bytes>`; `permAdmin` with step-up, audited `admin.seen_heads_budget_changed` |
-| Reserve `R` | Operator | `seen_heads_budget_reserve`, percent of `B`, 0 to 50 |
-| Org cap `C` | Staff (multi-tenant) | Per org, in absolute bytes, audited `staff.seen_heads_org_budget_changed`. New orgs take `KYIDENTITY_SEEN_HEADS_ORG_BUDGET_DEFAULT` (Q3) |
+| Instance budget `B` | Operator | `KYIDENTITY_SEEN_HEADS_BUDGET` is the default. The setting `seen_heads_budget` overrides it live on every replica, from the System page or `kyidentity seen-heads-budget --set <bytes>`; `permAdmin` with step-up, audited `admin.seen_heads_budget_changed`. Never below committed bytes (§8.3) |
+| Reserve `R` | Operator | `seen_heads_budget_reserve`, percent of `B`, 0 to 50. Never so low that `B + R` falls below committed bytes |
+| Org cap `C` | Staff (multi-tenant) | Per org, in absolute bytes, audited `staff.seen_heads_org_budget_changed`. New orgs take `KYIDENTITY_SEEN_HEADS_ORG_BUDGET_DEFAULT` (Q3). Never so low that `C` + 10% falls below the org's committed bytes |
 | Account limit | Administrator of the account's org | Lower only (§8.2), step-up, audited |
 | Account byte rate | Administrator | Raise or lower one account's rate, with a reason and an expiry (§8.7, "Per-account raise"), step-up, audited |
 | Byte-rate mode | Operator | `observe` (default) or `enforce`, stored setting `seen_heads_byte_rate_mode`, `permAdmin` with step-up, audited `admin.seen_heads_byte_rate_mode_changed`. Enforcement needs §8.7's criteria to be met and recorded first |
@@ -1851,9 +1927,10 @@ free scratch space (§5.1) and warns when the next backup would not fit.
 
 ### 8.5 Counting and telemetry
 
-- `seen_heads_usage(org_id PRIMARY KEY, bytes)`: one row per org, changed by the append,
-  compaction, reset, discard and account deletion transactions by their exact delta. The
-  instance total is the sum over a table with one row per org.
+- `seen_heads_usage(org_id PRIMARY KEY, bytes, committed_bytes, full_accounts)`: one row per
+  org, holding retained bytes, committed bytes (§8.3) and the number of accounts at or above
+  512 MiB. The append, compaction, reset, discard and account deletion transactions change it
+  by their exact delta. The instance totals are sums over a table with one row per org.
 - Writes are already serialised by the store's writer lock (or SQLite's single writer), so
   the counter adds no new contention.
 - Housekeeping recomputes the rows from `seen_head_logs.stored_bytes` once a day, corrects
@@ -1865,7 +1942,8 @@ free scratch space (§5.1) and warns when the next backup would not fit.
   aggregates leave the database, except the per-account rate status that administrators
   read (§8.7).
 - Metrics, with no per-account labels:
-  - gauges `kyidentity_seen_heads_bytes`, `kyidentity_seen_heads_budget_bytes`,
+  - gauges `kyidentity_seen_heads_bytes`, `kyidentity_seen_heads_committed_bytes`,
+    `kyidentity_seen_heads_protected_reserve_bytes`, `kyidentity_seen_heads_budget_bytes`,
     `kyidentity_backup_restore_point_timestamp`;
   - counter `kyidentity_seen_heads_appends_total{outcome}`, with `outcome` one of
     `committed`, `precondition`, `full_account`, `full_org`, `full_instance`,
@@ -1893,8 +1971,10 @@ free scratch space (§5.1) and warns when the next backup would not fit.
 ### 8.6 What a refused append means for KyDrive
 
 The refusal stays `409 seen_heads_full`, with a new field `scope`: `account`, `org` or
-`instance`. Nothing else in the body says how full anything is. An append that claims a
-cancellation-reserve tier gets only `scope: account`, at its tier's ceiling (§8.3).
+`instance`. Nothing else in the body says how full anything is. A cancellation-reserve claim
+by an account below 512 MiB is refused like an ordinary append, with any `scope` or the
+byte-rate `429`. A claim by an account already at or above 512 MiB gets only
+`scope: account`, at its tier's ceiling (§8.3).
 
 - **The vault is held, not corrupted.** The append transaction rolls back whole. The chain,
   head, pins and counters are as they were. The device's write intent stays stored (KyDrive
@@ -1994,12 +2074,15 @@ the append transaction's statement (the `store.Rates` pattern of `RateLimitWithW
   committed, nothing new is written or charged. If the retry appends a new entry, that entry
   is charged;
 - with replicas the bucket is a `rate_limits` row, shared, as every per-account limit is;
-- **an append that claims a cancellation-reserve tier (§8.2, KyIdentity #475) is never refused
-  by the byte rate**, in either mode, at the account or the org bucket. It neither waits for
-  nor spends the byte buckets, it is never a would-refuse append in `observe`, and it is never
-  answered with the byte-rate `429`. It still counts in `seen_heads_daily` bytes and appends
-  and in the metrics as a committed append. Only the per-account tier ceilings bound it. The
-  request buckets above still apply, because they bound retries, and KyDrive retries after
+- **a cancellation-reserve claim (§8.2, KyIdentity #475) is charged and checked only for its
+  bytes at or below 512 MiB.** Its exempt bytes, those above 512 MiB, neither wait for nor
+  spend the byte buckets, in either mode, at the account or the org bucket. A claim's cost is
+  its retained bytes minus its exempt bytes. So a claim by an account below 512 MiB is
+  charged, refused (`enforce`) and counted as would-refuse (`observe`) exactly like an
+  ordinary append. A claim wholly above 512 MiB costs nothing, is never a would-refuse append
+  and is never answered with the byte-rate `429`. Every claim counts in `seen_heads_daily`
+  bytes and appends and in the metrics as a committed append. The request buckets above still
+  apply, because they bound retries, and KyDrive retries after
   their `Retry-After`.
 
 **When the rate is hit (`enforce`).** The answer is:
@@ -2074,12 +2157,18 @@ shows the same as "Device record: rate". It never shows contents. Reading it wri
   is the last bound and the 70% and 85% alerts are the warning.
 - **Pins** cannot add bytes. They can hold old logs alive, but only within the account's
   limit.
-- **Cancellation-reserve claims** pass every budget and the byte rate (§8.3), so a device
-  holding the record key can add about 8.02 MiB per account past them, at peak. KyIdentity
-  cannot read what a claim holds, so it cannot tell a real cancellation from other content.
-  The ceilings bound peak retained bytes, not spending over time. The compensating control is
-  on the client: KyDrive's floor rules (kydrive-server #315) refuse any later entry that drops
-  earlier evidence or clears or moves a hold, so devices that follow the protocol fail closed.
+- **Cancellation-reserve claims** pass the budgets and the byte rate only for their bytes
+  above 512 MiB (§8.2, §8.3). Below 512 MiB a claim is an ordinary append, so a device holding
+  the record key gains nothing by claiming there. Above it, an account can add at most `X`
+  (about 8.02 MiB), and those bytes were committed in the org's and the instance's `K` when
+  the account reached 512 MiB, so they never take capacity from another account's ordinary
+  appends. KyIdentity cannot read what a claim holds, so it cannot tell a real cancellation
+  from other content, and capacity does not depend on the client. The ceilings bound peak
+  retained bytes, not spending over time: churn within the band above 512 MiB is not charged
+  to the byte rate, and it costs database writes and backup volume only for accounts that
+  already hold 512 MiB. KyDrive's floor rules (kydrive-server #315) refuse any later entry
+  that drops earlier evidence or clears or moves a hold, so devices that follow the protocol
+  fail closed.
 
 ## 9. Changes in ky-primitives
 
@@ -2126,7 +2215,11 @@ The repository then bumps to the release that carries 1 to 4.
      it (§7.2);
    - recompute `seen_head_logs.stored_bytes` for every non-compacted log as the §8.1 measure
      (sealed plus receipt text lengths), and backfill `seen_heads_usage` from it, grouped by
-     the user's org;
+     the user's org, with committed bytes and full accounts (§8.3). Volumes are small today
+     (item 7), so `K` starts far below `B`. If an instance's `K` exceeds `B + R` at upgrade,
+     the start raises the critical `seen_heads_budget` alert naming the shortfall, and all
+     growth that adds to `K`, including any account's growth to 512 MiB, is refused until the
+     operator raises `B`;
    - add `org_budget` to the org's settings (multi-tenant).
 
    `TestShippedMigrationsUnchanged` gets the two new lines after it merges.
@@ -2246,9 +2339,10 @@ Store (`internal/store`, both backends):
   only accounts above the floor; the reserve admits accounts at or below the floor; the hard
   limit refuses all growth; a recovery write passes at every level; pins, unlinks, reset and
   compacting rollovers pass at every level; `scope` is right.
-- `TestSeenHeadsReserveClaimsPassEveryBudget` (multi-tenant, with a single-tenant variant
-  without the org level): with the account limit, the org cap and its 10%, the instance hard
-  limit and both byte-rate buckets in `enforce` mode all at their refusal thresholds, an
+- `TestSeenHeadsClaimsAboveTheQuotaPassEveryBudget` (multi-tenant, with a single-tenant variant
+  without the org level): an account at exactly 512 MiB, its `X` already committed. With the
+  account at its limit, and the org cap and its 10%, the instance hard limit and both
+  byte-rate buckets in `enforce` mode all at their refusal thresholds, an
   ordinary append is refused at each level in turn (`409` with each `scope`, and the
   byte-rate `429`). A full-record cancellation's reserve append, an `evidence` claim and then
   a `hold` claim, still commits, and a second device's read of the shared record then
@@ -2256,6 +2350,21 @@ Store (`internal/store`, both backends):
   and both count in `seen_heads_daily`. At each tier's ceiling a further claim is `409` with
   `scope: account`, and nothing commits. The same holds in `observe` mode, where the ordinary
   append is a would-refuse append and the claims are not.
+- `TestSeenHeadsClaimsBelowTheQuotaAreOrdinary` (multi-tenant, with a single-tenant variant
+  without the org level): an account at 400 MiB, with the instance's `K` at the hard limit
+  `B + R`. An `evidence` claim is `409 seen_heads_full` with `scope: instance`, and nothing
+  commits. With the org's `K` at its cap plus 10% instead, it is `scope: org`. In `enforce`
+  mode with the account's byte bucket empty, it is the byte-rate `429`. In `observe` it
+  commits, spends the bucket and counts as would-refuse, as an ordinary append does. An
+  account at 511 MiB whose claim would cross 512 MiB is refused while `K` has less room than
+  `1 MiB + X`, and commits when it has exactly that room. It then spends the byte bucket for
+  1 MiB only. An account already at 512 MiB, with `K` at the hard limit and the org at its
+  cap, claims up to the top tier ceiling and commits. After every step, the instance's
+  retained bytes are at most `K`, `K ≤ B + R`, and the sum over accounts of bytes above
+  512 MiB is at most `N × X`. Setting `B`, `R` or the org cap so that the hard limit falls
+  below `K` is refused with the "already committed" message, and raising them is not.
+  Mutation: treating a whole claim as exempt, as revision 8 did, lets the 400 MiB account's
+  claim commit past the hard limit, and the test fails.
 - `TestSeenHeadsBudgetOverride`: raising `B` takes effect on every replica without a
   restart, needs step-up and is audited.
 - `TestSeenHeadsOrgBudget` (multi-tenant): one org at its cap does not affect another; new
@@ -2409,8 +2518,9 @@ Store (`internal/store`, both backends):
   `409 generation_limit`; the `seen_heads_key_change` bucket holds 20 a day.
 - `TestSeenHeadsGenerationBehindAlert`: a read whose `KyDrive-Seen-Generation-Floor` exceeds
   the served generation counts the metric and raises `seen_heads_generation_behind` with no
-  per-account label, is mailed at once, and names `--to <highest reported G + 1>`;
-  `seen-heads-raise-generation` raises every account, the base and the floor file, mails a
+  per-account label, is mailed at once, and names
+  `--to <max(highest reported G, highest account generation) + 1>`;
+  `seen-heads-raise-generation` raises the base, the floor file and every account below `n`, mails a
   floor record with `floor_source: raise` and the right `anchored`, takes effect on a second
   replica without a restart, refuses a value at or below the base, and is audited. After it,
   a device that refused opens on its next read with no re-check. **At the highest
@@ -2433,6 +2543,17 @@ Store (`internal/store`, both backends):
   `Δ + 1`. Passing the printed `N` instead of the printed floor adds a term one higher. The
   floor it would leave passes `MAX − H`, so it is refused at step 2a with the reserve message.
   Passing the printed floor itself is not refused.
+- `TestSeenHeadsRaiseNeverLowersAnAccount`: with base `B` and three accounts at `B`, `B + 5`
+  and `B + Δ` (planted, as rotations leave them), `seen-heads-raise-generation --to B + 3`
+  leaves them at `B + 3`, `B + 5` and `B + Δ`. No account goes down. The base is `B + 3`, the
+  floor file is at least `B + 3 + Δ`, and the audit counts one account raised and two kept.
+  The `B + Δ` account can rotate again up to `B + 3 + Δ`, and is then refused with
+  `409 generation_limit`. A behind alert with a report of `B + 1`, while an account is at
+  `B + Δ`, names `--to B + Δ + 1`, and running it leaves every account at `B + Δ + 1`. The
+  next restore from the floor file then completes with `N = C + 1`, above every account,
+  spending exactly `Δ + 1`, and a device holding each account's old generation opens.
+  Mutation: setting every account to `n` lowers the `B + 5` and `B + Δ` accounts, and the test
+  fails.
 - `TestGenerationReserveArithmetic`: the constants are `A = 67,108,864`,
   `H = 1,073,742,848` and `MAX − H = 9,007,198,180,998,143`. From a floor of `MAX − H`, the
   restore computation of §7.2 admits exactly 1,024 successive restores (the last sets the
@@ -2573,11 +2694,15 @@ numbers Q1 to Q9 stay, because the sections above cite them.
   Metrics carry no per-account label. The admin view shows per-account bytes, logs kept, pin
   age and rate status, never contents. A device's reported generation floor feeds only an
   instance-wide count and alert.
-- **Cancellation-reserve claims** (KyIdentity #475) are never refused by the org budget, the
-  instance budget or the byte rate (§8.3, §8.7). Only the per-account tier ceilings bound
-  them, at about 8.02 MiB per account past the limit, at peak. KyIdentity cannot decrypt an
-  entry, so a device holding the record key can put any validly sealed content under either
-  tier. KyDrive's floor rules (kydrive-server #315) are the compensating control: they refuse
+- **Cancellation-reserve claims** (KyIdentity #475) bypass the org budget, the instance budget
+  and the byte rate only for their bytes above 512 MiB, at most `X` (about 8.02 MiB) per
+  account, and only the per-account tier ceilings bound those bytes (§8.2, §8.3, §8.7). Below
+  512 MiB a claim is charged and refused like any append. The bytes above are covered in
+  advance: an account's `X` is committed in the org's and the instance's budgets when it
+  reaches 512 MiB, and no budget can be set below what is committed. So the server, not the
+  client, keeps claims from taking capacity that other accounts rely on. KyIdentity cannot
+  decrypt an entry, so a device holding the record key can put any validly sealed content
+  under either tier, within those bounds. KyDrive's floor rules (kydrive-server #315) refuse
   any later entry that drops earlier evidence or clears or moves a hold, so devices that
   follow the protocol fail closed.
 - **The generation** is KyIdentity's own control against replayed writes. It gives devices
@@ -2587,7 +2712,8 @@ numbers Q1 to Q9 stay, because the sections above cite them.
   An `initial` record, or an `initial` file that names another instance, never stands in for
   the file. A
   wrong floor makes devices refuse, never accept; the raise command repairs it, one bounded
-  advance at a time, and always leaves the reserve of 1,024 restores.
+  advance at a time. It never lowers an account's generation, and always leaves the reserve
+  of 1,024 restores.
 - **Backup destinations** (the local directory, S3, the app key) hold chunks sealed to the
   suite recovery key. They can delete or hide chunks, which the drill and `restore` detect;
   they cannot read, forge or substitute them, because each chunk's digest is inside the
