@@ -10,9 +10,9 @@ import "database/sql"
 // refresh off until an administrator turns it on in the app's sign-in policy.
 var hostedRefreshClients = map[string]bool{"kyvault": true, "kydrive": true}
 
-// migrateHostedKyDriveRefresh (schema version 53) gives an existing hosted install's
-// confidential kydrive client the refresh policy CreateOAuthClient gives a new one, as
-// version 44 did for kyvault. It changes only a kydrive app whose refresh is off, so a
+// migrateHostedKyDriveRefresh (schema version 54; version 53 is #470's storage_fence)
+// gives an existing hosted install's confidential kydrive client the refresh policy
+// CreateOAuthClient gives a new one, as version 44 did for kyvault. It changes only a kydrive app whose refresh is off, so a
 // policy an administrator already set is kept, and a public kydrive client (which cannot
 // hold refresh tokens) is left alone. The policy edit bumps auth_revision and drops
 // KyDrive's unredeemed codes, as version 44 does. Single-tenant databases are untouched.

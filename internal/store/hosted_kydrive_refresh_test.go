@@ -22,7 +22,7 @@ func refreshPolicyOf(t *testing.T, s *Store, clientID string) (idle, lifetime in
 	return p.RefreshIdle, p.RefreshLifetime, b.AuthRevision
 }
 
-// Schema version 53 gives an existing hosted install's confidential kydrive client the
+// Schema version 54 gives an existing hosted install's confidential kydrive client the
 // hosted refresh policy, as version 44 did for kyvault, and touches nothing else.
 func TestHostedKyDriveRefreshMigration(t *testing.T) {
 	t.Parallel()
