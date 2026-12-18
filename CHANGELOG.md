@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A smaller storage grant no longer frees its bytes before the old grant expires (schema version 53).** When an app's report to `POST /api/suite/storage` lowers its ceiling (a smaller fair share, a release, usage that dropped), the app can still write against the ceiling it held until it applies the answer. KyIdentity now keeps that earlier ceiling reserved for it, and out of every other app's grant, for `ttl_seconds` plus 60 s after the report, so the grants apps can use at once never pass the pool or the grant cap. The answer still carries the new ceiling, and adds `"shrunk": true` and `"previous_ceiling_bytes"` while the old one is reserved; apps that ignore unknown fields need no change.
 - **KyDrive's seen-heads record lives in KyIdentity (vault rollback protection, row 4; schema version 51).** These routes take a KyDrive access token plus a device-key request signature:
   - `GET /api/v1/drive/seen-heads?log=&after=` reads 64 entries a page.
   - `PUT /api/v1/drive/seen-heads` is an exact `If-Match` append and returns a KyDrive vault receipt.

@@ -1364,17 +1364,34 @@ and `no-store`, as `/api/suite/orgs`. The app is the caller's `app_registry` row
 - **Grant.** In the same write transaction (serialized for every reported org across all
   PostgreSQL replicas), for an accepted report:
   - `used` is the sum of every app's `used_bytes` for the org, this report included;
-    `held` is the sum of every *other* app's grant, `ceiling_bytes − used_bytes`. A grant
-    stays held after it expires, until that app's next report replaces it: an app may have
-    filled it before expiry without reporting yet, so releasing it on a clock would
-    under-count. No clock comparison happens in KyIdentity, so skew cannot matter;
+    `held` is the sum of every *other* app's reservation: `ceiling_bytes − used_bytes`, or
+    `fence_ceiling_bytes − used_bytes` while that app's shrink fence is live and larger
+    (below). A grant stays held after it expires, until that app's next report replaces it:
+    an app may have filled it before expiry without reporting yet, so releasing it on a
+    clock would under-count. The only clock comparison in KyIdentity is the fence's end,
+    and it can only hold bytes longer;
+  - **shrink fence** (amendment, 18 Dec 2026; schema version 53 `storage_fence`): a report
+    whose new ceiling is below the stored one does not free the difference at once. The
+    app may still write against its earlier ceiling until it applies the answer (the
+    answer can be lost or late), so the row keeps `fence_ceiling_bytes`, the largest
+    ceiling still live, and `fence_until = now + ttl_seconds + 60 s`. Every earlier grant
+    was sent before this report was processed and expires `ttl_seconds` after it was sent,
+    so by `fence_until` none is usable; the 60 s cover replica clock skew and an app clock
+    that steps back. A later ceiling at or above the fence ends it; a further shrink keeps
+    the larger fence and moves its end. The answer still carries the new, smaller
+    `ceiling_bytes`, plus `shrunk: true` and `previous_ceiling_bytes` while the fence is
+    live (additive fields; absent otherwise). So the grants usable at once, the old
+    unexpired ones included, never sum past the pool or the cap (`nextFence`,
+    `TestStorageShrinkKeepsTheOldGrantReserved`, `TestStorageOverShareShrinks`). With the
+    fence a starved app gets its share within two TTLs of a holder's renewal, not one;
   - `grant = max(0, min(want_bytes, pool − used − held, cap − held, cap / N))`, where
     `cap = min(pool / 8, 64 GiB)` bounds every grant an org holds at once and `N` is the
     number of apps enabled for the org that can report storage: enabled confidential
     clients, the ones this endpoint admits, counted the same way for an `all_apps` org. `cap / N` is each app's fair share (owner, 18 Dec
     2026): first-come apps could otherwise hold the whole cap and leave later ones a `0`
     grant on every renewal. Shares sum to at most `cap`, so once every holder has renewed
-    (one TTL) each enabled app finds at least its share free, pool room permitting;
+    (one TTL) and the shrink fences of those renewals have ended (one more TTL and 60 s)
+    each enabled app finds at least its share free, pool room permitting;
   - the grant is `0` when the org is not `active`, the app is not enabled for it, or the org
     is over its pool (S5);
   - the row stores `ceiling_bytes = used_bytes + grant`. The answer carries

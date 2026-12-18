@@ -20,38 +20,39 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT batch.ord, a.id, o.status, o.storage_bytes+o.storage_per_seat_bytes*o.max_seats,
  o.storage_over_since, (o.all_apps OR COALESCE(oa.enabled,FALSE)), `+enabledAppsSQL+`,
- COALESCE(own.used_bytes,0), COALESCE(own.seq,0), COALESCE(own.ceiling_bytes,0), other.used, other.held
+ COALESCE(own.used_bytes,0), COALESCE(own.seq,0), COALESCE(own.ceiling_bytes,0), COALESCE(own.fence_ceiling_bytes,0), COALESCE(own.fence_until,0), other.used, other.held
  FROM unnest(CAST(? AS text[])) WITH ORDINALITY AS batch(id,ord)
  JOIN orgs o ON o.id=batch.id
  JOIN app_registry a ON a.client_id=? AND a.id<>''
  LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=a.id
  LEFT JOIN org_storage own ON own.org_id=o.id AND own.app_id=a.id
  CROSS JOIN LATERAL (
-   SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT) AS used, CAST(COALESCE(SUM(ceiling_bytes-used_bytes),0) AS BIGINT) AS held
+   SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT) AS used, CAST(COALESCE(SUM(`+reservedCeilingSQL+`-used_bytes),0) AS BIGINT) AS held
    FROM org_storage WHERE org_id=o.id AND app_id<>a.id
  ) other
  WHERE o.kind='`+customerKind+`' AND o.status<>'deleted' AND `+suiteOrgVisiblePrefixSQL+`a.id)))
- ORDER BY batch.ord`, orgs, clientID)
+ ORDER BY batch.ord`, orgs, clientID, now.Unix())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var app string
 	var ids []string
-	var usedBytes, seqs, ceilings []int64
+	var usedBytes, seqs, ceilings, fenceCeilings, fenceUntils []int64
 	var flips []storageFlip
 	for rows.Next() {
 		var ord int
 		var status string
 		var pool, apps, used, seq, ceiling, otherUsed, held int64
+		var fence storageFence
 		var enabled bool
 		var overSince *int64
-		if err := rows.Scan(&ord, &app, &status, &pool, &overSince, &enabled, &apps, &used, &seq, &ceiling, &otherUsed, &held); err != nil {
+		if err := rows.Scan(&ord, &app, &status, &pool, &overSince, &enabled, &apps, &used, &seq, &ceiling, &fence.ceiling, &fence.until, &otherUsed, &held); err != nil {
 			return nil, err
 		}
 		r := reports[ord-1]
 		result := "ok"
-		advance := seq == 0 || r.Seq > seq
+		found, advance := seq != 0, seq == 0 || r.Seq > seq
 		if advance {
 			used, seq = r.UsedBytes, r.Seq
 		} else if r.Seq < seq || r.UsedBytes != used {
@@ -62,11 +63,16 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 		}
 		total := otherUsed + used
 		if advance {
-			ceiling = used
+			next := used
 			if status == "active" && enabled && total <= pool {
-				ceiling += grantBytes(r.WantBytes, pool, total, held, apps)
+				next += grantBytes(r.WantBytes, pool, total, held, apps)
 			}
+			if found {
+				fence = nextFence(ceiling, next, fence, now.Unix())
+			}
+			ceiling = next
 			ids, usedBytes, seqs, ceilings = append(ids, r.OrgID), append(usedBytes, used), append(seqs, seq), append(ceilings, ceiling)
+			fenceCeilings, fenceUntils = append(fenceCeilings, fence.ceiling), append(fenceUntils, fence.until)
 			if (total > pool) != (overSince != nil) {
 				action := "org.storage_within"
 				overSince = nil
@@ -78,7 +84,9 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 			}
 		}
 		out[ord-1].Result = result
-		out[ord-1].StorageGrant = &StorageGrant{Seq: seq, CeilingBytes: ceiling, TTLSeconds: StorageGrantTTL, PoolBytes: pool, OrgUsedBytes: total, OverSince: overSince}
+		g := &StorageGrant{Seq: seq, CeilingBytes: ceiling, TTLSeconds: StorageGrantTTL, PoolBytes: pool, OrgUsedBytes: total, OverSince: overSince}
+		g.fenced(fence, now.Unix())
+		out[ord-1].StorageGrant = g
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -86,10 +94,12 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 	if len(ids) == 0 {
 		return out, nil
 	}
-	q, err := tx.ExecContext(ctx, `INSERT INTO org_storage (org_id,app_id,used_bytes,seq,ceiling_bytes,reported_at)
- SELECT id,?,used,seq,ceiling,? FROM unnest(CAST(? AS text[]), CAST(? AS bigint[]), CAST(? AS bigint[]), CAST(? AS bigint[])) AS batch(id,used,seq,ceiling)
- ON CONFLICT (org_id,app_id) DO UPDATE SET used_bytes=excluded.used_bytes, seq=excluded.seq,
- ceiling_bytes=excluded.ceiling_bytes, reported_at=excluded.reported_at WHERE org_storage.seq<excluded.seq`, app, now.Unix(), ids, usedBytes, seqs, ceilings)
+	q, err := tx.ExecContext(ctx, `INSERT INTO org_storage (org_id,app_id,used_bytes,seq,ceiling_bytes,fence_ceiling_bytes,fence_until,reported_at)
+ SELECT id,?,used,seq,ceiling,fence_ceiling,fence_until,? FROM unnest(CAST(? AS text[]), CAST(? AS bigint[]), CAST(? AS bigint[]), CAST(? AS bigint[]), CAST(? AS bigint[]), CAST(? AS bigint[]))
+ AS batch(id,used,seq,ceiling,fence_ceiling,fence_until)
+ ON CONFLICT (org_id,app_id) DO UPDATE SET used_bytes=excluded.used_bytes, seq=excluded.seq, ceiling_bytes=excluded.ceiling_bytes,
+ fence_ceiling_bytes=excluded.fence_ceiling_bytes, fence_until=excluded.fence_until, reported_at=excluded.reported_at WHERE org_storage.seq<excluded.seq`,
+		app, now.Unix(), ids, usedBytes, seqs, ceilings, fenceCeilings, fenceUntils)
 	if err != nil {
 		return nil, err
 	}

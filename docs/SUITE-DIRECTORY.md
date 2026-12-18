@@ -534,6 +534,14 @@ client, never a body field.
              {"org_id": "…", "result": "unknown_org"}]}
 ```
 
+A report that lowered the ceiling (see Safe shrink) answers, until the old grant has expired:
+
+```json
+{"org_id": "…", "result": "ok", "seq": 18, "ceiling_bytes": 1207959552, "ttl_seconds": 900,
+ "pool_bytes": 21474836480, "org_used_bytes": 5368709120, "over_since": null,
+ "shrunk": true, "previous_ceiling_bytes": 1342177280}
+```
+
 - 1 to 500 reports, body at most 64 KiB, every field required (`null` refused), no other fields. `org_id` is a lowercase UUID, at
   most once per request; `used_bytes` and `want_bytes` 0 to 2^53; `seq` 1 to 2^63−1.
   Anything else is `400 {"error":"invalid_request"}` and nothing is applied.
@@ -550,9 +558,21 @@ client, never a body field.
   and the app's fair share of that cap, `limit / N`, where `N` is the number of apps enabled
   for the organisation that can report storage (enabled confidential clients; disabled and
   public clients are not counted). An app that held more than its share gets a smaller grant at its
-  next report, so within one `ttl_seconds` every enabled app can get its share. It is `0` while the organisation is
+  next report, so within one `ttl_seconds` every enabled app can get its share (two at
+  most, with the reservation below). It is `0` while the organisation is
   not `active`, the app is turned off for it (its bytes still count), or its usage is over
   the pool. A grant stays reserved until the app's next report replaces it, expired or not.
+- **Safe shrink.** When a report lowers the app's ceiling, for any reason (a smaller share,
+  a release, a grant of `0`, usage that dropped), the answer carries the new, smaller
+  `ceiling_bytes` and the app must use it from then on. Until it applies that answer it may
+  still be writing against its previous ceiling, so KyIdentity keeps the largest earlier
+  ceiling reserved for it, and counts it against every other app's grant, until
+  `ttl_seconds` plus 60 s after the report that lowered it: every earlier grant was sent
+  before that report arrived, so it has expired by then. While that reservation lasts,
+  every answer for the app (a replay or `stale` too) adds `"shrunk": true` and
+  `"previous_ceiling_bytes"`, the reserved ceiling; both are absent otherwise. A report
+  whose ceiling reaches the reserved one ends the reservation. Other apps get the bytes
+  only on a report after it ends.
 - The grant expires `ttl_seconds` after the app **sent** the request, by the app's clock.
   Allow a write that adds `n` bytes only when committed usage plus `n` is at most
   `ceiling_bytes` and the grant has not expired, checked inside the write's own transaction.
