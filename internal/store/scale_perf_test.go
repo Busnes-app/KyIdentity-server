@@ -1546,3 +1546,292 @@ func TestPostgresOnlineIndexBuildDoesNotPinAtomicPool(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 }
+
+// TestPostgresReplicaBStartsPromptlyWhileReplicaABuildsOnlineIndexes proves that a replica
+// actively building online indexes (holding s.onlineIndexKey on its dedicated connection
+// behind a table lock on sessions) NEVER blocks another replica from starting up on the
+// same PostgreSQL schema and serving auth/session queries:
+//  1. Replica A's background online index build holds s.onlineIndexKey (never s.migrationKey)
+//     while blocked on sessions;
+//  2. Replica B calls openPostgres against the exact same schema and starts well under 2s
+//     (zero stall on s.migrationKey or s.onlineIndexKey, even with a 5s startupBudget) and
+//     immediately serves auth/session queries;
+//  3. Releasing the blocker allows all 11 online indexes to finish (indisvalid = true) and
+//     both replicas close cleanly under -race.
+func TestPostgresReplicaBStartsPromptlyWhileReplicaABuildsOnlineIndexes(t *testing.T) {
+	requirePostgres(t)
+
+	prevLockTimeout := pgOnlineIndexLockTimeout
+	prevMaxAttempts := pgOnlineIndexMaxAttempts
+	prevRetryBackoff := pgOnlineIndexRetryBackoff
+	prevStartupBudget := pgOnlineIndexStartupBudget
+	prevBgInitial := pgOnlineIndexBgInitialBackoff
+	prevBgMax := pgOnlineIndexBgMaxBackoff
+	pgOnlineIndexLockTimeout = "10s"
+	pgOnlineIndexMaxAttempts = 2
+	pgOnlineIndexRetryBackoff = 20 * time.Millisecond
+	pgOnlineIndexStartupBudget = 200 * time.Millisecond
+	pgOnlineIndexBgInitialBackoff = 40 * time.Millisecond
+	pgOnlineIndexBgMaxBackoff = 80 * time.Millisecond
+	t.Cleanup(func() {
+		pgOnlineIndexLockTimeout = prevLockTimeout
+		pgOnlineIndexMaxAttempts = prevMaxAttempts
+		pgOnlineIndexRetryBackoff = prevRetryBackoff
+		pgOnlineIndexStartupBudget = prevStartupBudget
+		pgOnlineIndexBgInitialBackoff = prevBgInitial
+		pgOnlineIndexBgMaxBackoff = prevBgMax
+	})
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "replica-b-online-idx.db")
+	schema, note, err := testSchema(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBase := testDatabaseURL()
+	if err := createTestSchema(rawBase, schema, note); err != nil {
+		t.Fatal(err)
+	}
+
+	withAppName := func(base, app string) string {
+		u, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("application_name", app)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+
+	searchPath := schema + ",public"
+	pools := config.PostgresPoolConfig{MaxOpen: 4}
+
+	// Seed the schema with a user and active session before dropping all 11 online indexes.
+	sInit, err := openPostgres(withAppName(rawBase, schema+"_init"), searchPath, true, false, false, pools)
+	if err != nil {
+		t.Fatalf("init store: %v", err)
+	}
+	if sInit.onlineIndexKey == sInit.migrationKey || sInit.onlineIndexKey == sInit.writerKey {
+		_ = sInit.Close()
+		t.Fatalf("onlineIndexKey (%d) must be distinct from migrationKey (%d) and writerKey (%d)",
+			sInit.onlineIndexKey, sInit.migrationKey, sInit.writerKey)
+	}
+	if defaultWriter, defaultMigration := pgdialect.LockKeys(""); postgresAdvisoryKey(":online_indexes") == defaultMigration || postgresAdvisoryKey(":online_indexes") == defaultWriter {
+		_ = sInit.Close()
+		t.Fatalf("default schema onlineIndexKey collided with writer/migration keys")
+	}
+
+	u := &User{
+		ID:           uuid.NewString(),
+		Username:     "rolling-upgrade-user",
+		DisplayName:  "Rolling Upgrade User",
+		Email:        "rolling-upgrade@example.com",
+		PasswordHash: "hash",
+		Role:         "user",
+		Status:       "active",
+	}
+	if err := sInit.DefaultOrg().CreateUser(u); err != nil {
+		_ = sInit.Close()
+		t.Fatalf("create user: %v", err)
+	}
+	now := time.Now().UTC()
+	const seedTokenHash = "rolling-upgrade-sess-token-hash"
+	if _, err := sInit.db.Exec(`INSERT INTO sessions (id, user_id, session_token_hash, ip_address, user_agent, expires_at, primary_authenticated_at) VALUES (?, ?, ?, '', '', ?, ?)`,
+		"rolling-upgrade-sess", u.ID, seedTokenHash, now.Add(time.Hour), now); err != nil {
+		_ = sInit.Close()
+		t.Fatalf("seed session: %v", err)
+	}
+	if err := sInit.Close(); err != nil {
+		t.Fatalf("close init store: %v", err)
+	}
+
+	rawURL := withSearchPath(withAppName(rawBase, schema+"_observer"), searchPath)
+	rawConn, err := pgdialect.NewUnlockedConnector(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB := sql.OpenDB(rawConn)
+	rawDB.SetMaxOpenConns(4)
+	defer rawDB.Close()
+
+	for _, idx := range pgOnlineIndexes {
+		if _, err := rawDB.ExecContext(ctx, `DROP INDEX IF EXISTS "`+idx.name+`"`); err != nil {
+			t.Fatalf("drop %s: %v", idx.name, err)
+		}
+	}
+
+	// 1. Hold SHARE UPDATE EXCLUSIVE on sessions so Replica A's background online index
+	// build holds s.onlineIndexKey mid-build on its dedicated connection.
+	blockerTx, err := rawDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin blocker tx: %v", err)
+	}
+	blockerReleased := false
+	defer func() {
+		if !blockerReleased {
+			_ = blockerTx.Rollback()
+		}
+	}()
+	if _, err := blockerTx.ExecContext(ctx, `LOCK TABLE sessions IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock sessions: %v", err)
+	}
+
+	replicaAApp := schema + "_replica_a"
+	replicaA, err := openPostgres(withAppName(rawBase, replicaAApp), searchPath, true, false, false, pools)
+	if err != nil {
+		t.Fatalf("open Replica A: %v", err)
+	}
+	replicaAClosed := false
+	defer func() {
+		if !replicaAClosed {
+			_ = replicaA.Close()
+		}
+	}()
+
+	activeBlockedDDL := func(appName string) (int, error) {
+		var n int
+		err := rawDB.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+ WHERE application_name = ? AND backend_type = 'client backend'
+   AND state = 'active' AND wait_event_type = 'Lock'
+   AND query ILIKE '%CREATE INDEX CONCURRENTLY%idx_sessions_expires_at%'`, appName).Scan(&n)
+		return n, err
+	}
+	advisoryLockHeld := func(appName string, key int64) (bool, error) {
+		var held bool
+		err := rawDB.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM pg_locks l
+ JOIN pg_stat_activity a ON a.pid = l.pid
+ WHERE a.application_name = ? AND l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
+   AND ((l.classid::bigint << 32) | l.objid::bigint) = ?
+)`, appName, key).Scan(&held)
+		return held, err
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n, err := activeBlockedDDL(replicaAApp)
+		if err != nil {
+			t.Fatalf("query pg_stat_activity for Replica A blocked DDL: %v", err)
+		}
+		heldOnline, err := advisoryLockHeld(replicaAApp, replicaA.onlineIndexKey)
+		if err != nil {
+			t.Fatalf("query pg_locks for onlineIndexKey: %v", err)
+		}
+		if n == 1 && heldOnline {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Replica A background DDL did not reach blocked Lock wait holding onlineIndexKey in time (ddl=%d heldOnline=%v)", n, heldOnline)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Confirm Replica A does NOT hold s.migrationKey while building online indexes.
+	heldMigration, err := advisoryLockHeld(replicaAApp, replicaA.migrationKey)
+	if err != nil {
+		t.Fatalf("query pg_locks for migrationKey: %v", err)
+	}
+	if heldMigration {
+		t.Fatalf("Replica A must not hold migrationKey (%d) while building online indexes", replicaA.migrationKey)
+	}
+
+	// 2. Give Replica B a large startupBudget (5s) so any stall on s.migrationKey or
+	// s.onlineIndexKey would blow past the 2s assertion, then open Replica B against the
+	// exact same PostgreSQL schema.
+	pgOnlineIndexStartupBudget = 5 * time.Second
+	replicaBApp := schema + "_replica_b"
+	startB := time.Now()
+	replicaB, err := openPostgres(withAppName(rawBase, replicaBApp), searchPath, true, false, false, pools)
+	openElapsed := time.Since(startB)
+	if err != nil {
+		t.Fatalf("open Replica B while Replica A builds online indexes: %v", err)
+	}
+	replicaBClosed := false
+	defer func() {
+		if !replicaBClosed {
+			_ = replicaB.Close()
+		}
+	}()
+
+	// 3. Assert Replica B starts and serves auth/session queries promptly (< 2s total).
+	if openElapsed >= 2*time.Second {
+		t.Fatalf("Replica B openPostgres took %s while Replica A held onlineIndexKey, want < 2s", openElapsed)
+	}
+	queryStart := time.Now()
+	sess, err := replicaB.GetSessionByTokenHash(seedTokenHash, time.Hour)
+	if err != nil || sess == nil || sess.UserID != u.ID {
+		t.Fatalf("Replica B GetSessionByTokenHash: sess=%+v err=%v", sess, err)
+	}
+	gotUser, err := replicaB.DefaultOrg().GetUserByID(u.ID)
+	if err != nil || gotUser == nil || gotUser.ID != u.ID {
+		t.Fatalf("Replica B GetUserByID: user=%+v err=%v", gotUser, err)
+	}
+	if ok, err := replicaB.AllowRate("replica-b-login:198.51.100.7", 5, 1, now.Add(time.Second), true); err != nil || !ok {
+		t.Fatalf("Replica B AllowRate: ok=%v err=%v", ok, err)
+	}
+	if qd := time.Since(queryStart); qd >= 2*time.Second {
+		t.Fatalf("Replica B auth/session queries took %s while Replica A held onlineIndexKey, want < 2s", qd)
+	}
+	if total := time.Since(startB); total >= 2*time.Second {
+		t.Fatalf("Replica B startup + auth/session queries took %s, want < 2s", total)
+	}
+
+	// Confirm Replica A is still actively blocked mid-build when Replica B finished starting.
+	if n, err := activeBlockedDDL(replicaAApp); err != nil || n != 1 {
+		t.Fatalf("expected Replica A background DDL to remain blocked while Replica B started, got count=%d err=%v", n, err)
+	}
+
+	// 4. Release the blocking lock and verify all 11 online indexes finish (indisvalid = true)
+	// and both replicas close cleanly under -race.
+	if err := blockerTx.Rollback(); err != nil {
+		t.Fatalf("release blocker tx: %v", err)
+	}
+	blockerReleased = true
+
+	checkConn, err := rawDB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkConn.Close()
+
+	validDeadline := time.Now().Add(10 * time.Second)
+	for {
+		validMap, err := pgIndexValidityMap(ctx, checkConn)
+		if err != nil {
+			t.Fatalf("pgIndexValidityMap: %v", err)
+		}
+		allValid := true
+		for _, idx := range pgOnlineIndexes {
+			if !validMap[idx.name] {
+				allValid = false
+				break
+			}
+		}
+		if allValid {
+			break
+		}
+		if time.Now().After(validDeadline) {
+			t.Fatalf("online indexes did not all reach indisvalid = true after unblocking: %v", validMap)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	for _, rep := range []struct {
+		name string
+		s    *Store
+		done *bool
+	}{
+		{"Replica A", replicaA, &replicaAClosed},
+		{"Replica B", replicaB, &replicaBClosed},
+	} {
+		closeStart := time.Now()
+		if err := rep.s.Close(); err != nil {
+			t.Fatalf("%s Close: %v", rep.name, err)
+		}
+		*rep.done = true
+		if d := time.Since(closeStart); d > 5*time.Second {
+			t.Fatalf("%s Close took %s, want <= 5s", rep.name, d)
+		}
+	}
+}

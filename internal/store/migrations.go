@@ -229,6 +229,8 @@ func newPGOnlineIndexError(index, op string, err error) pgOnlineIndexError {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
 		code = pg.Code
+	} else if errors.Is(err, errOnlineIndexLockBusy) {
+		code = "lock_busy"
 	} else if errors.Is(err, context.DeadlineExceeded) {
 		code = "deadline_exceeded"
 	} else if errors.Is(err, context.Canceled) {
@@ -285,7 +287,11 @@ func logPostgresOnlineIndexWarning(phase string, err error, nextBackoff time.Dur
 		}
 		return
 	}
-	item := newPGOnlineIndexError("all", "prepare", err)
+	op := "prepare"
+	if errors.Is(err, errOnlineIndexLockBusy) {
+		op = "lock"
+	}
+	item := newPGOnlineIndexError("all", op, err)
 	code := item.pgCode
 	if code == "" {
 		code = "transient"
@@ -362,8 +368,9 @@ func pendingPostgresOnlineIndexes(ctx context.Context, q pgContextQuerier) ([]pg
 // pgOnlineIndexes outside any transaction using CREATE INDEX CONCURRENTLY. It runs a
 // fast catalog check on Store.rdb (zero extra connections on warm startups) and, when
 // any index is missing or INVALID, opens a dedicated standalone connection outside
-// Store.db / Store.rdb / Store.free to hold the migration advisory lock, drop any
-// INVALID index, and build concurrently with bounded lock_timeout and retry/backoff.
+// Store.db / Store.rdb / Store.free and takes a single-shot non-blocking advisory lock
+// on s.onlineIndexKey (distinct from s.migrationKey) to drop any INVALID index and build
+// concurrently with bounded lock_timeout and retry/backoff.
 func (s *Store) ensurePostgresOnlineIndexes() error {
 	return s.ensurePostgresOnlineIndexesWithConfig(context.Background(), currentPGOnlineIndexConfig())
 }
@@ -387,9 +394,9 @@ func (s *Store) ensurePostgresOnlineIndexesWithConfig(ctx context.Context, cfg p
 		return nil
 	}
 
-	return s.withPostgresDedicatedMigrationLock(ctx, func(ddlConn *sql.Conn) error {
-		// Re-check pending indexes under the migration advisory lock in case another
-		// replica finished building them while we waited for the lock.
+	return s.withPostgresDedicatedOnlineIndexLock(ctx, func(ddlConn *sql.Conn) error {
+		// Re-check pending indexes under the online-index advisory lock in case another
+		// replica finished building them before we acquired it.
 		pending, err := pendingPostgresOnlineIndexes(ctx, ddlConn)
 		if err != nil {
 			return err
@@ -737,13 +744,6 @@ func createPostgresSchemaTx(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, ?)`, m.version, m.name, time.Now().UTC()); err != nil {
 			return err
 		}
-	}
-	// Brand-new schemas have no concurrent readers/writers yet, so creating the scale
-	// indexes inside the same transaction avoids cross-schema CREATE INDEX CONCURRENTLY
-	// snapshot waits during parallel test setup and fresh installs. Live upgrades still
-	// build them non-transactionally via ensurePostgresOnlineIndexes.
-	if _, err := tx.Exec(scaleIndexesSQL); err != nil {
-		return fmt.Errorf("creating scale indexes: %w", err)
 	}
 	return nil
 }

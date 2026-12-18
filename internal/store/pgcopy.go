@@ -551,8 +551,18 @@ func importSQLite(rawURL, searchPath, srcPath string, opt ImportOptions) (res Im
 	if err != nil {
 		return res, err
 	}
-	if err := s.ensurePostgresOnlineIndexes(); err != nil {
-		return res, err
+	// Best-effort bounded online index build after importTx has committed. Never report a
+	// failure after data commit if a concurrent transaction hits lock_timeout or another
+	// replica holds s.onlineIndexKey; the next openPostgres finishes any deferred indexes.
+	onlineIndexCfg := currentPGOnlineIndexConfig()
+	idxCtx := context.Background()
+	var cancel context.CancelFunc
+	if onlineIndexCfg.startupBudget > 0 {
+		idxCtx, cancel = context.WithTimeout(idxCtx, onlineIndexCfg.startupBudget)
+		defer cancel()
+	}
+	if err := s.ensurePostgresOnlineIndexesWithConfig(idxCtx, onlineIndexCfg); err != nil {
+		logPostgresOnlineIndexWarning("import", err, 0)
 	}
 	return res, nil
 }

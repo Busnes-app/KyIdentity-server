@@ -33,10 +33,12 @@ type Store struct {
 	limitsSeed atomic.Pointer[SessionLimits]
 	limitsAt   atomic.Int64
 	// postgres is set on the shared Postgres backend (NewPostgres); migrationKey is its
-	// migration advisory lock.
-	postgres     bool
-	writerKey    int64
-	migrationKey int64
+	// schema migration advisory lock and onlineIndexKey is its separate advisory lock for
+	// non-transactional CONCURRENTLY index builds.
+	postgres       bool
+	writerKey      int64
+	migrationKey   int64
+	onlineIndexKey int64
 	// free is the Postgres pool without the writer lock (atomicDB); nil on SQLite.
 	free *sql.DB
 	// ddlConnector opens standalone single-use Postgres connections outside the
