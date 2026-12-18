@@ -141,9 +141,18 @@ func grantBytes(want, pool, used, held, apps int64) int64 {
 	return max(0, min(want, pool-used-held, limit-held, limit/max(apps, 1)))
 }
 
-// enabledAppsSQL counts the apps enabled for org o: the fair-share divisor.
-const enabledAppsSQL = `CASE WHEN o.all_apps THEN (SELECT COUNT(*) FROM app_registry r WHERE r.client_id IS NOT NULL)
- ELSE (SELECT COUNT(*) FROM org_apps e WHERE e.org_id=o.id AND e.enabled) END`
+// storageReporterSQL holds for an app_registry row r whose OAuth client POST
+// /api/suite/storage admits: an enabled confidential client (the check in
+// oauth.Engine.AuthenticateConfidentialClient). Disabled clients and public ones
+// (workstation and other browser apps) can never report, so they take no share.
+const storageReporterSQL = `EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=r.client_id AND c.enabled AND c.client_type='confidential')`
+
+// enabledAppsSQL counts the apps that can get a grant from org o: the fair-share
+// divisor. Both branches count the same kind of app, storage reporters, and differ only
+// in which are enabled for o: all of them for an all_apps org, else its enabled org_apps
+// rows. Every app that can get a grant is counted, so the shares sum to at most the cap.
+const enabledAppsSQL = `CASE WHEN o.all_apps THEN (SELECT COUNT(*) FROM app_registry r WHERE ` + storageReporterSQL + `)
+ ELSE (SELECT COUNT(*) FROM org_apps e JOIN app_registry r ON r.id=e.app_id WHERE e.org_id=o.id AND e.enabled AND ` + storageReporterSQL + `) END`
 
 // StorageReport is one app's usage of one org (POST /api/suite/storage).
 type StorageReport struct {

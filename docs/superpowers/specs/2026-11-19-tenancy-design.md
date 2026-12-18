@@ -1370,7 +1370,8 @@ and `no-store`, as `/api/suite/orgs`. The app is the caller's `app_registry` row
     under-count. No clock comparison happens in KyIdentity, so skew cannot matter;
   - `grant = max(0, min(want_bytes, pool − used − held, cap − held, cap / N))`, where
     `cap = min(pool / 8, 64 GiB)` bounds every grant an org holds at once and `N` is the
-    number of apps enabled for the org. `cap / N` is each app's fair share (owner, 18 Dec
+    number of apps enabled for the org that can report storage: enabled confidential
+    clients, the ones this endpoint admits, counted the same way for an `all_apps` org. `cap / N` is each app's fair share (owner, 18 Dec
     2026): first-come apps could otherwise hold the whole cap and leave later ones a `0`
     grant on every renewal. Shares sum to at most `cap`, so once every holder has renewed
     (one TTL) each enabled app finds at least its share free, pool room permitting;

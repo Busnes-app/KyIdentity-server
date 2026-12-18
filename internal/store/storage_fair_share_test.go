@@ -137,3 +137,84 @@ func TestStorageFairShareRace(t *testing.T) {
 		t.Fatalf("largest grant %d, share %d: %v", most, pool/8/6, err)
 	}
 }
+
+// oldEnabledAppsSQL is the divisor this PR first shipped: an all_apps org counted every
+// registered client, disabled and public ones included, so N was too big and every share
+// too small. TestStorageShareDivisor runs against it to prove it catches that.
+const oldEnabledAppsSQL = `CASE WHEN o.all_apps THEN (SELECT COUNT(*) FROM app_registry r WHERE r.client_id IS NOT NULL)
+ ELSE (SELECT COUNT(*) FROM org_apps e WHERE e.org_id=o.id AND e.enabled) END`
+
+// divisor is the fair-share N that query q gives org.
+func divisor(t *testing.T, s *Store, q string, org OrgID) int64 {
+	t.Helper()
+	var n int64
+	if err := s.db.QueryRow(`SELECT `+q+` FROM orgs o WHERE o.id=?`, org.id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// addNonReporters registers clients POST /api/suite/storage never admits: a disabled
+// confidential one and an enabled public one (a workstation or custom browser app). With
+// orgs, they are enabled for each of those orgs too.
+func addNonReporters(t *testing.T, s *Store, orgs ...OrgID) {
+	t.Helper()
+	for _, c := range []OAuthClient{
+		{ID: "custom-disabled", ClientType: "confidential", Enabled: false},
+		{ID: "workstation-app", ClientType: "public", Enabled: true},
+	} {
+		c.ClientName, c.RedirectURIsJSON, c.AllowedScopesJSON = c.ID, `["https://`+c.ID+`.test/cb"]`, `["openid"]`
+		if err := s.CreateOAuthClient(&c, nil); err != nil {
+			t.Fatal(err)
+		}
+		app, err := s.suiteAppID(c.ID)
+		if err != nil || app == "" {
+			t.Fatal(app, err)
+		}
+		for _, org := range orgs {
+			if err := EnableOrgAppForTest(s, org, app, `{}`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// The divisor counts only apps that can report storage, the same in both branches: a
+// disabled client and a public one leave N where it was, in an all_apps org and in an
+// org that enables them by name. The old query fails the same check.
+func TestStorageShareDivisor(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	pool := 16 * gib
+	named, _ := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: pool})
+	all, _ := poolFixtureApps(t, s, OrgLimits{MaxSeats: 1, StorageBytes: pool})
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id='`+all.id+`'`)
+	queries := map[string]string{"new": enabledAppsSQL, "old": oldEnabledAppsSQL}
+	before := map[string][2]int64{}
+	for name, q := range queries {
+		before[name] = [2]int64{divisor(t, s, q, named), divisor(t, s, q, all)}
+	}
+	if n := before["new"][0]; n != 2 {
+		t.Fatalf("named org N %d, want its 2 apps", n)
+	}
+	if n := before["new"][1]; n < 2 {
+		t.Fatalf("all_apps org N %d, want at least kydrive and kypost", n)
+	}
+	addNonReporters(t, s, named)
+	changed := func(q string, was [2]int64) bool {
+		return divisor(t, s, q, named) != was[0] || divisor(t, s, q, all) != was[1]
+	}
+	if changed(enabledAppsSQL, before["new"]) {
+		t.Fatalf("a disabled or public client changed N: named %d, all_apps %d, was %v",
+			divisor(t, s, enabledAppsSQL, named), divisor(t, s, enabledAppsSQL, all), before["new"])
+	}
+	if !changed(oldEnabledAppsSQL, before["old"]) {
+		t.Fatal("the old divisor passes: the check catches nothing")
+	}
+	// The grant an all_apps org gives is the cap over its reporters only.
+	n := before["new"][1]
+	if r := report(t, s, "kydrive", StorageReport{OrgID: all.id, Seq: 1, WantBytes: pool})[0]; r.Result != "ok" || r.CeilingBytes != pool/8/n {
+		t.Fatalf("all_apps grant %+v, want the cap %d over %d apps", r, pool/8, n)
+	}
+}
