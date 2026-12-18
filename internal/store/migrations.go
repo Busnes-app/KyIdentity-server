@@ -77,6 +77,7 @@ var migrations = []migration{
 	{version: 50, name: "keyring_kyt3", up: migrateKeyringKYT3, pgUp: migrateKeyringKYT3Postgres},
 	{version: 51, name: "seen_heads", up: migrateSeenHeads},
 	{version: 52, name: "scale_indexes_and_enrolled_factors", up: migrateScaleIndexes, pgUp: migrateScaleIndexesPostgres},
+	{version: 53, name: "hosted_kydrive_refresh", up: migrateHostedKyDriveRefresh},
 }
 
 const scaleIndexesSQL = `

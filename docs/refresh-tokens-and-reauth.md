@@ -52,14 +52,18 @@ of sender-constraining by client secret.
 |---|---|---|---|---|
 | Session absolute | 24h | 1h – 7d | 1h – 24h (1h export-only) | admin (global), `KYIDENTITY_SESSION_TTL` seeds it |
 | Session idle | 8h | 5m – 24h, ≤ absolute | 5m – 8h, ≤ absolute | admin (global), `KYIDENTITY_SESSION_IDLE_TTL` seeds it |
-| Refresh tokens for an app | off (`kyvault` on in hosted mode) | on only for confidential clients | on only for confidential clients | admin, per app |
-| Refresh idle | 1h when enabled (8h for hosted `kyvault`) | 5m – 24h, ≤ refresh lifetime | 5m – 8h, ≤ refresh lifetime | admin, per app |
+| Refresh tokens for an app | off (`kyvault` and `kydrive` on in hosted mode) | on only for confidential clients | on only for confidential clients | admin, per app |
+| Refresh idle | 1h when enabled (8h for hosted `kyvault` and `kydrive`) | 5m – 24h, ≤ refresh lifetime | 5m – 8h, ≤ refresh lifetime | admin, per app |
 | Refresh lifetime (absolute) | 24h when enabled | 15m – 7d | 15m – 24h | admin, per app |
 | Access token | 15m | fixed | 15m (fixed) | — |
 | App re-auth (`max_age` mode, factor age) | none (`reuse`) | existing policy bounds | existing policy bounds | admin, per app |
 
 Refresh is opt-in per app: an app that never asks for it, and existing installations,
-see no change. The global and per-app settings use the existing step-up, revision and
+see no change. The exceptions are hosted (multi-tenant) installs, where the confidential
+`kyvault` client (schema version 44) and `kydrive` client (schema version 53) start at
+8h idle / 24h absolute when their refresh is off. KyDrive needs it to keep reading the
+seen-heads record ([SEEN-HEADS.md](SEEN-HEADS.md)) after its first access token
+expires. A self-hosted KyDrive needs an administrator to turn refresh on for the app. The global and per-app settings use the existing step-up, revision and
 audit paths; any per-app change revokes that app's outstanding tokens, as policy edits
 already do.
 
@@ -108,6 +112,10 @@ step-up                       ^ new authorize max_age/acr_values -> new session 
   The old refresh token is spent, even if the response is lost; the app must store the
   new one before using it. A retried spent token is reuse and ends the family.
 - Errors are `invalid_grant` without saying which check failed; reasons go to audit.
+- There is no reuse grace window: a spent token presented again, even a second later by a
+  second replica of the same app, is reuse and revokes the family. An app that runs more
+  than one replica must serialize refreshes of one sign-in (a lock or a single owner per
+  session) and persist the rotated token before any other replica can read the old one.
 - `POST /oauth/revoke` accepts a refresh token (RFC 7009) and revokes its family.
 - Discovery adds `grant_types_supported`.
 - `offline_access` is not supported: these tokens are bound to the browser session.

@@ -2810,7 +2810,7 @@ func (s *Store) CreateOAuthClient(c *OAuthClient, audit *AuditEvent) error {
 		if _, err := tx.Exec(query, c.ID, c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.CreatedAt, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg); err != nil {
 			return err
 		}
-		if c.ID == "kyvault" && c.ClientType == "confidential" {
+		if hostedRefreshClients[c.ID] && c.ClientType == "confidential" {
 			multi, err := isMultiTenant(tx)
 			if err != nil {
 				return err
