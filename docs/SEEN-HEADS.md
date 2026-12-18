@@ -58,7 +58,7 @@ appends, pins, unlinks and rotation. The signed message is the domain and then t
 fields, joined by `|`:
 
 ```
-append|origin|sub|generation|log_index|sequence|previous (or -)|record
+append|origin|sub|generation|log_index|sequence|previous (or -)|record[|reserve]
 pin|origin|sub|generation|device|counter|log_index|sequence
 unlink|origin|sub|generation|device|counter
 rotate|origin|sub|generation|old key fingerprint|new key fingerprint
@@ -68,6 +68,8 @@ reset|origin|sub|new generation|new key fingerprint
 - `origin` is the issuer origin as above.
 - `sub` is the account's KyIdentity subject.
 - `generation` is the record key's generation, which GET returns as `record_key.generation`.
+- `reserve` is present only on an append that claims the cancellation reserve (see
+  Limits): the tier, `evidence` or `hold`. An ordinary append signs four fields.
 - A key fingerprint is the hex SHA-256 of the raw public key.
 
 How the record key is set and changed:
@@ -143,8 +145,11 @@ names the exact head, so it can't be replayed.
   - A compacted log answers `410 seen_heads_gap`, and a missing one `404 log_not_found`.
     A device with a pin refuses on either. A device with no pin restarts at the head's log.
 - **`PUT /api/v1/drive/seen-heads`** appends one entry.
-  - The body is `{log_index, link, sealed, signature, record_key?}`, with `If-Match: <head
-    hash>`. An empty record uses 64 zeros; a missing `If-Match` is `428`.
+  - The body is `{log_index, link, sealed, signature, record_key?, reserve?}`, with
+    `If-Match: <head hash>`. An empty record uses 64 zeros; a missing `If-Match` is `428`.
+  - `reserve` claims the cancellation reserve: `evidence` or `hold`, signed as the append's
+    fifth field. Any other value is `400 invalid_request`; a claim whose signature does not
+    cover the tier is `403 record_key_refused`.
   - `record` must be the hex SHA-256 of the decoded `sealed`.
   - The entry goes only at exactly `sequence = head + 1` with `previous = head` in the
     newest log, or at sequence 1 of the next log (log 0 first; a new log only, after a
@@ -178,9 +183,30 @@ names the exact head, so it can't be replayed.
 | Retained sealed bytes per account | 512 MiB |
 | Live device pins | 64 |
 | Device rows, including unlinked counters | 256 |
+| Cancellation reserve, past the retained bytes | 4 MiB (`evidence`), then 4 MiB + 16 KiB more (`hold`) |
 
-Hitting any of these limits returns `409 seen_heads_full`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. Rate limits apply per IP and
+Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. Rate limits apply per IP and
 per account.
+
+**The cancellation reserve.** When KyDrive cancels a write but its evidence append is
+refused as full, another device could accept the cancelled write once space is freed. So
+the device appends again claiming the reserve (`reserve` in the PUT body):
+
+- `evidence` is accepted while the retained bytes after the append and its compaction stay
+  within the limit plus 4 MiB (`SeenHeadsCancelReserve`).
+- `hold` is accepted within the limit plus 4 MiB plus `SeenHeadsHoldReserve`: two entries
+  of the largest sealed size (2 MiB) with 8 KiB each to spare. That is a rollover and the
+  next log's first entry. KyDrive claims it for one entry that holds every vault, after
+  which no cancellation needs space, so the hold always fits.
+- A claim raises only the stored-bytes limit. It still needs an exact `If-Match`, and
+  the entry size and log length limits still apply. The org and instance budgets of the
+  backup-stream design are not on this server yet. When they land, a claim must not be
+  refused by them.
+
+The record key signs the tier, so a bearer token alone cannot spend the reserve. Only the
+account's own devices can, and at most about 8.02 MiB (4 MiB + 2 × 2,056 KiB) past the
+limit per account. A KyIdentity without the reserve refuses the unknown field with `400`,
+and KyDrive keeps the vault held.
 
 ## Pins and compaction
 

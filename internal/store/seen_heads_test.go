@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,6 +104,12 @@ func (f seenFixture) appendN(logIndex int64, n int, now time.Time) {
 
 func (f seenFixture) appendOne(logIndex int64, signer, genesis []byte, now time.Time) (SeenHead, []byte, error) {
 	f.t.Helper()
+	return f.appendClaim(logIndex, SeenReserveNone, signer, genesis, now)
+}
+
+// appendClaim is appendOne claiming the reserve tier; each entry stores 8 sealed bytes.
+func (f seenFixture) appendClaim(logIndex int64, reserve SeenReserve, signer, genesis []byte, now time.Time) (SeenHead, []byte, error) {
+	f.t.Helper()
 	var head *SeenHead
 	if err := f.s.inTx(func(tx *sql.Tx) error {
 		var err error
@@ -119,7 +126,7 @@ func (f seenFixture) appendOne(logIndex int64, signer, genesis []byte, now time.
 		}
 	}
 	link.Record = digestHex([]byte(uuid.NewString()))
-	return f.org.SeenHeadsAppend(f.caller(), ifMatch, logIndex, link, "c2VhbGVk", genesis, signedBy(signer), noSign, now)
+	return f.org.SeenHeadsAppend(f.caller(), ifMatch, logIndex, link, "c2VhbGVk", reserve, genesis, signedBy(signer), noSign, now)
 }
 
 func (f seenFixture) pin(device string, counter, logIndex, seq int64, now time.Time) error {
@@ -342,13 +349,13 @@ func TestSeenHeadsAppendIsExact(t *testing.T) {
 	ok := signedBy(accountKey)
 	rec := func(s string) string { return digestHex([]byte(s)) }
 	first := SeenLink{Sequence: 1, Record: rec("1")}
-	if _, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 0, first, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsKey) {
+	if _, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 0, first, "eA==", SeenReserveNone, nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsKey) {
 		t.Fatalf("first append without a record key: %v", err)
 	}
-	if _, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 1, first, "eA==", accountKey, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+	if _, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 1, first, "eA==", SeenReserveNone, accountKey, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 		t.Fatalf("first log must be 0: %v", err)
 	}
-	head, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 0, first, "eA==", accountKey, ok, noSign, now)
+	head, _, err := f.org.SeenHeadsAppend(c, SeenHeadsZero, 0, first, "eA==", SeenReserveNone, accountKey, ok, noSign, now)
 	if err != nil || head.Log != first.Hash() || head.Hash != first.Hash() || head.Sequence != 1 {
 		t.Fatalf("first append: %+v, %v", head, err)
 	}
@@ -364,29 +371,29 @@ func TestSeenHeadsAppendIsExact(t *testing.T) {
 		"skipped log":      {first.Hash(), 2, SeenLink{Sequence: 1, Record: rec("2")}},
 		"new log not at 1": {first.Hash(), 1, second},
 	} {
-		if _, _, err := f.org.SeenHeadsAppend(c, tc.ifMatch, tc.log, tc.link, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		if _, _, err := f.org.SeenHeadsAppend(c, tc.ifMatch, tc.log, tc.link, "eA==", SeenReserveNone, nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 			t.Errorf("%s: %v, want a precondition failure", name, err)
 		}
 	}
-	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, SeenLink{Sequence: 2, Record: rec("2")}, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsInvalid) {
+	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, SeenLink{Sequence: 2, Record: rec("2")}, "eA==", SeenReserveNone, nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsInvalid) {
 		t.Fatalf("link without previous: %v", err)
 	}
-	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", nil, ok, noSign, now); err != nil {
+	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", SeenReserveNone, nil, ok, noSign, now); err != nil {
 		t.Fatal(err)
 	}
 	// Repeating the append (a lost response) is refused; the record already holds it.
-	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+	if _, _, err := f.org.SeenHeadsAppend(c, first.Hash(), 0, second, "eA==", SeenReserveNone, nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 		t.Fatalf("replayed append: %v", err)
 	}
 	newLog := SeenLink{Sequence: 1, Record: rec("3")}
-	if _, _, err := f.org.SeenHeadsAppend(c, second.Hash(), 1, newLog, "eA==", nil, ok, noSign, now); err != nil {
+	if _, _, err := f.org.SeenHeadsAppend(c, second.Hash(), 1, newLog, "eA==", SeenReserveNone, nil, ok, noSign, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 0, SeenLink{Sequence: 3, Previous: second.Hash(), Record: rec("4")}, "eA==", nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 0, SeenLink{Sequence: 3, Previous: second.Hash(), Record: rec("4")}, "eA==", SeenReserveNone, nil, ok, noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
 		t.Fatalf("append to an older log: %v", err)
 	}
 	failing := func(string, SeenLink) ([]byte, error) { return nil, errors.New("no key") }
-	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 1, SeenLink{Sequence: 2, Previous: newLog.Hash(), Record: rec("5")}, "eA==", nil, ok, failing, now); err == nil {
+	if _, _, err := f.org.SeenHeadsAppend(c, newLog.Hash(), 1, SeenLink{Sequence: 2, Previous: newLog.Hash(), Record: rec("5")}, "eA==", SeenReserveNone, nil, ok, failing, now); err == nil {
 		t.Fatal("append committed without a receipt")
 	}
 	page, err := f.org.SeenHeadsRead(c, 1, 0, now)
@@ -564,6 +571,107 @@ func TestSeenHeadsResetRecoversAFullRecord(t *testing.T) {
 	}
 	if f.entries(0) != 0 || f.entries(1) != 1 {
 		t.Fatalf("after recovery: log 0 has %d, log 1 has %d", f.entries(0), f.entries(1))
+	}
+}
+
+// The cancellation reserve: past the stored-bytes limit, an append claiming the evidence
+// tier may use SeenHeadsCancelReserve and one claiming the hold tier SeenHeadsHoldReserve
+// on top, and no more. A refused append commits nothing, and a claim still obeys If-Match.
+func TestSeenHeadsCancellationReserve(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	f.appendN(0, 1, now)
+	const entry = int64(len("c2VhbGVk"))
+	// retain sets the account's retained bytes before the next append.
+	retain := func(n int64) {
+		t.Helper()
+		if _, err := f.s.db.Exec(`UPDATE seen_head_logs SET stored_bytes=? WHERE user_id=? AND log_index=0`, n, f.user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type state struct {
+		head    SeenHead
+		entries int
+		stored  int64
+	}
+	snapshot := func() state {
+		t.Helper()
+		var st state
+		if err := f.s.inTx(func(tx *sql.Tx) error {
+			h, err := seenHeadTx(tx, f.user.ID)
+			if err != nil {
+				return err
+			}
+			st.head = *h
+			return tx.QueryRow(`SELECT COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, f.user.ID).Scan(&st.stored)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		st.entries = f.entries(0)
+		return st
+	}
+	refused := func(reserve SeenReserve, want error) {
+		t.Helper()
+		before := snapshot()
+		if _, _, err := f.appendClaim(0, reserve, accountKey, nil, now); !errors.Is(err, want) {
+			t.Fatalf("append claiming %q: %v, want %v", reserve, err, want)
+		}
+		if after := snapshot(); after != before {
+			t.Fatalf("a refused append claiming %q committed: %+v, was %+v", reserve, after, before)
+		}
+	}
+	accepted := func(reserve SeenReserve) {
+		t.Helper()
+		if _, _, err := f.appendClaim(0, reserve, accountKey, nil, now); err != nil {
+			t.Fatalf("append claiming %q: %v", reserve, err)
+		}
+	}
+
+	// At the limit, an ordinary append is full and the evidence tier takes it.
+	retain(SeenHeadsMaxStoredBytes)
+	refused(SeenReserveNone, ErrSeenHeadsFull)
+	accepted(SeenReserveEvidence)
+	// The evidence tier is accepted up to the limit plus 4 MiB exactly, and refused past it.
+	retain(SeenHeadsMaxStoredBytes + SeenHeadsCancelReserve - entry)
+	accepted(SeenReserveEvidence)
+	if got := snapshot().stored; got != SeenHeadsMaxStoredBytes+SeenHeadsCancelReserve {
+		t.Fatalf("retained %d after the last evidence append", got)
+	}
+	refused(SeenReserveEvidence, ErrSeenHeadsFull)
+	refused(SeenReserveNone, ErrSeenHeadsFull)
+	// The hold tier takes what the evidence tier refuses, up to the top of its own tier.
+	accepted(SeenReserveHold)
+	retain(SeenHeadsMaxStoredBytes + SeenHeadsCancelReserve + SeenHeadsHoldReserve - entry)
+	accepted(SeenReserveHold)
+	refused(SeenReserveHold, ErrSeenHeadsFull)
+	refused(SeenReserveEvidence, ErrSeenHeadsFull)
+	// The hold tier fits two entries of the largest sealed size.
+	if SeenHeadsHoldReserve < 2*SeenHeadsMaxSealed {
+		t.Fatalf("hold reserve %d does not fit two %d-byte entries", SeenHeadsHoldReserve, SeenHeadsMaxSealed)
+	}
+
+	// An unknown tier is invalid; a claim still needs the record key and an exact If-Match.
+	retain(SeenHeadsMaxStoredBytes)
+	refused("everything", ErrSeenHeadsInvalid)
+	before := snapshot()
+	if _, _, err := f.appendClaim(0, SeenReserveHold, thiefKey, nil, now); !errors.Is(err, ErrSeenHeadsKey) {
+		t.Fatalf("hold claim signed by another key: %v", err)
+	}
+	stale := SeenLink{Sequence: before.head.Sequence + 1, Previous: before.head.Hash, Record: digestHex([]byte("stale"))}
+	if _, _, err := f.org.SeenHeadsAppend(f.caller(), SeenHeadsZero, 0, stale, "c2VhbGVk", SeenReserveHold, nil, signedBy(accountKey), noSign, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		t.Fatalf("hold claim with a stale If-Match: %v", err)
+	}
+	big := strings.Repeat("A", SeenHeadsMaxSealed+4)
+	if _, _, err := f.org.SeenHeadsAppend(f.caller(), before.head.Hash, 0, stale, big, SeenReserveHold, nil, signedBy(accountKey), noSign, now); !errors.Is(err, ErrSeenHeadsInvalid) {
+		t.Fatalf("hold claim past the entry size: %v", err)
+	}
+	long := SeenLink{Sequence: SeenHeadsMaxLogEntries + 1, Previous: before.head.Hash, Record: digestHex([]byte("long"))}
+	if _, _, err := f.org.SeenHeadsAppend(f.caller(), before.head.Hash, 0, long, "c2VhbGVk", SeenReserveHold, nil, signedBy(accountKey), noSign, now); !errors.Is(err, ErrSeenHeadsInvalid) {
+		t.Fatalf("hold claim past the log length: %v", err)
+	}
+	if after := snapshot(); after != before {
+		t.Fatalf("a refused claim committed: %+v, was %+v", after, before)
 	}
 }
 
