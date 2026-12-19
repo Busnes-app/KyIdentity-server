@@ -3,7 +3,8 @@
 Date: 2026-12-19. Author: design sub-agent for coordinator **arrowgrass**.
 Revision: **4**. It answers the Daybreak council's round 1 review (Appendix A), round 2
 review (Appendix B) and round 3 review (Appendix C).
-Status: **design only.** No product behaviour ships in this PR.
+Status: **accepted — build next.** The owner decided Q1–Q11 on 19 Dec 2026, as relayed by
+coordinator arrowgrass (§10). No product behaviour ships in this PR.
 Base: KyIdentity `origin/master` at `eeb87fe9`.
 
 ## 0. Decision and scope
@@ -403,7 +404,9 @@ address inside owner org X's range:
   empties. A visitor from another org on X's office network then gets a wrong-password
   failure instead of a real sign-in, while X's org bucket has tokens. Their password is never
   evaluated and nothing locks. They should sign in over mobile data. This is the price of
-  strict indistinguishability (§7.3, Q11).
+  strict indistinguishability, which the owner accepted (Q11). After repeated failed
+  sign-ins, the sign-in screen suggests trying another network. The copy is shown to every
+  user, so it reveals nothing.
 
 **Draining the org bucket.** An insider can send names that land on X's org bucket, and
 random names take the fake path, so they can drain it. Strict indistinguishability rules
@@ -464,11 +467,11 @@ per-address service**:
 The fake path stops, and further requests get `429`. Drain can therefore cost an office its
 uplift, but never service below today's.
 
-### 3.4 MFA, push and passkey: no exemption (default)
+### 3.4 MFA, push and passkey: no exemption; Tier 1 per-account re-keying
 
-These follow §4.3. In the shipped default, none of them is matched. They keep today's
-per-address buckets and rates, with no org extension. Section 4.6 sets out the optional
-Tier 1 proposal (Q10), which never keys on a body field.
+These follow §4.3. None of them gets an org exemption that raises any rate. The owner
+approved Tier 1 for launch (Q10). It re-keys their shared buckets per server-verified
+account at today's rates, as set out in §4.6, and never keys on a body field.
 
 ### 3.5 Abuse summary
 
@@ -617,7 +620,7 @@ by this spec. Revision 1's Q5 is withdrawn (Appendix A, finding 6).
 
 That is too slow for TOTP and passkey offices, and every hosted plan requires two-step. So:
 
-**Tier 1 proposal (recommended to the owner as Q10, not part of the default).** Re-key the
+**Tier 1 (owner decision Q10, 19 Dec 2026: approved, ships before launch).** Re-key the
 shared buckets **per account**, at today's rates, so colleagues stop sharing one address
 bucket. No per-account rate is ever raised:
 
@@ -886,8 +889,8 @@ Each shared limit, and how it holds under concurrent replicas:
 3. **Insiders can lock colleagues out at the office address.** Pre-existing.
 4. **Unlistable carrier pools and VPN exits** can pass if three members share one on two
    days.
-5. **TOTP, push and passkey offices stay slow** (16 to 21 minutes for 200 at once) unless
-   Q10 is approved.
+5. **TOTP, push and passkey offices are slow until Tier 1 ships:** 16 to 21 minutes for
+   200 at once. Tier 1 is approved (Q10) and is a launch requirement.
 6. **Removal propagates in up to 15 s.**
 7. **The raw rate-limit and lockout keys** (issue #477), a pre-existing launch issue.
 8. **Org Admin is not built yet** (Q2).
@@ -994,7 +997,7 @@ row and evaluates no record.
 - **Control** without the range: reproduces §0.1.
 - **TOTP, push and passkey variants in the default:** they reproduce §0.1's 950 s and
   1,283 s, proving MFA and passkey are unchanged.
-- **Tier 1 variants** (behind Q10): 0 s, and per-account TOTP and passkey failure rates
+- **Tier 1 variants** (Q10): 0 s, and per-account TOTP and passkey failure rates
   equal today's per-address rates.
 - **Tier 1 aggregate bound:**
   - with the work bucket exhausted, 4,096 distinct /64s in one /48 each send garbage
@@ -1058,6 +1061,8 @@ line or org-path `rate_limits` key. Extend `TestLogPrivacyASTGuard` to the new h
 **Web:**
 
 - Vitest for the page: attestation, evidence progress, refusal copy and stale warning.
+- Vitest for the sign-in screen: after repeated failed sign-ins it suggests trying another
+  network, for every account (Q11).
 - An e2e step for add, confirm, evidence and verified.
 
 ## 9. Rollout
@@ -1068,24 +1073,27 @@ line or org-path `rate_limits` key. Extend `TestLogPrivacyASTGuard` to the new h
    AGENTS.md office-networks paragraph, `docs/RUNNING.md` and the ky-server-base parity
    note.
 4. The UI and notifications. Enable per cell.
-5. Tier 1, only if Q10 is approved, as its own PR with its own tests.
+5. Tier 1 (approved, Q10), as its own PR with its own tests. **It must ship before
+   launch.**
 6. Rollback is the kill switch.
 
-## 10. Open questions for the owner
+## 10. Owner decisions
 
-| # | Question | Recommendation |
+The owner decided every question on **19 Dec 2026**, relayed by coordinator arrowgrass.
+
+| # | Question | Owner decision (19 Dec 2026) |
 |---|---|---|
 | Q1 | Which plans get office networks? | **Business only.** A household /32 is closest to personal data. |
-| Q2 | Org Admin is design-only. If it slips past launch, how do customers get ranges? | **The §2.5 interim path:** holder authorization, two staff administrators, holder confirmation from inside, member evidence, full audit. Retired when Org Admin ships. |
-| Q3 | Allow overlap between orgs? | **No (revised).** With C-silent matching, overlap would make the owner org ambiguous and bring back a membership oracle between co-located orgs. The cap is not a privacy control. Overlaps are refused generically and the platform is alerted. Disputes go to support. |
+| Q2 | Org Admin is design-only. If it slips past launch, how do customers get ranges? | **The §2.5 interim staff path, as revised:** holder authorization, two staff administrators, holder confirmation from inside, member evidence, full audit. Retired when Org Admin ships. |
+| Q3 | Allow overlap between orgs? | **No overlap.** With C-silent matching, overlap would make the owner org ambiguous and bring back a membership oracle between co-located orgs. Overlaps are refused generically and the platform is alerted. Disputes go to support. |
 | Q4 | Should the platform's install-wide list keep exempting any account in multi-tenant mode? | **Restrict it to `staff`/`default` org accounts in multi-tenant mode**, in its own PR, after checking support workflows. Single-tenant is unchanged. |
-| Q5 | *(Withdrawn: restoring `login_account` for the platform list is out of scope.)* | none |
-| Q6 | Default `clamp(1.5 × seats, 25, 300)` and a platform ceiling of **500** (revised from 1,000), with per-org ≤ 1/8 of `org_all`? | **Yes**, with the §4.2 rationale. The ceiling is `org_all` / 8 and `org_all` is half the measured cell capacity, confirmed before the feature is enabled. |
-| Q7 | Deny-list source and staleness. *Owner chose keep-last-good, as relayed by the coordinator.* | **Runtime refresh** of the published lists, seeded by a vendored snapshot. Declarations and verifications are blocked until a fetch ≤ 24 h old succeeds. Verified ranges **keep matching on the last-known-good list**, with an alert at 3 days. The alternative is a hard 7-day cutoff (§1.3). Revisit ASN data after launch. |
+| Q5 | Restore `login_account` for the platform list | **Withdrawn.** Out of scope for this spec. |
+| Q6 | Default `clamp(1.5 × seats, 25, 300)` and a platform ceiling of **500**, with per-org ≤ 1/8 of `org_all`? | **Accepted**, with the §4.2 rationale. The ceiling is `org_all` / 8 and `org_all` is half the measured cell capacity, confirmed before the feature is enabled. |
+| Q7 | Deny-list source and staleness | **Keep the last good list.** Runtime refresh of the published lists, seeded by a vendored snapshot. Declarations and verifications are blocked until a fetch ≤ 24 h old succeeds. Verified ranges keep matching on the last-known-good list, with an alert at 3 days. The exposure window is residual 11. Revisit ASN data after launch. |
 | Q8 | The pre-existing raw-IP rows in `rate_limits` and `login_failures` | **Separate, tracked as hosted launch issue #477.** Fix it, or record an owner-accepted exception, before launch. |
-| Q9 | Lapse after 30 days unseen, and deletion 90 days later? | **Yes, and audit history is kept.** Deleting a range never deletes its `audit_events`. |
-| Q10 | MFA and passkey stay unexempt, so 200 TOTP users take about 16 minutes and 200 passkey users about 21. Approve Tier 1 (§4.6)? It re-keys those buckets per server-resolved account at today's rates. | **Approve before launch.** No per-account rate rises, no key comes from a body field, and the guessing bounds are unchanged. It fixes the slowest step for every hosted org, since two-step is mandatory. |
-| Q11 | Strict indistinguishability means a visitor from another org on a busy office network can get a silent wrong-password failure (§3.3, §7.3 item 2). Accept that, or let members spend the org bucket first? Org-first leaks membership through refill timing to insiders in that office. | **Accept** the visitor cost, which ends when they switch to mobile data. Sign-in UI copy for repeated failures suggests trying another network. |
+| Q9 | Lapse after 30 days unseen, and deletion 90 days later? | **Accepted, and audit history is kept.** Deleting a range never deletes its `audit_events`. |
+| Q10 | MFA and passkey get no exemption; 200 TOTP users take about 16 minutes and 200 passkey users about 21. Approve Tier 1 (§4.6)? | **Approved: Tier 1 per-account re-keying for MFA, push and passkey, before launch.** No per-account rate rises, no key comes from a body field, and the work and aggregate bounds of §4.6 apply. |
+| Q11 | A visitor from another org on a busy office network can get a silent wrong-password failure (§3.3, §7.3 item 2). Accept that, or let members spend the org bucket first? | **Accepted.** The sign-in screen suggests trying another network after repeated failures. Org-first is rejected because refill timing would leak membership. |
 
 ## Appendix A. Round 1 findings → changes
 
