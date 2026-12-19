@@ -187,16 +187,29 @@ func (s *Server) sweepPoW() {
 
 // refreshSpray settles abandoned handles within a maintenance tick and snapshots the same
 // failures on every replica. It runs even with PoW off to retire sealed login state.
+// sweepLag is how long ago refreshSpray last left no expired sign-in handle behind. A refused
+// start's audit row is written within opaqueLoginTTL plus this; healthy, it stays under the
+// 5 s pass interval (kyidentity_login_audit_sweep_lag_seconds).
+func (s *Server) sweepLag(now time.Time) time.Duration {
+	return max(0, now.Sub(time.Unix(0, s.sweptAt.Load())))
+}
+
 func (s *Server) refreshSpray(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	before, sprayBefore := now.Add(-auth.LoginPressureWindow), now.Add(-auth.SprayWindow)
-	recorded, err := s.store.SweepOpaqueLogins(ctx, now, before)
+	recorded, done, err := s.store.SweepOpaqueLogins(ctx, now, before)
+	s.audit.Committed(recorded...) // refused sign-in starts' rows (LoginStart), batches that committed
+	if done {
+		s.sweptAt.Store(now.UnixNano())
+	}
 	if err != nil {
-		log.Printf("proof of work: sweeping OPAQUE login states: %v", err)
+		log.Printf("proof of work: sweeping OPAQUE login states (sign-in audit rows %s behind): %v", s.sweepLag(now).Round(time.Second), err)
 		return
 	}
-	s.audit.Committed(recorded...) // refused sign-in starts' rows (LoginStart)
+	if !done {
+		log.Printf("proof of work: sweeping OPAQUE login states: backlog left for the next pass (sign-in audit rows %s behind)", s.sweepLag(now).Round(time.Second))
+	}
 	if s.pow == nil {
 		return
 	}

@@ -145,6 +145,23 @@ func (l *Logger) Observe(action, actorID, actorUsername, targetID, targetType, i
 	}
 }
 
+// ObserveRow is Observe for a row already built (Prepare), such as a refused sign-in start's
+// row whose handle could not be stored to carry it.
+func (l *Logger) ObserveRow(row *store.AuditEvent) {
+	if l == nil || row == nil {
+		return
+	}
+	var err error
+	if l.store != nil {
+		err = l.store.RecordAuditEvent(row)
+		l.noteResult(row.CreatedAt, err)
+	}
+	l.emit(row, err)
+	if err != nil {
+		log.Printf("audit %s not persisted: %v", row.Action, err)
+	}
+}
+
 // noteResult tracks whether durable audit writes are succeeding, so readiness can report a
 // server that is still serving logins while quietly keeping no record of them.
 func (l *Logger) noteResult(now time.Time, err error) {

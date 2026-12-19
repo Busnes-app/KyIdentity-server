@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/appversion"
@@ -36,6 +37,9 @@ type AuthHandler struct {
 	legacy         *legacyUpgrades // the legacy upgrade window; nil in handler-only tests
 	orgStepUpScope func(operation string) routeScope
 	decoyKey       []byte // per process, never stored (decoyID)
+	// later runs work after the answer (afterAnswer); tests replace it to hold that work.
+	later      func(func())
+	background sync.WaitGroup // work later started; tests wait on it
 }
 
 func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, mm *MiddlewareManager, secureCookies bool) *AuthHandler {
@@ -47,6 +51,20 @@ func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, 
 		secureCookies: secureCookies,
 		decoyKey:      decoyKey(),
 	}
+}
+
+// afterAnswer runs f once the handler has answered: through later when a test set it, else
+// on its own goroutine, which background tracks.
+func (h *AuthHandler) afterAnswer(f func()) {
+	if h.later != nil {
+		h.later(f)
+		return
+	}
+	h.background.Add(1)
+	go func() {
+		defer h.background.Done()
+		f()
+	}()
 }
 
 func decoyKey() []byte {
@@ -182,7 +200,8 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 	if user != nil {
 		actor, outcome = user.ID, "denied"
 	}
-	deferred, err := store.EncodeDeferredAudit(h.audit.Prepare("auth.login", actor, "", actor, "user", ip, "", outcome, map[string]any{"reason": reason}).Row)
+	row := h.audit.Prepare("auth.login", actor, "", actor, "user", ip, "", outcome, map[string]any{"reason": reason}).Row
+	deferred, err := store.EncodeDeferredAudit(row)
 	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
@@ -194,11 +213,16 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 	}
 	powSource := h.middleware.powSource(r, "login")
 	handle, ke2, err := p.startWith(proving, subject.Record, subject.RecordVersion, req.Username, "login", ke1, p.pressure(req.Username, powSource), deferred)
-	if errors.Is(err, opaque.ErrInput) {
-		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
-		return
-	}
 	if err != nil {
+		// No handle was stored, so nothing carries a refused start's row: it is recorded
+		// once this answer, the same for every name, has been given.
+		if deferred != "" {
+			h.afterAnswer(func() { h.audit.ObserveRow(row) })
+		}
+		if errors.Is(err, opaque.ErrInput) {
+			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+			return
+		}
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}

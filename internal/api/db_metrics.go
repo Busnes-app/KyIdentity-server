@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
@@ -48,6 +49,9 @@ func (s *Server) DBMetrics() http.Handler {
 		if n, err := s.store.CountRefusedRemovals(); err == nil {
 			fmt.Fprintf(w, "kyidentity_directory_refused_removals %d\n", n)
 		}
+		// Time since this replica's handle sweep last caught up: refused sign-in starts' audit
+		// rows wait at most opaqueLoginTTL plus this. Alert well above the 5 s pass.
+		fmt.Fprintf(w, "kyidentity_login_audit_sweep_lag_seconds %g\n", s.sweepLag(time.Now()).Seconds())
 		if s.pow != nil {
 			s.pow.WriteMetrics(w)
 		}

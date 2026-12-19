@@ -21,7 +21,7 @@ func TestExpiredOpaqueLoginsAreSwept(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			if _, err := s.SweepOpaqueLogins(t.Context(), now, now.Add(-time.Minute)); err != nil {
+			if _, _, err := s.SweepOpaqueLogins(t.Context(), now, now.Add(-time.Minute)); err != nil {
 				t.Error(err)
 			}
 		})

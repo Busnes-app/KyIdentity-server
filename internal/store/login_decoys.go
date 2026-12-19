@@ -56,7 +56,7 @@ func newAttemptTable(table, key string) attemptTable {
 	}
 }
 
-// migrateLoginStartWork (schema version 55) makes every login/start do the same writes:
+// migrateLoginStartWork (schema version 56) makes every login/start do the same writes:
 //   - login_decoys has login_failures' columns, types and key, without the foreign key to
 //     users (a decoy names no account). Its source is an iphash bucket token or "*", never
 //     an address.
