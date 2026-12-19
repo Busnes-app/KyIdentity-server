@@ -1,6 +1,8 @@
 # Per-org office networks
 
 Date: 2026-12-19. Author: design sub-agent for coordinator **arrowgrass**.
+Revision: **2**. It answers the Daybreak council's round 1 review. Appendix A maps each
+finding to its change.
 Status: **design only.** No product behaviour ships in this PR.
 Base: KyIdentity `origin/master` at `eeb87fe9`.
 
@@ -19,46 +21,47 @@ unchanged.
 
 ### 0.1 What happens today
 
-One hosted address with the default config and no listed network. These figures are the
-coordinator's, checked against `server.go`, `login_limits.go` and `middleware.go`.
+One hosted address with the default config and no listed network. The figures are checked
+against `server.go`, `login_limits.go` and `middleware.go`, and assume each person signs in
+once with no retries.
 
-| Route | Per-address limit | Office-exempt today? |
-|---|---|---|
-| `GET /oauth/authorize` (`authorize:ip`) | 300 burst, then 5/s | yes (`allowPerIP`) |
-| `GET /api/auth/pow` (`pow`) | 60 burst, then 1/s | **no**: a plain `RateLimit` (`server.go:266`) |
-| `POST …/opaque/login/start` (`login`) | 100 burst, then 0.25/s, plus `login_account` 10 then 0.2/s per account and address | yes, through the 300/min `officeBudget`; `login_account` is skipped |
-| `POST …/opaque/login/finish` (`login_finish`) | 300 burst, then 5/s | no |
-| MFA (`mfa`: TOTP verify, push finish, WebAuthn begin/verify) | 10 burst, then 0.2/s | yes |
-| Hosted passkey (`hosted_passkey`) | 15 burst, then 0.3/s | no |
-| Multi-tenant IPv6 pre-auth (`preauth_ipv6`, per /48) | 60 burst, then 2/s | no |
+| Route (bucket) | Per-address limit | Requests per person | Time for 200 at once |
+|---|---|---|---|
+| `GET /oauth/authorize` (`authorize:ip`) | 300 burst, then 5/s | about 3 (one per app) | (600 − 300) / 5 = **60 s** |
+| `GET /api/auth/pow` (`pow`) | 60 burst, then 1/s; a plain `RateLimit` (`server.go:266`) | about 2–3 (typing pauses refetch) | (500 − 60) / 1 ≈ **7 min** |
+| `POST …/opaque/login/start` (`login`, plus `login_account` 10 then 0.2/s per account and address) | 100 burst, then 0.25/s | 1 | (200 − 100) / 0.25 = **400 s** |
+| `POST …/opaque/login/finish` (`login_finish`) | 300 burst, then 5/s | 1 | 0 s |
+| TOTP verify (`mfa`) | 10 burst, then 0.2/s | 1 | (200 − 10) / 0.2 = **950 s ≈ 16 min** |
+| Push: finish (`mfa`) and poll (`push_poll`, 120 burst then 2/s) | as stated | 1 finish, about 7 polls | finish 950 s; polls (1,400 − 120) / 2 = 640 s |
+| Push respond (`push_respond`) from phones on the same Wi-Fi | 15 burst, then 0.5/s | 1 | (200 − 15) / 0.5 = **370 s** |
+| Hosted passkey (`hosted_passkey`; **begin and finish share one bucket**) | 15 burst, then 0.3/s | 2 | (400 − 15) / 0.3 ≈ **1,283 s ≈ 21 min** |
+| Multi-tenant IPv6 pre-auth (`preauth_ipv6`, per /48) | 60 burst, then 2/s | about 4 | (800 − 60) / 2 = 370 s |
 
-Office networks are `permAdmin` plus `platformRoute`, so only platform operators can set
-them. `officeBudget` is **one** bucket per limit (`<limit>:office`), and every listed network
-on the install shares it.
+Revision 1 gave about 10 minutes for passkey because it counted one request per person.
+Begin and finish both spend `hosted_passkey` (`server.go`, `passkeyRoute`), so the correct
+figure is about 21 minutes.
 
-**Effect:** 200 password users behind one office address take about 7–8 minutes to all sign
-in. The login ceiling alone accounts for (200 − 100) / 0.25 = 400 s, and PoW refetches add to
-it. With TOTP it takes about 16 minutes, because the MFA bucket allows (200 − 10) / 0.2 = 950 s.
-A passkey office takes about 10 minutes: (200 − 15) / 0.3 ≈ 617 s.
+Office networks today are `permAdmin` plus `platformRoute`. `officeBudget` is **one** bucket
+per limit, and every listed network on the install shares it.
 
 ### 0.2 Sources read
 
 - KyIdentity `AGENTS.md`: the rules for office networks, password sign-in limits, shared
   state, login lockout, proof of work and IP privacy.
-- Code: `internal/api/exempt_networks.go`, `internal/api/login_limits.go`,
-  `internal/api/pow.go`, `internal/api/middleware.go` (`preAuthIPv6Budget`, `overflowKey`),
-  `internal/api/hosted_passkey.go`, `internal/api/oauth_handlers.go:150`,
-  `internal/store/shared_state.go` (`AllowRate`), `internal/store/signin_reads.go`.
+- Code:
+  - `internal/api/exempt_networks.go`, `login_limits.go`, `pow.go`;
+  - `middleware.go` (`preAuthIPv6Budget`, `overflowKey`, `rateLimitIP`);
+  - `hosted_passkey.go`, `webauthn_handlers.go:54` (`issueChallenge`, insert only,
+    `challengeTTL` 3 min), `oauth_handlers.go:150`, `auth_handlers.go:100-150`;
+  - `internal/store/shared_state.go` (`AllowRate`), `signin_reads.go`, `store.go:1476`.
 - `docs/PROOF-OF-WORK.md`.
-- `docs/superpowers/specs/2026-11-19-tenancy-design.md`: D5 (a username is a globally unique
-  email), platform routes, ingress trust, two-step on every plan.
-- `docs/superpowers/specs/2026-12-13-org-admin-role-design.md`: OA1–OA5, P2 (step-up on every
-  mutation), routes under `/api/user/org-admin/` with the org derived from the subject. That
-  spec is **design only**: no `org_member_roles` code exists on master yet (§10, Q2).
-- `ky-primitives/netallow` (Parse limits /16 and /48, `MaxEntries` 256, no loopback, no
-  IPv4-mapped ranges) and `ky-primitives/iphash` (24-hour in-memory rotating HMAC).
-- ky-server-base `internal/api/AGENTS.md`, `docs/INTERFACES.md` and `docs/ASSURANCE-CASE.md`
-  on `allowPerIP` and `officeBudget`.
+- The tenancy spec (D5: a username is a globally unique email; platform routes; ingress
+  trust; two-step on every plan).
+- The Org Admin spec (OA1–OA5, P2, `/api/user/org-admin/`). That spec is **design only**: no
+  `org_member_roles` code exists on master yet (Q2).
+- `ky-primitives/netallow` and `iphash`.
+- ky-server-base `internal/api/AGENTS.md`, `docs/INTERFACES.md` and
+  `docs/ASSURANCE-CASE.md`.
 
 ## 1. Data model
 
@@ -66,178 +69,240 @@ A passkey office takes about 10 minutes: (200 − 15) / 0.3 ≈ 617 s.
 
 ```sql
 CREATE TABLE org_office_networks (
-  id             TEXT PRIMARY KEY,            -- random 128-bit, base32
+  id             TEXT PRIMARY KEY,            -- random 128-bit
   org_id         TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   prefix         TEXT NOT NULL,               -- canonical masked CIDR from netallow
   family         SMALLINT NOT NULL CHECK (family IN (4, 6)),
   bits           SMALLINT NOT NULL,
-  label          TEXT NOT NULL DEFAULT '',    -- ≤ 48 chars, display only
+  label          TEXT NOT NULL DEFAULT '',    -- ≤ 48 chars, display only, never audited
   state          TEXT NOT NULL CHECK (state IN ('pending','verified','lapsed','suspended')),
-  created_by     TEXT NOT NULL,               -- user id (an Org Admin, or staff, see Q2)
+  origin         TEXT NOT NULL CHECK (origin IN ('org_admin','staff_interim')),
+  created_by     TEXT NOT NULL,               -- user id
+  attested_by    TEXT,                        -- Org Admin (or holder, §2.5) who attested sole use
+  attested_at    TIMESTAMP,
   created_at     TIMESTAMP NOT NULL,
-  verify_by      TIMESTAMP,                   -- pending deadline, created_at + 72 h
+  verify_by      TIMESTAMP,                   -- pending deadline, created_at + 14 days
   verified_at    TIMESTAMP,
-  verified_by    TEXT,                        -- user id
-  last_seen_on   DATE,                        -- day granularity, see 1.4
-  suspended_by   TEXT, suspended_reason TEXT, -- platform only, reason code
+  last_seen_on   DATE,                        -- day granularity, no user, §2.6
+  suspended_by   TEXT, suspended_reason TEXT,
   revision       BIGINT NOT NULL,
   UNIQUE (org_id, prefix),
   CHECK ((family = 4 AND bits BETWEEN 24 AND 32) OR (family = 6 AND bits BETWEEN 48 AND 64))
 );
-CREATE INDEX idx_org_office_networks_state ON org_office_networks(state, org_id);
 
--- orgs gains one column; NULL means the plan default (§4.2)
-ALTER TABLE orgs ADD COLUMN office_budget INTEGER;              -- per minute, org-admin set
-ALTER TABLE orgs ADD COLUMN office_budget_ceiling INTEGER;      -- platform override
--- one install-wide counter row that replicas poll (§6)
--- system_settings key 'office_networks_revision'
+-- Evidence for a pending range only (§2.2). Rows are deleted when the range is verified,
+-- expires or is removed, so they live at most 14 days.
+CREATE TABLE org_office_network_evidence (
+  network_id TEXT NOT NULL REFERENCES org_office_networks(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL,
+  day        DATE NOT NULL,
+  PRIMARY KEY (network_id, user_id, day)
+);
+
+-- Interim staff requests (§2.5, only if Q2 is approved).
+CREATE TABLE org_office_network_requests (
+  network_id     TEXT PRIMARY KEY REFERENCES org_office_networks(id) ON DELETE CASCADE,
+  support_ref    TEXT NOT NULL,     -- opaque support-system id, no free text
+  requested_by   TEXT NOT NULL,     -- customer user id (account holder)
+  staff_actor    TEXT NOT NULL,     -- staff administrator who entered it
+  staff_approver TEXT,              -- a different staff administrator
+  holder_confirmed_at TIMESTAMP
+);
+
+-- Deny-list reference data refreshed at runtime (§1.3). Not visitor data.
+CREATE TABLE office_denylist (
+  source TEXT NOT NULL, prefix TEXT NOT NULL, PRIMARY KEY (source, prefix)
+);
+CREATE TABLE office_denylist_sources (
+  source TEXT PRIMARY KEY, fetched_at TIMESTAMP NOT NULL, digest TEXT NOT NULL
+);
+
+ALTER TABLE orgs ADD COLUMN office_budget INTEGER;            -- per minute, Org Admin set
+ALTER TABLE orgs ADD COLUMN office_budget_ceiling INTEGER;    -- platform override, ≤ 500
+-- system_settings key 'office_networks_revision' (§6.2)
 ```
 
-- Register the table as **org-owned** for backup, restore, org export and erasure, as
-  `rate_limit_exempt_networks` and custom domains are. Org deletion and erasure remove its
-  rows. A restore clears `verified` back to `pending` so the network has to be signed in
-  from again (a restored range could be stale). Restore needs no other special case.
-- No column holds a visitor address, a user agent, or a per-sign-in record (§1.4).
+- The three org tables are registered as **org-owned** for backup, restore, export and
+  erasure. A restore sets `verified` back to `pending` and clears its evidence. The two deny
+  tables are platform reference data. A restore keeps them, and the next refresh replaces
+  them.
+- Deleting a range never deletes its **audit history**. `audit_events` rows that carry the
+  `networkId` follow the existing audit retention (`DeleteAuditEventsOlderThan`) and
+  org-erasure rules, not the range's lifetime (Q9).
 
 ### 1.2 Size and count limits
 
-| Rule | Value | Reason |
-|---|---|---|
-| Widest IPv4 range | **/24** (256 addresses) | An office NAT pool rarely needs more. `netallow`'s install-wide /16 stays for platform use. |
-| Narrowest IPv4 range | /32 | One NAT address, the common case. |
-| Widest IPv6 range | **/48** | One site allocation. |
-| Narrowest IPv6 range | /64 | Limits already key IPv6 by /64 (`rateLimitIP`), so a narrower range buys nothing. |
-| Ranges per org | **8**, of which at most 4 pending | Matching scans an in-memory index (§3.4), and 8 covers multi-site SMEs. Platform may raise it to 32 (§5.3). |
-| Pending ranges | expire after **72 h** unverified, then are deleted | Stops pending entries from squatting. |
-| Label | ≤ 48 printable characters, never parsed | Display only. It is not written to audit (§5.2). |
+| Rule | Value |
+|---|---|
+| IPv4 | /24 to /32 |
+| IPv6 | /48 to /64. Limits already key IPv6 by /64. |
+| Ranges per org | 8 in total, of which at most 4 pending. The platform may raise the total to 32. |
+| Pending life | 14 days, long enough to collect the §2.2 evidence. |
+| Overlap | **None.** A range that overlaps another org's pending or verified range is refused (Q3, revised). |
+| Label | ≤ 48 printable characters, display only. |
 
-Parsing goes through `netallow.Parse` (never hand-parse CIDRs; AGENTS.md). Org-specific
-checks then layer on top: bits, family, and the deny list (§1.3). Add a
-`netallow.ParseOrgRange` helper, or a `MinBits` option, so the /24 rule lives in one place
-that KyIdentity and ky-server-base share.
+Parsing goes through `netallow.Parse`, and an org-range helper adds the /24 minimum. The
+helper is shared with ky-server-base.
 
-### 1.3 Deny list (cloud, CGNAT and shared ranges)
+### 1.3 Deny list, fail closed
 
-A declared range is refused (`422 office_network_refused`, with a reason code) when it
-**overlaps** any of the following:
+A declared range is refused when it **overlaps** any of these:
 
-1. **Not public:** RFC 1918, `100.64.0.0/10` (CGNAT, RFC 6598), loopback, link-local,
-   multicast, documentation, benchmarking, `0.0.0.0/8`, `240.0.0.0/4`, ULA `fc00::/7`,
-   `64:ff9b::/96` (NAT64), `2002::/16` (6to4), Teredo `2001::/32`, and the rest of IANA's
-   special-purpose registry. Hosted `ClientIP` is always public (ingress trust, tenancy spec
-   2026-11-29), so a private range is either a typo or an attempt to match a proxy.
-2. **Cloud and hosting** (published machine-readable lists): AWS `ip-ranges.json`, Google
-   Cloud `cloud.json`, Azure service tags, Oracle Cloud, DigitalOcean, Linode/Akamai,
-   Hetzner, OVH and Scaleway where published. Also Cloudflare's published ranges, including
-   WARP egress.
-3. **Anonymising relays:** Apple iCloud Private Relay egress (`egress-ip-ranges.csv`),
-   Cloudflare WARP, and Tor exits (the published bulk exit list, at release time).
-4. **Our own edge:** the install's `TRUSTED_PROXY_CIDRS` and the cell's load-balancer ranges.
-   Matching a proxy would exempt everybody.
+1. **Not public:** IANA special-purpose ranges, RFC 1918, `100.64.0.0/10` (CGNAT), ULA,
+   NAT64, 6to4 and Teredo.
+2. **Cloud and hosting:** AWS, Google Cloud, Azure service tags, Oracle, DigitalOcean,
+   Linode/Akamai, Hetzner, OVH, Scaleway, and Cloudflare including WARP.
+3. **Anonymising relays:** iCloud Private Relay egress and the Tor bulk exit list.
+4. **Our own edge:** `TRUSTED_PROXY_CIDRS` and the cell's load-balancer ranges.
 
-The lists are vendored into a generated Go file (`internal/officedeny/ranges_gen.go`) by
-`scripts/refresh-office-denylist`. CI runs that script weekly and opens a PR when a list
-changes. A stale list fails open on new cloud ranges, never closed, and the residual-risk
-table (§7.3) carries that. Lists are reference data, not visitor data. Mobile-carrier CGNAT
-outside 100.64/10 and commercial VPN exits are **not** reliably listable. §2.3 and §3 cover
-them with crowding detection and the account-scoped match.
+**Runtime refresh.** Sources 1 and 4 come from code and config. Sources 2 and 3 are fetched
+by a daily job under the `office-denylist-refresh` lease, the same way the attestation roots
+are fetched:
 
-A range already stored is re-checked whenever the deny list changes. A match moves it to
-`suspended` with reason `denylisted`. Its org admins are notified and the platform sees it
-in the crowding report (§5.3).
+- HTTPS only, with no redirects and a size cap per source;
+- each source is parsed and its digest recorded;
+- a source is replaced atomically, together with its `fetched_at`.
+
+A vendored snapshot, generated by `scripts/refresh-office-denylist` and refreshed weekly by
+CI, seeds an empty table.
+
+**Freshness rules (fail closed):**
+
+| Action | Needs every fetched source to be |
+|---|---|
+| Declaring a range | ≤ 24 h old. If not, a refresh runs first. If it fails: `503 deny_list_unavailable`. |
+| **Verifying** a pending range (§2.3) | ≤ 24 h old, refreshing first, then re-checked against the range. Stale or failed: verification is refused and the range stays pending. |
+| A verified range keeps **matching** | ≤ **7 days** old. Past 7 days, **all** org ranges stop matching (requests get today's per-address limits) until a refresh succeeds. A `office_denylist_stale` platform alert fires at 3 days. |
+
+Every refresh re-checks the stored ranges. A range that now matches the list moves to
+`suspended` (`denylisted`), and its org admins are notified.
 
 ### 1.4 How this squares with the hosted IP privacy rule
 
-The rule (AGENTS.md, owner 11 Dec 2026) bans persisting **visitor** addresses. Only
-ephemeral 24 h-rotating keyed hashes may exist, and they live in memory. This design keeps
-that rule:
+The rule bans persisting **visitor** addresses; only in-memory 24 h keyed hashes are allowed.
 
-- **A declared range is org configuration, not visitor data.** An Org Admin enters it
-  deliberately to describe the org's own infrastructure, like a custom domain's DNS
-  records. The org can delete it at any time. It is never derived from, or stored next to,
-  a particular sign-in.
-- **Verification compares in memory.** The verifying request's `ClientIP` is tested against
-  the declared prefix and discarded. The row stores `verified_by` (user id) and
-  `verified_at`, never the address that verified it.
-- **"Add the network I'm on" is a convenience (§5.1):** the server suggests the /24 or /48
-  containing the admin's own address and shows it **only to that admin, in the response**.
-  Nothing persists unless the admin saves it as a range. A saved /32 is then the office's
-  egress address, declared as configuration.
-- **Liveness (`last_seen_on`) is per range and per day.** It records no user and no address.
-  It lets an unused range lapse (§2.4) instead of staying exempt forever.
-- **No new rate-limit key contains an address.** Every new bucket is keyed by org id
-  (`<limit>:org:<org_id>`) or is install-wide (`<limit>:org_all`) (§6).
-- **Audit, alerts and logs carry no prefix.** They record network id, family and prefix
-  length, as `admin.rate_limit_networks_configured` already does.
-- **Household ranges are where it gets close.** For a Couple or Family plan on home broadband,
-  a declared /32 is a household's address, which is personal data on most readings. That is
-  one reason Q1 recommends **Business only**. Rows also lapse after 30 days unused and are
-  deleted 90 days after lapsing.
+- **A declared range is org configuration.** An Org Admin enters it deliberately, attests to
+  sole use, and can delete it. It is never derived from, or stored next to, one sign-in.
+  When the admin asks for "the network I'm on", the suggestion is computed from their own
+  request and shown only in the response. Nothing persists unless they save it.
+- **Verification and liveness compare in memory.** No address, and no hash of one, is
+  stored.
+- **The evidence table** stores (range, user, day) while a range is pending: "this member
+  signed in from inside this declared range on this day". It holds no address, but it is
+  location-like personal data, so it is minimised:
+  - it exists only while the range is pending, at most 14 days;
+  - it is deleted when the range is verified, expires or is removed;
+  - it is visible only as a count (`3 of 3 members, 2 of 2 days`), never as names;
+  - it is erased with the org.
+- **`last_seen_on`** is per range and per day, with no user.
+- **No new rate-limit key contains an address.** New buckets are `<limit>:org:<org_id>` or
+  `<limit>:org_all`.
+- **Audit, alerts and logs** carry the network id and prefix length, never the prefix.
+- **Households:** a home /32 is close to personal data, so Q1 recommends Business only.
 
-**Pre-existing finding (out of scope, Q8).** On replicated installs, `rate_limits.bucket`
-(for example `login:<rateLimitIP>`) and `login_failures.source` already store raw IPv4
-addresses and IPv6 /64 prefixes in the database. The rows are short-lived and swept, but the
-rule as written does not allow them. This design adds no such rows of its own. It does keep
-`login_account` (per account and address, §4.4), so it inherits that existing row shape.
+**Pre-existing, tracked separately (Q8, issue #477).** On replicated installs, raw IPv4
+addresses and IPv6 /64 prefixes already persist in two places:
 
-## 2. Verification: "confirm by signing in from it"
+- `rate_limits.bucket`. The key is built in `exempt_networks.go` (`allowPerIP`),
+  `login_limits.go` (`loginAccountKey`, `loginRates`, `RateLimitWithWrite`) and
+  `middleware.go` (`preauth_ipv6`), and written by `shared_state.go` (`AllowRate`,
+  `SpendRates`).
+- `login_failures.source`. It is built at `internal/api/auth_handlers.go:124`
+  (`source := h.middleware.rateLimitIP(r)`) and passed to `LoginSubject` (`:125`) and
+  `ReservePasswordAttempt` (`:148`). It is also built at `stepup_handlers.go:203` and passed
+  to `ReserveFailedLogin` (`:207`). Both end in `internal/store/store.go:1476`.
 
-### 2.1 Flow
+This design adds no rows of either kind of its own. Its use of `login_account` (§4.4)
+inherits the existing row shape.
 
-1. **Declare.** An Org Admin adds a range in Settings → Organisation → Office networks.
-   This takes a fresh second-factor step-up, per OA spec P2. The row is created `pending`
-   with `verify_by = now + 72 h`.
-2. **Confirm by signing in from it.** The range becomes `verified` when, before
-   `verify_by`, **an Org Admin of the same org** proves a fresh second factor from an address
-   inside the range. Two paths count:
-   - an interactive sign-in that ends in session creation (`createSessionAndRespond`) with
-     a second factor. Hosted orgs require two-step on every plan;
-   - the **Verify from this network** button, which runs a step-up (TOTP, push or WebAuthn)
-     and then `POST …/office-networks/{id}/verify`.
+## 2. Verification
 
-   If the declaring request itself comes from inside the range (the usual case: the admin
-   is in the office), the declare step-up counts and the range is verified in the same
-   transaction.
-3. **Effective.** Replicas pick up the new state within 15 s (§6.2). Every Org Admin of the
-   org is notified by mail and an in-app notice, and so is the platform's crowding report.
+### 2.1 What has to be proven
 
-Password-only or recovery-code sign-ins never verify a range, and neither do workstation,
-export or staff sessions. A staff member selecting the org with `X-Ky-Org` cannot verify
-one either, because staff do not sign in as customers (OA5).
+A single sign-in from an address proves only that someone egresses through it **now**. A
+café, a coworking space, a VPN or a carrier NAT all pass that test. So verification needs
+**an Org Admin's attestation and confirmation, plus an independent signal**. Even so,
+verification never proves sole control. Section 3's silent, account-scoped match stays the
+main defence.
 
-### 2.2 What verification proves, and what it does not
+### 2.2 The rule
 
-It proves that a current Org Admin, holding a real second factor, egresses through that
-range **now**. It does **not** prove the org controls the range exclusively. A coworking
-space, a carrier NAT or a VPN exit all pass. Section 3's account-scoped match is therefore
-the main defence. §2.3 and §2.4 narrow the gap.
+A pending range becomes `verified` only when **all** of these hold before `verify_by`:
 
-### 2.3 Stopping public-range claims
+1. **Attestation.** An Org Admin ticks "This network is used only by our organisation. It
+   is not guest Wi-Fi, a shared building or coworking network, a VPN or mobile data." The
+   attestation is recorded with the declaration step-up (`attested_by`, `attested_at`).
+2. **Admin confirmation from inside.** An Org Admin proves a fresh second factor (TOTP, push
+   or WebAuthn) from an address inside the range. That can be:
+   - a two-step interactive sign-in (`createSessionAndRespond`);
+   - the **Verify from this network** step-up.
 
-| Claim | Defence |
+   Password-only, recovery, workstation, export and staff sessions never count.
+3. **Independent evidence.** Two-step sign-ins by **N distinct active org members** from
+   inside the range, on at least **2 distinct calendar days**, within the 14-day window.
+   - `N = min(3, active members)`.
+   - The confirming admin counts as one member.
+   - A one-member org therefore needs that member on 2 days.
+
+   Each qualifying sign-in adds an evidence row, at most one per range, user and day.
+4. **Deny list fresh and clear** (§1.3), re-checked at the moment of verification.
+5. **No overlap** with another org's range, also re-checked at that moment.
+
+Verification runs as a single transaction that re-checks 1–5, sets `verified`, deletes the
+evidence, writes audit, bumps the revision and notifies every Org Admin.
+
+### 2.3 Why this resists café, coworking, VPN and CGNAT claims
+
+| Claim | What stops it, or limits it |
 |---|---|
-| A large ISP NAT, mobile CGNAT or VPN exit | **The exemption covers only that org's own accounts (§3).** Claiming a public range buys an attacker nothing against any other org. The /24 and /48 caps and the deny list catch the listable cases. |
-| Many orgs claiming the same egress (a VPN provider's exit, a carrier NAT) | **Crowding:** at most **3 orgs** may hold verified or pending ranges that contain any one address. A 4th is refused with `shared_network`, raises a platform alert, and marks the range in the crowding report. Ranges are config, so this check reads only declared data. |
-| An admin on a personal VPN who verifies the VPN exit | Covered by §3: only the org's own accounts benefit, and the org's budget is seat-scaled (§4.2). |
-| An attacker who compromises an Org Admin and declares a range | They need a fresh second factor (step-up). Every change notifies **all** of the org's admins and writes audit. A range only helps sign-ins to that org, which the attacker already controls. |
-| Squatting pending entries | At most 4 pending per org, and they expire in 72 h. |
+| A café or hotel | Three distinct members on two separate days is unlikely, and the admin has attested sole use. |
+| Coworking or a shared building | It can pass when the whole team works there. Rule C plus the silent model (§3) keep the benefit to the org's own accounts, with no oracle. **Residual (§7.3).** |
+| A VPN exit or cloud egress | The deny list blocks the published ones. For the rest, members would need to share one exit /24 on two days. The no-overlap rule stops a second org from claiming the same exit, and the refused claim alerts the platform (`office_network_contested`). |
+| Carrier CGNAT | 100.64/10 is refused. Public carrier pools are not listable without ASN data (Q7). Members on one carrier pool /24 on two days is possible but unusual. **Residual.** |
+| A compromised Org Admin | Every step needs a fresh second factor, all admins are notified, and evidence needs other members. The benefit is limited to that org's own accounts. |
 
-### 2.4 Liveness and lapse
+### 2.4 Lapse
 
-On each successful session creation the server checks, in memory, whether `ClientIP` falls
-in one of the user's org's verified ranges. If it does, and this replica has not yet marked
-that range today, it runs
-`UPDATE … SET last_seen_on = CURRENT_DATE WHERE id = ? AND last_seen_on < CURRENT_DATE`.
-That is at most one write per range per replica per day.
+When a session is created, a match against the user's org's verified range triggers at most
+one `last_seen_on` write per range, per replica, per day. A daily pass under the
+`office-networks-lapse` lease then applies these rules:
 
-A daily maintenance pass under a lease (`office-networks-lapse`):
+- a range not seen for 30 days becomes `lapsed`, and is no longer exempt;
+- re-verifying a lapsed range repeats §2.2 items 2, 4 and 5. Fresh evidence is not needed
+  unless it has been lapsed for more than 30 days;
+- a range lapsed for 90 days is deleted;
+- an expired pending range is deleted.
 
-- moves a `verified` range with `last_seen_on` older than **30 days** to `lapsed`. A lapsed
-  range is no longer exempt, and the next qualifying admin sign-in from it re-verifies it;
-- deletes a `lapsed` range after **90 days**;
-- deletes an expired `pending` range.
+Each of these writes a `system` audit row and notifies the org's admins. Audit history
+outlives the deletion (§1.1).
 
-Each step writes a `system` audit row and notifies the org's admins.
+### 2.5 Interim staff path (only if Q2 is approved)
+
+This applies until Org Admin ships:
+
+1. **Customer authorization.** The org's account holder (`orgs.account_holder_user_id`,
+   active, with two-step) asks support. Staff record an opaque `support_ref`.
+2. **Staff entry.** A staff administrator enters the range on a `staffOrgRoute` with
+   step-up. It is created `pending`, `origin='staff_interim'`.
+3. **First confirmation, a second staff administrator.** A different staff administrator,
+   meeting the D14 eligibility rules, approves it (`staff_approver ≠ staff_actor`).
+4. **Second confirmation, the holder in product.** The account holder sees the pending range
+   in Settings, ticks the attestation, and confirms it with a second-factor step-up **from
+   inside the range**. That records `holder_confirmed_at`, `attested_by`, and
+   `verified_by = holder`.
+5. **Evidence and deny list** as §2.2 items 3–5.
+
+Audit rows hold no visitor address or prefix:
+
+| Action | Details |
+|---|---|
+| `staff.office_network_requested` | `networkId`, `supportRef`, `requestedBy` (holder id), `staffActor` |
+| `staff.office_network_approved` | `networkId`, `approver` |
+| `org.office_network_holder_confirmed` | `networkId`, `holder` |
+| `system.office_network_activated` | `networkId`, `origin`, `members`, `days` |
+
+When Org Admin ships, interim ranges keep their state, and Org Admins manage them from then
+on.
 
 ## 3. Matching a request to an org before authentication
 
@@ -245,307 +310,332 @@ Each step writes a `system` audit row and notifies the org's admins.
 
 The problem is that login/start and PoW happen before identity is known.
 
-| Option | Rule | Attacker inside a claimed range | Attacker outside, naming a victim org's accounts | Verdict |
-|---|---|---|---|---|
-| **A. Account only** | Use the org of the named account (by username or email domain) | Gets the budget too | **Spends the victim org's budget from anywhere.** That drains the victim office's allowance and multiplies spray capacity against the victim's accounts. | **Rejected** |
-| **B. Range only** | Use the org whose verified range contains `ClientIP` | Can spray **every account on the platform** at the org's budget | No gain: they cannot egress from the range | **Rejected** for credential routes |
-| **C. Both (recommended)** | The address is inside a verified range of org X **and** the named account belongs to org X | Can use the budget only against **org X's own accounts**. Other names fall back to per-address limits. | No gain | **Recommended** |
-
-**Why not email domain.** Under D5 the username is the sign-in email. Many Krotri members
-use the shared mailbox domain, which says nothing about their org, and only orgs with
-verified custom domains could be mapped. Lookup by username covers everyone at the cost of
-one indexed read, and that read runs only for addresses already inside a verified range
-(§3.4).
-
-### 3.2 The rule per route
-
-A request is **org-matched to X** when all of these hold:
-
-1. `ClientIP`, resolved through trusted proxies only, so a forged `X-Forwarded-For` claims
-   nothing, falls inside a `verified` range of org X;
-2. org X is `active` and its plan is eligible (Q1);
-3. the request names an account, and that account's `org_id = X`. Accounts in any state
-   count: pending, locked and inactive alike. A state check here would leak account state
-   through the budget.
-
-| Route | Account source | Match |
+| Option | Rule | Verdict |
 |---|---|---|
-| `GET /api/auth/pow?purpose=login&account=A` | `account` query | C. Other purposes are never matched. |
-| `POST …/opaque/login/start` | `powAccount(r, username)`, the name the proof is bound to | C |
-| `POST …/opaque/login/finish` | the account bound to the login handle (from the sealed `opaque_logins` state; a finish cannot name a different account) | C |
-| `POST …/opaque/legacy/finish` | the same handle | C |
-| MFA: TOTP verify, push finish and poll, WebAuthn begin and verify; `push_respond` | the MFA token's user, or the session user | C, with an authenticated identity |
-| Hosted passkey `login/begin`, `login/finish` | `Address` in the body | C |
-| `GET /oauth/authorize` with a session (`OptionalAuth`) | the session user | C |
-| `GET /oauth/authorize` without a session | none | **B, restricted:** the most specific verified range containing the address wins, with ties going to the earliest `verified_at`. Allowed only because authorize checks no secret (§3.3). |
-| Multi-tenant IPv6 `/48` pre-auth budget | the route's own account source, as above | C. The `/48` check moves into the match step for addresses inside a verified IPv6 range (§4.3). |
+| A. Account only | Use the named account's org | **Rejected.** Anyone anywhere spends a victim org's budget. |
+| B. Range only | Use the org whose range contains `ClientIP` | **Rejected** for evaluating guesses. Insiders could spray every account on the platform at the org's budget. |
+| C. Both | The range is X's **and** the account is X's | Right authority, but a visible version leaks membership (council P2). |
+| **C-silent (recommended)** | The **visible** behaviour depends only on the range. The account check decides only whether a guess is **really evaluated** past today's per-address allowance. | Rule C's authority, **with no externally observable membership difference** |
 
-### 3.3 Abuse analysis of the recommendation
+### 3.2 Range-wide decisions (no account involved)
 
-**An attacker inside org X's range** (malware on an office PC, or a guest on Wi-Fi behind
-the same NAT):
+Because ranges never overlap (§1.2), every address inside a verified range has exactly one
+**owner org**. These routes depend only on the address being inside a range. They never
+look up an account, so nothing about any name can leak:
 
-- **Org X's accounts.** They get X's budget instead of the 100 + 900 an hour of today's
-  per-address limits. They are still bounded by:
-  - `login_account` (10, then 0.2/s per account and address), restored for matched requests
-    (§4.4);
-  - the per-(account, address) lockout after `MaxFailedLogins` in 15 minutes;
-  - the account-wide `*` count. At 50 it sticks and refuses password-only sessions;
-  - spray pricing, which stays name- and outcome-keyed, never by org (AGENTS.md);
-  - mandatory two-step on every hosted plan, so a guessed password alone never yields a
-    session.
+| Route | Range-wide treatment | Why that is safe |
+|---|---|---|
+| `GET /api/auth/pow`, purpose `login` | The owner's `pow:org` bucket, then per-address. Address pressure is masked (`powSource` returns `""`) for every name from the range; account and spray pressure still apply. | Issuing a challenge is a cheap HMAC and evaluates nothing. Difficulty is identical for every name from the range. |
+| `loginGate` peek | Skipped for addresses inside a range | The handler decides, after PoW. |
+| `preauth_ipv6` /48 | The owner's bucket, then the /48 | No guess. Uniform. |
+| login/finish, legacy/finish | The owner's `login_finish:org` bucket, then per-address | Each finish needs a start handle, and the guess was counted at start (OPAQUE). A fake handle fails exactly like a wrong password. |
+| `GET /oauth/authorize` | The owner's `authorize:org` bucket (capped §4.2), then per-address | Authorize checks no secret. |
 
-  The ceiling is therefore roughly `min(B × 60, seats × MaxFailedLogins × 4)` guesses an
-  hour, and none of them yields a session without the second factor.
-- **Other orgs' accounts.** They fall to the per-address limits, exactly as today.
-- **Draining X's budget** pushes X's honest users back to today's per-address limits.
-  Sign-in still works, only slower. The `office_budget_exhausted` alert (§5.2) fires when
-  the bucket empties with a failure ratio above 50 %.
-- **Locking colleagues out at the office address.** This is possible, but it is a
-  pre-existing property of address-keyed lockout behind one NAT and is unchanged here.
-- **Membership oracle.** Once the per-address limit would refuse, a member name still gets
-  X's budget and a non-member name does not, so an insider can test whether a name belongs
-  to org X. This is accepted: the information is mostly known inside the office, and the
-  oracle is invisible from outside a verified range.
+Other purposes of `/pow` (forgot, activation, recovery and the rest) are never matched.
 
-**An attacker using a victim org's range** has to egress from it. When the victim declared
-a shared egress (coworking, carrier NAT), anyone at that egress counts as an insider for the
-victim's accounts only. That is why the deny list, crowding check, prefix caps, seat-scaled
-budget and lapse exist. The residual is in §7.3.
+### 3.3 login/start: silent account check after PoW
 
-**An attacker's own org claiming a public range to escape limits** gains budget only for
-its own accounts. That is useless for spraying or stuffing anyone else.
+The order is `loginGate` → pre-auth → **`requirePoW`** → handler. In the handler, for an
+address inside owner org X's range:
 
-**Unauthenticated authorize (rule B)** creates a pending authorization interaction (5-minute
-life, capped near 10,000 instance-wide). Nobody guesses a credential there. An insider can
-spend X's authorize budget and add interactions, bounded by X's bucket and the install-wide
-`authorize:org_all` cap (§4.2). In a coworking space, a second org can verify a more
-specific range and take the unauthenticated authorize spend for that address. That costs
-the first org only its authorize exemption for first sign-ins, which falls back to today's
-300 burst then 5/s. Authenticated authorize uses rule C.
+1. Look up `org_id` for `powAccount(r, username)` through the LRU or the database (§4.5).
+   This runs for **every** name from the range, so timing does not depend on membership.
+   If lookup admission is exhausted, **every** name from the range gets
+   `503 temporarily_unavailable` with the same `Retry-After`.
+2. `login_account` (10, then 0.2/s per name and address) applies to **every** name, as today
+   for non-office traffic. If empty: `429`.
+3. **Every name spends the same buckets, in the same order.**
+   - First the per-address `login` bucket. If admitted, run the real OPAQUE start, exactly as
+     today.
+   - If that bucket is empty, spend X's `login:org` and `login:org_all`. If either is
+     empty: `429`.
+4. **Only on the org bucket does the account check matter:**
+   - **The name belongs to X:** run the real OPAQUE start, with the lockout reservation and
+     `*` count as today.
+   - **The name is not X's (including unknown names):** answer with **the install's fake
+     record** (`LoginStart`'s existing unknown-account path). That is a real-shaped KE2 that
+     fails at finish as a wrong password. No lockout reservation is made and no guess is
+     evaluated.
 
-### 3.4 Matching mechanics
+**Why this is indistinguishable.**
 
-- **In-memory index per replica.** It holds all `verified` ranges, sorted by family and
-  prefix, as an immutable snapshot behind `atomic.Pointer`. A lookup is a binary search
-  plus a containment scan. Today's `officeIP` cost profile is kept: requests from outside
-  every verified range pay one lookup and nothing else.
-- **Account → org.** This runs only when the address falls inside at least one range. It is
-  a point read `SELECT org_id FROM users WHERE username = ?` on the reader pool. In front of
-  it sits a bounded LRU (10,000 entries, 60 s TTL, negative entries too), keyed by
-  `HMAC(process key, lowercased name)` so the cache holds no plaintext names. When every org
-  that matches the address is the account's own, the read is skipped.
-- **Where it runs.** For login/start, the read runs after `requirePoW`, so it sits behind a
-  solved proof. For `GET /api/auth/pow`, an in-memory per-address pre-check (burst 600,
-  10/s, local only) bounds reads from inside a range before the lookup.
-- **`loginGate`** still peeks before the body is read. It skips the peek when the address is
-  inside any verified range, as today's office path does. The handler then decides between
-  the org budget and per-address limits.
+- **Status, `Retry-After` and timing over time.** Every name spends the same buckets in
+  the same order, so bucket state evolves the same way for members and non-members. Refill
+  timing cannot leak membership either. A `429` happens exactly when `login_account` is
+  empty, or when both the per-address bucket and X's org bucket are empty. Revision 2's first
+  draft spent in different orders, and refill rates would then have leaked membership; this
+  ordering closes that.
+- **The answer.** Every admitted request gets a KE2 of the same shape. The fake record path
+  already answers unknown, locked and inactive accounts with a uniform shape and cost
+  (AGENTS.md).
+- **PoW difficulty** is range-wide (§3.2).
+- **Timing.** The lookup runs for every name. Both the fake path and the real path do the
+  same OPAQUE server work over a record.
 
-## 4. Budgets
+**What it achieves.**
+
+- Real guesses against names outside X from inside X's range stay bounded by today's
+  per-address allowance (100, then 900 an hour).
+- X's own members get X's budget.
+- The cost: members spend the per-address allowance first, so in a busy office it
+  empties. A visitor from another org on X's office network then gets a wrong-password
+  failure instead of a real sign-in, while X's org bucket has tokens. Their password is never
+  evaluated and nothing locks. They should sign in over mobile data. This is the price of
+  strict indistinguishability (§7.3, Q11).
+
+### 3.4 MFA, push and passkey: no exemption (default)
+
+These follow §4.3. In the shipped default, none of them is matched. They keep today's
+per-address buckets and rates, with no org extension. Section 4.6 sets out the optional
+Tier 1 proposal (Q10), which never keys on a body field.
+
+### 3.5 Abuse summary
+
+| Attacker | What they get |
+|---|---|
+| Inside X's range, against X's accounts | X's login budget B. Each account is still bounded by `login_account`, the per-source lockout, the account-wide `*` count (50, then password-only sessions are refused), spray pricing, and mandatory two-step. MFA is never accelerated (§3.4). |
+| Inside X's range, against anyone else | Today's per-address allowance, then silent fake answers. No oracle. |
+| Outside every range | Today's limits, unchanged. |
+| An attacker's org claiming a public range | Blocked by the deny list, the evidence rule and no-overlap. If it passed anyway, the budget covers only its own accounts. |
+| Draining X's budget | X's members fall back to today's per-address limits. `office_budget_exhausted` fires. |
+| Membership probing from inside | Not observable, by the §3.3 construction. Tested (§8). |
+
+## 4. Budgets and shared capacity
 
 ### 4.1 The rule
 
-An org-matched request draws on **its org's bucket for that limit** (`<limit>:org:<org_id>`)
-**and** the install-wide bucket (`<limit>:org_all`). If either is spent, it meets its
-ordinary per-address bucket, exactly as `allowPerIP` does today. Matching never refuses a
-request that the per-address limit would admit.
-
-`allowPerIP` keeps that shape. Today's single `officeIP` test becomes
-`orgMatch(r, account) (orgID, ok)`. A matched request counts as exempted only when the org
-bucket admitted it.
+A matched request draws on `<limit>:org:<X>` **and** `<limit>:org_all`. If either is empty,
+it draws on its ordinary per-address bucket. The exemption only **adds** capacity: no request
+is ever worse off than today. Org keys are not per-address, so at the `rate_limits` cap they
+are refused rather than overflowing. The request then falls back to its per-address bucket
+(`TestOverflowNeverWidensAccountLimits`).
 
 ### 4.2 Sizes
 
-Let **B** be an org's sign-in budget per minute.
+- **Default B (sign-ins per minute):** `clamp(ceil(1.5 × max_seats), 25, 300)`.
+- **Org Admin** may lower B to 0. They cannot raise it above the default.
+- **Platform ceiling:** at most **500** per org (revised down from 1,000).
 
-- **Default:** `B = clamp(ceil(1.5 × max_seats), 25, 300)`. A 200-seat org gets 300, and a
-  10-seat org gets 25.
-- **Org Admin** may lower B, to a minimum of 0 (no exemption). They may not raise it above
-  the default. The value is stored in `orgs.office_budget`.
-- **Platform ceiling:** operators may set `orgs.office_budget_ceiling` up to **1,000** per
-  minute for one org. The Org Admin's value is then capped at that ceiling instead of the
-  default. Anything above 1,000 needs a code change and a re-check of the sizing below.
+| Limit | Per-org bucket (burst = per-minute rate) | Install-wide `org_all` (per minute, burst equal) |
+|---|---|---|
+| `pow:org` | 4 × B | 16,000 |
+| `login:org` | B | 4,000 |
+| `login_finish:org` | B | 4,000 |
+| `preauth_ipv6:org` | 3 × B | 12,000 |
+| `authorize:org` | min(B, 187) | **1,500** |
 
-Each limit spends `m × B` per minute, as a burst of `m × B`, where `m` reflects how many
-requests one person makes in one sign-in:
+**Fair share and no starvation:**
 
-| Limit | m | Matched routes | Burst at B = 300 | Install-wide `org_all` cap per minute |
-|---|---|---|---|---|
-| `pow` | 4 | `GET /api/auth/pow`, purpose `login` (typing pauses refetch) | 1,200 | 6,000 |
-| `login` | 1 | login/start | 300 | 3,000 |
-| `login_finish` | 1 | login/finish, legacy/finish | 300 | 3,000 |
-| `mfa` | 2 | TOTP verify, push finish, WebAuthn begin/verify | 600 | 6,000 |
-| `push_poll` | 30 | push poll (about 1/s while waiting) | 9,000 | 30,000 |
-| `push_respond` | 1 | push respond | 300 | 3,000 |
-| `hosted_passkey_login` (new name, §4.3) | 2 | hosted passkey login/begin, login/finish | 600 | 6,000 |
-| `authorize:ip` | 3 | authorize (one per app opened) | 900 | **1,500** |
-| `preauth_ipv6` | 6 | the /48 budget for every matched pre-auth route | 1,800 | 18,000 |
+- Each org's per-org bucket is at most **1/8 of `org_all`**: 500 × 8 = 4,000, and for
+  authorize, 187 × 8 ≈ 1,500. So 8 orgs at the ceiling can burst at once before `org_all`
+  binds.
+- Beyond that, requests fall back to per-address limits, which is today's behaviour, never
+  worse.
+- One org can never use another org's bucket, and its draw on `org_all` is capped by its
+  own bucket.
 
-**Sizing checks.** These replace the comment on `officeBudget`.
+**Table sizing:**
 
-- **Pending authorizations.** At 1,500 per minute × 5 minutes, `authorize:org_all` admits at
-  most 7,500 interactions, under the 9,999 reclaim point. That leaves 2,500 for
-  per-address traffic.
-- **Lockout rows.** Under rule C, matched login/start creates `login_failures` rows only for
-  real accounts of the matched org, so their number is bounded by seat counts, not by B.
-- **Limiter map and table.** Org buckets add about 9 keys per active org. Org-keyed buckets
-  are not per-address, so `overflowKey` gives them no overflow bucket. At the
-  `rate_limits` cap they are refused, and the request falls back to its per-address bucket.
-  The fallback never widens: this matches `TestOverflowNeverWidensAccountLimits`.
+- `authorize:org_all` at 1,500 per minute × 5 minutes = 7,500 pending interactions, under
+  the 9,999 reclaim point. That leaves 2,500 for per-address traffic.
+- Matched login/start reserves `login_failures` rows only for real member accounts, so the
+  row count is bounded by seats.
+- Fake answers reserve nothing.
 
 ### 4.3 Which endpoints follow the exemption
 
 | Endpoint | Follows? | Reason |
 |---|---|---|
-| `GET /api/auth/pow` (login) | **Yes** (owner) | It is the hidden bottleneck. PoW address pressure is also masked for matched requests (`powSource` returns `""` as for offices today), while account and spray pressure still apply. |
-| login/start | **Yes** (owner) | The lockout reservation, the `*` count and `login_account` bound guesses. |
-| login/finish | **Yes** | A finish needs a live handle from a start that already passed the org budget, and the guess is counted at start (OPAQUE). So a finish adds no guessing capacity. Without it, an org with B above 300 per minute, or several orgs sharing one coworking address, is limited by finish. Cost: for addresses inside a range, the handle's account is resolved before the limiter. The non-office path is unchanged, and the shared bucket is still spent in `TakeOpaqueLogin`'s statement. |
-| MFA (TOTP, push, WebAuthn) | **Yes** (as today) | The account is known. `ReserveMFAAttempt` per token and the account-wide `""` lockout are reserved before the proof. |
-| `mfa_recovery` | **No** | Recovery is rare and high-value, and it keeps its own limiter and PoW. |
-| Hosted passkey login/begin and login/finish | **Yes** | By the §0.1 arithmetic, a 200-user passkey office waits about 10 minutes today. A passkey cannot be guessed. Begin issues one challenge per account, and the implementation must confirm, or add, a per-account cap on outstanding challenges with a test before the exemption ships. Split the bucket: login routes use `hosted_passkey_login`, and enroll begin/finish keep `hosted_passkey`, not exempt. |
-| `preauth_ipv6` /48 | **Yes**, for matched requests | Otherwise an IPv6 office meets the 60 burst then 2/s ceiling. |
-| `authorize:ip` | **Yes** (as today), rule C with a session, rule B without | §3.3 |
-| Step-up, device, onboarding, reset, forgot, token, per-account, per-browser and instance-wide limiters | **No** | As today (AGENTS.md office-networks rule). |
+| `GET /api/auth/pow` (login) | **Yes**, range-wide (owner) | §3.2 |
+| login/start | **Yes**, C-silent (owner) | §3.3 |
+| login/finish, legacy/finish | **Yes**, range-wide | It adds no guessing capacity (§3.2). |
+| `authorize:ip` | **Yes**, range-wide, capped | No secret is checked. |
+| `preauth_ipv6` | **Yes**, range-wide | Uniform. |
+| TOTP, push finish and poll, WebAuthn MFA, `push_respond` | **No** (default) | The owner said MFA checks stay unchanged. A higher per-address rate would speed up TOTP guessing. Tier 1 is an option (§4.6, Q10). |
+| Hosted passkey begin and finish | **No** (default) | Same reason. Begin is keyed on a body `Address` and inserts a challenge row per call (`issueChallenge`), so it must not be widened by a body field. Tier 1 is an option (§4.6, Q10). |
+| `mfa_recovery`, step-up, device, onboarding, reset, forgot, token, enroll | **No** | As today. |
 
 ### 4.4 Per-account limits always apply
 
-Today, a listed office skips `login_account` (`allowLogin`). For org-matched requests this
-design **restores it**: 10, then 0.2/s per account and address. It is per person, so it
-never throttles an honest office. It also keeps the owner's "per-account limits unchanged"
-literally true. Lockout, the account-wide `*` count, `ReserveMFAAttempt`, spray pricing and
-the second factor are untouched. Q5 asks whether the install-wide platform list should
-restore it too.
+Today a listed office skips `login_account`. Under this design, `login_account` applies to
+every org-range request (§3.3 step 2). Lockout, the `*` count, `ReserveMFAAttempt`, spray
+pricing and second factors are unchanged. The platform install-wide list is **not changed**
+by this spec. Revision 1's Q5 is withdrawn (Appendix A, finding 6).
 
-### 4.5 The 200-user office under this design
+### 4.5 The account → org lookup
 
-B = 300, one IPv4 NAT address, all 200 users within one minute:
+The lookup must not become a load amplifier or a flood target.
 
-- PoW: about 600 challenges, against a burst of 1,200. No wait.
-- login/start: 200 against 300. No wait.
-- login/finish: 200 against 300. No wait.
-- TOTP: 200 to 400 against 600. No wait.
-- authorize: 600 against 900. No wait.
+- **Where it runs.** Only in login/start, only for addresses inside a verified range, and
+  only after a solved PoW.
+- **The cache.** A per-replica LRU with two partitions:
+  - **positive:** 40,000 entries, (name HMAC → org id), 60 s TTL;
+  - **negative:** 10,000 entries, (name HMAC → none), 60 s TTL.
 
-Limiter-induced delay is **0 s, against about 16 minutes today.** A 1,000-seat org with a
-platform ceiling of 1,000 behaves the same.
+  Keys are `HMAC(process key, lowercased name)`, 32 bytes each, about 5 MB in total. A flood
+  of random names churns only the negative partition, never evicts members, and holds no
+  plaintext names.
+- **On a miss.** A point read, `SELECT org_id FROM users WHERE username = ?`, on the reader
+  pool. One org per account means no invalidation is needed. A deleted account's stale
+  positive entry is harmless: its start still takes the fake path.
+- **Admission control:**
+  - per replica, an in-memory `org_lookup` bucket of 200 reads/s with burst 400;
+  - per org, a `org_lookup:org:<X>` local bucket of B × 4 per minute.
+
+  If either is spent, the request gets the **uniform** `503` of §3.3 step 1. That bounds
+  read load to about 200/s per replica, whatever the attack.
+- **At the aggregate maximum** (`login:org_all` 4,000 per minute ≈ 67/s across replicas),
+  the lookup misses add at most about 67 reader queries per second, plus the existing
+  login/start writes. The tests in §8 measure this.
+
+### 4.6 The 200-user office, and Tier 1 (Q10)
+
+**Default (this spec).** B = 300 and one IPv4 NAT address:
+
+| Step | Time for 200 at once |
+|---|---|
+| PoW (1,200 org + 60 per-address burst) | 0 s |
+| login/start (300 + 100) | 0 s |
+| login/finish (300 + 300) | 0 s |
+| authorize (187 + 300 burst, then 3.1 + 5 per second; 600 requests) | about 14 s |
+| **Password-only sign-in, in total** | **about 14 s**, against about 7 minutes today |
+| **TOTP**, unexempt | **about 16 min**, unchanged from today |
+| **Push**, unexempt | about 16 min on finish |
+| **Hosted passkey**, unexempt | **about 21 min**, unchanged from today |
+
+That is too slow for TOTP and passkey offices, and every hosted plan requires two-step. So:
+
+**Tier 1 proposal (recommended to the owner as Q10, not part of the default).** Re-key the
+shared buckets **per account**, at today's rates, so colleagues stop sharing one address
+bucket. No per-account rate is ever raised:
+
+- **MFA (TOTP verify, push finish, push poll, WebAuthn MFA).** The account comes from the
+  **MFA token**, a server-issued secret granted only after a proven password and resolved by
+  the handler (`resolveMFAToken`). Never from a body field.
+  - When the token's user belongs to the address's owner org, spend
+    `mfa_account:<user_id>` (10, then 0.2/s, the same numbers as today's per-address `mfa`)
+    plus an aggregate `mfa:org:<X>` (2 × B).
+  - Otherwise, spend today's per-address `mfa`.
+  - `push_poll` works the same way with `push_poll_account:<user_id>` (120, then 2/s).
+  - `ReserveMFAAttempt` per token and the account-wide `""` lockout are unchanged.
+  - TOTP guesses per account stay at today's rate, and there is no oracle: getting a token
+    needs the password.
+- **Hosted passkey finish.** Before verification, peek at the per-address `hosted_passkey`
+  bucket in memory only. Run the assertion check. Then:
+  - a **failed** assertion spends the per-address bucket;
+  - a **successful** assertion spends `hosted_passkey_account:<user_id>` (15, then 0.3/s),
+    where `user_id` comes from the **verified credential**, not from `Address`, plus
+    `hosted_passkey:org:<X>`.
+- **Hosted passkey begin.** Split begin into its own `hosted_passkey_begin` bucket at
+  today's numbers. For an address inside X's range, apply the C-silent rule (§3.3):
+  - every address spends per-address first, then `hosted_passkey_begin:org:<X>` (2 × B),
+    in the same order;
+  - on the org bucket, X's members get a real challenge, and non-members get the
+    **existing fake challenge** (`beginHostedPasskeyLogin`'s unknown-address answer) with no
+    row inserted.
+
+  Row growth is bounded by the org bucket and `org_all` (16,000 per minute ≈ 48,000 live
+  rows within `challengeTTL`). No key uses `Address`.
+- **`push_respond`** (from the phone). Peek at the per-address bucket. Verify the device
+  signature. A failure spends per-address. A success spends a per-device bucket for the
+  **verified** device (15, then 0.5/s).
+
+**Tier 1 result** for 200 TOTP, push or passkey users: 0 s of limiter wait. Per-account
+guessing rates are unchanged.
 
 ## 5. Admin UI, API, audit and platform overrides
 
 ### 5.1 Org Admin API
 
-All routes sit under `/api/user/org-admin/`. The org is derived from the authenticated
-subject, and any alternate org header, body or query value is refused (OA spec §3). They
-need live Org Admin authority, an MFA session, and a non-export browser session. Every
-mutation needs a fresh second-factor step-up bound to the operation (P2). Responses are
-JSON and `no-store`.
+All routes sit under `/api/user/org-admin/office-networks`. The org comes from the subject.
+They need live Org Admin authority, an MFA session and a non-export browser session. Every
+mutation needs a fresh second-factor step-up. Responses are `no-store`.
 
-| Method and path | Body | Effect |
-|---|---|---|
-| `GET …/office-networks` | none | `{networks:[{id,prefix,label,state,verifyBy,verifiedAt,lastSeenOn}], budget:{perMinute, default, ceiling, available}, here:{matches:id\|null, suggested:"203.0.113.0/24"}}`. `available` reads the org bucket's GCRA `tat`, not a count of sign-ins. `here` derives from the caller's own address, is shown only to them and is not persisted. |
-| `POST …/office-networks` | `{prefix, label}` | Validates (§1.2, §1.3, §2.3), then creates `pending`, or `verified` in the same transaction when the caller is inside. Returns `201`, or `422 office_network_refused` with `reason` ∈ `too_broad`, `too_narrow`, `not_public`, `cloud`, `relay`, `proxy`, `shared_network`, `limit`, `duplicate`. |
-| `POST …/office-networks/{id}/verify` | none | Verifies when `ClientIP` is inside. Otherwise `409 not_inside_network`, with the same body whether the range exists or not. |
-| `PATCH …/office-networks/{id}` | `{label}` | Label only. Changing a prefix means removing the range and adding it again. |
-| `DELETE …/office-networks/{id}` | none | Removes it. Effective on every replica within 15 s. |
-| `PUT …/office-networks/budget` | `{perMinute}` | From 0 up to the default, or up to the platform ceiling when one is set. Out of range is `422`. |
+| Method and path | Effect |
+|---|---|
+| `GET …` | Lists each range (`id`, `prefix`, `label`, `state`, `verifyBy`, `evidence: {members, membersNeeded, days, daysNeeded}`, `lastSeenOn`). Also returns the budget (`perMinute`, `default`, `ceiling`, `available` from the org bucket's GCRA `tat`), the deny-list freshness, and `here` (the caller's own suggestion, not persisted). |
+| `POST …` `{prefix, label, attest: true}` | Validates §1.2–1.3, refreshing the deny list first if needed. Creates `pending` and records the attestation. If the caller is inside, this also counts as the admin's confirmation (§2.2 item 2) and as their evidence row. Refusals are `422 office_network_refused` with `reason` ∈ `too_broad`, `too_narrow`, `not_public`, `cloud`, `relay`, `proxy`, `unavailable` (overlap), `limit`, `duplicate`, or `503 deny_list_unavailable`. |
+| `POST …/{id}/verify` | Admin confirmation from inside. Verifies if §2.2 is complete, and otherwise returns the evidence still missing. From outside: `409 not_inside_network`, with the same body whether the range exists or not. |
+| `PATCH …/{id}` `{label}` | Label only. |
+| `DELETE …/{id}` | Removes the range. Effective everywhere within 15 s. Audit is kept. |
+| `PUT …/budget` `{perMinute}` | From 0 up to the default, or up to the platform ceiling when one is set. |
 
-Writes take the org write scope. They bump the row `revision` and the install counter
-(§6.2) and write their audit row in the same transaction (the `event.Row` pattern). An
-`If-Match: <revision>` header guards concurrent edits.
+Writes take the org write scope and an `If-Match` revision. They commit the audit row in the
+same transaction and bump the revision counter.
 
-**UI** (Settings → Organisation → Office networks, Org Admin only):
+**UI** (Settings → Organisation → Office networks):
 
-- a table of label, range, state badge, last seen and actions;
-- an **Add the network I'm on** button, pre-filled from `here.suggested`, where the admin
-  can narrow it to /32;
-- **Add a range** (CIDR text field) and **Verify from this network**;
-- a budget slider, with the default and ceiling shown and a meter for the current budget.
+- a table with state badges and an evidence progress line, for example "2 of 3 members, 1
+  of 2 days";
+- **Add the network I'm on**, with the attestation checkbox;
+- **Verify from this network**;
+- a budget slider, and a deny-list freshness warning when it applies.
 
-Copy: "List only networks your organisation alone uses. Never guest Wi-Fi, a coworking
-space, a VPN or mobile data." On refusal, the UI names the reason in plain language and
-never names another org.
+Refusal copy never names another org. An overlap reads "This network can't be added. Contact
+support."
 
 ### 5.2 Audit and alerts
 
-All audit rows are org-scoped and contain no addresses or labels.
+All rows are org-scoped and contain no addresses or labels.
 
-| Action | Outcome | Details |
-|---|---|---|
-| `org_admin.office_network_added` | success | `networkId`, `family`, `bits`, `state` |
-| `org_admin.office_network_refused` | failure (carries `ipHash`, per existing rule) | `reason`, `family`, `bits` |
-| `org_admin.office_network_verified` | success | `networkId`, `method` ∈ `sign_in`, `step_up` |
-| `org_admin.office_network_label_changed` | success | `networkId` |
-| `org_admin.office_network_removed` | success | `networkId` |
-| `org_admin.office_budget_changed` | success | `from`, `to` |
-| `system.office_network_lapsed` / `_expired` / `_deleted` | success | `networkId` |
-| `staff.office_network_suspended` / `_unsuspended` | success | `networkId`, `reason` ∈ `abuse`, `denylisted`, `shared_network`, `customer_request` |
-| `staff.office_budget_ceiling_changed` | success | `from`, `to` |
+| Action | Details |
+|---|---|
+| `org_admin.office_network_added` | `networkId`, `family`, `bits`, `attested: true` |
+| `org_admin.office_network_refused` (failure, carries `ipHash`) | `reason`, `family`, `bits` |
+| `org_admin.office_network_confirmed` | `networkId`, `method` ∈ `sign_in`, `step_up` |
+| `system.office_network_verified` | `networkId`, `members`, `days`, `origin` |
+| `org_admin.office_network_label_changed`, `_removed` | `networkId` |
+| `org_admin.office_budget_changed` | `from`, `to` |
+| `system.office_network_lapsed`, `_expired`, `_deleted`, `_denylisted` | `networkId` |
+| `staff.office_network_suspended`, `_unsuspended` | `networkId`, `reason` |
+| `staff.office_budget_ceiling_changed` | `from`, `to` |
+| The §2.5 interim rows | as listed there |
 
-Every change mails all of the org's Org Admins and adds an in-app notice. This matches the
-OA spec's Q6 "unilateral, audited and notified" rule.
+Every change mails all of the org's Org Admins, plus the holder for interim ranges.
 
-Alerts use the existing `alerts` table with opaque ids:
+Alerts:
 
-- `office_budget_exhausted`: an org bucket is empty for 3 or more consecutive minutes with a
-  login failure ratio above 50 %. It goes to the org's admins and the platform.
-- `office_network_crowded`: a refusal for `shared_network`. Platform only.
+- `office_budget_exhausted`: the org bucket is empty for 3 or more minutes with a failure
+  ratio above 50 %. To the org's admins and the platform.
+- `office_network_contested`: an overlap was refused. Platform only.
+- `office_denylist_stale`: a source is more than 3 days old. Platform only.
+- `office_lookup_saturated`: lookup admission refused requests for 60 s or more. Platform
+  only.
 
 ### 5.3 What platform operators keep
 
-These are platform routes, `permAdmin` with step-up, audited in the selected org's trail:
+These are platform routes with step-up, audited in the selected org's trail:
 
-- **Suspend or unsuspend** any org's range, with a reason code. The org admins are notified.
-- **Raise one org's ceiling** to at most 1,000 per minute, or raise its range count to at
-  most 32.
-- **A kill switch:** `KYIDENTITY_ORG_OFFICE_NETWORKS=off` makes the whole feature match
-  nothing, and replicas follow within 15 s through the counter.
-- **A crowding report:** ranges that matched the deny list, were refused for
-  `shared_network`, or keep exhausting their budget. It shows ids, org, family and bits. It
-  shows a prefix only to the platform operator, who needs it to act.
-- **The install-wide list** (`/api/admin/rate-limit-networks`) stays for staff networks. In
-  multi-tenant mode, Q4 recommends that it match only accounts in the `staff` or `default`
-  org (rule C applied to the platform's own list), so a staff office cannot raise limits
-  for customer accounts.
+- suspend or unsuspend a range;
+- raise one org's ceiling (at most 500) or its range count (at most 32);
+- resolve overlap disputes by suspending one side;
+- the kill switch `KYIDENTITY_ORG_OFFICE_NETWORKS=off`;
+- a report of contested, deny-listed and exhausting ranges. It shows prefixes to operators
+  only;
+- the interim path (§2.5), if approved.
 
-Operators **cannot** verify a customer range, because verification needs a customer Org
-Admin's own sign-in. They also cannot add ranges to a customer org, unless the interim in
-Q2 is approved.
+Operators cannot attest to a customer range, confirm one, or supply its evidence. The
+platform's own install-wide list stays as it is today; Q4 covers whether it should be
+restricted.
 
 ## 6. Multi-replica behaviour and the shared store
 
-### 6.1 Buckets
-
-The new buckets go through `allowRateLimit`, so with `config.Replicated` there is one GCRA
-row per key in `rate_limits`, shared by every replica:
-
-- `<limit>:org:<org_id>`, one per org and limit;
-- `<limit>:org_all`, one per limit.
-
-Both keys hold only an org id or nothing, so **no address is written by the new path.** The
-in-memory bucket still goes first, so a flood is refused without a query. A database error
-refuses the org path, which falls back to the per-address path, and that path then applies
-its own rules. On the login/start fast path (`chainRates` / `ReservePasswordAttempt`), a
-matched request uses `allowLogin`'s non-atomic path, as offices do today. Folding org
-buckets into the atomic statement is allowed later if profiling asks for it.
-
-### 6.2 Configuration propagation
-
-- Each write bumps `system_settings.office_networks_revision` in its own transaction.
-- Every replica reads that one integer every **15 s**. On a change it rebuilds the index from
-  `SELECT id, org_id, prefix FROM org_office_networks WHERE state = 'verified'` joined to
-  active, eligible orgs. The writing replica swaps its index at once.
-- So a removal or suspension takes effect everywhere within 15 s. A failed re-read keeps the
-  current index and logs. At startup, a failed read starts with an **empty** index: fewer
-  exemptions, never more, as `reloadExemptNetworks` does.
-- Org suspension or deletion drops the org's ranges from the index through the same counter,
-  because the org status write bumps it.
-
-### 6.3 Request-path state
-
-- The account → org LRU and the per-replica "last seen today" marks are process memory.
+- **Buckets.** `<limit>:org:<X>` and `<limit>:org_all` go through `allowRateLimit`, so they
+  are GCRA rows in `rate_limits` shared by every replica. The in-memory bucket is checked
+  first. A database error makes the org path fall back to the per-address path, which
+  applies its own rules. Matched login/start uses the non-atomic `allowLogin` path, as
+  offices do today.
+- **Configuration.** Every write bumps `system_settings.office_networks_revision`. Replicas
+  poll that one integer every 15 s and rebuild an immutable index (`atomic.Pointer`) from
+  verified ranges of active, eligible orgs, provided the deny list is within its 7-day age.
+  A failed re-read keeps the current index. A failed read at startup gives an empty index:
+  fewer exemptions, never more.
+- **Deny list.** One shared table, refreshed under a lease. Every replica reads the source
+  ages on the same 15 s tick.
+- **Process memory.** The lookup LRU, the lookup admission buckets and the "seen today"
+  marks hold no address.
+- **Evidence** rows are (range, user, day) and are written on the session-creation replica.
   They hold no address.
-- No new table or column holds a visitor address or a hash of one. Verification and
-  liveness compare in memory.
 
 ## 7. Threat model and residual risks
 
@@ -553,142 +643,164 @@ buckets into the atomic statement is allowed later if profiling asks for it.
 
 - Sign-in availability for an office.
 - Guess resistance for accounts.
-- The `authorization_interactions` capacity.
-- Visitor IP privacy.
+- Second-factor resistance.
+- The pending-authorization table and challenge table capacity.
+- Visitor IP privacy and non-disclosure of org membership.
 - The integrity of an org's range list.
 
 ### 7.2 Threats and controls
 
 | # | Threat | Control |
 |---|---|---|
-| T1 | Spray from inside a range against that org | `login_account`, lockout, `*` count, spray pricing, mandatory two-step, seat-scaled B, exhaustion alert |
-| T2 | Spray against other orgs from a claimed range | Rule C: other orgs' names get per-address limits |
-| T3 | Claiming a public, VPN or cloud range | Deny list, /24 and /48 caps, crowding ≤ 3, account-scoped benefit, lapse, platform suspend |
-| T4 | Forged `X-Forwarded-For` | `ClientIP` comes through trusted proxies only; multi-tenant config refuses broad trust |
-| T5 | A compromised Org Admin adds a range | Step-up; every admin notified; audit; benefit limited to that org |
-| T6 | Draining an org's budget (DoS of the exemption) | Fallback to per-address limits; alert; the admin can remove the range |
-| T7 | Filling the pending-authorization table | Per-org bucket and `authorize:org_all` at 1,500 per minute |
-| T8 | DB load from account → org lookups | Only for addresses inside a range; behind PoW on login/start; LRU; per-address pre-check on `/pow` |
-| T9 | Learning other orgs' ranges | Refusals never name an org; `shared_network` says only "shared"; ranges are visible only to their own org's admins and the platform |
-| T10 | Persisting visitor addresses | §1.4; buckets keyed by org; audit carries no prefix; privacy canary test (§8) |
-| T11 | Stale ranges staying exempt | 30-day lapse, 90-day deletion, restore resets them to pending |
+| T1 | Spray from inside a range against that org | `login_account`, lockout, `*` count, spray pricing, two-step, seat-scaled B, exhaustion alert |
+| T2 | Spray against other orgs from a range | C-silent: today's per-address allowance, then fake answers |
+| T3 | Learning org membership | C-silent (§3.3); range-wide PoW, finish and authorize; uniform `503` on lookup saturation; tests |
+| T4 | Faster TOTP or passkey guessing | No MFA or passkey exemption by default. Tier 1 keeps per-account rates at today's values and never keys on a body field. |
+| T5 | Claiming a café, coworking, VPN, CGNAT or cloud range | Attestation, admin confirmation, N members on 2 days, deny list (fail closed), no overlap, contested alert, lapse, platform suspend |
+| T6 | Forged `X-Forwarded-For` | `ClientIP` comes through trusted proxies only |
+| T7 | A compromised Org Admin | Step-up, all admins notified, member evidence required, benefit limited to the org |
+| T8 | Starving other orgs | Per-org buckets ≤ 1/8 of `org_all`; fallback to today's limits |
+| T9 | DB or LRU flooding | Lookup only after PoW, inside ranges; two-partition LRU; per-replica and per-org admission; uniform 503 |
+| T10 | Filling the pending-authorization or challenge tables | `authorize:org_all` 1,500; Tier 1 begin's fake path inserts no row |
+| T11 | Persisting visitor addresses | §1.4; buckets keyed by org; evidence holds no address and lives ≤ 14 days; canary tests |
+| T12 | Weak interim activation | Customer authorization, two staff administrators, holder confirmation from inside, evidence |
 
 ### 7.3 Residual risks
 
-1. **A shared egress declared in good faith** (coworking, a building NAT): anyone there can
-   use that org's budget against that org's accounts. Bounded by T1's controls.
-2. **Insider membership oracle** (§3.3). Accepted.
-3. **Insiders can lock colleagues out at the office address.** Pre-existing behaviour.
-4. **The deny list lags new cloud and VPN ranges** by up to a week. Unlistable mobile CGNAT
-   and VPN exits get through, which is mitigated by T3.
-5. **A more specific co-tenant range takes unauthenticated authorize spend** at a shared
-   address (§3.3). Cost: today's per-address authorize limit.
+1. **A shared egress declared in good faith** (coworking) passes verification. Anyone there
+   gets B against that org's accounts. Bounded by T1.
+2. **An honest visitor from another org** on an org's office network gets a wrong-password
+   failure, instead of a real sign-in, once the office has used today's per-address
+   allowance: 100 at once, then 15 a minute. This is likely on a busy morning. No lockout
+   follows. Q11.
+3. **Insiders can lock colleagues out at the office address.** Pre-existing.
+4. **Unlistable carrier pools and VPN exits** can pass if three members share one on two
+   days.
+5. **TOTP, push and passkey offices stay slow** (16 to 21 minutes for 200 at once) unless
+   Q10 is approved.
 6. **Removal propagates in up to 15 s.**
-7. **The raw rate-limit and lockout keys in the DB** are a pre-existing issue (§1.4, Q8).
-8. **Org Admin is not built yet** (Q2). Without it, the feature cannot ship as specified.
+7. **The raw rate-limit and lockout keys** (issue #477), a pre-existing launch issue.
+8. **Org Admin is not built yet** (Q2).
 
 ## 8. Test plan
 
 **Unit tests (`internal/api/org_office_networks_test.go`, `internal/officedeny`):**
 
-- Parsing: /23 is refused and /24 accepted; IPv6 /47 is refused and /48–/64 accepted;
-  IPv4-mapped ranges and loopback are refused through `netallow`. Every deny-list category
-  has a representative range, plus a range that overlaps one rather than sitting inside it.
-  Trusted proxy ranges are refused.
-- Limits: a 9th range and a 5th pending range are refused. Pending ranges expire after
-  72 h. A 4th org over one address is refused with `shared_network`, and that refusal names
-  no org.
+- Parsing and limits: the /24 and /48 bounds; every deny category; a partial overlap of a
+  deny range; trusted proxies refused; a 9th range and a 5th pending range refused; an
+  overlap with another org refused as `unavailable` without naming it.
+- Deny freshness:
+  - declaring or verifying with a 25-hour-old source refreshes first, and a failed refresh
+    is `503` or keeps the range pending;
+  - a 7-day-old source stops all matching;
+  - a newly deny-listed stored range is suspended.
 - Verification:
-  - declaring from inside verifies at once;
-  - declaring from outside stays pending, and `/verify` from outside gives the same `409`
-    whether the range exists or not;
-  - an Org Admin's two-step sign-in from inside verifies, while an ordinary member, a
-    password-only, recovery, staff or export session does not;
-  - a lapsed range re-verifies on the next admin sign-in;
-  - restore resets ranges to `pending`.
-- Matching, a table test over the §3.2 matrix:
-  - in-range with an own-org account gets the org bucket;
-  - in-range with another org's account, or an unknown name, gets per-address limits;
-  - an own-org account from outside gets per-address limits;
-  - a suspended or deleted org, or an ineligible plan, gets per-address limits;
-  - unauthenticated authorize chooses the most specific range;
-  - authenticated authorize uses the session's org;
-  - a forged `X-Forwarded-For` from an untrusted peer matches nothing.
-- Budgets:
-  - default B for 1, 10, 200 and 1,000 seats;
-  - the Org Admin can lower B but not raise it;
-  - the platform ceiling caps at 1,000;
-  - an exhausted org bucket, and an exhausted `org_all`, both fall back to per-address
-    limits and never refuse what those limits allow;
-  - org keys at the `rate_limits` cap are refused and fall back, with no overflow bucket
-    (extend `TestOverflowNeverWidensAccountLimits`).
-- Per-account limits: a matched office still meets `login_account` after 10 rapid starts for
-  one name; lockout, the `*` count and `ReserveMFAAttempt` behave as before (extend the
-  `TestConcurrentOffice*` cases).
-- PoW: matched `/pow?purpose=login` uses the org bucket and masked address pressure; spray
-  pricing still rises with failed finishes. Other purposes are never matched. Update
-  `TestPoWGuardsExpensiveRoutesBeforeTheirWork` for the route-order change.
-- Hosted passkey: the split bucket, the per-account cap on outstanding challenges, and enroll
-  routes that stay unexempt.
+  - without the attestation, verification is refused;
+  - an admin confirmation alone stays pending;
+  - 3 members on 1 day stays pending;
+  - 3 members on 2 days plus the admin verifies;
+  - a 1-member org on 2 days verifies;
+  - password-only, recovery, staff and export sessions add no evidence;
+  - evidence rows are deleted at verification and at expiry;
+  - re-verifying a lapsed range;
+  - restore sets ranges back to pending and drops their evidence.
+- Interim path: a single staff administrator is refused; holder confirmation from outside
+  is refused; all four audit rows are written with no prefix or address.
+
+**Indistinguishability (`TestOfficeMembershipNotObservable`).** From inside a range, interleave
+member, non-member and unknown names through every bucket state:
+
+- all empty;
+- only per-address empty;
+- only the org bucket empty;
+- `login_account` empty;
+- lookup saturation.
+
+Assert byte-identical status, headers (including `Retry-After`) and KE2 response shape, and
+identical PoW challenge difficulty. Also run a **refill probe**: after one member or
+non-member request, wait 0.5–5 s, then drain with random names. The admitted count must be
+identical. Check timing with a median and p95 comparison over 2,000
+trials, with the allowed difference set by the existing unknown-account test. Assert that a
+non-member's admitted request beyond the per-address allowance reserves no `login_failures`
+row and evaluates no record.
 
 **The 200-user office load case (`TestOrgOfficeTwoHundredUsers`)**, on a fake clock:
 
-- One Business org with 200 seats and B = 300, one verified /32. All 200 accounts sign in
-  from that address through a trusted proxy, inside one simulated minute.
-- Each user: 3 PoW fetches, login/start, login/finish, TOTP verify, then 3 authorizes. Run
-  a password-only variant and a passkey variant.
-- Assert **zero 429s** and no limiter-induced wait.
-- **Control:** the same run without the range reproduces today's figures: about 400 s on the
-  login ceiling, about 950 s on MFA and about 617 s on passkey. This pins the baseline the
-  feature improves on.
-- **Adversarial variant:** 50 names from another org mixed in from the same address. They
-  meet per-address limits, and the org's 200 users still finish without a 429.
-- **Exhaustion variant:** an insider sprays org names until the bucket empties. Honest users
-  then see today's per-address behaviour (no worse than the control), and
-  `office_budget_exhausted` fires.
+- One Business org with 200 seats and B = 300, one verified /32. Each person makes 3 PoW
+  fetches, login/start, login/finish and 3 authorizes.
+- Password-only: zero `429` and at most 15 s of limiter wait.
+- **Control** without the range: reproduces §0.1.
+- **TOTP, push and passkey variants in the default:** they reproduce §0.1's 950 s and
+  1,283 s, proving MFA and passkey are unchanged.
+- **Tier 1 variants** (behind Q10): 0 s, and per-account TOTP and passkey failure rates
+  equal today's per-address rates.
+- **Adversarial:** 50 foreign names mixed in get real evaluation only up to today's
+  allowance and fake answers after it. The org's 200 users finish without a `429`.
+- **Visitor:** a member of another org signs in during the 200-user rush and gets the fake
+  path, with no lockout row. This pins residual 2.
+- **Exhaustion:** honest users see no worse than the control, and the alert fires.
 
-**Replicas (Postgres, `-tags postgres`):**
+**Aggregate capacity (`TestOrgOfficeAggregateCeiling`, Postgres, two replicas):**
 
-- Two servers on one database, 100 users each through each replica: total spend from
-  `login:org:<id>` equals the single-replica total, and neither replica over-admits.
-- A removal on replica A stops matching on replica B within 15 s, using
-  `LeaseTicksForTest`-style injected ticks rather than a real sleep.
-- At startup, a failed index read gives an empty index.
+- 8 orgs at the 500 ceiling burst together and are admitted in full.
+- A 9th org falls back to per-address limits, no worse than the control.
+- One org flooding cannot reduce another org's admitted count below that org's own bucket.
+- `authorize:org_all` keeps pending interactions under 9,999.
+- **Lookup flood:** 100,000 random names per minute leave positive LRU hit rates unchanged,
+  keep reader QPS at or under the admission rate, and every name gets the uniform `503`.
+- Report DB query rate and login/start p99 at `login:org_all`.
 
-**Privacy:**
+**Replicas:**
 
-- Extend `TestLogPrivacyCanaryEndToEnd`: a canary visitor address inside a declared range
-  (for example `203.0.113.57` within `203.0.113.0/24`) signs in, verifies, and triggers
-  lapse and alerts. Then assert that the canary string appears in no new table, audit row,
-  alert, log line or `rate_limits` key created by the org path.
-- Extend `TestLogPrivacyASTGuard` to the new handlers.
+- Shared spend is the same as on a single replica.
+- A removal stops matching on the other replica within 15 s, using injected ticks rather
+  than sleeps.
+- At startup, a failed read gives an empty index.
+
+**Privacy:** extend `TestLogPrivacyCanaryEndToEnd` with a canary visitor address inside a
+declared range. Assert that it appears in no new table, evidence row, audit row, alert, log
+line or org-path `rate_limits` key. Extend `TestLogPrivacyASTGuard` to the new handlers.
 
 **Web:**
 
-- Vitest for the Office networks page: suggestion, narrowing, refusal copy and budget
-  bounds.
-- An e2e step in `web/e2e/` for add → verify → remove with step-up.
+- Vitest for the page: attestation, evidence progress, refusal copy and stale warning.
+- An e2e step for add, confirm, evidence and verified.
 
 ## 9. Rollout
 
-1. Org Admin (OA spec) ships first: `org_member_roles`, live authority, step-up proofs.
-2. Migration, the store, the deny-list generator and the index, with the feature dark (kill
-   switch off).
-3. Matching and budgets behind the switch, with the tests above. Update the AGENTS.md
-   office-networks paragraph, `docs/RUNNING.md` and the ky-server-base parity note.
-4. The UI and notifications. Enable the feature per cell.
-5. Rollback is the kill switch: ranges stay stored, and nothing matches.
+1. Org Admin, or the approved interim path (Q2).
+2. Migration, the deny-list refresher, the store and the index, with the feature dark.
+3. Range-wide routes and C-silent login/start behind the switch, with the tests. Update the
+   AGENTS.md office-networks paragraph, `docs/RUNNING.md` and the ky-server-base parity
+   note.
+4. The UI and notifications. Enable per cell.
+5. Tier 1, only if Q10 is approved, as its own PR with its own tests.
+6. Rollback is the kill switch.
 
 ## 10. Open questions for the owner
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Which plans get office networks? The OA spec allows Couple, Family and Business. | **Business only.** Households gain little, and a household /32 is closest to personal data (§1.4). |
-| Q2 | Org Admin is design-only on master. If it slips past launch, how do customers get ranges? | **An interim staff path:** staff add a range for an org on the customer's verified request (`staffOrgRoute`, step-up, audited). It stays `pending` until an org **member** with two-step signs in from it, and it is replaced by Org Admin once that ships. |
-| Q3 | Overlapping ranges between orgs: allow or refuse? | **Allow up to 3 orgs per address.** Rule C keeps each org's budget to its own accounts, coworking spaces are real, and a 4th claim is a strong public-egress signal. |
-| Q4 | Should the platform's install-wide list keep exempting **any** account in multi-tenant mode? | **No.** Restrict it to `staff`/`default` org accounts in multi-tenant mode. Single-tenant is unchanged. |
-| Q5 | Restore `login_account` for the install-wide list too (it is skipped today)? | **Yes**, for consistency with "per-account limits always apply". It never throttles an honest office. |
-| Q6 | Default budget and ceiling: `clamp(1.5 × seats, 25, 300)` per minute, with a platform ceiling of 1,000? | **Yes.** It covers the 200-user case with no wait and keeps small orgs' insider blast radius small. |
-| Q7 | Deny-list sources: vendored published lists only, or add an ASN database to catch mobile carriers and VPNs? | **Vendored lists at launch**, refreshed weekly by CI. Revisit an ASN source (licence and freshness) after launch data. |
-| Q8 | Pre-existing: replicated `rate_limits` keys and `login_failures.source` hold raw IPv4 addresses and IPv6 /64 prefixes in the DB, against the hosted IP rule. Fix it here? | **Separately.** It needs a replica-shared rotating key, which is a design of its own. Track it as its own issue before launch. |
-| Q9 | Lapse after 30 days unseen, and deletion 90 days later? | **Yes.** Offices that close or change ISP stop being exempt without anyone acting. |
+| Q1 | Which plans get office networks? | **Business only.** A household /32 is closest to personal data. |
+| Q2 | Org Admin is design-only. If it slips past launch, how do customers get ranges? | **The §2.5 interim path:** holder authorization, two staff administrators, holder confirmation from inside, member evidence, full audit. Retired when Org Admin ships. |
+| Q3 | Allow overlap between orgs? | **No (revised).** With C-silent matching, overlap would make the owner org ambiguous and bring back a membership oracle between co-located orgs. The cap is not a privacy control. Overlaps are refused generically and the platform is alerted. Disputes go to support. |
+| Q4 | Should the platform's install-wide list keep exempting any account in multi-tenant mode? | **Restrict it to `staff`/`default` org accounts in multi-tenant mode**, in its own PR, after checking support workflows. Single-tenant is unchanged. |
+| Q5 | *(Withdrawn: restoring `login_account` for the platform list is out of scope.)* | none |
+| Q6 | Default `clamp(1.5 × seats, 25, 300)` and a platform ceiling of **500** (revised from 1,000), with per-org ≤ 1/8 of `org_all`? | **Yes.** Eight orgs can burst at the ceiling at once, and the fallback is never worse than today. |
+| Q7 | Deny-list source and staleness | **Runtime refresh** of the published lists, seeded by a vendored snapshot. **Fail closed:** ≤ 24 h to declare or verify, ≤ 7 days to keep matching. Revisit ASN data after launch. |
+| Q8 | The pre-existing raw-IP rows in `rate_limits` and `login_failures` | **Separate, tracked as hosted launch issue #477.** Fix it, or record an owner-accepted exception, before launch. |
+| Q9 | Lapse after 30 days unseen, and deletion 90 days later? | **Yes, and audit history is kept.** Deleting a range never deletes its `audit_events`. |
+| Q10 | MFA and passkey stay unexempt, so 200 TOTP users take about 16 minutes and 200 passkey users about 21. Approve Tier 1 (§4.6)? It re-keys those buckets per server-resolved account at today's rates. | **Approve before launch.** No per-account rate rises, no key comes from a body field, and the guessing bounds are unchanged. It fixes the slowest step for every hosted org, since two-step is mandatory. |
+| Q11 | Strict indistinguishability means a visitor from another org on a busy office network can get a silent wrong-password failure (§3.3, §7.3 item 2). Accept that, or let members spend the org bucket first? Org-first leaks membership through refill timing to insiders in that office. | **Accept** the visitor cost, which ends when they switch to mobile data. Sign-in UI copy for repeated failures suggests trying another network. |
+
+## Appendix A. Round 1 findings → changes
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: MFA and passkey bypassed the two-condition match | §3.4 and §4.3: **no MFA or passkey exemption by default.** §0.1 corrects the passkey arithmetic (2 requests per person, about 21 min). §4.6 gives 200-user figures for the default (TOTP about 16 min, passkey about 21 min) and the Tier 1 alternative (Q10): per-account buckets at today's rates, keyed on the MFA token, verified credential or verified device, never on `Address`. |
+| 2 | P2: membership oracle | §3.1–3.3 **C-silent**: PoW, finish, authorize and pre-auth are range-wide with no account lookup. The login/start account check runs after PoW and only chooses between a real evaluation and the existing fake record. Every name spends the same buckets in the same order, so `429`/`503` conditions, `Retry-After` and refill behaviour are identical. §8 `TestOfficeMembershipNotObservable` includes a refill probe. The visitor cost is Q11. |
+| 3 | P2: verification too weak; deny list staleness | §2.1–2.3: Org Admin attestation, admin confirmation from inside, **N = min(3, members) distinct members on ≥ 2 days within 14 days**. §1.3: runtime refresh, **fail closed** (≤ 24 h to declare or verify, ≤ 7 days to keep matching). The evidence table's privacy is covered in §1.4. |
+| 4 | P2: interim staff path | §2.5: holder authorization (`support_ref`), a second staff administrator's approval, holder attestation and confirmation from inside, member evidence. An audit row for each step, with no address. |
+| 5 | P2: shared capacity | §4.2: `org_all` per limit, per-org ≤ 1/8, ceiling 500. §4.5: lookup only after PoW, a two-partition LRU (40k positive, 10k negative, 60 s), per-replica and per-org admission, uniform 503. §8 `TestOrgOfficeAggregateCeiling`. |
+| 6 | P2: Q5 | Withdrawn. The platform list is unchanged by this spec (§4.4, Q5). |
+| 7 | Q-table | Q3 revised to no overlap; Q6 ceiling to 500; Q7 fail closed; Q8 is issue #477; Q9 keeps audit. The `login_failures` source construction is cited at `auth_handlers.go:124/125/148` and `stepup_handlers.go:203/207` (§1.4). |
