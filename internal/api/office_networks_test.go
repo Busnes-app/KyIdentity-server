@@ -420,14 +420,6 @@ func TestOfficeDeclarationRefusalsOverHTTP(t *testing.T) {
 		t.Fatalf("refusals created ranges: %+v", list)
 	}
 
-	// The switch off refuses new ranges but keeps the staff reads.
-	f.srv.office.enabled = false
-	if rr := post(f.staffA, `{"prefix":"81.2.70.0/24","label":"HQ","supportRef":"T-1"}`); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "office_networks_off") {
-		t.Fatalf("switch off: %d %s", rr.Code, rr.Body.String())
-	}
-	if rr := f.staffCall(t, http.MethodGet, "/api/admin/office-networks", f.staffA, ""); rr.Code != http.StatusOK {
-		t.Fatalf("list with the switch off: %d", rr.Code)
-	}
 }
 
 func officeAlerts(t *testing.T, f *officeHTTP, rule string) int {
@@ -487,6 +479,8 @@ func TestOfficeDenyRefreshRechecksRanges(t *testing.T) {
 		switch strings.TrimPrefix(r.URL.Path, "/") {
 		case "tor_exits":
 			http.Error(w, "down", http.StatusBadGateway)
+		case "ovh":
+			_, _ = w.Write([]byte("<html>maintenance</html>\n")) // malformed: no range at all
 		case "aws":
 			_, _ = w.Write([]byte("52.95.110.0/24\n81.2.69.64/26\n"))
 		default:
@@ -499,8 +493,12 @@ func TestOfficeDenyRefreshRechecksRanges(t *testing.T) {
 	f.freshDenyList(t, time.Now().UTC().Add(-4*24*time.Hour))
 
 	err := f.srv.office.refreshDeny(context.Background(), officeDenyRefreshAfter)
-	if err == nil || !strings.Contains(err.Error(), "tor_exits") {
-		t.Fatalf("refresh error = %v, want the failing source named", err)
+	if err == nil || !strings.Contains(err.Error(), "tor_exits") || !strings.Contains(err.Error(), "ovh") {
+		t.Fatalf("refresh error = %v, want the failing sources named", err)
+	}
+	// The malformed answer kept OVH's last good copy.
+	if m, hit := f.srv.office.deny.Load().set.Overlap(netip.MustParsePrefix("51.68.0.0/24")); !hit || m.Source != "ovh" {
+		t.Fatal("a malformed answer dropped the last good copy")
 	}
 	if n := f.network(t, id); n.State != store.OfficeSuspended || n.SuspendedReason != "denylisted" {
 		t.Fatalf("covered range = %+v", n)
@@ -509,7 +507,7 @@ func TestOfficeDenyRefreshRechecksRanges(t *testing.T) {
 		t.Fatalf("denylisted audit: %+v", ev)
 	}
 	stale := f.srv.office.deny.Load().set.Stale(time.Now().UTC(), officeDenyFresh)
-	if len(stale) != 1 || stale[0] != "tor_exits" {
+	if len(stale) != 2 || stale[0] != "ovh" || stale[1] != "tor_exits" {
 		t.Fatalf("stale after refresh = %v", stale)
 	}
 	// Tor's copy is four days old: one stale row a day, platform alert.
@@ -592,4 +590,124 @@ func TestOfficeNetworksSingleTenant404(t *testing.T) {
 	if srv.office.signIn(httptest.NewRequest(http.MethodGet, "/", nil), admin, store.AuthenticationEvidence{FactorMethod: "totp"}) != nil {
 		t.Fatal("single-tenant sign-in recorded an office network")
 	}
+}
+
+// officeStaffRoutes is every interim staff operation, with a body each accepts.
+func officeStaffRoutes(id string) [][3]string {
+	return [][3]string{
+		{http.MethodGet, "/api/admin/office-networks", ""},
+		{http.MethodPost, "/api/admin/office-networks", `{"prefix":"81.2.71.0/24","label":"HQ","supportRef":"T-1"}`},
+		{http.MethodPost, "/api/admin/office-networks/" + id + "/approve", ""},
+		{http.MethodPost, "/api/admin/office-networks/" + id + "/suspend", `{"reason":"T-1"}`},
+		{http.MethodPost, "/api/admin/office-networks/" + id + "/unsuspend", ""},
+		{http.MethodDelete, "/api/admin/office-networks/" + id, ""},
+		{http.MethodPut, "/api/admin/office-networks/limits", `{"ceiling":10}`},
+		{http.MethodGet, "/api/admin/office-networks/report", ""},
+	}
+}
+
+// A customer org's own administrator, a customer member and a staff member who is not an
+// administrator get 403 on every interim staff route, whichever org they name, with a
+// step-up grant, and change nothing.
+func TestOfficeStaffRoutesRefuseCustomerAdmins(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	before := f.network(t, id)
+	exp := time.Now().Add(time.Hour)
+	// A customer org cannot hold role=admin (the tenancy trigger refuses it), so its most
+	// privileged account is the holder, who has every customer right.
+	customerAdmin := f.holderCookie
+	staffMember := newSession(t, f.db, newOrgUser(t, f.db, f.staff, "user"), exp)
+	for _, who := range []struct{ name, cookie string }{{"customer holder", customerAdmin}, {"customer member", f.memberCookie}, {"staff non-admin", staffMember}} {
+		for _, org := range []string{f.customer.String(), f.staff.String(), ""} {
+			for _, rt := range officeStaffRoutes(id) {
+				rr := staffCall(t, f.srv, rt[0], rt[1], who.cookie, org, rt[2])
+				if rr.Code != http.StatusForbidden {
+					t.Errorf("%s, org %q: %s %s = %d %s", who.name, org, rt[0], rt[1], rr.Code, rr.Body.String())
+				}
+			}
+		}
+	}
+	if after := f.network(t, id); after.State != before.State || after.Revision != before.Revision {
+		t.Fatalf("refused calls changed the range: %+v", after)
+	}
+	if list, _ := f.db.Org(f.customer).ListOfficeNetworks(); len(list) != 1 {
+		t.Fatalf("refused calls created ranges: %d", len(list))
+	}
+	// Staff aiming the interim path at the staff org itself is refused too.
+	if rr := staffCall(t, f.srv, http.MethodPost, "/api/admin/office-networks", f.staffA, f.staff.String(), `{"prefix":"81.2.71.0/24","label":"HQ","supportRef":"T-1"}`); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "customer_org_required") {
+		t.Fatalf("staff org target: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// With KYIDENTITY_ORG_OFFICE_NETWORKS off every office route answers 404 and sign-ins
+// record nothing; only staff suspend and remove still work, on ranges stored while it was
+// on.
+func TestOfficeSwitchOffSurface(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	second := f.request(t, "81.2.72.0/24")
+	f.srv.office.enabled = false
+	for _, rt := range officeStaffRoutes(id) {
+		if strings.HasSuffix(rt[1], "/suspend") || rt[0] == http.MethodDelete {
+			continue
+		}
+		if rr := f.staffCall(t, rt[0], rt[1], f.staffA, rt[2]); rr.Code != http.StatusNotFound {
+			t.Errorf("switch off: %s %s = %d", rt[0], rt[1], rr.Code)
+		}
+	}
+	if rr := f.holderCall(t, http.MethodGet, "/api/user/office-networks", f.holderCookie, officeInside, "-", ""); rr.Code != http.StatusNotFound {
+		t.Errorf("switch off: holder list = %d", rr.Code)
+	}
+	if rr := f.holderCall(t, http.MethodPost, "/api/user/office-networks/"+id+"/confirm", f.holderCookie, officeInside, "totp", `{"attest":true}`); rr.Code != http.StatusNotFound {
+		t.Errorf("switch off: confirm = %d", rr.Code)
+	}
+	f.signIn(t, f.members[0], officeInside, "totp")
+	if n := f.network(t, id); n.Evidence.Members != 0 || n.ConfirmedAt != nil {
+		t.Fatalf("switch off recorded something: %+v", n)
+	}
+	if rr := f.staffCall(t, http.MethodPost, "/api/admin/office-networks/"+id+"/suspend", f.staffA, `{"reason":"T-1"}`); rr.Code != http.StatusOK {
+		t.Fatalf("switch off: suspend an existing range = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := f.staffCall(t, http.MethodDelete, "/api/admin/office-networks/"+second, f.staffA, ""); rr.Code != http.StatusOK {
+		t.Fatalf("switch off: remove an existing range = %d", rr.Code)
+	}
+	if rr := f.staffCall(t, http.MethodDelete, "/api/admin/office-networks/"+uuid.NewString(), f.staffA, ""); rr.Code != http.StatusNotFound {
+		t.Fatalf("switch off: remove a missing range = %d", rr.Code)
+	}
+	// Customers still get 403 on the two that stay.
+	if rr := staffCall(t, f.srv, http.MethodPost, "/api/admin/office-networks/"+id+"/suspend", f.holderCookie, f.customer.String(), `{"reason":"T-1"}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("switch off: customer suspend = %d", rr.Code)
+	}
+}
+
+// Audit rows of office operations follow the hosted policy: no address on a success, the
+// rotating iphash token on a refusal, never the raw address.
+func TestOfficeAuditCarriesNoRawAddress(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	f.holderCall(t, http.MethodPost, "/api/user/office-networks/"+id+"/confirm", f.holderCookie, officeOutside, "totp", `{"attest":true}`)
+	f.holderCall(t, http.MethodPost, "/api/user/office-networks/"+id+"/confirm", f.holderCookie, officeInside, "totp", `{"attest":true}`)
+	f.staffCall(t, http.MethodPost, "/api/admin/office-networks/"+id+"/approve", f.staffA, "")
+	var refusals int
+	for _, action := range []string{"staff.office_network_requested", "staff.office_network_approved", "org.office_network_holder_confirmed"} {
+		for _, e := range staffAudit(t, f.db, f.customer, action) {
+			switch {
+			case e.Outcome == "success" && e.IPAddress != "":
+				t.Errorf("%s success stored an address field %q", action, e.IPAddress)
+			case e.Outcome != "success" && !strings.HasPrefix(e.IPAddress, "iph_"):
+				t.Errorf("%s %s stored %q, want an iphash token", action, e.Outcome, e.IPAddress)
+			}
+			if e.Outcome != "success" {
+				refusals++
+			}
+		}
+	}
+	if refusals < 2 {
+		t.Fatalf("refusals audited = %d", refusals)
+	}
+	f.assertNoValue(t, "81.2.69.10", "81.2.70.10", "192.0.2.1")
 }

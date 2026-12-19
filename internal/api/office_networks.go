@@ -608,9 +608,21 @@ func (o *officeNetworks) signedIn(user *store.User, sess *store.Session) {
 
 // --- HTTP ---
 
-// officeGate answers 404 outside multi-tenant mode, as for a route the install does not
-// have.
+// officeGate answers 404 unless the install is multi-tenant with the switch on, as for a
+// route it does not have. With KYIDENTITY_ORG_OFFICE_NETWORKS off every office route
+// answers 404, except staff suspend and remove (officeGateExisting).
 func (o *officeNetworks) officeGate(w http.ResponseWriter) bool {
+	if !o.multi || !o.enabled {
+		writeAPIError(w, http.StatusNotFound, "not_found", "")
+		return false
+	}
+	return true
+}
+
+// officeGateExisting is the one exception to the switch: staff may still suspend or remove
+// a range stored while it was on, so turning it off never strands one. Neither route can
+// create or advance a range, and both answer 404 for a range that does not exist.
+func (o *officeNetworks) officeGateExisting(w http.ResponseWriter) bool {
 	if !o.multi {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 		return false
@@ -618,10 +630,32 @@ func (o *officeNetworks) officeGate(w http.ResponseWriter) bool {
 	return true
 }
 
-// officeOn refuses a change that creates or advances a range while the switch is off.
-func (o *officeNetworks) officeOn(w http.ResponseWriter) bool {
-	if !o.enabled {
-		writeAPIError(w, http.StatusConflict, "office_networks_off", "Office networks are turned off for this install.")
+// staffOnly is the interim path's own authorization, on top of the route table's: the
+// caller must be an administrator of the install's staff org, and, when customer is set,
+// the org selected with X-Ky-Org must be a customer org. A customer org's own
+// administrator, or anyone else, gets 403 whatever org they name. The route table
+// (orgRoute, permAdmin, step-up on every write) already refuses a caller outside the staff
+// org before any grant is spent (staffOrgRequest); this repeats the rule in the handler so
+// the interim path never rests on the route class alone.
+func (o *officeNetworks) staffOnly(w http.ResponseWriter, r *http.Request, action string, customer bool) bool {
+	user := GetUserFromContext(r.Context())
+	if user == nil {
+		writeForbidden(w)
+		return false
+	}
+	staff, err := o.store.IsStaffOrg(user.Org())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
+		return false
+	}
+	if !staff || user.Role != "admin" || !accessFromContext(r.Context()).Admin {
+		o.audit.Observe(action, user.ID, "", r.PathValue("id"), "office_network", o.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "not_staff"})
+		writeForbidden(w)
+		return false
+	}
+	if customer && (staffStepUpOrg(r) == "" || !staffCustomerOrg(r)) {
+		o.observe(r, action, r.PathValue("id"), "denied", map[string]any{"reason": "customer_org_required"})
+		writeAPIError(w, http.StatusBadRequest, "customer_org_required", "Select the customer organisation this range belongs to.")
 		return false
 	}
 	return true
@@ -736,7 +770,7 @@ func decodeOffice(w http.ResponseWriter, r *http.Request, v any) bool {
 
 // List is staff reading the selected org's ranges and limits (GET /api/admin/office-networks).
 func (o *officeNetworks) List(w http.ResponseWriter, r *http.Request) {
-	if !o.officeGate(w) {
+	if !o.officeGate(w) || !o.staffOnly(w, r, "staff.office_networks_listed", true) {
 		return
 	}
 	list, err := orgStore(r).ListOfficeNetworks()
@@ -778,7 +812,7 @@ func (o *officeNetworks) denyStatus() map[string]any {
 // request (§2.5 step 2; POST /api/admin/office-networks, step-up).
 func (o *officeNetworks) Request(w http.ResponseWriter, r *http.Request) {
 	const action = "staff.office_network_requested"
-	if !o.officeGate(w) || !o.officeOn(w) {
+	if !o.officeGate(w) || !o.staffOnly(w, r, action, true) {
 		return
 	}
 	var req struct {
@@ -814,7 +848,7 @@ func (o *officeNetworks) Request(w http.ResponseWriter, r *http.Request) {
 // Approve is the second staff administrator approving an interim range (§2.5 step 3).
 func (o *officeNetworks) Approve(w http.ResponseWriter, r *http.Request) {
 	const action = "staff.office_network_approved"
-	if !o.officeGate(w) || !o.officeOn(w) {
+	if !o.officeGate(w) || !o.staffOnly(w, r, action, true) {
 		return
 	}
 	id, user := r.PathValue("id"), GetUserFromContext(r.Context())
@@ -831,7 +865,7 @@ func (o *officeNetworks) Approve(w http.ResponseWriter, r *http.Request) {
 // Suspend is staff suspending a range (§5.3), with a short reason code or ticket reference.
 func (o *officeNetworks) Suspend(w http.ResponseWriter, r *http.Request) {
 	const action = "staff.office_network_suspended"
-	if !o.officeGate(w) {
+	if !o.officeGateExisting(w) || !o.staffOnly(w, r, action, true) {
 		return
 	}
 	var req struct {
@@ -857,7 +891,7 @@ func (o *officeNetworks) Suspend(w http.ResponseWriter, r *http.Request) {
 // holder confirms it again from inside.
 func (o *officeNetworks) Unsuspend(w http.ResponseWriter, r *http.Request) {
 	const action = "staff.office_network_unsuspended"
-	if !o.officeGate(w) || !o.officeOn(w) {
+	if !o.officeGate(w) || !o.staffOnly(w, r, action, true) {
 		return
 	}
 	id, user := r.PathValue("id"), GetUserFromContext(r.Context())
@@ -874,7 +908,7 @@ func (o *officeNetworks) Unsuspend(w http.ResponseWriter, r *http.Request) {
 // Remove deletes a range; its audit history stays.
 func (o *officeNetworks) Remove(w http.ResponseWriter, r *http.Request) {
 	const action = "staff.office_network_removed"
-	if !o.officeGate(w) {
+	if !o.officeGateExisting(w) || !o.staffOnly(w, r, action, true) {
 		return
 	}
 	id, user := r.PathValue("id"), GetUserFromContext(r.Context())
@@ -892,7 +926,7 @@ func (o *officeNetworks) Remove(w http.ResponseWriter, r *http.Request) {
 // range count. A null or absent field clears its override.
 func (o *officeNetworks) Limits(w http.ResponseWriter, r *http.Request) {
 	const action = "staff.office_budget_ceiling_changed"
-	if !o.officeGate(w) {
+	if !o.officeGate(w) || !o.staffOnly(w, r, action, true) {
 		return
 	}
 	var req struct {
@@ -922,7 +956,7 @@ func (o *officeNetworks) Limits(w http.ResponseWriter, r *http.Request) {
 // Report lists ranges across orgs for platform operators (§5.3): suspended (contested or
 // deny-listed) and pending ones. Prefixes go to operators only.
 func (o *officeNetworks) Report(w http.ResponseWriter, r *http.Request) {
-	if !o.officeGate(w) {
+	if !o.officeGate(w) || !o.staffOnly(w, r, "staff.office_networks_report", false) {
 		return
 	}
 	out := map[string]any{"denyList": o.denyStatus()}
@@ -981,7 +1015,7 @@ func (o *officeNetworks) HolderList(w http.ResponseWriter, r *http.Request) {
 // 409 not_inside_network alike.
 func (o *officeNetworks) HolderConfirm(w http.ResponseWriter, r *http.Request) {
 	const action = "org.office_network_holder_confirmed"
-	if !o.officeGate(w) || !o.officeOn(w) {
+	if !o.officeGate(w) {
 		return
 	}
 	var req struct {
