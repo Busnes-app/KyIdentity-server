@@ -93,9 +93,11 @@ func (s *Store) CredentialVersion(userID string) (int64, error) {
 
 // PutOpaqueLogin keeps sealed server state until finish. An unknown or refused account has
 // an empty userID, but its handle and pressure metadata are handled like a known account's.
-func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time, p OpaquePressure) error {
-	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at, pow_name, pow_domain, pow_source) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		handleHash, userID, account, purpose, credential, sealedState, expires.Unix(), p.NameHash, p.Domain, p.Source)
+// deferred is an audit row (EncodeDeferredAudit) that SweepOpaqueLogins records once the
+// handle is spent or expired; "" for none.
+func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time, p OpaquePressure, deferred string) error {
+	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at, pow_name, pow_domain, pow_source, deferred_audit) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		handleHash, userID, account, purpose, credential, sealedState, expires.Unix(), p.NameHash, p.Domain, p.Source, deferred)
 	return err
 }
 
@@ -108,10 +110,13 @@ type OpaqueLogin struct {
 
 // TakeOpaqueLogin spends a live login state, after rates (on Postgres in the same
 // statement; the state is spent only if they allowed). ErrNotFound when it is unknown, used
-// or expired; ErrRateLimited when rates refused.
+// or expired; ErrRateLimited when rates refused. Spending expires the row (expires_at 0)
+// rather than deleting it, whatever it carries, so every finish runs the same statement and
+// SweepOpaqueLogins removes it (and records its deferred audit row) within one tick. A
+// spent row is older than any pressure cut-off, so it never counts as abandoned.
 func (s *Store) TakeOpaqueLogin(rates Rates, handleHash, purpose string, now time.Time) (OpaqueLogin, error) {
 	var l OpaqueLogin
-	const take = `DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>?`
+	const take = `UPDATE opaque_logins SET expires_at=0 WHERE handle_hash=? AND purpose=? AND expires_at>?`
 	const returning = ` RETURNING user_id, account, credential_version, state, pow_name, pow_domain, pow_source`
 	args := []any{handleHash, purpose, now.Unix()}
 	if !s.postgres || len(rates.Spend) == 0 {

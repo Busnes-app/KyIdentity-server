@@ -196,6 +196,18 @@ func (p *Pending) Committed() {
 	p.logger.emit(p.Row, nil)
 }
 
+// Committed emits the console copy of rows a store method has already written, such as
+// the refused sign-in starts the OPAQUE handle sweep records.
+func (l *Logger) Committed(rows ...*store.AuditEvent) {
+	if l == nil {
+		return
+	}
+	for _, row := range rows {
+		l.noteResult(row.CreatedAt, nil)
+		l.emit(row, nil)
+	}
+}
+
 func (l *Logger) buildEvent(action, actorID, _, targetID, targetType, ip, _, outcome string, details map[string]any) *store.AuditEvent {
 	var detailsJSON string
 	if details != nil {

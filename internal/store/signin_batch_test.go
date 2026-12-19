@@ -162,7 +162,7 @@ func spent(t *testing.T, s *Store, bucket string, now time.Time, burst float64) 
 
 func putHandle(t *testing.T, s *Store, u *User, handle string, expires time.Time) {
 	t.Helper()
-	if err := s.PutOpaqueLogin(handle, u.ID, u.Username, "login", 1, "sealed", expires, OpaquePressure{NameHash: "n"}); err != nil {
+	if err := s.PutOpaqueLogin(handle, u.ID, u.Username, "login", 1, "sealed", expires, OpaquePressure{NameHash: "n"}, ""); err != nil {
 		t.Fatal(err)
 	}
 }

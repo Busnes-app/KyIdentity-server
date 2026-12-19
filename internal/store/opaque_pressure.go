@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"log"
 	"time"
 )
 
@@ -44,31 +47,75 @@ func (s *Store) RecordOpaqueFailure(ctx context.Context, p OpaquePressure, at ti
 	return err
 }
 
-// SweepOpaqueLogins retires expired handles and reports an abandoned login once, even
-// when two sweepers race. The pressure event and removal of the sealed state commit together.
-func (s *Store) SweepOpaqueLogins(ctx context.Context, now, before time.Time) error {
+// SweepOpaqueLogins retires expired and spent handles and reports an abandoned login once,
+// even when two sweepers race. The pressure event, the handle's deferred audit row and the
+// removal of the sealed state commit together; the audit rows written are returned for the
+// console mirror (audit.Logger.Committed).
+func (s *Store) SweepOpaqueLogins(ctx context.Context, now, before time.Time) ([]*AuditEvent, error) {
 	const insert = `INSERT INTO opaque_login_failures(name_hash, domain, source, seen_at)
 		SELECT pow_name, pow_domain, pow_source, expires_at `
-	if s.postgres {
-		_, err := s.atomicDB().ExecContext(ctx, `WITH expired AS (
-			DELETE FROM opaque_logins WHERE expires_at<=? RETURNING pow_name, pow_domain, pow_source, expires_at
-		) `+insert+`FROM expired WHERE pow_name<>'' AND expires_at>?`, now.Unix(), before.Unix())
-		return err
-	}
-	// SQLite serializes writers. The first statement takes the write lock before selecting
-	// rows, so a concurrent finish or sweeper cannot take one between the copy and delete.
 	tx, err := s.atomicDB().BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, insert+`FROM opaque_logins WHERE expires_at<=? AND expires_at>? AND pow_name<>''`, now.Unix(), before.Unix()); err != nil {
-		return err
+	var rows *sql.Rows
+	if s.postgres {
+		// Row locks settle a race: each expired handle is deleted, and reported, once.
+		rows, err = tx.QueryContext(ctx, `WITH expired AS (
+			DELETE FROM opaque_logins WHERE expires_at<=? RETURNING pow_name, pow_domain, pow_source, expires_at, deferred_audit
+		), pressure AS (`+insert+`FROM expired WHERE pow_name<>'' AND expires_at>?)
+		SELECT deferred_audit FROM expired WHERE deferred_audit<>''`, now.Unix(), before.Unix())
+	} else {
+		// SQLite serializes writers. The first statement takes the write lock before selecting
+		// rows, so a concurrent finish or sweeper cannot take one between the copy and delete.
+		if _, err = tx.ExecContext(ctx, insert+`FROM opaque_logins WHERE expires_at<=? AND expires_at>? AND pow_name<>''`, now.Unix(), before.Unix()); err == nil {
+			rows, err = tx.QueryContext(ctx, `DELETE FROM opaque_logins WHERE expires_at<=? RETURNING deferred_audit`, now.Unix())
+		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM opaque_logins WHERE expires_at<=?`, now.Unix()); err != nil {
-		return err
+	if err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	var deferred []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if d != "" {
+			deferred = append(deferred, d)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	events := make([]*AuditEvent, 0, len(deferred))
+	for _, d := range deferred {
+		var e AuditEvent
+		if err := json.Unmarshal([]byte(d), &e); err != nil {
+			// A row this binary cannot read is logged and dropped rather than holding every
+			// later handle back.
+			log.Printf("opaque login sweep: unreadable deferred audit row dropped: %v", err)
+			continue
+		}
+		s.prepareAuditForWrite(&e)
+		if _, err := insertAuditEvent(tx, &e); err != nil {
+			return nil, err
+		}
+		events = append(events, &e)
+	}
+	return events, tx.Commit()
+}
+
+// EncodeDeferredAudit is e as PutOpaqueLogin keeps it until SweepOpaqueLogins records it.
+// e must already be built (audit.Logger.Prepare): the address is its keyed hash.
+func EncodeDeferredAudit(e *AuditEvent) (string, error) {
+	cp := *e
+	cp.ActorUsername, cp.UserAgent = "", ""
+	cp.IPAddress = storedAuditIP(cp.Outcome, cp.IPAddress)
+	b, err := json.Marshal(&cp)
+	return string(b), err
 }
 
 func (s *Store) SweepOpaqueFailures(ctx context.Context, before time.Time) error {

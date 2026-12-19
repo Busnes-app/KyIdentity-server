@@ -191,10 +191,12 @@ func (s *Server) refreshSpray(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	before, sprayBefore := now.Add(-auth.LoginPressureWindow), now.Add(-auth.SprayWindow)
-	if err := s.store.SweepOpaqueLogins(ctx, now, before); err != nil {
+	recorded, err := s.store.SweepOpaqueLogins(ctx, now, before)
+	if err != nil {
 		log.Printf("proof of work: sweeping OPAQUE login states: %v", err)
 		return
 	}
+	s.audit.Committed(recorded...) // refused sign-in starts' rows (LoginStart)
 	if s.pow == nil {
 		return
 	}

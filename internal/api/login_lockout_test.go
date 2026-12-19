@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
@@ -129,6 +130,7 @@ func TestLoginRefusalsAreIndistinguishable(t *testing.T) {
 		}
 	}
 
+	f.srv.refreshSpray(time.Now()) // a refused start's row is recorded with its spent handle
 	reasons := map[string]bool{}
 	for _, row := range auditRows(t, f.store, "auth.login") {
 		var details struct{ Reason string }
