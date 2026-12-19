@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -578,4 +579,160 @@ func TestSeenHeadsGapBodyCarriesHead(t *testing.T) {
 		t.Fatalf("the new log: %+v", page)
 	}
 	read(c, seenHeadsPath+"?log=0&after=1", 410)
+}
+
+// The owner's account-cap recovery end to end, as KyDrive's vault page and KyIdentity's
+// /seen-heads-reset page run it (kydrive-server docs/VAULT-INTEGRATION.md, "Recovering from the
+// account cap"; backup-stream spec §7.5 "Reset by the owner"). The record holds a full log whose
+// last entry is the held cancellation. KyDrive's browser signs the record reset that keeps its key
+// (kydrive-server vaultclient.SeenResetOp); the page submits it with keep_key under the owner's
+// own session and step-up. A KyDrive token cannot, a reset with keep_key cannot pin another key
+// (a link someone else made), and a refusal leaves the grant unspent. Afterwards the old token is
+// dead, a device starts the next log at the served head and writes work there, and every replay
+// into the old log is refused.
+func TestSeenHeadsRecordResetFromKyDrivePage(t *testing.T) {
+	t.Parallel()
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	newClient(t, f.store, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	resetPath := keyringPath + "/seen-heads/record-key"
+	c := seenHTTPFor(t, f.srv, f.store, f.user, "kydrive")
+	key, _ := hybridsig.Generate()
+	dev := p256Device(t)
+	// The record before the reset: the anchor and entries up to the held one.
+	links := []store.SeenLink{}
+	prev, head := "", store.SeenHeadsZero
+	for i := int64(1); i <= 4; i++ {
+		sealed := []byte("entry " + i64(i))
+		l := seenLink(i, prev, sealed)
+		c.want(c.do(dev, "PUT", seenHeadsPath, head, c.appendBody(key, 0, i == 1, 0, l, sealed)), 200)
+		links, prev, head = append(links, l), l.Hash(), l.Hash()
+	}
+	held := links[len(links)-1]
+
+	origin := seenHeadsOrigin(f.srv.cfg.IssuerURL)
+	op := func(k *hybridsig.PrivateKey, generation int64, keep bool) []byte {
+		pub := k.Public().Bytes()
+		sig, err := k.Sign(SeenHeadsOpDomain, SeenOpMessage("reset", origin, f.user.ID, generation, hexSHA256(pub)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(map[string]any{"new_key": base64.StdEncoding.EncodeToString(pub), "signature": base64.StdEncoding.EncodeToString(sig), "keep_key": keep})
+		return b
+	}
+	page := func(grant string, body []byte, want int) {
+		t.Helper()
+		req := httptest.NewRequest("DELETE", resetPath, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		csrf := f.srv.middleware.IssueCSRFToken(f.cookie.Value)
+		req.AddCookie(f.cookie)
+		req.AddCookie(&http.Cookie{Name: "kyidentity_csrf", Value: csrf})
+		req.Header.Set("X-CSRF-Token", csrf)
+		if grant != "" {
+			req.Header.Set(StepUpHeader, grant)
+		}
+		w := httptest.NewRecorder()
+		f.srv.httpServer.Handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("reset: %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+	}
+	// A KyDrive token reaches no reset, signed or not: a bearer request carries no session.
+	c.want(c.do(dev, "DELETE", resetPath, "", op(key, 1, true)), 403)
+	// The owner's session alone is not enough.
+	page("", op(key, 1, true), http.StatusForbidden)
+	// A reset someone else signed with their own key, handed over by a link, is refused with
+	// keep_key, and the grant stays usable for the owner's own reset.
+	grant := f.grant(t, "DELETE "+resetPath)
+	other, _ := hybridsig.Generate()
+	page(grant, op(other, 1, true), http.StatusBadRequest)
+	// A reset signed for a generation already served is refused the same way.
+	page(grant, op(key, 0, true), http.StatusBadRequest)
+	page(grant, op(key, 1, true), http.StatusNoContent)
+	// The grant is spent: the same page cannot reset again with it.
+	page(grant, op(key, 2, true), http.StatusForbidden)
+
+	// The reset ended the old sign-in: its token can neither read nor write.
+	c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=0", "", nil), 401)
+	// The owner signs in to KyDrive again. The device that re-checked has no pin: the old log
+	// answers 410 naming the head, the same key and a new log required at generation 1.
+	c = seenHTTPFor(t, f.srv, f.store, f.user, "kydrive")
+	var gap struct {
+		Head      *store.SeenHead `json:"head"`
+		RecordKey store.SeenKey   `json:"record_key"`
+	}
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=0", "", nil), 410)), &gap); err != nil {
+		t.Fatal(err)
+	}
+	fp := hexSHA256(key.Public().Bytes())
+	if gap.Head == nil || gap.Head.Hash != held.Hash() || gap.RecordKey != (store.SeenKey{Fingerprint: fp, Generation: 1, NewLogRequired: true}) {
+		t.Fatalf("410 after the reset: %+v", gap)
+	}
+	// Replays into the old log: an entry signed before the reset, the held entry itself, and a
+	// new entry there at the new generation, are all refused.
+	s5 := []byte("old log, after the hold")
+	c.want(c.do(dev, "PUT", seenHeadsPath, held.Hash(), c.appendBody(key, 0, false, 0, seenLink(5, held.Hash(), s5), s5)), 403)
+	c.want(c.do(dev, "PUT", seenHeadsPath, links[2].Hash(), c.appendBody(key, 1, false, 0, held, []byte("entry 4"))), 412)
+	c.want(c.do(dev, "PUT", seenHeadsPath, held.Hash(), c.appendBody(key, 1, false, 0, seenLink(5, held.Hash(), s5), s5)), 412)
+	// The device starts the next log on the served head, and writes work there.
+	n1, n2, n3 := []byte("next anchor"), []byte("first, no continuity"), []byte("the held cancellation, recorded")
+	m1 := seenLink(1, "", n1)
+	m2 := seenLink(2, m1.Hash(), n2)
+	c.want(c.do(dev, "PUT", seenHeadsPath, held.Hash(), c.appendBody(key, 1, false, 1, m1, n1)), 200)
+	c.want(c.do(dev, "PUT", seenHeadsPath, m1.Hash(), c.appendBody(key, 1, false, 1, m2, n2)), 200)
+	c.want(c.do(dev, "PUT", seenHeadsPath, m2.Hash(), c.appendBody(key, 1, false, 1, seenLink(3, m2.Hash(), n3), n3)), 200)
+	var newLog store.SeenPage
+	if err := json.Unmarshal([]byte(c.want(c.do(dev, "GET", seenHeadsPath+"?log=1&after=0", "", nil), 200)), &newLog); err != nil {
+		t.Fatal(err)
+	}
+	if len(newLog.Entries) != 3 || newLog.RecordKey != (store.SeenKey{Fingerprint: fp, Generation: 1}) {
+		t.Fatalf("the new log: %d entries, key %+v", len(newLog.Entries), newLog.RecordKey)
+	}
+	// The old log stays compacted: no replay can bring it back.
+	c.want(c.do(dev, "GET", seenHeadsPath+"?log=0&after=0", "", nil), 410)
+}
+
+// TestKyDriveSeenResetOpVerifies checks kydrive-server's reset signer against KyIdentity's own
+// verifier: testdata/seen-reset-op.json is kydrive-server pkg/vaultclient/testdata/seen-reset-op.json,
+// a reset SeenResetOp signed (its TestSeenResetOpVector checks the same file), so neither side can
+// change the message or domain alone.
+func TestKyDriveSeenResetOpVerifies(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/seen-reset-op.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Origin     string `json:"origin"`
+		Sub        string `json:"sub"`
+		Generation int64  `json:"generation"`
+		Key        string `json:"new_key"`
+		Message    string `json:"message"`
+		Signature  string `json:"signature"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(v.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := base64.StdEncoding.Strict().DecodeString(v.Signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := SeenOpMessage("reset", v.Origin, v.Sub, v.Generation, hexSHA256(key))
+	if string(msg) != v.Message {
+		t.Fatalf("KyIdentity's reset message %q, KyDrive's %q", msg, v.Message)
+	}
+	pub, err := hybridsig.ParsePublicKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pub.Verify(SeenHeadsOpDomain, msg, sig); err != nil {
+		t.Fatalf("KyDrive's reset does not verify under KyIdentity's domain: %v", err)
+	}
+	if pub.Verify(SeenHeadsOpDomain, SeenOpMessage("reset", v.Origin, v.Sub, v.Generation+1, hexSHA256(key)), sig) == nil {
+		t.Fatal("KyDrive's reset verifies at another generation")
+	}
 }

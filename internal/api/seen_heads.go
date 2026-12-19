@@ -500,12 +500,16 @@ func (h *seenHeadsHandler) rotate(w http.ResponseWriter, _ *http.Request, req se
 
 // resetSeenHeadsKey pins the owner's new record key in place of the old one: KyIdentity
 // session plus step-up, on this origin, never with a KyDrive token. The body is
-// {new_key, signature}; the new key signs "reset" over its own fingerprint at the new
-// generation. The reset also revokes the account's KyDrive tokens. Audited with opaque IDs.
+// {new_key, signature, keep_key?}; the new key signs "reset" over its own fingerprint at the new
+// generation, and keep_key (sent by the /seen-heads-reset page) refuses any key but the pinned
+// one. The reset also revokes the account's KyDrive tokens. Audited with opaque IDs.
 func (h keyringHandler) resetSeenHeadsKey(w http.ResponseWriter, r *http.Request, a keyringAccount) {
 	var in struct {
 		NewKey    string `json:"new_key"`
 		Signature string `json:"signature"`
+		// KeepKey: the reset page's record reset, signed in the owner's KyDrive browser. The
+		// store refuses it unless new_key is the key already pinned.
+		KeepKey bool `json:"keep_key"`
 	}
 	// A hybridsig key and signature exceed keyringJSON's 4 KiB: same rules, 16 KiB.
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
@@ -529,7 +533,7 @@ func (h keyringHandler) resetSeenHeadsKey(w http.ResponseWriter, r *http.Request
 	}
 	// Opaque IDs only: no IP, user agent or username, in the row or the console copy.
 	p := h.s.audit.Prepare("keyring.seen_heads_key_reset", a.login.UserID, "", a.login.UserID, "keyring", "", "", "success", nil)
-	err = a.org.SeenHeadsResetKey(a.login, a.grant, newKey, verify, p.Row)
+	err = a.org.SeenHeadsResetKey(a.login, a.grant, newKey, in.KeepKey, verify, p.Row)
 	switch {
 	case errors.Is(err, store.ErrSeenHeadsKey), errors.Is(err, store.ErrSeenHeadsInvalid):
 		keyringInvalid(w)

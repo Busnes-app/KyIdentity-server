@@ -11,12 +11,17 @@ import './ky-ui/shell.css';
 import { applyTheme, loadSuiteDefaultTheme, storedTheme } from './theme';
 import { watchForUpdate } from './ky-ui/update.js';
 import { names } from './brand';
+import { captureSeenReset } from './components/SeenHeadsReset';
 
 const guided = window.location.pathname === '/onboarding';
 const grant = guided ? new URLSearchParams(window.location.hash.slice(1)).get('grant') ?? '' : '';
 if (guided && (window.location.hash || window.location.search)) {
   window.history.replaceState(null, '', '/onboarding');
 }
+
+// KyDrive's signed record reset arrives in the fragment; keep it out of the address bar (and of
+// the app's hash routing) before anything renders.
+captureSeenReset();
 
 applyTheme(storedTheme());
 void loadSuiteDefaultTheme();

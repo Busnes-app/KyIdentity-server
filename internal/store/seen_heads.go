@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -653,9 +654,13 @@ func (o *OrgStore) SeenHeadsRotate(c SeenCaller, newKey []byte, verify, newVerif
 //     KyDrive codes and denies approved device codes, and queues KyDrive back-channel
 //     logout, so a stolen token dies with the reset. The owner signs in to KyDrive again.
 //
+// keep is the record reset the owner's KyDrive browser signed (the account-cap recovery, through
+// the reset page): newKey must then be the key already pinned, so a reset handed over by a link
+// can only keep the owner's own key, never pin another.
+//
 // The next append, signed by newKey, must start a new log. The audit row carries only
 // opaque IDs.
-func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKey []byte, verify SeenVerify, audit *AuditEvent) error {
+func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKey []byte, keep bool, verify SeenVerify, audit *AuditEvent) error {
 	if len(newKey) == 0 {
 		return ErrSeenHeadsInvalid
 	}
@@ -669,6 +674,9 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKe
 		account, err := seenAccountTx(tx, p.UserID)
 		if err != nil {
 			return err
+		}
+		if keep && (account.key == nil || !bytes.Equal(newKey, account.key)) {
+			return ErrSeenHeadsKey
 		}
 		generation := account.generation + 1
 		if !verify(newKey, generation) {

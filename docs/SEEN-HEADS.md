@@ -85,8 +85,10 @@ How the record key is set and changed:
   rises by one.
 - **Reset.** `DELETE /api/user/keyring/seen-heads/record-key` replaces the pinned key
   with the owner's new one. A KyDrive token cannot reach it.
-  - **Body:** `{new_key, signature}`, where the new key signs `reset` at the new
-    generation over its own fingerprint, proving the caller holds it.
+  - **Body:** `{new_key, signature, keep_key}`, where the new key signs `reset` at the
+    new generation over its own fingerprint, proving the caller holds it. `keep_key`
+    (optional, default false) asks for a record reset only: the server refuses it with
+    `400` unless `new_key` is the key already pinned, and leaves the grant unspent.
   - **Authorization:** a KyIdentity session on this origin, plus a step-up grant for
     exactly this operation, created within the last 5 minutes. In a hosted (customer)
     org the grant must have proved TOTP, KyAuth push or a passkey; password-only and
@@ -115,8 +117,19 @@ How the record key is set and changed:
   `docs/VAULT-INTEGRATION.md`, "Record caps"). The generation still rises, so nothing
   signed before the reset verifies, and every log is still compacted. Reset is audited as `keyring.seen_heads_key_reset` with opaque IDs only: the
   account as actor and target, and no IP, user agent or username, in the stored row or
-  the console copy. Reset has no screen yet; a KyIdentity page that holds the owner's
-  vault key calls it.
+  the console copy.
+
+  **Record reset page.** The vault key lives only in the owner's KyDrive browser, so the
+  record reset starts there. KyDrive's vault page signs the reset with the pinned key and
+  links to `/seen-heads-reset#key=<base64url>&sig=<base64url>` on KyIdentity. The
+  fragment never reaches a server: `captureSeenReset` (run in `main.tsx` before the app
+  renders) moves it into `sessionStorage` and strips it from the address bar. The page
+  (`web/src/components/SeenHeadsReset.tsx`) needs the owner's own KyIdentity sign-in,
+  explains the cost, asks for confirmation and a step-up grant for exactly this
+  operation, then sends the body with `keep_key: true`. A link therefore resets only a
+  record whose pinned key signed it, and only for the signed-in owner after step-up; it
+  cannot pin another key. A lost or replaced vault key needs a reset from a page that
+  holds the new key, which has no screen yet.
 
 ### What a stolen KyDrive token can and cannot do
 
