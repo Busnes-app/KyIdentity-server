@@ -696,19 +696,33 @@ func TestTwoServerProcessesAreOneIdentity(t *testing.T) {
 		}
 	}
 
-	// Limits are counted once across servers: five password-reset requests an hour for one
-	// name is five, not five per server. The address window counts per server (#477: each
-	// hashes addresses under its own in-memory key); the shared window on the name holds.
+	// Limits are counted once across servers: five password-reset requests for one name is
+	// five, not five per server. The address window counts per server (#477: each hashes
+	// addresses under its own in-memory key); the shared window on the name holds. Past it a
+	// request needs the ceiling proof, never a 429: a refusal let anyone with cheap proofs
+	// keep the owner's resets away for good (owner: slow, never lock out). The per-account
+	// mail cap still bounds what is sent.
+	const resetName = "nobody@example.com"
 	stranger := newBrowser(t, "198.51.100.30")
-	allowed := 0
-	for i := range 12 {
+	resetBody := map[string]string{"identifier": resetName}
+	stale := stranger.proof(a.url, "/api/auth/password/forgot", resetBody) // base price, fetched early
+	for i := range 5 {
 		p := []*process{a, b}[i%2]
-		if res := stranger.do(p.url, "POST", "/api/auth/password/forgot", map[string]string{"identifier": "nobody@example.com"}, nil, ""); res.status != 429 {
-			allowed++
+		if res := stranger.do(p.url, "POST", "/api/auth/password/forgot", resetBody, nil, ""); res.status != 200 {
+			t.Fatalf("password-reset request %d across two servers: %v", i, res)
 		}
 	}
-	if allowed != 5 {
-		t.Fatalf("%d password-reset requests were let through across two servers, want 5", allowed)
+	for _, p := range []*process{a, b} {
+		n, _ := stranger.get(p.url, "/api/auth/pow?purpose=forgot&account="+url.QueryEscape(resetName)).body["maxnumber"].(float64)
+		if int(n) != config.DefaultPoWCeiling {
+			t.Fatalf("after five resets the name's puzzle at %s is %v, want the ceiling", p.url, n)
+		}
+	}
+	if res := stranger.do(b.url, "POST", "/api/auth/password/forgot", resetBody, map[string]string{"KyIdentity-PoW": stale}, ""); res.status != 428 {
+		t.Fatalf("a sixth reset with a base proof: %v, want 428 pow_required", res)
+	}
+	if res := newBrowser(t, "198.51.100.31").do(a.url, "POST", "/api/auth/password/forgot", resetBody, nil, ""); res.status != 200 {
+		t.Fatalf("a sixth reset with the ceiling proof: %v, want 200", res)
 	}
 
 	// The lockout (#477). Addresses are hashed under each server's own in-memory key, never

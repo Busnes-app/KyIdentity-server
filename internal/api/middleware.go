@@ -387,6 +387,22 @@ func (m *MiddlewareManager) allowRateLimit(key string, maxTokens, refillRate flo
 	return ok
 }
 
+// peekRateLimit reports whether allowRateLimit would admit one more request, spending
+// nothing. A shared limiter that cannot answer reads as spent.
+func (m *MiddlewareManager) peekRateLimit(key string, maxTokens, refillRate float64) bool {
+	if !m.peekLocal(key, maxTokens, refillRate) {
+		return false
+	}
+	if !m.shared {
+		return true
+	}
+	ok, err := m.store.PeekRate(key, maxTokens, refillRate, m.now())
+	if err != nil {
+		log.Printf("rate limit: the shared limiter is unavailable, reading it as spent: %v", err)
+	}
+	return ok
+}
+
 // peekLocal reports whether the in-memory bucket would admit one more request, spending
 // nothing: a caller that spends only on failure checks it first.
 func (m *MiddlewareManager) peekLocal(key string, maxTokens, refillRate float64) bool {

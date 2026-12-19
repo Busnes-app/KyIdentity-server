@@ -795,3 +795,38 @@ func TestLimiterKeyHashesMigrationPurgesAddresses(t *testing.T) {
 		t.Error("the recovery send kept its address, or lost its account and destination")
 	}
 }
+
+// PeekRate answers what AllowRate would, on any replica, and spends nothing.
+func TestPeekRateMatchesAllowRateWithoutSpending(t *testing.T) {
+	stores := replicas(t, 2)
+	a, b := stores[0], stores[1]
+	now := time.Now()
+	const burst, rate = 3, 1.0 / 3600
+	peek := func(s *Store) bool {
+		t.Helper()
+		ok, err := s.PeekRate("forgot:x", burst, rate, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !peek(b) {
+		t.Fatal("a bucket with no row reads as spent")
+	}
+	for i := range burst {
+		for range 3 {
+			if !peek(b) {
+				t.Fatalf("spent after %d of %d", i, burst)
+			}
+		}
+		if ok, err := a.AllowRate("forgot:x", burst, rate, now, true); err != nil || !ok {
+			t.Fatalf("spend %d: %v %v", i, ok, err)
+		}
+	}
+	if peek(a) || peek(b) {
+		t.Fatal("a spent bucket reads as available")
+	}
+	if !func() bool { ok, _ := b.PeekRate("forgot:x", burst, rate, now.Add(time.Hour+time.Second)); return ok }() {
+		t.Fatal("a refilled bucket reads as spent")
+	}
+}

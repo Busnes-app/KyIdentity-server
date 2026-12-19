@@ -243,6 +243,21 @@ func (s *Store) AllowRate(bucket string, burst, perSecond float64, now time.Time
 	return false, nil
 }
 
+// PeekRate reports whether AllowRate would admit one request now, spending nothing. A
+// bucket with no row is full.
+func (s *Store) PeekRate(bucket string, burst, perSecond float64, now time.Time) (bool, error) {
+	n, _, tolerance := gcra(burst, perSecond, now)
+	var tat int64
+	err := s.atomicDB().QueryRow(`SELECT tat FROM rate_limits WHERE bucket=?`, bucket).Scan(&tat)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return tat-n <= tolerance, nil
+}
+
 const spend = `tat = CASE WHEN rate_limits.tat > ? THEN rate_limits.tat ELSE ? END + ? WHERE rate_limits.tat - ? <= ?`
 
 // gcra is AllowRate's arithmetic: now in microseconds, the microseconds one request takes

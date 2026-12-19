@@ -38,6 +38,7 @@ type OnboardingHandler struct {
 	// activationSink answers a .test recipient's activation link instead of mailing it
 	// (KYIDENTITY_ACTIVATION_SINK; staging and e2e builds only).
 	activationSink bool
+	pow            *auth.PoW      // nil with the check off
 	background     sync.WaitGroup // forgot-password work after the answer; tests wait on it
 }
 
@@ -178,6 +179,16 @@ func (h *OnboardingHandler) invalidLink(w http.ResponseWriter, r *http.Request, 
 // forgotTargetBurst and forgotTargetRate match the password_forgot address window.
 const forgotTargetBurst, forgotTargetRate = 5, 0.05
 
+// forgotTargetKey is the shared window on a reset target. PoWAccountBinding folds case and
+// outer space, so every variant the lookup could match (it is exact) shares one bucket.
+func forgotTargetKey(id string) string { return "password_forgot_target:" + auth.PoWAccountBinding(id) }
+
+// forgotFriction is the PoW ceiling hook: a reset name whose shared window is spent gets the
+// largest puzzle on every replica. It reads the window without spending it.
+func (s *Server) forgotFriction(purpose, account string) bool {
+	return purpose == "forgot" && !s.middleware.peekRateLimit(forgotTargetKey(account), forgotTargetBurst, forgotTargetRate)
+}
+
 func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Identifier string `json:"identifier"`
@@ -189,12 +200,16 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	}
 	id, ip, ua := strings.TrimSpace(req.Identifier), h.middleware.ClientIP(r), r.UserAgent()
 	// The route's address window counts per replica (#477), so the fleet-wide bound is this
-	// shared one on the target, the address window's numbers. PoWAccountBinding folds case
-	// and outer space, so every variant the lookup could match (it is exact) shares one
-	// bucket. It is spent before any lookup, so it answers alike for every name; it slows
-	// a name's resets, never ends them.
-	if !h.middleware.allowRateLimit("password_forgot_target:"+auth.PoWAccountBinding(id), forgotTargetBurst, forgotTargetRate) {
-		http.Error(w, `{"error":"rate_limit_exceeded","error_description":"Too many requests"}`, http.StatusTooManyRequests)
+	// shared one on the target, the address window's numbers. Spent, it is friction, never a
+	// refusal (owner: slow, never lock out): a 429 here let anyone with base proofs keep an
+	// owner's resets away for good. forgotFriction prices the name's puzzle at the ceiling,
+	// and a request carrying a proof that size goes ahead; the per-account reset:<id> cap
+	// still bounds the mail. It is read before any lookup, so it answers alike for every name.
+	// ponytail: with the check off there is no friction to apply, so a spent window admits
+	// the request and the route's address window and the mail cap are the bound.
+	if !h.middleware.allowRateLimit(forgotTargetKey(id), forgotTargetBurst, forgotTargetRate) &&
+		h.pow != nil && auth.PoWSolvedMax(r.Header.Get(PoWHeader)) < h.pow.Ceiling()/2 {
+		writeAPIError(w, http.StatusPreconditionRequired, "pow_required", "Fetch a new challenge from /api/auth/pow, solve it and send it in the KyIdentity-PoW header.")
 		return
 	}
 	writeGroupJSON(w, map[string]any{"success": true})
