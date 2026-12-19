@@ -14,7 +14,11 @@ Code: `internal/api/seen_heads.go` and `internal/store/seen_heads.go`.
 Every `/api/v1/drive/seen-heads` route except the publisher key needs two things.
 
 **A bearer token.** `Authorization: Bearer <access token>`, issued by this KyIdentity to
-the `kydrive` client. The token must be signed, unrevoked and not export-only. Inside
+the `kydrive` client. Access tokens last 15 minutes, so the KyDrive server keeps reading
+the record with refresh tokens: on by default for a confidential `kydrive` in hosted
+installs, and turned on by an administrator in KyDrive's sign-in policy otherwise
+([refresh-tokens-and-reauth.md](refresh-tokens-and-reauth.md), including what happens
+when two refreshes race). The token must be signed, unrevoked and not export-only. Inside
 the store transaction KyIdentity checks again, as for `GET /api/keyring/app`:
 
 - the issued token;
@@ -258,6 +262,10 @@ evidence or clears or moves a hold. So devices that follow the protocol fail clo
 - if the reserve was spent on other content, a real claim gets `409 seen_heads_full` and
   KyDrive keeps the vault held;
 - if an entry drops evidence or clears or moves a hold, the other devices refuse it.
+
+Seen-heads entries live in KyIdentity's database, so every backup carries them. A
+separate change will address seen-heads backup (and revisit the per-account quota with
+it); this document will link it once it lands.
 
 ## Pins and compaction
 

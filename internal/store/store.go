@@ -68,6 +68,10 @@ type Store struct {
 	ipHasher    *iphash.Hasher
 	ownIPHasher bool
 	ipClosed    bool
+
+	// refreshFault, set only by FailRefreshRotationForTest, is what every refresh
+	// rotation returns before it begins its transaction.
+	refreshFault atomic.Pointer[error]
 }
 
 var ErrLastActiveAdmin = errors.New("cannot remove the last active administrator")
@@ -2810,7 +2814,7 @@ func (s *Store) CreateOAuthClient(c *OAuthClient, audit *AuditEvent) error {
 		if _, err := tx.Exec(query, c.ID, c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.CreatedAt, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg); err != nil {
 			return err
 		}
-		if c.ID == "kyvault" && c.ClientType == "confidential" {
+		if hostedRefreshClients[c.ID] && c.ClientType == "confidential" {
 			multi, err := isMultiTenant(tx)
 			if err != nil {
 				return err

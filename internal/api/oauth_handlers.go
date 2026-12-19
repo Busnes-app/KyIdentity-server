@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -418,8 +419,10 @@ func (h *OAuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(tokenResp)
 }
 
-// refresh answers the refresh_token grant. Every failure is the same invalid_grant;
-// the reason, and a detected replay, go to the audit log.
+// refresh answers the refresh_token grant. Every refused grant is the same invalid_grant,
+// the client's signal to sign in again; the reason, and a detected replay, go to the audit
+// log. A server-side failure before the token was spent (oauth.ErrTemporarilyUnavailable)
+// is 503 temporarily_unavailable with Retry-After instead: the token is still good.
 func (h *OAuthHandler) refresh(w http.ResponseWriter, r *http.Request, token, clientID, clientSecret, scope string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -436,6 +439,13 @@ func (h *OAuthHandler) refresh(w http.ResponseWriter, r *http.Request, token, cl
 			action = "oauth.refresh_reuse"
 		}
 		h.audit.Observe(action, userID, "", clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"error": err.Error()})
+		if errors.Is(err, oauth.ErrTemporarilyUnavailable) {
+			log.Printf("oauth refresh: server failure, answered 503: %v", err)
+			w.Header().Set("Retry-After", refreshRetryAfter)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable", "error_description": "The server could not complete the refresh. Keep the refresh token and try again shortly."})
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "The refresh token or client credentials are invalid"})
 		return
@@ -443,6 +453,10 @@ func (h *OAuthHandler) refresh(w http.ResponseWriter, r *http.Request, token, cl
 	h.audit.Observe("oauth.token_refresh", userID, "", clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	_ = json.NewEncoder(w).Encode(tokenResp)
 }
+
+// refreshRetryAfter is the Retry-After, in seconds, of a refresh the server could not
+// complete (docs/refresh-tokens-and-reauth.md).
+const refreshRetryAfter = "5"
 
 // Userinfo returns claims for an authenticated access token.
 func (h *OAuthHandler) Userinfo(w http.ResponseWriter, r *http.Request) {

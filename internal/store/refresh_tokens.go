@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"testing"
 	"time"
 )
 
@@ -166,7 +167,24 @@ func (s *Store) RotateWorkstationRefreshToken(oldHash, clientID, newHash string,
 	return s.rotateRefreshToken(oldHash, clientID, newHash, access, slideTo)
 }
 
+// FailRefreshRotationForTest makes every refresh rotation fail with err before its
+// transaction begins, as a database that cannot be reached does, until called with nil.
+// Test binaries only.
+func (s *Store) FailRefreshRotationForTest(err error) {
+	if !testing.Testing() {
+		return
+	}
+	if err == nil {
+		s.refreshFault.Store(nil)
+		return
+	}
+	s.refreshFault.Store(&err)
+}
+
 func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *IssuedToken, slideTo time.Time) (*RefreshFamily, error) {
+	if fault := s.refreshFault.Load(); fault != nil {
+		return nil, *fault
+	}
 	tx, err := s.beginRefreshSignInWrite(oldHash)
 	if err != nil {
 		return nil, err
