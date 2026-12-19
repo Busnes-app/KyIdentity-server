@@ -52,14 +52,18 @@ of sender-constraining by client secret.
 |---|---|---|---|---|
 | Session absolute | 24h | 1h – 7d | 1h – 24h (1h export-only) | admin (global), `KYIDENTITY_SESSION_TTL` seeds it |
 | Session idle | 8h | 5m – 24h, ≤ absolute | 5m – 8h, ≤ absolute | admin (global), `KYIDENTITY_SESSION_IDLE_TTL` seeds it |
-| Refresh tokens for an app | off (`kyvault` on in hosted mode) | on only for confidential clients | on only for confidential clients | admin, per app |
-| Refresh idle | 1h when enabled (8h for hosted `kyvault`) | 5m – 24h, ≤ refresh lifetime | 5m – 8h, ≤ refresh lifetime | admin, per app |
+| Refresh tokens for an app | off (`kyvault` and `kydrive` on in hosted mode) | on only for confidential clients | on only for confidential clients | admin, per app |
+| Refresh idle | 1h when enabled (8h for hosted `kyvault` and `kydrive`) | 5m – 24h, ≤ refresh lifetime | 5m – 8h, ≤ refresh lifetime | admin, per app |
 | Refresh lifetime (absolute) | 24h when enabled | 15m – 7d | 15m – 24h | admin, per app |
 | Access token | 15m | fixed | 15m (fixed) | — |
 | App re-auth (`max_age` mode, factor age) | none (`reuse`) | existing policy bounds | existing policy bounds | admin, per app |
 
 Refresh is opt-in per app: an app that never asks for it, and existing installations,
-see no change. The global and per-app settings use the existing step-up, revision and
+see no change. The exceptions are hosted (multi-tenant) installs, where the confidential
+`kyvault` client (schema version 44) and `kydrive` client (schema version 54) start at
+8h idle / 24h absolute when their refresh is off. KyDrive needs it to keep reading the
+seen-heads record ([SEEN-HEADS.md](SEEN-HEADS.md)) after its first access token
+expires. A self-hosted KyDrive needs an administrator to turn refresh on for the app. The global and per-app settings use the existing step-up, revision and
 audit paths; any per-app change revokes that app's outstanding tokens, as policy edits
 already do.
 
@@ -108,9 +112,90 @@ step-up                       ^ new authorize max_age/acr_values -> new session 
   The old refresh token is spent, even if the response is lost; the app must store the
   new one before using it. A retried spent token is reuse and ends the family.
 - Errors are `invalid_grant` without saying which check failed; reasons go to audit.
+- There is no reuse grace window: a spent token presented again, even a second later by a
+  second replica of the same app, is reuse and revokes the family. An app that runs more
+  than one replica must serialize refreshes of one sign-in (a lock or a single owner per
+  session) and persist the rotated token before any other replica can read the old one.
+  See [Concurrent refreshes](#concurrent-refreshes-and-sign-in-again).
 - `POST /oauth/revoke` accepts a refresh token (RFC 7009) and revokes its family.
 - Discovery adds `grant_types_supported`.
 - `offline_access` is not supported: these tokens are bound to the browser session.
+
+## Concurrent refreshes and sign in again
+
+KyIdentity rotates one refresh token in one write transaction, serialized per user on
+both backends, so two presentations of the same token never both succeed. When two
+replicas of an app (or two requests of one replica) present the same token at once:
+
+1. The first to commit rotates it: `200` with a new access token and a new refresh token.
+2. The second finds the token already spent. That is reuse: in its own transaction it
+   revokes the family (the family row, the first caller's new refresh token, and every
+   access token the family minted, including the one just returned in step 1), audits
+   `oauth.refresh_reuse`, and answers:
+
+   ```
+   HTTP/1.1 400 Bad Request
+   Cache-Control: no-store
+
+   {"error":"invalid_grant","error_description":"The refresh token or client credentials are invalid"}
+   ```
+
+3. From then on every presentation of either token, the stale one or the one step 1
+   returned, gets that same `400 invalid_grant`. Nothing is minted, and presenting the
+   stale token again only repeats an idempotent revocation and its audit row, so no
+   sequence of retries can bring the family back or loop on the server.
+
+The access token step 1 returned is revoked too, so the app's next KyIdentity call with
+it is refused (`401 invalid_token` at UserInfo and on the seen-heads routes).
+
+**How a client recognises "sign in again".** `400` with `"error":"invalid_grant"` from
+`POST /oauth/token` with `grant_type=refresh_token` is the one signal. It is terminal: no
+retry of that token, or of any token from the same family, can succeed. The app drops the
+stored tokens, ends its local session and sends the user through sign-in. The response
+does not say whether the token was reused, expired, revoked or presented with the wrong
+client secret, and the app needs no such distinction; operators find the reason in the
+audit log. No additional error code is needed or sent. The other answers are:
+
+| Answer | Meaning | What the app does |
+|---|---|---|
+| `200` | Rotated | Persist the new refresh token before using the new access token |
+| `400 invalid_grant` | Token or family unusable | Stop; sign in again |
+| `400 invalid_request` | `refresh_token` or `client_id` missing | Fix the request; do not retry as is |
+| `429` | Rate limited | Retry the same token after `Retry-After` |
+| `503 temporarily_unavailable` | KyIdentity failed before it spent the token | Keep the token and session; retry the same token after `Retry-After` (5 s), backing off |
+| Other `5xx` (including `503 request_timeout` or `database_busy`), no answer | Outcome unknown | Retry the same token once; if the first attempt had already rotated it, the retry is reuse and gets `invalid_grant` |
+
+The `503` body is the standard OAuth error shape:
+
+```
+HTTP/1.1 503 Service Unavailable
+Cache-Control: no-store
+Retry-After: 5
+
+{"error":"temporarily_unavailable","error_description":"The server could not complete the refresh. Keep the refresh token and try again shortly."}
+```
+
+KyIdentity answers it only when the database failed to serve (unreachable, a broken
+connection, a lock or statement timeout, a serialization failure or deadlock, out of
+resources, shutting down; `store.IsUnavailable`) or the server could not draw randomness,
+and only up to and including the rotation transaction, which then rolled back. So the
+token was not spent and the same request can succeed later. The list is positive: an
+expired, revoked, spent or unknown token, the wrong client or secret, lost app access, an
+inactive account, and any failure KyIdentity does not recognise all stay `invalid_grant`.
+A revoked token therefore never earns a retry, and retrying a `503` ends in `200` or
+`invalid_grant` once the database answers. Two edge cases can still sign the user in
+again: a failure after the rotation committed (the token is spent, so presenting it again
+would be reuse) answers `invalid_grant`, and a connection lost during the commit itself
+answers `503` though the commit may have landed, so the retry is reuse and gets
+`invalid_grant`. Neither can loop.
+
+**What the app must do so this never happens in normal operation.** Allow one refresh at
+a time per sign-in across every replica (a lock keyed on the sign-in, or one replica
+owning each session), and persist the rotated token before releasing it. A second
+replica that needs a fresh access token waits for the holder and uses its result.
+KyIdentity does not add a reuse grace window and has none for any other single-use
+credential (authorization codes, device codes, device sign-on assertions), so a race the
+app does not prevent always ends the family.
 
 ## What each Ky product must change
 
