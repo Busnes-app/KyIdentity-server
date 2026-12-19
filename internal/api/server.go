@@ -31,6 +31,7 @@ import (
 type Server struct {
 	adminRoutes []adminRoute
 	onboarding  *OnboardingHandler
+	auth        *AuthHandler // tests reach its afterAnswer work (later, background)
 	cfg         *config.Config
 	store       *store.Store
 	keyManager  *crypto.JWTKeyManager
@@ -54,6 +55,9 @@ type Server struct {
 	mux          *http.ServeMux
 	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
 	pow *auth.PoW
+	// sweptAt is when refreshSpray last left no expired sign-in handle behind (unix ns):
+	// refused starts' audit rows older than that are written (sweepLag).
+	sweptAt atomic.Int64
 	// opaque answers OPAQUE registration and sign-in; keys come from the encryption key.
 	opaque *opaque.Server
 	// legacy is the self-hosted legacy upgrade (legacy_handlers.go).
@@ -114,6 +118,7 @@ func NewServer(
 		admission:   newDBAdmission(admissionLimit),
 		hosted:      config.HostedBuild,
 	}
+	srv.sweptAt.Store(time.Now().UnixNano())
 
 	email, err := mail.DeploymentEmail(cfg.Email)
 	if err != nil {
@@ -214,6 +219,7 @@ func (s *Server) routes() *http.ServeMux {
 	authH.multiTenant = s.cfg.Tenancy == "multi"
 	authH.legacy = s.legacy
 	authH.office = s.office
+	s.auth = authH
 	devH := NewDeviceHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.IssuerURL)
 	devH.multiTenant = s.cfg.Tenancy == "multi"
 	adminH := NewAdminHandler(s.store, s.syncEngine, s.audit, s.middleware, s.cfg.IssuerURL)

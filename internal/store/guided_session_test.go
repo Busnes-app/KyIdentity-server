@@ -37,9 +37,21 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := org.AccountHolderUserID
+	// login/start reads the same answer in its one LoginSubject read.
+	agrees := func(want bool) {
+		t.Helper()
+		u, err := s.PrincipalByID(user)
+		if err != nil || u == nil {
+			t.Fatal(err)
+		}
+		if subject, err := s.LoginSubject(u.Username, "iph_0123456789abcdef"); err != nil || subject.GuidedResumable != want {
+			t.Fatalf("LoginSubject.GuidedResumable = %v (%v), GuidedResumable = %v", subject.GuidedResumable, err, want)
+		}
+	}
 	if ok, err := s.GuidedResumable(ctx, user); err != nil || ok {
 		t.Fatalf("resumable before the credential step: %v %v", ok, err)
 	}
+	agrees(false)
 	if _, err := s.ResumeGuided(ctx, user); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("resume before the credential step: %v", err)
 	}
@@ -113,6 +125,7 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 	if ok, err := s.GuidedResumable(ctx, user); err != nil || !ok {
 		t.Fatalf("resumable: %v %v", ok, err)
 	}
+	agrees(true)
 	fresh, err := s.ResumeGuided(ctx, user)
 	if err != nil || !live(fresh) || live(setup) || !expiresIn(fresh, 9*time.Minute, GuidedSessionTTL) {
 		t.Fatalf("resume: %v", err)
@@ -130,6 +143,7 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 	if ok, err := s.GuidedResumable(ctx, user); err != nil || ok {
 		t.Fatalf("resumable after a factor: %v %v", ok, err)
 	}
+	agrees(false)
 	if _, err := s.ResumeGuided(ctx, user); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("resume after a factor: %v", err)
 	}

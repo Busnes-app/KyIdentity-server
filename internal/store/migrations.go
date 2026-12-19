@@ -80,7 +80,7 @@ var migrations = []migration{
 	{version: 53, name: "storage_fence", up: migrateStorageFence, pgUp: migrateStorageFencePostgres},
 	{version: 54, name: "hosted_kydrive_refresh", up: migrateHostedKyDriveRefresh},
 	{version: 55, name: "limiter_key_hashes", up: migrateLimiterKeyHashes},
-	// 56 is taken by login_start_same_work (open PR #485).
+	{version: 56, name: "login_start_same_work", up: migrateLoginStartWork, pgUp: migrateLoginStartWorkPostgres},
 	{version: 57, name: "org_office_networks", up: migrateOfficeNetworks, pgUp: migrateOfficeNetworksPostgres},
 }
 

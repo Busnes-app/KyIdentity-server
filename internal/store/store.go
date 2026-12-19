@@ -1437,13 +1437,12 @@ const (
 // AccountWideFailures a quiet LockoutDuration starts a new count, as RecordFailedLogin;
 // at or above it the count never restarts.
 func (s *Store) RecordAccountWideFailure(userID string) error {
+	return s.recordAccountWide(failureCounters, userID)
+}
+
+func (s *Store) recordAccountWide(t attemptTable, id string) error {
 	now := time.Now().UTC()
-	_, err := s.atomicDB().Exec(`
-		INSERT INTO login_failures (user_id, source, failures, last_failure_at)
-		VALUES (?, ?, 1, ?)
-		ON CONFLICT(user_id, source) DO UPDATE SET
-			failures = CASE WHEN login_failures.failures < ? AND login_failures.last_failure_at <= ? THEN 1 ELSE login_failures.failures + 1 END,
-			last_failure_at = excluded.last_failure_at`, userID, AccountWideSource, now, AccountWideFailures, now.Add(-LockoutDuration))
+	_, err := s.atomicDB().Exec(t.accountWideSQL, id, AccountWideSource, now, AccountWideFailures, now.Add(-LockoutDuration))
 	return err
 }
 
@@ -1479,17 +1478,14 @@ func (s *Store) RecordFailedLogin(userID, source string) (int, error) {
 // An attempt that turns out not to be a failure hands its reservation back with
 // ReleaseFailedLogin.
 func (s *Store) ReserveFailedLogin(userID, source string) (int, error) {
+	return s.reserveFailed(failureCounters, userID, source)
+}
+
+func (s *Store) reserveFailed(t attemptTable, id, source string) (int, error) {
 	now := time.Now().UTC()
 	cutoff := now.Add(-LockoutDuration)
 	var failures int
-	err := s.atomicDB().QueryRow(`
-		INSERT INTO login_failures (user_id, source, failures, last_failure_at)
-		VALUES (?, ?, 1, ?)
-		ON CONFLICT(user_id, source) DO UPDATE SET
-			failures = CASE WHEN login_failures.last_failure_at <= ? THEN 1 ELSE login_failures.failures + 1 END,
-			last_failure_at = excluded.last_failure_at
-		WHERE login_failures.last_failure_at <= ? OR login_failures.failures < ?
-		RETURNING failures`, userID, source, now, cutoff, cutoff, MaxFailedLogins).Scan(&failures)
+	err := s.atomicDB().QueryRow(t.reserveSQL, id, source, now, cutoff, cutoff, MaxFailedLogins).Scan(&failures)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -1503,39 +1499,42 @@ func (s *Store) ReserveFailedLogin(userID, source string) (int, error) {
 // separate calls did; on Postgres they are one statement. attempts is 0 when the counter
 // was full or userID is empty; ErrRateLimited is a refusal by rates.
 func (s *Store) ReservePasswordAttempt(rates Rates, userID, source string) (attempts int, err error) {
-	if len(rates.Spend) == 0 && userID == "" {
+	return s.reserveAttempt(rates, failureCounters, userID, source)
+}
+
+// ReserveDecoyAttempt is ReservePasswordAttempt for a login/start whose name finds no
+// account that may prove a password: the same rates and the same statements, against
+// login_decoys under decoyID. Nothing reads login_decoys, so its rows lock, release and
+// unlock nothing; they only make this start do the same work as a member's.
+func (s *Store) ReserveDecoyAttempt(rates Rates, decoyID, source string) error {
+	_, err := s.reserveAttempt(rates, decoyCounters, decoyID, source)
+	return err
+}
+
+func (s *Store) reserveAttempt(rates Rates, t attemptTable, id, source string) (attempts int, err error) {
+	if len(rates.Spend) == 0 && id == "" {
 		return 0, nil
 	}
 	if !s.postgres {
-		if err := s.spend(rates); err != nil || userID == "" {
+		if err := s.spend(rates); err != nil || id == "" {
 			return 0, err
 		}
-		if attempts, err = s.ReserveFailedLogin(userID, source); err != nil || attempts == 0 {
+		if attempts, err = s.reserveFailed(t, id, source); err != nil || attempts == 0 {
 			return attempts, err
 		}
-		return attempts, s.RecordAccountWideFailure(userID)
+		return attempts, s.recordAccountWide(t, id)
 	}
 	steps, args, last := rates.ctes()
 	allowed := "TRUE"
 	if last != "" {
 		allowed = "EXISTS(SELECT 1 FROM " + last + ")"
 	}
-	if userID != "" {
+	if id != "" {
 		now := time.Now().UTC()
 		cutoff := now.Add(-LockoutDuration)
-		steps = append(steps, `reserve AS (INSERT INTO login_failures (user_id, source, failures, last_failure_at)
-		SELECT ?, ?, 1, ? WHERE `+allowed+`
-		ON CONFLICT(user_id, source) DO UPDATE SET
-			failures = CASE WHEN login_failures.last_failure_at <= ? THEN 1 ELSE login_failures.failures + 1 END,
-			last_failure_at = excluded.last_failure_at
-		WHERE login_failures.last_failure_at <= ? OR login_failures.failures < ?
-		RETURNING failures)`, `account AS (INSERT INTO login_failures (user_id, source, failures, last_failure_at)
-		SELECT ?, ?, 1, ? WHERE EXISTS(SELECT 1 FROM reserve)
-		ON CONFLICT(user_id, source) DO UPDATE SET
-			failures = CASE WHEN login_failures.failures < ? AND login_failures.last_failure_at <= ? THEN 1 ELSE login_failures.failures + 1 END,
-			last_failure_at = excluded.last_failure_at)`)
-		args = append(args, userID, source, now, cutoff, cutoff, MaxFailedLogins,
-			userID, AccountWideSource, now, AccountWideFailures, cutoff)
+		steps = append(steps, strings.ReplaceAll(t.reserveCTE, "@allowed", allowed), t.accountCTE)
+		args = append(args, id, source, now, cutoff, cutoff, MaxFailedLogins,
+			id, AccountWideSource, now, AccountWideFailures, cutoff)
 	} else {
 		steps = append(steps, `reserve AS (SELECT 0 AS failures WHERE FALSE)`)
 	}
@@ -1570,10 +1569,15 @@ func (s *Store) IsAccountLocked(userID, source string) (bool, error) {
 
 // DeleteExpiredLoginFailures drops counters whose window has passed, except a stuck
 // account-wide one (at most one per account); with one row per account and address,
-// nothing else bounds the table.
+// nothing else bounds the table. It sweeps login_decoys on the same window.
 func (s *Store) DeleteExpiredLoginFailures() error {
-	_, err := s.atomicDB().Exec(`DELETE FROM login_failures WHERE last_failure_at <= ? AND NOT (source = ? AND failures >= ?)`,
-		time.Now().UTC().Add(-LockoutDuration), AccountWideSource, AccountWideFailures)
+	cutoff := time.Now().UTC().Add(-LockoutDuration)
+	if _, err := s.atomicDB().Exec(`DELETE FROM login_failures WHERE last_failure_at <= ? AND NOT (source = ? AND failures >= ?)`,
+		cutoff, AccountWideSource, AccountWideFailures); err != nil {
+		return err
+	}
+	// Decoy counters never stick: nothing reads them, so a lapsed one is only space.
+	_, err := s.atomicDB().Exec(`DELETE FROM login_decoys WHERE last_failure_at <= ?`, cutoff)
 	return err
 }
 

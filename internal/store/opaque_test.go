@@ -11,17 +11,17 @@ func TestExpiredOpaqueLoginsAreSwept(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	if err := s.PutOpaqueLogin("stale", "", "someone", "login", -1, "sealed", time.Now().Add(-time.Second), OpaquePressure{"hashed", "tenant.test", "192.0.2.1"}); err != nil {
+	if err := s.PutOpaqueLogin("stale", "", "someone", "login", -1, "sealed", time.Now().Add(-time.Second), OpaquePressure{"hashed", "tenant.test", "192.0.2.1"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutOpaqueLogin("fresh", "", "someone", "login", -1, "sealed", time.Now().Add(time.Minute), OpaquePressure{}); err != nil {
+	if err := s.PutOpaqueLogin("fresh", "", "someone", "login", -1, "sealed", time.Now().Add(time.Minute), OpaquePressure{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			if err := s.SweepOpaqueLogins(t.Context(), now, now.Add(-time.Minute)); err != nil {
+			if _, _, err := s.SweepOpaqueLogins(t.Context(), now, now.Add(-time.Minute)); err != nil {
 				t.Error(err)
 			}
 		})

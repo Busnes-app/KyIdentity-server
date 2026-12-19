@@ -698,6 +698,21 @@ func (s *Store) SetPoolSizesForTest(write, read, atomic int) {
 	}
 }
 
+// KeepPoolsWarmForTest keeps up to n idle connections in every pool, as production does;
+// test stores keep almost none (tightenTestPostgresIdle), so each statement would open a
+// backend with cold caches. Test binaries only; a no-op on SQLite.
+func (s *Store) KeepPoolsWarmForTest(n int) {
+	if !testing.Testing() || !s.postgres {
+		return
+	}
+	for _, pool := range []*sql.DB{s.db, s.rdb, s.free} {
+		pool.SetMaxIdleConns(n)
+		if s.idle != nil {
+			s.idle[pool] = n
+		}
+	}
+}
+
 // SetWritePoolSizeForTest caps the write pool's connections. Test binaries only.
 func (s *Store) SetWritePoolSizeForTest(n int) {
 	if testing.Testing() {
