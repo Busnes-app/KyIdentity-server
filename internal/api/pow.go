@@ -215,11 +215,20 @@ func (s *Server) refreshSpray(now time.Time) {
 	}
 	accounts, addresses := map[string]float64{}, map[string]float64{}
 	names, domains := map[string]bool{}, map[string]int{}
+	// recent counts each name's failures in the lockout window, from any address. Address
+	// lockouts count per replica (#477: each replica hashes addresses under its own key),
+	// so this is the fleet-wide bound per name: MaxFailedLogins of them put that name's
+	// puzzle at the ceiling. Friction, never a lock; the shared hard bound is store's `*`
+	// count. Keyed on the name hash, so unknown names reach it too.
+	recent, lockoutFrom := map[string]int{}, now.Add(-store.LockoutDuration)
 	const maxPressureRows = 100_000
 	overflow, err := s.store.ReadLoginPressure(ctx, before, sprayBefore, maxPressureRows, func(p store.OpaquePressure, at time.Time, legacy bool) {
 		if !legacy {
 			weight := auth.FailureWeight(now.Sub(at))
 			accounts[p.NameHash] += weight
+			if at.After(lockoutFrom) {
+				recent[p.NameHash]++
+			}
 			if p.Source != "" {
 				addresses[p.Source] += weight
 			}
@@ -234,6 +243,11 @@ func (s *Server) refreshSpray(now time.Time) {
 	if err != nil {
 		log.Printf("proof of work: reading the shared sign-in failure signal: %v", err)
 		return
+	}
+	for name, n := range recent {
+		if n >= store.MaxFailedLogins {
+			accounts[name] = max(accounts[name], auth.AccountAttackScore)
+		}
 	}
 	minDomain := s.pow.SprayDomainMin()
 	for domain, n := range domains {

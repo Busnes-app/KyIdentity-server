@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,19 +94,33 @@ func TestDeleteUnknownDeviceIsNotFound(t *testing.T) {
 	}
 }
 
-func TestRateLimitPrefix(t *testing.T) {
+// Limiter keys are rotating iphash bucket tokens: an IPv4 address (mapped or not) is one key,
+// a /64 is one key, and neither the address nor its prefix appears in the key.
+func TestLimiterKey(t *testing.T) {
 	t.Parallel()
-	for in, want := range map[string]string{
-		"203.0.113.8":                      "203.0.113.8",
-		"::ffff:203.0.113.8":               "203.0.113.8",
-		"2001:db8:1:2:3:4:5:6":             "2001:db8:1:2::/64",
-		"2001:db8:1:2:ffff:ffff:ffff:ffff": "2001:db8:1:2::/64",
-		"2001:db8:1:3::1":                  "2001:db8:1:3::/64",
-		"not-an-ip":                        "not-an-ip",
-	} {
-		if got := rateLimitPrefix(in); got != want {
-			t.Errorf("rateLimitPrefix(%q) = %q, want %q", in, got, want)
+	mm := NewMiddlewareManager(nil, nil, config.DefaultForwardedHeader, testCSRFKey)
+	same := [][2]string{
+		{"203.0.113.8", "::ffff:203.0.113.8"},
+		{"2001:db8:1:2:3:4:5:6", "2001:db8:1:2:ffff:ffff:ffff:ffff"},
+	}
+	for _, p := range same {
+		if mm.limiterKey(p[0]) != mm.limiterKey(p[1]) {
+			t.Errorf("%s and %s got different keys", p[0], p[1])
 		}
+	}
+	keys := map[string]bool{}
+	for _, in := range []string{"203.0.113.8", "203.0.113.9", "2001:db8:1:2::1", "2001:db8:1:3::1"} {
+		key := mm.limiterKey(in)
+		if !store.IsIPHashToken(key) || strings.Contains(key, "203.0.113") || strings.Contains(key, "2001:db8") {
+			t.Errorf("limiterKey(%q) = %q, not a rotating token", in, key)
+		}
+		keys[key] = true
+	}
+	if len(keys) != 4 {
+		t.Errorf("distinct addresses or /64s share a key: %v", keys)
+	}
+	if got := mm.limiterKey("not-an-ip"); got != unknownAddressKey {
+		t.Errorf("limiterKey(not-an-ip) = %q, want %q (never the empty account-wide source)", got, unknownAddressKey)
 	}
 }
 

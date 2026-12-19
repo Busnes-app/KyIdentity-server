@@ -55,18 +55,26 @@ func TestSharedLimitsHoldAcrossReplicas(t *testing.T) {
 		t.Fatalf("%d replicas sent %d pushes in the hour, want %d", len(limiters), allowed.Load(), loginPushesPerHour)
 	}
 
-	// The same holds for an IP bucket in front of a handler.
+	// An address bucket binds per replica: each hashes the address under its own rotating
+	// key (limiterKey), so no replica can read another's address window (#477).
 	hits := 0
-	for range 3 {
-		for _, m := range limiters {
-			h := m.RateLimit("login", 10, 0.2)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
-			r := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
-			r.RemoteAddr = "198.51.100.7:4000"
-			h.ServeHTTP(httptest.NewRecorder(), r)
-		}
+	login := func(m *MiddlewareManager) {
+		h := m.RateLimit("login", 10, 0.2)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+		r := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+		r.RemoteAddr = "198.51.100.7:4000"
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	for range 12 {
+		login(limiters[0])
 	}
 	if hits != 10 {
-		t.Fatalf("12 logins from one address over %d replicas reached the handler %d times, want 10", len(limiters), hits)
+		t.Fatalf("12 logins from one address on one replica reached the handler %d times, want 10", hits)
+	}
+	for _, m := range limiters[1:] {
+		login(m)
+	}
+	if hits != 10+len(limiters)-1 {
+		t.Fatalf("other replicas refused an address only replica 0 had counted: %d hits", hits)
 	}
 }
 
@@ -117,14 +125,14 @@ func TestSharedLimiterIsCappedAndSwept(t *testing.T) {
 	m.sweepLimiters()
 	m.maxLimiters = 1 << 20 // the shared table is full; only the in-memory map has room
 	for i := range 2 * overflowScale {
-		if !m.allowRateLimit(fmt.Sprintf("new:198.51.100.%d", i+1), 2, 1) {
+		if !m.allowRateLimit("new:"+m.limiterKey(fmt.Sprintf("198.51.100.%d", i+1)), 2, 1) {
 			t.Fatalf("newcomer %d refused while the overflow bucket had room", i)
 		}
 	}
-	if m.allowRateLimit("new:198.51.100.200", 2, 1) {
+	if m.allowRateLimit("new:"+m.limiterKey("198.51.100.200"), 2, 1) {
 		t.Fatal("a newcomer was admitted past the overflow bucket")
 	}
-	if ok, err := m.store.AllowRate("new:198.51.100.1", 2, 1, clock, false); !errors.Is(err, store.ErrNoBucket) || ok {
+	if ok, err := m.store.AllowRate("new:"+m.limiterKey("198.51.100.1"), 2, 1, clock, false); !errors.Is(err, store.ErrNoBucket) || ok {
 		t.Fatalf("a newcomer at the cap added its own row: %v %v", ok, err)
 	}
 	m.maxLimiters = 3
@@ -155,7 +163,7 @@ func TestOverflowNeverWidensAccountLimits(t *testing.T) {
 	if m.allowRateLimit("reset:fresh-account", 3, 1.0/3600) {
 		t.Fatal("a reset for an untracked account was admitted at the shared cap")
 	}
-	if !m.allowRateLimit("login:198.51.100.7", 3, 1) {
+	if !m.allowRateLimit("login:"+m.limiterKey("198.51.100.7"), 3, 1) {
 		t.Fatal("a per-address limit did not use the overflow bucket")
 	}
 
@@ -168,10 +176,10 @@ func TestOverflowNeverWidensAccountLimits(t *testing.T) {
 	if local.allowRateLimit("reset:fresh-account", 3, 1.0/3600) {
 		t.Fatal("a reset for an untracked account was admitted at the in-memory cap")
 	}
-	if !local.allowRateLimit("login:198.51.100.7", 3, 1) {
+	if !local.allowRateLimit("login:"+local.limiterKey("198.51.100.7"), 3, 1) {
 		t.Fatal("a per-address limit did not use the in-memory overflow bucket")
 	}
-	if !local.allowRateLimit("authorize:ip:198.51.100.8", 3, 1) {
+	if !local.allowRateLimit("authorize:ip:"+local.limiterKey("198.51.100.8"), 3, 1) {
 		t.Fatal("a compound per-address limit did not use the in-memory overflow bucket")
 	}
 }
@@ -179,13 +187,12 @@ func TestOverflowNeverWidensAccountLimits(t *testing.T) {
 func TestOverflowKey(t *testing.T) {
 	t.Parallel()
 	for key, want := range map[string]string{
-		"login:192.0.2.1":            "login:overflow",
-		"authorize:ip:192.0.2.1":     "authorize:ip:overflow",
-		"login:2001:db8:1:2::/64":    "login:overflow",
-		"authorize:ip:2001:db8::/64": "authorize:ip:overflow",
-		"reset:6f1c7c2e-account":     "",
-		"login_push:user-1":          "",
-		"app_client:kycalendar":      "",
+		"login:iph_0123456789abcdef":        "login:overflow",
+		"authorize:ip:iph_0123456789abcdef": "authorize:ip:overflow",
+		"login:192.0.2.1":                   "", // no key holds a raw address any more
+		"reset:6f1c7c2e-account":            "",
+		"login_push:user-1":                 "",
+		"app_client:kycalendar":             "",
 	} {
 		got, ok := overflowKey(key)
 		if got != want || ok != (want != "") {

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/recoverykey"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/mfa"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
@@ -695,22 +696,41 @@ func TestTwoServerProcessesAreOneIdentity(t *testing.T) {
 		}
 	}
 
-	// Limits are counted once across servers: five password-reset requests an hour from one
-	// address is five, not five per server.
+	// Limits are counted once across servers: five password-reset requests for one name is
+	// five, not five per server. The address window counts per server (#477: each hashes
+	// addresses under its own in-memory key); the shared window on the name holds. Past it a
+	// request needs the ceiling proof, never a 429: a refusal let anyone with cheap proofs
+	// keep the owner's resets away for good (owner: slow, never lock out). The per-account
+	// mail cap still bounds what is sent.
+	const resetName = "nobody@example.com"
 	stranger := newBrowser(t, "198.51.100.30")
-	allowed := 0
-	for i := range 12 {
+	resetBody := map[string]string{"identifier": resetName}
+	stale := stranger.proof(a.url, "/api/auth/password/forgot", resetBody) // base price, fetched early
+	for i := range 5 {
 		p := []*process{a, b}[i%2]
-		if res := stranger.do(p.url, "POST", "/api/auth/password/forgot", map[string]string{"identifier": "nobody@example.com"}, nil, ""); res.status != 429 {
-			allowed++
+		if res := stranger.do(p.url, "POST", "/api/auth/password/forgot", resetBody, nil, ""); res.status != 200 {
+			t.Fatalf("password-reset request %d across two servers: %v", i, res)
 		}
 	}
-	if allowed != 5 {
-		t.Fatalf("%d password-reset requests were let through across two servers, want 5", allowed)
+	for _, p := range []*process{a, b} {
+		n, _ := stranger.get(p.url, "/api/auth/pow?purpose=forgot&account="+url.QueryEscape(resetName)).body["maxnumber"].(float64)
+		if int(n) != config.DefaultPoWCeiling {
+			t.Fatalf("after five resets the name's puzzle at %s is %v, want the ceiling", p.url, n)
+		}
+	}
+	if res := stranger.do(b.url, "POST", "/api/auth/password/forgot", resetBody, map[string]string{"KyIdentity-PoW": stale}, ""); res.status != 428 {
+		t.Fatalf("a sixth reset with a base proof: %v, want 428 pow_required", res)
+	}
+	if res := newBrowser(t, "198.51.100.31").do(a.url, "POST", "/api/auth/password/forgot", resetBody, nil, ""); res.status != 200 {
+		t.Fatalf("a sixth reset with the ceiling proof: %v, want 200", res)
 	}
 
-	// So is the lockout: ten wrong passwords spread over both servers lock the account for
-	// that address on both, and for no other address.
+	// The lockout (#477). Addresses are hashed under each server's own in-memory key, never
+	// shared or stored, so a per-address lockout counts on the server that saw the guesses.
+	// The fleet-wide bound on a name is its shared failure history: ten wrong passwords
+	// spread over both servers put that name's sign-in puzzle at the ceiling on both. That
+	// is friction, never a lock (owner, 19 Dec); the shared `*` count asks for a second
+	// factor at store.AccountWideFailures.
 	guesser := newBrowser(t, "198.51.100.40")
 	for i := range store.MaxFailedLogins {
 		p := []*process{a, b}[i%2]
@@ -718,11 +738,25 @@ func TestTwoServerProcessesAreOneIdentity(t *testing.T) {
 			t.Fatalf("wrong password %d at %s: %v", i, p.name, res)
 		}
 	}
-	// The login limiter (ten, refilling one every five seconds) is shared as well, so the
-	// right password is tried from the locked address only once a token is back.
+	onlooker := newBrowser(t, "198.51.100.42")
+	puzzle := func(base string) int {
+		n, _ := onlooker.get(base, "/api/auth/pow?purpose=login&account=admin").body["maxnumber"].(float64)
+		return int(n)
+	}
+	waitFor(t, "the name's puzzle at the ceiling on both servers", 20*time.Second, func() bool {
+		return puzzle(a.url) == config.DefaultPoWCeiling && puzzle(b.url) == config.DefaultPoWCeiling
+	})
+	// Five more on a make ten from this address there: a locks it, for no other address.
+	for i := range store.MaxFailedLogins / 2 {
+		if res := guesser.login(a.url, "", "admin", "wrong-password"); res.status != 401 {
+			t.Fatalf("wrong password %d more at a: %v", i, res)
+		}
+	}
+	// The login limiter (ten, refilling one every five seconds) has to give a token back
+	// before the right password is tried from the locked address.
 	time.Sleep(6 * time.Second)
 	if res := guesser.login(a.url, "", "admin", processPassword); res.status != 401 {
-		t.Fatalf("five wrong passwords on each server did not lock the account: %v", res)
+		t.Fatalf("ten wrong passwords on a did not lock the account there: %v", res)
 	}
 	newBrowser(t, "198.51.100.41").signIn(b.url, "")
 
