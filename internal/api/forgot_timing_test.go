@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,4 +99,27 @@ func TestForgotTimingDoesNotTellAccountsApart(t *testing.T) {
 	if right = max(right, 2*n-right); right*100 > 80*2*n { // a tell either way round
 		t.Fatalf("answer time tells a verified account from an unknown name: %d/%d", right, 2*n)
 	}
+}
+
+// #477: reset requests for one target share one fleet-wide bucket whatever case or outer
+// space it is typed in, from any address, and an unknown name answers exactly alike.
+func TestForgotTargetBucketFoldsVariants(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := newUser(t, db, "user")
+	verifyEmail(t, srv, u)
+	for _, name := range []string{u.Email, "nobody-" + uuid.NewString()[:8] + "@example.com"} {
+		variants := []string{name, strings.ToUpper(name), "  " + name + " ", strings.ToUpper(name[:1]) + name[1:]}
+		for i := range forgotTargetBurst {
+			ip := fmt.Sprintf("198.51.100.%d", 100+i)
+			if w := anonPostFrom(t, srv, ip, "/api/auth/password/forgot", map[string]string{"identifier": variants[i%len(variants)]}); w.Code != http.StatusOK {
+				t.Fatalf("%s request %d: %d %s", name, i, w.Code, w.Body.String())
+			}
+		}
+		w := anonPostFrom(t, srv, "198.51.100.200", "/api/auth/password/forgot", map[string]string{"identifier": " " + strings.ToUpper(name)})
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("%s: a variant from a fresh address got %d, want 429 from the shared bucket", name, w.Code)
+		}
+	}
+	srv.onboarding.background.Wait()
 }

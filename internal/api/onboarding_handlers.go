@@ -187,15 +187,17 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
 	}
+	id, ip, ua := strings.TrimSpace(req.Identifier), h.middleware.ClientIP(r), r.UserAgent()
 	// The route's address window counts per replica (#477), so the fleet-wide bound is this
-	// shared one on the name as typed, the address window's numbers. It is spent before any
-	// lookup, so it answers alike for every name; it slows a name's resets, never ends them.
-	if !h.middleware.allowRateLimit("password_forgot_target:"+auth.PoWAccountBinding(req.Identifier), forgotTargetBurst, forgotTargetRate) {
+	// shared one on the target, the address window's numbers. PoWAccountBinding folds case
+	// and outer space, so every variant the lookup could match (it is exact) shares one
+	// bucket. It is spent before any lookup, so it answers alike for every name; it slows
+	// a name's resets, never ends them.
+	if !h.middleware.allowRateLimit("password_forgot_target:"+auth.PoWAccountBinding(id), forgotTargetBurst, forgotTargetRate) {
 		http.Error(w, `{"error":"rate_limit_exceeded","error_description":"Too many requests"}`, http.StatusTooManyRequests)
 		return
 	}
 	writeGroupJSON(w, map[string]any{"success": true})
-	id, ip, ua := strings.TrimSpace(req.Identifier), h.middleware.ClientIP(r), r.UserAgent()
 	h.background.Add(1)
 	goDB(r.Context(), func() {
 		defer h.background.Done()
