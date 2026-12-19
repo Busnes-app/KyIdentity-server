@@ -134,11 +134,14 @@ type OfficeNetwork struct {
 	Evidence        OfficeEvidence        `json:"evidence"`
 }
 
+// Org is the range's org, for its OrgStore.
+func (n *OfficeNetwork) Org() OrgID { return OrgID{n.OrgID} }
+
 // OfficeNetworkRequest is the interim staff path's record (spec §2.5).
 type OfficeNetworkRequest struct {
 	SupportRef        string     `json:"supportRef"`
-	RequestedBy       string     `json:"requestedBy"`
-	StaffActor        string     `json:"staffActor"`
+	RequestedBy       string     `json:"requestedBy,omitempty"`
+	StaffActor        string     `json:"staffActor,omitempty"`
 	StaffApprover     string     `json:"staffApprover,omitempty"`
 	HolderConfirmedAt *time.Time `json:"holderConfirmedAt,omitempty"`
 }
@@ -334,10 +337,19 @@ func (s *Store) OfficeNetworksRevision() (int64, error) {
 }
 
 func officeAuditDetails(audit *AuditEvent, details map[string]any) {
-	if audit != nil {
-		b, _ := json.Marshal(details)
-		audit.DetailsJSON = string(b)
+	if audit == nil {
+		return
 	}
+	// Keep what the caller put there (a deny category, say); the store's keys win.
+	merged := map[string]any{}
+	if audit.DetailsJSON != "" {
+		_ = json.Unmarshal([]byte(audit.DetailsJSON), &merged)
+	}
+	for k, v := range details {
+		merged[k] = v
+	}
+	b, _ := json.Marshal(merged)
+	audit.DetailsJSON = string(b)
 }
 
 // recordExtraAuditTx writes a second audit row in the same transaction: the interim
@@ -503,7 +515,7 @@ func (o *OrgStore) StaffApproveOfficeNetwork(id, approver string, audit *AuditEv
 		if _, err := tx.Exec(`UPDATE org_office_network_requests SET staff_approver=? WHERE network_id=? AND staff_approver IS NULL`, approver, id); err != nil {
 			return err
 		}
-		if err := bumpOfficeNetworkTx(tx, id); err != nil {
+		if err := bumpOfficeNetworkTx(tx, string(o.org), id); err != nil {
 			return err
 		}
 		officeAuditDetails(audit, map[string]any{"networkId": id, "approver": approver})
@@ -514,12 +526,12 @@ func (o *OrgStore) StaffApproveOfficeNetwork(id, approver string, audit *AuditEv
 	})
 }
 
-func bumpOfficeNetworkTx(tx *sql.Tx, id string) error {
+func bumpOfficeNetworkTx(tx *sql.Tx, org, id string) error {
 	rev, err := nextOfficeRevisionTx(tx)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE org_office_networks SET revision=? WHERE id=?`, rev, id)
+	_, err = tx.Exec(`UPDATE org_office_networks SET revision=? WHERE id=? AND org_id=?`, rev, id, org)
 	return err
 }
 
@@ -582,20 +594,19 @@ func (o *OrgStore) HolderConfirmOfficeNetwork(c OfficeConfirmation, audit *Audit
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrOfficeStepUp
 		}
-		if _, err := tx.Exec(`UPDATE org_office_networks SET attested_by=?, attested_at=?, confirmed_by=?, confirmed_at=? WHERE id=?`,
-			c.HolderID, now, c.HolderID, now, c.NetworkID); err != nil {
+		if _, err := tx.Exec(`UPDATE org_office_networks SET attested_by=?, attested_at=?, confirmed_by=?, confirmed_at=? WHERE id=? AND org_id=?`,
+			c.HolderID, now, c.HolderID, now, c.NetworkID, o.org); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE org_office_network_requests SET holder_confirmed_at=? WHERE network_id=?`, now, c.NetworkID); err != nil {
 			return err
 		}
-		if state == OfficePending {
-			if _, err := tx.Exec(`INSERT INTO org_office_network_evidence(network_id,user_id,day) VALUES(?,?,?) ON CONFLICT DO NOTHING`,
-				c.NetworkID, c.HolderID, officeDay(now)); err != nil {
-				return err
-			}
+		// A lapsed range may need fresh evidence too (TryVerifyOfficeNetwork).
+		if _, err := tx.Exec(`INSERT INTO org_office_network_evidence(network_id,user_id,day) VALUES(?,?,?) ON CONFLICT DO NOTHING`,
+			c.NetworkID, c.HolderID, officeDay(now)); err != nil {
+			return err
 		}
-		if err := bumpOfficeNetworkTx(tx, c.NetworkID); err != nil {
+		if err := bumpOfficeNetworkTx(tx, string(o.org), c.NetworkID); err != nil {
 			return err
 		}
 		officeAuditDetails(audit, map[string]any{"networkId": c.NetworkID, "holder": c.HolderID})
@@ -704,8 +715,8 @@ func (o *OrgStore) TryVerifyOfficeNetwork(id string, deny OfficeDenyCheck, now t
 			return err
 		}
 		t := now.UTC().Truncate(time.Microsecond)
-		if _, err := tx.Exec(`UPDATE org_office_networks SET state='verified', verified_at=?, verified_by=?, verify_by=NULL, lapsed_at=NULL, last_seen_on=?, revision=? WHERE id=?`,
-			t, confirmedBy.String, officeDay(t), rev, id); err != nil {
+		if _, err := tx.Exec(`UPDATE org_office_networks SET state='verified', verified_at=?, verified_by=?, verify_by=NULL, lapsed_at=NULL, last_seen_on=?, revision=? WHERE id=? AND org_id=?`,
+			t, confirmedBy.String, officeDay(t), rev, id, o.org); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM org_office_network_evidence WHERE network_id=?`, id); err != nil {
@@ -737,7 +748,7 @@ func (o *OrgStore) TryVerifyOfficeNetwork(id string, deny OfficeDenyCheck, now t
 // for a verified one. The handler matched the client address in memory; neither write
 // holds it. Both are single-row conditional writes inside the session transaction.
 type OfficeSignIn struct {
-	EvidenceFor string // pending range id, or ""
+	EvidenceFor string // pending or lapsed range id, or ""
 	SeenFor     string // verified range id, or ""
 	Day         string // officeDay of the sign-in
 }
@@ -749,7 +760,7 @@ func recordOfficeSignInTx(tx *sql.Tx, userID string, o *OfficeSignIn, now time.T
 	if o.EvidenceFor != "" {
 		if _, err := tx.Exec(`INSERT INTO org_office_network_evidence(network_id,user_id,day)
  SELECT n.id, u.id, ? FROM org_office_networks n JOIN users u ON u.id=? AND u.org_id=n.org_id
- WHERE n.id=? AND n.state='pending' AND n.verify_by>?
+ WHERE n.id=? AND (n.state='pending' AND n.verify_by>? OR n.state='lapsed')
  ON CONFLICT DO NOTHING`, o.Day, userID, o.EvidenceFor, now); err != nil {
 			return err
 		}
@@ -990,8 +1001,8 @@ func suspendOfficeNetworkTx(tx *sql.Tx, org, id, by, reason string, audit *Audit
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE org_office_networks SET state='suspended', suspended_by=?, suspended_reason=?, suspended_from=?, revision=? WHERE id=?`,
-		by, reason, state, rev, id); err != nil {
+	if _, err := tx.Exec(`UPDATE org_office_networks SET state='suspended', suspended_by=?, suspended_reason=?, suspended_from=?, revision=? WHERE id=? AND org_id=?`,
+		by, reason, state, rev, id, org); err != nil {
 		return err
 	}
 	officeAuditDetails(audit, map[string]any{"networkId": id, "reason": reason})
@@ -1026,11 +1037,11 @@ func (o *OrgStore) UnsuspendOfficeNetwork(id string, now time.Time, audit *Audit
 		}
 		t := now.UTC().Truncate(time.Microsecond)
 		if from.String == OfficePending {
-			_, err = tx.Exec(`UPDATE org_office_networks SET state='pending', verify_by=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, revision=? WHERE id=?`,
-				t.Add(OfficePendingLife), rev, id)
+			_, err = tx.Exec(`UPDATE org_office_networks SET state='pending', verify_by=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, revision=? WHERE id=? AND org_id=?`,
+				t.Add(OfficePendingLife), rev, id, o.org)
 		} else {
-			_, err = tx.Exec(`UPDATE org_office_networks SET state='lapsed', lapsed_at=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, revision=? WHERE id=?`,
-				t, rev, id)
+			_, err = tx.Exec(`UPDATE org_office_networks SET state='lapsed', lapsed_at=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, revision=? WHERE id=? AND org_id=?`,
+				t, rev, id, o.org)
 		}
 		if err != nil {
 			return err
@@ -1077,7 +1088,8 @@ type OfficeIndexRange struct {
 }
 
 // OfficeIndexRanges reads every range a replica's index holds, with the revision it read
-// them at. A failed read returns the error; the caller keeps its current index.
+// them at: pending and lapsed ranges (sign-in evidence only) and verified ones (the only
+// state that ever matches a limit). A failed read returns the error; the caller keeps its current index.
 func (s *Store) OfficeIndexRanges() ([]OfficeIndexRange, int64, error) {
 	tx, err := s.rdb.Begin()
 	if err != nil {
@@ -1094,7 +1106,7 @@ func (s *Store) OfficeIndexRanges() ([]OfficeIndexRange, int64, error) {
 	}
 	rows, err := tx.Query(`SELECT n.id, n.org_id, n.prefix, n.state, o.max_seats, o.office_budget, o.office_budget_ceiling, o.office_networks_max
  FROM org_office_networks n JOIN orgs o ON o.id=n.org_id
- WHERE n.state IN ('pending','verified') AND o.kind='` + customerKind + `' AND o.status='active' AND o.plan='business'
+ WHERE n.state IN ('pending','verified','lapsed') AND o.kind='` + customerKind + `' AND o.status='active' AND o.plan='business'
  ORDER BY n.id`)
 	if err != nil {
 		return nil, 0, err
@@ -1145,6 +1157,9 @@ func (s *Store) OfficeLapseCandidates(now time.Time) ([]OfficeLapseCandidate, er
 // OfficeLapseCandidate is a range a lifecycle pass looks at.
 type OfficeLapseCandidate struct{ ID, OrgID string }
 
+// Org is the candidate's org, for its OrgStore.
+func (c OfficeLapseCandidate) Org() OrgID { return OrgID{c.OrgID} }
+
 // ApplyOfficeLapse applies the lifecycle rules (spec §2.4) to one range, re-reading it under
 // its org writer, and returns the audit action it wrote ("" when nothing applied):
 //   - pending past verify_by: deleted, system.office_network_expired;
@@ -1178,7 +1193,7 @@ func (o *OrgStore) ApplyOfficeLapse(id string, now time.Time, audit *AuditEvent)
 			return errNothing
 		}
 		if del {
-			if _, err := tx.Exec(`DELETE FROM org_office_networks WHERE id=?`, id); err != nil {
+			if _, err := tx.Exec(`DELETE FROM org_office_networks WHERE id=? AND org_id=?`, id, o.org); err != nil {
 				return err
 			}
 			if _, err := nextOfficeRevisionTx(tx); err != nil {
@@ -1189,7 +1204,7 @@ func (o *OrgStore) ApplyOfficeLapse(id string, now time.Time, audit *AuditEvent)
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE org_office_networks SET state='lapsed', lapsed_at=?, revision=? WHERE id=?`, now.UTC().Truncate(time.Microsecond), rev, id); err != nil {
+			if _, err := tx.Exec(`UPDATE org_office_networks SET state='lapsed', lapsed_at=?, revision=? WHERE id=? AND org_id=?`, now.UTC().Truncate(time.Microsecond), rev, id, o.org); err != nil {
 				return err
 			}
 		}
@@ -1234,14 +1249,38 @@ type OfficeDenyCandidate struct {
 	Prefix    netip.Prefix
 }
 
+// Org is the candidate's org, for its OrgStore.
+func (c OfficeDenyCandidate) Org() OrgID { return OrgID{c.OrgID} }
+
 // SuspendDenylistedOfficeNetwork suspends a stored range the refreshed deny list now
 // covers, with reason "denylisted" and the system audit row system.office_network_denylisted.
-func (o *OrgStore) SuspendDenylistedOfficeNetwork(id string, audit *AuditEvent) error {
+// It reports false, with nothing written, when the range is gone or already suspended.
+func (o *OrgStore) SuspendDenylistedOfficeNetwork(id string, audit *AuditEvent) (bool, error) {
 	err := o.officeWrite(audit, func(tx *sql.Tx) error {
 		return suspendOfficeNetworkTx(tx, string(o.org), id, "system", "denylisted", audit)
 	})
 	if errors.Is(err, ErrOfficeState) || errors.Is(err, ErrNotFound) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
+}
+
+// OfficeHolderEmail is the org's active account holder's email, for best-effort notices;
+// "" when there is none.
+func (o *OrgStore) OfficeHolderEmail() (string, error) {
+	var email string
+	err := o.s.rdb.QueryRow(`SELECT u.email FROM orgs o JOIN users u ON u.id=o.account_holder_user_id AND u.org_id=o.id
+ WHERE o.id=? AND u.status='active' AND NOT u.pending`, o.org).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return email, err
+}
+
+// OfficeHolder reports whether userID is this org's active account holder.
+func (o *OrgStore) OfficeHolder(userID string) (bool, error) {
+	var n int
+	err := o.s.rdb.QueryRow(`SELECT COUNT(*) FROM orgs o JOIN users u ON u.id=o.account_holder_user_id AND u.org_id=o.id
+ WHERE o.id=? AND u.id=? AND u.status='active' AND NOT u.pending`, o.org, userID).Scan(&n)
+	return n == 1, err
 }

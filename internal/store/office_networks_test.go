@@ -430,7 +430,7 @@ func TestOfficeSuspendAndDeny(t *testing.T) {
 		t.Fatalf("unsuspended pending = %s", got.State)
 	}
 	tenancyExec(t, s, `UPDATE org_office_networks SET state='verified' WHERE id='`+n.ID+`'`)
-	if err := f.orgStore.SuspendDenylistedOfficeNetwork(n.ID, &AuditEvent{ID: uuid.NewString(), Action: "system.office_network_denylisted", Outcome: "success"}); err != nil {
+	if ok, err := f.orgStore.SuspendDenylistedOfficeNetwork(n.ID, &AuditEvent{ID: uuid.NewString(), Action: "system.office_network_denylisted", Outcome: "success"}); err != nil || !ok {
 		t.Fatal(err)
 	}
 	got, _ := f.orgStore.OfficeNetwork(n.ID)

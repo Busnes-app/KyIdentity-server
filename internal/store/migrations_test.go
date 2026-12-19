@@ -66,7 +66,8 @@ func shipped() string {
 }
 
 // nextVersion is the version a test migration takes.
-func nextVersion() int { return len(migrations) + 2 }
+// nextVersion follows the last listed version: open PRs may hold the numbers in between.
+func nextVersion() int { return migrations[len(migrations)-1].version + 1 }
 
 func openAndClose(t *testing.T, path string) {
 	t.Helper()

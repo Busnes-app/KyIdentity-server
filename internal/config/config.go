@@ -186,7 +186,15 @@ type Config struct {
 	// opts in POST /api/auth/termination/request and suspended kyt_ redemption when billing
 	// has a live redemption path (multi-tenant only; requires platform listener and portal client).
 	TerminationGrantsEnabled bool
-	HostedSMTP               string
+	// OrgOfficeNetworks is KYIDENTITY_ORG_OFFICE_NETWORKS (on/off, default off): customer
+	// office networks (docs/OFFICE-NETWORKS.md), multi-tenant only. Off is the kill switch:
+	// declared ranges are kept but nothing matches them and no route accepts a new one.
+	OrgOfficeNetworks bool
+	// OfficeEdgeCIDRs is KYIDENTITY_OFFICE_EDGE_CIDRS in netallow's canonical form: the cell's
+	// load-balancer and egress ranges, refused as office ranges together with
+	// TRUSTED_PROXY_CIDRS (multi-tenant only).
+	OfficeEdgeCIDRs string
+	HostedSMTP      string
 	// Email is the Twilio Email sender (KYIDENTITY_EMAIL_*_FILE), multi-tenant only. A hosted
 	// build requires it and refuses KYIDENTITY_HOSTED_SMTP_FILE.
 	Email *EmailConfig
@@ -555,6 +563,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	orgOfficeNetworks, officeEdge, err := loadOfficeNetworks(tenancy)
+	if err != nil {
+		return nil, err
+	}
 	powEnabled, powBase, powCeiling, powBusy, powSpray, err := loadPoW()
 	if err != nil {
 		return nil, err
@@ -624,6 +636,8 @@ func Load() (*Config, error) {
 		PlatformEventsURL:          platformEventsURL,
 		PlatformPortalClientID:     platformPortalClient,
 		TerminationGrantsEnabled:   terminationGrantsEnabled,
+		OrgOfficeNetworks:          orgOfficeNetworks,
+		OfficeEdgeCIDRs:            officeEdge,
 		HostedSMTP:                 hostedSMTP,
 		Email:                      email,
 		SMSSender:                  smsSender,
@@ -642,6 +656,31 @@ func loadTerminationGrantsEnabled(tenancy, platformListen, platformPortalClient 
 		return false, errors.New("KYIDENTITY_TERMINATION_GRANTS_ENABLED requires multi-tenant mode, KYIDENTITY_PLATFORM_LISTEN and KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID")
 	}
 	return enabled, nil
+}
+
+// loadOfficeNetworks reads KYIDENTITY_ORG_OFFICE_NETWORKS (on or off; true and false are
+// accepted too) and KYIDENTITY_OFFICE_EDGE_CIDRS. Both are multi-tenant only.
+func loadOfficeNetworks(tenancy string) (bool, string, error) {
+	var on bool
+	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("KYIDENTITY_ORG_OFFICE_NETWORKS"))); v {
+	case "", "off", "false":
+	case "on", "true":
+		on = true
+	default:
+		return false, "", fmt.Errorf("KYIDENTITY_ORG_OFFICE_NETWORKS: %q is not on or off", v)
+	}
+	raw := strings.TrimSpace(os.Getenv("KYIDENTITY_OFFICE_EDGE_CIDRS"))
+	if (on || raw != "") && tenancy != "multi" {
+		return false, "", errors.New("KYIDENTITY_ORG_OFFICE_NETWORKS and KYIDENTITY_OFFICE_EDGE_CIDRS are for multi-tenant mode only")
+	}
+	if raw == "" {
+		return on, "", nil
+	}
+	edge, err := netallow.Parse(raw)
+	if err != nil {
+		return false, "", fmt.Errorf("KYIDENTITY_OFFICE_EDGE_CIDRS: %w", err)
+	}
+	return on, edge.String(), nil
 }
 
 // LoadDatabaseURL reads KYIDENTITY_DATABASE_URL, or the file KYIDENTITY_DATABASE_URL_FILE

@@ -169,6 +169,9 @@ func (s *Server) Serve(ln net.Listener) error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go s.middleware.sweepLimitersEvery(ctx, time.Minute)
+	if s.office != nil {
+		go s.office.run(ctx)
+	}
 	if s.domains.multi {
 		go func() {
 			t := time.NewTicker(time.Hour)

@@ -71,6 +71,8 @@ type Server struct {
 	email mail.DeliverySender
 	// hosted selects Krotri display copy on the guided page; it follows the build tag.
 	hosted bool
+	// office is customer office networks (office_networks.go).
+	office *officeNetworks
 	// orgStepUpScope reports whether an admin operation requires an X-Ky-Org binding in
 	// multi-tenant mode (nil in single-tenant mode).
 	orgStepUpScope func(operation string) routeScope
@@ -121,6 +123,7 @@ func NewServer(
 	if email != nil {
 		srv.email = email
 	}
+	srv.office = newOfficeNetworks(cfg, s, auditLogger, mm, srv.mailSource)
 	srv.recoveryMail = func() (func(to, subject, body string) error, error) {
 		settings, err := srv.mailSource()
 		if err != nil || settings == nil {
@@ -209,6 +212,7 @@ func (s *Server) routes() *http.ServeMux {
 	authH := NewAuthHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.SecureCookies)
 	authH.multiTenant = s.cfg.Tenancy == "multi"
 	authH.legacy = s.legacy
+	authH.office = s.office
 	devH := NewDeviceHandler(s.store, s.mfaEngine, s.audit, s.middleware, s.cfg.IssuerURL)
 	devH.multiTenant = s.cfg.Tenancy == "multi"
 	adminH := NewAdminHandler(s.store, s.syncEngine, s.audit, s.middleware, s.cfg.IssuerURL)
@@ -349,6 +353,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /api/user/sessions/revoke-others", authM(http.HandlerFunc(sessH.RevokeOthers)))
 	eraseH := &EraseHandler{store: s.store, audit: s.audit, middleware: s.middleware, multiTenant: s.cfg.Tenancy == "multi"}
 	mux.Handle("GET /api/user/org-export/status", authM(http.HandlerFunc(eraseH.OrgExportStatus)))
+	mux.Handle("GET /api/user/office-networks", authM(http.HandlerFunc(s.office.HolderList)))
+	mux.Handle("POST /api/user/office-networks/{id}/confirm", authM(s.middleware.RateLimit("office_confirm", 10, 0.1)(http.HandlerFunc(s.office.HolderConfirm))))
 	mux.Handle("GET /api/user/org-export", authM(s.middleware.RateLimit("org_export", 5, 0.1)(http.HandlerFunc(eraseH.ExportOrg))))
 	mux.Handle("GET /api/user/erase", authM(http.HandlerFunc(eraseH.Options)))
 	mux.Handle("POST /api/user/erase", authM(s.middleware.RateLimit("erase", 5, 0.05)(http.HandlerFunc(eraseH.Erase))))
@@ -438,6 +444,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/org/enrollment-policies", permAdmin, orgRoute, true, http.HandlerFunc(adminH.SetEnrollmentPolicy)},
 
 		{"GET", "/api/admin/orgs", permDirectory, crossOrgRoute, false, http.HandlerFunc(adminH.FindOrgs)},
+		{"GET", "/api/admin/office-networks/report", permAdmin, crossOrgRoute, false, http.HandlerFunc(s.office.Report)},
 		{"GET", "/api/admin/enrollment-policies", permRead, platformRoute, false, http.HandlerFunc(adminH.ListEnrollmentPolicies)},
 		{"POST", "/api/admin/enrollment-policies/preview", permAdmin, platformRoute, false, http.HandlerFunc(adminH.PreviewEnrollmentPolicy)},
 		{"PUT", "/api/admin/enrollment-policies", permAdmin, platformRoute, true, http.HandlerFunc(adminH.SetEnrollmentPolicy)},
@@ -454,6 +461,15 @@ func (s *Server) routes() *http.ServeMux {
 		{"POST", "/api/admin/users", permAdmin, orgRoute, true, http.HandlerFunc(adminH.CreateUser)},
 		{"PUT", "/api/admin/users/{id}", permAdmin, orgRoute, true, http.HandlerFunc(adminH.UpdateUser)},
 		{"PUT", "/api/admin/users/{id}/mailbox-address", permAdmin, orgRoute, true, http.HandlerFunc(adminH.PutMailboxAddress)},
+		// Office networks, the interim staff path (docs/OFFICE-NETWORKS.md): staff with a
+		// customer org selected; multi-tenant only.
+		{"GET", "/api/admin/office-networks", permAdmin, orgRoute, false, http.HandlerFunc(s.office.List)},
+		{"POST", "/api/admin/office-networks", permAdmin, orgRoute, true, http.HandlerFunc(s.office.Request)},
+		{"POST", "/api/admin/office-networks/{id}/approve", permAdmin, orgRoute, true, http.HandlerFunc(s.office.Approve)},
+		{"POST", "/api/admin/office-networks/{id}/suspend", permAdmin, orgRoute, true, http.HandlerFunc(s.office.Suspend)},
+		{"POST", "/api/admin/office-networks/{id}/unsuspend", permAdmin, orgRoute, true, http.HandlerFunc(s.office.Unsuspend)},
+		{"DELETE", "/api/admin/office-networks/{id}", permAdmin, orgRoute, true, http.HandlerFunc(s.office.Remove)},
+		{"PUT", "/api/admin/office-networks/limits", permAdmin, orgRoute, true, http.HandlerFunc(s.office.Limits)},
 		{"POST", "/api/admin/users/{id}/reset-mfa", permRecovery, orgRoute, true, http.HandlerFunc(adminH.ResetUserMFA)},
 		{"POST", "/api/admin/users/{id}/revoke-sessions", permRecovery, orgRoute, false, http.HandlerFunc(adminH.RevokeUserSessions)},
 		{"GET", "/api/admin/users/{id}/sessions", permUserRead, orgRoute, false, http.HandlerFunc(sessH.AdminList)},
