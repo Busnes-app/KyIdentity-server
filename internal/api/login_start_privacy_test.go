@@ -78,10 +78,10 @@ func TestLoginStartStoresNoClientAddress(t *testing.T) {
 	}
 }
 
-// pendingAddressColumns are the limiter keys and lockout sources that still hold an address
-// (or IPv6 /64) on this branch; the change to rotating limiter-key hashes covers them. Once
-// it is merged the test above fails until this is emptied, so every column is scanned.
-var pendingAddressColumns = map[string]bool{"rate_limits.bucket": true, "login_failures.source": true}
+// pendingAddressColumns are columns allowed to still hold an address (or IPv6 /64). Empty since
+// rotating limiter-key hashes (#478) landed: every column is scanned. A new entry makes the
+// test above fail unless the scan actually finds an address there.
+var pendingAddressColumns = map[string]bool{}
 
 // loginStartTables are the tables login/start, its finish and the handle sweep write.
 var loginStartTables = []string{"rate_limits", "login_failures", "login_decoys", "opaque_logins", "opaque_deferred_audits", "opaque_login_failures", "audit_events"}
