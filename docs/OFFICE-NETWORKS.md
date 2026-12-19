@@ -131,7 +131,7 @@ installs answer 404. Each refusal is audited in the selected org's trail, with a
 | `POST /api/admin/office-networks` `{prefix,label,supportRef}` | a D14-eligible staff administrator | A pending range with a 14-day window: `staff.office_network_requested`. The holder is mailed to confirm it. |
 | `POST /api/admin/office-networks/{id}/approve` | a different D14-eligible staff administrator | `staff.office_network_approved`. The same administrator gets `409 second_approver_required`. |
 | `POST …/{id}/suspend` `{reason}` | staff administrator; also with the switch off | `staff.office_network_suspended`. The reason is a short code or ticket reference. |
-| `POST …/{id}/unsuspend` | staff administrator | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). |
+| `POST …/{id}/unsuspend` | staff administrator | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). A range going back to pending gets the declaration's overlap check first: while suspended it is invisible to other orgs, so if another org has since declared an overlapping range that is pending or verified, the unsuspend is refused (`409 range_refused`, reason `unavailable`, audited `denied`, never naming the org) and the range stays suspended. |
 | `DELETE …/{id}` | staff administrator; also with the switch off | Removes the range. The audit history stays. |
 | `PUT /api/admin/office-networks/limits` `{ceiling,maxRanges}` | staff administrator | Sets the budget ceiling (at most 500) and the range count (at most 32). `null` clears an override. |
 | `GET /api/admin/office-networks/report` | staff administrator, cross-org (no step-up) | Suspended, pending and lapsed ranges across orgs, and deny-list freshness. |
@@ -190,6 +190,17 @@ Verification is tried after an approval, a confirmation, a sign-in that added ev
 `system.office_network_verified`, plus `system.office_network_activated` for an interim
 range. It deletes the evidence and mails the holder.
 
+A deny-list or overlap refusal is written as a `denied` `system.office_network_verified`
+row with the reason, once per reason: the range keeps its last refusal reason
+(`verify_refused`), committed with that row, and a retry refused for the same reason writes
+nothing, so the hourly lapse pass does not log a stuck range again every hour. A different
+reason writes a new row. Verification, suspension and unsuspension clear the stored reason.
+
+Evidence rows are deleted with the account they name (a foreign key to `users` with
+`ON DELETE CASCADE`, on both backends), so every path that deletes an account (a member's
+own erasure, an administrator's deletion, the org's deletion) leaves none behind
+(`TestOfficeEvidenceLeavesWithTheUser`).
+
 A sign-in from inside a verified range sets its `last_seen_on`, at most once a day per
 replica.
 
@@ -231,6 +242,8 @@ the API fixture scans every table for the test clients' addresses.
   - `TestOfficeDenyRefreshRechecksRanges`
   - `TestOfficeStaffManagementOverHTTP`
   - `TestOfficeLapsePassExpires`
+  - `TestOfficeLapsePassAuditsARefusalOnce`
+  - `TestOfficeUnsuspendOverlapRefusedOverHTTP`
   - `TestOfficeNetworksSingleTenant404`
   - `TestOfficeStaffRoutesRefuseCustomerAdmins`
   - `TestOfficeSwitchOffSurface`

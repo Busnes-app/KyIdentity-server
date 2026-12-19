@@ -444,7 +444,8 @@ func (o *officeNetworks) staleAlert() {
 }
 
 // lapsePass applies expiry, lapse and deletion (§2.4) and retries verification of pending
-// and lapsed ranges whose evidence may have completed, under one lease.
+// and lapsed ranges whose evidence may have completed, under one lease. A refused retry is
+// audited only when its reason differs from the range's last refusal (verify_refused).
 func (o *officeNetworks) lapsePass(ctx context.Context) {
 	release, ok, err := o.store.AcquireLease(officeLapseLease, officeLapseLeaseTTL)
 	if err != nil || !ok {
@@ -513,7 +514,11 @@ func (o *officeNetworks) tryVerify(org *store.OrgStore, id string, deny store.Of
 	if err != nil {
 		var refusal *store.OfficeRefusal
 		if errors.As(err, &refusal) {
-			o.audit.Observe("system.office_network_verified", "", "system", id, "office_network", "", "", "denied", map[string]any{"reason": refusal.Reason})
+			// The store committed the denied row only when the reason changed; a repeat
+			// (the hourly retry of a stuck range) writes nothing.
+			if res.RefusalAudited {
+				pending.Committed()
+			}
 		} else if !errors.Is(err, store.ErrOfficeState) && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrOfficeNotEligible) {
 			log.Printf("office networks: verifying %s: %v", id, err)
 		}
@@ -952,6 +957,14 @@ func (o *officeNetworks) Unsuspend(w http.ResponseWriter, r *http.Request) {
 	}
 	pending := o.audit.Prepare(action, user.ID, "", id, "office_network", o.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	if err := orgStore(r).UnsuspendOfficeNetwork(id, o.now(), pending.Row); err != nil {
+		var refusal *store.OfficeRefusal
+		if errors.As(err, &refusal) && refusal.Reason == store.OfficeRefusedUnavailable {
+			// A range suspended while pending would come back overlapping another org's
+			// pending or verified range; it stays suspended. Never name the other org.
+			o.observe(r, action, id, "denied", map[string]any{"reason": refusal.Reason})
+			writeAPIError(w, http.StatusConflict, "range_refused", "This range now overlaps another organisation's office network, so it stays suspended. Remove it, or remove or narrow the other range first.")
+			return
+		}
 		o.officeError(w, r, action, id, err)
 		return
 	}

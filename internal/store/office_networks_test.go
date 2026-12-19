@@ -637,3 +637,195 @@ func TestOfficeEvidenceOnlyFromMembers(t *testing.T) {
 		t.Fatalf("an ineligible account moved last_seen_on to %q", got.LastSeenOn)
 	}
 }
+
+// ready takes an interim range of a fixture with no other members to the point where only
+// the deny-list and overlap checks stand between it and verification.
+func (f *officeFixture) ready(t *testing.T, id, inside string) {
+	t.Helper()
+	if err := f.approve(t, id, f.staffB); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.confirm(t, id, inside); err != nil {
+		t.Fatal(err)
+	}
+	f.evidence(t, id, f.holder, time.Now().UTC().Add(-24*time.Hour))
+}
+
+// A member's evidence names them and a day, so it leaves with their account on every path
+// that deletes it: a member's own erasure, an administrator's deletion, and the org's
+// deletion (the holder alone at once, or with members after the window).
+func TestOfficeEvidenceLeavesWithTheUser(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	evidenceOf := func(user string) int {
+		return rowCount(t, s, `SELECT count(*) FROM org_office_network_evidence WHERE user_id=?`, user)
+	}
+	f := newOfficeFixture(t, s, "org-gone", 3)
+	n, err := f.request(t, "198.51.100.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC()
+	for _, m := range append([]string{f.holder}, f.members...) {
+		f.evidence(t, n.ID, m, day)
+	}
+	if got := evidenceOf(f.members[0]); got != 1 {
+		t.Fatalf("recorded evidence = %d", got)
+	}
+	if _, err := erase(t, s, f.org, f.members[0], "totp"); err != nil {
+		t.Fatal(err)
+	}
+	if got := evidenceOf(f.members[0]); got != 0 {
+		t.Fatalf("an erased member keeps %d evidence rows", got)
+	}
+	if err := f.orgStore.DeleteUserWithSyncEvents(f.members[1], &AuditEvent{ID: uuid.NewString(), ActorID: f.holder, Action: "admin.user_deleted", TargetID: f.members[1], TargetType: "user", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := evidenceOf(f.members[1]); got != 0 {
+		t.Fatalf("a deleted member keeps %d evidence rows", got)
+	}
+	if got := evidenceOf(f.members[2]) + evidenceOf(f.holder); got != 2 {
+		t.Fatalf("other members' evidence = %d, want 2", got)
+	}
+
+	// The holder alone: the org is deleted at once.
+	solo := newOfficeFixture(t, s, "org-solo", 0)
+	sn, err := solo.request(t, "198.51.101.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	solo.evidence(t, sn.ID, solo.holder, day)
+	if out, err := erase(t, s, solo.org, solo.holder, "webauthn"); err != nil || !out.Deleted {
+		t.Fatalf("holder alone = %+v, %v", out, err)
+	}
+	if got := evidenceOf(solo.holder); got != 0 {
+		t.Fatalf("an erased holder keeps %d evidence rows", got)
+	}
+
+	// The holder with members: the sweep deletes the org after the window.
+	erasureGrace = -time.Minute
+	defer func() { erasureGrace = 7 * 24 * time.Hour }()
+	home := newOfficeFixture(t, s, "org-home", 1)
+	hn, err := home.request(t, "198.51.102.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home.evidence(t, hn.ID, home.holder, day)
+	home.evidence(t, hn.ID, home.members[0], day)
+	if _, err := erase(t, s, home.org, home.holder, "push"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Platform().FinishDueErasures(); err != nil || n != 1 {
+		t.Fatalf("sweep: %d %v", n, err)
+	}
+	if got := evidenceOf(home.holder) + evidenceOf(home.members[0]); got != 0 {
+		t.Fatalf("%d evidence rows survive the org's deletion", got)
+	}
+}
+
+// A range suspended while pending is invisible to other orgs' declarations, so lifting the
+// suspension re-runs the overlap check: it is refused, audited by the caller, and the range
+// stays suspended while another org holds an overlapping pending or verified range.
+func TestOfficeUnsuspendRechecksOverlap(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	a := newOfficeFixture(t, s, "org-una", 0)
+	b := newOfficeFixture(t, s, "org-unb", 0)
+	an, err := a.request(t, "198.51.100.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.orgStore.SuspendOfficeNetwork(an.ID, a.staffA, "abuse-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	bn, err := b.request(t, "198.51.100.0/24")
+	if err != nil {
+		t.Fatalf("an overlap with a suspended range is allowed: %v", err)
+	}
+	before := rowCount(t, s, `SELECT count(*) FROM audit_events WHERE action='staff.office_network_unsuspended'`)
+	err = a.orgStore.UnsuspendOfficeNetwork(an.ID, time.Now(), &AuditEvent{ID: uuid.NewString(), ActorID: a.staffA, Action: "staff.office_network_unsuspended", Outcome: "success"})
+	if refusalReason(err) != OfficeRefusedUnavailable {
+		t.Fatalf("unsuspend over another org's pending range: %v", err)
+	}
+	if got, _ := a.orgStore.OfficeNetwork(an.ID); got.State != OfficeSuspended {
+		t.Fatalf("refused unsuspend left the range %s", got.State)
+	}
+	if after := rowCount(t, s, `SELECT count(*) FROM audit_events WHERE action='staff.office_network_unsuspended'`); after != before {
+		t.Fatal("a refused unsuspend committed its success row")
+	}
+	// Verified holds it off too.
+	tenancyExec(t, s, `UPDATE org_office_networks SET state='verified' WHERE id='`+bn.ID+`'`)
+	if err := a.orgStore.UnsuspendOfficeNetwork(an.ID, time.Now(), nil); refusalReason(err) != OfficeRefusedUnavailable {
+		t.Fatalf("unsuspend over another org's verified range: %v", err)
+	}
+	// Lapsed or gone, it does not.
+	tenancyExec(t, s, `UPDATE org_office_networks SET state='lapsed' WHERE id='`+bn.ID+`'`)
+	if err := a.orgStore.UnsuspendOfficeNetwork(an.ID, time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := a.orgStore.OfficeNetwork(an.ID); got.State != OfficePending {
+		t.Fatalf("unsuspended = %s", got.State)
+	}
+}
+
+// A refused verification is audited once per reason: the hourly retry of a stuck range
+// writes nothing new, a new reason writes one row, and verification still writes its own.
+func TestOfficeVerifyRefusalAuditedOncePerReason(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	f := newOfficeFixture(t, s, "org-ref", 0)
+	n, err := f.request(t, "198.51.100.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ready(t, n.ID, "198.51.100.5")
+	denied := func() int {
+		return rowCount(t, s, `SELECT count(*) FROM audit_events WHERE action='system.office_network_verified' AND outcome='denied' AND target_id=?`, n.ID)
+	}
+	try := func(deny OfficeDenyCheck) (OfficeVerifyResult, error) {
+		return f.orgStore.TryVerifyOfficeNetwork(n.ID, deny, time.Now().UTC(), &AuditEvent{ID: uuid.NewString(), Action: "system.office_network_verified", Outcome: "success"})
+	}
+	hosting := func(netip.Prefix) string { return "hosting" }
+	for i := range 3 {
+		res, err := try(hosting)
+		if refusalReason(err) != "hosting" || res.RefusalAudited != (i == 0) {
+			t.Fatalf("pass %d: %+v, %v", i, res, err)
+		}
+		if got := denied(); got != 1 {
+			t.Fatalf("pass %d: %d denied rows", i, got)
+		}
+	}
+	if got := rowCount(t, s, `SELECT count(*) FROM audit_events WHERE target_id=? AND details_json LIKE '%"reason":"hosting"%'`, n.ID); got != 1 {
+		t.Fatalf("the denied row's reason: %d", got)
+	}
+	// Another org's overlapping verified range: a new reason, one more row, then quiet.
+	other := newOfficeFixture(t, s, "org-ref2", 0)
+	on, err := other.request(t, "198.51.100.0/24")
+	if err == nil {
+		t.Fatalf("declared over a pending range: %+v", on)
+	}
+	tenancyExec(t, s, `INSERT INTO org_office_networks(id,org_id,prefix,family,bits,state,origin,created_by,created_at,revision)
+ VALUES('ref2-net','org-ref2','198.51.100.0/24',4,24,'verified','org_admin','x',CURRENT_TIMESTAMP,1)`)
+	for i := range 2 {
+		res, err := try(f.clear)
+		if refusalReason(err) != OfficeRefusedUnavailable || res.RefusalAudited != (i == 0) {
+			t.Fatalf("overlap pass %d: %+v, %v", i, res, err)
+		}
+	}
+	if got := denied(); got != 2 {
+		t.Fatalf("%d denied rows after a new reason", got)
+	}
+	// Clear, it verifies with its success row, and the marker is gone.
+	tenancyExec(t, s, `DELETE FROM org_office_networks WHERE id='ref2-net'`)
+	if res, err := try(f.clear); err != nil || !res.Verified {
+		t.Fatalf("verify: %+v, %v", res, err)
+	}
+	if got := rowCount(t, s, `SELECT count(*) FROM audit_events WHERE action='system.office_network_verified' AND outcome='success' AND target_id=?`, n.ID); got != 1 {
+		t.Fatalf("success rows = %d", got)
+	}
+	if got := rowCount(t, s, `SELECT count(*) FROM org_office_networks WHERE id=? AND verify_refused IS NULL`, n.ID); got != 1 {
+		t.Fatal("verification kept the refusal marker")
+	}
+}

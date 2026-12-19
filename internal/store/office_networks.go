@@ -177,13 +177,14 @@ func officeNetworksSQL(ts, num string) string {
  lapsed_at ` + ts + `,
  last_seen_on TEXT,
  suspended_by TEXT, suspended_reason TEXT, suspended_from TEXT,
+ verify_refused TEXT,
  revision ` + num + ` NOT NULL,
  UNIQUE (org_id, prefix),
  CHECK ((family=4 AND bits BETWEEN 24 AND 32) OR (family=6 AND bits BETWEEN 48 AND 64)));
 CREATE INDEX IF NOT EXISTS org_office_networks_state ON org_office_networks(state);
 CREATE TABLE IF NOT EXISTS org_office_network_evidence (
  network_id TEXT NOT NULL REFERENCES org_office_networks(id) ON DELETE CASCADE,
- user_id TEXT NOT NULL, day TEXT NOT NULL,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL,
  PRIMARY KEY (network_id, user_id, day));
 CREATE TABLE IF NOT EXISTS org_office_network_requests (
  network_id TEXT PRIMARY KEY REFERENCES org_office_networks(id) ON DELETE CASCADE,
@@ -652,6 +653,9 @@ type OfficeVerifyResult struct {
 	// evidence. Deny-list and overlap refusals are errors instead.
 	Missing  []string
 	Evidence OfficeEvidence
+	// RefusalAudited is set with an *OfficeRefusal whose denied audit row committed: the
+	// reason differs from the range's last one. A repeated reason commits nothing.
+	RefusalAudited bool
 }
 
 // TryVerifyOfficeNetwork re-checks every item of spec §2.2 in one transaction and, when all
@@ -659,6 +663,12 @@ type OfficeVerifyResult struct {
 // (and system.office_network_activated for an interim range) and bumps the revision. A
 // lapsed range needs a confirmation newer than its lapse, and fresh evidence only when it
 // lapsed more than OfficeLapseAfter ago. deny nil is ErrOfficeDenyUnavailable.
+//
+// A deny-list or overlap refusal is returned as *OfficeRefusal. The range keeps the last
+// refusal reason (verify_refused): a refusal with a new reason commits it together with the
+// audit row, turned into a denied system.office_network_verified with the reason, and sets
+// RefusalAudited; a refusal repeating the stored reason writes nothing, so the hourly retry
+// does not log the same refusal again. Verification, suspension and unsuspension clear it.
 func (o *OrgStore) TryVerifyOfficeNetwork(id string, deny OfficeDenyCheck, now time.Time, audit *AuditEvent) (OfficeVerifyResult, error) {
 	var out OfficeVerifyResult
 	if deny == nil {
@@ -671,13 +681,14 @@ func (o *OrgStore) TryVerifyOfficeNetwork(id string, deny OfficeDenyCheck, now t
 		activated.ID, activated.Action = uuid.NewString(), "system.office_network_activated"
 	}
 	errNotYet := errors.New("not yet")
+	var refusal *OfficeRefusal
 	err := o.officeWrite(audit, func(tx *sql.Tx) error {
 		var prefix, state, origin string
-		var attested, confirmedBy, approver sql.NullString
+		var attested, confirmedBy, approver, lastRefused sql.NullString
 		var confirmedAt, lapsedAt, verifyBy, holderConfirmed sql.NullTime
-		err := tx.QueryRow(`SELECT n.prefix, n.state, n.origin, n.attested_by, n.confirmed_by, n.confirmed_at, n.lapsed_at, n.verify_by, r.staff_approver, r.holder_confirmed_at
+		err := tx.QueryRow(`SELECT n.prefix, n.state, n.origin, n.attested_by, n.confirmed_by, n.confirmed_at, n.lapsed_at, n.verify_by, n.verify_refused, r.staff_approver, r.holder_confirmed_at
  FROM org_office_networks n LEFT JOIN org_office_network_requests r ON r.network_id=n.id WHERE n.id=? AND n.org_id=?`, id, o.org).
-			Scan(&prefix, &state, &origin, &attested, &confirmedBy, &confirmedAt, &lapsedAt, &verifyBy, &approver, &holderConfirmed)
+			Scan(&prefix, &state, &origin, &attested, &confirmedBy, &confirmedAt, &lapsedAt, &verifyBy, &lastRefused, &approver, &holderConfirmed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -716,10 +727,29 @@ func (o *OrgStore) TryVerifyOfficeNetwork(id string, deny OfficeDenyCheck, now t
 		if err != nil {
 			return err
 		}
+		refuse := func(r *OfficeRefusal) error {
+			if lastRefused.Valid && lastRefused.String == r.Reason {
+				return r // already audited for this range: roll back, write nothing
+			}
+			// The marker changes nothing a match reads, so the revision stays.
+			if _, err := tx.Exec(`UPDATE org_office_networks SET verify_refused=? WHERE id=? AND org_id=?`, r.Reason, id, o.org); err != nil {
+				return err
+			}
+			officeAuditDetails(audit, map[string]any{"networkId": id, "reason": r.Reason})
+			if audit != nil {
+				audit.Outcome, audit.TargetID, audit.TargetType = "denied", id, "office_network"
+			}
+			refusal = r
+			return nil
+		}
 		if reason := deny(p); reason != "" {
-			return &OfficeRefusal{reason}
+			return refuse(&OfficeRefusal{reason})
 		}
 		if err := officeOverlapTx(tx, string(o.org), id, p); err != nil {
+			var r *OfficeRefusal
+			if errors.As(err, &r) {
+				return refuse(r)
+			}
 			return err
 		}
 		rev, err := nextOfficeRevisionTx(tx)
@@ -727,7 +757,7 @@ func (o *OrgStore) TryVerifyOfficeNetwork(id string, deny OfficeDenyCheck, now t
 			return err
 		}
 		t := now.UTC().Truncate(time.Microsecond)
-		if _, err := tx.Exec(`UPDATE org_office_networks SET state='verified', verified_at=?, verified_by=?, verify_by=NULL, lapsed_at=NULL, last_seen_on=?, revision=? WHERE id=? AND org_id=?`,
+		if _, err := tx.Exec(`UPDATE org_office_networks SET state='verified', verified_at=?, verified_by=?, verify_by=NULL, lapsed_at=NULL, verify_refused=NULL, last_seen_on=?, revision=? WHERE id=? AND org_id=?`,
 			t, confirmedBy.String, officeDay(t), rev, id, o.org); err != nil {
 			return err
 		}
@@ -751,6 +781,10 @@ func (o *OrgStore) TryVerifyOfficeNetwork(id string, deny OfficeDenyCheck, now t
 	})
 	if errors.Is(err, errNotYet) {
 		return out, nil
+	}
+	if err == nil && refusal != nil {
+		out.RefusalAudited = true
+		return out, refusal
 	}
 	return out, err
 }
@@ -1013,7 +1047,7 @@ func suspendOfficeNetworkTx(tx *sql.Tx, org, id, by, reason string, audit *Audit
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE org_office_networks SET state='suspended', suspended_by=?, suspended_reason=?, suspended_from=?, revision=? WHERE id=? AND org_id=?`,
+	if _, err := tx.Exec(`UPDATE org_office_networks SET state='suspended', suspended_by=?, suspended_reason=?, suspended_from=?, verify_refused=NULL, revision=? WHERE id=? AND org_id=?`,
 		by, reason, state, rev, id, org); err != nil {
 		return err
 	}
@@ -1025,15 +1059,19 @@ func suspendOfficeNetworkTx(tx *sql.Tx, org, id, by, reason string, audit *Audit
 }
 
 // UnsuspendOfficeNetwork lifts a suspension. A range suspended while pending returns to
-// pending with a fresh window; one suspended while verified or lapsed returns as lapsed,
-// so it matches again only after a new confirmation from inside and the deny-list and
-// overlap checks (spec §2.4's re-verification). The audit row is
+// pending with a fresh window, after the same overlap check as a declaration: a suspended
+// range is invisible to other orgs' declarations, so another org may now hold an
+// overlapping pending or verified range, and returning this one would break the
+// one-range-per-address rule the index relies on; that is an *OfficeRefusal
+// ("unavailable") and the range stays suspended. One suspended while verified or lapsed
+// returns as lapsed, so it matches again only after a new confirmation from inside and the
+// deny-list and overlap checks (spec §2.4's re-verification). The audit row is
 // staff.office_network_unsuspended.
 func (o *OrgStore) UnsuspendOfficeNetwork(id string, now time.Time, audit *AuditEvent) error {
 	return o.officeWrite(audit, func(tx *sql.Tx) error {
-		var state string
+		var state, prefix string
 		var from sql.NullString
-		err := tx.QueryRow(`SELECT state, suspended_from FROM org_office_networks WHERE id=? AND org_id=?`, id, o.org).Scan(&state, &from)
+		err := tx.QueryRow(`SELECT state, suspended_from, prefix FROM org_office_networks WHERE id=? AND org_id=?`, id, o.org).Scan(&state, &from, &prefix)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -1043,16 +1081,25 @@ func (o *OrgStore) UnsuspendOfficeNetwork(id string, now time.Time, audit *Audit
 		if state != OfficeSuspended {
 			return ErrOfficeState
 		}
+		if from.String == OfficePending {
+			p, err := netip.ParsePrefix(prefix)
+			if err != nil {
+				return err
+			}
+			if err := officeOverlapTx(tx, string(o.org), id, p); err != nil {
+				return err
+			}
+		}
 		rev, err := nextOfficeRevisionTx(tx)
 		if err != nil {
 			return err
 		}
 		t := now.UTC().Truncate(time.Microsecond)
 		if from.String == OfficePending {
-			_, err = tx.Exec(`UPDATE org_office_networks SET state='pending', verify_by=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, revision=? WHERE id=? AND org_id=?`,
+			_, err = tx.Exec(`UPDATE org_office_networks SET state='pending', verify_by=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, verify_refused=NULL, revision=? WHERE id=? AND org_id=?`,
 				t.Add(OfficePendingLife), rev, id, o.org)
 		} else {
-			_, err = tx.Exec(`UPDATE org_office_networks SET state='lapsed', lapsed_at=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, revision=? WHERE id=? AND org_id=?`,
+			_, err = tx.Exec(`UPDATE org_office_networks SET state='lapsed', lapsed_at=?, suspended_by=NULL, suspended_reason=NULL, suspended_from=NULL, verify_refused=NULL, revision=? WHERE id=? AND org_id=?`,
 				t, rev, id, o.org)
 		}
 		if err != nil {

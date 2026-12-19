@@ -804,3 +804,61 @@ func TestOfficeAuditCarriesNoRawAddress(t *testing.T) {
 	}
 	f.assertNoValue(t, "81.2.69.10", "81.2.70.10", "192.0.2.1")
 }
+
+// otherOrgRange puts a range of the other customer org on prefix, seen today so the lapse
+// pass leaves it alone.
+func (f *officeHTTP) otherOrgRange(t *testing.T, prefix, state string) {
+	t.Helper()
+	p := netip.MustParsePrefix(prefix)
+	f.raw(t, `INSERT INTO org_office_networks(id,org_id,prefix,family,bits,state,origin,created_by,created_at,last_seen_on,revision)
+ VALUES(?,?,?,4,?,?,'org_admin','x',?,?,1)`, uuid.NewString(), f.other.String(), p.String(), p.Bits(), state, time.Now().UTC(), time.Now().UTC().Format(time.DateOnly))
+}
+
+// Unsuspending a range suspended while pending is refused, audited, while another org now
+// holds an overlapping range; the answer never names that org.
+func TestOfficeUnsuspendOverlapRefusedOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	base := "/api/admin/office-networks/"
+	if rr := f.staffCall(t, http.MethodPost, base+id+"/suspend", f.staffA, `{"reason":"TICKET-9"}`); rr.Code != http.StatusOK {
+		t.Fatalf("suspend: %d %s", rr.Code, rr.Body.String())
+	}
+	f.otherOrgRange(t, "81.2.69.128/25", store.OfficePending)
+	rr := f.staffCall(t, http.MethodPost, base+id+"/unsuspend", f.staffA, "")
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"range_refused"`) || strings.Contains(rr.Body.String(), f.other.String()) {
+		t.Fatalf("unsuspend over an overlap: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := f.network(t, id).State; got != store.OfficeSuspended {
+		t.Fatalf("state after a refused unsuspend = %s", got)
+	}
+	ev := staffAudit(t, f.db, f.customer, "staff.office_network_unsuspended")
+	if len(ev) != 1 || ev[0].Outcome != "denied" || !strings.Contains(ev[0].DetailsJSON, `"reason":"unavailable"`) {
+		t.Fatalf("unsuspend audit: %+v", ev)
+	}
+}
+
+// The hourly lapse pass retries a range that is refused every time; the refusal is audited
+// once, not once a pass.
+func TestOfficeLapsePassAuditsARefusalOnce(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	now := time.Now().UTC()
+	// A recently lapsed interim range the holder has confirmed again: only the overlap
+	// check stands between it and verification.
+	f.raw(t, `UPDATE org_office_networks SET state='lapsed', lapsed_at=?, verify_by=NULL, attested_by=?, attested_at=?, confirmed_by=?, confirmed_at=? WHERE id=?`,
+		now.Add(-time.Hour), f.holder.ID, now, f.holder.ID, now, id)
+	f.raw(t, `UPDATE org_office_network_requests SET staff_approver='x', holder_confirmed_at=? WHERE network_id=?`, now, id)
+	f.otherOrgRange(t, "81.2.69.0/26", store.OfficeVerified)
+	for range 3 {
+		f.srv.office.lapsePass(context.Background())
+	}
+	ev := staffAudit(t, f.db, f.customer, "system.office_network_verified")
+	if len(ev) != 1 || ev[0].Outcome != "denied" || !strings.Contains(ev[0].DetailsJSON, `"reason":"unavailable"`) {
+		t.Fatalf("verify audits after three passes: %+v", ev)
+	}
+	if got := f.network(t, id).State; got != store.OfficeLapsed {
+		t.Fatalf("state = %s", got)
+	}
+}
