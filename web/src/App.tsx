@@ -36,6 +36,7 @@ import { CodeNoticeContext, CodeNotVerified } from './components/CodeNotVerified
 import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
+import { SEEN_RESET_PATH, SeenHeadsReset } from './components/SeenHeadsReset';
 import { TransferPrompt } from './components/TransferPrompt';
 import { RefreshCw } from 'lucide-react';
 
@@ -163,6 +164,7 @@ export const App: React.FC = () => {
   // Workstation sign-in (RFC 8628): approve a code a computer shows.
   if (window.location.pathname === '/device') return <DeviceApproval user={currentUser} />;
   if (window.location.pathname === '/keyring-handoff') return <KeyringHandoff user={currentUser} />;
+  if (window.location.pathname === SEEN_RESET_PATH) return <SeenHeadsReset user={currentUser} />;
 
   return (
     <div className="ky-app">
