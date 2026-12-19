@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -200,20 +201,28 @@ func TestOpaqueSweepWorksOffABacklogInBatches(t *testing.T) {
 	}
 }
 
-// Upgrading from the schema before version 56 (55 included once it exists) keeps handles a
-// running older replica wrote: they carry no row, sweep as before, and a decoy reservation
-// works at once.
+// Upgrading from the schema before version 55 (through 55 and 56 in one start) and from
+// the one before 56 keeps handles a running older replica wrote: they carry no row, sweep as
+// before, and a decoy reservation works at once.
 func TestLoginStartWorkUpgrade(t *testing.T) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
+	for _, cut := range []int{55, 56} {
+		t.Run(fmt.Sprintf("from before %d", cut), func(t *testing.T) {
+			upgradeLoginStartWork(t, saved, cut)
+		})
+	}
+}
+
+func upgradeLoginStartWork(t *testing.T, saved []migration, cut int) {
 	var before []migration
 	for _, m := range saved {
-		if m.version < 56 {
+		if m.version < cut {
 			before = append(before, m)
 		}
 	}
-	if len(before) == len(saved) {
-		t.Fatal("expected migration 56 in migrations")
+	if saved[len(saved)-1].version != 56 || len(before) == len(saved) {
+		t.Fatal("expected migration 56 last in migrations")
 	}
 	migrations = before
 	path := filepath.Join(t.TempDir(), "login-start-upgrade.db")
@@ -237,8 +246,10 @@ func TestLoginStartWorkUpgrade(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := count(t, s, `SELECT COUNT(*) FROM schema_migrations WHERE version=56`); n != 1 {
-			t.Fatalf("version 56 rows: %d", n)
+		for _, m := range saved {
+			if m.version >= top && count(t, s, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version) != 1 {
+				t.Fatalf("version %d is not recorded once", m.version)
+			}
 		}
 		if n := count(t, s, `SELECT COUNT(*) FROM opaque_logins WHERE handle_hash='old-handle' AND deferred_audit=''`); n != 1 {
 			t.Fatal("the older replica's handle did not survive with an empty deferred row")
