@@ -59,8 +59,9 @@ func ripe(asn string) Feed {
 	return Feed{"https://stat.ripe.net/data/announced-prefixes/data.json?resource=" + asn, FormatRIPEStat, strings.TrimPrefix(asn, "AS")}
 }
 
-// Sources lists the fetched deny sources. scripts/refresh-office-denylist writes the
-// vendored snapshot of exactly these.
+// Sources lists the fetched deny sources. Nothing ships in the binary: each one comes only
+// from the runtime fetch and its last good copy in the database, and the list is
+// incomplete until every one has been fetched once (Set.Missing).
 var Sources = []Source{
 	{Name: "aws", Category: Cloud, Feeds: []Feed{{URL: "https://ip-ranges.amazonaws.com/ip-ranges.json", Format: FormatAWS}}},
 	{Name: "google_cloud", Category: Cloud, Feeds: []Feed{{URL: "https://www.gstatic.com/ipranges/cloud.json", Format: FormatGCP}}},

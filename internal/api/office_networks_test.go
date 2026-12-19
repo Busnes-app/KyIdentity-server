@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -448,7 +449,7 @@ func TestOfficeStaleListBlocksDeclarations(t *testing.T) {
 	f.srv.office.refreshWait = 5 * time.Second
 	f.freshDenyList(t, time.Now().UTC().Add(-25*time.Hour))
 	rr := f.staffCall(t, http.MethodPost, "/api/admin/office-networks", f.staffA, `{"prefix":"81.2.69.0/24","label":"HQ","supportRef":"T-1"}`)
-	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "deny_list_unavailable") {
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "deny_list_unavailable") || rr.Header().Get("Retry-After") == "" {
 		t.Fatalf("stale list: %d %s", rr.Code, rr.Body.String())
 	}
 	// The failed refresh kept every last good copy.
@@ -457,6 +458,98 @@ func TestOfficeStaleListBlocksDeclarations(t *testing.T) {
 	}
 	if m, hit := f.srv.office.deny.Load().set.Overlap(netip.MustParsePrefix("52.95.110.0/24")); !hit || m.Source != "aws" {
 		t.Fatal("a failed refresh dropped stored prefixes")
+	}
+}
+
+// No deny data ships in the binary. Until every source's first fetch is stored, approval,
+// unsuspension and the holder's confirmation are refused with 503 deny_list_unavailable and
+// Retry-After, and each refusal is audited; once a fetch succeeds approval works; a later
+// failed fetch keeps the stored copy, so the list stays complete.
+func TestOfficeNoDenyListYetFailsClosed(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	parked := f.request(t, "81.2.71.0/24")
+	base := "/api/admin/office-networks/"
+	if rr := f.staffCall(t, http.MethodPost, base+parked+"/suspend", f.staffA, `{"reason":"TICKET-9"}`); rr.Code != http.StatusOK {
+		t.Fatalf("suspend: %d %s", rr.Code, rr.Body.String())
+	}
+	var up atomic.Bool
+	feeds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(officeTestSources[strings.TrimPrefix(r.URL.Path, "/")] + "\n"))
+	}))
+	defer feeds.Close()
+	f.srv.office.fetcher.AllowHTTP = true
+	f.srv.office.sources = officeFeedSources(feeds.URL)
+	f.srv.office.refreshWait = 5 * time.Second
+	// A first start: nothing stored yet.
+	f.raw(t, `DELETE FROM office_denylist`)
+	f.raw(t, `DELETE FROM office_denylist_sources`)
+	if err := f.srv.office.reloadDeny(); err != nil {
+		t.Fatal(err)
+	}
+
+	unavailable := func(what string, rr *httptest.ResponseRecorder) {
+		t.Helper()
+		if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "deny_list_unavailable") || rr.Header().Get("Retry-After") == "" {
+			t.Fatalf("%s with no list: %d %q %s", what, rr.Code, rr.Header().Get("Retry-After"), rr.Body.String())
+		}
+	}
+	unavailable("approve", f.staffCall(t, http.MethodPost, base+id+"/approve", f.staffB, ""))
+	unavailable("unsuspend", f.staffCall(t, http.MethodPost, base+parked+"/unsuspend", f.staffA, ""))
+	unavailable("confirm", f.holderCall(t, http.MethodPost, "/api/user/office-networks/"+id+"/confirm", f.holderCookie, officeInside, "totp", `{"attest":true}`))
+	unavailable("declare", f.staffCall(t, http.MethodPost, "/api/admin/office-networks", f.staffA, `{"prefix":"81.2.72.0/24","label":"HQ","supportRef":"T-2"}`))
+	for _, action := range []string{"staff.office_network_approved", "staff.office_network_unsuspended", "org.office_network_holder_confirmed", "staff.office_network_requested"} {
+		var denied int
+		for _, ev := range staffAudit(t, f.db, f.customer, action) {
+			if ev.Outcome == "denied" && strings.Contains(ev.DetailsJSON, `"reason":"deny_list_unavailable"`) {
+				denied++
+			}
+		}
+		if denied != 1 {
+			t.Fatalf("%s: %d deny_list_unavailable refusals audited, want 1", action, denied)
+		}
+	}
+	if n := f.network(t, id); n.ConfirmedAt != nil || n.Evidence.Members != 0 {
+		t.Fatalf("a refused confirmation changed the range: %+v", n)
+	}
+	if n := f.network(t, parked); n.State != store.OfficeSuspended {
+		t.Fatalf("a refused unsuspension changed the range: %+v", n)
+	}
+	rr := f.staffCall(t, http.MethodGet, "/api/admin/office-networks", f.staffA, "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"complete":false`) {
+		t.Fatalf("list with no deny list: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// The first fetch succeeds: approval works.
+	up.Store(true)
+	if err := f.srv.office.refreshDeny(context.Background(), officeDenyRefreshAfter); err != nil {
+		t.Fatalf("first fetch: %v", err)
+	}
+	if rr := f.staffCall(t, http.MethodPost, base+id+"/approve", f.staffB, ""); rr.Code != http.StatusOK {
+		t.Fatalf("approval after the first fetch: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// A later fetch fails: every source keeps its stored copy, so the list stays complete
+	// and the holder can still confirm.
+	up.Store(false)
+	f.freshDenyList(t, time.Now().UTC().Add(-21*time.Hour))
+	if err := f.srv.office.refreshDeny(context.Background(), officeDenyRefreshAfter); err == nil {
+		t.Fatal("a failed fetch reported success")
+	}
+	d := f.srv.office.deny.Load()
+	if missing := d.set.Missing(); len(missing) != 0 {
+		t.Fatalf("a failed fetch dropped sources: %v", missing)
+	}
+	if m, hit := d.set.Overlap(netip.MustParsePrefix("52.95.110.0/24")); !hit || m.Source != "aws" {
+		t.Fatal("a failed fetch dropped stored prefixes")
+	}
+	if rr := f.holderCall(t, http.MethodPost, "/api/user/office-networks/"+id+"/confirm", f.holderCookie, officeInside, "totp", `{"attest":true}`); rr.Code != http.StatusOK {
+		t.Fatalf("confirm on the stored copy: %d %s", rr.Code, rr.Body.String())
 	}
 }
 

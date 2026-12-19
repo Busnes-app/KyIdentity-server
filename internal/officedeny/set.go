@@ -100,8 +100,7 @@ func (s *Set) Ages() map[string]time.Time {
 }
 
 // Fresh reports whether every fetched source was fetched within maxAge of now (spec §1.3,
-// "every fetched source must be ≤ 24 h old"). A source never stored is not fresh, and
-// neither is one only the vendored snapshot seeded: the snapshot records its own age.
+// "every fetched source must be ≤ 24 h old"). A source never stored is not fresh.
 func (s *Set) Fresh(now time.Time, maxAge time.Duration) bool {
 	if s == nil {
 		return false
@@ -113,6 +112,22 @@ func (s *Set) Fresh(now time.Time, maxAge time.Duration) bool {
 		}
 	}
 	return true
+}
+
+// Missing lists the sources with no stored copy at all: until a first fetch of each one
+// succeeds the list is incomplete, and nothing may be approved or confirmed against it.
+func (s *Set) Missing() []string {
+	var out []string
+	for _, src := range Sources {
+		ok := false
+		if s != nil {
+			_, ok = s.ages[src.Name]
+		}
+		if !ok {
+			out = append(out, src.Name)
+		}
+	}
+	return out
 }
 
 // Stale lists the sources older than maxAge, or missing, at now.

@@ -241,42 +241,45 @@ func TestSourcesAreHTTPSAndUnique(t *testing.T) {
 	}
 }
 
-func TestSnapshotCoversEverySource(t *testing.T) {
+// Nothing ships in the binary: until each source's first fetch is stored the list is
+// incomplete, and Missing names exactly the sources without a copy.
+func TestMissingSources(t *testing.T) {
 	t.Parallel()
-	snap, err := Snapshot()
-	if err != nil {
-		t.Fatal(err)
+	var none *Set
+	if got := none.Missing(); len(got) != len(Sources) {
+		t.Fatalf("no list: missing %v", got)
 	}
-	have := map[string]bool{}
-	for _, s := range snap {
-		have[s.Name] = true
-		if _, ok := SourceByName(s.Name); !ok {
-			t.Errorf("snapshot %s names no source", s.Name)
-		}
+	if got := NewSet(nil, nil).Missing(); len(got) != len(Sources) {
+		t.Fatalf("empty list: missing %v", got)
 	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	var all []SourceData
 	for _, s := range Sources {
-		if !have[s.Name] {
-			t.Errorf("no snapshot for %s: run scripts/refresh-office-denylist", s.Name)
-		}
+		// Any age counts as a copy: staleness is Fresh's question, not Missing's.
+		all = append(all, SourceData{Name: s.Name, FetchedAt: now.Add(-30 * 24 * time.Hour)})
 	}
-	set := NewSet(snap, nil)
-	if _, ok := set.Overlap(netip.MustParsePrefix("104.28.0.0/24")); !ok {
-		t.Error("Cloudflare WARP egress must be refused")
+	if got := NewSet(all, nil).Missing(); len(got) != 0 {
+		t.Fatalf("complete list: missing %v", got)
+	}
+	if got := NewSet(all[1:], nil).Missing(); len(got) != 1 || got[0] != Sources[0].Name {
+		t.Fatalf("one source short: missing %v", got)
 	}
 }
 
-func TestSnapshotRoundTripAndTamper(t *testing.T) {
+// Cloudflare WARP egress is refused: the cloudflare source carries AS13335's announced
+// prefixes besides the published lists.
+func TestCloudflareCoversWARP(t *testing.T) {
 	t.Parallel()
-	p := Normalize([]netip.Prefix{netip.MustParsePrefix("8.8.8.0/24")}, false)
-	at := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	body := FormatSnapshot(&Fetched{Source: "aws", Prefixes: p, Digest: Digest(p)}, at)
-	got, err := ParseSnapshot(body)
-	if err != nil || got.Name != "aws" || !got.FetchedAt.Equal(at) || len(got.Prefixes) != 1 {
-		t.Fatalf("ParseSnapshot = %+v, %v", got, err)
+	src, ok := SourceByName("cloudflare")
+	if !ok {
+		t.Fatal("no cloudflare source")
 	}
-	if _, err := ParseSnapshot([]byte(strings.Replace(string(body), "8.8.8.0/24", "8.8.9.0/24", 1))); err == nil {
-		t.Fatal("a changed prefix must fail the digest check")
+	for _, f := range src.Feeds {
+		if f.Resource == "13335" {
+			return
+		}
 	}
+	t.Fatal("the cloudflare source must include AS13335 (WARP)")
 }
 
 func TestFreshness(t *testing.T) {

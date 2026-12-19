@@ -55,6 +55,8 @@ const (
 	// refresh it started; the refresh carries on in the background.
 	officeRequestRefreshWait = 15 * time.Second
 	officeFetchConcurrency   = 4
+	// officeDenyRetryAfter is the Retry-After, in seconds, on 503 deny_list_unavailable.
+	officeDenyRetryAfter = "300"
 )
 
 var errOfficeRefreshBusy = errors.New("office deny list: another replica is refreshing")
@@ -244,6 +246,49 @@ func (o *officeNetworks) ensureFresh(ctx context.Context) store.OfficeDenyCheck 
 	case <-t.C:
 	}
 	return o.freshCheck()
+}
+
+// completeDeny reports whether every source has a stored copy, whatever its age, waiting at
+// most refreshWait for a refresh it starts when one is missing.
+func (o *officeNetworks) completeDeny(ctx context.Context) bool {
+	missing := func() bool {
+		d := o.deny.Load()
+		return d == nil || len(d.set.Missing()) > 0
+	}
+	if o.deny.Load() == nil {
+		_ = o.reloadDeny()
+	}
+	if !missing() {
+		return true
+	}
+	done := o.refreshAsync()
+	t := time.NewTimer(o.refreshWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	return !missing()
+}
+
+// requireCompleteDeny fails closed while the deny list is incomplete: before the first
+// fetch of every source has been stored, nothing can approve, unsuspend or confirm a range.
+// The refusal is audited and answered 503 deny_list_unavailable with Retry-After, before
+// any grant is spent or any range is read. Verified ranges are not touched: they keep
+// matching on the last good list (spec §1.3).
+func (o *officeNetworks) requireCompleteDeny(w http.ResponseWriter, r *http.Request, action, target string) bool {
+	if o.completeDeny(r.Context()) {
+		return true
+	}
+	o.observe(r, action, target, "denied", map[string]any{"reason": "deny_list_unavailable"})
+	writeDenyUnavailable(w)
+	return false
+}
+
+func writeDenyUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", officeDenyRetryAfter)
+	writeAPIError(w, http.StatusServiceUnavailable, "deny_list_unavailable", "The network check is unavailable. Try again later.")
 }
 
 // refreshAsync starts one refresh in the background, or joins the one running.
@@ -511,11 +556,10 @@ func (o *officeNetworks) run(ctx context.Context) {
 	if !o.multi {
 		return
 	}
-	if snap, err := officedeny.Snapshot(); err != nil {
-		log.Printf("office networks: reading the vendored snapshot: %v", err)
-	} else if err := o.store.SeedOfficeDenySources(snap); err != nil {
-		log.Printf("office networks: seeding the deny list: %v", err)
-	}
+	// No deny data ships in the binary: the list is the runtime fetch and its last good copy
+	// in the database. The first refresh starts at once, in the background, so a start
+	// never waits on the network; until every source has a copy, approvals and holder
+	// confirmations answer 503 deny_list_unavailable (requireCompleteDeny).
 	o.poll()
 	poll, refresh, lapse := time.NewTicker(officePollEvery), time.NewTicker(officeRefreshEvery), time.NewTicker(officeLapseEvery)
 	defer poll.Stop()
@@ -690,7 +734,9 @@ func (o *officeNetworks) officeError(w http.ResponseWriter, r *http.Request, act
 			status, code = http.StatusBadRequest, "invalid_request"
 		}
 	case errors.Is(err, store.ErrOfficeDenyUnavailable):
-		reason, status, code, msg = "deny_list_unavailable", http.StatusServiceUnavailable, "deny_list_unavailable", "The network check is unavailable. Try again later."
+		o.observe(r, action, target, "denied", map[string]any{"reason": "deny_list_unavailable"})
+		writeDenyUnavailable(w)
+		return
 	case errors.Is(err, store.ErrOfficeNotEligible):
 		reason, status, code, msg = "not_eligible", http.StatusConflict, "not_eligible", "Office networks need an active Business organisation whose account holder has a second factor."
 	case errors.Is(err, store.ErrRequesterNotEligible):
@@ -789,8 +835,9 @@ func (o *officeNetworks) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"networks": list, "budget": budget, "enabled": o.enabled, "denyList": o.denyStatus()})
 }
 
-// denyStatus is the list's freshness for staff: whether declarations are possible and the
-// sources past their age, never their content.
+// denyStatus is the list's state for staff: whether declarations are possible (fresh),
+// whether approvals and confirmations are (complete), and the sources past their age, never
+// their content.
 func (o *officeNetworks) denyStatus() map[string]any {
 	d := o.deny.Load()
 	if d == nil {
@@ -805,7 +852,9 @@ func (o *officeNetworks) denyStatus() map[string]any {
 	if stale == nil {
 		stale = []string{}
 	}
-	return map[string]any{"fresh": len(stale) == 0, "stale": stale}
+	// complete is false until every source's first fetch is stored: approvals and holder
+	// confirmations wait for it.
+	return map[string]any{"fresh": len(stale) == 0, "complete": len(set.Missing()) == 0, "stale": stale}
 }
 
 // Request is a staff administrator entering an interim range on the account holder's
@@ -852,6 +901,9 @@ func (o *officeNetworks) Approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, user := r.PathValue("id"), GetUserFromContext(r.Context())
+	if !o.requireCompleteDeny(w, r, action, id) {
+		return
+	}
 	pending := o.audit.Prepare(action, user.ID, "", id, "office_network", o.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	if err := orgStore(r).StaffApproveOfficeNetwork(id, user.ID, pending.Row); err != nil {
 		o.officeError(w, r, action, id, err)
@@ -895,6 +947,9 @@ func (o *officeNetworks) Unsuspend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, user := r.PathValue("id"), GetUserFromContext(r.Context())
+	if !o.requireCompleteDeny(w, r, action, id) {
+		return
+	}
 	pending := o.audit.Prepare(action, user.ID, "", id, "office_network", o.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	if err := orgStore(r).UnsuspendOfficeNetwork(id, o.now(), pending.Row); err != nil {
 		o.officeError(w, r, action, id, err)
@@ -1029,6 +1084,10 @@ func (o *officeNetworks) HolderConfirm(w http.ResponseWriter, r *http.Request) {
 	raw := r.Header.Get(StepUpHeader)
 	if raw == "" {
 		writeAPIError(w, http.StatusForbidden, "step_up_required", "Confirm with your password and a second factor.")
+		return
+	}
+	// Checked before the grant is spent, so a refusal here costs the holder nothing.
+	if !o.requireCompleteDeny(w, r, action, id) {
 		return
 	}
 	from, _ := netip.ParseAddr(o.middleware.ClientIP(r))

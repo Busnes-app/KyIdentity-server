@@ -11,9 +11,10 @@ import (
 )
 
 // The office deny list's fetched sources (spec §1.3) are platform reference data in
-// office_denylist (prefixes) and office_denylist_sources (fetched_at, digest). A source is
-// replaced whole, together with its fetched_at, in one transaction; a failed fetch never
-// reaches here, so good data is never replaced by nothing.
+// office_denylist (prefixes) and office_denylist_sources (fetched_at, digest). The runtime
+// fetch is their only writer: nothing ships in the binary. A source is replaced whole,
+// together with its fetched_at, in one transaction; a failed fetch never reaches here, so
+// the last good copy is never replaced by nothing.
 
 // officeDenyBatch bounds one multi-row INSERT.
 const officeDenyBatch = 500
@@ -24,21 +25,10 @@ func (s *Store) ReplaceOfficeDenySource(f *officedeny.Fetched, fetchedAt time.Ti
 	if f == nil || f.Source == "" || len(f.Prefixes) == 0 {
 		return errors.New("store: an office deny source needs prefixes")
 	}
-	return s.writeOfficeDenySource(f.Source, f.Prefixes, f.Digest, fetchedAt, false)
+	return s.writeOfficeDenySource(f.Source, f.Prefixes, f.Digest, fetchedAt)
 }
 
-// SeedOfficeDenySources stores each vendored snapshot source the table does not hold yet,
-// with the snapshot's own fetched_at, so it is never mistaken for a fresh fetch.
-func (s *Store) SeedOfficeDenySources(snapshot []officedeny.SourceData) error {
-	for _, src := range snapshot {
-		if err := s.writeOfficeDenySource(src.Name, src.Prefixes, src.Digest, src.FetchedAt, true); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Store) writeOfficeDenySource(name string, prefixes []netip.Prefix, digest string, at time.Time, seedOnly bool) error {
+func (s *Store) writeOfficeDenySource(name string, prefixes []netip.Prefix, digest string, at time.Time) error {
 	// A global writer of platform reference tables only: no org rows, no other table.
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -48,8 +38,6 @@ func (s *Store) writeOfficeDenySource(name string, prefixes []netip.Prefix, dige
 	var stored string
 	err = tx.QueryRow(`SELECT digest FROM office_denylist_sources WHERE source=?`, name).Scan(&stored)
 	switch {
-	case err == nil && seedOnly:
-		return nil
 	case err == nil && stored == digest:
 		if _, err := tx.Exec(`UPDATE office_denylist_sources SET fetched_at=? WHERE source=?`, at.UTC().Truncate(time.Microsecond), name); err != nil {
 			return err

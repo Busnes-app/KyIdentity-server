@@ -12,8 +12,8 @@ the limiter, budgets and the per-source guard come in the next part.
 
 Code:
 
-- `internal/officedeny`: range parsing, the deny-list sources, the fetcher and the vendored
-  snapshot;
+- `internal/officedeny`: range parsing, the deny-list sources and the fetcher (no deny
+  data ships in the binary);
 - `internal/store/office_networks.go` and `office_denylist.go`: schema version 57, the
   lifecycle and the deny-list store;
 - `internal/api/office_networks.go`: routes, background work and the sign-in hook.
@@ -83,14 +83,16 @@ Each source is fetched over HTTPS only, with no redirects, a 32 MiB cap and a 60
 If any feed of a source fails, the whole source fails and keeps its last good copy and age.
 A source is replaced atomically, together with its `fetched_at`.
 
-`scripts/refresh-office-denylist` regenerates the vendored snapshot
-(`internal/officedeny/snapshot/*.txt`). Each file records its own fetch time and digest. The
-snapshot fills only sources the table does not hold yet. It keeps its own age, so it never
-counts as fresh.
+No deny data ships in the repository or the binary. The list is only what the runtime fetch
+stored: each source's last good copy in `office_denylist` and `office_denylist_sources`. A
+new install, or a database that has never fetched, has no list until the first fetch of
+every source succeeds. The first refresh starts in the background as soon as the server
+starts. Start-up never waits for the network.
 
 | When | Rule |
 |---|---|
-| Declaring or verifying | Every source must be at most 24 h old. Otherwise a refresh starts and the request waits up to 15 s for it. If it is still stale: `503 deny_list_unavailable`. |
+| Any source has never been fetched (no stored copy) | Fail closed. Staff cannot declare, approve or unsuspend a range, and the holder cannot confirm one: `503 deny_list_unavailable` with `Retry-After`. The request starts a refresh and waits up to 15 s for it first. Each refusal is audited as `denied` with reason `deny_list_unavailable`. The check runs before any step-up grant is spent or any range is read. List and report show `"complete": false`. |
+| Declaring or verifying | Every source must be at most 24 h old. Otherwise a refresh starts and the request waits up to 15 s for it. If it is still stale: `503 deny_list_unavailable` with `Retry-After`, audited. |
 | Matching a verified range (next part) | Uses the last good list, whatever its age. A failed fetch never removes data. |
 | Each refresh | Re-checks every stored range. A range the list now covers becomes `suspended` (`denylisted`): `system.office_network_denylisted` is written, with the category, and the holder is mailed. |
 | A source older than 3 days | Writes `system.office_denylist_stale` once a day: the `office_denylist_stale` platform alert, mailed to every staff administrator. |
@@ -99,8 +101,12 @@ Background work runs on every replica:
 
 - a 15 s poll reloads the list or the index when the stored digests, fetch times or the
   `office_networks_revision` setting change;
-- every 15 minutes, sources older than 20 h are refetched under the
-  `office-denylist-refresh` lease.
+- one refresh at start, then every 15 minutes, refetches sources that are missing or older
+  than 20 h, under the `office-denylist-refresh` lease. A source that fails keeps its last
+  good copy and age.
+
+Verified ranges are never switched off because the list is missing or stale. They keep
+their state, and only a successful refresh that covers a range suspends it.
 
 ## Interim staff path (spec §2.5)
 
@@ -121,7 +127,7 @@ installs answer 404. Each refusal is audited in the selected org's trail, with a
 
 | Route | Who | Effect |
 |---|---|---|
-| `GET /api/admin/office-networks` | staff administrator (no step-up) | The org's ranges, evidence progress, budget, the switch, and deny-list freshness. |
+| `GET /api/admin/office-networks` | staff administrator (no step-up) | The org's ranges, evidence progress, budget, the switch, and the deny list's state (`fresh`, `complete`, `stale`). |
 | `POST /api/admin/office-networks` `{prefix,label,supportRef}` | a D14-eligible staff administrator | A pending range with a 14-day window: `staff.office_network_requested`. The holder is mailed to confirm it. |
 | `POST /api/admin/office-networks/{id}/approve` | a different D14-eligible staff administrator | `staff.office_network_approved`. The same administrator gets `409 second_approver_required`. |
 | `POST …/{id}/suspend` `{reason}` | staff administrator; also with the switch off | `staff.office_network_suspended`. The reason is a short code or ticket reference. |
@@ -221,6 +227,7 @@ the API fixture scans every table for the test clients' addresses.
   - `TestOfficeInterimPathOverHTTP`
   - `TestOfficeDeclarationRefusalsOverHTTP`
   - `TestOfficeStaleListBlocksDeclarations`
+  - `TestOfficeNoDenyListYetFailsClosed`
   - `TestOfficeDenyRefreshRechecksRanges`
   - `TestOfficeStaffManagementOverHTTP`
   - `TestOfficeLapsePassExpires`

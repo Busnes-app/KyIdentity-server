@@ -529,16 +529,17 @@ func TestOfficeDenyStore(t *testing.T) {
 	defer cleanup()
 	old := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	p := officedeny.Normalize([]netip.Prefix{netip.MustParsePrefix("3.0.0.0/15")}, false)
-	if err := s.SeedOfficeDenySources([]officedeny.SourceData{{Name: "aws", Prefixes: p, Digest: officedeny.Digest(p), FetchedAt: old}}); err != nil {
+	// Nothing is stored until the first fetch: no list at all.
+	if list, err := s.OfficeDenyList(); err != nil || len(list) != 0 {
+		t.Fatalf("empty table = %+v, %v", list, err)
+	}
+	if err := s.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: officedeny.Digest(p)}, old); err != nil {
 		t.Fatal(err)
 	}
+	// A changed digest replaces the prefixes and the age together.
 	fresh := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	q := officedeny.Normalize([]netip.Prefix{netip.MustParsePrefix("3.0.0.0/15"), netip.MustParsePrefix("52.0.0.0/11")}, false)
 	if err := s.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: q, Digest: officedeny.Digest(q)}, fresh); err != nil {
-		t.Fatal(err)
-	}
-	// A later seed never replaces fetched data.
-	if err := s.SeedOfficeDenySources([]officedeny.SourceData{{Name: "aws", Prefixes: p, Digest: officedeny.Digest(p), FetchedAt: old}}); err != nil {
 		t.Fatal(err)
 	}
 	list, err := s.OfficeDenyList()
