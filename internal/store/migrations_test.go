@@ -65,8 +65,9 @@ func shipped() string {
 	return out
 }
 
-// nextVersion is the version a test migration takes.
-func nextVersion() int { return len(migrations) + 2 }
+// nextVersion is the version a test migration takes: one past the last, which also holds
+// while a shipped number is still waiting for its migration.
+func nextVersion() int { return migrations[len(migrations)-1].version + 1 }
 
 func openAndClose(t *testing.T, path string) {
 	t.Helper()

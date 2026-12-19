@@ -289,11 +289,13 @@ func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []by
 			return "", nil, err
 		}
 	}
-	return p.startWith(user, record, version, account, purpose, ke1, pressure)
+	return p.startWith(user, record, version, account, purpose, ke1, pressure, "")
 }
 
-// startWith is start with user's OPAQUE record (store.OpaqueRecord) already read.
-func (p *opaqueProver) startWith(user *store.User, record []byte, version int64, account, purpose string, ke1 []byte, pressure store.OpaquePressure) (handle string, ke2 []byte, err error) {
+// startWith is start with user's OPAQUE record (store.OpaqueRecord) already read. deferred
+// is an audit row (store.EncodeDeferredAudit) the handle sweep records once the handle is
+// finished or expired; "" for none.
+func (p *opaqueProver) startWith(user *store.User, record []byte, version int64, account, purpose string, ke1 []byte, pressure store.OpaquePressure, deferred string) (handle string, ke2 []byte, err error) {
 	credID, userID, credential := p.op.FakeCredentialID(account), "", int64(-1)
 	if user == nil {
 		record = nil
@@ -312,7 +314,7 @@ func (p *opaqueProver) startWith(user *store.User, record []byte, version int64,
 	if err != nil {
 		return "", nil, err
 	}
-	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, credential, sealed, time.Now().Add(opaqueLoginTTL), pressure)
+	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, credential, sealed, time.Now().Add(opaqueLoginTTL), pressure, deferred)
 }
 
 // finish checks KE3 for a handle of purpose. It names the account the handle was started for

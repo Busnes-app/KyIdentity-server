@@ -64,16 +64,9 @@ func (l *legacyUpgrades) open() bool {
 }
 
 // salt is the legacy answer for a sign-in name: the account's own salt and parameters (kept
-// after it upgrades, so the answer never changes), or a deterministic fake of the same
-// shape for a name that never had one.
-func (l *legacyUpgrades) salt(st *store.Store, user *store.User, account string) (map[string]any, error) {
-	salt, params := "", ""
-	if user != nil {
-		var err error
-		if salt, params, _, err = st.LegacyCredential(user.ID); err != nil {
-			return nil, err
-		}
-	}
+// after it upgrades, so the answer never changes; login/start's LoginSubject read them), or
+// a deterministic fake of the same shape for a name that never had one.
+func (l *legacyUpgrades) salt(salt, params, account string) (map[string]any, error) {
 	m, t, p := auth.DefaultParams.Memory, auth.DefaultParams.Iterations, uint32(auth.DefaultParams.Parallelism)
 	if salt == "" {
 		mac := hmac.New(sha256.New, l.fakeSalt)

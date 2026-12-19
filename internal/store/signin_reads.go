@@ -15,13 +15,17 @@ import (
 // ListUserWebAuthnCredentials and SessionEnrollmentStatus read, with the same predicates.
 
 // LoginSubject is what login/start decides on: the account the name finds (nil if none),
-// whether it is locked for the address (IsAccountLocked) and its OPAQUE record and the
-// credential version it was registered under (OpaqueRecord; nil when it has none).
+// whether it is locked for the address (IsAccountLocked), its OPAQUE record and the
+// credential version it was registered under (OpaqueRecord; nil when it has none), its
+// legacy salt and parameters (LegacyCredential) and whether it is a pending guided holder
+// who may resume setup (GuidedResumable), so no name needs a second read.
 type LoginSubject struct {
-	User          *User
-	Locked        bool
-	Record        []byte
-	RecordVersion int64
+	User                     *User
+	Locked                   bool
+	Record                   []byte
+	RecordVersion            int64
+	LegacySalt, LegacyParams string
+	GuidedResumable          bool
 }
 
 func (s *Store) LoginSubject(username, source string) (LoginSubject, error) {
@@ -31,8 +35,10 @@ func (s *Store) LoginSubject(username, source string) (LoginSubject, error) {
 	u, err := scanUser(extraScan(s.rdb.QueryRow(`SELECT `+userColumns+`,
  EXISTS(SELECT 1 FROM login_failures f WHERE f.user_id=users.id AND f.source IN (?, '') AND f.failures>=? AND f.last_failure_at>?),
  (SELECT r.record FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id),
- (SELECT r.credential_version FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id)
- FROM users WHERE username=?`, source, MaxFailedLogins, time.Now().UTC().Add(-LockoutDuration), username), &out.Locked, &record, &version))
+ (SELECT r.credential_version FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id),
+ legacy_salt, legacy_params, COALESCE((`+guidedEligible+` AND `+guidedResumable+`), FALSE)
+ FROM users WHERE username=?`, source, MaxFailedLogins, time.Now().UTC().Add(-LockoutDuration), rowTime().Unix(), username),
+		&out.Locked, &record, &version, &out.LegacySalt, &out.LegacyParams, &out.GuidedResumable))
 	if u == nil || err != nil {
 		return out, err
 	}
@@ -123,6 +129,33 @@ func (s *Store) CountReadsForTest() (func() int64, error) {
 	s.rdb.SetMaxIdleConns(0)
 	start := s.rdb.Stats().MaxIdleClosed
 	return func() int64 { return s.rdb.Stats().MaxIdleClosed - start }, nil
+}
+
+// CountWritesForTest is CountReadsForTest for the pools statements that write go through:
+// the write pool and, on Postgres, the atomic pool. Each statement outside a transaction is
+// one acquisition. Test binaries only.
+func (s *Store) CountWritesForTest() (func() int64, error) {
+	if !testing.Testing() {
+		panic("store: CountWritesForTest outside a test binary")
+	}
+	if s.rdb == s.db {
+		return nil, errors.New("store: this store has no separate read pool")
+	}
+	pools := []*sql.DB{s.db}
+	if s.free != nil && s.free != s.db {
+		pools = append(pools, s.free)
+	}
+	closed := func() (n int64) {
+		for _, p := range pools {
+			n += p.Stats().MaxIdleClosed
+		}
+		return n
+	}
+	for _, p := range pools {
+		p.SetMaxIdleConns(0)
+	}
+	start := closed()
+	return func() int64 { return closed() - start }, nil
 }
 
 // SessionSubject is what RequireAuth reads, in one statement: the session the token hash

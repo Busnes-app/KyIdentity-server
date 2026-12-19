@@ -1,6 +1,10 @@
 package api
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
@@ -10,6 +14,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/appversion"
@@ -30,6 +36,10 @@ type AuthHandler struct {
 	multiTenant    bool
 	legacy         *legacyUpgrades // the legacy upgrade window; nil in handler-only tests
 	orgStepUpScope func(operation string) routeScope
+	decoyKey       []byte // per process, never stored (decoyID)
+	// later runs work after the answer (afterAnswer); tests replace it to hold that work.
+	later      func(func())
+	background sync.WaitGroup // work later started; tests wait on it
 }
 
 func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, mm *MiddlewareManager, secureCookies bool) *AuthHandler {
@@ -39,7 +49,30 @@ func NewAuthHandler(s *store.Store, mfaEngine *mfa.Engine, audit *audit.Logger, 
 		audit:         audit,
 		middleware:    mm,
 		secureCookies: secureCookies,
+		decoyKey:      decoyKey(),
 	}
+}
+
+// afterAnswer runs f once the handler has answered: through later when a test set it, else
+// on its own goroutine, which background tracks.
+func (h *AuthHandler) afterAnswer(f func()) {
+	if h.later != nil {
+		h.later(f)
+		return
+	}
+	h.background.Add(1)
+	go func() {
+		defer h.background.Done()
+		f()
+	}()
+}
+
+func decoyKey() []byte {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		panic("login decoy key: " + err.Error())
+	}
+	return k
 }
 
 // Plain HTTP cookies are only for direct loopback development. A loopback
@@ -129,23 +162,24 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 	}
 	user := subject.User
 	reason, reserveFor := refusal(user, subject.Locked), ""
-	if reason == "user_pending" {
+	if reason == "user_pending" && subject.GuidedResumable {
 		// A pending guided holder may prove the password to resume setup (LoginFinish).
-		resumable, err := h.store.GuidedResumable(r.Context(), user.ID)
-		if err != nil {
-			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
-			return
-		}
-		if resumable {
-			reason = map[bool]string{true: "account_locked", false: ""}[subject.Locked]
-		}
+		reason = map[bool]string{true: "account_locked", false: ""}[subject.Locked]
 	}
 	if reason == "" {
 		reserveFor = user.ID
 	}
 	// The shared rate limits, the lockout reservation and the account-wide count: one
-	// statement on Postgres, each step only if the one before it passed.
-	attempts, err := h.store.ReservePasswordAttempt(rates, reserveFor, source)
+	// statement on Postgres, each step only if the one before it passed. A name that may not
+	// prove a password runs the same statement against login_decoys, which nothing reads, so
+	// every name does the same work before the answer.
+	decoy, decoySource := h.decoyID(req.Username), h.decoySource(ip)
+	var attempts int
+	if reserveFor != "" {
+		attempts, err = h.store.ReservePasswordAttempt(rates, reserveFor, source)
+	} else {
+		err = h.store.ReserveDecoyAttempt(rates, decoy, decoySource)
+	}
 	if errors.Is(err, store.ErrRateLimited) {
 		rateLimited(w)
 		return
@@ -158,22 +192,37 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 	if reason == "" && attempts == 0 {
 		reason = "account_locked"
 	}
-	proving := user
-	if reason != "" {
-		if user == nil {
-			h.audit.Observe("auth.login", "", "", "", "user", ip, "", "failure", map[string]any{"reason": reason})
-		} else {
-			h.audit.Observe("auth.login", user.ID, "", user.ID, "user", ip, "", "denied", map[string]any{"reason": reason})
-		}
+	// A refused start's audit row is not written here: that would be a write a member's start
+	// does not make. It travels in the handle, which every start writes in the same
+	// statement, and the handle sweep (refreshSpray) records it once the handle is finished
+	// or expired, with this start's time. The row is built on every path alike.
+	proving, actor, outcome := user, "", "failure"
+	if user != nil {
+		actor, outcome = user.ID, "denied"
+	}
+	row := h.audit.Prepare("auth.login", actor, "", actor, "user", ip, "", outcome, map[string]any{"reason": reason}).Row
+	deferred, err := store.EncodeDeferredAudit(row)
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	if reason == "" {
+		deferred = ""
+	} else {
 		proving = nil
 	}
 	powSource := h.middleware.powSource(r, "login")
-	handle, ke2, err := p.startWith(proving, subject.Record, subject.RecordVersion, req.Username, "login", ke1, p.pressure(req.Username, powSource))
-	if errors.Is(err, opaque.ErrInput) {
-		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
-		return
-	}
+	handle, ke2, err := p.startWith(proving, subject.Record, subject.RecordVersion, req.Username, "login", ke1, p.pressure(req.Username, powSource), deferred)
 	if err != nil {
+		// No handle was stored, so nothing carries a refused start's row: it is recorded
+		// once this answer, the same for every name, has been given.
+		if deferred != "" {
+			h.afterAnswer(func() { h.audit.ObserveRow(row) })
+		}
+		if errors.Is(err, opaque.ErrInput) {
+			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+			return
+		}
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -181,12 +230,31 @@ func (h *AuthHandler) LoginStart(w http.ResponseWriter, r *http.Request, p *opaq
 	// While the legacy window is open every name gets a salt too (real, kept or fake), so
 	// the answer never tells legacy, upgraded and unknown accounts apart.
 	if h.legacy.open() {
-		if out["legacy"], err = h.legacy.salt(h.store, user, req.Username); err != nil {
+		if out["legacy"], err = h.legacy.salt(subject.LegacySalt, subject.LegacyParams, req.Username); err != nil {
 			http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 			return
 		}
 	}
 	writeStepUpJSON(w, out)
+}
+
+// decoyID keys login_decoys: an HMAC of the lowercased name under this process's random key,
+// never stored, so a row names no account and no name.
+func (h *AuthHandler) decoyID(name string) string {
+	m := hmac.New(sha256.New, h.decoyKey)
+	m.Write([]byte(strings.ToLower(name)))
+	return hex.EncodeToString(m.Sum(nil)[:16])
+}
+
+// decoySource is the address part of a login_decoys row: its iphash bucket token (IPv6 by
+// its /64), never the address.
+func (h *AuthHandler) decoySource(ip string) string {
+	if hs := h.store.IPHasher(); hs != nil {
+		if token := hs.HashBucket(ip); token != "" {
+			return token
+		}
+	}
+	return "iph_unknown"
 }
 
 // LoginFinish completes an OPAQUE sign-in: POST /api/auth/opaque/login/finish. A wrong
