@@ -271,3 +271,136 @@ func upgradeLoginStartWork(t *testing.T, saved []migration, cut int) {
 		t.Fatalf("sweeping the older handle: %d rows, done %v, %v", len(recorded), done, err)
 	}
 }
+
+// An older replica in a rolling update knows nothing of deferred_audit: its TakeOpaqueLogin
+// deletes a finished handle and its sweep deletes expired ones, by plain SQL. The trigger
+// keeps the row each carries, and the next sweep here writes it exactly once.
+func TestRefusedStartAuditSurvivesAnOlderReplicasDelete(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	now := time.Now()
+	put := func(handle, reason string, expires time.Time) {
+		t.Helper()
+		if err := s.PutOpaqueLogin(handle, "", "nobody", "login", 0, "sealed", expires, OpaquePressure{NameHash: "pending-" + handle, Domain: "old.test"}, deferredRow(t, s, reason)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("taken-handle", "old_take_reason", now.Add(time.Minute))
+	put("expired-handle", "old_sweep_reason", now.Add(-time.Second))
+	put("new-handle", "new_sweep_reason", now.Add(-time.Second))
+	if err := s.PutOpaqueLogin("plain-handle", "", "nobody", "login", 0, "sealed", now.Add(-time.Second), OpaquePressure{}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The previous binary's TakeOpaqueLogin (SQLite form; on Postgres the same DELETE runs
+	// inside its rate CTE).
+	var account string
+	if err := s.db.QueryRow(`DELETE FROM opaque_logins WHERE handle_hash=? AND purpose=? AND expires_at>? RETURNING account`, "taken-handle", "login", now.Unix()).Scan(&account); err != nil {
+		t.Fatal("older take:", err)
+	}
+	// The previous binary's sweep, on this backend.
+	if s.postgres {
+		if _, err := s.db.Exec(`WITH expired AS (
+			DELETE FROM opaque_logins WHERE expires_at<=? AND handle_hash<>'new-handle' RETURNING pow_name, pow_domain, pow_source, expires_at
+		) INSERT INTO opaque_login_failures(name_hash, domain, source, seen_at)
+		SELECT pow_name, pow_domain, pow_source, expires_at FROM expired WHERE pow_name<>'' AND expires_at>?`, now.Unix(), now.Add(-time.Hour).Unix()); err != nil {
+			t.Fatal("older sweep:", err)
+		}
+	} else if _, err := s.db.Exec(`DELETE FROM opaque_logins WHERE expires_at<=? AND handle_hash<>'new-handle'`, now.Unix()); err != nil {
+		t.Fatal("older sweep:", err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM opaque_logins`); n != 1 {
+		t.Fatalf("%d handles left, want only new-handle", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM opaque_deferred_audits`); n != 2 {
+		t.Fatalf("%d kept rows, want the 2 the older replica's deletes carried (none for the plain handle)", n)
+	}
+
+	recorded, done, err := s.SweepOpaqueLogins(t.Context(), now.Add(time.Minute), now.Add(-time.Hour))
+	if err != nil || !done || len(recorded) != 3 {
+		t.Fatalf("sweep: %d rows, done %v, %v", len(recorded), done, err)
+	}
+	if _, _, err := s.SweepOpaqueLogins(t.Context(), now.Add(time.Minute), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"old_take_reason", "old_sweep_reason", "new_sweep_reason"} {
+		if n := refusedRows(t, s, reason); n != 1 {
+			t.Fatalf("%s: %d audit rows, want exactly 1", reason, n)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM opaque_deferred_audits`); n != 0 {
+		t.Fatalf("%d kept rows left after the sweep", n)
+	}
+	var ip, user, agent string
+	if err := s.db.QueryRow(`SELECT ip_address, actor_username, user_agent FROM audit_events WHERE details_json LIKE '%old_take_reason%'`).Scan(&ip, &user, &agent); err != nil || !IsIPHashToken(ip) || user != "" || agent != "" {
+		t.Fatalf("stored row ip %q user %q agent %q (%v), want a keyed hash and no name", ip, user, agent, err)
+	}
+}
+
+// This binary's own paths still write each row once: a finish spends the handle (no
+// delete), and the sweep that deletes it moves and writes the row in one transaction.
+func TestRefusedStartAuditIsWrittenOnceByThisBinary(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	now := time.Now()
+	if err := s.PutOpaqueLogin("spent-handle", "", "nobody", "login", 0, "sealed", now.Add(time.Minute), OpaquePressure{}, deferredRow(t, s, "spent_reason")); err != nil {
+		t.Fatal(err)
+	}
+	putRefusedStart(t, s, "expired_reason", now.Add(time.Minute))
+	if _, err := s.TakeOpaqueLogin(Rates{}, "spent-handle", "login", now); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM opaque_deferred_audits`); n != 0 {
+		t.Fatalf("a spend moved %d rows; only a delete should", n)
+	}
+	for range 2 {
+		if _, _, err := s.SweepOpaqueLogins(t.Context(), now.Add(2*time.Minute), now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, reason := range []string{"spent_reason", "expired_reason"} {
+		if n := refusedRows(t, s, reason); n != 1 {
+			t.Fatalf("%s: %d audit rows, want exactly 1", reason, n)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM opaque_deferred_audits`) + count(t, s, `SELECT COUNT(*) FROM opaque_logins`); n != 0 {
+		t.Fatalf("%d rows left", n)
+	}
+}
+
+// Two sweepers racing over handles and kept rows write each row once.
+func TestRacingSweepsWriteEachDeferredRowOnce(t *testing.T) {
+	saved := opaqueSweepBatch
+	opaqueSweepBatch = 3
+	t.Cleanup(func() { opaqueSweepBatch = saved })
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	now := time.Now()
+	for range 10 {
+		putRefusedStart(t, s, "race_reason", now.Add(time.Minute))
+	}
+	// Some rows an older replica's delete already moved.
+	if _, err := s.db.Exec(`DELETE FROM opaque_logins WHERE handle_hash IN (SELECT handle_hash FROM opaque_logins ORDER BY handle_hash LIMIT 4)`); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, _, err := s.SweepOpaqueLogins(t.Context(), now.Add(2*time.Minute), now.Add(-time.Hour))
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.SweepOpaqueLogins(t.Context(), now.Add(2*time.Minute), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := refusedRows(t, s, "race_reason"); n != 10 {
+		t.Fatalf("%d rows, want each of the 10 once", n)
+	}
+}

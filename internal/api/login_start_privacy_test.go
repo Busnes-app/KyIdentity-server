@@ -54,6 +54,15 @@ func TestLoginStartStoresNoClientAddress(t *testing.T) {
 			anonPostFrom(t, srv, v4, "/api/auth/opaque/login/finish", map[string]string{"handle": h, "ke3": opaqueB64.EncodeToString(make([]byte, 64))})
 		}
 	}
+	// A replica on the previous binary deletes the unfinished handles outright; the trigger
+	// keeps their rows in opaque_deferred_audits, which must hold no address either.
+	if _, err := workDB(t, srv).Exec(`DELETE FROM opaque_logins WHERE expires_at>0`); err != nil {
+		t.Fatal(err)
+	}
+	if len(tableRows(t, srv, "opaque_deferred_audits")) == 0 {
+		t.Fatal("no kept rows after the older replica's delete")
+	}
+	scan("after an older replica's delete")
 	srv.refreshSpray(time.Now())
 	if _, _, err := db.SweepOpaqueLogins(t.Context(), time.Now().Add(2*opaqueLoginTTL), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
@@ -75,7 +84,7 @@ func TestLoginStartStoresNoClientAddress(t *testing.T) {
 var pendingAddressColumns = map[string]bool{"rate_limits.bucket": true, "login_failures.source": true}
 
 // loginStartTables are the tables login/start, its finish and the handle sweep write.
-var loginStartTables = []string{"rate_limits", "login_failures", "login_decoys", "opaque_logins", "opaque_login_failures", "audit_events"}
+var loginStartTables = []string{"rate_limits", "login_failures", "login_decoys", "opaque_logins", "opaque_deferred_audits", "opaque_login_failures", "audit_events"}
 
 // tableRows reads every row of table as column -> value.
 func tableRows(t *testing.T, srv *Server, table string) []map[string]string {

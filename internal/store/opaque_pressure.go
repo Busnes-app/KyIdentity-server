@@ -47,24 +47,29 @@ func (s *Store) RecordOpaqueFailure(ctx context.Context, p OpaquePressure, at ti
 	return err
 }
 
-// opaqueSweepBatch bounds the handles one sweep transaction retires, so a backlog is worked
-// off in commits that each fit the pass's deadline instead of one that never does.
+// opaqueSweepBatch bounds the handles one sweep transaction retires, and the deferred audit
+// rows it writes, so a backlog is worked off in commits that each fit the pass's deadline
+// instead of one that never does.
 var opaqueSweepBatch = 1000
 
 // SweepOpaqueLogins retires expired and spent handles and reports an abandoned login once,
-// even when two sweepers race. For each batch the pressure events, the handles' deferred
-// audit rows and the removal of the sealed state commit together. It works batch by batch
-// until one comes back short or ctx ends, and returns the audit rows written (for the console
-// mirror, audit.Logger.Committed) with done true only once nothing expired is left. A failed
-// batch rolls back alone: its handles, and the rows they carry, stay for the next sweep.
+// even when two sweepers race. Deleting a handle moves the audit row it carries into
+// opaque_deferred_audits (trigger opaque_logins_deferred_audit, schema version 56), whoever
+// deletes it; each batch then writes rows from there to audit_events and deletes them, so a
+// row is written once whether this binary or an older replica removed its handle. For each
+// batch the pressure events, the removal of the sealed state and the audit rows commit
+// together. It works batch by batch until one comes back short or ctx ends, and returns the
+// audit rows written (for the console mirror, audit.Logger.Committed) with done true only
+// once nothing expired and no deferred row is left. A failed batch rolls back alone: its
+// handles, and the rows they carry, stay for the next sweep.
 func (s *Store) SweepOpaqueLogins(ctx context.Context, now, before time.Time) (recorded []*AuditEvent, done bool, err error) {
 	for {
-		events, n, err := s.sweepOpaqueBatch(ctx, now, before, opaqueSweepBatch)
+		events, more, err := s.sweepOpaqueBatch(ctx, now, before, opaqueSweepBatch)
 		recorded = append(recorded, events...)
 		if err != nil {
 			return recorded, false, err
 		}
-		if n < opaqueSweepBatch {
+		if !more {
 			return recorded, true, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -73,58 +78,85 @@ func (s *Store) SweepOpaqueLogins(ctx context.Context, now, before time.Time) (r
 	}
 }
 
-// sweepOpaqueBatch retires at most limit expired handles, oldest first; n is how many.
-func (s *Store) sweepOpaqueBatch(ctx context.Context, now, before time.Time, limit int) ([]*AuditEvent, int, error) {
+// sweepOpaqueBatch retires at most limit expired handles, oldest first, then writes at most
+// limit deferred audit rows; more is true when either step filled its limit.
+func (s *Store) sweepOpaqueBatch(ctx context.Context, now, before time.Time, limit int) ([]*AuditEvent, bool, error) {
 	const insert = `INSERT INTO opaque_login_failures(name_hash, domain, source, seen_at)
 		SELECT pow_name, pow_domain, pow_source, expires_at `
 	const batch = `SELECT handle_hash FROM opaque_logins WHERE expires_at<=? ORDER BY expires_at, handle_hash LIMIT ?`
 	tx, err := s.atomicDB().BeginTx(ctx, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, false, err
 	}
 	defer tx.Rollback()
-	var rows *sql.Rows
+	var retired int
 	if s.postgres {
 		// Row locks settle a race: each expired handle is deleted, and reported, once; a
-		// racing sweeper skips the rows this one holds.
-		rows, err = tx.QueryContext(ctx, `WITH expired AS (
+		// racing sweeper skips the rows this one holds. The trigger runs at the end of this
+		// statement, so the next one sees the rows it moved.
+		err = tx.QueryRowContext(ctx, `WITH expired AS (
 			DELETE FROM opaque_logins WHERE handle_hash IN (`+batch+` FOR UPDATE SKIP LOCKED)
-			RETURNING pow_name, pow_domain, pow_source, expires_at, deferred_audit
+			RETURNING pow_name, pow_domain, pow_source, expires_at
 		), pressure AS (`+insert+`FROM expired WHERE pow_name<>'' AND expires_at>?)
-		SELECT deferred_audit FROM expired`, now.Unix(), limit, before.Unix())
+		SELECT COUNT(*) FROM expired`, now.Unix(), limit, before.Unix()).Scan(&retired)
 	} else {
 		// SQLite serializes writers. The first statement takes the write lock before selecting
 		// rows, so a concurrent finish or sweeper cannot take one between the copy and delete,
 		// and both statements see the same batch.
+		var res sql.Result
 		if _, err = tx.ExecContext(ctx, insert+`FROM opaque_logins WHERE handle_hash IN (`+batch+`) AND expires_at>? AND pow_name<>''`, now.Unix(), limit, before.Unix()); err == nil {
-			rows, err = tx.QueryContext(ctx, `DELETE FROM opaque_logins WHERE handle_hash IN (`+batch+`) RETURNING deferred_audit`, now.Unix(), limit)
+			// RowsAffected counts the handles alone, not the trigger's inserts.
+			if res, err = tx.ExecContext(ctx, `DELETE FROM opaque_logins WHERE handle_hash IN (`+batch+`)`, now.Unix(), limit); err == nil {
+				var n int64
+				n, err = res.RowsAffected()
+				retired = int(n)
+			}
 		}
 	}
 	if err != nil {
+		return nil, false, err
+	}
+	events, drained, err := s.writeDeferredAudits(ctx, tx, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return events, retired >= limit || drained >= limit, nil
+}
+
+// writeDeferredAudits moves at most limit rows from opaque_deferred_audits to audit_events
+// in tx; drained is how many it took. On Postgres a racing sweeper skips the rows this one
+// holds, and rows another transaction's trigger has not yet committed are not seen at all.
+func (s *Store) writeDeferredAudits(ctx context.Context, tx *sql.Tx, limit int) (events []*AuditEvent, drained int, err error) {
+	const take = `SELECT handle_hash FROM opaque_deferred_audits ORDER BY handle_hash LIMIT ?`
+	lock := ""
+	if s.postgres {
+		lock = " FOR UPDATE SKIP LOCKED"
+	}
+	rows, err := tx.QueryContext(ctx, `DELETE FROM opaque_deferred_audits WHERE handle_hash IN (`+take+lock+`) RETURNING body`, limit)
+	if err != nil {
 		return nil, 0, err
 	}
-	var deferred []string
-	n := 0
+	var bodies []string
 	for rows.Next() {
 		var d string
 		if err := rows.Scan(&d); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
-		n++
-		if d != "" {
-			deferred = append(deferred, d)
-		}
+		bodies = append(bodies, d)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, 0, err
 	}
-	events := make([]*AuditEvent, 0, len(deferred))
-	for _, d := range deferred {
+	events = make([]*AuditEvent, 0, len(bodies))
+	for _, d := range bodies {
 		var e AuditEvent
 		if err := json.Unmarshal([]byte(d), &e); err != nil {
 			// A row this binary cannot read is logged and dropped rather than holding every
-			// later handle back.
+			// later row back.
 			log.Printf("opaque login sweep: unreadable deferred audit row dropped: %v", err)
 			continue
 		}
@@ -134,10 +166,7 @@ func (s *Store) sweepOpaqueBatch(ctx context.Context, now, before time.Time, lim
 		}
 		events = append(events, &e)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, 0, err
-	}
-	return events, n, nil
+	return events, len(bodies), nil
 }
 
 // EncodeDeferredAudit is e as PutOpaqueLogin keeps it until SweepOpaqueLogins records it.

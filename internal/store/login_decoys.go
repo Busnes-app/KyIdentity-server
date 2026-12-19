@@ -60,8 +60,13 @@ func newAttemptTable(table, key string) attemptTable {
 //   - login_decoys has login_failures' columns, types and key, without the foreign key to
 //     users (a decoy names no account). Its source is an iphash bucket token or "*", never
 //     an address.
-//   - opaque_logins.deferred_audit carries a refused start's audit row until the handle
-//     sweep records it (PutOpaqueLogin, SweepOpaqueLogins).
+//   - opaque_logins.deferred_audit carries a refused start's audit row (EncodeDeferredAudit,
+//     already in its stored form: no raw address, no name) until the handle goes.
+//   - opaque_deferred_audits holds those rows once their handle is deleted, keyed by the
+//     handle, until SweepOpaqueLogins writes them to audit_events. The trigger
+//     opaque_logins_deferred_audit copies the row on every delete, whoever runs it: this
+//     binary's sweep, and also an older replica's TakeOpaqueLogin or sweep during a rolling
+//     update, which know nothing of the column and would otherwise drop the row unseen.
 func migrateLoginStartWork(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS login_decoys (
 		decoy_id TEXT NOT NULL,
@@ -73,10 +78,18 @@ func migrateLoginStartWork(tx *sql.Tx) error {
 		return err
 	}
 	var exists bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('opaque_logins') WHERE name='deferred_audit')`).Scan(&exists); err != nil || exists {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('opaque_logins') WHERE name='deferred_audit')`).Scan(&exists); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`ALTER TABLE opaque_logins ADD COLUMN deferred_audit TEXT NOT NULL DEFAULT ''`)
+	if !exists {
+		if _, err := tx.Exec(`ALTER TABLE opaque_logins ADD COLUMN deferred_audit TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS opaque_deferred_audits (handle_hash TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS opaque_logins_deferred_audit AFTER DELETE ON opaque_logins
+ WHEN OLD.deferred_audit <> ''
+ BEGIN INSERT INTO opaque_deferred_audits(handle_hash, body) VALUES (OLD.handle_hash, OLD.deferred_audit); END;`)
 	return err
 }
 
@@ -88,6 +101,11 @@ func migrateLoginStartWorkPostgres(tx *sql.Tx) error {
     last_failure_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (decoy_id, source)
   );
-ALTER TABLE opaque_logins ADD COLUMN IF NOT EXISTS deferred_audit TEXT NOT NULL DEFAULT '';`)
+ALTER TABLE opaque_logins ADD COLUMN IF NOT EXISTS deferred_audit TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS opaque_deferred_audits (handle_hash TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE OR REPLACE FUNCTION opaque_logins_deferred_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ INSERT INTO opaque_deferred_audits(handle_hash, body) VALUES (OLD.handle_hash, OLD.deferred_audit); RETURN NULL; END $$;
+CREATE TRIGGER opaque_logins_deferred_audit AFTER DELETE ON opaque_logins FOR EACH ROW
+ WHEN (OLD.deferred_audit <> '') EXECUTE FUNCTION opaque_logins_deferred_audit();`)
 	return err
 }

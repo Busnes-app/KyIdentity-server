@@ -94,7 +94,8 @@ func (s *Store) CredentialVersion(userID string) (int64, error) {
 // PutOpaqueLogin keeps sealed server state until finish. An unknown or refused account has
 // an empty userID, but its handle and pressure metadata are handled like a known account's.
 // deferred is an audit row (EncodeDeferredAudit) that SweepOpaqueLogins records once the
-// handle is spent or expired; "" for none.
+// handle is spent or expired; "" for none. Whatever deletes the handle, an older replica
+// included, keeps the row (trigger opaque_logins_deferred_audit).
 func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time, p OpaquePressure, deferred string) error {
 	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at, pow_name, pow_domain, pow_source, deferred_audit) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		handleHash, userID, account, purpose, credential, sealedState, expires.Unix(), p.NameHash, p.Domain, p.Source, deferred)
