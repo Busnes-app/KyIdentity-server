@@ -570,3 +570,69 @@ func TestOfficeDenyStore(t *testing.T) {
 		t.Fatalf("stored %d of 1200", n)
 	}
 }
+
+// One member definition (officeMemberSQL) for recording and counting: a disabled, a
+// pending and an ended account of the org, and another org's member, never add evidence,
+// never move last_seen_on, and never count; an administrator role cannot occur.
+func TestOfficeEvidenceOnlyFromMembers(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	f := newOfficeFixture(t, s, "org-mem", 2)
+	other := newOfficeFixture(t, s, "org-mem2", 1)
+	n, err := f.request(t, "198.51.100.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newOrgUser(t, s, "org-mem-disabled", "org-mem", "disabled", false)
+	newOrgUser(t, s, "org-mem-pending", "org-mem", "active", true)
+	// An administrator-role account cannot exist in a customer org (a tenancy trigger refuses
+	// it); officeMemberSQL still names role user, so a wrong role could never count.
+	if _, err := s.db.Exec(`UPDATE users SET role='admin' WHERE id=?`, f.holder); err == nil {
+		t.Fatal("a customer org accepted an administrator-role account")
+	}
+	if !strings.Contains(officeMemberSQL("u"), "u.role='user'") {
+		t.Fatal("the member definition does not name the member role")
+	}
+	newOrgUser(t, s, "org-mem-ended", "org-mem", "active", false)
+	if _, err := s.db.Exec(`UPDATE users SET ends_at=? WHERE id='org-mem-ended'`, time.Now().Add(-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC()
+	for _, u := range []string{"org-mem-disabled", "org-mem-pending", "org-mem-ended", other.members[0]} {
+		f.evidence(t, n.ID, u, day)
+		f.evidence(t, n.ID, u, day.Add(-24*time.Hour))
+	}
+	if got := rowCount(t, s, `SELECT count(*) FROM org_office_network_evidence`); got != 0 {
+		t.Fatalf("ineligible accounts added %d evidence rows", got)
+	}
+	// Rows written before an account stopped being a member never count either.
+	f.evidence(t, n.ID, f.members[0], day)
+	f.evidence(t, n.ID, f.members[1], day.Add(-24*time.Hour))
+	got, err := f.orgStore.OfficeNetwork(n.ID)
+	if err != nil || got.Evidence.Members != 2 || got.Evidence.MembersNeeded != 3 {
+		t.Fatalf("evidence = %+v, %v", got.Evidence, err)
+	}
+	tenancyExec(t, s, `UPDATE users SET status='disabled' WHERE id='`+f.members[1]+`'`)
+	got, _ = f.orgStore.OfficeNetwork(n.ID)
+	if got.Evidence.Members != 1 || got.Evidence.MembersNeeded != 2 {
+		t.Fatalf("a disabled member still counts: %+v", got.Evidence)
+	}
+	// last_seen_on follows the same rule.
+	tenancyExec(t, s, `UPDATE org_office_networks SET state='verified', last_seen_on='2020-01-01' WHERE id='`+n.ID+`'`)
+	for _, u := range []string{"org-mem-disabled", "org-mem-pending", "org-mem-ended", other.members[0]} {
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := recordOfficeSignInTx(tx, u, &OfficeSignIn{SeenFor: n.ID, Day: officeDay(day)}, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := f.orgStore.OfficeNetwork(n.ID); got.LastSeenOn != "2020-01-01" {
+		t.Fatalf("an ineligible account moved last_seen_on to %q", got.LastSeenOn)
+	}
+}

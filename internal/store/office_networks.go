@@ -601,9 +601,11 @@ func (o *OrgStore) HolderConfirmOfficeNetwork(c OfficeConfirmation, audit *Audit
 		if _, err := tx.Exec(`UPDATE org_office_network_requests SET holder_confirmed_at=? WHERE network_id=?`, now, c.NetworkID); err != nil {
 			return err
 		}
-		// A lapsed range may need fresh evidence too (TryVerifyOfficeNetwork).
-		if _, err := tx.Exec(`INSERT INTO org_office_network_evidence(network_id,user_id,day) VALUES(?,?,?) ON CONFLICT DO NOTHING`,
-			c.NetworkID, c.HolderID, officeDay(now)); err != nil {
+		// A lapsed range may need fresh evidence too (TryVerifyOfficeNetwork). The holder's
+		// row counts only if the holder is a member by officeMemberSQL, like anyone else's.
+		if _, err := tx.Exec(`INSERT INTO org_office_network_evidence(network_id,user_id,day)
+ SELECT ?, u.id, ? FROM users u WHERE u.id=? AND u.org_id=? AND `+officeMemberSQL("u")+` ON CONFLICT DO NOTHING`,
+			c.NetworkID, officeDay(now), c.HolderID, o.org, now.Unix()); err != nil {
 			return err
 		}
 		if err := bumpOfficeNetworkTx(tx, string(o.org), c.NetworkID); err != nil {
@@ -617,17 +619,27 @@ func (o *OrgStore) HolderConfirmOfficeNetwork(c OfficeConfirmation, audit *Audit
 	})
 }
 
+// officeMemberSQL is the one definition of an office-network member (spec §2.2 item 3):
+// an ordinary account (role user) of the range's org that is active, not pending, and whose
+// end date has not passed. Only such a member's sign-in adds evidence or moves
+// last_seen_on, and only such members count, both toward the evidence and toward the
+// members needed. alias names the users row; its one parameter is now in unix seconds. The
+// caller joins it to the range's org.
+func officeMemberSQL(alias string) string {
+	return alias + `.status='active' AND NOT ` + alias + `.pending AND ` + alias + `.role='user' AND (` + alias + `.ends_at IS NULL OR ` + alias + `.ends_at>?)`
+}
+
 // officeEvidenceTx counts a range's evidence from active members and the members needed.
 func officeEvidenceTx(q interface {
 	QueryRow(string, ...any) *sql.Row
 }, org, id string, now time.Time) (OfficeEvidence, error) {
 	var e OfficeEvidence
 	var active int
-	if err := q.QueryRow(`SELECT count(*) FROM users WHERE org_id=? AND status='active' AND NOT pending AND role='user' AND (ends_at IS NULL OR ends_at>?)`, org, now.Unix()).Scan(&active); err != nil {
+	if err := q.QueryRow(`SELECT count(*) FROM users u WHERE u.org_id=? AND `+officeMemberSQL("u"), org, now.Unix()).Scan(&active); err != nil {
 		return e, err
 	}
 	err := q.QueryRow(`SELECT count(DISTINCT e.user_id), count(DISTINCT e.day) FROM org_office_network_evidence e
- JOIN users u ON u.id=e.user_id AND u.org_id=? AND u.status='active' AND NOT u.pending AND (u.ends_at IS NULL OR u.ends_at>?)
+ JOIN users u ON u.id=e.user_id AND u.org_id=? AND `+officeMemberSQL("u")+`
  WHERE e.network_id=?`, org, now.Unix(), id).Scan(&e.Members, &e.Days)
 	e.MembersNeeded, e.DaysNeeded = max(1, min(OfficeEvidenceMembers, active)), OfficeEvidenceDays
 	return e, err
@@ -759,15 +771,15 @@ func recordOfficeSignInTx(tx *sql.Tx, userID string, o *OfficeSignIn, now time.T
 	}
 	if o.EvidenceFor != "" {
 		if _, err := tx.Exec(`INSERT INTO org_office_network_evidence(network_id,user_id,day)
- SELECT n.id, u.id, ? FROM org_office_networks n JOIN users u ON u.id=? AND u.org_id=n.org_id
+ SELECT n.id, u.id, ? FROM org_office_networks n JOIN users u ON u.id=? AND u.org_id=n.org_id AND `+officeMemberSQL("u")+`
  WHERE n.id=? AND (n.state='pending' AND n.verify_by>? OR n.state='lapsed')
- ON CONFLICT DO NOTHING`, o.Day, userID, o.EvidenceFor, now); err != nil {
+ ON CONFLICT DO NOTHING`, o.Day, userID, now.Unix(), o.EvidenceFor, now); err != nil {
 			return err
 		}
 	}
 	if o.SeenFor != "" {
 		if _, err := tx.Exec(`UPDATE org_office_networks SET last_seen_on=? WHERE id=? AND state='verified'
- AND org_id=(SELECT org_id FROM users WHERE id=?) AND (last_seen_on IS NULL OR last_seen_on<?)`, o.Day, o.SeenFor, userID, o.Day); err != nil {
+ AND org_id=(SELECT u.org_id FROM users u WHERE u.id=? AND `+officeMemberSQL("u")+`) AND (last_seen_on IS NULL OR last_seen_on<?)`, o.Day, o.SeenFor, userID, now.Unix(), o.Day); err != nil {
 			return err
 		}
 	}
