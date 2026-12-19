@@ -73,9 +73,9 @@ There are twelve fetched sources (`officedeny.Sources`). For providers that publ
 Cloudflare adds AS13335 for WARP. iCloud Private Relay is coarsened to /24 and /48.
 
 Source URLs and RIPEstat ASNs are constants in `officedeny.Sources`; no request, setting or
-stored value can add or change one. A RIPEstat answer must be JSON with `status` `ok` (when
-present), `data.resource` equal to the ASN asked for, and at least one valid prefix.
-Anything else (an HTML page, an error status, another ASN's prefixes, an empty list) fails
+stored value can add or change one. A RIPEstat answer must be JSON with `status` `ok` (a
+missing status fails too), `data.resource` equal to the ASN asked for, and at least one valid prefix.
+Anything else (an HTML page, an error or missing status, another ASN's prefixes, an empty list) fails
 that source, which keeps its last good copy (`TestRIPEStatAnswersAreValidated`,
 `TestOfficeDenyRefreshRechecksRanges`).
 
@@ -105,7 +105,10 @@ Background work runs on every replica:
 ## Interim staff path (spec §2.5)
 
 Every staff route below needs the customer org selected with `X-Ky-Org`, and every route
-that changes something needs step-up. They are `orgRoute` class: in multi-tenant mode the
+that changes something needs step-up. The two reads (list and report) do not: a step-up grant here authorizes exactly one
+operation, so a read behind it would cost a password and second factor on every page
+load, and they disclose no more than the other cross-org staff reads (`audit-by-actor`,
+`orgs`), which are also read without step-up. They are `orgRoute` class: in multi-tenant mode the
 route table already refuses anyone outside the staff org with 403 before step-up is spent,
 and the step-up grant is bound to the selected org. Each handler checks again
 (`officeNetworks.staffOnly`): the caller must be an active administrator (`role='admin'`)

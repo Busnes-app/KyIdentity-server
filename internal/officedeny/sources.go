@@ -170,7 +170,8 @@ func parseFeed(feed Feed, body []byte) ([]netip.Prefix, error) {
 		if err := json.Unmarshal(body, &doc); err != nil {
 			return nil, fmt.Errorf("officedeny: ripestat: %w", err)
 		}
-		if doc.Status != "" && doc.Status != "ok" {
+		// Only an explicit "ok" is an answer; a missing status is a partial or error-shaped body.
+		if doc.Status != "ok" {
 			return nil, fmt.Errorf("officedeny: ripestat: status %q", doc.Status)
 		}
 		if feed.Resource != "" && strings.TrimPrefix(strings.ToUpper(doc.Data.Resource), "AS") != feed.Resource {

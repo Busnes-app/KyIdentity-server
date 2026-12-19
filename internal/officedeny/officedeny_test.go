@@ -151,7 +151,7 @@ func TestParseFeedFormats(t *testing.T) {
 		{FormatAWS, `{"prefixes":[{"ip_prefix":"3.5.140.0/22"}],"ipv6_prefixes":[{"ipv6_prefix":"2600:1f14::/35"}]}`, "3.5.140.0/22,2600:1f14::/35"},
 		{FormatGCP, `{"prefixes":[{"ipv4Prefix":"34.1.208.0/20"},{"ipv6Prefix":"2600:1900::/35"}]}`, "34.1.208.0/20,2600:1900::/35"},
 		{FormatOracle, `{"regions":[{"cidrs":[{"cidr":"40.233.0.0/19"}]}]}`, "40.233.0.0/19"},
-		{FormatRIPEStat, `{"data":{"prefixes":[{"prefix":"94.130.0.0/16"}]}}`, "94.130.0.0/16"},
+		{FormatRIPEStat, `{"status":"ok","data":{"prefixes":[{"prefix":"94.130.0.0/16"}]}}`, "94.130.0.0/16"},
 		{FormatLines, "# geofeed\n2600:3c00::/32,US,US-TX,Richardson,\n\n5.101.96.0/21,NL\n", "2600:3c00::/32,5.101.96.0/21"},
 		{FormatLines, "185.220.101.1\n185.220.101.2\nnot-an-address\n", "185.220.101.1/32,185.220.101.2/32"},
 	}
@@ -302,7 +302,7 @@ func TestFreshness(t *testing.T) {
 	}
 }
 
-// RIPEstat answers are checked: malformed JSON, a status other than ok, an answer for
+// RIPEstat answers are checked: malformed JSON, a missing status or one other than ok, an answer for
 // another ASN, no prefixes, or only entries that are not ranges each fail the whole source,
 // so its last good copy stays. Every RIPEstat feed is a fixed ASN in Sources.
 func TestRIPEStatAnswersAreValidated(t *testing.T) {
@@ -315,6 +315,7 @@ func TestRIPEStatAnswersAreValidated(t *testing.T) {
 		"/other":     `{"status":"ok","data":{"resource":"8075","prefixes":[{"prefix":"20.33.0.0/16"}]}}`,
 		"/empty":     `{"status":"ok","data":{"resource":"12876","prefixes":[]}}`,
 		"/junk":      `{"status":"ok","data":{"resource":"12876","prefixes":[{"prefix":"not-a-range"},{"prefix":7}]}}`,
+		"/nostatus":  `{"data":{"resource":"12876","prefixes":[{"prefix":"51.15.0.0/16"}]}}`,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(bodies[r.URL.Path]))
@@ -330,7 +331,7 @@ func TestRIPEStatAnswersAreValidated(t *testing.T) {
 	if err != nil || strings.Join(Strings(got.Prefixes), ",") != "51.15.0.0/16,2001:bc8::/32" {
 		t.Fatalf("good answer = %+v, %v", got, err)
 	}
-	for _, p := range []string{"/malformed", "/html", "/error", "/other", "/empty", "/junk"} {
+	for _, p := range []string{"/malformed", "/html", "/error", "/other", "/empty", "/junk", "/nostatus"} {
 		if got, err := f.Fetch(context.Background(), src(p)); err == nil {
 			t.Errorf("%s accepted: %+v", p, got)
 		}
