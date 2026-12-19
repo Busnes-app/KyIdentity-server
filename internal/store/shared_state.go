@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -374,4 +375,67 @@ func (s *Store) SwapSetting(key, old, value string) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// migrateLimiterKeyHashes purges limiter state keyed on raw client addresses (issue #477).
+// Per-address keys are now rotating iphash tokens (api limiterKey); earlier versions stored
+// IPv4 addresses and IPv6 /64 or /48 prefixes in rate_limits.bucket, login_failures.source,
+// opaque_login_failures.source and opaque_logins.pow_source. Address-free rows stay: account,
+// client and office buckets, the account-wide sources "" and "*", and the name pressure.
+// A purged per-address window or lockout count starts again from zero.
+func migrateLimiterKeyHashes(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT bucket FROM rate_limits`)
+	if err != nil {
+		return err
+	}
+	var purge []string
+	for rows.Next() {
+		var bucket string
+		if err := rows.Scan(&bucket); err != nil {
+			rows.Close()
+			return err
+		}
+		if addressBucket(bucket) {
+			purge = append(purge, bucket)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, bucket := range purge {
+		if _, err := tx.Exec(`DELETE FROM rate_limits WHERE bucket=?`, bucket); err != nil {
+			return err
+		}
+	}
+	for _, q := range []string{
+		`DELETE FROM login_failures WHERE source NOT IN ('', '` + AccountWideSource + `')`,
+		`UPDATE opaque_login_failures SET source='' WHERE source<>''`,
+		`UPDATE opaque_logins SET pow_source='' WHERE pow_source<>''`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addressBucket reports whether a rate_limits key ends in a raw address or prefix after one
+// of its colons ("login:192.0.2.1", "authorize:ip:2001:db8::/64", "login_account:<h>:<ip>").
+func addressBucket(bucket string) bool {
+	for i := strings.IndexByte(bucket, ':'); i >= 0 && i < len(bucket); {
+		id := bucket[i+1:]
+		if _, err := netip.ParseAddr(id); err == nil {
+			return true
+		}
+		if _, err := netip.ParsePrefix(id); err == nil {
+			return true
+		}
+		next := strings.IndexByte(id, ':')
+		if next < 0 {
+			return false
+		}
+		i += next + 1
+	}
+	return false
 }

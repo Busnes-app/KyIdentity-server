@@ -50,7 +50,7 @@ func exhaust(t *testing.T, s *store.Store, bucket string) {
 func TestLoginFinishSharedBucketGuardsTheHandle(t *testing.T) {
 	f := newPoWFixture(t, func(c *config.Config) { c.Replicated = true })
 	handle, ke3 := openHandle(t, f, "192.0.2.90")
-	exhaust(t, f.store, "login_finish:192.0.2.90")
+	exhaust(t, f.store, "login_finish:"+f.srv.middleware.limiterKey("192.0.2.90"))
 	finish := map[string]string{"handle": handle, "ke3": ke3}
 	if w := powPostFrom(t, f.srv, "192.0.2.90", "/api/auth/opaque/login/finish", finish, ""); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("finish past the shared bucket: %d %s", w.Code, w.Body.String())
@@ -61,7 +61,7 @@ func TestLoginFinishSharedBucketGuardsTheHandle(t *testing.T) {
 	if w := powPostFrom(t, f.srv, "192.0.2.92", "/api/auth/opaque/login/finish", map[string]string{"handle": ""}, ""); w.Code != http.StatusBadRequest {
 		t.Fatalf("malformed finish: %d %s", w.Code, w.Body.String())
 	}
-	if _, err := f.store.AllowRate("login_finish:192.0.2.92", 1, 1.0/3600, time.Now(), false); errors.Is(err, store.ErrNoBucket) {
+	if _, err := f.store.AllowRate("login_finish:"+f.srv.middleware.limiterKey("192.0.2.92"), 1, 1.0/3600, time.Now(), false); errors.Is(err, store.ErrNoBucket) {
 		t.Fatal("a malformed finish did not spend the shared bucket")
 	}
 }
@@ -71,12 +71,12 @@ func TestLoginFinishSharedBucketGuardsTheHandle(t *testing.T) {
 func TestLoginStartSharedRefusalReservesNothing(t *testing.T) {
 	f := newPoWFixture(t, func(c *config.Config) { c.Replicated = true })
 	upgradeFixturePassword(t, f.srv, f.user.Username, f.pass)
-	exhaust(t, f.store, "login:192.0.2.93")
+	exhaust(t, f.store, "login:"+f.srv.middleware.limiterKey("192.0.2.93"))
 	w := powSignIn(t, f.srv, "192.0.2.93", map[string]string{"username": f.user.Username, "password": f.pass}, powProof(t, f.srv, "192.0.2.93", "login", f.user.Username))
 	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("start past the shared address bucket: %d %s", w.Code, w.Body.String())
 	}
-	if n, err := f.store.ReserveFailedLogin(f.user.ID, "192.0.2.93"); err != nil || n != 1 {
+	if n, err := f.store.ReserveFailedLogin(f.user.ID, f.srv.middleware.limiterKey("192.0.2.93")); err != nil || n != 1 {
 		t.Fatalf("a refused start reserved an attempt: the next is %d (%v)", n, err)
 	}
 }

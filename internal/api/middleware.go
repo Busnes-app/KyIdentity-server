@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/iphash"
+
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -37,19 +39,16 @@ const defaultMaxLimiters = 100_000
 // Refusing them all would let one IPv6 /48 lock every first-time visitor out.
 const overflowScale = 64
 
-// overflowKey is the shared bucket of a per-address limit ("login:192.0.2.1" ->
+// overflowKey is the shared bucket of a per-address limit ("login:iph_<16 hex>" ->
 // "login:overflow"); there is one per limit name, so these few keys may pass the cap. A
 // limit keyed on an account or a client has none ("", false): its budget is a ceiling
 // for that account, so at the cap it is refused, never widened.
-// The name may hold colons itself ("authorize:ip:192.0.2.1"), and so may an IPv6 prefix,
-// so each split is tried, shortest name first.
+// The name may hold colons itself ("authorize:ip:iph_…"), so each split is tried, shortest
+// name first.
 func overflowKey(key string) (string, bool) {
 	for i := strings.IndexByte(key, ':'); i >= 0; {
 		id := key[i+1:]
-		if _, err := netip.ParseAddr(id); err == nil {
-			return key[:i] + ":overflow", true
-		}
-		if _, err := netip.ParsePrefix(id); err == nil {
+		if store.IsIPHashToken(id) {
 			return key[:i] + ":overflow", true
 		}
 		next := strings.IndexByte(id, ':')
@@ -67,7 +66,8 @@ const limiterEvictionProbe = 64
 
 type MiddlewareManager struct {
 	store             *store.Store
-	appIDs            appIDCache // confidential client IDs (authenticateApp)
+	ipHasher          *iphash.Hasher // only without a store (limiterKey)
+	appIDs            appIDCache     // confidential client IDs (authenticateApp)
 	trustedCIDRs      []*net.IPNet
 	forwardedHeader   string
 	rateLimiters      map[string]*RateLimiter
@@ -102,8 +102,13 @@ func NewMiddlewareManager(s *store.Store, trustedCIDRs []string, forwardedHeader
 		}
 	}
 
+	var h *iphash.Hasher
+	if s == nil {
+		h = iphash.New() // tests without a store; with one, the store's hasher is used
+	}
 	return &MiddlewareManager{
 		store:           s,
+		ipHasher:        h,
 		trustedCIDRs:    parsedCIDRs,
 		forwardedHeader: http.CanonicalHeaderKey(strings.TrimSpace(forwardedHeader)),
 		rateLimiters:    make(map[string]*RateLimiter),
@@ -179,24 +184,39 @@ func (m *MiddlewareManager) ClientIP(r *http.Request) string {
 	return ip.String()
 }
 
-// rateLimitIP is ClientIP as a rate-limit bucket key. One IPv6 subscriber usually holds a
-// whole /64, so per-address buckets would hand it 2^64 allowances.
+// rateLimitIP is the caller's part of every per-address rate-limit, lockout
+// (login_failures.source) and spray-pressure key: ClientIP as a limiterKey token.
 func (m *MiddlewareManager) rateLimitIP(r *http.Request) string {
-	return rateLimitPrefix(m.ClientIP(r))
+	return m.limiterKey(m.ClientIP(r))
 }
 
-// rateLimitPrefix collapses an IPv6 address to its /64; IPv4 (and IPv4-mapped) stays whole.
-func rateLimitPrefix(ip string) string {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil {
-		return ip
+// unknownAddressKey stands in for an address the hasher cannot read (not an IP, or a closed
+// hasher). Never "": that is the account-wide second-factor source of login_failures.
+const unknownAddressKey = "iph_unknown"
+
+// limiterKey is the ky-primitives iphash bucket token of ip (IPv4 as is, IPv6 by its /64)
+// under this process's in-memory key, which rotates every 24 hours. No raw address, prefix
+// or plain hash of one reaches a limiter map or a table (rate_limits, login_failures,
+// opaque_login_failures): one IPv6 subscriber holds a whole /64, and a SHA-256 of an IPv4
+// address is reversed by hashing all of them.
+//
+// ponytail: each replica hashes under its own key, so with KYIDENTITY_REPLICATED every
+// per-address window and per-(account, address) lockout counts per replica: N replicas give
+// an address N times its allowance, and a key rotation starts fresh windows. Address-free
+// limits stay shared: the account-wide failure count (source "*"), second-factor lockouts
+// (source ""), per-account, per-client and office buckets. Upgrade path: a replica-shared
+// ephemeral key that is never written down.
+func (m *MiddlewareManager) limiterKey(ip string) string {
+	h := m.ipHasher
+	if m.store != nil {
+		h = m.store.IPHasher()
 	}
-	addr = addr.Unmap()
-	if addr.Is4() {
-		return addr.String()
+	if h != nil {
+		if token := h.HashBucket(ip); token != "" {
+			return token
+		}
 	}
-	prefix, _ := addr.Prefix(64)
-	return prefix.String()
+	return unknownAddressKey
 }
 
 // IsHTTPS reports whether the request reached the user over TLS. X-Forwarded-Proto is only
@@ -329,8 +349,9 @@ const (
 func (m *MiddlewareManager) preAuthIPv6Budget(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if addr, err := netip.ParseAddr(m.ClientIP(r)); err == nil && addr.Unmap().Is6() {
-			prefix, _ := addr.Prefix(48)
-			if !m.allowRateLimit("preauth_ipv6:"+prefix.String(), preAuthIPv6Burst, preAuthIPv6Refill) {
+			prefix, _ := addr.Unmap().Prefix(48)
+			// The /48's first address is its own /64, so its bucket token names the /48.
+			if !m.allowRateLimit("preauth_ipv6:"+m.limiterKey(prefix.Addr().String()), preAuthIPv6Burst, preAuthIPv6Refill) {
 				http.Error(w, `{"error":"rate_limit_exceeded","error_description":"Too many requests"}`, http.StatusTooManyRequests)
 				return
 			}

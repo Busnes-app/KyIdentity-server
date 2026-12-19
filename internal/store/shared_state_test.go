@@ -719,3 +719,72 @@ func TestStartWaitsOutALongWriteLock(t *testing.T) {
 	}
 	s.Close()
 }
+
+// Migration 55 (#477) purges every limiter row keyed on a raw client address or prefix and
+// keeps address-free state and rotating iphash tokens.
+func TestLimiterKeyHashesMigrationPurgesAddresses(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	now := time.Now()
+	const token = "iph_0123456789abcdef"
+	raw := []string{"login:192.0.2.1", "authorize:ip:2001:db8:1:2::/64", "preauth_ipv6:2001:db8:1::/48",
+		"login_account:0a1b2c3d4e5f60718293a4b5:192.0.2.1", "device_signon:::ffff:192.0.2.1"}
+	kept := []string{"login:" + token, "login_account:0a1b2c3d4e5f60718293a4b5:" + token, "login:office", "login:overflow",
+		"login_push:" + u.ID, "app_client:kycalendar", "push_install"}
+	for _, b := range append(append([]string{}, raw...), kept...) {
+		if ok, err := s.AllowRate(b, 5, 1, now, true); err != nil || !ok {
+			t.Fatalf("AllowRate(%q) = %v, %v", b, ok, err)
+		}
+	}
+	for _, src := range []string{"192.0.2.1", "2001:db8:1:2::/64", token, "", AccountWideSource} {
+		if _, err := s.RecordFailedLogin(u.ID, src); err != nil {
+			t.Fatal(src, err)
+		}
+	}
+	if err := s.RecordOpaqueFailure(context.Background(), OpaquePressure{NameHash: "n", Domain: "d", Source: "192.0.2.1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at, pow_name, pow_domain, pow_source)
+		VALUES('h', ?, 'a', 'login', 1, 's', ?, 'n', 'd', '2001:db8:1:2::/64')`, u.ID, now.Add(time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.inTx(migrateLimiterKeyHashes); err != nil {
+		t.Fatal(err)
+	}
+
+	count := func(q string, args ...any) int {
+		var n int
+		if err := s.db.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatal(q, err)
+		}
+		return n
+	}
+	for _, b := range raw {
+		if count(`SELECT COUNT(*) FROM rate_limits WHERE bucket=?`, b) != 0 {
+			t.Errorf("%s survived", b)
+		}
+	}
+	for _, b := range kept {
+		if count(`SELECT COUNT(*) FROM rate_limits WHERE bucket=?`, b) != 1 {
+			t.Errorf("%s was purged", b)
+		}
+	}
+	if n := count(`SELECT COUNT(*) FROM login_failures WHERE user_id=? AND source IN ('192.0.2.1', '2001:db8:1:2::/64', ?)`, u.ID, token); n != 0 {
+		t.Errorf("%d raw-address lockout rows survived (the iphash row goes too: the key rotates on restart)", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM login_failures WHERE user_id=? AND source IN ('', ?)`, u.ID, AccountWideSource); n != 2 {
+		t.Errorf("account-wide lockout rows = %d, want 2", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM opaque_login_failures WHERE source<>''`); n != 0 {
+		t.Errorf("%d spray-pressure rows keep an address", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM opaque_login_failures WHERE name_hash='n'`); n != 1 {
+		t.Error("the name pressure was dropped")
+	}
+	if n := count(`SELECT COUNT(*) FROM opaque_logins WHERE pow_source<>''`); n != 0 {
+		t.Errorf("%d sign-in handles keep an address", n)
+	}
+}

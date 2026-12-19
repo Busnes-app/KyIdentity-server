@@ -40,8 +40,11 @@ func TestSprayRaisesBusyAcrossReplicasAndLowersAfterQuiet(t *testing.T) {
 		t.Fatalf("quiet install: %+v", c)
 	}
 	for i := range 5 { // half on each replica; one failure per name
+		// The ordinary address goes to one replica: address pricing keys on that
+		// replica's own iphash key (#477). The office names alternate, so the
+		// install-wide spray signal still has to come from both.
 		srv := f.srv
-		if i%2 == 1 {
+		if i >= 6 && i%2 == 1 {
 			srv = other
 		}
 		failSignIn(t, srv, i, fmt.Sprintf("sprayed-%d", i))
@@ -158,8 +161,11 @@ func TestOpaqueAbandonedLoginsRaiseOnlySharedOutcomePressure(t *testing.T) {
 			ip = office
 		}
 		name := fmt.Sprintf("pending-%d@pressed.test", i)
+		// The ordinary address goes to one replica: address pricing keys on that
+		// replica's own iphash key (#477). The office names alternate, so the
+		// install-wide spray signal still has to come from both.
 		srv := f.srv
-		if i%2 == 1 {
+		if i >= 6 && i%2 == 1 {
 			srv = other
 		}
 		_, err := testOpaque.Login([]byte(f.pass), func(ke1 []byte) ([]byte, error) {
@@ -189,10 +195,15 @@ func TestOpaqueAbandonedLoginsRaiseOnlySharedOutcomePressure(t *testing.T) {
 		}
 		// Address pricing can be observed independently of the install-wide spray floor.
 		srv.pow.SetSprayThreshold(0)
-		if c := challengeFrom(t, srv, ordinary, "login", "new@other.test"); c.MaxNumber != f.srv.cfg.PoWBase*2 {
-			t.Fatalf("ordinary address wasn't charged for expired starts: %+v", c)
+		// ponytail: address pressure is per replica, as every per-address window is.
+		want := f.srv.cfg.PoWBase * 2
+		if srv == other {
+			want = f.srv.cfg.PoWBase
 		}
-		if d := srv.pow.Difficulty("login", "new@other.test", office); d != f.srv.cfg.PoWBase {
+		if c := challengeFrom(t, srv, ordinary, "login", "new@other.test"); c.MaxNumber != want {
+			t.Fatalf("ordinary address price on its own replica = %d, want %d: %+v", c.MaxNumber, want, c)
+		}
+		if d := srv.pow.Difficulty("login", "new@other.test", srv.middleware.limiterKey(office)); d != f.srv.cfg.PoWBase {
 			t.Fatalf("office address was recorded as pressure: %d", d)
 		}
 	}
