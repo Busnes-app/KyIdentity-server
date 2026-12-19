@@ -156,6 +156,7 @@ func NewServer(
 			spray = config.DefaultPoWSpray
 		}
 		srv.pow.SetSprayThreshold(spray)
+		srv.pow.SetCeilingFor(srv.forgotFriction)
 	}
 	// A challenge fetch only spends its limiter's atomic statement. Resolve the effective
 	// PostgreSQL atomic pool size (matching store.openPostgres), cap active PoW handlers
@@ -223,6 +224,7 @@ func (s *Server) routes() *http.ServeMux {
 	onboardH.terminationGrantsEnabled = s.cfg.TerminationGrantsEnabled
 	onboardH.portalClient = s.cfg.PlatformPortalClientID
 	onboardH.activationSink = s.cfg.ActivationSink
+	onboardH.pow = s.pow
 	s.onboarding = onboardH
 	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.mailSource)
 	alertH := NewAlertHandler(s.store, s.audit, s.middleware)

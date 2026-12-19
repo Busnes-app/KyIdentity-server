@@ -95,6 +95,31 @@ type PoW struct {
 	failed                     map[string]*atomic.Int64 // purpose|reason
 
 	spray powSpray
+
+	// ceilingFor, when set, names a purpose and account whose puzzle is at the ceiling for a
+	// reason the caller keeps (a spent shared window on that name). It must answer alike for
+	// names with and without an account.
+	ceilingFor func(purpose, account string) bool
+}
+
+// SetCeilingFor installs ceilingFor; call it before serving.
+func (p *PoW) SetCeilingFor(f func(purpose, account string) bool) { p.ceilingFor = f }
+
+// Ceiling is the largest puzzle this PoW issues.
+func (p *PoW) Ceiling() int { return p.ceiling }
+
+// PoWSolvedMax is the puzzle size a solution token carries, or 0 if it does not decode. It
+// checks nothing: call it only on a token Verify accepted.
+func PoWSolvedMax(token string) int {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(token, "="))
+	if err != nil {
+		return 0
+	}
+	var s PoWSolution
+	if json.Unmarshal(raw, &s) != nil {
+		return 0
+	}
+	return s.MaxNumber
 }
 
 // NewPoW takes a key used for nothing else, the puzzle bounds, the size from which a challenge
@@ -265,6 +290,9 @@ func (p *PoW) Difficulty(purpose, account, addr string) int {
 	// An account guessed at from many addresses gets the most expensive puzzle. The score
 	// is keyed on the name, so unknown names reach it too and it tells no account apart.
 	if purpose == "login" && (overflow || accountScore >= AccountAttackScore) {
+		return p.ceiling
+	}
+	if account != "" && p.ceilingFor != nil && p.ceilingFor(purpose, account) {
 		return p.ceiling
 	}
 	if powRatePurposes[purpose] {

@@ -150,6 +150,10 @@ func stepUpAuditDetails(base map[string]any, operation, targetOrg string) map[st
 	return base
 }
 
+// stepUpPasswordBurst and stepUpPasswordRate bound step-up password starts per account,
+// from any address: two lockouts' worth at once, then the lockout's pace.
+const stepUpPasswordBurst, stepUpPasswordRate = 2 * store.MaxFailedLogins, float64(store.MaxFailedLogins) / float64(store.LockoutDuration/time.Second)
+
 // StepUpStart is the first half of a password step-up: the OPAQUE KE1 for the signed-in
 // account, answered with a handle bound to this session for RequestStepUp.
 func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opaqueProver) {
@@ -198,6 +202,13 @@ func (h *AuthHandler) StepUpStart(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	boundOp := stepUpBoundOperation(op, targetOrg)
+	// The address lockout below counts per replica (#477) and never bounded a guesser with
+	// many addresses; this shared bucket on the account is the fleet bound. It slows, never
+	// locks: once spent, one try comes back every LockoutDuration/MaxFailedLogins.
+	if !h.middleware.allowRateLimit("step_up_password:"+user.ID, stepUpPasswordBurst, stepUpPasswordRate) {
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many requests")
+		return
+	}
 	// Count the attempt now: the answer alone tells the client whether its guess was right.
 	// A proof that finishes hands it back.
 	source := h.middleware.rateLimitIP(r)
