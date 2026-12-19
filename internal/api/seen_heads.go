@@ -147,9 +147,10 @@ type seenHeadsRequest struct {
 
 // seenOpMessage is what the record key signs: SeenHeadsOpDomain, the operation, the
 // issuer origin, the account (sub), the record key's generation and the operation's
-// fields, joined by "|".
+// fields, joined by "|". An append claiming the cancellation reserve signs its tier
+// (evidence or hold) as a fifth field; an ordinary append has four.
 //
-//	append|origin|sub|generation|log_index|sequence|previous or "-"|record
+//	append|origin|sub|generation|log_index|sequence|previous or "-"|record[|reserve]
 //	pin|origin|sub|generation|device|counter|log_index|sequence
 //	unlink|origin|sub|generation|device|counter
 //	rotate|origin|sub|generation|old key fingerprint|new key fingerprint
@@ -303,7 +304,9 @@ func seenHeadsFail(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrSeenHeadsNoLog):
 		writeAPIError(w, http.StatusNotFound, "log_not_found", "")
 	case errors.Is(err, store.ErrSeenHeadsFull):
-		writeAPIError(w, http.StatusConflict, "seen_heads_full", "The record has reached its limit.")
+		// Every limit here is the account's own; KyDrive reads scope to tell it from the
+		// org and instance budgets of the backup-stream design.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "seen_heads_full", "error_description": "The record has reached its limit.", "scope": "account"})
 	case errors.Is(err, store.ErrSeenHeadsInvalid):
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 	default:
@@ -361,8 +364,10 @@ func (h *seenHeadsHandler) put(w http.ResponseWriter, r *http.Request, req seenH
 		Sealed    string          `json:"sealed"`
 		Signature string          `json:"signature"`
 		RecordKey string          `json:"record_key"`
+		// Reserve claims the cancellation reserve: "evidence" or "hold", signed.
+		Reserve store.SeenReserve `json:"reserve"`
 	}
-	if !strictJSON(req.body, &in) || in.LogIndex == nil || in.Link == nil {
+	if !strictJSON(req.body, &in) || in.LogIndex == nil || in.Link == nil || !in.Reserve.Valid() {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
@@ -378,13 +383,17 @@ func (h *seenHeadsHandler) put(w http.ResponseWriter, r *http.Request, req seenH
 	if previous == "" {
 		previous = "-"
 	}
-	verify := h.seenVerifier(req, in.Signature, "append", i64(*in.LogIndex), i64(in.Link.Sequence), previous, in.Link.Record)
+	fields := []string{i64(*in.LogIndex), i64(in.Link.Sequence), previous, in.Link.Record}
+	if in.Reserve != store.SeenReserveNone {
+		fields = append(fields, string(in.Reserve))
+	}
+	verify := h.seenVerifier(req, in.Signature, "append", fields...)
 	sealed, err := base64.StdEncoding.Strict().DecodeString(in.Sealed)
 	if err != nil || len(sealed) == 0 || hexSHA256(sealed) != in.Link.Record {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "")
 		return
 	}
-	head, sig, err := req.org.SeenHeadsAppend(req.caller, ifMatch, *in.LogIndex, *in.Link, in.Sealed, genesis, verify, func(logID string, link store.SeenLink) ([]byte, error) {
+	head, sig, err := req.org.SeenHeadsAppend(req.caller, ifMatch, *in.LogIndex, *in.Link, in.Sealed, in.Reserve, genesis, verify, func(logID string, link store.SeenLink) ([]byte, error) {
 		return h.publisher.Sign(seenHeadsReceiptDomain, SeenReceiptMessage(logID, link))
 	}, req.now)
 	if err != nil {

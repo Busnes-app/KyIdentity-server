@@ -66,6 +66,14 @@ const (
 	SeenHeadsMaxLogEntries = 1024
 	// SeenHeadsMaxStoredBytes bounds an account's retained sealed entries.
 	SeenHeadsMaxStoredBytes = 512 << 20
+	// SeenHeadsCancelReserve is the cancellation reserve past the stored-bytes limit: an
+	// append claiming SeenReserveEvidence may use it (KyDrive's evidence tier, nine entries
+	// at its largest buckets).
+	SeenHeadsCancelReserve = 4 << 20
+	// SeenHeadsHoldReserve is kept past SeenHeadsCancelReserve for appends claiming
+	// SeenReserveHold: two entries of the largest sealed size (a rollover and the next log's
+	// first), with an 8 KiB margin each.
+	SeenHeadsHoldReserve = 2 * (SeenHeadsMaxSealed + 8<<10)
 	// SeenHeadsMaxDevices bounds the live pins; seenHeadsMaxDeviceRows bounds them with
 	// the unlinked devices whose counters are kept against replay.
 	SeenHeadsMaxDevices    = 64
@@ -92,6 +100,41 @@ var (
 	// ErrSeenHeadsInvalid: the request is malformed.
 	ErrSeenHeadsInvalid = errors.New("seen-heads entry invalid")
 )
+
+// SeenReserve is the cancellation reserve tier an append claims. KyDrive claims one only
+// after 409 seen_heads_full to an append that records a cancellation; the record key signs
+// the tier with the append, so only the account's own devices can spend it.
+type SeenReserve string
+
+const (
+	// SeenReserveNone is an ordinary append.
+	SeenReserveNone SeenReserve = ""
+	// SeenReserveEvidence records cancellation evidence (or holds the cancelling vault).
+	SeenReserveEvidence SeenReserve = "evidence"
+	// SeenReserveHold holds every vault of the account.
+	SeenReserveHold SeenReserve = "hold"
+)
+
+// SeenReserveTiers are the tiers an append may claim, as every read names them: the
+// capability KyDrive checks before it opens an encrypted workspace.
+var SeenReserveTiers = []SeenReserve{SeenReserveEvidence, SeenReserveHold}
+
+// Valid reports whether r is a known tier, SeenReserveNone included.
+func (r SeenReserve) Valid() bool {
+	return r == SeenReserveNone || r == SeenReserveEvidence || r == SeenReserveHold
+}
+
+// limit is the retained sealed bytes an append claiming r may leave behind.
+func (r SeenReserve) limit() int64 {
+	limit := int64(SeenHeadsMaxStoredBytes)
+	switch r {
+	case SeenReserveEvidence:
+		limit += SeenHeadsCancelReserve
+	case SeenReserveHold:
+		limit += SeenHeadsCancelReserve + SeenHeadsHoldReserve
+	}
+	return limit
+}
 
 // SeenHeadsZero is the If-Match value of an account with no entries.
 const SeenHeadsZero = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -175,6 +218,9 @@ type SeenPage struct {
 	More      bool        `json:"more"`
 	Head      *SeenHead   `json:"head"`
 	RecordKey SeenKey     `json:"record_key"`
+	// Reserve lists the cancellation reserve tiers this server takes (SeenReserveTiers).
+	// KyDrive opens no encrypted workspace against a server whose reads lack it.
+	Reserve []SeenReserve `json:"reserve"`
 }
 
 // SeenCaller is a bearer token's account.
@@ -267,7 +313,7 @@ func seenHeadTx(tx *sql.Tx, user string) (*SeenHead, error) {
 // SeenHeadsRead returns one page of log logIndex after sequence after. It changes
 // nothing. A compacted log is ErrSeenHeadsGap and a missing one ErrSeenHeadsNoLog.
 func (o *OrgStore) SeenHeadsRead(c SeenCaller, logIndex, after int64, now time.Time) (SeenPage, error) {
-	page := SeenPage{LogIndex: logIndex, Entries: []SeenEntry{}}
+	page := SeenPage{LogIndex: logIndex, Entries: []SeenEntry{}, Reserve: SeenReserveTiers}
 	if logIndex < 0 || after < 0 {
 		return page, ErrSeenHeadsInvalid
 	}
@@ -349,10 +395,14 @@ func compactSeenHeadsTx(tx *sql.Tx, user string, now time.Time) error {
 // with no entries). verify must pass for the pinned record key; with none pinned it must
 // pass for genesisKey, which is then pinned. After a reset the append must start a new
 // log. sign makes the receipt inside the transaction, so no committed entry lacks one.
-func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64, link SeenLink, sealed string, genesisKey []byte, verify SeenVerify, sign SeenSigner, now time.Time) (SeenHead, []byte, error) {
+// reserve is the cancellation reserve tier the append claims, which verify must cover: it
+// raises only the stored-bytes limit, never the entry size, log length or If-Match checks.
+// An append, claim or not, adds no device pin or device row and is never counted against
+// their limits (SeenHeadsMaxDevices, seenHeadsMaxDeviceRows): only SeenHeadsPin adds them.
+func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64, link SeenLink, sealed string, reserve SeenReserve, genesisKey []byte, verify SeenVerify, sign SeenSigner, now time.Time) (SeenHead, []byte, error) {
 	var out SeenHead
 	var receipt []byte
-	if !link.valid() || logIndex < 0 || len(sealed) == 0 || len(sealed) > SeenHeadsMaxSealed || !ValidDigest(ifMatch) {
+	if !link.valid() || logIndex < 0 || len(sealed) == 0 || len(sealed) > SeenHeadsMaxSealed || !ValidDigest(ifMatch) || !reserve.Valid() {
 		return out, nil, ErrSeenHeadsInvalid
 	}
 	err := o.seenHeadsTx(c, now, func(tx *sql.Tx) error {
@@ -420,12 +470,13 @@ func (o *OrgStore) SeenHeadsAppend(c SeenCaller, ifMatch string, logIndex int64,
 			return err
 		}
 		// The quota counts what is retained after this append and its compaction, so the
-		// first append of a new log (after a reset, say) can release a full old log.
+		// first append of a new log (after a reset, say) can release a full old log. A
+		// reserve claim may go past the limit by its tier, and no further.
 		var stored int64
 		if err := tx.QueryRow(`SELECT COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, c.UserID).Scan(&stored); err != nil {
 			return err
 		}
-		if stored > SeenHeadsMaxStoredBytes {
+		if stored > reserve.limit() {
 			return ErrSeenHeadsFull
 		}
 		return nil
