@@ -138,3 +138,23 @@ func dumpTables(t *testing.T, path string) []string {
 	}
 	return out
 }
+
+// Step-up password starts are bounded per account from any address (#477): the address
+// lockout counts per replica, so the shared step_up_password bucket is the fleet bound.
+// It answers 429, not account_locked, and a token comes back at the lockout's pace.
+func TestStepUpPasswordStartsAreBoundedPerAccount(t *testing.T) {
+	f, cleanup := newStepUpFixture(t)
+	defer cleanup()
+	start := func(ip string) *httptest.ResponseRecorder {
+		return stepUpPostFrom(f, ip, "/api/auth/step-up/start", map[string]string{"ke1": opaqueB64.EncodeToString(fixtureKE1(t)), "operation": "POST /api/user/recovery-codes"})
+	}
+	for i := range stepUpPasswordBurst {
+		if w := start(fmt.Sprintf("198.51.100.%d", 100+i)); w.Code != http.StatusOK {
+			t.Fatalf("start %d from its own address: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	w := start("198.51.100.200")
+	if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "rate_limit_exceeded") {
+		t.Fatalf("start past the account bucket from a fresh address: %d %s, want 429 rate_limit_exceeded", w.Code, w.Body.String())
+	}
+}

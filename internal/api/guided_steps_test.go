@@ -299,6 +299,13 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 	defer guidedMailDown.Store(false)
 	b.must("recovery/start", map[string]string{"kind": "email", "contact": "first@outside.example.org"})
 	b.must("recovery/start", map[string]string{"kind": "email", "contact": "second@outside.example.org"})
+	// The per-source send cap keys on the rotating address token, never the address (#477).
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_sends WHERE source LIKE '%192.0.2.50%' OR prefix<>'' OR source NOT LIKE 'iph\_%' ESCAPE '\'`); n != 0 {
+		t.Fatalf("%d recovery sends keep the client address", n)
+	}
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_sends`); n != 2 {
+		t.Fatalf("%d recovery sends recorded, want 2", n)
+	}
 	ps.srv.deliverRecovery(t.Context())
 	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE user_id=?`, u.ID); n != 1 {
 		t.Fatalf("%d code messages queued, want only the newest", n)

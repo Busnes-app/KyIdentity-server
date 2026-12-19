@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/auth"
 	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/opaque"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -174,6 +175,9 @@ func (h *OnboardingHandler) invalidLink(w http.ResponseWriter, r *http.Request, 
 // Forgot starts a reset: POST /api/auth/password/forgot. The answer is written before any
 // lookup, so neither it nor its timing says whether the account exists, has a verified
 // address or mail is configured (audit U1-3); per-IP and per-account limits bound abuse.
+// forgotTargetBurst and forgotTargetRate match the password_forgot address window.
+const forgotTargetBurst, forgotTargetRate = 5, 0.05
+
 func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Identifier string `json:"identifier"`
@@ -181,6 +185,13 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	err := json.NewDecoder(r.Body).Decode(&req)
 	if req.Identifier = powAccount(r, req.Identifier); err != nil || strings.TrimSpace(req.Identifier) == "" {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+		return
+	}
+	// The route's address window counts per replica (#477), so the fleet-wide bound is this
+	// shared one on the name as typed, the address window's numbers. It is spent before any
+	// lookup, so it answers alike for every name; it slows a name's resets, never ends them.
+	if !h.middleware.allowRateLimit("password_forgot_target:"+auth.PoWAccountBinding(req.Identifier), forgotTargetBurst, forgotTargetRate) {
+		http.Error(w, `{"error":"rate_limit_exceeded","error_description":"Too many requests"}`, http.StatusTooManyRequests)
 		return
 	}
 	writeGroupJSON(w, map[string]any{"success": true})

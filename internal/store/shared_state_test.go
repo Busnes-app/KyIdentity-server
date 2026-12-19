@@ -750,6 +750,10 @@ func TestLimiterKeyHashesMigrationPurgesAddresses(t *testing.T) {
 		VALUES('h', ?, 'a', 'login', 1, 's', ?, 'n', 'd', '2001:db8:1:2::/64')`, u.ID, now.Add(time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.db.Exec(`INSERT INTO recovery_sends(id, channel, user_id, dest, source, prefix, notice, at)
+		VALUES('rs', 'sms', ?, 'dest', '2001:db8:1:2::9', '2001:db8:1:2::/64', FALSE, ?)`, u.ID, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := s.inTx(migrateLimiterKeyHashes); err != nil {
 		t.Fatal(err)
@@ -786,5 +790,8 @@ func TestLimiterKeyHashesMigrationPurgesAddresses(t *testing.T) {
 	}
 	if n := count(`SELECT COUNT(*) FROM opaque_logins WHERE pow_source<>''`); n != 0 {
 		t.Errorf("%d sign-in handles keep an address", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM recovery_sends WHERE id='rs' AND source='' AND prefix='' AND user_id=? AND dest='dest'`, u.ID); n != 1 {
+		t.Error("the recovery send kept its address, or lost its account and destination")
 	}
 }

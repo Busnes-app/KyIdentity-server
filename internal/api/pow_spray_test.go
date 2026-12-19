@@ -40,11 +40,8 @@ func TestSprayRaisesBusyAcrossReplicasAndLowersAfterQuiet(t *testing.T) {
 		t.Fatalf("quiet install: %+v", c)
 	}
 	for i := range 5 { // half on each replica; one failure per name
-		// The ordinary address goes to one replica: address pricing keys on that
-		// replica's own iphash key (#477). The office names alternate, so the
-		// install-wide spray signal still has to come from both.
 		srv := f.srv
-		if i >= 6 && i%2 == 1 {
+		if i%2 == 1 {
 			srv = other
 		}
 		failSignIn(t, srv, i, fmt.Sprintf("sprayed-%d", i))
@@ -206,5 +203,43 @@ func TestOpaqueAbandonedLoginsRaiseOnlySharedOutcomePressure(t *testing.T) {
 		if d := srv.pow.Difficulty("login", "new@other.test", srv.middleware.limiterKey(office)); d != f.srv.cfg.PoWBase {
 			t.Fatalf("office address was recorded as pressure: %d", d)
 		}
+	}
+}
+
+// Address lockouts count per replica (#477), so the fleet-wide per-name bound is the shared
+// failure history: MaxFailedLogins refused sign-ins on one name inside the lockout window,
+// from any address on any replica, put that name's puzzle at the ceiling on every replica.
+// Friction, not a lock, and the same for a name with no account.
+func TestNameFailuresAcrossReplicasRaiseItsPuzzle(t *testing.T) {
+	t.Parallel()
+	f := newPoWFixture(t, func(c *config.Config) { c.Replicated = true })
+	registerFixturePassword(t, f.srv, f.user.ID, f.pass)
+	other, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
+	replicas := []*Server{f.srv, other}
+	ceiling := f.srv.cfg.PoWCeiling
+	for n, name := range []string{f.user.Username, "nobody-" + uuid.NewString()[:8]} {
+		for i := range store.MaxFailedLogins {
+			if i == store.MaxFailedLogins-1 {
+				for _, srv := range replicas {
+					srv.refreshSpray(time.Now())
+					if d := srv.pow.Difficulty("login", name, ""); d >= ceiling {
+						t.Fatalf("%s at the ceiling after %d failures", name, i)
+					}
+				}
+			}
+			ip := fmt.Sprintf("198.18.%d.%d", 70+n, i+1)
+			if start, _, finish := powGuess(t, replicas[i%2], ip, name, "not-the-password-1"); start != http.StatusOK || finish.Code != http.StatusUnauthorized {
+				t.Fatalf("guess %d for %s: start %d finish %d %s", i, name, start, finish.Code, finish.Body.String())
+			}
+		}
+		for _, srv := range replicas {
+			srv.refreshSpray(time.Now())
+			if d := srv.pow.Difficulty("login", name, ""); d != ceiling {
+				t.Fatalf("%s after %d failures across replicas: puzzle %d, want the ceiling %d", name, store.MaxFailedLogins, d, ceiling)
+			}
+		}
+	}
+	if d := f.srv.pow.Difficulty("login", "someone-else", ""); d == ceiling {
+		t.Fatal("another name was raised")
 	}
 }

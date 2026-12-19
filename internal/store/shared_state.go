@@ -412,6 +412,9 @@ func migrateLimiterKeyHashes(tx *sql.Tx) error {
 		`DELETE FROM login_failures WHERE source NOT IN ('', '` + AccountWideSource + `')`,
 		`UPDATE opaque_login_failures SET source='' WHERE source<>''`,
 		`UPDATE opaque_logins SET pow_source='' WHERE pow_source<>''`,
+		// Recovery send caps by source restart: a day's address caps, never the account,
+		// destination or daily caps.
+		`UPDATE recovery_sends SET source='', prefix='' WHERE source<>'' OR prefix<>''`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err
