@@ -56,7 +56,7 @@ func (f *Fetcher) Fetch(ctx context.Context, src Source) (*Fetched, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", src.Name, err)
 		}
-		got, err := ParseFeed(feed.Format, body)
+		got, err := ParseFeedOf(feed, body)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", src.Name, err)
 		}

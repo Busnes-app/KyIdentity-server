@@ -36,6 +36,8 @@ const (
 type Feed struct {
 	URL    string
 	Format Format
+	// Resource is the ASN a RIPEstat answer must name (digits only); empty elsewhere.
+	Resource string
 }
 
 // Source is one entry of deny sources 2 and 3 (spec §1.3), fetched at runtime. A source
@@ -51,32 +53,34 @@ type Source struct {
 	Coarsen bool
 }
 
+// ripe is a RIPEstat announced-prefixes feed for one ASN. Every ASN is a constant in
+// Sources: nothing a request, a setting or a feed says ever chooses a URL or an ASN.
 func ripe(asn string) Feed {
-	return Feed{"https://stat.ripe.net/data/announced-prefixes/data.json?resource=" + asn, FormatRIPEStat}
+	return Feed{"https://stat.ripe.net/data/announced-prefixes/data.json?resource=" + asn, FormatRIPEStat, strings.TrimPrefix(asn, "AS")}
 }
 
 // Sources lists the fetched deny sources. scripts/refresh-office-denylist writes the
 // vendored snapshot of exactly these.
 var Sources = []Source{
-	{Name: "aws", Category: Cloud, Feeds: []Feed{{"https://ip-ranges.amazonaws.com/ip-ranges.json", FormatAWS}}},
-	{Name: "google_cloud", Category: Cloud, Feeds: []Feed{{"https://www.gstatic.com/ipranges/cloud.json", FormatGCP}}},
+	{Name: "aws", Category: Cloud, Feeds: []Feed{{URL: "https://ip-ranges.amazonaws.com/ip-ranges.json", Format: FormatAWS}}},
+	{Name: "google_cloud", Category: Cloud, Feeds: []Feed{{URL: "https://www.gstatic.com/ipranges/cloud.json", Format: FormatGCP}}},
 	// Microsoft publishes Azure service tags only under a URL that changes every week.
 	{Name: "azure", Category: Cloud, Feeds: []Feed{ripe("AS8075")}},
-	{Name: "oracle", Category: Cloud, Feeds: []Feed{{"https://docs.oracle.com/en-us/iaas/tools/public_ip_ranges.json", FormatOracle}}},
-	{Name: "digitalocean", Category: Cloud, Feeds: []Feed{{"https://www.digitalocean.com/geo/google.csv", FormatLines}}},
-	{Name: "linode", Category: Cloud, Feeds: []Feed{{"https://geoip.linode.com/", FormatLines}}},
+	{Name: "oracle", Category: Cloud, Feeds: []Feed{{URL: "https://docs.oracle.com/en-us/iaas/tools/public_ip_ranges.json", Format: FormatOracle}}},
+	{Name: "digitalocean", Category: Cloud, Feeds: []Feed{{URL: "https://www.digitalocean.com/geo/google.csv", Format: FormatLines}}},
+	{Name: "linode", Category: Cloud, Feeds: []Feed{{URL: "https://geoip.linode.com/", Format: FormatLines}}},
 	{Name: "hetzner", Category: Cloud, Feeds: []Feed{ripe("AS24940"), ripe("AS213230")}},
 	{Name: "ovh", Category: Cloud, Feeds: []Feed{ripe("AS16276")}},
 	{Name: "scaleway", Category: Cloud, Feeds: []Feed{ripe("AS12876")}},
 	// Cloudflare's published list covers its proxies; WARP egresses from the rest of its
 	// announced space (104.28.0.0/16 among it).
 	{Name: "cloudflare", Category: Cloud, Feeds: []Feed{
-		{"https://www.cloudflare.com/ips-v4", FormatLines},
-		{"https://www.cloudflare.com/ips-v6", FormatLines},
+		{URL: "https://www.cloudflare.com/ips-v4", Format: FormatLines},
+		{URL: "https://www.cloudflare.com/ips-v6", Format: FormatLines},
 		ripe("AS13335"),
 	}},
-	{Name: "icloud_private_relay", Category: Relay, Coarsen: true, Feeds: []Feed{{"https://mask-api.icloud.com/egress-ip-ranges.csv", FormatLines}}},
-	{Name: "tor_exits", Category: Relay, Feeds: []Feed{{"https://check.torproject.org/torbulkexitlist", FormatLines}}},
+	{Name: "icloud_private_relay", Category: Relay, Coarsen: true, Feeds: []Feed{{URL: "https://mask-api.icloud.com/egress-ip-ranges.csv", Format: FormatLines}}},
+	{Name: "tor_exits", Category: Relay, Feeds: []Feed{{URL: "https://check.torproject.org/torbulkexitlist", Format: FormatLines}}},
 }
 
 // SourceByName returns the named source.
@@ -96,8 +100,16 @@ var ErrEmpty = errors.New("officedeny: feed holds no ranges")
 // ParseFeed reads one feed body. Entries that are not ranges are skipped (geofeeds carry
 // header lines); the result is never empty without an error.
 func ParseFeed(format Format, body []byte) ([]netip.Prefix, error) {
+	return parseFeed(Feed{Format: format}, body)
+}
+
+// ParseFeedOf is ParseFeed that also checks the answer is the one the feed asked for: a
+// RIPEstat answer must say status "ok" and name the feed's ASN.
+func ParseFeedOf(feed Feed, body []byte) ([]netip.Prefix, error) { return parseFeed(feed, body) }
+
+func parseFeed(feed Feed, body []byte) ([]netip.Prefix, error) {
 	var raw []string
-	switch format {
+	switch format := feed.Format; format {
 	case FormatAWS:
 		var doc struct {
 			Prefixes []struct {
@@ -147,7 +159,9 @@ func ParseFeed(format Format, body []byte) ([]netip.Prefix, error) {
 		}
 	case FormatRIPEStat:
 		var doc struct {
-			Data struct {
+			Status string `json:"status"`
+			Data   struct {
+				Resource string `json:"resource"`
 				Prefixes []struct {
 					Prefix string `json:"prefix"`
 				} `json:"prefixes"`
@@ -155,6 +169,12 @@ func ParseFeed(format Format, body []byte) ([]netip.Prefix, error) {
 		}
 		if err := json.Unmarshal(body, &doc); err != nil {
 			return nil, fmt.Errorf("officedeny: ripestat: %w", err)
+		}
+		if doc.Status != "" && doc.Status != "ok" {
+			return nil, fmt.Errorf("officedeny: ripestat: status %q", doc.Status)
+		}
+		if feed.Resource != "" && strings.TrimPrefix(strings.ToUpper(doc.Data.Resource), "AS") != feed.Resource {
+			return nil, errors.New("officedeny: ripestat: the answer names another resource")
 		}
 		for _, p := range doc.Data.Prefixes {
 			raw = append(raw, p.Prefix)

@@ -195,7 +195,7 @@ func TestFetchRefusals(t *testing.T) {
 	src := func(paths ...string) Source {
 		s := Source{Name: "test", Category: Cloud}
 		for _, p := range paths {
-			s.Feeds = append(s.Feeds, Feed{srv.URL + p, FormatLines})
+			s.Feeds = append(s.Feeds, Feed{URL: srv.URL + p, Format: FormatLines})
 		}
 		return s
 	}
@@ -299,5 +299,47 @@ func TestFreshness(t *testing.T) {
 	}
 	if NewSet(all[1:], nil).Fresh(now, 24*time.Hour) {
 		t.Fatal("a missing source is not fresh")
+	}
+}
+
+// RIPEstat answers are checked: malformed JSON, a status other than ok, an answer for
+// another ASN, no prefixes, or only entries that are not ranges each fail the whole source,
+// so its last good copy stays. Every RIPEstat feed is a fixed ASN in Sources.
+func TestRIPEStatAnswersAreValidated(t *testing.T) {
+	t.Parallel()
+	bodies := map[string]string{
+		"/good":      `{"status":"ok","data":{"resource":"12876","prefixes":[{"prefix":"51.15.0.0/16"},{"prefix":"2001:bc8::/32"}]}}`,
+		"/malformed": `{"status":"ok","data":{"resource":"12876","prefixes":[{"prefix":`,
+		"/html":      `<html>maintenance</html>`,
+		"/error":     `{"status":"error","data":{"resource":"12876","prefixes":[{"prefix":"51.15.0.0/16"}]}}`,
+		"/other":     `{"status":"ok","data":{"resource":"8075","prefixes":[{"prefix":"20.33.0.0/16"}]}}`,
+		"/empty":     `{"status":"ok","data":{"resource":"12876","prefixes":[]}}`,
+		"/junk":      `{"status":"ok","data":{"resource":"12876","prefixes":[{"prefix":"not-a-range"},{"prefix":7}]}}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(bodies[r.URL.Path]))
+	}))
+	defer srv.Close()
+	f := testFetcher(srv.Client())
+	src := func(path string) Source {
+		feed := ripe("AS12876")
+		feed.URL = srv.URL + path
+		return Source{Name: "scaleway", Category: Cloud, Feeds: []Feed{feed}}
+	}
+	got, err := f.Fetch(context.Background(), src("/good"))
+	if err != nil || strings.Join(Strings(got.Prefixes), ",") != "51.15.0.0/16,2001:bc8::/32" {
+		t.Fatalf("good answer = %+v, %v", got, err)
+	}
+	for _, p := range []string{"/malformed", "/html", "/error", "/other", "/empty", "/junk"} {
+		if got, err := f.Fetch(context.Background(), src(p)); err == nil {
+			t.Errorf("%s accepted: %+v", p, got)
+		}
+	}
+	for _, s := range Sources {
+		for _, feed := range s.Feeds {
+			if feed.Format == FormatRIPEStat && (feed.Resource == "" || !strings.HasSuffix(feed.URL, "resource=AS"+feed.Resource)) {
+				t.Errorf("source %s: RIPEstat feed %s does not pin its ASN", s.Name, feed.URL)
+			}
+		}
 	}
 }
