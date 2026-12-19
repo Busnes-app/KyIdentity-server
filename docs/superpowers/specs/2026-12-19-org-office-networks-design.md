@@ -2,7 +2,8 @@
 
 Date: 2026-12-19. Author: design sub-agent for coordinator **arrowgrass**.
 Revision: **4**. It answers the Daybreak council's round 1 review (Appendix A), round 2
-review (Appendix B) and round 3 review (Appendix C).
+review (Appendix B) and round 3 review (Appendix C). Appendix D records the org-path work
+equalization.
 Status: **accepted — build next.** The owner decided Q1–Q11 on 19 Dec 2026, as relayed by
 coordinator arrowgrass (§10). No product behaviour ships in this PR.
 Base: KyIdentity `origin/master` at `eeb87fe9`.
@@ -118,6 +119,21 @@ CREATE TABLE office_denylist_sources (
   source TEXT PRIMARY KEY, fetched_at TIMESTAMP NOT NULL, digest TEXT NOT NULL
 );
 
+-- Org-path work equalization (§3.3, §4.6). Same column shapes, keys and indexes as the
+-- tables they mirror, with no foreign key and no reader. Swept on the same schedule.
+CREATE TABLE login_decoys (               -- mirrors login_failures
+  decoy_id TEXT NOT NULL,                 -- HMAC(process key, lowercased name)
+  source TEXT NOT NULL DEFAULT '',        -- iphash.HashBucket token, or '*'
+  failures BIGINT NOT NULL DEFAULT 0,
+  last_failure_at TIMESTAMP NOT NULL,
+  PRIMARY KEY (decoy_id, source)
+);
+CREATE TABLE webauthn_challenge_decoys (  -- mirrors webauthn_challenges
+  id TEXT PRIMARY KEY, decoy_id TEXT NOT NULL, challenge TEXT NOT NULL UNIQUE,
+  purpose TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP,
+  created_at TIMESTAMP NOT NULL
+);
+
 ALTER TABLE orgs ADD COLUMN office_budget INTEGER;            -- per minute, Org Admin set
 ALTER TABLE orgs ADD COLUMN office_budget_ceiling INTEGER;    -- platform override, ≤ 500
 -- system_settings key 'office_networks_revision' (§6.2)
@@ -199,6 +215,13 @@ The rule bans persisting **visitor** addresses; only in-memory 24 h keyed hashes
   - it is visible only as a count (`3 of 3 members, 2 of 2 days`), never as names;
   - it is erased with the org.
 - **`last_seen_on`** is per range and per day, with no user.
+- **The decoy tables** (`login_decoys`, `webauthn_challenge_decoys`) hold:
+  - a name HMAC under the per-process key;
+  - an `iphash` token, the same kind failure audits already store;
+  - timestamps.
+
+  They hold no address and no user id. Nothing reads them, and they expire with
+  `LockoutDuration` and `challengeTTL`.
 - **No new rate-limit key contains an address.** New shared buckets are
   `<limit>:org:<org_id>` or `<limit>:org_all`. The per-source guard (§4.2) is per-replica
   memory keyed by `iphash.HashBucket`, so it is never persisted.
@@ -375,8 +398,34 @@ address inside owner org X's range:
      `*` count as today.
    - **The name is not X's (including unknown names):** answer with **the install's fake
      record** (`LoginStart`'s existing unknown-account path). That is a real-shaped KE2 that
-     fails at finish as a wrong password. No lockout reservation is made and no guess is
-     evaluated.
+     fails at finish as a wrong password. No usable lockout reservation is made and no guess
+     is evaluated.
+5. **Equal synchronous work on the org path.** Members and non-members do the same work
+   before the response:
+   - **The reservation statement.** A member's start runs `ReservePasswordAttempt`: the
+     `reserve` and account-wide `*` upserts into `login_failures`. A non-member's start runs
+     the **same CTE shape** against `login_decoys`:
+     - the same two upserts, conditions and `RETURNING`;
+     - keyed `decoy_id = HMAC(process key, lowercased name)`, with source set to the
+       `iphash.HashBucket` token and to `*`.
+
+     `login_failures` has a foreign key to `users`, so a sibling table with identical column
+     shapes, key and index is used instead. A repeated name updates its row, just as a
+     member's repeat updates theirs. Nothing reads `login_decoys`, so a decoy row can never
+     lock, release or unlock anything. It is swept with expired lockout rows.
+   - **The handle.** Both paths create the `opaque_logins` handle through the same
+     `startWith` call.
+   - **Finish.** A member's wrong-password finish records its failure. A decoy handle's
+     finish runs the same failure-record upsert against `login_decoys`. Both record the
+     shared spray outcome, as today. Release on success exists only for members, since a
+     decoy handle never succeeds.
+   - **Audit.** A refusal audit (`audit.Observe`, a synchronous write) must not run on one
+     path only. On the org path, `auth.login` start-time audit rows for both members and
+     non-members are written **after the response** is sent, never before it. The row
+     content stays as today.
+   - **No other branch-specific synchronous read or write** happens before the response.
+     Implementation PRs list each statement on both paths, and the §8 timing test pins
+     them.
 
 **Why this is indistinguishable.**
 
@@ -393,7 +442,8 @@ address inside owner org X's range:
 - **Timing.** Every admitted name costs one `LoginSubject` read, the same query whatever
   the answer. No cache exists, so no hit-or-miss or eviction timing can reflect membership
   or recent activity. Both the fake path and the real path do the same OPAQUE server work
-  over a record.
+  over a record. They also do the same reservation-shaped write, handle insert and finish
+  write (step 5), and the audit writes come after the response.
 
 **What it achieves.**
 
@@ -692,12 +742,21 @@ identity the server just verified.
   today's numbers. For an address inside X's range, apply the C-silent rule (§3.3):
   - every address spends per-address first, then `hosted_passkey_begin:org:<X>` (2 × B),
     in the same order;
-  - on the org bucket, X's members get a real challenge, and non-members get the
-    **existing fake challenge** (`beginHostedPasskeyLogin`'s unknown-address answer) with no
-    row inserted.
+  - on the org bucket, X's members get a real challenge (`issueChallenge` inserts into
+    `webauthn_challenges`);
+  - non-members get a challenge **stored the same way**: the same random 32-byte challenge,
+    UUID id, purpose, expiry and created-at, inserted by an identically shaped statement into
+    `webauthn_challenge_decoys`, with `decoy_id = HMAC(process key, lowercased address)`;
+  - the response is byte-identical in shape;
+  - `webauthn_challenges` has a foreign key to `users`, so the decoy table mirrors its
+    columns, `UNIQUE (challenge)` and indexes, without the foreign key;
+  - **a decoy challenge can never authenticate.** Finish looks challenges up only in
+    `webauthn_challenges` (`hosted_passkey.go`). The decoy table has no reader, no
+    credential binding and no user, and it is swept at `challengeTTL`.
 
-  Row growth is bounded by the org bucket and `org_all` (16,000 per minute ≈ 48,000 live
-  rows within `challengeTTL`). No key uses `Address`.
+  Row growth across both tables is bounded by the org bucket and `org_all` (16,000 per
+  minute ≈ 48,000 live rows within `challengeTTL`). No key uses `Address`. The existing
+  unknown-address fake answer on the per-address path is unchanged.
 - **`push_respond`** (from the phone). The work bucket is spent before signature
   verification. A success then spends a per-device bucket for the **verified** device (15,
   then 0.5/s). A failure also spends today's per-address `push_respond`.
@@ -863,7 +922,7 @@ Each shared limit, and how it holds under concurrent replicas:
 |---|---|---|
 | T1 | Spray from inside a range against that org | `login_account`, lockout, `*` count, spray pricing, two-step, seat-scaled B, exhaustion alert |
 | T2 | Spray against other orgs from a range | C-silent: today's per-address allowance, then fake answers |
-| T3 | Learning org membership | C-silent (§3.3); range-wide PoW, finish and authorize; same bucket order for every name; no cache; tests |
+| T3 | Learning org membership | C-silent (§3.3); range-wide PoW, finish and authorize; same bucket order for every name; no cache; equal synchronous work on both org paths (decoy reservation, decoy challenge, audit after the response); tests |
 | T4 | Faster TOTP or passkey guessing | No MFA or passkey exemption by default. Tier 1 keeps per-account rates at today's values and never keys on a body field. |
 | T5 | Claiming a café, coworking, VPN, CGNAT or cloud range | Attestation, admin confirmation, N members on 2 days, deny list (fail closed), no overlap, contested alert, lapse, platform suspend |
 | T6 | Forged `X-Forwarded-For` | `ClientIP` comes through trusted proxies only |
@@ -984,6 +1043,13 @@ handler duration over 2,000 trials each for:
 - an unknown name's fake record on the per-address path;
 - a real wrong password.
 
+Include an **org-path pair with the per-address bucket empty**: member against non-member,
+for both login/start and the following wrong-password finish. Run it on SQLite and on
+Postgres. The test also counts statements per request through a store hook. Both org-path
+branches must issue the same number of writes, to tables of the same shape, before the
+response, with no audit write before the response. A decoy row must never change
+`IsAccountLocked`, `ReleaseFailedLogin` or `*` for any account.
+
 Medians and p95s must differ by no more than the existing unknown-account bound, and a
 two-sample KS test must not reject at p = 0.01. Assert that a
 non-member's admitted request beyond the per-address allowance reserves no `login_failures`
@@ -1009,6 +1075,13 @@ row and evaluates no record.
   sign-ins on 3 Postgres replicas under `-race` for 60 s. Expect no deadlock (no
   `40P01`) and no lock wait beyond the statement timeout. The all-or-nothing chain test
   shows `org:<X>` unchanged after an `org_all` refusal.
+- **Tier 1 begin timing (`TestOfficePasskeyBeginTiming`).**
+  - With the per-address bucket empty, compare member against non-member begins over 2,000
+    trials, using the same median, p95 and KS bounds.
+  - Both must insert exactly one challenge row, in `webauthn_challenges` or the decoy table.
+  - The responses must have the same shape.
+  - A finish presenting a decoy challenge, with any credential, fails exactly like an
+    unknown challenge.
 - **Tier 1 work bound:**
   - a flood of garbage passkey assertions, both with random credential IDs and with a
     victim's credential ID, is bounded by the work bucket and guard before any
@@ -1126,3 +1199,10 @@ The owner decided every question on **19 Dec 2026**, relayed by coordinator arro
 | 2 | P2: Tier 1 aggregate work bound | §4.6: fallback for in-range traffic is **gated range-wide** (`<route>_fallback:org:<X>`, min(S, 16) × the per-address allowance, plus `org_all`), so many /64s cannot keep driving verification. A table gives per-range and install-wide bounds for MFA, passkey and `push_respond`, with CPU notes. Floor exception: Tier 1, ranges with more than 16 sources, while drained only (§7.3 item 12). §8 test with 4,096 /64s. |
 | 3a | Lock order and isolation | §6 follows X4: range writes take the writer key (shared) and org key in one statement, then the narrow global `office_networks` key, under `READ COMMITTED`. Verification runs in its own transaction after sign-in. Spends take no advisory lock and only `rate_limits` row locks in fixed order (org, then `org_all`). The all-or-nothing CTE is specified. No cycle (T16). §8 deadlock test. |
 | 3b | Deny-list exposure window | §7.3 item 11: up to 24 h normally, **unbounded during a feed outage** (alert at 3 days, then daily). Staff can suspend by hand. Only the range's own org benefits. §1.3 and Q7 record the owner's keep-last-good choice. |
+
+## Appendix D. Org-path work equalization
+
+| # | Item | Change |
+|---|---|---|
+| 1 | Member and non-member login/start on the org path did different synchronous writes | §3.3 step 5. A non-member runs the same reservation CTE against `login_decoys`, a mirror of `login_failures` with no foreign key and no reader, keyed by a name HMAC and an `iphash` source. The same handle insert. The same finish failure upsert. Start-time `auth.login` audit is written after the response on both paths. A decoy can never lock, release or unlock. §1.1 tables; §1.4 privacy; §8 statement-count and timing test with the per-address bucket empty. |
+| 2 | Tier 1 passkey begin stored a challenge only for members | §4.6. A non-member's challenge is generated and stored the same way in `webauthn_challenge_decoys`, a mirror of `webauthn_challenges` with no foreign key. Finish never reads it, so it can never authenticate. §8 `TestOfficePasskeyBeginTiming`. |
