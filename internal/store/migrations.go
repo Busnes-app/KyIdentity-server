@@ -79,6 +79,7 @@ var migrations = []migration{
 	{version: 52, name: "scale_indexes_and_enrolled_factors", up: migrateScaleIndexes, pgUp: migrateScaleIndexesPostgres},
 	{version: 53, name: "storage_fence", up: migrateStorageFence, pgUp: migrateStorageFencePostgres},
 	{version: 54, name: "hosted_kydrive_refresh", up: migrateHostedKyDriveRefresh},
+	{version: 55, name: "limiter_key_hashes", up: migrateLimiterKeyHashes},
 }
 
 const scaleIndexesSQL = `

@@ -158,8 +158,11 @@ func TestOpaqueAbandonedLoginsRaiseOnlySharedOutcomePressure(t *testing.T) {
 			ip = office
 		}
 		name := fmt.Sprintf("pending-%d@pressed.test", i)
+		// The ordinary address goes to one replica: address pricing keys on that
+		// replica's own iphash key (#477). The office names alternate, so the
+		// install-wide spray signal still has to come from both.
 		srv := f.srv
-		if i%2 == 1 {
+		if i >= 6 && i%2 == 1 {
 			srv = other
 		}
 		_, err := testOpaque.Login([]byte(f.pass), func(ke1 []byte) ([]byte, error) {
@@ -189,11 +192,54 @@ func TestOpaqueAbandonedLoginsRaiseOnlySharedOutcomePressure(t *testing.T) {
 		}
 		// Address pricing can be observed independently of the install-wide spray floor.
 		srv.pow.SetSprayThreshold(0)
-		if c := challengeFrom(t, srv, ordinary, "login", "new@other.test"); c.MaxNumber != f.srv.cfg.PoWBase*2 {
-			t.Fatalf("ordinary address wasn't charged for expired starts: %+v", c)
+		// ponytail: address pressure is per replica, as every per-address window is.
+		want := f.srv.cfg.PoWBase * 2
+		if srv == other {
+			want = f.srv.cfg.PoWBase
 		}
-		if d := srv.pow.Difficulty("login", "new@other.test", office); d != f.srv.cfg.PoWBase {
+		if c := challengeFrom(t, srv, ordinary, "login", "new@other.test"); c.MaxNumber != want {
+			t.Fatalf("ordinary address price on its own replica = %d, want %d: %+v", c.MaxNumber, want, c)
+		}
+		if d := srv.pow.Difficulty("login", "new@other.test", srv.middleware.limiterKey(office)); d != f.srv.cfg.PoWBase {
 			t.Fatalf("office address was recorded as pressure: %d", d)
 		}
+	}
+}
+
+// Address lockouts count per replica (#477), so the fleet-wide per-name bound is the shared
+// failure history: MaxFailedLogins refused sign-ins on one name inside the lockout window,
+// from any address on any replica, put that name's puzzle at the ceiling on every replica.
+// Friction, not a lock, and the same for a name with no account.
+func TestNameFailuresAcrossReplicasRaiseItsPuzzle(t *testing.T) {
+	t.Parallel()
+	f := newPoWFixture(t, func(c *config.Config) { c.Replicated = true })
+	registerFixturePassword(t, f.srv, f.user.ID, f.pass)
+	other, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
+	replicas := []*Server{f.srv, other}
+	ceiling := f.srv.cfg.PoWCeiling
+	for n, name := range []string{f.user.Username, "nobody-" + uuid.NewString()[:8]} {
+		for i := range store.MaxFailedLogins {
+			if i == store.MaxFailedLogins-1 {
+				for _, srv := range replicas {
+					srv.refreshSpray(time.Now())
+					if d := srv.pow.Difficulty("login", name, ""); d >= ceiling {
+						t.Fatalf("%s at the ceiling after %d failures", name, i)
+					}
+				}
+			}
+			ip := fmt.Sprintf("198.18.%d.%d", 70+n, i+1)
+			if start, _, finish := powGuess(t, replicas[i%2], ip, name, "not-the-password-1"); start != http.StatusOK || finish.Code != http.StatusUnauthorized {
+				t.Fatalf("guess %d for %s: start %d finish %d %s", i, name, start, finish.Code, finish.Body.String())
+			}
+		}
+		for _, srv := range replicas {
+			srv.refreshSpray(time.Now())
+			if d := srv.pow.Difficulty("login", name, ""); d != ceiling {
+				t.Fatalf("%s after %d failures across replicas: puzzle %d, want the ceiling %d", name, store.MaxFailedLogins, d, ceiling)
+			}
+		}
+	}
+	if d := f.srv.pow.Difficulty("login", "someone-else", ""); d == ceiling {
+		t.Fatal("another name was raised")
 	}
 }

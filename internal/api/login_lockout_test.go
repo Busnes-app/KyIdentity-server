@@ -276,7 +276,7 @@ func TestStrangersWrongPasswordsDoNotLockTheOwnerOut(t *testing.T) {
 		}
 	}
 	// The per-IP limiter spends its burst on the guesses; the lock itself is checked here.
-	if locked, err := f.store.IsAccountLocked(f.user.ID, "203.0.113.9"); err != nil || !locked {
+	if locked, err := f.store.IsAccountLocked(f.user.ID, f.srv.middleware.limiterKey("203.0.113.9")); err != nil || !locked {
 		t.Fatalf("the guessing address is not locked: %v", err)
 	}
 	rec := anonPostFrom(t, f.srv, "198.51.100.77", "/api/auth/login", map[string]string{"username": f.user.Username, "password": f.pass})

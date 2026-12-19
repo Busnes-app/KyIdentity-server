@@ -58,7 +58,7 @@ func TestSprayedPasswordGuessesNeverYieldPasswordOnlySession(t *testing.T) {
 	if d := srv.pow.Difficulty("login", u.Username, "2001:db8:ffff:1::/64"); d != config.DefaultPoWCeiling {
 		t.Fatalf("puzzle for the attacked account = %d, want the ceiling %d", d, config.DefaultPoWCeiling)
 	}
-	if locked, err := db.IsAccountLocked(u.ID, "2001:db8:ffff:1::/64"); err != nil || locked {
+	if locked, err := db.IsAccountLocked(u.ID, srv.middleware.limiterKey(fresh)); err != nil || locked {
 		t.Fatalf("the account is hard-locked for the owner: %v %v", locked, err)
 	}
 	start, opened, finish := powGuess(t, srv, fresh, u.Username, pass)

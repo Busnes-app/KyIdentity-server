@@ -321,7 +321,7 @@ func (h *OAuthHandler) deviceSignOn(w http.ResponseWriter, r *http.Request, asse
 		return
 	}
 	ip := h.middleware.ClientIP(r)
-	if !h.middleware.allowRateLimit("device_signon:"+rateLimitPrefix(ip), 10, 0.2) {
+	if !h.middleware.allowRateLimit("device_signon:"+h.middleware.rateLimitIP(r), 10, 0.2) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "slow_down"})
 		return

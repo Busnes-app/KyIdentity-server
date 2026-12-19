@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"net"
 	"net/http"
 	netmail "net/mail"
 	"slices"
@@ -125,15 +124,6 @@ func canonicalUSPhone(raw string) (string, bool) {
 		return "", false
 	}
 	return "+1" + n, true
-}
-
-// recoverySource is the trusted client IP and, for IPv6, its /64: the per-source budgets.
-func (s *Server) recoverySource(r *http.Request) (string, string) {
-	ip := s.middleware.ClientIP(r)
-	if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil {
-		return ip, parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
-	}
-	return ip, ""
 }
 
 type recoveryEnvelope struct {
@@ -309,12 +299,13 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ip, prefix := s.recoverySource(r)
-	issued, err := s.store.StartRecoveryReset(address, s.recoveryDigest(req.Kind, to), p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: ip, Prefix: prefix}, m)
+	// The source cap keys on the rotating address token (IPv6 by /64, #477), never the address.
+	source := s.middleware.rateLimitIP(r)
+	issued, err := s.store.StartRecoveryReset(address, s.recoveryDigest(req.Kind, to), p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source}, m)
 	if err != nil {
 		log.Print("recovery start: store error")
 	}
-	s.audit.Observe("auth.recovery_requested", "", "", "", "user", ip, r.UserAgent(), map[bool]string{true: "success", false: "denied"}[issued], map[string]any{"kind": req.Kind})
+	s.audit.Observe("auth.recovery_requested", "", "", "", "user", s.middleware.ClientIP(r), r.UserAgent(), map[bool]string{true: "success", false: "denied"}[issued], map[string]any{"kind": req.Kind})
 	if issued {
 		s.deliverRecoverySoon(r)
 	}

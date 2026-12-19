@@ -22,7 +22,9 @@ func TestConcurrentStepUpTOTPGuessesStayWithinLockout(t *testing.T) {
 	registerFixturePassword(t, f.srv, f.user.ID, f.pass)
 	secret := enrolTOTP(t, f)
 	current := testTOTPCode(t, secret)
-	const op, n = "POST /api/user/recovery-codes", 40
+	// n is the most starts the account-wide step_up_password bucket admits at once (#477),
+	// still twice the lockout.
+	const op, n = "POST /api/user/recovery-codes", stepUpPasswordBurst
 	type prepared struct{ ip, handle, ke3 string }
 	preps := make([]prepared, 0, n)
 	for i := range n {
