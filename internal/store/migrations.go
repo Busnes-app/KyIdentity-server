@@ -79,6 +79,8 @@ var migrations = []migration{
 	{version: 52, name: "scale_indexes_and_enrolled_factors", up: migrateScaleIndexes, pgUp: migrateScaleIndexesPostgres},
 	{version: 53, name: "storage_fence", up: migrateStorageFence, pgUp: migrateStorageFencePostgres},
 	{version: 54, name: "hosted_kydrive_refresh", up: migrateHostedKyDriveRefresh},
+	// 55 and 56 are taken by limiter_key_hashes and login_start_same_work (open PRs #478, #485).
+	{version: 57, name: "org_office_networks", up: migrateOfficeNetworks, pgUp: migrateOfficeNetworksPostgres},
 }
 
 const scaleIndexesSQL = `

@@ -87,6 +87,10 @@ type Session struct {
 	// SignIn, when set, is the sign-in's bookkeeping that commits with the session (on
 	// Postgres, one round trip with its other writes). Not persisted.
 	SignIn *SessionSignIn `json:"-"`
+	// Office, when set, records an office-network evidence row or last_seen_on with the
+	// session (office networks spec §2.2, §2.4). Skipped for a restricted or export-only
+	// session. Not persisted.
+	Office *OfficeSignIn `json:"-"`
 }
 
 // SessionSignIn clears the account's failed sign-ins from Source, as ClearFailedLogins,

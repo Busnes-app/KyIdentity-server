@@ -16,7 +16,7 @@ import (
 var (
 	orgOwnedTables = []string{"users", "directory_groups", "group_memberships", "account_sync_events", "audit_events",
 		"scim_user_links", "sync_delivery_attempts", "scim_connectors", "logout_deliveries", "sync_resource_state", "alerts",
-		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "keyring_transfer_ledger", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides"}
+		"suite_groups", "org_apps", "erase_notices", "org_storage", "keyrings", "keyring_wrappers", "keyring_app_keys", "keyring_transfers", "keyring_transfer_ledger", "termination_grants", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domains", "org_domain_overrides", "org_office_networks"}
 	derivedTables = map[string]string{
 		"sessions": "users", "login_failures": "users", "native_devices": "users", "device_pairing_tokens": "users",
 		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
@@ -40,12 +40,16 @@ var (
 		"recovery_contacts": "users", "recovery_proofs": "users", "recovery_outbox": "users",
 		// KyDrive seen-heads record: logs and devices per account, entries per log.
 		"seen_head_accounts": "users", "seen_head_logs": "users", "seen_head_entries": "seen_head_logs", "seen_head_devices": "users",
+		// Office networks: evidence and the interim request cascade with their range.
+		"org_office_network_evidence": "org_office_networks", "org_office_network_requests": "org_office_networks",
 	}
 	platformTables = []string{"schema_migrations", "leases", "installer_setup_resources", "paired_systems",
 		"device_signon_jtis", "oauth_clients", "launcher_icons", "applications", "system_settings", "app_registry",
 		"authorization_interactions", "app_roles", "enrollment_policies", "sync_reconcile_jobs", "rate_limits",
 		"push_relay_keys", "proxy_apps", "workstation_apps", "ad_connectors", "orgs", "platform_tokens", "platform_requests", "platform_events",
-		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins", "org_domain_feed", "proved_domains", "opaque_login_failures", "recovery_sends"}
+		"org_erasures", "erased_subjects", "client_region_origins", "reserved_name_policy", "pow_spent", "login_spray", "opaque_logins", "org_domain_feed", "proved_domains", "opaque_login_failures", "recovery_sends",
+		// Office deny list: platform reference data, refreshed at runtime.
+		"office_denylist", "office_denylist_sources"}
 )
 
 // testCatalogs is the SQLite catalog of a fresh database, and the Postgres one when the

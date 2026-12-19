@@ -50,6 +50,17 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 			return 0, err
 		}
 	}
+	// A restored office network must earn its verification again (office networks spec
+	// §1.1): verified ranges go back to pending with a fresh window and no evidence.
+	if _, err := tx.Exec(`UPDATE org_office_networks SET state='pending', verify_by=?, verified_at=NULL, verified_by=NULL WHERE state='verified'`, now.Add(OfficePendingLife)); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM org_office_network_evidence`); err != nil {
+		return 0, err
+	}
+	if _, err := nextOfficeRevisionTx(tx); err != nil {
+		return 0, err
+	}
 	ids, err := scanStrings(tx.Query(`SELECT id FROM orgs WHERE kind='customer' ORDER BY id`))
 	if err != nil {
 		return 0, err
