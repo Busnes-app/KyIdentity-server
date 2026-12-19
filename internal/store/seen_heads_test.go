@@ -281,16 +281,16 @@ func TestSeenHeadsResetAndRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := KeyringSession{UserID: f.user.ID, SessionID: session}
-	if err := f.org.SeenHeadsResetKey(p, KeyringGrant{Hash: "none", Operation: "reset"}, accountKey, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) {
+	if err := f.org.SeenHeadsResetKey(p, KeyringGrant{Hash: "none", Operation: "reset"}, accountKey, false, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) {
 		t.Fatalf("reset without step-up: %v", err)
 	}
 	// The new key must sign its own reset (proof the owner holds it); a failed proof
 	// changes nothing and leaves the grant unspent.
 	grant := keyringTestGrant(t, f.s, p, "reset")
-	if err := f.org.SeenHeadsResetKey(p, grant, accountKey, signedBy(thiefKey), nil); !errors.Is(err, ErrSeenHeadsKey) {
+	if err := f.org.SeenHeadsResetKey(p, grant, accountKey, false, signedBy(thiefKey), nil); !errors.Is(err, ErrSeenHeadsKey) {
 		t.Fatalf("reset without the new key's proof: %v", err)
 	}
-	if err := f.org.SeenHeadsResetKey(p, grant, accountKey, signedBy(accountKey), nil); err != nil {
+	if err := f.org.SeenHeadsResetKey(p, grant, accountKey, false, signedBy(accountKey), nil); err != nil {
 		t.Fatal(err)
 	}
 	// Council round 3: the record is never unpinned, and the thief's token died with the
@@ -538,16 +538,16 @@ func TestSeenHeadsHostedResetNeedsARealFactor(t *testing.T) {
 	}
 	for _, factor := range []string{"", "password", "recovery"} {
 		g := grant(factor, 0)
-		if err := o.SeenHeadsResetKey(p, g, accountKey, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) || !unspent(g) {
+		if err := o.SeenHeadsResetKey(p, g, accountKey, false, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) || !unspent(g) {
 			t.Fatalf("hosted reset with a %q grant: %v", factor, err)
 		}
 	}
 	stale := grant("totp", 6*time.Minute)
-	if err := o.SeenHeadsResetKey(p, stale, accountKey, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) {
+	if err := o.SeenHeadsResetKey(p, stale, accountKey, false, signedBy(accountKey), nil); !errors.Is(err, ErrKeyringStepUp) {
 		t.Fatalf("hosted reset with a stale grant: %v", err)
 	}
 	for _, factor := range []string{"totp", "push", "webauthn"} {
-		if err := o.SeenHeadsResetKey(p, grant(factor, 0), accountKey, signedBy(accountKey), nil); err != nil {
+		if err := o.SeenHeadsResetKey(p, grant(factor, 0), accountKey, false, signedBy(accountKey), nil); err != nil {
 			t.Fatalf("hosted reset with a %s grant: %v", factor, err)
 		}
 	}
@@ -568,7 +568,7 @@ func TestSeenHeadsResetRecoversAFullRecord(t *testing.T) {
 		t.Fatalf("append past the quota: %v", err)
 	}
 	p := keyringTestSession(t, f.s, f.user.ID)
-	if err := f.org.SeenHeadsResetKey(p, keyringTestGrant(t, f.s, p, "reset"), accountKey, signedBy(accountKey), nil); err != nil {
+	if err := f.org.SeenHeadsResetKey(p, keyringTestGrant(t, f.s, p, "reset"), accountKey, false, signedBy(accountKey), nil); err != nil {
 		t.Fatal(err)
 	}
 	f = f.withNewToken()
@@ -863,6 +863,48 @@ func TestSeenHeadsRepinAfterUnlinkKeepsTheCap(t *testing.T) {
 	var live int
 	if err := f.s.db.QueryRow(`SELECT count(pin_log) FROM seen_head_devices WHERE user_id=?`, f.user.ID).Scan(&live); err != nil || live != SeenHeadsMaxDevices {
 		t.Fatalf("%d live pins (%v)", live, err)
+	}
+}
+
+// Backup-stream spec §7.3 and §7.5: a reset compacts every log and keeps its row, so no log
+// index is reused, every log answers ErrSeenHeadsGap, and the read still carries the head and
+// the key (S1). Same-key resets work too: the record reset for KyDrive's evidence cap.
+func TestSeenHeadsResetCompactsEveryLog(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	f.appendN(0, 3, now)
+	f.appendN(1, 2, now)
+	if err := f.pin(dev(1), 1, 1, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	p := keyringTestSession(t, f.s, f.user.ID)
+	if err := f.org.SeenHeadsResetKey(p, keyringTestGrant(t, f.s, p, "reset"), accountKey, false, signedBy(accountKey), nil); err != nil {
+		t.Fatal(err)
+	}
+	f = f.withNewToken()
+	var rows, compacted int
+	var stored int64
+	if err := f.s.db.QueryRow(`SELECT count(*), COALESCE(SUM(CASE WHEN compacted THEN 1 ELSE 0 END),0), COALESCE(SUM(stored_bytes),0) FROM seen_head_logs WHERE user_id=?`, f.user.ID).
+		Scan(&rows, &compacted, &stored); err != nil || rows != 2 || compacted != 2 || stored != 0 || f.entries(0)+f.entries(1) != 0 {
+		t.Fatalf("after the reset: %d rows, %d compacted, %d bytes, %d entries (%v)", rows, compacted, stored, f.entries(0)+f.entries(1), err)
+	}
+	for _, log := range []int64{0, 1} {
+		page, err := f.org.SeenHeadsRead(f.caller(), log, 1, now)
+		if !errors.Is(err, ErrSeenHeadsGap) || page.Head == nil || page.Head.LogIndex != 1 || page.Head.Sequence != 2 || len(page.Entries) != 0 ||
+			page.RecordKey != (SeenKey{Fingerprint: digestHex(accountKey), Generation: 1, NewLogRequired: true}) {
+			t.Fatalf("log %d after the reset: %+v, %v", log, page, err)
+		}
+	}
+	if _, err := f.org.SeenHeadsRead(f.caller(), 2, 1, now); !errors.Is(err, ErrSeenHeadsNoLog) {
+		t.Fatalf("log 2: %v", err)
+	}
+	if _, _, err := f.appendOne(1, accountKey, nil, now); !errors.Is(err, ErrSeenHeadsPrecondition) {
+		t.Fatalf("append into a compacted log: %v", err)
+	}
+	f.appendN(2, 2, now)
+	if page, err := f.org.SeenHeadsRead(f.caller(), 2, 0, now); err != nil || len(page.Entries) != 2 || page.RecordKey.NewLogRequired {
+		t.Fatalf("the new log: %+v, %v", page, err)
 	}
 }
 
