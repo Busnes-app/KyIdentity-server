@@ -22,11 +22,18 @@ Code:
 
 | Variable | Meaning |
 |---|---|
-| `KYIDENTITY_ORG_OFFICE_NETWORKS` | `on` or `off` (default `off`). Multi-tenant only, shared by replicas. `off` is the kill switch: nothing new is accepted, sign-ins record nothing, and the lapse pass stops. Stored ranges are kept, and staff can still read, suspend and remove them, and change the limits. |
+| `KYIDENTITY_ORG_OFFICE_NETWORKS` | `on` or `off` (default `off`). Multi-tenant only, shared by replicas. `off` is the kill switch: every office route answers `404 not_found`, sign-ins record no evidence and no `last_seen_on`, and the lapse pass stops. Stored ranges are kept. The one exception is staff suspend and remove (below), which stay available so ranges stored while the switch was on can still be taken out of service. |
 | `KYIDENTITY_OFFICE_EDGE_CIDRS` | The cell's load-balancer and egress ranges, in `netallow` form. Multi-tenant only, shared. They are refused as office ranges, as is `TRUSTED_PROXY_CIDRS`. |
 
 The deny-list refresher runs whenever the install is multi-tenant, even with the switch
 off, so the list is current when the switch is turned on.
+
+With the switch off, only `POST /api/admin/office-networks/{id}/suspend` and
+`DELETE /api/admin/office-networks/{id}` answer (`officeGateExisting` in
+`internal/api/office_networks.go`), with the same staff checks as when it is on. They only
+act on a stored range; with no stored ranges both answer `404`. The list and report routes
+are off too, so staff take range IDs from the org's audit trail
+(`staff.office_network_requested`, `system.office_network_verified`).
 
 Turning the switch on after more than 30 days off lapses every verified range at the next
 lapse pass, because no sign-in recorded `last_seen_on` while it was off. Each holder then
@@ -65,6 +72,13 @@ There are twelve fetched sources (`officedeny.Sources`). For providers that publ
 (Azure, Hetzner, OVH, Scaleway), the source is RIPEstat's announced prefixes for their ASNs.
 Cloudflare adds AS13335 for WARP. iCloud Private Relay is coarsened to /24 and /48.
 
+Source URLs and RIPEstat ASNs are constants in `officedeny.Sources`; no request, setting or
+stored value can add or change one. A RIPEstat answer must be JSON with `status` `ok` (when
+present), `data.resource` equal to the ASN asked for, and at least one valid prefix.
+Anything else (an HTML page, an error status, another ASN's prefixes, an empty list) fails
+that source, which keeps its last good copy (`TestRIPEStatAnswersAreValidated`,
+`TestOfficeDenyRefreshRechecksRanges`).
+
 Each source is fetched over HTTPS only, with no redirects, a 32 MiB cap and a 60 s timeout.
 If any feed of a source fails, the whole source fails and keeps its last good copy and age.
 A source is replaced atomically, together with its `fetched_at`.
@@ -90,21 +104,28 @@ Background work runs on every replica:
 
 ## Interim staff path (spec §2.5)
 
-Every staff route below needs step-up and the customer org selected with `X-Ky-Org`. They
-are `orgRoute` class: in multi-tenant mode only staff reach them, and the step-up grant is
-bound to the selected org. Single-tenant installs answer 404. Each refusal is audited in the
-selected org's trail, with a reason.
+Every staff route below needs the customer org selected with `X-Ky-Org`, and every route
+that changes something needs step-up. They are `orgRoute` class: in multi-tenant mode the
+route table already refuses anyone outside the staff org with 403 before step-up is spent,
+and the step-up grant is bound to the selected org. Each handler checks again
+(`officeNetworks.staffOnly`): the caller must be an active administrator (`role='admin'`)
+of the staff org with administrator access, or the answer is `403` and a `denied` audit row
+with reason `not_staff`. A customer org's own accounts, including its account holder (a
+customer org cannot hold `role='admin'`), get 403 on every route here, whichever org they
+select (`TestOfficeStaffRoutesRefuseCustomerAdmins`). A staff administrator who selects
+the staff org instead of a customer org gets `400 customer_org_required`. Single-tenant
+installs answer 404. Each refusal is audited in the selected org's trail, with a reason.
 
 | Route | Who | Effect |
 |---|---|---|
-| `GET /api/admin/office-networks` | staff (no step-up) | The org's ranges, evidence progress, budget, the switch, and deny-list freshness. |
+| `GET /api/admin/office-networks` | staff administrator (no step-up) | The org's ranges, evidence progress, budget, the switch, and deny-list freshness. |
 | `POST /api/admin/office-networks` `{prefix,label,supportRef}` | a D14-eligible staff administrator | A pending range with a 14-day window: `staff.office_network_requested`. The holder is mailed to confirm it. |
 | `POST /api/admin/office-networks/{id}/approve` | a different D14-eligible staff administrator | `staff.office_network_approved`. The same administrator gets `409 second_approver_required`. |
-| `POST …/{id}/suspend` `{reason}` | staff | `staff.office_network_suspended`. The reason is a short code or ticket reference. |
-| `POST …/{id}/unsuspend` | staff | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). |
-| `DELETE …/{id}` | staff | Removes the range. The audit history stays. |
-| `PUT /api/admin/office-networks/limits` `{ceiling,maxRanges}` | staff | Sets the budget ceiling (at most 500) and the range count (at most 32). `null` clears an override. |
-| `GET /api/admin/office-networks/report` | staff, cross-org | Suspended, pending and lapsed ranges across orgs, and deny-list freshness. |
+| `POST …/{id}/suspend` `{reason}` | staff administrator; also with the switch off | `staff.office_network_suspended`. The reason is a short code or ticket reference. |
+| `POST …/{id}/unsuspend` | staff administrator | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). |
+| `DELETE …/{id}` | staff administrator; also with the switch off | Removes the range. The audit history stays. |
+| `PUT /api/admin/office-networks/limits` `{ceiling,maxRanges}` | staff administrator | Sets the budget ceiling (at most 500) and the range count (at most 32). `null` clears an override. |
+| `GET /api/admin/office-networks/report` | staff administrator, cross-org (no step-up) | Suspended, pending and lapsed ranges across orgs, and deny-list freshness. |
 
 D14 eligibility means an administrator role and a self-enrolled passkey the administrator
 has signed in with, both at least 72 hours old. The requester must meet it as well as the
@@ -140,7 +161,12 @@ or `webauthn`). It is written in the session's transaction, and restricted or ex
 sessions record nothing. A password-only sign-in, a sign-in from outside, or one by another
 org's member adds nothing.
 
-Only active members count. A range verifies once all of these hold:
+One definition of a member is used both when evidence is recorded and when it is counted
+(`officeMemberSQL` in `internal/store/office_networks.go`): an account of the range's org
+with `status='active'`, not pending, `role='user'`, and no end date that has passed. A
+disabled, pending, ended or other-org account records nothing and moves no `last_seen_on`,
+and an account that stops being a member drops out of both counts
+(`TestOfficeEvidenceOnlyFromMembers`). A range verifies once all of these hold:
 
 - the attestation;
 - a confirmation (for a lapsed range, one newer than the lapse);
@@ -173,6 +199,17 @@ Holders are mailed about lapses and expiries, best effort.
 A whole-install restore puts verified ranges back to pending with a fresh window, and drops
 their evidence. Erasing an org deletes its ranges.
 
+## Audit and addresses
+
+Office rows follow the hosted audit policy (root `AGENTS.md`, no raw IP addresses): an
+office audit row stores `""` as its address on success, and on a refusal or failure the
+rotating `iphash` token (`iph_<16 hex>`, 24-hour key, never persisted), through
+`audit.Prepare` and `audit.Observe`. Ranges are customer-declared network prefixes, not
+client addresses, and are stored as given. Evidence rows hold an account ID and a UTC day,
+never an address. Rate-limit buckets on these routes use the same keys as every other
+limiter (`rateLimitIP`). `TestOfficeAuditCarriesNoRawAddress` checks the audit rows, and
+the API fixture scans every table for the test clients' addresses.
+
 ## Tests
 
 - `internal/officedeny/officedeny_test.go`
@@ -185,4 +222,7 @@ their evidence. Erasing an org deletes its ranges.
   - `TestOfficeStaffManagementOverHTTP`
   - `TestOfficeLapsePassExpires`
   - `TestOfficeNetworksSingleTenant404`
+  - `TestOfficeStaffRoutesRefuseCustomerAdmins`
+  - `TestOfficeSwitchOffSurface`
+  - `TestOfficeAuditCarriesNoRawAddress`
 - `internal/config/office_networks_test.go`

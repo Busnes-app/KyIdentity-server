@@ -414,7 +414,8 @@ it: EU numbers are processed in US1 and live delivery remains unproven. `aws` is
 ### Office networks (hosted)
 
 `KYIDENTITY_ORG_OFFICE_NETWORKS` (`on` or `off`, default `off`) turns on customer office
-networks; `off` is the kill switch. `KYIDENTITY_OFFICE_EDGE_CIDRS` lists the cell's
+networks; `off` is the kill switch: every office route answers 404 and sign-ins record
+nothing, except that staff can still suspend or remove ranges stored while it was on. `KYIDENTITY_OFFICE_EDGE_CIDRS` lists the cell's
 load-balancer and egress ranges, which can never be declared as an office range (nor can
 `TRUSTED_PROXY_CIDRS`). Both are multi-tenant only and shared by every replica. Replicas
 fetch the deny-list sources over HTTPS once a day, so allow egress to the hosts in
