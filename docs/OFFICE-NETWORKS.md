@@ -1,0 +1,188 @@
+# Customer office networks
+
+Hosted (multi-tenant) only. A Business organisation can register the public address ranges
+of its offices. Once a range is verified, sign-ins from it will get a larger shared
+allowance, so many people behind one office address are not slowed down together. The
+design, threat model and owner decisions are in
+[the spec](superpowers/specs/2026-12-19-org-office-networks-design.md).
+
+This document covers what is built so far: the data, the deny list, the interim staff path
+(spec §2.5), verification and the lifecycle. **No rate limit changes yet.** Matching against
+the limiter, budgets and the per-source guard come in the next part.
+
+Code:
+
+- `internal/officedeny`: range parsing, the deny-list sources, the fetcher and the vendored
+  snapshot;
+- `internal/store/office_networks.go` and `office_denylist.go`: schema version 57, the
+  lifecycle and the deny-list store;
+- `internal/api/office_networks.go`: routes, background work and the sign-in hook.
+
+## Switch and configuration
+
+| Variable | Meaning |
+|---|---|
+| `KYIDENTITY_ORG_OFFICE_NETWORKS` | `on` or `off` (default `off`). Multi-tenant only, shared by replicas. `off` is the kill switch: nothing new is accepted, sign-ins record nothing, and the lapse pass stops. Stored ranges are kept, and staff can still read, suspend and remove them, and change the limits. |
+| `KYIDENTITY_OFFICE_EDGE_CIDRS` | The cell's load-balancer and egress ranges, in `netallow` form. Multi-tenant only, shared. They are refused as office ranges, as is `TRUSTED_PROXY_CIDRS`. |
+
+The deny-list refresher runs whenever the install is multi-tenant, even with the switch
+off, so the list is current when the switch is turned on.
+
+Turning the switch on after more than 30 days off lapses every verified range at the next
+lapse pass, because no sign-in recorded `last_seen_on` while it was off. Each holder then
+confirms again from inside the office.
+
+## Ranges
+
+A range is an IPv4 prefix from /24 to /32, or an IPv6 prefix from /48 to /64. It is parsed
+by `netallow` and then `officedeny.ParseRange`. The refusal reasons are `too_broad`,
+`too_narrow` and `invalid`.
+
+A range is refused when it overlaps:
+
+- **`not_public`:** IANA special-purpose ranges, RFC 1918, CGNAT, NAT64, 6to4, Teredo, or
+  IPv6 outside 2000::/3;
+- **`cloud`:** AWS, Google Cloud, Azure, Oracle, DigitalOcean, Linode, Hetzner, OVH,
+  Scaleway, or Cloudflare including WARP;
+- **`relay`:** iCloud Private Relay egress or Tor exits;
+- **`proxy`:** this install's edge;
+- **`unavailable`:** another org's pending or verified range. The answer never names that
+  org. It also raises the `office_network_contested` platform alert;
+- **`duplicate`:** one of the org's own ranges.
+
+An org may hold 8 ranges (staff may raise this to 32), at most 4 of them pending.
+
+States are `pending`, `verified`, `lapsed` and `suspended`. Only `verified` will ever
+match a limit.
+
+No address is stored. Sign-in matching happens in memory. Audit rows carry the range ID,
+family and prefix length, never the prefix. Staff responses and the cross-org report do
+show prefixes, to operators only.
+
+## Deny list
+
+There are twelve fetched sources (`officedeny.Sources`). For providers that publish no feed
+(Azure, Hetzner, OVH, Scaleway), the source is RIPEstat's announced prefixes for their ASNs.
+Cloudflare adds AS13335 for WARP. iCloud Private Relay is coarsened to /24 and /48.
+
+Each source is fetched over HTTPS only, with no redirects, a 32 MiB cap and a 60 s timeout.
+If any feed of a source fails, the whole source fails and keeps its last good copy and age.
+A source is replaced atomically, together with its `fetched_at`.
+
+`scripts/refresh-office-denylist` regenerates the vendored snapshot
+(`internal/officedeny/snapshot/*.txt`). Each file records its own fetch time and digest. The
+snapshot fills only sources the table does not hold yet. It keeps its own age, so it never
+counts as fresh.
+
+| When | Rule |
+|---|---|
+| Declaring or verifying | Every source must be at most 24 h old. Otherwise a refresh starts and the request waits up to 15 s for it. If it is still stale: `503 deny_list_unavailable`. |
+| Matching a verified range (next part) | Uses the last good list, whatever its age. A failed fetch never removes data. |
+| Each refresh | Re-checks every stored range. A range the list now covers becomes `suspended` (`denylisted`): `system.office_network_denylisted` is written, with the category, and the holder is mailed. |
+| A source older than 3 days | Writes `system.office_denylist_stale` once a day: the `office_denylist_stale` platform alert, mailed to every staff administrator. |
+
+Background work runs on every replica:
+
+- a 15 s poll reloads the list or the index when the stored digests, fetch times or the
+  `office_networks_revision` setting change;
+- every 15 minutes, sources older than 20 h are refetched under the
+  `office-denylist-refresh` lease.
+
+## Interim staff path (spec §2.5)
+
+Every staff route below needs step-up and the customer org selected with `X-Ky-Org`. They
+are `orgRoute` class: in multi-tenant mode only staff reach them, and the step-up grant is
+bound to the selected org. Single-tenant installs answer 404. Each refusal is audited in the
+selected org's trail, with a reason.
+
+| Route | Who | Effect |
+|---|---|---|
+| `GET /api/admin/office-networks` | staff (no step-up) | The org's ranges, evidence progress, budget, the switch, and deny-list freshness. |
+| `POST /api/admin/office-networks` `{prefix,label,supportRef}` | a D14-eligible staff administrator | A pending range with a 14-day window: `staff.office_network_requested`. The holder is mailed to confirm it. |
+| `POST /api/admin/office-networks/{id}/approve` | a different D14-eligible staff administrator | `staff.office_network_approved`. The same administrator gets `409 second_approver_required`. |
+| `POST …/{id}/suspend` `{reason}` | staff | `staff.office_network_suspended`. The reason is a short code or ticket reference. |
+| `POST …/{id}/unsuspend` | staff | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). |
+| `DELETE …/{id}` | staff | Removes the range. The audit history stays. |
+| `PUT /api/admin/office-networks/limits` `{ceiling,maxRanges}` | staff | Sets the budget ceiling (at most 500) and the range count (at most 32). `null` clears an override. |
+| `GET /api/admin/office-networks/report` | staff, cross-org | Suspended, pending and lapsed ranges across orgs, and deny-list freshness. |
+
+D14 eligibility means an administrator role and a self-enrolled passkey the administrator
+has signed in with, both at least 72 hours old. The requester must meet it as well as the
+approver.
+
+The org must be an active Business customer org. Its account holder must be active and not
+pending, and must hold a second factor. Otherwise: `409 not_eligible`.
+
+## Holder confirmation
+
+`GET /api/user/office-networks` shows the account holder the org's ranges, without any
+staff identity. Every other account gets 404.
+
+`POST /api/user/office-networks/{id}/confirm` `{"attest":true}` must be sent from an
+address inside the range. It needs a step-up grant for exactly that operation, and the
+grant must have proved a real second factor (`totp`, `push` or `webauthn`). The grant is
+spent in the same transaction as the attestation and confirmation. That transaction also
+records the holder's evidence for today and writes `org.office_network_holder_confirmed`.
+
+Three cases give the same answer, `409 not_inside_network`:
+
+- the range does not exist;
+- it belongs to another org;
+- the caller is outside it or is not the holder.
+
+The route is rate limited (`office_confirm`).
+
+## Evidence and verification
+
+A sign-in from inside a pending or lapsed range of the user's own org adds one evidence row
+for that user and UTC day. It must be a sign-in after a real second factor (`totp`, `push`
+or `webauthn`). It is written in the session's transaction, and restricted or export-only
+sessions record nothing. A password-only sign-in, a sign-in from outside, or one by another
+org's member adds nothing.
+
+Only active members count. A range verifies once all of these hold:
+
+- the attestation;
+- a confirmation (for a lapsed range, one newer than the lapse);
+- both staff approvals and the holder's confirmation (interim ranges);
+- evidence from min(3, members) members on 2 different days (a lapsed range needs this only
+  after 30 days lapsed);
+- a fresh deny list;
+- no overlap.
+
+Verification is tried after an approval, a confirmation, a sign-in that added evidence
+(with no deny-list refresh on the sign-in path), and on each lapse pass. It writes
+`system.office_network_verified`, plus `system.office_network_activated` for an interim
+range. It deletes the evidence and mails the holder.
+
+A sign-in from inside a verified range sets its `last_seen_on`, at most once a day per
+replica.
+
+## Lifecycle
+
+The lapse pass runs hourly under the `office-networks-lapse` lease, while the switch is on:
+
+| Condition | Result | Audit |
+|---|---|---|
+| Pending past its 14-day window | deleted | `system.office_network_expired` |
+| Verified and not seen for 30 days | lapsed | `system.office_network_lapsed` |
+| Lapsed for 90 days | deleted | `system.office_network_deleted` |
+
+Holders are mailed about lapses and expiries, best effort.
+
+A whole-install restore puts verified ranges back to pending with a fresh window, and drops
+their evidence. Erasing an org deletes its ranges.
+
+## Tests
+
+- `internal/officedeny/officedeny_test.go`
+- `internal/store/office_networks_test.go` (`TestOffice*`)
+- `internal/api/office_networks_test.go`:
+  - `TestOfficeInterimPathOverHTTP`
+  - `TestOfficeDeclarationRefusalsOverHTTP`
+  - `TestOfficeStaleListBlocksDeclarations`
+  - `TestOfficeDenyRefreshRechecksRanges`
+  - `TestOfficeStaffManagementOverHTTP`
+  - `TestOfficeLapsePassExpires`
+  - `TestOfficeNetworksSingleTenant404`
+- `internal/config/office_networks_test.go`
