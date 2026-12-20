@@ -830,3 +830,31 @@ func TestPeekRateMatchesAllowRateWithoutSpending(t *testing.T) {
 		t.Fatal("a refilled bucket reads as spent")
 	}
 }
+
+// LeaseHeld reads the lease on the database's clock: held while live, free once given back
+// or expired.
+func TestLeaseHeld(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	if held, err := s.LeaseHeld("job"); err != nil || held {
+		t.Fatalf("no row: held=%v %v", held, err)
+	}
+	release, ok, err := s.AcquireLease("job", time.Minute)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if held, err := s.LeaseHeld("job"); err != nil || !held {
+		t.Fatalf("live: held=%v %v", held, err)
+	}
+	release()
+	if held, err := s.LeaseHeld("job"); err != nil || held {
+		t.Fatalf("given back: held=%v %v", held, err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO leases(name, token, until_ms) VALUES('job','someone',` + s.leaseNow() + `-1)`); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := s.LeaseHeld("job"); err != nil || held {
+		t.Fatalf("expired: held=%v %v", held, err)
+	}
+}

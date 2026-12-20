@@ -105,7 +105,11 @@ func (p *PlatformStore) FindOrgs(q string) ([]StaffOrgRow, error) {
 
 // RecordStaffRead writes a staff read (staff.read) in this org's log, whatever the
 // target: the org is the one staff selected.
-func (o *OrgStore) RecordStaffRead(e *AuditEvent) error {
+func (o *OrgStore) RecordStaffRead(e *AuditEvent) error { return o.RecordAudit(e) }
+
+// RecordAudit writes one audit row in this org's log with no mutation beside it: a
+// refusal on an org-scoped route staff selected.
+func (o *OrgStore) RecordAudit(e *AuditEvent) error {
 	if e.ID == "" {
 		e.ID = uuid.NewString()
 	}

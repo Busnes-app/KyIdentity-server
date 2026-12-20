@@ -155,6 +155,7 @@ const (
 	LockAlerts
 	LockLogoutDelivery
 	LockRecoveryDelivery
+	LockOfficeNetworks
 	lockCallerCount
 )
 
@@ -182,6 +183,8 @@ func (c LockCaller) String() string {
 		return "logout_delivery"
 	case LockRecoveryDelivery:
 		return "recovery_delivery"
+	case LockOfficeNetworks:
+		return "office_networks"
 	default:
 		return "other"
 	}

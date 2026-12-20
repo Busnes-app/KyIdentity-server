@@ -24,6 +24,7 @@ The links below open repository documents and need network access.
 - [Audit and alerts](https://github.com/Busnes-app/KyIdentity-server/blob/master/docs/AUDIT-AND-ALERTS.md)
 - [Integrations](https://github.com/Busnes-app/KyIdentity-server/blob/master/docs/INTEGRATIONS.md)
 - [Suite directory](https://github.com/Busnes-app/KyIdentity-server/blob/master/docs/SUITE-DIRECTORY.md)
+- [Office networks](https://github.com/Busnes-app/KyIdentity-server/blob/master/docs/OFFICE-NETWORKS.md): hosted customer office ranges, the deny list and the interim staff path
 - [Proof of work](https://github.com/Busnes-app/KyIdentity-server/blob/master/docs/PROOF-OF-WORK.md): the sign-in check, its client protocol, settings and metrics
 - [Refresh tokens and re-authentication](https://github.com/Busnes-app/KyIdentity-server/blob/master/docs/refresh-tokens-and-reauth.md)
 - [Keyring contract](https://github.com/Busnes-app/KyIdentity-server/blob/master/docs/KEYRING.md)

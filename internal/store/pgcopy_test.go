@@ -204,6 +204,12 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO seen_head_entries (user_id,log_index,seq,previous,record,sealed,receipt) VALUES(?,0,1,'','copy-record','c2VhbGVk','c2ln')`, []any{userID}},
 		{`INSERT INTO seen_head_accounts (user_id,record_key,key_generation,new_log_required) VALUES(?,'a2V5',0,FALSE)`, []any{userID}},
 		{`INSERT INTO seen_head_devices (user_id,device,counter,pin_log,pin_seq,changed_ms) VALUES(?,'copy-device',1,0,1,1700000000000)`, []any{userID}},
+		{`INSERT INTO org_office_networks (id,org_id,prefix,family,bits,label,state,origin,created_by,attested_by,attested_at,confirmed_by,confirmed_at,created_at,verify_by,last_seen_on,revision)
+ VALUES('copy-office',?,'81.2.69.0/24',4,24,'HQ','pending','staff_interim','staff-1',?,?,?,?,?,?,'2026-12-19',3)`, []any{DefaultOrgID, userID, time.Unix(1700000000, 0).UTC(), userID, time.Unix(1700000001, 0).UTC(), time.Unix(1700000000, 0).UTC(), time.Unix(1701000000, 0).UTC()}},
+		{`INSERT INTO org_office_network_evidence (network_id,user_id,day) VALUES('copy-office',?,'2026-12-19')`, []any{userID}},
+		{`INSERT INTO org_office_network_requests (network_id,support_ref,requested_by,staff_actor,staff_approver,holder_confirmed_at) VALUES('copy-office','TICKET-1',?,'staff-1','staff-2',?)`, []any{userID, time.Unix(1700000001, 0).UTC()}},
+		{`INSERT INTO office_denylist (source,prefix) VALUES('aws','52.95.110.0/24')`, nil},
+		{`INSERT INTO office_denylist_sources (source,fetched_at,digest) VALUES('aws',?,'copy-digest')`, []any{time.Unix(1700000000, 0).UTC()}},
 		{`INSERT INTO recovery_outbox (id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES('copy-message','email',?,'dest-digest',FALSE,'sealed-message',?,?)`, []any{userID, time.Now().Add(time.Hour).Unix(), time.Now().Unix()}},
 	} {
 		if _, err := s.db.Exec(q.sql, q.args...); err != nil {

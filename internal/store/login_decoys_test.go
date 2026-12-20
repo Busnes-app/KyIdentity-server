@@ -221,8 +221,12 @@ func upgradeLoginStartWork(t *testing.T, saved []migration, cut int) {
 			before = append(before, m)
 		}
 	}
-	if saved[len(saved)-1].version != 56 || len(before) == len(saved) {
-		t.Fatal("expected migration 56 last in migrations")
+	has56 := false
+	for _, m := range saved {
+		has56 = has56 || m.version == 56
+	}
+	if !has56 || len(before) == len(saved) {
+		t.Fatal("expected migration 56 in migrations, with later steps to run")
 	}
 	migrations = before
 	path := filepath.Join(t.TempDir(), "login-start-upgrade.db")

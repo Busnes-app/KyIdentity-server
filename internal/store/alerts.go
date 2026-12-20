@@ -310,7 +310,7 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 				org = sql.NullString{}
 			}
 			recipients := settings.Recipients
-			if spec.rule == "mfa_reset_approved" {
+			if spec.rule == "mfa_reset_approved" || spec.rule == "office_network_contested" || spec.rule == "office_denylist_stale" {
 				// Platform alert to all staff administrators, whatever the configured list says.
 				org = sql.NullString{}
 				if recipients, err = staffAdminsTx(tx); err != nil {
@@ -411,6 +411,20 @@ func (s *Store) classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, no
 		if success {
 			return alertSpec{"recovery_use", e.target, "warning", "Recovery used for " + user(), actor() + " reset the second factor of " + user() + ".", 1}, nil
 		}
+	case "staff.office_network_requested":
+		// An overlap with another org's range was refused (office networks spec §5.2): a
+		// platform alert keyed by the org that asked, naming neither range.
+		if !success && e.detail("reason") == "unavailable" {
+			org := alertText(e.org.String)
+			if org == "" {
+				org = "unknown-org"
+			}
+			return alertSpec{"office_network_contested", org, "warning", "Office network overlap refused in " + org,
+				actor() + " asked for an office range in organisation " + org + " that overlaps another organisation's range.", 1}, nil
+		}
+	case "system.office_denylist_stale":
+		return alertSpec{"office_denylist_stale", "install", "warning", "Office network deny list is stale",
+			"At least one office network deny-list source has not refreshed for more than 3 days. Verified ranges keep matching against the last good copy; new ranges are refused until it refreshes.", 1}, nil
 	case "auth.password_reset":
 		if success {
 			return alertSpec{"recovery_use", e.target, "warning", "Recovery used for " + user(), "A password reset link was redeemed for " + user() + ".", 1}, nil

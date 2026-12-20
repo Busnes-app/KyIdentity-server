@@ -1346,6 +1346,11 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 	if sess.Enrollment, err = enrollmentStatus(tx.QueryRow(enrollmentStatusSQL, id, id, sess.UserID)); err != nil {
 		return err
 	}
+	if sess.Office != nil && !sess.Enrollment.Restricted && !sess.Enrollment.ExportOnly {
+		if err := recordOfficeSignInTx(tx, sess.UserID, sess.Office, now); err != nil {
+			return err
+		}
+	}
 	if sess.Enrollment.ExportOnly {
 		if capAt := now.Add(ExportOnlySessionTTL); capAt.Before(sess.ExpiresAt) {
 			if _, err := tx.Exec(`UPDATE sessions SET expires_at=? WHERE id=?`, capAt, id); err != nil {

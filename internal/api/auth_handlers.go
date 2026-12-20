@@ -35,6 +35,7 @@ type AuthHandler struct {
 	secureCookies  bool
 	multiTenant    bool
 	legacy         *legacyUpgrades // the legacy upgrade window; nil in handler-only tests
+	office         *officeNetworks // nil in handler-only tests
 	orgStepUpScope func(operation string) routeScope
 	decoyKey       []byte // per process, never stored (decoyID)
 	// later runs work after the answer (afterAnswer); tests replace it to hold that work.
@@ -571,6 +572,8 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 	// sign-in's audit row commits with the session.
 	success := h.audit.Prepare("auth.login_success", user.ID, user.Username, user.ID, "user", ip, ua, "success", nil)
 	sess.SignIn = &store.SessionSignIn{Source: h.middleware.rateLimitIP(r), Audit: success.Row}
+	// Office-network evidence or last_seen_on, matched in memory, written with the session.
+	sess.Office = h.office.signIn(r, user, evidence)
 
 	restartAuthorization := false
 	err = h.store.CreateSessionForInteraction(sess, interactionHash, h.middleware.authorizationBrowserHash(r))
@@ -603,6 +606,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		h.legacyUpgraded(r, user)
 	}
 	success.Committed()
+	h.office.signedIn(user, sess)
 
 	enrollment := sess.Enrollment
 	http.SetCookie(w, &http.Cookie{

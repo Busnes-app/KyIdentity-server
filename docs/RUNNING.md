@@ -263,7 +263,8 @@ Shared: `KYIDENTITY_ISSUER_URL`, the secret and encryption keys, the RSA signing
 `KYIDENTITY_ATTESTATION_STATUS_URL`, the content of `KYIDENTITY_ATTESTATION_EXTRA_ROOTS`,
 `KYIDENTITY_KYAUTH_CERT_SHA256`, `KYIDENTITY_APPATTEST_APP_IDS` and `_ALLOW_DEVELOPMENT`,
 `KYIDENTITY_TENANCY`, `KYIDENTITY_POW`, `KYIDENTITY_POW_BASE`, `KYIDENTITY_POW_CEILING`, `KYIDENTITY_POW_BUSY`, `KYIDENTITY_POW_SPRAY`, `KYIDENTITY_LEGACY_PASSWORDS` and `KYIDENTITY_LEGACY_PASSWORD_UNTIL`. With `KYIDENTITY_TENANCY=multi` also `TRUSTED_PROXY_CIDRS` (in any
-order), `KYIDENTITY_FORWARDED_HEADER` and `KYIDENTITY_PLATFORM_EVENTS_URL`.
+order), `KYIDENTITY_FORWARDED_HEADER`, `KYIDENTITY_PLATFORM_EVENTS_URL`,
+`KYIDENTITY_ORG_OFFICE_NETWORKS` and `KYIDENTITY_OFFICE_EDGE_CIDRS`.
 
 Per host, free to differ: port and listen host, data directory and SQLite path, the
 database URL (host lists may differ), key file paths, `TRUSTED_PROXY_CIDRS` and
@@ -409,6 +410,19 @@ listener (`orgs:read`). The sink is refused in the hosted build and for any issu
 fallback. Every replica must agree on the loaded service, credentials and country policy.
 Read [Verify recovery configuration and qualification](VERIFY-RECOVERY.md) before enabling
 it: EU numbers are processed in US1 and live delivery remains unproven. `aws` is refused.
+
+### Office networks (hosted)
+
+`KYIDENTITY_ORG_OFFICE_NETWORKS` (`on` or `off`, default `off`) turns on customer office
+networks; `off` is the kill switch: every office route answers 404 and sign-ins record
+nothing, except that staff can still suspend or remove ranges stored while it was on. `KYIDENTITY_OFFICE_EDGE_CIDRS` lists the cell's
+load-balancer and egress ranges, which can never be declared as an office range (nor can
+`TRUSTED_PROXY_CIDRS`). Both are multi-tenant only and shared by every replica. Replicas
+fetch the deny-list sources over HTTPS at start and then daily, so allow egress to the hosts
+in `internal/officedeny/sources.go`. No deny data ships with the server: until the first
+fetch of every source succeeds, staff cannot approve office ranges and holders cannot
+confirm them (`503 deny_list_unavailable`). The rules, routes and audit rows are in
+[OFFICE-NETWORKS.md](OFFICE-NETWORKS.md).
 
 ### The shared database
 
