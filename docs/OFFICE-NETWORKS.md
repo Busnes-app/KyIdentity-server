@@ -105,6 +105,14 @@ Background work runs on every replica:
   than 20 h, under the `office-denylist-refresh` lease. A source that fails keeps its last
   good copy and age.
 
+A request that finds the list stale or incomplete starts at most one refresh per replica.
+If another replica holds the `office-denylist-refresh` lease, this one waits for its
+result, re-reading the list and the lease (on the database's clock) every second. Once the
+lease is free and the list is still stale or incomplete (the other refresh failed, or that
+replica died and the lease expired), it tries its own refresh at once instead of waiting out
+the lease's 10 minutes. Its own attempt ends the wait whatever the result, so the next
+request after a feed recovers refreshes again (`TestOfficeDenyRefreshRetriesAfterAFailedPeer`).
+
 Verified ranges are never switched off because the list is missing or stale. They keep
 their state, and only a successful refresh that covers a range suspends it.
 
@@ -284,6 +292,7 @@ the API fixture scans every table for the test clients' addresses.
   - `TestOfficeStaleListBlocksDeclarations`
   - `TestOfficeNoDenyListYetFailsClosed`
   - `TestOfficeDenyRefreshRechecksRanges`
+  - `TestOfficeDenyRefreshRetriesAfterAFailedPeer`
   - `TestOfficeStaffManagementOverHTTP`
   - `TestOfficeLapsePassExpires`
   - `TestOfficeLapsePassAuditsARefusalOnce`

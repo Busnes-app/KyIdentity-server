@@ -562,6 +562,76 @@ func officeFeedSources(base string) []officedeny.Source {
 	return out
 }
 
+// A replica waiting on another's refresh does not wait out the lease when that refresh
+// fails: once the peer gives the lease back with the list still incomplete, this replica
+// tries its own refresh at once and ends its single flight, and the next request, after the
+// feeds are back, gets a complete list.
+func TestOfficeDenyRefreshRetriesAfterAFailedPeer(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	var up atomic.Bool
+	var hits atomic.Int64
+	feeds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if !up.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(officeTestSources[strings.TrimPrefix(r.URL.Path, "/")] + "\n"))
+	}))
+	defer feeds.Close()
+	f.srv.office.fetcher.AllowHTTP = true
+	f.srv.office.sources = officeFeedSources(feeds.URL)
+	f.srv.office.refreshWait = 5 * time.Second
+	f.raw(t, `DELETE FROM office_denylist`)
+	f.raw(t, `DELETE FROM office_denylist_sources`)
+	if err := f.srv.office.reloadDeny(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The peer holds the lease, so this replica waits.
+	release, ok, err := f.db.AcquireLease(officeRefreshLease, officeRefreshLeaseTTL)
+	if err != nil || !ok {
+		t.Fatalf("peer lease: %v %v", ok, err)
+	}
+	done := f.srv.office.refreshAsync()
+	time.Sleep(3 * officePeerPollEvery)
+	select {
+	case <-done:
+		t.Fatal("stopped waiting while the peer still held the lease")
+	default:
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("fetched %d feeds while the peer held the lease", n)
+	}
+	// The peer's refresh fails (it stored nothing) and it gives the lease back.
+	release()
+	select {
+	case <-done:
+	case <-time.After(10 * officePeerPollEvery):
+		t.Fatal("still waiting on a peer that gave the lease back")
+	}
+	if hits.Load() == 0 {
+		t.Fatal("did not try its own refresh after the peer gave up")
+	}
+	f.srv.office.refreshMu.Lock()
+	stuck := f.srv.office.refreshing != nil
+	f.srv.office.refreshMu.Unlock()
+	if stuck {
+		t.Fatal("the single flight is still set after its own attempt")
+	}
+	// The feeds recover: the next request refreshes here and finds the list complete.
+	up.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !f.srv.office.completeDeny(ctx) {
+		t.Fatal("the list is still incomplete after the feeds recovered")
+	}
+	if f.srv.office.ensureFresh(ctx) == nil {
+		t.Fatal("the list is not fresh after the feeds recovered")
+	}
+}
+
 // A refresh stores what each feed answered, keeps the last good copy of a failing one, and
 // suspends a stored range the new list covers; a stale source writes the daily stale row.
 func TestOfficeDenyRefreshRechecksRanges(t *testing.T) {

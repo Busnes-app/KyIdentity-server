@@ -309,28 +309,57 @@ func (o *officeNetworks) refreshAsync() <-chan struct{} {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), officeRefreshLeaseTTL)
 		defer cancel()
-		err := o.refreshDeny(ctx, officeDenyRefreshAfter)
-		if errors.Is(err, errOfficeRefreshBusy) {
-			// Another replica holds the lease: wait for its result to land.
-			o.waitForPeer(ctx)
-			return
-		}
-		if err != nil {
-			log.Printf("office networks: %v", err)
+		for {
+			err := o.refreshDeny(ctx, officeDenyRefreshAfter)
+			if !errors.Is(err, errOfficeRefreshBusy) {
+				// This replica's own attempt ran: done, whatever its result, so the next
+				// request that finds the list stale or incomplete starts another.
+				if err != nil {
+					log.Printf("office networks: %v", err)
+				}
+				return
+			}
+			// Another replica holds the lease: wait for its result, and try again here
+			// once the lease is free and the list is still not good (its refresh failed,
+			// or it died and the lease expired).
+			if !o.waitForPeer(ctx) {
+				return
+			}
 		}
 	}()
 	return done
 }
 
-func (o *officeNetworks) waitForPeer(ctx context.Context) {
-	t := time.NewTicker(time.Second)
+// officePeerPollEvery is how often a replica waiting on another's refresh re-reads the list
+// and the refresh lease.
+const officePeerPollEvery = time.Second
+
+// waitForPeer waits while another replica refreshes. It returns false once the list is fresh
+// and complete (the peer's result landed) or ctx ends, and true as soon as the refresh lease
+// is free, by the database's clock, while the list is still stale or incomplete: the caller
+// then tries its own refresh instead of waiting out ctx on a refresh that already failed.
+func (o *officeNetworks) waitForPeer(ctx context.Context) (retry bool) {
+	t := time.NewTicker(officePeerPollEvery)
 	defer t.Stop()
-	for o.freshCheck() == nil {
+	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-t.C:
-			o.poll()
+		}
+		o.poll()
+		if o.freshCheck() != nil {
+			if d := o.deny.Load(); d != nil && len(d.set.Missing()) == 0 {
+				return false
+			}
+		}
+		held, err := o.store.LeaseHeld(officeRefreshLease)
+		if err != nil {
+			log.Printf("office networks: reading the refresh lease: %v", err)
+			continue
+		}
+		if !held {
+			return true
 		}
 	}
 }

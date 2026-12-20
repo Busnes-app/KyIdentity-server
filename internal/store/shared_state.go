@@ -66,6 +66,14 @@ func (s *Store) takeLease(ctx context.Context, name, token string, ttl time.Dura
 	return n == 1, err
 }
 
+// LeaseHeld reports whether someone holds the named lease now, by the database's clock: an
+// expired row is free. A waiter uses it to stop waiting on a holder that gave up or died.
+func (s *Store) LeaseHeld(name string) (bool, error) {
+	var held bool
+	err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM leases WHERE name=? AND until_ms>`+s.leaseNow()+`)`, name).Scan(&held)
+	return held, err
+}
+
 // leaseDropTimeout bounds giving a lease back. A database that does not answer keeps the
 // row until it expires, which is what a holder that died does too.
 const leaseDropTimeout = 5 * time.Second
