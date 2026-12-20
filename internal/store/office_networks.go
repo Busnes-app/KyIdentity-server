@@ -1191,13 +1191,18 @@ func (s *Store) OfficeIndexRanges() ([]OfficeIndexRange, int64, error) {
 }
 
 // OfficeLapseCandidates lists the ranges a lifecycle pass may change at now: pending past
-// verify_by, verified unseen for OfficeLapseAfter, lapsed for OfficeLapseDelete. Each is
-// then re-checked in its own org writer (ApplyOfficeLapse).
+// verify_by, verified unseen for OfficeLapseAfter of service time, lapsed for
+// OfficeLapseDelete of service time (office_service.go: time with the switch off does not
+// count). Each is then re-checked in its own org writer (ApplyOfficeLapse).
 func (s *Store) OfficeLapseCandidates(now time.Time) ([]OfficeLapseCandidate, error) {
-	cutoff := officeDay(now.Add(-OfficeLapseAfter))
+	sv, err := readOfficeService(s.rdb)
+	if err != nil {
+		return nil, err
+	}
+	cut := sv.lifecycleCutoffs(now)
 	rows, err := s.rdb.Query(`SELECT id, org_id FROM org_office_networks WHERE
  (state='pending' AND verify_by<=?) OR (state='verified' AND COALESCE(last_seen_on,'')<?) OR (state='lapsed' AND lapsed_at<=?)
- ORDER BY id`, now, cutoff, now.Add(-OfficeLapseDelete))
+ ORDER BY id`, now, cut.LapseBefore, cut.DeleteAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1225,7 +1230,9 @@ func (c OfficeLapseCandidate) Org() OrgID { return OrgID{c.OrgID} }
 //   - verified, not seen for OfficeLapseAfter: lapsed, system.office_network_lapsed;
 //   - lapsed for OfficeLapseDelete: deleted, system.office_network_deleted.
 //
-// audit is the system row to write; its action is filled in here.
+// Both ages count service time only (the ledger, read in this transaction); the pending
+// window is a deadline and counts wall time. audit is the system row to write; its action
+// is filled in here.
 func (o *OrgStore) ApplyOfficeLapse(id string, now time.Time, audit *AuditEvent) (string, error) {
 	var action string
 	errNothing := errors.New("nothing")
@@ -1240,13 +1247,18 @@ func (o *OrgStore) ApplyOfficeLapse(id string, now time.Time, audit *AuditEvent)
 		if err != nil {
 			return err
 		}
+		sv, err := readOfficeService(tx)
+		if err != nil {
+			return err
+		}
+		cut := sv.lifecycleCutoffs(now)
 		del := false
 		switch {
 		case state == OfficePending && verifyBy.Valid && !now.Before(verifyBy.Time):
 			action, del = "system.office_network_expired", true
-		case state == OfficeVerified && lastSeen.String < officeDay(now.Add(-OfficeLapseAfter)):
+		case state == OfficeVerified && lastSeen.String < cut.LapseBefore:
 			action = "system.office_network_lapsed"
-		case state == OfficeLapsed && lapsedAt.Valid && now.Sub(lapsedAt.Time) >= OfficeLapseDelete:
+		case state == OfficeLapsed && lapsedAt.Valid && !lapsedAt.Time.After(cut.DeleteAt):
 			action, del = "system.office_network_deleted", true
 		default:
 			return errNothing

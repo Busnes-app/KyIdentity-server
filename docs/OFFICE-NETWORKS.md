@@ -22,7 +22,7 @@ Code:
 
 | Variable | Meaning |
 |---|---|
-| `KYIDENTITY_ORG_OFFICE_NETWORKS` | `on` or `off` (default `off`). Multi-tenant only, shared by replicas. `off` is the kill switch: every office route answers `404 not_found`, sign-ins record no evidence and no `last_seen_on`, and the lapse pass stops. Stored ranges are kept. The one exception is staff suspend and remove (below), which stay available so ranges stored while the switch was on can still be taken out of service. |
+| `KYIDENTITY_ORG_OFFICE_NETWORKS` | `on` or `off` (default `off`). Multi-tenant only, shared by replicas. `off` is the kill switch: every office route answers `404 not_found`, sign-ins record no evidence and no `last_seen_on`, and the lapse pass stops. Time off does not count toward a lapse (Service time, below). Stored ranges are kept. The one exception is staff suspend and remove (below), which stay available so ranges stored while the switch was on can still be taken out of service. |
 | `KYIDENTITY_OFFICE_EDGE_CIDRS` | The cell's load-balancer and egress ranges, in `netallow` form. Multi-tenant only, shared. They are refused as office ranges, as is `TRUSTED_PROXY_CIDRS`. |
 
 The deny-list refresher runs whenever the install is multi-tenant, even with the switch
@@ -35,9 +35,9 @@ act on a stored range; with no stored ranges both answer `404`. The list and rep
 are off too, so staff take range IDs from the org's audit trail
 (`staff.office_network_requested`, `system.office_network_verified`).
 
-Turning the switch on after more than 30 days off lapses every verified range at the next
-lapse pass, because no sign-in recorded `last_seen_on` while it was off. Each holder then
-confirms again from inside the office.
+Turning the switch back on does not lapse ranges for the time it was off: the lapse rules
+count service time only (below). A range lapses after 30 days of service time unseen, so a
+range last seen 2 weeks before 3 weeks off has 16 days left when the switch comes back on.
 
 ## Ranges
 
@@ -206,7 +206,8 @@ replica.
 
 ## Lifecycle
 
-The lapse pass runs hourly under the `office-networks-lapse` lease, while the switch is on:
+The lapse pass runs hourly under the `office-networks-lapse` lease, while the switch is on.
+Its ages are service time (below):
 
 | Condition | Result | Audit |
 |---|---|---|
@@ -215,6 +216,43 @@ The lapse pass runs hourly under the `office-networks-lapse` lease, while the sw
 | Lapsed for 90 days | deleted | `system.office_network_deleted` |
 
 Holders are mailed about lapses and expiries, best effort.
+
+### Service time
+
+"Not seen for 30 days" and "lapsed for 90 days" count only service time: time the switch
+was on and a server was running. While the switch is off (or no server runs) no sign-in can
+record `last_seen_on`, so that time must not count, or the first lapse pass after the switch
+comes back on would lapse every range whose time off plus time unseen passed 30 days, and
+each holder would have to confirm again from inside the office with a step-up.
+
+The pending window (`verify_by`, 14 days) is a deadline the holder was mailed and keeps
+counting wall time. So does the rule that a range lapsed for more than 30 days needs fresh
+evidence to verify again: both only make a range wait or expire, never keep it.
+
+How it is kept (`internal/store/office_service.go`):
+
+- Every replica with the switch on marks service at start, every 15 minutes, and at the
+  start of each lapse pass (`MarkOfficeService`). The mark is the `office_networks_service`
+  row in `system_settings`: the last mark and a list of pauses.
+- A mark that finds the previous one more than 2 hours old records the gap as a pause,
+  shortened by 1 hour (`OfficeServiceGrace`) at each end, and writes
+  `system.office_networks_resumed` (platform row: `pausedFrom`, `pausedTo`,
+  `creditedHours`; no address) in the same transaction. The shortening covers the time
+  between marks, so a pause is never longer than the time the switch was really off: the
+  lapse clock may run up to 2 hours early, never late. Gaps of 2 hours or less are not
+  credited.
+- The mark is one global write, so replicas starting together record a pause once; a mark
+  never moves back, so a replica with a slow clock cannot reopen a gap. The first mark ever
+  records no pause.
+- The lapse pass turns 30 and 90 days of service time into wall-clock cutoffs by walking
+  back over the pauses (`officeService.cutoff`), and `ApplyOfficeLapse` re-reads the ledger
+  in its own transaction. With no pauses the cutoffs are exactly 30 and 90 days back.
+  `last_seen_on` and `lapsed_at` are never rewritten, so they still say when a range was
+  really last seen or lapsed.
+- Pauses that end before the 90-day cutoff can no longer move one and are dropped; at most
+  64 are kept (dropping one only shortens credit).
+- A failed mark is logged and the next one covers the same gap. A ledger row that does not
+  parse is read as no pauses, which can only lapse a range sooner.
 
 A whole-install restore puts verified ranges back to pending with a fresh window, and drops
 their evidence. Erasing an org deletes its ranges.
@@ -234,6 +272,8 @@ the API fixture scans every table for the test clients' addresses.
 
 - `internal/officedeny/officedeny_test.go`
 - `internal/store/office_networks_test.go` (`TestOffice*`)
+- `internal/store/office_service_test.go`: `TestOfficeLapseCountsOnlyServiceTime`,
+  `TestOfficeServiceMarks`, `TestOfficeServiceCutoff`
 - `internal/api/office_networks_test.go`:
   - `TestOfficeInterimPathOverHTTP`
   - `TestOfficeDeclarationRefusalsOverHTTP`
@@ -243,6 +283,7 @@ the API fixture scans every table for the test clients' addresses.
   - `TestOfficeStaffManagementOverHTTP`
   - `TestOfficeLapsePassExpires`
   - `TestOfficeLapsePassAuditsARefusalOnce`
+  - `TestOfficeLapsePassSkipsSwitchOffTime`
   - `TestOfficeUnsuspendOverlapRefusedOverHTTP`
   - `TestOfficeNetworksSingleTenant404`
   - `TestOfficeStaffRoutesRefuseCustomerAdmins`

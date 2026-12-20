@@ -320,6 +320,10 @@ one `last_seen_on` write per range, per replica, per day. A daily pass under the
 - a range lapsed for 90 days is deleted;
 - an expired pending range is deleted.
 
+The 30 and 90 days count service time only: time the kill switch was off (or no server ran)
+is a pause, since no sign-in could record `last_seen_on` then (PR #486 review; contract in
+[OFFICE-NETWORKS.md, Service time](../../OFFICE-NETWORKS.md#service-time)).
+
 Each of these writes a `system` audit row and notifies the org's admins. Audit history
 outlives the deletion (§1.1).
 

@@ -452,6 +452,8 @@ func (o *officeNetworks) lapsePass(ctx context.Context) {
 		return
 	}
 	defer release()
+	// Mark first: a pass never counts a gap that no mark has recorded yet as service time.
+	o.markService()
 	now := o.now()
 	cands, err := o.store.OfficeLapseCandidates(now)
 	if err != nil {
@@ -553,14 +555,39 @@ func (o *officeNetworks) notifyHolder(org *store.OrgStore, subject, body string)
 	}
 }
 
+// markService records that the switch is on (store.MarkOfficeService), so the lapse rules
+// count only time it was on. A mark that finds a gap (the switch was off, or no server ran)
+// records it as a pause and writes system.office_networks_resumed with it. A failed mark
+// is only logged: the next one covers the same gap, and a gap never credited only lapses
+// ranges sooner.
+func (o *officeNetworks) markService() {
+	pending := o.audit.Prepare("system.office_networks_resumed", "", "system", "", "office_networks", "", "", "success", nil)
+	mark, err := o.store.MarkOfficeService(o.now(), pending.Row)
+	if err != nil {
+		log.Printf("office networks: marking service: %v", err)
+		return
+	}
+	if mark.Paused {
+		pending.Committed()
+	}
+}
+
 // run is the office-network background work, multi-tenant only: the poll, the daily deny
-// refresh with its stale row, and, while the switch is on, the lapse pass. The refresher
-// runs with the switch off so the list is current when it is turned on; the lapse pass does
-// not, since no sign-in records last_seen_on then.
+// refresh with its stale row, and, while the switch is on, the service mark and the lapse
+// pass. The refresher runs with the switch off so the list is current when it is turned on;
+// the lapse pass does not, since no sign-in records last_seen_on then, and the time the
+// switch is off does not count toward a lapse (markService).
 func (o *officeNetworks) run(ctx context.Context) {
 	if !o.multi {
 		return
 	}
+	if o.enabled {
+		// Before anything else, so the first lapse pass after the switch is turned on
+		// already excludes the time it was off.
+		o.markService()
+	}
+	mark := time.NewTicker(store.OfficeServiceMarkEvery)
+	defer mark.Stop()
 	// No deny data ships in the binary: the list is the runtime fetch and its last good copy
 	// in the database. The first refresh starts at once, in the background, so a start
 	// never waits on the network; until every source has a copy, approvals and holder
@@ -587,6 +614,10 @@ func (o *officeNetworks) run(ctx context.Context) {
 			o.poll()
 		case <-refresh.C:
 			daily()
+		case <-mark.C:
+			if o.enabled {
+				o.markService()
+			}
 		case <-lapse.C:
 			if o.enabled {
 				o.lapsePass(ctx)

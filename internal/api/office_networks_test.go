@@ -668,6 +668,33 @@ func TestOfficeLapsePassExpires(t *testing.T) {
 	}
 }
 
+// Turning the switch back on after three weeks off does not lapse a range last seen two
+// weeks before it went off: the pass marks service first, and the time off is a pause. A
+// range unseen for more than 30 days of service time still lapses at that pass.
+func TestOfficeLapsePassSkipsSwitchOffTime(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	day := 24 * time.Hour
+	now := time.Now().UTC()
+	off := now.Add(-21 * day) // the last mark before the switch went off
+	recent, stale := f.request(t, "81.2.69.0/24"), f.request(t, "81.2.70.0/24")
+	f.raw(t, `UPDATE org_office_networks SET state='verified', verify_by=NULL, last_seen_on=? WHERE id=?`, off.Add(-14*day).Format(time.DateOnly), recent)
+	f.raw(t, `UPDATE org_office_networks SET state='verified', verify_by=NULL, last_seen_on=? WHERE id=?`, off.Add(-31*day).Format(time.DateOnly), stale)
+	f.srv.office.now = func() time.Time { return off }
+	f.srv.office.markService()
+	f.srv.office.now = func() time.Time { return time.Now().UTC() }
+	f.srv.office.lapsePass(context.Background())
+	if got := f.network(t, recent).State; got != store.OfficeVerified {
+		t.Fatalf("a range last seen 14 days before three weeks off = %s, want verified", got)
+	}
+	if got := f.network(t, stale).State; got != store.OfficeLapsed {
+		t.Fatalf("a range unseen for 31 days of service = %s, want lapsed", got)
+	}
+	if ev := staffAudit(t, f.db, f.customer, "system.office_network_lapsed"); len(ev) != 1 || ev[0].TargetID != stale {
+		t.Fatalf("lapsed audit: %+v", ev)
+	}
+}
+
 // Office-network routes do not exist on a single-tenant install.
 func TestOfficeNetworksSingleTenant404(t *testing.T) {
 	t.Parallel()
