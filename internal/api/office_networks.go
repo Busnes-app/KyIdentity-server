@@ -454,8 +454,8 @@ func (o *officeNetworks) lapsePass(ctx context.Context) {
 	defer release()
 	// Mark first: a pass never counts a gap that no mark has recorded yet as service time.
 	o.markService()
-	now := o.now()
-	cands, err := o.store.OfficeLapseCandidates(now)
+	// Candidates and each change read the database's clock, never this replica's.
+	cands, err := o.store.OfficeLapseCandidates()
 	if err != nil {
 		log.Printf("office networks: lapse candidates: %v", err)
 		return
@@ -463,7 +463,7 @@ func (o *officeNetworks) lapsePass(ctx context.Context) {
 	for _, c := range cands {
 		pending := o.audit.Prepare("system.office_network_lapsed", "", "system", c.ID, "office_network", "", "", "success", nil)
 		org := o.store.Org(c.Org())
-		action, err := org.ApplyOfficeLapse(c.ID, now, pending.Row)
+		action, err := org.ApplyOfficeLapse(c.ID, pending.Row)
 		if err != nil {
 			log.Printf("office networks: lapse %s: %v", c.ID, err)
 			continue
@@ -562,7 +562,7 @@ func (o *officeNetworks) notifyHolder(org *store.OrgStore, subject, body string)
 // ranges sooner.
 func (o *officeNetworks) markService() {
 	pending := o.audit.Prepare("system.office_networks_resumed", "", "system", "", "office_networks", "", "", "success", nil)
-	mark, err := o.store.MarkOfficeService(o.now(), pending.Row)
+	mark, err := o.store.MarkOfficeService(pending.Row)
 	if err != nil {
 		log.Printf("office networks: marking service: %v", err)
 		return

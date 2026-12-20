@@ -17,7 +17,9 @@ import (
 // range the first pass after the switch is turned on again.
 //
 // Every replica with the switch on marks service at start and every OfficeServiceMarkEvery
-// (MarkOfficeService). A mark that finds the previous one older than twice
+// (MarkOfficeService). Marks and the lapse rules read the database's clock inside their own
+// transaction (leaseNow), never a replica's: a replica whose clock ran hours fast would
+// otherwise see a gap after a correct replica's mark and credit time the switch was on. A mark that finds the previous one older than twice
 // OfficeServiceGrace records the time between as a pause, shortened by OfficeServiceGrace at
 // each end, so a pause is never longer than the time the switch was really off: the lapse
 // clock can run early by up to two hours, never late. The ledger is one system_settings row,
@@ -49,12 +51,33 @@ type officeService struct {
 	Pauses   []officePause `json:"pauses,omitempty"`
 }
 
+// officeQuerier is a *sql.DB or *sql.Tx to read with.
+type officeQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// officeClock is the time an office lifecycle step runs at, read through the step's own
+// transaction: the database's clock (databaseClock), or a fixed time in store tests.
+type officeClock func(q officeQuerier) (time.Time, error)
+
+// databaseClock reads the database's clock (leaseNow: SQLite unixepoch('subsec'), PostgreSQL
+// clock_timestamp()), the one clock every replica shares.
+func (s *Store) databaseClock(q officeQuerier) (time.Time, error) {
+	var ms int64
+	if err := q.QueryRow(`SELECT ` + s.leaseNow()).Scan(&ms); err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(ms).UTC(), nil
+}
+
+func fixedOfficeClock(at time.Time) officeClock {
+	return func(officeQuerier) (time.Time, error) { return at.UTC(), nil }
+}
+
 // readOfficeService reads the ledger. A missing row is an empty ledger. A row that does not
 // parse is logged and read as empty: no pause is credited, which can only lapse a range
 // sooner, never keep one longer.
-func readOfficeService(q interface {
-	QueryRow(query string, args ...any) *sql.Row
-}) (officeService, error) {
+func readOfficeService(q officeQuerier) (officeService, error) {
 	var raw string
 	err := q.QueryRow(`SELECT value FROM system_settings WHERE key=?`, OfficeServiceSetting).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -115,13 +138,23 @@ type OfficeServiceMark struct {
 	From, To time.Time
 }
 
-// MarkOfficeService records that the switch is on at now. When the previous mark is older
+// MarkOfficeService records that the switch is on now, by the database's clock read inside
+// the mark's transaction (so after any concurrent mark it waited for). When the previous mark is older
 // than twice OfficeServiceGrace it adds the gap, less OfficeServiceGrace at each end, as a
 // pause and writes audit (system.office_networks_resumed, filled in here) in the same
 // transaction; otherwise it writes no audit row. The first mark ever records no pause. A
 // mark never moves backwards, so a replica whose clock is behind cannot reopen a gap.
-func (s *Store) MarkOfficeService(now time.Time, audit *AuditEvent) (OfficeServiceMark, error) {
-	now = now.UTC().Truncate(time.Second)
+func (s *Store) MarkOfficeService(audit *AuditEvent) (OfficeServiceMark, error) {
+	return s.markOfficeService(s.databaseClock, audit)
+}
+
+// MarkOfficeServiceAtForTest marks service at a given time instead of the database's
+// clock, for tests outside this package that stage a time the switch went off.
+func MarkOfficeServiceAtForTest(s *Store, at time.Time) (OfficeServiceMark, error) {
+	return s.markOfficeService(fixedOfficeClock(at), nil)
+}
+
+func (s *Store) markOfficeService(clock officeClock, audit *AuditEvent) (OfficeServiceMark, error) {
 	s.prepareAuditForWrite(audit)
 	// A global write: it excludes every org writer, so no lapse pass reads the ledger
 	// half-written, and replicas marking at once are serialised.
@@ -130,6 +163,11 @@ func (s *Store) MarkOfficeService(now time.Time, audit *AuditEvent) (OfficeServi
 		return OfficeServiceMark{}, err
 	}
 	defer tx.Rollback()
+	now, err := clock(tx)
+	if err != nil {
+		return OfficeServiceMark{}, err
+	}
+	now = now.Truncate(time.Second)
 	sv, err := readOfficeService(tx)
 	if err != nil {
 		return OfficeServiceMark{}, err

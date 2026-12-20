@@ -1190,17 +1190,31 @@ func (s *Store) OfficeIndexRanges() ([]OfficeIndexRange, int64, error) {
 	return out, rev, rows.Err()
 }
 
-// OfficeLapseCandidates lists the ranges a lifecycle pass may change at now: pending past
-// verify_by, verified unseen for OfficeLapseAfter of service time, lapsed for
-// OfficeLapseDelete of service time (office_service.go: time with the switch off does not
-// count). Each is then re-checked in its own org writer (ApplyOfficeLapse).
-func (s *Store) OfficeLapseCandidates(now time.Time) ([]OfficeLapseCandidate, error) {
-	sv, err := readOfficeService(s.rdb)
+// OfficeLapseCandidates lists the ranges a lifecycle pass may change now, by the database's
+// clock (never a replica's): pending past verify_by, verified unseen for OfficeLapseAfter of
+// service time, lapsed for OfficeLapseDelete of service time (office_service.go: time with
+// the switch off does not count). Each is then re-checked in its own org writer
+// (ApplyOfficeLapse), which reads the clock again.
+func (s *Store) OfficeLapseCandidates() ([]OfficeLapseCandidate, error) {
+	return s.officeLapseCandidates(s.databaseClock)
+}
+
+func (s *Store) officeLapseCandidates(clock officeClock) ([]OfficeLapseCandidate, error) {
+	tx, err := s.rdb.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now, err := clock(tx)
+	if err != nil {
+		return nil, err
+	}
+	sv, err := readOfficeService(tx)
 	if err != nil {
 		return nil, err
 	}
 	cut := sv.lifecycleCutoffs(now)
-	rows, err := s.rdb.Query(`SELECT id, org_id FROM org_office_networks WHERE
+	rows, err := tx.Query(`SELECT id, org_id FROM org_office_networks WHERE
  (state='pending' AND verify_by<=?) OR (state='verified' AND COALESCE(last_seen_on,'')<?) OR (state='lapsed' AND lapsed_at<=?)
  ORDER BY id`, now, cut.LapseBefore, cut.DeleteAt)
 	if err != nil {
@@ -1230,17 +1244,26 @@ func (c OfficeLapseCandidate) Org() OrgID { return OrgID{c.OrgID} }
 //   - verified, not seen for OfficeLapseAfter: lapsed, system.office_network_lapsed;
 //   - lapsed for OfficeLapseDelete: deleted, system.office_network_deleted.
 //
-// Both ages count service time only (the ledger, read in this transaction); the pending
-// window is a deadline and counts wall time. audit is the system row to write; its action
-// is filled in here.
-func (o *OrgStore) ApplyOfficeLapse(id string, now time.Time, audit *AuditEvent) (string, error) {
+// Now is the database's clock, read in this transaction, so a replica whose clock is wrong
+// neither lapses early nor keeps a range late. Both ages count service time only (the
+// ledger, read in this transaction too); the pending window is a deadline and counts wall
+// time. audit is the system row to write; its action is filled in here.
+func (o *OrgStore) ApplyOfficeLapse(id string, audit *AuditEvent) (string, error) {
+	return o.applyOfficeLapse(id, o.s.databaseClock, audit)
+}
+
+func (o *OrgStore) applyOfficeLapse(id string, clock officeClock, audit *AuditEvent) (string, error) {
 	var action string
 	errNothing := errors.New("nothing")
 	err := o.officeWrite(audit, func(tx *sql.Tx) error {
+		now, err := clock(tx)
+		if err != nil {
+			return err
+		}
 		var state string
 		var verifyBy, lapsedAt sql.NullTime
 		var lastSeen sql.NullString
-		err := tx.QueryRow(`SELECT state, verify_by, lapsed_at, last_seen_on FROM org_office_networks WHERE id=? AND org_id=?`, id, o.org).Scan(&state, &verifyBy, &lapsedAt, &lastSeen)
+		err = tx.QueryRow(`SELECT state, verify_by, lapsed_at, last_seen_on FROM org_office_networks WHERE id=? AND org_id=?`, id, o.org).Scan(&state, &verifyBy, &lapsedAt, &lastSeen)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errNothing
 		}

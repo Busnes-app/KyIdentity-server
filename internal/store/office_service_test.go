@@ -10,7 +10,7 @@ import (
 
 func officeMark(t *testing.T, s *Store, at time.Time) OfficeServiceMark {
 	t.Helper()
-	mark, err := s.MarkOfficeService(at, &AuditEvent{ID: uuid.NewString(), ActorUsername: "system", Outcome: "success"})
+	mark, err := s.markOfficeService(fixedOfficeClock(at), &AuditEvent{ID: uuid.NewString(), ActorUsername: "system", Outcome: "success"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,13 +50,13 @@ func TestOfficeLapseCountsOnlyServiceTime(t *testing.T) {
 	}
 	pass := func(at time.Time) map[string]string {
 		t.Helper()
-		cands, err := s.OfficeLapseCandidates(at)
+		cands, err := s.officeLapseCandidates(fixedOfficeClock(at))
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]string{}
 		for _, c := range cands {
-			action, err := f.orgStore.ApplyOfficeLapse(c.ID, at, &AuditEvent{ID: uuid.NewString(), Outcome: "success"})
+			action, err := f.orgStore.applyOfficeLapse(c.ID, fixedOfficeClock(at), &AuditEvent{ID: uuid.NewString(), Outcome: "success"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,6 +119,18 @@ func TestOfficeServiceMarks(t *testing.T) {
 	if m := officeMark(t, s, t0); m.Paused {
 		t.Fatalf("a mark behind the last one credited %+v", m)
 	}
+	// The production mark reads the database's clock: right after a mark at the true time
+	// it sees no gap and moves the mark to the database's now.
+	fresh, cleanupFresh := setupTestStore(t)
+	defer cleanupFresh()
+	real := time.Now().UTC().Truncate(time.Second)
+	officeMark(t, fresh, real)
+	if m, err := fresh.MarkOfficeService(nil); err != nil || m.Paused {
+		t.Fatalf("a database-clock mark after a current one = %+v, %v", m, err)
+	}
+	if sv, err := readOfficeService(fresh.db); err != nil || sv.MarkedAt.Sub(real) > 5*time.Second || sv.MarkedAt.Before(real) {
+		t.Fatalf("database-clock mark at %s, true time %s: %v", sv.MarkedAt, real, err)
+	}
 	at := t0.Add(2*OfficeServiceGrace + 3*24*time.Hour)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -127,7 +139,7 @@ func TestOfficeServiceMarks(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			m, err := s.MarkOfficeService(at, &AuditEvent{ID: uuid.NewString(), Outcome: "success"})
+			m, err := s.markOfficeService(fixedOfficeClock(at), &AuditEvent{ID: uuid.NewString(), Outcome: "success"})
 			if err != nil {
 				t.Error(err)
 				return

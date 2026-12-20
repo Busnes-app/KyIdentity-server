@@ -680,9 +680,9 @@ func TestOfficeLapsePassSkipsSwitchOffTime(t *testing.T) {
 	recent, stale := f.request(t, "81.2.69.0/24"), f.request(t, "81.2.70.0/24")
 	f.raw(t, `UPDATE org_office_networks SET state='verified', verify_by=NULL, last_seen_on=? WHERE id=?`, off.Add(-14*day).Format(time.DateOnly), recent)
 	f.raw(t, `UPDATE org_office_networks SET state='verified', verify_by=NULL, last_seen_on=? WHERE id=?`, off.Add(-31*day).Format(time.DateOnly), stale)
-	f.srv.office.now = func() time.Time { return off }
-	f.srv.office.markService()
-	f.srv.office.now = func() time.Time { return time.Now().UTC() }
+	if _, err := store.MarkOfficeServiceAtForTest(f.db, off); err != nil {
+		t.Fatal(err)
+	}
 	f.srv.office.lapsePass(context.Background())
 	if got := f.network(t, recent).State; got != store.OfficeVerified {
 		t.Fatalf("a range last seen 14 days before three weeks off = %s, want verified", got)
@@ -692,6 +692,32 @@ func TestOfficeLapsePassSkipsSwitchOffTime(t *testing.T) {
 	}
 	if ev := staffAudit(t, f.db, f.customer, "system.office_network_lapsed"); len(ev) != 1 || ev[0].TargetID != stale {
 		t.Fatalf("lapsed audit: %+v", ev)
+	}
+}
+
+// A replica whose own clock runs 3 hours fast credits nothing: marks and lapse decisions
+// read the database's clock, so it sees no gap after a correct replica's mark, records no
+// pause and lapses nothing early or late.
+func TestOfficeFastReplicaClockRecordsNoPause(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	day := 24 * time.Hour
+	id := f.request(t, "81.2.69.0/24")
+	// Seen 29 days ago: well inside 30 days, so nothing may lapse it either.
+	f.raw(t, `UPDATE org_office_networks SET state='verified', verify_by=NULL, last_seen_on=? WHERE id=?`, time.Now().UTC().Add(-29*day).Format(time.DateOnly), id)
+	f.srv.office.markService() // a correct replica
+	f.srv.office.now = func() time.Time { return time.Now().UTC().Add(3 * time.Hour) }
+	f.srv.office.markService()
+	f.srv.office.lapsePass(context.Background())
+	raw, err := f.db.GetSetting(store.OfficeServiceSetting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, "pauses") {
+		t.Fatalf("a replica 3 h fast recorded a pause: %s", raw)
+	}
+	if got := f.network(t, id).State; got != store.OfficeVerified {
+		t.Fatalf("state = %s, want verified", got)
 	}
 }
 

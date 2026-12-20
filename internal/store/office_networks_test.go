@@ -351,7 +351,7 @@ func TestOfficeLifecycle(t *testing.T) {
 	now := time.Now().UTC()
 	apply := func(id string, at time.Time) string {
 		t.Helper()
-		action, err := f.orgStore.ApplyOfficeLapse(id, at, &AuditEvent{ID: uuid.NewString(), Outcome: "success"})
+		action, err := f.orgStore.applyOfficeLapse(id, fixedOfficeClock(at), &AuditEvent{ID: uuid.NewString(), Outcome: "success"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -363,7 +363,7 @@ func TestOfficeLifecycle(t *testing.T) {
 	if a := apply(verified.ID, now.Add(29*24*time.Hour)); a != "" {
 		t.Fatalf("29 days unseen: %s", a)
 	}
-	cands, err := s.OfficeLapseCandidates(now.Add(31 * 24 * time.Hour))
+	cands, err := s.officeLapseCandidates(fixedOfficeClock(now.Add(31 * 24 * time.Hour)))
 	if err != nil || len(cands) != 2 {
 		t.Fatalf("candidates at 31 days = %v, %v", cands, err)
 	}

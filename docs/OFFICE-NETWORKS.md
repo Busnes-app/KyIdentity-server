@@ -241,9 +241,13 @@ How it is kept (`internal/store/office_service.go`):
   between marks, so a pause is never longer than the time the switch was really off: the
   lapse clock may run up to 2 hours early, never late. Gaps of 2 hours or less are not
   credited.
+- Marks and lapse decisions read the database's clock (`leaseNow`: SQLite
+  `unixepoch('subsec')`, PostgreSQL `clock_timestamp()`) inside their own transaction, never
+  a replica's: a replica whose clock ran hours fast would otherwise see a gap after a correct
+  replica's mark and credit time the switch was on, and one whose clock ran slow would lapse
+  ranges late (`TestOfficeFastReplicaClockRecordsNoPause`).
 - The mark is one global write, so replicas starting together record a pause once; a mark
-  never moves back, so a replica with a slow clock cannot reopen a gap. The first mark ever
-  records no pause.
+  never moves back. The first mark ever records no pause.
 - The lapse pass turns 30 and 90 days of service time into wall-clock cutoffs by walking
   back over the pauses (`officeService.cutoff`), and `ApplyOfficeLapse` re-reads the ledger
   in its own transaction. With no pauses the cutoffs are exactly 30 and 90 days back.
@@ -284,6 +288,7 @@ the API fixture scans every table for the test clients' addresses.
   - `TestOfficeLapsePassExpires`
   - `TestOfficeLapsePassAuditsARefusalOnce`
   - `TestOfficeLapsePassSkipsSwitchOffTime`
+  - `TestOfficeFastReplicaClockRecordsNoPause`
   - `TestOfficeUnsuspendOverlapRefusedOverHTTP`
   - `TestOfficeNetworksSingleTenant404`
   - `TestOfficeStaffRoutesRefuseCustomerAdmins`
