@@ -249,7 +249,7 @@ func (e *Engine) PollDeviceCode(raw, clientID, ip, userAgent string) (*TokenResp
 	}
 	// The session's token is never handed out: it cannot be a browser cookie.
 	sess := &store.Session{ID: uuid.NewString(), SessionTokenHash: crypto.HashSHA256("workstation:" + sessionSecret), ExpiresAt: sessionEnd}
-	access := &store.IssuedToken{JTI: uuid.NewString(), UserID: user.ID, ClientID: clientID, ExpiresAt: exp}
+	access := &store.IssuedToken{JTI: uuid.NewString(), UserID: user.ID, ClientID: clientID, ExpiresAt: exp, ClientAuth: store.ClientAuthBinding{Scope: d.Scope}}
 	var family *store.RefreshFamily
 	var refresh string
 	if ws.OfflineWindow > 0 {

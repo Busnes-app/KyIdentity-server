@@ -743,7 +743,7 @@ func (h *AdminHandler) UpdateOAuthClient(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"client_not_found"}`, http.StatusNotFound)
 		return
 	}
-	wasEnabled, wasConfidential := client.Enabled, client.ClientType == "confidential"
+	wasEnabled, wasConfidential, prevScopes := client.Enabled, client.ClientType == "confidential", client.AllowedScopesJSON
 
 	if req.ClientName != nil && strings.TrimSpace(*req.ClientName) != "" {
 		client.ClientName = strings.TrimSpace(*req.ClientName)
@@ -877,12 +877,14 @@ func (h *AdminHandler) UpdateOAuthClient(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Disabling a client, downgrading it to public, or rotating its secret each withdraw the
-	// authority its outstanding tokens were issued under. Leaving those tokens valid turns
-	// every one of these into a rename.
+	// Disabling a client, downgrading it to public, rotating its secret or removing an
+	// allowed scope each withdraw the authority its outstanding tokens were issued under.
+	// Leaving those tokens valid turns every one of these into a rename. The store also
+	// finds a removed scope against the row it locks.
 	revokeTokens := rotate ||
 		(wasEnabled && !client.Enabled) ||
-		(wasConfidential && client.ClientType != "confidential")
+		(wasConfidential && client.ClientType != "confidential") ||
+		store.ScopesReduced(prevScopes, client.AllowedScopesJSON)
 
 	updated := h.audit.Prepare("admin.oauth_client_updated", admin.ID, admin.Username, client.ID, "client", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{
 		"clientType":               client.ClientType,

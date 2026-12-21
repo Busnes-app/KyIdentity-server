@@ -504,6 +504,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 		Checked:     true,
 		ClientType:  client.ClientType,
 		RedirectURI: redirectURI,
+		Scope:       authCode.Scope,
 	}
 	if client.ClientType == "confidential" {
 		clientAuth.ClientSecretHash = crypto.HashSHA256(clientSecret)
@@ -738,6 +739,7 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 	clientAuth := store.ClientAuthBinding{
 		Checked:    true,
 		ClientType: client.ClientType,
+		Scope:      granted,
 	}
 	if client.ClientType == "confidential" {
 		clientAuth.ClientSecretHash = crypto.HashSHA256(clientSecret)

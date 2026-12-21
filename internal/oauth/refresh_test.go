@@ -19,6 +19,7 @@ type refreshFixture struct {
 	t       *testing.T
 	e       *Engine
 	db      *store.Store
+	path    string
 	raw     *sql.DB
 	user    *store.User
 	client  *store.OAuthClient
@@ -43,7 +44,7 @@ func newRefreshFixture(t *testing.T) *refreshFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = raw.Close() })
-	f := &refreshFixture{t: t, e: NewEngine(db, km, "http://localhost:5867"), db: db, raw: raw, secret: "client-secret-value"}
+	f := &refreshFixture{t: t, e: NewEngine(db, km, "http://localhost:5867"), db: db, path: filepath.Join(dir, "test.db"), raw: raw, secret: "client-secret-value"}
 	f.user = &store.User{ID: uuid.NewString(), Username: "alice", DisplayName: "Alice", Email: "alice@example.com", PasswordHash: "x", Role: "user", Status: "active"}
 	if err := db.DefaultOrg().CreateUser(f.user); err != nil {
 		t.Fatal(err)

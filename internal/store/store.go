@@ -2912,12 +2912,24 @@ func (s *Store) UpdateOAuthClientWithAudit(c *OAuthClient, revokeTokens bool, au
 	if c.PostLogoutRedirectURIsJSON == "" {
 		c.PostLogoutRedirectURIsJSON = "[]"
 	}
+	// Compared with the row read under the write lock, not the caller's copy, so a
+	// concurrent edit cannot hide a removed scope.
+	var prevScopes string
+	if err := tx.QueryRow(`SELECT allowed_scopes_json FROM oauth_clients WHERE id = ?`, c.ID).Scan(&prevScopes); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	scopesReduced := ScopesReduced(prevScopes, c.AllowedScopesJSON)
 	if _, err := tx.Exec(`UPDATE oauth_clients SET client_name = ?, client_type = ?, client_secret_hash = ?, redirect_uris_json = ?, allowed_scopes_json = ?, launch_url = ?, description = ?, icon_name = ?, enabled = ?, post_logout_redirect_uris_json = ?, backchannel_logout_uri = ?, launcher_name = ?, launcher_audience = ?, id_token_signed_response_alg = ? WHERE id = ?`,
 		c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg, c.ID); err != nil {
 		return err
 	}
-	if revokeTokens || !c.Enabled {
+	if revokeTokens || !c.Enabled || scopesReduced {
 		if err := revokeClientTokensTx(tx, c.ID, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if scopesReduced {
+		if _, err := tx.Exec(`DELETE FROM authorization_codes WHERE client_id = ? AND used_at IS NULL`, c.ID); err != nil {
 			return err
 		}
 	}
@@ -2931,6 +2943,45 @@ func (s *Store) UpdateOAuthClientWithAudit(c *OAuthClient, revokeTokens bool, au
 		return err
 	}
 	return nil
+}
+
+// ScopesReduced reports whether next, a client's new allowed_scopes_json, leaves out a
+// scope prev allowed. Order and repeats do not count, and neither does adding a scope.
+// An unreadable list allows nothing, as GrantedScope treats it.
+func ScopesReduced(prev, next string) bool {
+	allowed := allowedScopeSet(next)
+	for s := range allowedScopeSet(prev) {
+		if !allowed[s] {
+			return true
+		}
+	}
+	return false
+}
+
+func allowedScopeSet(allowedJSON string) map[string]bool {
+	var list []string
+	if err := json.Unmarshal([]byte(allowedJSON), &list); err != nil {
+		return nil
+	}
+	set := make(map[string]bool, len(list))
+	for _, s := range list {
+		if s = strings.TrimSpace(s); s != "" {
+			set[s] = true
+		}
+	}
+	return set
+}
+
+// scopeAllowed reports whether every scope in the space-separated scope is on the
+// client's allowed_scopes_json.
+func scopeAllowed(allowedJSON, scope string) bool {
+	allowed := allowedScopeSet(allowedJSON)
+	for _, s := range strings.Fields(scope) {
+		if !allowed[s] {
+			return false
+		}
+	}
+	return true
 }
 
 // DeleteOAuthClient removes a client, revokes every token it issued, and records the
@@ -2986,6 +3037,9 @@ var (
 	// ErrInvalidRedirectURI reports that the requested redirect URI is not registered on the
 	// live OAuth client row inside the code/token write transaction. It wraps ErrAppAccessDenied.
 	ErrInvalidRedirectURI = fmt.Errorf("%w: redirect URI not registered", ErrAppAccessDenied)
+	// ErrScopeNotAllowed reports that a token would carry a scope the live OAuth client row
+	// no longer allows. It wraps ErrAppAccessDenied.
+	ErrScopeNotAllowed = fmt.Errorf("%w: scope not allowed for client", ErrAppAccessDenied)
 )
 
 func oauthRedirectRegistered(registeredJSON, uri string) bool {
@@ -3117,12 +3171,12 @@ func (s *Store) RecordIssuedToken(t *IssuedToken) error {
 }
 
 func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
-	if t.ClientAuth.Checked {
+	if t.ClientAuth.Checked || t.ClientAuth.Scope != "" {
 		var enabled bool
 		var clientType string
 		var secretHash sql.NullString
-		var redirectURIsJSON string
-		if err := tx.QueryRow(`SELECT enabled, client_type, client_secret_hash, redirect_uris_json FROM oauth_clients WHERE id=?`, t.ClientID).Scan(&enabled, &clientType, &secretHash, &redirectURIsJSON); err != nil {
+		var redirectURIsJSON, allowedScopesJSON string
+		if err := tx.QueryRow(`SELECT enabled, client_type, client_secret_hash, redirect_uris_json, allowed_scopes_json FROM oauth_clients WHERE id=?`, t.ClientID).Scan(&enabled, &clientType, &secretHash, &redirectURIsJSON, &allowedScopesJSON); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrOAuthClientDisabled
 			}
@@ -3131,16 +3185,23 @@ func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
 		if !enabled {
 			return ErrOAuthClientDisabled
 		}
-		if clientType != t.ClientAuth.ClientType {
-			return ErrAppAccessDenied
-		}
-		if clientType == "confidential" {
-			if !secretHash.Valid || secretHash.String == "" || subtle.ConstantTimeCompare([]byte(secretHash.String), []byte(t.ClientAuth.ClientSecretHash)) != 1 {
+		if t.ClientAuth.Checked {
+			if clientType != t.ClientAuth.ClientType {
 				return ErrAppAccessDenied
 			}
+			if clientType == "confidential" {
+				if !secretHash.Valid || secretHash.String == "" || subtle.ConstantTimeCompare([]byte(secretHash.String), []byte(t.ClientAuth.ClientSecretHash)) != 1 {
+					return ErrAppAccessDenied
+				}
+			}
+			if t.ClientAuth.RedirectURI != "" && !oauthRedirectRegistered(redirectURIsJSON, t.ClientAuth.RedirectURI) {
+				return ErrInvalidRedirectURI
+			}
 		}
-		if t.ClientAuth.RedirectURI != "" && !oauthRedirectRegistered(redirectURIsJSON, t.ClientAuth.RedirectURI) {
-			return ErrInvalidRedirectURI
+		// An edit that removed a scope committed after the grant was read but before this
+		// write: the token must not carry it.
+		if t.ClientAuth.Scope != "" && !scopeAllowed(allowedScopesJSON, t.ClientAuth.Scope) {
+			return ErrScopeNotAllowed
 		}
 	}
 	var handoffGate string
