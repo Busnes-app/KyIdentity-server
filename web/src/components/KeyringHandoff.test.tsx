@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, fetchCSRF } from '../api';
 import { cancelHandoff, completeHandoff, explainMissing, finishHandoff, loadHandoff, provisionApp, TRANSFER_ENDED } from '../keyringAPI';
-import { CodeNotVerified } from './CodeNotVerified';
 import { buildHandoffErrorURL } from '../keyringCrypto';
 import { HandoffRecovery, NativeFallback, NativeReady } from './KeyringHandoff';
 import { TransferRequest } from './TransferRequest';
@@ -109,10 +108,6 @@ describe('keyring handoff completion failures', () => {
     ]);
     expect([header(0), header(1), header(2)]).toEqual(['cap', null, 'cap']);
     expect(JSON.parse(String(calls[2][1].body))).toEqual({ keyring_version: 'r', key_version: 1, sealed: 's' });
-  });
-
-  it('every key page shows the unverified-code notice', () => {
-    expect(renderToStaticMarkup(CodeNotVerified())).toBe('<p class="ky-code-notice" role="note">Code not verified: you&#x27;re trusting Ky&#x27;s server for this page.</p>');
   });
 
   it('renders native tap-to-continue, 55s fallback anchor, expired timeout, and native restart anchor', () => {

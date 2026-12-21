@@ -17,7 +17,6 @@ import type { User } from '../types';
 import { AuthFrame } from './AuthFrame';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
-import { CodeNotVerified } from './CodeNotVerified';
 import { TransferRequest, useTransferRequest } from './TransferRequest';
 
 type Stage = 'loading' | 'setup_keyring' | 'unlock' | 'provision_app' | 'locked' | 'ready_native' | 'native_fallback' | 'redirecting' | 'retry' | 'restart' | 'fatal';
@@ -653,7 +652,6 @@ export function KeyringHandoff({ user }: { user: User }) {
   return <AuthFrame>
     {stepUp.stepUpPrompt}
     <h2>{details ? `Continue to ${details.app_name}` : 'Suite keyring'}</h2>
-    <CodeNotVerified />
 
     {error && <div className="alert-box error" role="alert"><p>{error}</p></div>}
 

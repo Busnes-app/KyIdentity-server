@@ -32,7 +32,6 @@ import { HostedPasskeySignup } from './components/HostedPasskeySignup';
 import { PasswordChangeRequired } from './components/PasswordChangeRequired';
 import { LicenseFooter } from './components/LicenseFooter';
 import { LegalFooter } from './components/LegalFooter';
-import { CodeNoticeContext, CodeNotVerified } from './components/CodeNotVerified';
 import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
@@ -51,7 +50,6 @@ export const App: React.FC = () => {
   const currentUser = session.kind === 'signedIn' ? session.user : null;
   const [loading, setLoading] = useState(true);
   const [activeTab, setTab] = useState(() => tabFromHash(window.location.hash));
-  const [codeNotice, setCodeNotice] = useState(false);
   const [groupUser, setGroupUser] = useState<User | null>(null);
   const [waitingBrowsers, setWaitingBrowsers] = useState(0);
   const [logoutFailed, setLogoutFailed] = useState(false);
@@ -149,6 +147,7 @@ export const App: React.FC = () => {
     {logoutAlert}
     <div role="status" className="alert-box"><div><h1>Complete MFA enrollment</h1><p>Your account needs a second factor before you can use it.{currentUser.enrollment.allowedMethods.includes('webauthn') && ' A passkey is the quickest.'}</p><p>This session can only set up account security. Permitted methods: {currentUser.enrollment.allowedMethods.map(m=>m==='webauthn'?'passkey':m.toUpperCase()).join(', ')}.</p><p>After enrolling, sign out and sign in with a permitted factor to continue.</p><button className="secondary-btn" onClick={handleLogout}>Sign out and sign in again</button></div></div>
     <DeviceSettings user={currentUser} onUserUpdate={checkSession}/>
+    <LegalFooter />
   </main>;
 
   if (currentUser.passwordChangeRequired) {
@@ -158,7 +157,7 @@ export const App: React.FC = () => {
   // After enrollment and a required password change, which an export-only session may
   // also need before it can get a code.
   if (currentUser.enrollment?.exportOnly) {
-    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly onLogout={handleLogout} /></main>);
+    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly onLogout={handleLogout} /><LegalFooter /></main>);
   }
 
   // Workstation sign-in (RFC 8628): approve a code a computer shows.
@@ -175,7 +174,6 @@ export const App: React.FC = () => {
         onLogout={handleLogout}
       />
 
-      <CodeNoticeContext.Provider value={setCodeNotice}>
       <main className="ky-content">
         {logoutAlert}
         {currentUser.enrollment?.required && !currentUser.enrollment.enrolled && <div role="status" className="alert-box"><p>Enroll a permitted MFA factor by {new Date(currentUser.enrollment.deadline*1000).toLocaleString()}. <button className="secondary-btn" onClick={()=>setActiveTab('settings/account')}>Set up MFA</button></p></div>}
@@ -214,11 +212,10 @@ export const App: React.FC = () => {
           </React.Fragment>
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />
-        <LegalFooter>{codeNotice && <CodeNotVerified />}</LegalFooter>
+        <LegalFooter />
         {(currentUser.keyringEligible ?? currentUser.role === 'user') &&
           <TransferPrompt userID={currentUser.id} onReview={() => setActiveTab('settings/keyring')} onBadge={setWaitingBrowsers} />}
       </main>
-      </CodeNoticeContext.Provider>
     </div>
   );
 };

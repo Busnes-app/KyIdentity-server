@@ -1,10 +1,13 @@
-import type React from 'react';
 import build from '../ky-ui/brand-build.json';
 
-const brand: Pick<typeof build, 'strings'> & { legal?: { eula: string; privacy: string } } = build;
+// The legal footer every Krotri surface shows, from the build's vendored ky-ui brand profile
+// (brand-build-krotri.json when vite.config.ts selects Krotri): the EULA · Privacy Policy links,
+// the operator line, then, in the hosted (Krotri) build, the "Code not verified" notice boxed under
+// it (.ky-code-notice in index.css), on every page. The same logic as KyCalendar, KyMessages and
+// KyPost. The self-hosted (Ky) build has no links and no notice.
+const brand: Pick<typeof build, 'strings' | 'suite'> & { legal?: { eula: string; privacy: string } } = build;
 
-/** `children`: a notice boxed under the operator line, such as the code-not-verified notice. */
-export function LegalFooter({ children }: { children?: React.ReactNode }) {
+export function LegalFooter() {
   return (
     <footer className="ky-legal-footer">
       {brand.legal && <div className="ky-legal-links">
@@ -13,7 +16,7 @@ export function LegalFooter({ children }: { children?: React.ReactNode }) {
         <a href={brand.legal.privacy} target="_blank" rel="noopener noreferrer">Privacy Policy</a>
       </div>}
       <p className="ky-legal-line">{brand.strings.operatorLine}</p>
-      {children}
+      {brand.legal && <p className="ky-code-notice" role="note">{`Code not verified: you're trusting ${brand.suite}'s server for this page.`}</p>}
     </footer>
   );
 }

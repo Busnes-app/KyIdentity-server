@@ -2,6 +2,7 @@ import React, { createContext, useContext } from 'react';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import { useBranding, type Branding } from '../branding';
 import { names } from '../brand';
+import { LegalFooter } from './LegalFooter';
 
 /** The sign-in heading: the organisation's logo and name when set (issue #145), else KyIdentity's. */
 export const AuthBrand: React.FC<{ branding: Branding }> = ({ branding }) => (
@@ -15,10 +16,11 @@ export const AuthBrand: React.FC<{ branding: Branding }> = ({ branding }) => (
 );
 
 /** A fixed heading in place of the organisation's: the hosted guided signup shows Krotri. */
-export type AuthHeading = { wordmark: string; tagline: string; footer: string };
+export type AuthHeading = { wordmark: string; tagline: string };
 export const AuthHeadingContext = createContext<AuthHeading | null>(null);
 
-/** The suite sign-in frame (ky-ui shell): every screen before the dashboard renders inside it. */
+/** The suite sign-in frame (ky-ui shell): every screen before the dashboard renders inside it,
+ * with the legal footer (links, operator line and, in the hosted build, the code notice) last. */
 export const AuthFrame: React.FC<{ children: React.ReactNode; after?: React.ReactNode }> = ({ children, after }) => {
   const heading = useContext(AuthHeadingContext);
   const branding = useBranding();
@@ -30,8 +32,8 @@ export const AuthFrame: React.FC<{ children: React.ReactNode; after?: React.Reac
           ? <div className="ky-auth-brand"><h1>{heading.wordmark}</h1><p>{heading.tagline}</p></div>
           : <AuthBrand branding={branding} />}
         <div className="ky-auth-card">{children}</div>
-        {heading && <p className="ky-auth-note ky-auth-footer">{heading.footer}</p>}
       </div>
+      <LegalFooter />
       {after}
     </main>
   );

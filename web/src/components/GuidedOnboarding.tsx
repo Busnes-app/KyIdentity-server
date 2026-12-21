@@ -8,13 +8,12 @@ import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
 import { createPasskey, getPasskeyAssertion, isPasskeySupported } from '../webauthn';
 import { AuthFrame, AuthHeadingContext } from './AuthFrame';
-import { CodeNotVerified } from './CodeNotVerified';
 import { AccountLinkView } from './AccountLinkView';
 import { downloadKit } from './Keyring';
-import { brandLine, names, profile, suite } from '../brand';
+import { names, profile, suite } from '../brand';
 
 // Only the hosted (Krotri) build replaces the organisation's heading with the suite's.
-const HEADING = profile === 'krotri' ? { wordmark: suite, tagline: `Set up your ${names.account}.`, footer: brandLine } : null;
+const HEADING = profile === 'krotri' ? { wordmark: suite, tagline: `Set up your ${names.account}.`, } : null;
 
 // A step answered invalid_setup: the setup credential lapsed, so show the expiry view.
 const ExpiredContext = createContext<() => void>(() => {});
@@ -42,7 +41,6 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
       {grant && !registered
         ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />
         : <AuthFrame>
-          <CodeNotVerified />
           {view === 'checking' && <p role="status">Checking your setup…</p>}
           {view === 'unavailable' && (
             <div className="ky-auth-step">
