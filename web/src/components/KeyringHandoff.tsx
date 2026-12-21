@@ -649,7 +649,7 @@ export function KeyringHandoff({ user }: { user: User }) {
     return <LoginLoader />;
   }
 
-  return <AuthFrame>
+  return <AuthFrame notice>
     {stepUp.stepUpPrompt}
     <h2>{details ? `Continue to ${details.app_name}` : 'Suite keyring'}</h2>
 

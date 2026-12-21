@@ -27,6 +27,13 @@ describe(`auth frame (${profile} build)`, () => {
     expect(html).toContain(`${footer}<aside>prompt</aside></main>`);
   });
 
+  it('shows the notice on a key page in either build, once', () => {
+    const html = renderToStaticMarkup(<AuthFrame notice><p>card</p></AuthFrame>);
+    const suite = krotri ? 'Krotri' : 'Ky';
+    expect(html).toContain(`<p class="ky-legal-line">${line}</p><p class="ky-code-notice" role="note">Code not verified: you&#x27;re trusting ${suite}&#x27;s server for this page.</p></footer></main>`);
+    expect(html.split('Code not verified')).toHaveLength(2);
+  });
+
   it('shows the operator line once under the guided onboarding heading', () => {
     const html = renderToStaticMarkup(
       <AuthHeadingContext.Provider value={{ wordmark: 'Krotri', tagline: 'Set up your account.' }}>

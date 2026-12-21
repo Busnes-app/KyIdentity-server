@@ -40,7 +40,7 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
       <ExpiredContext.Provider value={expire}>
       {grant && !registered
         ? <AccountLinkView kind="onboarding_grant" token={grant} onDone={() => setRegistered(true)} />
-        : <AuthFrame>
+        : <AuthFrame notice>
           {view === 'checking' && <p role="status">Checking your setup…</p>}
           {view === 'unavailable' && (
             <div className="ky-auth-step">

@@ -20,8 +20,9 @@ export type AuthHeading = { wordmark: string; tagline: string };
 export const AuthHeadingContext = createContext<AuthHeading | null>(null);
 
 /** The suite sign-in frame (ky-ui shell): every screen before the dashboard renders inside it,
- * with the legal footer (links, operator line and, in the hosted build, the code notice) last. */
-export const AuthFrame: React.FC<{ children: React.ReactNode; after?: React.ReactNode }> = ({ children, after }) => {
+ * with the legal footer last. `notice`: a key page, which shows the code notice in the
+ * self-hosted build too (the hosted build shows it on every page). */
+export const AuthFrame: React.FC<{ children: React.ReactNode; after?: React.ReactNode; notice?: boolean }> = ({ children, after, notice }) => {
   const heading = useContext(AuthHeadingContext);
   const branding = useBranding();
   return (
@@ -33,7 +34,7 @@ export const AuthFrame: React.FC<{ children: React.ReactNode; after?: React.Reac
           : <AuthBrand branding={branding} />}
         <div className="ky-auth-card">{children}</div>
       </div>
-      <LegalFooter />
+      <LegalFooter notice={notice} />
       {after}
     </main>
   );

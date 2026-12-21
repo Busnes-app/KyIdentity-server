@@ -31,7 +31,7 @@ import { AccountLinkView } from './components/AccountLinkView';
 import { HostedPasskeySignup } from './components/HostedPasskeySignup';
 import { PasswordChangeRequired } from './components/PasswordChangeRequired';
 import { LicenseFooter } from './components/LicenseFooter';
-import { LegalFooter } from './components/LegalFooter';
+import { CodeNoticeContext, LegalFooter } from './components/LegalFooter';
 import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
@@ -50,6 +50,7 @@ export const App: React.FC = () => {
   const currentUser = session.kind === 'signedIn' ? session.user : null;
   const [loading, setLoading] = useState(true);
   const [activeTab, setTab] = useState(() => tabFromHash(window.location.hash));
+  const [codeNotice, setCodeNotice] = useState(false);
   const [groupUser, setGroupUser] = useState<User | null>(null);
   const [waitingBrowsers, setWaitingBrowsers] = useState(0);
   const [logoutFailed, setLogoutFailed] = useState(false);
@@ -174,6 +175,7 @@ export const App: React.FC = () => {
         onLogout={handleLogout}
       />
 
+      <CodeNoticeContext.Provider value={setCodeNotice}>
       <main className="ky-content">
         {logoutAlert}
         {currentUser.enrollment?.required && !currentUser.enrollment.enrolled && <div role="status" className="alert-box"><p>Enroll a permitted MFA factor by {new Date(currentUser.enrollment.deadline*1000).toLocaleString()}. <button className="secondary-btn" onClick={()=>setActiveTab('settings/account')}>Set up MFA</button></p></div>}
@@ -212,10 +214,11 @@ export const App: React.FC = () => {
           </React.Fragment>
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />
-        <LegalFooter />
+        <LegalFooter notice={codeNotice} />
         {(currentUser.keyringEligible ?? currentUser.role === 'user') &&
           <TransferPrompt userID={currentUser.id} onReview={() => setActiveTab('settings/keyring')} onBadge={setWaitingBrowsers} />}
       </main>
+      </CodeNoticeContext.Provider>
     </div>
   );
 };

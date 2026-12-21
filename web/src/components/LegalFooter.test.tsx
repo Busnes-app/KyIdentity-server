@@ -8,25 +8,29 @@ afterEach(() => {
   vi.resetModules();
 });
 
+const load = async (build: typeof ky | typeof krotri) => {
+  vi.resetModules();
+  vi.doMock('../ky-ui/brand-build.json', () => ({ default: build }));
+  return (await import('./LegalFooter')).LegalFooter;
+};
+
 describe('legal footer', () => {
-  for (const [name, build] of [['Ky', ky], ['Krotri', krotri]] as const) {
-    it(`renders the ${name} build's footer from its brand profile`, async () => {
-      vi.resetModules();
-      vi.doMock('../ky-ui/brand-build.json', () => ({ default: build }));
-      const { LegalFooter } = await import('./LegalFooter');
-      const html = renderToStaticMarkup(<LegalFooter />);
-      expect(html).toMatch(/^<footer class="ky-legal-footer">/);
-      expect(html).toContain(`<p class="ky-legal-line">${build.strings.operatorLine}</p>`);
-      if (name === 'Krotri') {
-        expect(krotri.strings.operatorLine).toBe('Krotri, built on Ky\u00a0Technologies.');
-        expect(html).toContain(`<a href="${krotri.legal.eula}" target="_blank" rel="noopener noreferrer">EULA</a>`);
-        expect(html).toContain(`<a href="${krotri.legal.privacy}" target="_blank" rel="noopener noreferrer">Privacy Policy</a>`);
-        // Links, then the line, then the notice boxed last: on every page, not only key pages.
-        expect(html).toMatch(/^<footer class="ky-legal-footer"><div class="ky-legal-links">.*<\/div><p class="ky-legal-line">[^<]*<\/p><p class="ky-code-notice" role="note">Code not verified: you&#x27;re trusting Krotri&#x27;s server for this page\.<\/p><\/footer>$/);
-        expect(html).not.toMatch(/Status|Support/);
-      } else {
-        expect(html).toBe('<footer class="ky-legal-footer"><p class="ky-legal-line">Built on Ky Technologies.</p></footer>');
-      }
-    });
-  }
+  it('is EULA · Privacy Policy, the line and the notice on every Krotri page', async () => {
+    const LegalFooter = await load(krotri);
+    expect(krotri.strings.operatorLine).toBe('Krotri, built on Ky\u00a0Technologies.');
+    for (const html of [renderToStaticMarkup(<LegalFooter />), renderToStaticMarkup(<LegalFooter notice />)]) {
+      expect(html).toBe('<footer class="ky-legal-footer"><div class="ky-legal-links">'
+        + `<a href="${krotri.legal.eula}" target="_blank" rel="noopener noreferrer">EULA</a><span aria-hidden="true">·</span>`
+        + `<a href="${krotri.legal.privacy}" target="_blank" rel="noopener noreferrer">Privacy Policy</a></div>`
+        + `<p class="ky-legal-line">${krotri.strings.operatorLine}</p>`
+        + '<p class="ky-code-notice" role="note">Code not verified: you&#x27;re trusting Krotri&#x27;s server for this page.</p></footer>');
+    }
+  });
+
+  it('is the line only in the Ky build, with the notice on key pages', async () => {
+    const LegalFooter = await load(ky);
+    expect(renderToStaticMarkup(<LegalFooter />)).toBe('<footer class="ky-legal-footer"><p class="ky-legal-line">Built on Ky Technologies.</p></footer>');
+    expect(renderToStaticMarkup(<LegalFooter notice />)).toBe('<footer class="ky-legal-footer"><p class="ky-legal-line">Built on Ky Technologies.</p>'
+      + '<p class="ky-code-notice" role="note">Code not verified: you&#x27;re trusting Ky&#x27;s server for this page.</p></footer>');
+  });
 });

@@ -9,6 +9,7 @@ import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
+import { useCodeNotice } from './LegalFooter';
 import { TransferApproval } from './TransferApproval';
 import { TransferRequest, useTransferRequest } from './TransferRequest';
 
@@ -29,6 +30,7 @@ export function downloadKit(text: string) {
 }
 
 export function Keyring({ userID, username }: { userID: string; username: string }) {
+  useCodeNotice();
   const [ring, setRing] = useState<RingStatus>();
   const [local, setLocal] = useState<LocalDevice>();
   const [unlocked, setUnlocked] = useState(false);
