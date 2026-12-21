@@ -9,7 +9,7 @@ import type { RingStatus, WrapperInfo } from '../keyringAPI';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
-import { useCodeNotice } from './CodeNotVerified';
+import { useCodeNotice } from './LegalFooter';
 import { TransferApproval } from './TransferApproval';
 import { TransferRequest, useTransferRequest } from './TransferRequest';
 

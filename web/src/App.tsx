@@ -31,8 +31,7 @@ import { AccountLinkView } from './components/AccountLinkView';
 import { HostedPasskeySignup } from './components/HostedPasskeySignup';
 import { PasswordChangeRequired } from './components/PasswordChangeRequired';
 import { LicenseFooter } from './components/LicenseFooter';
-import { LegalFooter } from './components/LegalFooter';
-import { CodeNoticeContext, CodeNotVerified } from './components/CodeNotVerified';
+import { CodeNoticeContext, LegalFooter } from './components/LegalFooter';
 import { SessionUnavailable } from './components/SessionUnavailable';
 import { DeviceApproval } from './components/DeviceApproval';
 import { KeyringHandoff } from './components/KeyringHandoff';
@@ -149,6 +148,7 @@ export const App: React.FC = () => {
     {logoutAlert}
     <div role="status" className="alert-box"><div><h1>Complete MFA enrollment</h1><p>Your account needs a second factor before you can use it.{currentUser.enrollment.allowedMethods.includes('webauthn') && ' A passkey is the quickest.'}</p><p>This session can only set up account security. Permitted methods: {currentUser.enrollment.allowedMethods.map(m=>m==='webauthn'?'passkey':m.toUpperCase()).join(', ')}.</p><p>After enrolling, sign out and sign in with a permitted factor to continue.</p><button className="secondary-btn" onClick={handleLogout}>Sign out and sign in again</button></div></div>
     <DeviceSettings user={currentUser} onUserUpdate={checkSession}/>
+    <LegalFooter />
   </main>;
 
   if (currentUser.passwordChangeRequired) {
@@ -158,7 +158,7 @@ export const App: React.FC = () => {
   // After enrollment and a required password change, which an export-only session may
   // also need before it can get a code.
   if (currentUser.enrollment?.exportOnly) {
-    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly onLogout={handleLogout} /></main>);
+    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly onLogout={handleLogout} /><LegalFooter /></main>);
   }
 
   // Workstation sign-in (RFC 8628): approve a code a computer shows.
@@ -214,7 +214,7 @@ export const App: React.FC = () => {
           </React.Fragment>
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />
-        <LegalFooter>{codeNotice && <CodeNotVerified />}</LegalFooter>
+        <LegalFooter notice={codeNotice} />
         {(currentUser.keyringEligible ?? currentUser.role === 'user') &&
           <TransferPrompt userID={currentUser.id} onReview={() => setActiveTab('settings/keyring')} onBadge={setWaitingBrowsers} />}
       </main>
