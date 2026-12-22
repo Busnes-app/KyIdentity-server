@@ -723,12 +723,8 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 			fmt.Sprintf("seed-tok-%d", i), u.ID, client.ID, now.Add(time.Hour), now, sid); err != nil {
 			t.Fatalf("seed token %d: %v", i, err)
 		}
-		if err := s51.CreateMFAToken(&MFAToken{
-			ID:        fmt.Sprintf("seed-mfa-%d", i),
-			UserID:    u.ID,
-			TokenHash: fmt.Sprintf("seed-mfa-hash-%d", i),
-			ExpiresAt: now.Add(5 * time.Minute),
-		}); err != nil {
+		if _, err := s51.db.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
+			fmt.Sprintf("seed-mfa-%d", i), u.ID, fmt.Sprintf("seed-mfa-hash-%d", i), now.Add(5*time.Minute)); err != nil {
 			t.Fatalf("seed mfa token %d: %v", i, err)
 		}
 	}

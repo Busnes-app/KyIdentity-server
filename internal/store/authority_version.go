@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS session_authority (
 // without a row (opened before the upgrade, or by an older replica during one) counts as
 // version 0, the version every account has when migration 59 adds user_authority: the
 // upgrade ends no session, and once an account's rights change, by any replica, its older
-// sessions are refused at once instead of carrying the new rights until EndRaisedAuthority.
+// sessions are refused at once, before EndRaisedAuthority ends them.
 func sessionAuthoritySQL(s string) string {
 	return `COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=` + s + `.id),0)=COALESCE((SELECT ua.version FROM user_authority ua WHERE ua.user_id=` + s + `.user_id),0)`
 }

@@ -109,8 +109,8 @@ func sessionLive(t *testing.T, s *Store, hash string) bool {
 }
 
 // An older replica promotes a user without ending anything (plain SQL stands for its
-// write). The session opened before is refused at once, with the token it minted, instead
-// of carrying administrator rights until the tick. A session with no recorded version
+// write). The session opened before is refused at once, with the token it minted, without
+// waiting for the tick. A session with no recorded version
 // counts as version 0: one an older release opened is refused once its account's rights
 // change, and the upgrade itself refuses none.
 func TestOlderReplicaPromotionRefusesEarlierSessionsAtOnce(t *testing.T) {

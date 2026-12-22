@@ -54,7 +54,7 @@ func refusedAcrossTheChange(t *testing.T, rr *httptest.ResponseRecorder, what st
 
 // Every sign-in that takes more than one request records the authority version with its
 // first proof and compares it at the finish, so a change of rights between the two (here
-// written by an older replica, which ends nothing) starts no session with the new rights.
+// written the way an older release writes it) means signing in again.
 // Procedures that run inside a session are refused by the session check itself.
 func TestEveryProcedureComparesTheVersionOfItsFirstProof(t *testing.T) {
 	t.Parallel()
@@ -328,9 +328,9 @@ func TestEveryProcedureComparesTheVersionOfItsFirstProof(t *testing.T) {
 	})
 }
 
-// A session opened before an older replica's promotion carries no administrator rights:
-// the next request with it is refused, and a sign-in after the change has them.
-func TestOlderReplicaPromotionDoesNotElevateAnOpenSession(t *testing.T) {
+// A session opened before a role change an older replica wrote is refused on its next
+// request; a sign-in after the change works.
+func TestOlderReplicaChangeNeedsANewSignIn(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
