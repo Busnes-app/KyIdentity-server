@@ -2284,6 +2284,12 @@ func (s *Store) DeleteNativeDevice(deviceID, userID string, audit *AuditEvent) e
 	return s.changeEnrollmentDevice(userID, audit, `DELETE FROM native_devices WHERE id = ? AND user_id = ?`, deviceID, userID)
 }
 
+// DeleteNativeDeviceByKey is DeleteNativeDevice for a request the device signed with publicKey:
+// a device that has paired again since holds another key and stays (sql.ErrNoRows).
+func (s *Store) DeleteNativeDeviceByKey(deviceID, userID, publicKey string, audit *AuditEvent) error {
+	return s.changeEnrollmentDevice(userID, audit, `DELETE FROM native_devices WHERE id = ? AND user_id = ? AND public_key = ?`, deviceID, userID, publicKey)
+}
+
 // ClearNativeDevicePushToken forgets the push target the provider reported gone, unless a
 // refresh already replaced any part of it (endpoint or keys).
 func (s *Store) ClearNativeDevicePushToken(stale NativeDevice) error {

@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -250,5 +252,30 @@ func TestSuccessfulMutationsCommitTheirAuditRow(t *testing.T) {
 	}
 	if events[0].CreatedAt.IsZero() {
 		t.Fatal("the committed audit row has no timestamp")
+	}
+}
+
+func TestDeleteNativeDeviceByKey(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone", PublicKey: "new-key", PushToken: "token"}
+	if err := s.UpsertNativeDevice(dev); err != nil {
+		t.Fatal(err)
+	}
+	// The key the request was checked with has been replaced since.
+	if err := s.DeleteNativeDeviceByKey(dev.ID, u.ID, "old-key", nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old key: %v, want sql.ErrNoRows", err)
+	}
+	if err := s.DeleteNativeDeviceByKey(dev.ID, u.ID, "new-key", poisonedAudit(t, s, "device.deleted", dev.ID)); err == nil {
+		t.Fatal("a removal without its audit row reported success")
+	}
+	if stored, err := s.GetNativeDevice(dev.ID); err != nil || stored == nil {
+		t.Fatalf("the device is gone: %v", err)
+	}
+	if err := s.DeleteNativeDeviceByKey(dev.ID, u.ID, "new-key", nil); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := s.GetNativeDevice(dev.ID); err != nil || stored != nil {
+		t.Fatalf("the device is still there: %v", err)
 	}
 }
