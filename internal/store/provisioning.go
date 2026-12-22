@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/scim"
@@ -495,6 +496,7 @@ func reconcileGroupsTx(tx *sql.Tx, now time.Time, org string, resources []string
 // ReconcileProvisioning is the worker's safety net for changes that reached effective
 // access without passing through a provisioning-aware mutation.
 func (s *Store) ReconcileProvisioning() error {
+	s.provisioningRepairs.Add(1)
 	if s.postgres {
 		return s.repairProvisioning(time.Now().UTC())
 	}
@@ -507,6 +509,15 @@ func (s *Store) ReconcileProvisioning() error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ProvisioningRepairsForTest returns how many provisioning repair passes (RunDueExpiries'
+// closing repair and ReconcileProvisioning) this store has started. Test binaries only.
+func (s *Store) ProvisioningRepairsForTest() int64 {
+	if !testing.Testing() {
+		panic("store: ProvisioningRepairsForTest outside a test binary")
+	}
+	return s.provisioningRepairs.Load()
 }
 
 // ResyncSystem re-sends the desired state of every account the connector holds or held,

@@ -90,7 +90,7 @@ func (s *Store) migrateLauncherPrefs() error {
 // GetLauncherPrefs returns nil when the user has never customised their launcher.
 func (s *Store) GetLauncherPrefs(userID string) (*LauncherPrefs, error) {
 	var raw string
-	err := s.db.QueryRow(`SELECT prefs FROM launcher_prefs WHERE user_id = ?`, userID).Scan(&raw)
+	err := s.rdb.QueryRow(`SELECT prefs FROM launcher_prefs WHERE user_id = ?`, userID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
