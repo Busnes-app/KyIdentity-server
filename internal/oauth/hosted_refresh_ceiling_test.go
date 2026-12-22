@@ -110,7 +110,10 @@ func TestHostedKyVaultRefreshAndCeiling(t *testing.T) {
 	if _, err := f.raw.Exec(`UPDATE sessions SET export_only=TRUE WHERE id=?`, shortSess); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.raw.Exec(`UPDATE orgs SET status='deletion_scheduled', delete_after=4102444800, account_holder_user_id=? WHERE id=?`, f.user.ID, store.DefaultOrgID); err != nil {
+	if _, err := f.raw.Exec(`UPDATE orgs SET status='deletion_scheduled', delete_after=4102444800 WHERE id=?`, store.DefaultOrgID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetAccountHolderForTest(f.db, f.user.Org(), f.user.ID); err != nil {
 		t.Fatal(err)
 	}
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"

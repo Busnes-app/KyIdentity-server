@@ -128,22 +128,32 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, userID, clientID); err != nil {
-			return err
-		}
-		if _, err := revokeSessionsTx(tx, now, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
-			return err
-		}
-		if err := denyApprovedDeviceCodesTx(tx, userID, clientID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`DELETE FROM authorization_codes WHERE user_id=? AND client_id=?`, userID, clientID)
-		return err
+		return endUserClientTx(tx, userID, clientID, time.Now().UTC())
 	})
+}
+
+// endUserClientTx ends everything one app holds for a user: it queues the back-channel
+// logout of each login the app saw and drops those sid mappings (a later sign-in gets a
+// new sid), revokes the app's tokens, ends its workstation sessions, withdraws approved
+// device codes and deletes pending codes. Browser sessions and other apps stay.
+func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
+	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE user_id=? AND client_id=?`, userID, clientID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, userID, clientID); err != nil {
+		return err
+	}
+	if _, err := revokeSessionsTx(tx, now, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
+		return err
+	}
+	if err := denyApprovedDeviceCodesTx(tx, userID, clientID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM authorization_codes WHERE user_id=? AND client_id=?`, userID, clientID)
+	return err
 }
 
 // revokeSessionsTx ends every session matching sessionWhere: it queues back-channel

@@ -195,7 +195,8 @@ func (s *Store) consumeStepUpToken(hash, userID, sessionID, operation, factor st
 
 func (s *Store) HasValidStepUpToken(hash, userID, sessionID, operation string) (bool, error) {
 	var count int
-	err := s.rdb.QueryRow(`SELECT COUNT(*) FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?`, hash, userID, sessionID, operation, time.Now().UTC()).Scan(&count)
+	err := s.rdb.QueryRow(`SELECT COUNT(*) FROM step_up_tokens WHERE token_hash = ? AND user_id = ? AND session_id = ? AND operation = ? AND used_at IS NULL AND expires_at > ?
+ AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = step_up_tokens.session_id AND `+sessionAuthoritySQL("sessions")+`)`, hash, userID, sessionID, operation, time.Now().UTC()).Scan(&count)
 	return count > 0, err
 }
 

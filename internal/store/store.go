@@ -1119,13 +1119,6 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 			return nil, err
 		}
 	}
-	if oldRole != "admin" && u.Role == "admin" {
-		// A link a delegate issued while the account was ordinary must not hand them an
-		// administrator: delegates never act on administrators.
-		if err := expireAccountTokensTx(tx, now, `user_id=?`, u.ID); err != nil {
-			return nil, err
-		}
-	}
 	if oldEmail != u.Email && !sameAccountRecipient(oldEmail, u.Email) {
 		// A new address is unproven, and a link mailed to the old one must not act on it.
 		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL, email_verified_source='' WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
@@ -1144,10 +1137,20 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 		if err := offboardUserTx(tx, stored, false, now); err != nil {
 			return nil, err
 		}
-	case revokeAccess:
+	case revokeAccess || oldRole != stored.Role:
+		// Any role change ends the account's sessions, tokens and links, as a revocation
+		// does, so no caller can forget it. The role is read live on every request, so a
+		// session opened as an ordinary user would otherwise carry administrator rights
+		// (and a demoted administrator's signed ID tokens keep "role":"admin"). Ending the
+		// links also covers one a delegate issued while the account was ordinary:
+		// delegates never act on administrators.
 		if err := revokeUserAccessTx(tx, u.ID, now); err != nil {
 			return nil, err
 		}
+	}
+	// The role trigger raised the authority version; access is ended, so mark it.
+	if _, err := endRaisedAuthorityTx(tx, now); err != nil {
+		return nil, err
 	}
 	if err := queueUserUpdateTx(tx, stored, now); err != nil {
 		return nil, err
@@ -1255,7 +1258,9 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 			return err
 		}
 		if original != "" {
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires_at>?)`, original, sess.UserID, now).Scan(&renew); err != nil {
+			// One opened under earlier rights is not renewed: its ID would bring its earlier
+			// tokens and codes under the new version.
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires_at>? AND `+sessionAuthoritySQL("sessions")+`)`, original, sess.UserID, now).Scan(&renew); err != nil {
 				return err
 			}
 			if renew {
@@ -1292,9 +1297,12 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 		}
 		sess.ProvenCredential = CredentialStamp(sess.LegacyUpgrade.Next)
 	}
+	// A role, delegation or holder change after the sign-in read the account has ended
+	// its sessions too; this one would carry the new rights from the older proof.
 	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR ('v' || CAST(users.credential_version AS TEXT))=?)
+ AND ` + authorityMatchSQL + `
  AND (o.status='active' OR ` + exportOnlySQL("users", "o") + `))`
-	args := []any{sess.UserID, sess.ProvenCredential, sess.ProvenCredential}
+	args := []any{sess.UserID, sess.ProvenCredential, sess.ProvenCredential, sess.ProvenAuthority, sess.ProvenAuthority}
 	if sess.Org.id != "" { // the write lock was taken for this org: it must be the user's
 		eligible += ` AND EXISTS(SELECT 1 FROM users WHERE id=? AND org_id=?)`
 		args = append(args, sess.UserID, sess.Org.id)
@@ -1325,7 +1333,16 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 			}
 			return err
 		}
+		if again, err := signInAgainTx(tx, sess.UserID, sess.ProvenAuthority); err != nil || again {
+			if err == nil {
+				err = ErrSignInAgain
+			}
+			return err
+		}
 		return ErrAppAccessDenied
+	}
+	if err := recordSessionAuthorityTx(tx, id, sess.UserID, ""); err != nil {
+		return err
 	}
 	script := []string{`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access_v2 WHERE id=?),
  export_only=EXISTS(SELECT 1 FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=sessions.user_id AND u.org_id=o.id AND o.status<>'active') WHERE id=?`}
@@ -2480,14 +2497,14 @@ func (s *Store) DeleteExpiredMFAChallenges() error {
 
 // MFA Tokens
 func (s *Store) CreateMFAToken(t *MFAToken) error {
-	query := `INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade, proven_authority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	t.CreatedAt = time.Now().UTC()
 	var challengeID any
 	if t.ChallengeID != "" {
 		challengeID = t.ChallengeID
 	}
-	if t.ProvenCredential == "" {
-		_, err := s.atomicDB().Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade)
+	if t.ProvenCredential == "" && t.ProvenAuthority == "" {
+		_, err := s.atomicDB().Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade, t.ProvenAuthority)
 		return err
 	}
 	// A password change, reset or disable that committed after the password was checked
@@ -2498,13 +2515,21 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade)
- SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND ('v' || CAST(credential_version AS TEXT))=?)`,
-		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade, t.UserID, t.ProvenCredential)
+	res, err := tx.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade, proven_authority)
+ SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND (?='' OR ('v' || CAST(credential_version AS TEXT))=?) AND `+authorityMatchSQL+`)`,
+		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade, t.ProvenAuthority, t.UserID, t.ProvenCredential, t.ProvenCredential, t.ProvenAuthority, t.ProvenAuthority)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
+		// A role, delegation or holder change spent the pending sign-ins; this one read
+		// the account before it and must start again.
+		if again, err := signInAgainTx(tx, t.UserID, t.ProvenAuthority); err != nil || again {
+			if err == nil {
+				err = ErrSignInAgain
+			}
+			return err
+		}
 		return ErrNotFound
 	}
 	return tx.Commit()
@@ -2512,12 +2537,12 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 
 // GetValidMFAToken returns an unused, unexpired token that still has attempts left.
 func (s *Store) GetValidMFAToken(tokenHash string, maxAttempts int) (*MFAToken, error) {
-	query := `SELECT id, user_id, token_hash, challenge_id, attempts, expires_at, used_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade
+	query := `SELECT id, user_id, token_hash, challenge_id, attempts, expires_at, used_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade, proven_authority
 	          FROM mfa_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? AND attempts < ?`
 	t := &MFAToken{}
 	var challengeID sql.NullString
 	err := s.rdb.QueryRow(query, tokenHash, time.Now().UTC(), maxAttempts).
-		Scan(&t.ID, &t.UserID, &t.TokenHash, &challengeID, &t.Attempts, &t.ExpiresAt, &t.UsedAt, &t.CreatedAt, &t.PrimaryAuthenticatedAt, &t.InteractionHash, &t.LegacyUpgrade)
+		Scan(&t.ID, &t.UserID, &t.TokenHash, &challengeID, &t.Attempts, &t.ExpiresAt, &t.UsedAt, &t.CreatedAt, &t.PrimaryAuthenticatedAt, &t.InteractionHash, &t.LegacyUpgrade, &t.ProvenAuthority)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -2570,10 +2595,24 @@ func (s *Store) DeleteExpiredMFATokens() error {
 func (s *Store) CreateWebAuthnChallenge(ch *WebAuthnChallenge) error {
 	ch.CreatedAt = time.Now().UTC()
 	_, err := s.atomicDB().Exec(
-		`INSERT INTO webauthn_challenges (id, user_id, challenge, purpose, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		ch.ID, ch.UserID, ch.Challenge, ch.Purpose, ch.ExpiresAt, ch.CreatedAt)
+		`INSERT INTO webauthn_challenges (id, user_id, challenge, purpose, expires_at, created_at, authority)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		ch.ID, ch.UserID, ch.Challenge, ch.Purpose, ch.ExpiresAt, ch.CreatedAt, ch.Authority)
 	return err
+}
+
+// ConsumeSignInChallenge is ConsumeWebAuthnChallenge for a sign-in: it also returns the
+// AuthorityStamp the challenge was issued with ("" when spent is false or none was kept).
+func (s *Store) ConsumeSignInChallenge(challenge, purpose, userID string) (spent bool, authority string, err error) {
+	now := time.Now().UTC()
+	err = s.atomicDB().QueryRow(
+		`UPDATE webauthn_challenges SET used_at = ?
+		 WHERE challenge = ? AND purpose = ? AND user_id = ? AND used_at IS NULL AND expires_at > ? RETURNING authority`,
+		now, challenge, purpose, userID, now).Scan(&authority)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
+	}
+	return err == nil, authority, err
 }
 
 // ConsumeWebAuthnChallenge redeems a challenge for exactly one ceremony. The purpose and
@@ -3307,7 +3346,8 @@ func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
 // IsTokenRevoked reports whether a token has been revoked. A jti that is not on the
 // registry at all is treated as revoked: it was either already cleaned up after expiry
 // or never issued by this server. Tokens of an account that must choose a new password
-// read as revoked until it has.
+// read as revoked until it has. A token counts under its session's authority version, or 0
+// without a session, and reads as revoked once the account's has moved.
 func (s *Store) IsTokenRevoked(jti string) (bool, error) {
 	var revokedAt sql.NullTime
 	err := s.rdb.QueryRow(
@@ -3315,7 +3355,8 @@ func (s *Store) IsTokenRevoked(jti string) (bool, error) {
  AND (session_id IS NULL OR EXISTS (SELECT 1 FROM mfa_session_access_v2 WHERE id = issued_tokens.session_id AND allowed))
  AND EXISTS(SELECT 1 FROM users ou JOIN orgs oo ON oo.id=ou.org_id WHERE ou.id=issued_tokens.user_id AND ou.org_id=oo.id
   AND (oo.status='active' OR EXISTS(SELECT 1 FROM sessions xs WHERE xs.id=issued_tokens.session_id AND xs.export_only AND `+exportOnlySQL("ou", "oo")+`)))
- AND NOT EXISTS (SELECT 1 FROM users WHERE id = issued_tokens.user_id AND password_change_required)`,
+ AND NOT EXISTS (SELECT 1 FROM users WHERE id = issued_tokens.user_id AND password_change_required)
+ AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=issued_tokens.session_id),0)=COALESCE((SELECT ua.version FROM user_authority ua WHERE ua.user_id=issued_tokens.user_id),0)`,
 		jti, time.Now().UTC()).Scan(&revokedAt)
 	if err == sql.ErrNoRows {
 		return true, nil

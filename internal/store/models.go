@@ -15,6 +15,9 @@ type User struct {
 	// CredentialVersion moves on with every password registration or reset; a token proven
 	// against an older one is refused (spec §4.6).
 	CredentialVersion int64 `json:"-"`
+	// AuthorityVersion moves on with every role, delegation and account-holder change
+	// (user_authority, raised by database triggers, migration 59); a sign-in proven against an older one starts nothing.
+	AuthorityVersion int64 `json:"-"`
 	// HasPassword: an OPAQUE record, or a legacy hash until the upgrade window closes.
 	HasPassword bool   `json:"-"`
 	Role        string `json:"role"`   // "user", "admin"
@@ -76,6 +79,9 @@ type Session struct {
 	// ProvenCredential (CredentialStamp), when set, creates the session only while the
 	// account still has the credential the sign-in proved. Not persisted.
 	ProvenCredential string `json:"-"`
+	// ProvenAuthority (AuthorityStamp), when set, creates the session only while the
+	// account's rights are those the sign-in read with its proof. Not persisted.
+	ProvenAuthority string `json:"-"`
 	// ProvenHostedPasskey must still belong to a passwordless account when a session starts.
 	ProvenHostedPasskey string `json:"-"`
 	// Org, when set from the user the sign-in loaded (users.org_id never changes), spares
@@ -212,7 +218,11 @@ type MFAChallenge struct {
 type MFAToken struct {
 	// ProvenCredential (CredentialStamp), when set, stores the token only while the account
 	// is active and still has the credential the sign-in proved. Not persisted.
-	ProvenCredential       string     `json:"-"`
+	ProvenCredential string `json:"-"`
+	// ProvenAuthority (AuthorityStamp) is the account's authority as the sign-in's first step
+	// (the OPAQUE start) read it. Set, the token is stored only while the account still has
+	// it, and kept (proven_authority) so the second factor's session is held to it too.
+	ProvenAuthority        string     `json:"-"`
 	InteractionHash        string     `json:"-"`
 	PrimaryAuthenticatedAt *time.Time `json:"-"`
 	ID                     string     `json:"id"`
@@ -412,4 +422,6 @@ type WebAuthnChallenge struct {
 	ExpiresAt time.Time  `json:"expiresAt"`
 	UsedAt    *time.Time `json:"usedAt,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
+	// Authority is the AuthorityStamp a sign-in challenge was issued with ("" for none).
+	Authority string `json:"-"`
 }

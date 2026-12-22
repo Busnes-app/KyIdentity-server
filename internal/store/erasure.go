@@ -140,7 +140,7 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 	now := time.Now().UTC()
 	res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation=? AND used_at IS NULL AND expires_at>?
  AND factor_method IN ('totp','push','webauthn')
- AND EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=step_up_tokens.session_id AND s.expires_at>? AND u.org_id=? AND u.status='active')`,
+ AND EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=step_up_tokens.session_id AND s.expires_at>? AND u.org_id=? AND u.status='active' AND `+sessionAuthoritySQL("s")+`)`,
 		now, grantHash, userID, sessionID, operation, now, now, o.org)
 	if err != nil {
 		return nil, err
