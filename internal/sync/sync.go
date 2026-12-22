@@ -843,9 +843,8 @@ func (e *Engine) StartWorker(ctx context.Context) {
 					log.Printf("erasure follow-up failed: %v", err)
 				}
 			}
-			if err := e.store.ReconcileProvisioning(); err != nil && ctx.Err() == nil {
-				log.Printf("provisioning reconcile failed: %v", err)
-			}
+			// RunDueExpiries ends with the provisioning repair and each erasure reconciles in
+			// its own transaction, so the tick runs no second provisioning pass.
 			if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {
 				log.Printf("reconciliation scheduling failed: %v", err)
 			}

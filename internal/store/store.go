@@ -2870,7 +2870,7 @@ func (s *Store) GetOAuthClientByID(id string) (*OAuthClient, error) {
 
 func (s *Store) ListOAuthClients() ([]OAuthClient, error) {
 	query := `SELECT id, client_name, client_type, client_secret_hash, redirect_uris_json, allowed_scopes_json, launch_url, description, icon_name, enabled, created_at, post_logout_redirect_uris_json, backchannel_logout_uri, launcher_name, launcher_audience, id_token_signed_response_alg FROM oauth_clients ORDER BY client_name ASC`
-	rows, err := s.db.Query(query)
+	rows, err := s.rdb.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -3247,7 +3247,7 @@ func (s *Store) GetApplicationByID(id string) (*Application, error) {
 
 func (s *Store) ListApplications() ([]Application, error) {
 	query := `SELECT id, name, url, icon_name, description, sort_order, enabled, created_at FROM applications ORDER BY sort_order ASC, name ASC`
-	rows, err := s.db.Query(query)
+	rows, err := s.rdb.Query(query)
 	if err != nil {
 		return nil, err
 	}
