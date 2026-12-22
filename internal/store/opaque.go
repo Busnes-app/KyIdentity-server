@@ -95,18 +95,19 @@ func (s *Store) CredentialVersion(userID string) (int64, error) {
 // an empty userID, but its handle and pressure metadata are handled like a known account's.
 // deferred is an audit row (EncodeDeferredAudit) that SweepOpaqueLogins records once the
 // handle is spent or expired; "" for none. Whatever deletes the handle, an older replica
-// included, keeps the row (trigger opaque_logins_deferred_audit).
-func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time, p OpaquePressure, deferred string) error {
-	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at, pow_name, pow_domain, pow_source, deferred_audit) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		handleHash, userID, account, purpose, credential, sealedState, expires.Unix(), p.NameHash, p.Domain, p.Source, deferred)
+// included, keeps the row (trigger opaque_logins_deferred_audit). authority is the account's
+// AuthorityStamp as the start read it ("" for no account), for finish to compare.
+func (s *Store) PutOpaqueLogin(handleHash, userID, account, purpose string, credential int64, sealedState string, expires time.Time, p OpaquePressure, deferred, authority string) error {
+	_, err := s.atomicDB().Exec(`INSERT INTO opaque_logins(handle_hash, user_id, account, purpose, credential_version, state, expires_at, pow_name, pow_domain, pow_source, deferred_audit, authority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		handleHash, userID, account, purpose, credential, sealedState, expires.Unix(), p.NameHash, p.Domain, p.Source, deferred, authority)
 	return err
 }
 
-// OpaqueLogin is a spent login state.
+// OpaqueLogin is a spent login state. Authority is the AuthorityStamp its start read.
 type OpaqueLogin struct {
-	UserID, Account, SealedState string
-	Credential                   int64
-	Pressure                     OpaquePressure
+	UserID, Account, SealedState, Authority string
+	Credential                              int64
+	Pressure                                OpaquePressure
 }
 
 // TakeOpaqueLogin spends a live login state, after rates (on Postgres in the same
@@ -118,13 +119,13 @@ type OpaqueLogin struct {
 func (s *Store) TakeOpaqueLogin(rates Rates, handleHash, purpose string, now time.Time) (OpaqueLogin, error) {
 	var l OpaqueLogin
 	const take = `UPDATE opaque_logins SET expires_at=0 WHERE handle_hash=? AND purpose=? AND expires_at>?`
-	const returning = ` RETURNING user_id, account, credential_version, state, pow_name, pow_domain, pow_source`
+	const returning = ` RETURNING user_id, account, credential_version, state, pow_name, pow_domain, pow_source, authority`
 	args := []any{handleHash, purpose, now.Unix()}
 	if !s.postgres || len(rates.Spend) == 0 {
 		if err := s.spend(rates); err != nil {
 			return l, err
 		}
-		err := s.atomicDB().QueryRow(take+returning, args...).Scan(&l.UserID, &l.Account, &l.Credential, &l.SealedState, &l.Pressure.NameHash, &l.Pressure.Domain, &l.Pressure.Source)
+		err := s.atomicDB().QueryRow(take+returning, args...).Scan(&l.UserID, &l.Account, &l.Credential, &l.SealedState, &l.Pressure.NameHash, &l.Pressure.Domain, &l.Pressure.Source, &l.Authority)
 		if errors.Is(err, sql.ErrNoRows) {
 			return l, ErrNotFound
 		}
@@ -132,12 +133,12 @@ func (s *Store) TakeOpaqueLogin(rates Rates, handleHash, purpose string, now tim
 	}
 	steps, rateArgs, last := rates.ctes()
 	var ok bool
-	var user, account, state, name, domain, source sql.NullString
+	var user, account, state, name, domain, source, authority sql.NullString
 	var credential sql.NullInt64
 	err := s.atomicDB().QueryRow(`WITH `+strings.Join(steps, ",\n")+`,
 		taken AS (`+take+` AND EXISTS(SELECT 1 FROM `+last+`)`+returning+`)
 		SELECT EXISTS(SELECT 1 FROM `+last+`), taken.* FROM (SELECT 1) one LEFT JOIN taken ON TRUE`, append(rateArgs, args...)...).
-		Scan(&ok, &user, &account, &credential, &state, &name, &domain, &source)
+		Scan(&ok, &user, &account, &credential, &state, &name, &domain, &source, &authority)
 	switch {
 	case err != nil:
 		return l, err
@@ -146,7 +147,7 @@ func (s *Store) TakeOpaqueLogin(rates Rates, handleHash, purpose string, now tim
 	case !user.Valid:
 		return l, ErrNotFound
 	}
-	l.UserID, l.Account, l.Credential, l.SealedState = user.String, account.String, credential.Int64, state.String
+	l.UserID, l.Account, l.Credential, l.SealedState, l.Authority = user.String, account.String, credential.Int64, state.String, authority.String
 	l.Pressure = OpaquePressure{NameHash: name.String, Domain: domain.String, Source: source.String}
 	return l, nil
 }

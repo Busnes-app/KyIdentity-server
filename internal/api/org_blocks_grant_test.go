@@ -198,7 +198,10 @@ func TestOrgBlocksGrant(t *testing.T) {
 	exec(`UPDATE sessions SET expires_at=? WHERE id=?`, time.Now().UTC().Add(time.Hour), sessionID)
 	exec(`UPDATE orgs SET account_holder_user_id=? WHERE id=?`, member.ID, org)
 	denyCurrent()
+	// The holder again, but under a new authority version: only a new sign-in counts.
 	exec(`UPDATE orgs SET account_holder_user_id=? WHERE id=?`, holder.ID, org)
+	denyCurrent()
+	access, _, _ = ps.holderToken(org, holder)
 
 	exec(dropAuditTable)
 	if status, out, _ := ps.callHolder(service, "POST", path(org), "", "", access); status != 503 || out["grant"] != nil {

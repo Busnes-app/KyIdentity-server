@@ -543,3 +543,29 @@ func TestReconcileTickRepairsProvisioningOnce(t *testing.T) {
 		t.Fatalf("tick ran %d provisioning repairs, want 1", n)
 	}
 }
+
+// The tick ends the sign-ins an older replica's change of rights left open (a rolling
+// update; plain SQL stands for its write).
+func TestReconcileTickEndsAnOlderReplicasChangeOfRights(t *testing.T) {
+	e, s, admin, cleanup := setupTestSyncEngine(t)
+	defer cleanup()
+	if err := s.CreateSession(&store.Session{ID: "before", UserID: admin.ID, SessionTokenHash: "before", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.OpenRawForTest(syncTestDBs[s])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE users SET role='user' WHERE id=?`, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcileTick(context.Background())
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sessions WHERE id='before'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatal("the tick left a session opened before the change")
+	}
+}

@@ -114,8 +114,12 @@ func TestPermissionMatrixCoversEveryAdminRoute(t *testing.T) {
 	if err := db.DefaultOrg().SetDelegations(ownerA.ID, store.Delegations{}, nil); err != nil {
 		t.Fatal(err)
 	}
+	if res := call(t, srv, ownerACookie, "GET", "/api/admin/app-registry"); res.Code != http.StatusUnauthorized {
+		t.Fatalf("the session held when the delegation was removed: %d, want 401", res.Code)
+	}
+	ownerACookie = newSession(t, db, ownerA, exp)
 	if !forbidden("GET", "/api/admin/app-registry/"+appA[0].ID+"/roles", ownerACookie) {
-		t.Fatal("removed delegation still honoured on the same session")
+		t.Fatal("removed delegation still honoured")
 	}
 	if !forbidden("GET", "/api/admin/app-registry", ownerACookie) {
 		t.Fatal("removed owner still lists apps")
@@ -164,6 +168,11 @@ func TestDelegationsAdminAPI(t *testing.T) {
 	if audited != 1 {
 		t.Fatalf("audit rows = %d", audited)
 	}
+	// The session opened before the grant ended with it; a new one carries the delegation.
+	if res := call(t, srv, cookie, "GET", "/api/auth/me"); res.Code != http.StatusUnauthorized {
+		t.Fatalf("the session opened before the grant: %d, want 401", res.Code)
+	}
+	cookie = newSession(t, db, u, exp)
 	me := adminRequestWithStepUp(t, srv, "GET", "/api/auth/me", cookie, "", "")
 	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"access":{"admin":false,"helpdesk":true,"auditor":false,"appOwner":["`+apps[0].ID+`"]}`) {
 		t.Fatalf("me: %d %s", me.Code, me.Body.String())

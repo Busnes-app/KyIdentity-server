@@ -164,7 +164,7 @@ func previewEnrollmentTx(tx *sql.Tx, sessionID, scope string) (EnrollmentPreview
 	var enrolled bool
 	err = tx.QueryRow(`SELECT s.primary_authenticated_at,s.factor_authenticated_at,s.factor_method,r.required,r.allowed_mask,
  EXISTS(SELECT 1 FROM enrolled_factors_v2 f WHERE f.user_id=s.user_id AND f.bit=CASE s.factor_method WHEN 'totp' THEN 1 WHEN 'push' THEN 2 WHEN 'webauthn' THEN 4 ELSE 0 END)
- FROM sessions s JOIN users u ON u.id=s.user_id JOIN enrollment_requirements r ON r.user_id=s.user_id WHERE s.id=? AND u.role='admin' AND u.status='active' AND NOT s.enrollment_only AND s.expires_at>?`, sessionID, time.Now().UTC()).Scan(&primary, &factor, &method, &required, &mask, &enrolled)
+ FROM sessions s JOIN users u ON u.id=s.user_id JOIN enrollment_requirements r ON r.user_id=s.user_id WHERE s.id=? AND u.role='admin' AND u.status='active' AND NOT s.enrollment_only AND s.expires_at>? AND `+sessionAuthoritySQL("s"), sessionID, time.Now().UTC()).Scan(&primary, &factor, &method, &required, &mask, &enrolled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}

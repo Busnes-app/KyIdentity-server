@@ -132,17 +132,19 @@ type KeyringGrant struct {
 	Operation string
 }
 
-const keyringAccountFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
+// Every principal below is a session of the account under its current authority version
+// (sessionAuthoritySQL), read in the caller's own transaction.
+var keyringAccountFrom = ` FROM users u JOIN orgs o ON o.id=u.org_id
  JOIN sessions s ON s.user_id=u.id JOIN mfa_session_access_v2 m ON m.id=s.id AND m.allowed
  WHERE u.status='active' AND NOT u.pending
  AND NOT u.password_change_required AND (u.ends_at IS NULL OR u.ends_at>unixepoch())
- AND o.kind IN ('default','customer')`
+ AND o.kind IN ('default','customer') AND ` + sessionAuthoritySQL("s")
 
 const keyringBinding = ` AND u.org_id=? AND u.id=? AND s.expires_at>?`
 const activeKeyringSession = ` AND o.status='active' AND NOT s.export_only`
 
 // Bearer and account-holder tokens remain restricted to ordinary users.
-const keyringPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + activeKeyringSession
+var keyringPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + activeKeyringSession
 
 // Only hosted Calendar grants its dedicated admins a browser keyring. Include
 // current app access and the same role assignments used to mint the ID token.
@@ -150,7 +152,7 @@ var calendarAdminSQL = `u.role='admin' AND ` + orgEnrollmentEnabled + activeKeyr
  AND s.factor_authenticated_at IS NOT NULL AND s.factor_method IN ('totp','push','webauthn')
  AND EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry app ON app.id=e.app_id
  JOIN oauth_clients c ON c.id=app.client_id JOIN app_roles r ON r.app_id=app.id
- WHERE e.user_id=u.id AND c.id='kycalendar' AND c.enabled AND r.name='kycalendar.admin'
+ WHERE e.user_id=u.id AND ` + calendarAdminRole.sql("c.id", "r.name") + ` AND c.enabled
  AND (` + appRoleHeldBy("u.id") + `))`
 
 var browserKeyringFrom = keyringAccountFrom + ` AND (u.role='user' OR (` + calendarAdminSQL + `))`
