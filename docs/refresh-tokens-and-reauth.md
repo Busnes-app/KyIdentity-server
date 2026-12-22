@@ -111,7 +111,9 @@ step-up                       ^ new authorize max_age/acr_values -> new session 
 - Response: new `access_token`, new `refresh_token`, ID token when `openid` was granted.
   The old refresh token is spent, even if the response is lost; the app must store the
   new one before using it. A retried spent token is reuse and ends the family.
-- Errors are `invalid_grant` without saying which check failed; reasons go to audit.
+- A refused token is `invalid_grant` without saying which check failed; reasons go to audit.
+- A wrong client secret is `401 invalid_client`. It is checked before the token is looked up, so
+  it says nothing about the token, which stays unspent.
 - There is no reuse grace window: a spent token presented again, even a second later by a
   second replica of the same app, is reuse and revokes the family. An app that runs more
   than one replica must serialize refreshes of one sign-in (a lock or a single owner per
@@ -152,15 +154,16 @@ it is refused (`401 invalid_token` at UserInfo and on the seen-heads routes).
 `POST /oauth/token` with `grant_type=refresh_token` is the one signal. It is terminal: no
 retry of that token, or of any token from the same family, can succeed. The app drops the
 stored tokens, ends its local session and sends the user through sign-in. The response
-does not say whether the token was reused, expired, revoked or presented with the wrong
-client secret, and the app needs no such distinction; operators find the reason in the
-audit log. No additional error code is needed or sent. The other answers are:
+does not say whether the token was reused, expired, revoked or presented by another client,
+and the app needs no such distinction; operators find the reason in the audit log. The
+other answers are:
 
 | Answer | Meaning | What the app does |
 |---|---|---|
 | `200` | Rotated | Persist the new refresh token before using the new access token |
 | `400 invalid_grant` | Token or family unusable | Stop; sign in again |
 | `400 invalid_request` | `refresh_token` or `client_id` missing | Fix the request; do not retry as is |
+| `401 invalid_client` | The app's client secret is wrong or missing; the token was not looked at | Keep the token and session, log an error for the operator, and retry with the right secret |
 | `429` | Rate limited | Retry the same token after `Retry-After` |
 | `503 temporarily_unavailable` | KyIdentity failed before it spent the token | Keep the token and session; retry the same token after `Retry-After` (5 s), backing off |
 | Other `5xx` (including `503 request_timeout` or `database_busy`), no answer | Outcome unknown | Retry the same token once; if the first attempt had already rotated it, the retry is reuse and gets `invalid_grant` |
@@ -180,7 +183,7 @@ connection, a lock or statement timeout, a serialization failure or deadlock, ou
 resources, shutting down; `store.IsUnavailable`) or the server could not draw randomness,
 and only up to and including the rotation transaction, which then rolled back. So the
 token was not spent and the same request can succeed later. The list is positive: an
-expired, revoked, spent or unknown token, the wrong client or secret, lost app access, an
+expired, revoked, spent or unknown token, the wrong client, lost app access, an
 inactive account, and any failure KyIdentity does not recognise all stay `invalid_grant`.
 A revoked token therefore never earns a retry, and retrying a `503` ends in `200` or
 `invalid_grant` once the database answers. Two edge cases can still sign the user in
@@ -188,6 +191,23 @@ again: a failure after the rotation committed (the token is spent, so presenting
 would be reuse) answers `invalid_grant`, and a connection lost during the commit itself
 answers `503` though the commit may have landed, so the retry is reuse and gets
 `invalid_grant`. Neither can loop.
+
+**A wrong client secret.** Until this answer existed a wrong secret was `invalid_grant` too, so
+one mistyped setting ended every session of the app. Now it is:
+
+```
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Cache-Control: no-store
+WWW-Authenticate: Basic realm="kyidentity"
+
+{"error":"invalid_client","error_description":"Client authentication failed"}
+```
+
+It is not an answer about the user, so an app must not end a session on it. Rotating the
+secret in KyIdentity still revokes every refresh family of that client: an app that has the
+new secret gets `invalid_grant` for its old tokens and its users sign in again. A client that
+is unknown, disabled or not allowed to refresh also stays `invalid_grant`.
 
 **What the app must do so this never happens in normal operation.** Allow one refresh at
 a time per sign-in across every replica (a lock keyed on the sign-in, or one replica

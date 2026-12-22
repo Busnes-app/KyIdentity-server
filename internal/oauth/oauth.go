@@ -707,8 +707,9 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 	if ws != nil && ws.OfflineWindow == 0 {
 		return nil, userID, errors.New("workstation app has no offline window")
 	}
+	// Before the token is looked up: ErrInvalidClient tells the app its token is unspent.
 	if err := e.authenticateClient(client, clientSecret); err != nil {
-		return nil, userID, err
+		return nil, userID, fmt.Errorf("%w: %v", ErrInvalidClient, err)
 	}
 	oldHash := crypto.HashSHA256(raw)
 	peek, err := e.store.LookupRefreshFamily(oldHash)

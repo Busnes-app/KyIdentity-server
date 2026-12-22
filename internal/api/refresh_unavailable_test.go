@@ -192,3 +192,70 @@ func TestRefusedRefreshIsNeverRetryable(t *testing.T) {
 	r, body = unavailRefresh(srv, unavailClient, unavailSecret, stolen)
 	refused("a token another client presented", r, body)
 }
+
+// A wrong client secret answers 401 invalid_client as JSON, whatever the token, and looks at
+// no token: a live one still rotates with the right secret, and a spent one does not end its
+// family (docs/refresh-tokens-and-reauth.md).
+func TestRefreshWithAWrongClientSecret(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := newUser(t, db, "user")
+	cookie := newSession(t, db, u, time.Now().UTC().Add(time.Hour))
+	unavailRefreshClient(t, db)
+	spent := unavailSignIn(t, srv, cookie)
+	r, body := unavailRefresh(srv, unavailClient, unavailSecret, spent)
+	live, _ := body["refresh_token"].(string)
+	if r.Code != http.StatusOK || live == "" {
+		t.Fatalf("rotation: %d %v", r.Code, body)
+	}
+
+	for name, token := range map[string]string{"live": live, "spent": spent, "unknown": "no-such-token"} {
+		for _, secret := range []string{"wrong", ""} {
+			r, body := unavailRefresh(srv, unavailClient, secret, token)
+			if r.Code != http.StatusUnauthorized || body["error"] != "invalid_client" || body["access_token"] != nil || body["refresh_token"] != nil {
+				t.Fatalf("%s token, secret %q: %d %v, want 401 invalid_client and no tokens", name, secret, r.Code, body)
+			}
+			if h := r.Header(); h.Get("Content-Type") != "application/json" || h.Get("Cache-Control") != "no-store" || h.Get("WWW-Authenticate") == "" || h.Get("Retry-After") != "" {
+				t.Fatalf("%s token, secret %q: headers %v", name, secret, h)
+			}
+		}
+	}
+
+	if r, body := unavailRefresh(srv, unavailClient, unavailSecret, live); r.Code != http.StatusOK || body["refresh_token"] == nil {
+		t.Fatalf("the live token with the right secret: %d %v", r.Code, body)
+	}
+}
+
+// A deleted or disabled app, and a rotated secret, still end the sign-in: invalid_grant.
+func TestRefreshAfterTheClientChanged(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := newUser(t, db, "user")
+	cookie := newSession(t, db, u, time.Now().UTC().Add(time.Hour))
+	unavailRefreshClient(t, db)
+	token := unavailSignIn(t, srv, cookie)
+	refused := func(what, client, secret string) {
+		t.Helper()
+		if r, body := unavailRefresh(srv, client, secret, token); r.Code != http.StatusBadRequest || body["error"] != "invalid_grant" {
+			t.Fatalf("%s: %d %v, want 400 invalid_grant", what, r.Code, body)
+		}
+	}
+	refused("an unknown client", "ghost", unavailSecret)
+
+	client, err := db.GetOAuthClientByID(unavailClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.ClientSecretHash = crypto.HashSHA256("rotated")
+	if err := db.UpdateOAuthClientWithAudit(client, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused("a rotated secret", unavailClient, "rotated")
+	client.Enabled = false
+	if err := db.UpdateOAuthClientWithAudit(client, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused("a disabled client", unavailClient, "rotated")
+}

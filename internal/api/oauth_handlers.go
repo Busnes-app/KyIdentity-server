@@ -421,7 +421,8 @@ func (h *OAuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 
 // refresh answers the refresh_token grant. Every refused grant is the same invalid_grant,
 // the client's signal to sign in again; the reason, and a detected replay, go to the audit
-// log. A server-side failure before the token was spent (oauth.ErrTemporarilyUnavailable)
+// log. A wrong client secret says nothing about the token, which was not looked at: 401
+// invalid_client. A server-side failure before the token was spent (oauth.ErrTemporarilyUnavailable)
 // is 503 temporarily_unavailable with Retry-After instead: the token is still good.
 func (h *OAuthHandler) refresh(w http.ResponseWriter, r *http.Request, token, clientID, clientSecret, scope string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -444,6 +445,12 @@ func (h *OAuthHandler) refresh(w http.ResponseWriter, r *http.Request, token, cl
 			w.Header().Set("Retry-After", refreshRetryAfter)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable", "error_description": "The server could not complete the refresh. Keep the refresh token and try again shortly."})
+			return
+		}
+		if errors.Is(err, oauth.ErrInvalidClient) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="kyidentity"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_client", "error_description": "Client authentication failed"})
 			return
 		}
 		w.WriteHeader(http.StatusBadRequest)
