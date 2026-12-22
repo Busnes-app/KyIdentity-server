@@ -1419,8 +1419,8 @@ only.
   `ttl_seconds`, by the app's clock, so a slow answer or a skewed KyIdentity clock can only
   shorten it.
 - A write that adds `n` bytes is allowed only when the app's committed usage plus `n` is at
-  most `ceiling_bytes`, the grant has not expired, and the check runs inside the write's own
-  transaction (so the app's own replicas cannot both take the last bytes). A write that adds
+  most `ceiling_bytes`, the grant has not expired (outages: below), and the check runs inside
+  the write's own transaction (so the app's own replicas cannot both take the last bytes). A write that adds
   nothing (a delete, a move, a shrink, a metadata edit) is always allowed.
 - The app reports about every 60 s for each org whose usage changed, at once when it has
   used half its grant or wants more than it holds (`want_bytes` sized to its recent rate),
@@ -1430,9 +1430,11 @@ only.
   refused by the app's own per-write limit. The cap is 2.5 GB for Personal, the smallest
   plan, and larger for every other plan; a smaller custom pool (S3 allows 1 GiB) has a
   proportionally smaller cap, down to 128 MiB, and its apps write in smaller parts.
-- **KyIdentity unreachable:** once the grant expires (at most 15 minutes), writes that add
-  bytes are refused until a report succeeds. Reads, deletes and mail already accepted are not
-  affected. That fails closed; the staleness bound is the 15-minute grant.
+- **KyIdentity unreachable** (amended 22 Dec 2026, owner; before, writes that add bytes stopped
+  when the grant expired): they go on for 24 hours after the last answered report, up to its
+  ceiling, then are refused with `503` until a report succeeds. Reads, deletes and mail already
+  accepted are not affected. An answer that arrived always counts. The rule every app follows is
+  in `docs/SUITE-DIRECTORY.md`, "When KyIdentity cannot be reached".
 - **What "used" counts** is each app's spec: every stored byte it keeps for the org (bodies,
   attachments, previews and indexes if the app counts them), the same figure it reports.
   An app with no stored content (if any) reports `0` and asks for nothing.
@@ -1448,8 +1450,13 @@ only.
 
 - With the pool unchanged: **none**. Every byte an app may add is reserved for it alone
   (`used + held + grant ≤ pool`), and each app checks inside its write transaction.
+  One exception since 22 Dec 2026: an app that lost the answer lowering its ceiling and then
+  cannot reach KyIdentity keeps using the earlier ceiling for up to 24 hours, while its shrink
+  fence ends after 16 minutes. The overshoot is at most the headroom that was unused under that
+  ceiling, so at most the cap.
 - After a pool reduction (a seat removed, a downgrade): the grants already handed out, at
-  most `min(old pool / 8, 64 GiB)` for the whole org, for at most 15 minutes. After that every
+  most `min(old pool / 8, 64 GiB)` for the whole org, for at most 15 minutes (24 hours for an
+  app that cannot reach KyIdentity). After that every
   grant is zero until the org is back within the pool.
 - Plus incoming mail (owner question 8): at most `max(pool / 10, 2 GB)`, accepted for at
   most 7 days after `over_since`, which KyPost bounds.
