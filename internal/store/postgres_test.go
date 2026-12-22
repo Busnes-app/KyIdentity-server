@@ -41,6 +41,34 @@ func columnSets(t *testing.T, db *sql.DB, q string) map[string][]string {
 	return out
 }
 
+// A fixture builds no index concurrently: that waits for every open transaction in the
+// database, so another test's would hold it up until lock_timeout.
+func TestFixtureDoesNotWaitForOtherSchemas(t *testing.T) {
+	requirePostgres(t)
+	other, err := testAdminDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := other.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pg_namespace`).Scan(&n); err != nil { // takes the snapshot
+		t.Fatal(err)
+	}
+	s, err := NewTest(filepath.Join(t.TempDir(), "kyidentity.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pending, err := pendingPostgresOnlineIndexes(t.Context(), s.rdb)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("indexes missing from the fixture: %v, %v", pending, err)
+	}
+}
+
 // The two backends' schemas name the same tables and columns. The only exceptions are
 // SQLite's own sqlite_sequence and the identity column Postgres needs where the SQL orders
 // by SQLite's implicit rowid. A migration that changes one schema and not the other fails here.

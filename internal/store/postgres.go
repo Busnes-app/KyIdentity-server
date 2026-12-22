@@ -521,8 +521,10 @@ func newTestPostgresFast(rawURL, path string) (*Store, error) {
 		// where CREATE INDEX CONCURRENTLY waits on unrelated schemas' open transactions.
 		// Production fresh installs, imports, and upgrades all build these online via
 		// ensurePostgresOnlineIndexes (and migration tests call New, not NewTest).
-		if _, err := tx.Exec(scaleIndexesSQL); err != nil {
-			return fmt.Errorf("creating test scale indexes: %w", err)
+		for _, idx := range pgOnlineIndexes {
+			if _, err := tx.Exec(strings.Replace(idx.createSQL, "CONCURRENTLY ", "", 1)); err != nil {
+				return fmt.Errorf("creating test index %s: %w", idx.name, err)
+			}
 		}
 		return nil
 	}); err != nil {
