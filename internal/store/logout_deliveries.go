@@ -49,12 +49,22 @@ func (s *Store) migrateLogoutDeliveries() error {
 
 // enqueueLogoutTx queues one delivery per client that saw a login matching the predicate
 // over oidc_client_sessions (alias cs) and registered a back-channel receiver. It must run
-// before the session rows are deleted, because the sid mapping cascades with them.
+// before the session rows are deleted, because the sid mapping cascades with them. It
+// covers logins whose browser session is already gone too (app_session_links), so where may
+// use only cs.sid, cs.client_id and cs.user_id.
 func enqueueLogoutTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
+	if err := enqueueLogoutFromTx(tx, now, "oidc_client_sessions", where, args...); err != nil {
+		return err
+	}
+	return endKeptLinksTx(tx, now, where, args...)
+}
+
+// enqueueLogoutFromTx queues the logouts of the rows of one link table matching where.
+func enqueueLogoutFromTx(tx *sql.Tx, now time.Time, table, where string, args ...any) error {
 	// A delivery is in its user's org; it outlives the user, so it keeps org_id itself.
 	_, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, 'queued', 0, ?, ?, ?
- FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
+ FROM `+table+` cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
  WHERE c.enabled AND c.backchannel_logout_uri<>'' AND `+where, append([]any{now, now, now}, args...)...)
 	return err
 }

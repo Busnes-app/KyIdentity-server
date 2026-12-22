@@ -59,7 +59,7 @@ func (s *Store) repairExpiries(now time.Time) error {
 	return errors.Join(requests, access, s.repairProvisioning(now))
 }
 
-// accessRepairSQL finds the users who hold a token, code, device code, sid or
+// accessRepairSQL finds the users who hold a token, code, device code, sid, kept link or
 // workstation session for an app they can no longer use. Effective access is evaluated
 // once (x) for every branch, and live tokens are read through idx_issued_tokens_live_pairs.
 // An expired token grants nothing, so leaving it out finds no fewer users who still hold
@@ -70,6 +70,7 @@ const accessRepairSQL = `WITH x AS MATERIALIZED (SELECT e.user_id,a.client_id FR
  UNION SELECT t.user_id FROM authorization_codes t WHERE NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT COALESCE(t.user_id,'') FROM device_codes t WHERE ` + liveDeviceCodeSQL + ` AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT t.user_id FROM oidc_client_sessions t WHERE NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
+ UNION SELECT t.user_id FROM app_session_links t WHERE NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT t.user_id FROM sessions t WHERE t.workstation_client_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.workstation_client_id) ORDER BY 1`
 
 // provisioningDriftSQL finds, in one pass over effective access and sync_resource_state,

@@ -93,7 +93,9 @@ use `GET /api/admin/users/{id}/sessions`, `DELETE /api/admin/users/{id}/sessions
 codes while the browser session survives). Revoking a session removes its authorization
 codes, tokens, step-up grants and pending authorization interactions in the same
 transaction as the audit event. These routes need CSRF but no step-up, like the emergency
-button. The app list is derived from issued tokens: it shows which apps can still call
+button. Revoking all of an account's sessions also ends the app sessions opened from
+earlier sign-ins and disconnects the computers and phones linked to KyDrive, which must then
+be linked again. The app list is derived from issued tokens: it shows which apps can still call
 KyIdentity, not whether the app's own login is alive. The "Sign-out notifications" list
 below it shows, per app, whether the back-channel logout for an ended login is pending,
 acknowledged or failed; apps without a receiver never appear there.
@@ -124,7 +126,24 @@ A client may register one back-channel logout URI (public HTTPS, same guard as
 provisioning callbacks). Whenever a login ends, whether by the logout button, RP-initiated
 logout, "sign out other sessions", an administrator revoking a session or an app's tokens,
 or an account being disabled, KyIdentity queues one delivery per client that saw that login
-and has a receiver, in the same transaction as the revocation. A worker POSTs
+and has a receiver, in the same transaction as the revocation.
+
+An app's own session may last longer than the browser session it was opened from. When a
+browser session expires, KyIdentity tells the app nothing, but remembers which login the app
+saw for another 31 days: only the `sid`, the client, the account and the time. "Sign out other
+sessions", an administrator revoking sessions, a password change or reset, an MFA reset,
+revoking one app and disabling or deleting the account end those logins too. Signing out of
+one browser ends only that browser's login. Keep an app session at most 30 days past its
+last sign-in with KyIdentity, so that a logout can still reach it.
+
+When an account signs out everywhere ("sign out other sessions", an administrator's revoke
+sessions, a password change or reset), the client `kydrive` also gets a delivery whose `sid`
+is `devices.<unix seconds>.<random>`. It names no login: KyDrive disconnects the computers and
+phones that `sub` linked before that time, without deleting files on them. An ID token's `sid`
+never contains a dot. A KyDrive release that does not know this form acknowledges it and does
+nothing.
+
+A worker POSTs
 `logout_token=<JWT>` as a form body with no redirects followed, a ten-second timeout and a
 fresh token per attempt; 200 or 204 acknowledges, anything else retries with exponential
 backoff (30 s doubling, 30 min cap) up to five attempts, then the delivery is marked failed.

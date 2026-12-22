@@ -83,6 +83,7 @@ var migrations = []migration{
 	{version: 56, name: "login_start_same_work", up: migrateLoginStartWork, pgUp: migrateLoginStartWorkPostgres},
 	{version: 57, name: "org_office_networks", up: migrateOfficeNetworks, pgUp: migrateOfficeNetworksPostgres},
 	{version: 58, name: "live_token_pairs_index", up: migrateLiveTokenPairs, pgUp: migrateLiveTokenPairsPostgres},
+	{version: 59, name: "app_session_links", up: migrateAppSessionLinks, pgUp: migrateAppSessionLinksPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live

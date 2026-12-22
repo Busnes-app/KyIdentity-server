@@ -148,7 +148,7 @@ restored server; they only ever refuse. The replica configuration record is remo
 the first start afterwards records the restored environment's. Back-channel logouts go the other way: a restore
 ends every login here, so before the sessions go it queues a logout for each one to the
 relying parties that saw it, and keeps the logouts it already owed rather than deleting
-them. Nothing else would re-derive that work, and a receiver told nothing keeps its own
+them. App logins whose browser session had already expired are kept as they were in the capsule. Nothing else would re-derive that work, and a receiver told nothing keeps its own
 session until its own timeout. Queued outbound
 deliveries are closed out with a reason rather than sent, except queued removals
 (disables and deletions), which keep waiting behind the hold, and outbound provisioning is

@@ -170,6 +170,9 @@ var orgSQLAllowlist = map[string]string{
 	"migrateEmailVerificationSourcePostgres":  "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 
+	"appSessionLinksTableSQL":        "migration: the kept app session links of every org, keyed by their user",
+	"keepAppSessionLinkSQL":          "trigger: keeps only the deleted row's own link, in any org",
+	"logoutQueuedSQL":                "one login by its unique random sid, inside statements its caller scopes",
 	"Store.OpaqueRecord":             "pre-org sign-in: the record of the account being proven, by its unique id",
 	"scaleIndexesSQL":                "migration: adds scale index on opaque_records(user_id) across every org",
 	"pgOnlineIndexes":                "migration: adds online scale index on opaque_records(user_id) across every org",

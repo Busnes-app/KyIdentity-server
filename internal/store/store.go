@@ -3722,7 +3722,11 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return revokeUserAccessTx(tx, userID, time.Now().UTC())
+		now := time.Now().UTC()
+		if err := revokeUserAccessTx(tx, userID, now); err != nil {
+			return err
+		}
+		return endLinkedDevicesTx(tx, now, userID)
 	})
 }
 

@@ -253,6 +253,11 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		if err := revokeUserAccessTx(tx, userID, now); err != nil {
 			return err
 		}
+		if kind == "reset" {
+			if err := endLinkedDevicesTx(tx, now, userID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`DELETE FROM login_failures WHERE user_id=?`, userID); err != nil {
 			return err
 		}
@@ -311,6 +316,9 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 			return err
 		}
 		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+			return err
+		}
+		if err := endLinkedDevicesTx(tx, now, userID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL`, now, userID); err != nil {

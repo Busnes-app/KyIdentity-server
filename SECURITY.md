@@ -57,7 +57,7 @@ send-only key shared with billing (owner, 5 Dec).
 - Browser sessions are stored server-side; the cookie carries a random token and the database keeps only its SHA-256. The cookie is `HttpOnly` and `SameSite=Lax`.
 - Defaults: 24 hours absolute, 8 hours idle (`KYIDENTITY_SESSION_TTL`, `KYIDENTITY_SESSION_IDLE_TTL`). Administrators can change both within fixed bounds: 1 hour to 7 days absolute, 5 minutes to 24 hours idle.
 - Expired sessions are deleted by housekeeping every 15 minutes; a session past its idle limit is refused at once.
-- Sign-out deletes the session, revokes the tokens and authorization codes issued under it, and queues back-channel logout to apps that registered a receiver. Apps without one keep their own sessions until they expire. See [Integration Requirements](docs/INTEGRATIONS.md#integration-requirements).
+- Sign-out deletes the session, revokes the tokens and authorization codes issued under it, and queues back-channel logout to apps that registered a receiver. Apps without one keep their own sessions until they expire. The link between an app session and a login is kept for 31 days after the browser session expires, so that signing out other sessions, an administrator revoking sessions or a password change still reaches the app; it holds the login's identifier, the app, the account and a time, and no address or browser details. See [Integration Requirements](docs/INTEGRATIONS.md#integration-requirements).
 
 ### Mobile Pairing
 

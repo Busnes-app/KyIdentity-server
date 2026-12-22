@@ -112,7 +112,11 @@ func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *Audi
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+		now := time.Now().UTC()
+		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+			return err
+		}
+		if err := endLinkedDevicesTx(tx, now, userID); err != nil {
 			return err
 		}
 		// Forward sessions outlive their login row; end those whose login is already gone.
@@ -148,7 +152,9 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 
 // revokeSessionsTx ends every session matching sessionWhere: it queues back-channel
 // logout for the clients that saw those logins, invalidates everything the sessions
-// minted, then deletes the rows. It reports how many sessions were removed.
+// minted, then deletes the rows. A predicate over all of a user's logins (coversKeptLinks)
+// also queues logout for those whose browser session is already gone. It reports how many
+// sessions were removed.
 func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...any) (int64, error) {
 	return revokeSessionsPipelineTx(tx, false, now, sessionWhere, args...)
 }
@@ -156,8 +162,13 @@ func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...an
 // revokeSessionsPipelineTx is revokeSessionsTx; with pipeline (Postgres only) the grant
 // statements go as one script, one round trip under the writer lock.
 func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, sessionWhere string, args ...any) (int64, error) {
-	if err := enqueueLogoutTx(tx, now, `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
+	if err := enqueueLogoutFromTx(tx, now, "oidc_client_sessions", `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
 		return 0, err
+	}
+	if coversKeptLinks(sessionWhere) {
+		if err := endKeptLinksTx(tx, now, `cs.user_id=?`, args[0]); err != nil {
+			return 0, err
+		}
 	}
 	if err := revokeSessionGrantsPipelineTx(tx, pipeline, `session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, now, args...); err != nil {
 		return 0, err
