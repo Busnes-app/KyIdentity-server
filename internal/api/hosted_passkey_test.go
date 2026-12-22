@@ -28,6 +28,10 @@ func assertHostedOrgBlocksGrant(t *testing.T, ps *platformSuite, org, address st
 	if _, err := db.Exec(`INSERT INTO org_apps(org_id,app_id,enabled) SELECT ?,id,TRUE FROM app_registry WHERE client_id='portal'`, org); err != nil {
 		t.Fatal(err)
 	}
+	// The code below asks for email, so the client must allow it, as /oauth/authorize requires.
+	if _, err := db.Exec(`UPDATE oauth_clients SET allowed_scopes_json='["openid","email"]' WHERE id='portal'`); err != nil {
+		t.Fatal(err)
+	}
 	var sessionID string
 	for _, c := range cookies {
 		if c.Name == "kyidentity_session" {

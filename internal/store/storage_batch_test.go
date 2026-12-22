@@ -4,14 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
+	"github.com/google/uuid"
 )
 
 func storageBatchFixture(t testing.TB, n int) (*Store, []StorageReport, *int) {
@@ -226,5 +229,110 @@ func BenchmarkPostgresStorageBatch(b *testing.B) {
 			}
 			b.ReportMetric(float64(*count)/float64(b.N), "statements/op")
 		})
+	}
+}
+
+// The batch read must answer every report as the one-org path (reportStorageTx) does:
+// disabled and public apps, an all-apps org, an org without the app, suspended, deleted,
+// staff and unknown orgs, replays, stale reports, other apps' usage and fences.
+func TestPostgresStorageBatchMatchesOneOrgPath(t *testing.T) {
+	t.Parallel()
+	if !OnPostgresTest() {
+		t.Skip("requires PostgreSQL")
+	}
+	s, closeStore := setupTestStore(t)
+	defer closeStore()
+	for _, c := range []*OAuthClient{
+		{ID: "kypublic", ClientName: "kypublic", ClientType: "public", RedirectURIsJSON: `["https://kypublic.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true},
+		{ID: "kyoff", ClientName: "kyoff", ClientType: "confidential", RedirectURIsJSON: `["https://kyoff.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: false},
+	} {
+		if err := s.CreateOAuthClient(c, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limits := OrgLimits{MaxSeats: 2, StorageBytes: 8 * gib, StoragePerSeatBytes: gib}
+	full, _ := poolFixtureApps(t, s, limits, "kydrive", "kypost", "kypublic", "kyoff")
+	off, apps := poolFixtureApps(t, s, limits, "kydrive", "kypost")
+	tenancyExec(t, s, `UPDATE org_apps SET enabled=FALSE WHERE org_id='`+off.id+`' AND app_id='`+apps["kydrive"]+`'`)
+	postOnly, _ := poolFixtureApps(t, s, limits, "kypost")
+	suspended, _ := poolFixtureApps(t, s, limits, "kydrive", "kypost")
+	tenancyExec(t, s, `UPDATE orgs SET status='suspended' WHERE id='`+suspended.id+`'`)
+	small, _ := poolFixtureApps(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 2 * gib}, "kydrive", "kypost")
+	all, err := CreateOrgForTest(s, customerKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Platform().SetOrgLimits(all, limits, false, &AuditEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id='`+all.id+`'`)
+	staff, err := CreateOrgForTest(s, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id='`+staff.id+`'`)
+	orgs := []string{full.id, off.id, postOnly.id, suspended.id, small.id, all.id, staff.id, deletedOrg(t, s), uuid.NewString()}
+
+	ctx := t.Context()
+	compare := func(client string, reports []StorageReport, now time.Time) {
+		t.Helper()
+		ids := make([]string, len(reports))
+		for i, r := range reports {
+			ids[i] = r.OrgID
+		}
+		tx, err := s.beginOrgWrite(ctx, ids...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Platform().reportStorageBatchTx(ctx, tx, client, reports, ids, now)
+		_ = tx.Rollback()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tx, err = s.beginOrgWrite(ctx, ids...); err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var app string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM app_registry WHERE client_id=?`, client).Scan(&app); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		for i, r := range reports {
+			want := StorageResult{OrgID: r.OrgID, Result: "unknown_org"}
+			if app != "" {
+				if want, err = s.Platform().reportStorageTx(ctx, tx, app, r, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(got[i], want) {
+				t.Fatalf("%s report %d (%s): batch %+v %+v, one org %+v %+v", client, i, r.OrgID, got[i], got[i].StorageGrant, want, want.StorageGrant)
+			}
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	for round, step := range []struct {
+		client     string
+		seq        int64
+		used, want int64
+	}{
+		{"kydrive", 1, gib, 2 * gib},
+		{"kypost", 1, 3 * gib, 4 * gib},
+		{"kydrive", 1, gib, 2 * gib},     // replay
+		{"kydrive", 1, 2 * gib, gib},     // same seq, other bytes: stale
+		{"kypost", 2, 5 * gib, 0},        // shrinks kypost's ceiling: a fence
+		{"kydrive", 2, 7 * gib, 4 * gib}, // over the small org's pool
+		{"kypublic", 1, gib, gib},
+		{"kyoff", 1, gib, gib},
+		{"nobody", 1, gib, gib},
+	} {
+		reports := make([]StorageReport, len(orgs))
+		for i, org := range orgs {
+			reports[i] = StorageReport{OrgID: org, Seq: step.seq, UsedBytes: step.used + int64(i), WantBytes: step.want}
+		}
+		at := now.Add(time.Duration(round) * time.Minute)
+		compare(step.client, reports, at)
+		if _, err := s.Platform().ReportStorage(ctx, step.client, reports, at); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

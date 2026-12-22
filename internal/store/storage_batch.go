@@ -11,6 +11,37 @@ import (
 	"github.com/google/uuid"
 )
 
+// storageBatchReadSQL reads a batch of orgs for one reporting app. One index read of each
+// org's org_apps rows (ap) and one of its org_storage rows (st) give what the one-org path
+// (reportStorageTx) reads separately: the app's own row and enablement, the fair-share
+// divisor (enabledAppsSQL; a reporter is storageReporterSQL) and the other apps' usage.
+// The visibility test is suiteOrgVisibleSQL's for a customer org that is not deleted.
+// Arguments: the org IDs, the client ID and the current Unix second.
+const storageBatchReadSQL = `SELECT batch.ord, a.id, o.status, o.storage_bytes+o.storage_per_seat_bytes*o.max_seats,
+ o.storage_over_since, (o.all_apps OR ap.app_enabled),
+ CASE WHEN o.all_apps THEN (SELECT COUNT(*) FROM app_registry r WHERE ` + storageReporterSQL + `) ELSE ap.reporters END,
+ st.used, st.seq, st.ceiling, st.fence_ceiling, st.fence_until, st.other_used, st.held
+ FROM unnest(CAST(? AS text[])) WITH ORDINALITY AS batch(id,ord)
+ JOIN orgs o ON o.id=batch.id
+ JOIN app_registry a ON a.client_id=? AND a.id<>''
+ CROSS JOIN LATERAL (
+   SELECT COALESCE(bool_or(e.app_id=a.id),FALSE) AS listed, COALESCE(bool_or(e.app_id=a.id AND e.enabled),FALSE) AS app_enabled,
+   COUNT(c.id) FILTER (WHERE e.enabled) AS reporters
+   FROM org_apps e JOIN app_registry r ON r.id=e.app_id
+   LEFT JOIN oauth_clients c ON c.id=r.client_id AND c.enabled AND c.client_type='confidential'
+   WHERE e.org_id=o.id
+ ) ap
+ CROSS JOIN LATERAL (
+   SELECT COALESCE(MAX(used_bytes) FILTER (WHERE app_id=a.id),0) AS used, COALESCE(MAX(seq) FILTER (WHERE app_id=a.id),0) AS seq,
+   COALESCE(MAX(ceiling_bytes) FILTER (WHERE app_id=a.id),0) AS ceiling, COALESCE(MAX(fence_ceiling_bytes) FILTER (WHERE app_id=a.id),0) AS fence_ceiling,
+   COALESCE(MAX(fence_until) FILTER (WHERE app_id=a.id),0) AS fence_until,
+   CAST(COALESCE(SUM(used_bytes) FILTER (WHERE app_id<>a.id),0) AS BIGINT) AS other_used,
+   CAST(COALESCE(SUM(` + reservedCeilingSQL + `-used_bytes) FILTER (WHERE app_id<>a.id),0) AS BIGINT) AS held
+   FROM org_storage WHERE org_id=o.id
+ ) st
+ WHERE o.kind='` + customerKind + `' AND o.status<>'deleted' AND (o.all_apps OR ap.listed)
+ ORDER BY batch.ord`
+
 // The shared writer barrier fences global quota, lifecycle and app registry changes.
 // All org keys are already held, including for rows that do not exist yet.
 func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, clientID string, reports []StorageReport, orgs []string, now time.Time) ([]StorageResult, error) {
@@ -18,20 +49,7 @@ func (p *PlatformStore) reportStorageBatchTx(ctx context.Context, tx *sql.Tx, cl
 	for i, r := range reports {
 		out[i] = StorageResult{OrgID: r.OrgID, Result: "unknown_org"}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT batch.ord, a.id, o.status, o.storage_bytes+o.storage_per_seat_bytes*o.max_seats,
- o.storage_over_since, (o.all_apps OR COALESCE(oa.enabled,FALSE)), `+enabledAppsSQL+`,
- COALESCE(own.used_bytes,0), COALESCE(own.seq,0), COALESCE(own.ceiling_bytes,0), COALESCE(own.fence_ceiling_bytes,0), COALESCE(own.fence_until,0), other.used, other.held
- FROM unnest(CAST(? AS text[])) WITH ORDINALITY AS batch(id,ord)
- JOIN orgs o ON o.id=batch.id
- JOIN app_registry a ON a.client_id=? AND a.id<>''
- LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=a.id
- LEFT JOIN org_storage own ON own.org_id=o.id AND own.app_id=a.id
- CROSS JOIN LATERAL (
-   SELECT CAST(COALESCE(SUM(used_bytes),0) AS BIGINT) AS used, CAST(COALESCE(SUM(`+reservedCeilingSQL+`-used_bytes),0) AS BIGINT) AS held
-   FROM org_storage WHERE org_id=o.id AND app_id<>a.id
- ) other
- WHERE o.kind='`+customerKind+`' AND o.status<>'deleted' AND `+suiteOrgVisiblePrefixSQL+`a.id)))
- ORDER BY batch.ord`, orgs, clientID, now.Unix())
+	rows, err := tx.QueryContext(ctx, storageBatchReadSQL, orgs, clientID, now.Unix())
 	if err != nil {
 		return nil, err
 	}
