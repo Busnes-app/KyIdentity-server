@@ -3344,7 +3344,8 @@ func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
 // IsTokenRevoked reports whether a token has been revoked. A jti that is not on the
 // registry at all is treated as revoked: it was either already cleaned up after expiry
 // or never issued by this server. Tokens of an account that must choose a new password
-// read as revoked until it has.
+// read as revoked until it has. A token counts under its session's authority version, or 0
+// without a session, and reads as revoked once the account's has moved.
 func (s *Store) IsTokenRevoked(jti string) (bool, error) {
 	var revokedAt sql.NullTime
 	err := s.rdb.QueryRow(
@@ -3353,7 +3354,7 @@ func (s *Store) IsTokenRevoked(jti string) (bool, error) {
  AND EXISTS(SELECT 1 FROM users ou JOIN orgs oo ON oo.id=ou.org_id WHERE ou.id=issued_tokens.user_id AND ou.org_id=oo.id
   AND (oo.status='active' OR EXISTS(SELECT 1 FROM sessions xs WHERE xs.id=issued_tokens.session_id AND xs.export_only AND `+exportOnlySQL("ou", "oo")+`)))
  AND NOT EXISTS (SELECT 1 FROM users WHERE id = issued_tokens.user_id AND password_change_required)
- AND (session_id IS NULL OR EXISTS(SELECT 1 FROM sessions ts WHERE ts.id=issued_tokens.session_id AND `+sessionAuthoritySQL("ts")+`))`,
+ AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=issued_tokens.session_id),0)=COALESCE((SELECT ua.version FROM user_authority ua WHERE ua.user_id=issued_tokens.user_id),0)`,
 		jti, time.Now().UTC()).Scan(&revokedAt)
 	if err == sql.ErrNoRows {
 		return true, nil

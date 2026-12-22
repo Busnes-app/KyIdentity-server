@@ -447,7 +447,7 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 				if _, err := tx.Exec(`INSERT INTO app_role_user_assignments(role_id,user_id) VALUES(?,?)`, id, mapping.principal); err != nil {
 					return err
 				}
-				if err := roleChangeTx(tx, app, []string{mapping.name}, []string{mapping.principal}, now); err != nil {
+				if err := roleChangeTx(tx, app, []string{mapping.principal}, now); err != nil {
 					return err
 				}
 				if err := audit("role_assignment", key, mapping.principal); err != nil {

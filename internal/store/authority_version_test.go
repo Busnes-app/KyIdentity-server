@@ -6,13 +6,17 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // The authority version (user_authority) moves on with every change of rights read live per request, on
@@ -301,9 +305,294 @@ func TestCalendarAdminRoleIsAChangeOfRights(t *testing.T) {
 	step("the role's deletion", func() error { return s.DeleteAppRole(app, calendarAdmin.ID, nil) }, admin, true)
 }
 
+// Whatever writes who holds a role in identityAppRoles, the database raises the version of
+// each administrator it names, in that write (plain SQL stands for an older replica) and
+// before any tick: a session from before is refused at once. An ordinary holder, and a
+// write about any other role, raise nobody.
+func TestEveryWriteOfAnIdentityAppRoleRaisesTheVersion(t *testing.T) {
+	t.Parallel()
+	for i, role := range identityAppRoles {
+		t.Run(role.name, func(t *testing.T) {
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := s.db.Exec(q, args...); err != nil {
+					t.Fatal(q, err)
+				}
+			}
+			app := map[string]string{}
+			for _, client := range []string{role.client, "another"} {
+				if err := s.CreateOAuthClient(&OAuthClient{ID: client, ClientName: client, ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+					t.Fatal(err)
+				}
+				var id string
+				if err := s.db.QueryRow(`SELECT id FROM app_registry WHERE client_id=?`, client).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				app[client] = id
+			}
+			now := time.Now().UTC()
+			addRole := func(id, client, name string) {
+				t.Helper()
+				exec(`INSERT INTO app_roles(id,app_id,name,created_at) VALUES(?,?,?,?)`, id, app[client], name, now)
+			}
+			addRole("listed", role.client, role.name)
+			addRole("viewer", role.client, "viewer")
+			addRole("namesake", "another", role.name)
+			for _, g := range []string{"signers", "readers"} {
+				if err := s.DefaultOrg().CreateGroup(&Group{ID: g, Name: g}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			admin := createTestUserNamed(t, s, fmt.Sprintf("admin-%d", i))
+			second := createTestUserNamed(t, s, fmt.Sprintf("second-%d", i))
+			member := createTestUserNamed(t, s, fmt.Sprintf("member-%d", i))
+			exec(`UPDATE users SET role='admin' WHERE id IN (?,?)`, admin.ID, second.ID)
+			version := func(id string) (v int64) {
+				t.Helper()
+				if err := s.db.QueryRow(`SELECT COALESCE((SELECT version FROM user_authority WHERE user_id=?),0)`, id).Scan(&v); err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			n := 0
+			// write runs q and expects it to raise exactly the named accounts.
+			write := func(what string, raised []*User, q string, args ...any) {
+				t.Helper()
+				n++
+				before := map[string]int64{}
+				for _, u := range []*User{admin, second, member} {
+					before[u.ID] = version(u.ID)
+					hash := fmt.Sprintf("%s-%d", u.ID, n)
+					if err := s.CreateSession(&Session{ID: hash, UserID: u.ID, SessionTokenHash: hash, ExpiresAt: now.Add(time.Hour)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				exec(q, args...)
+				for _, u := range []*User{admin, second, member} {
+					want := slices.Contains(raised, u)
+					if live := sessionLive(t, s, fmt.Sprintf("%s-%d", u.ID, n)); (version(u.ID) != before[u.ID]) != want || live == want {
+						t.Fatalf("%s: %s went from version %d to %d, earlier session live %v; want raised %v", what, u.Username, before[u.ID], version(u.ID), live, want)
+					}
+				}
+			}
+			a, both := []*User{admin}, []*User{admin, second}
+			const users, groups, members = `app_role_user_assignments`, `app_role_group_assignments`, `group_memberships`
+			assign := `INSERT INTO ` + users + `(role_id,user_id) VALUES(?,?)`
+			write("another role of the client", nil, assign, "viewer", admin.ID)
+			write("a role of that name in another app", nil, assign, "namesake", admin.ID)
+			write("an ordinary user", nil, assign, "listed", member.ID)
+			write("assignment", a, assign, "listed", admin.ID)
+			write("the assignment moves to another user", both, `UPDATE `+users+` SET user_id=? WHERE role_id='listed' AND user_id=?`, second.ID, admin.ID)
+			write("removal", []*User{second}, `DELETE FROM `+users+` WHERE role_id='listed' AND user_id=?`, second.ID)
+			exec(`DELETE FROM ` + users + ` WHERE role_id='namesake'`)
+			write("an assignment moves to the role", a, `UPDATE `+users+` SET role_id='listed' WHERE role_id='viewer' AND user_id=?`, admin.ID)
+			write("and to another role", a, `UPDATE `+users+` SET role_id='viewer' WHERE role_id='listed' AND user_id=?`, admin.ID)
+
+			join := `INSERT INTO ` + members + `(org_id,group_id,user_id) VALUES('` + DefaultOrgID + `',?,?)`
+			write("a group without the role", nil, join, "readers", second.ID)
+			write("a group without the role yet", nil, join, "signers", admin.ID)
+			write("the group gets the role", a, `INSERT INTO `+groups+`(role_id,group_id) VALUES('listed','signers')`)
+			write("the role moves to another group", both, `UPDATE `+groups+` SET group_id='readers' WHERE role_id='listed'`)
+			write("and back", both, `UPDATE `+groups+` SET group_id='signers' WHERE role_id='listed'`)
+			write("joining", []*User{second}, join, "signers", second.ID)
+			write("an end date", a, `UPDATE `+members+` SET expires_at=? WHERE group_id='signers' AND user_id=?`, now.Add(time.Hour).Unix(), admin.ID)
+			write("the same end date", nil, `UPDATE `+members+` SET expires_at=expires_at WHERE group_id='signers'`)
+			write("leaving", []*User{second}, `DELETE FROM `+members+` WHERE group_id='signers' AND user_id=?`, second.ID)
+			write("the group loses the role", a, `DELETE FROM `+groups+` WHERE role_id='listed'`)
+			exec(`INSERT INTO ` + groups + `(role_id,group_id) VALUES('listed','signers')`)
+
+			write("the role is renamed away", a, `UPDATE app_roles SET name='retired' WHERE id='listed'`)
+			write("and back", a, `UPDATE app_roles SET name=? WHERE id='listed'`, role.name)
+			write("its description", nil, `UPDATE app_roles SET description='x' WHERE id='listed'`)
+			exec(`DELETE FROM app_roles WHERE id='namesake'`)
+			write("the role moves to another app", a, `UPDATE app_roles SET app_id=? WHERE id='listed'`, app["another"])
+			write("and back", a, `UPDATE app_roles SET app_id=? WHERE id='listed'`, app[role.client])
+			write("the group's deletion", a, `DELETE FROM directory_groups WHERE id='signers'`)
+			exec(assign, "listed", second.ID)
+			write("the role's deletion", []*User{second}, `DELETE FROM app_roles WHERE id='listed'`)
+
+			addRole("listed", role.client, role.name)
+			exec(assign, "listed", admin.ID)
+			exec(`DELETE FROM users WHERE id=?`, admin.ID)
+			if version(admin.ID) != 0 {
+				t.Fatal("a deleted account's assignment left a version row")
+			}
+		})
+	}
+}
+
+// What sets a credential or enrols a device without a session ends in the change's own
+// transaction, whichever release writes it (plain SQL) and before any tick: links, recovery
+// codes and tickets with their unsent messages, pairing tokens, passkey grants. One issued
+// after the change works. A holder change keeps them all, for the hand-over, and an
+// unrelated edit or another account's change ends nothing.
+func TestAChangeOfRightsEndsEarlierSessionlessProofs(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	role := identityAppRoles[0]
+	if err := s.CreateOAuthClient(&OAuthClient{ID: role.client, ClientName: "c", ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO app_roles(id,app_id,name,created_at) SELECT 'listed',id,?,? FROM app_registry WHERE client_id=?`, role.name, time.Now().UTC(), role.client)
+
+	// issue gives the account one proof of each kind and returns a count of those that live.
+	issue := func(u *User) (reset string, live func() map[string]int) {
+		t.Helper()
+		now := time.Now().UTC()
+		reset, err := s.DefaultOrg().IssueAccountToken(u.ID, "reset", "manual", time.Hour, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tag := uuid.NewString()
+		if err := s.CreateDevicePairingToken(&DevicePairingToken{ID: tag, UserID: u.ID, TokenHash: tag, PINHash: tag, ExpiresAt: now.Add(time.Minute)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, purpose := range []string{hostedPasskeyGrant, "guided_onboarding_grant", "guided_onboarding_session", "hosted_register", "guided_register", "guided_assert", "recovery_assert", "register", "authenticate", "hosted_authenticate"} {
+			if err := s.CreateWebAuthnChallenge(&WebAuthnChallenge{ID: purpose + tag, UserID: u.ID, Challenge: purpose + tag, Purpose: purpose, ExpiresAt: now.Add(time.Minute)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, purpose := range []string{"verify", "reset", "ticket"} {
+			exec(`INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,proof,expires_at,created_at) VALUES(?,?,?,?,'email',?,?,?)`, purpose+tag, DefaultOrgID, u.ID, purpose, purpose+tag, now.Add(time.Hour).Unix(), now.Unix())
+		}
+		for _, notice := range []bool{false, true} {
+			exec(`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES(?,'email',?,'d',?,'x',?,0)`, fmt.Sprint(notice, tag), u.ID, notice, now.Add(time.Hour).Unix())
+		}
+		return reset, func() map[string]int {
+			t.Helper()
+			out := map[string]int{}
+			at := time.Now().UTC()
+			for what, q := range map[string]string{
+				"links":              `SELECT COUNT(*) FROM account_tokens WHERE user_id=? AND used_at IS NULL AND expires_at>?`,
+				"pairing":            `SELECT COUNT(*) FROM device_pairing_tokens WHERE user_id=? AND used_at IS NULL AND expires_at>?`,
+				"challenges":         `SELECT COUNT(*) FROM webauthn_challenges WHERE user_id=? AND used_at IS NULL AND expires_at>? AND purpose NOT LIKE '%authenticate'`,
+				"sign-in challenges": `SELECT COUNT(*) FROM webauthn_challenges WHERE user_id=? AND used_at IS NULL AND expires_at>? AND purpose LIKE '%authenticate'`,
+				"recovery":           `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND created_at<>0`,
+				"messages":           `SELECT COUNT(*) FROM recovery_outbox WHERE user_id=? AND NOT notice`,
+				"notices":            `SELECT COUNT(*) FROM recovery_outbox WHERE user_id=? AND notice`,
+			} {
+				var n int
+				if err := s.db.QueryRow(q, []any{u.ID, at}[:strings.Count(q, "?")]...).Scan(&n); err != nil {
+					t.Fatal(what, err)
+				}
+				out[what] = n
+			}
+			return out
+		}
+	}
+	all := map[string]int{"links": 1, "pairing": 1, "challenges": 8, "sign-in challenges": 2, "recovery": 3, "messages": 1, "notices": 1}
+	// Sign-in challenges stay: their finish compares the version and says to sign in again.
+	ended := map[string]int{"links": 0, "pairing": 0, "challenges": 0, "sign-in challenges": 2, "recovery": 0, "messages": 0, "notices": 1}
+	for _, c := range []struct {
+		what, setup, change string
+		ends                bool
+	}{
+		{"promotion", ``, `UPDATE users SET role='admin' WHERE id=?`, true},
+		{"demotion", `UPDATE users SET role='admin' WHERE id=?`, `UPDATE users SET role='user' WHERE id=?`, true},
+		{"delegation", ``, `INSERT INTO admin_delegations(user_id,kind,created_at) VALUES(?,'auditor',CURRENT_TIMESTAMP)`, true},
+		{"delegation changed", `INSERT INTO admin_delegations(user_id,kind,created_at) VALUES(?,'auditor',CURRENT_TIMESTAMP)`, `UPDATE admin_delegations SET kind='helpdesk' WHERE user_id=?`, true},
+		{"delegation removed", `INSERT INTO admin_delegations(user_id,kind,created_at) VALUES(?,'auditor',CURRENT_TIMESTAMP)`, `DELETE FROM admin_delegations WHERE user_id=?`, true},
+		{"identity app role", `UPDATE users SET role='admin' WHERE id=?`, `INSERT INTO app_role_user_assignments(role_id,user_id) VALUES('listed',?)`, true},
+		{"account holder", ``, `UPDATE orgs SET account_holder_user_id=? WHERE id='` + DefaultOrgID + `'`, false},
+		{"display name", ``, `UPDATE users SET display_name='Renamed' WHERE id=?`, false},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			u, other := createTestUserNamed(t, s, uuid.NewString()), createTestUserNamed(t, s, uuid.NewString())
+			if c.setup != "" {
+				exec(c.setup, u.ID)
+			}
+			reset, live := issue(u)
+			_, otherLive := issue(other)
+			if got := live(); !maps.Equal(got, all) {
+				t.Fatalf("before the change: %v", got)
+			}
+			exec(c.change, u.ID)
+			want := all
+			if c.ends {
+				want = ended
+			}
+			if got := live(); !maps.Equal(got, want) {
+				t.Fatalf("after the change: %v, want %v", got, want)
+			}
+			if got := otherLive(); !maps.Equal(got, all) {
+				t.Fatalf("another account: %v", got)
+			}
+			_, err := s.RedeemAccountToken(reset, "reset", 1, 0, []byte("fixture-record"), nil)
+			if c.ends != errors.Is(err, ErrNotFound) || (!c.ends && err != nil) {
+				t.Fatalf("the earlier reset link: %v", err)
+			}
+			if c.ends {
+				later, _ := issue(u)
+				if _, err := s.RedeemAccountToken(later, "reset", 1, 0, []byte("fixture-record"), nil); err != nil {
+					t.Fatalf("a reset link from after the change: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// A token without a session (from before sessions were recorded) counts as version 0, like
+// a session without a row: valid until its account's rights change, then refused at once.
+// The tick revokes it, and ends a forward-auth login whose KyIdentity session is gone.
+func TestTokensWithoutASessionFollowTheVersion(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u, other := createTestUserNamed(t, s, "changed"), createTestUserNamed(t, s, "unchanged")
+	now := time.Now().UTC()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	exec(`INSERT INTO applications(id,name,url,icon_name,created_at) VALUES('wiki','Wiki','https://wiki.example.com','book',?)`, now)
+	exec(`INSERT INTO proxy_apps(application_id,host,secret_hash,login_header,session_seconds,created_at) VALUES('wiki','wiki.example.com','x','X-User',3600,?)`, now.Unix())
+	for _, x := range []*User{u, other} {
+		exec(`INSERT INTO issued_tokens(jti,user_id,client_id,expires_at) VALUES(?,?,'app',?)`, x.ID, x.ID, now.Add(time.Hour))
+		exec(`INSERT INTO forward_sessions(hash,application_id,host,user_id,session_id,created_at,expires_at) VALUES(?,'wiki','wiki.example.com',?,'purged',?,?)`, x.ID, x.ID, now.Unix(), now.Add(time.Hour).Unix())
+	}
+	revoked := func(id string) bool {
+		t.Helper()
+		r, err := s.IsTokenRevoked(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if revoked(u.ID) || revoked(other.ID) {
+		t.Fatal("a token was refused before any change of rights")
+	}
+	exec(`UPDATE users SET role='admin' WHERE id=?`, u.ID)
+	if !revoked(u.ID) || revoked(other.ID) {
+		t.Fatalf("after the change: refused %v, another account's %v", revoked(u.ID), revoked(other.ID))
+	}
+	if n, err := s.Platform().EndRaisedAuthority(now); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	for id, want := range map[string]int{u.ID: 0, other.ID: 1} {
+		var tokens, forward int
+		if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM issued_tokens WHERE user_id=? AND revoked_at IS NULL),(SELECT COUNT(*) FROM forward_sessions WHERE user_id=?)`, id, id).Scan(&tokens, &forward); err != nil {
+			t.Fatal(err)
+		}
+		if tokens != want || forward != want {
+			t.Fatalf("after the tick: %d tokens, %d forward-auth logins, want %d", tokens, forward, want)
+		}
+	}
+}
+
 // Only identityAppRoles name an app role KyIdentity evaluates. A query in this package that
 // compares an app role's name, or spells a listed role, anywhere else fails here: list the
-// role (so roleChangeTx treats it as a change of rights) or add the query below with why it
+// role (so the triggers treat it as a change of rights) or add the query below with why it
 // grants nothing.
 func TestOnlyListedAppRolesAreEvaluatedByName(t *testing.T) {
 	t.Parallel()

@@ -3,9 +3,11 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,7 +22,8 @@ func AuthorityStamp(version int64) string { return "a" + strconv.FormatInt(versi
 const authorityVersionSQL = `COALESCE((SELECT a.version FROM user_authority a WHERE a.user_id=users.id), 0)`
 
 // authorityMatchSQL compares the authority version of the users row in scope with a
-// ProvenAuthority argument pair; an empty stamp checks nothing.
+// ProvenAuthority argument pair. An empty stamp checks nothing: no server path passes one
+// (each stamps the version it has just compared, authorityMoved), only test fixtures.
 const authorityMatchSQL = `(?='' OR ('a' || CAST(` + authorityVersionSQL + ` AS TEXT))=?)`
 
 // signInAgainTx reports whether a refused sign-in write failed only because the account's
@@ -39,14 +42,12 @@ func signInAgainTx(tx *sql.Tx, userID, stamp string) (bool, error) {
 // user_authority holds each account's authority version (no row is 0) and ended, the
 // version up to which the account's sign-ins have been ended. It is its own table, not a
 // users column: adding a column takes an exclusive lock on users, which a long reader would
-// hold up and every sign-in would then queue behind. The triggers raise version in the
-// transaction of every change of rights read live per request: the KyIdentity role, an
-// administrative delegation, and the account holder of an org (old and new holder). They
-// fire on every writer, an older replica's included, but only this version's code ends the
-// sign-ins and sets ended in the same transaction (endRaisedAuthorityTx). Where the two
-// differ an older replica made the change; EndRaisedAuthority (start and the minute tick)
-// ends those sign-ins. Each trigger raises only accounts that still exist, so a delegation
-// removed by its user's deletion writes nothing.
+// hold up and every sign-in would then queue behind. The triggers (authorityTriggers) raise
+// version in the transaction of every change of rights read live per request. They fire on
+// every writer, an older replica's included, but only this version's code ends the sign-ins
+// and sets ended in the same transaction (endRaisedAuthorityTx). Where the two differ an
+// older replica made the change; EndRaisedAuthority (start and the minute tick) ends those
+// sign-ins.
 const userAuthorityTableSQL = `CREATE TABLE IF NOT EXISTS user_authority (
  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, version BIGINT NOT NULL, ended BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS user_authority_unended ON user_authority(user_id) WHERE ended<>version;
@@ -80,16 +81,112 @@ func recordSessionAuthorityTx(tx *sql.Tx, id, userID, source string) error {
 
 // signInAuthorityPostgresSQL adds the authority stamp a multi-step sign-in reads with its
 // first step to the handle each later step finds: the OPAQUE login state, the second-factor
-// token and the hosted passkey challenge. An empty stamp (an older replica's handle, or none
-// read) checks nothing. migrateAuthorityVersion adds the same columns on SQLite.
+// token and the hosted passkey challenge. An empty stamp (an older replica's handle) counts
+// as version 0, like a session without a row. migrateAuthorityVersion adds the same columns
+// on SQLite.
 const signInAuthorityPostgresSQL = `ALTER TABLE opaque_logins ADD COLUMN IF NOT EXISTS authority TEXT NOT NULL DEFAULT '';
 ALTER TABLE mfa_tokens ADD COLUMN IF NOT EXISTS proven_authority TEXT NOT NULL DEFAULT '';
 ALTER TABLE webauthn_challenges ADD COLUMN IF NOT EXISTS authority TEXT NOT NULL DEFAULT ''`
 
-// raiseAuthoritySQL raises the authority of the existing accounts the predicate names.
-func raiseAuthoritySQL(where string) string {
-	return `INSERT INTO user_authority(user_id, version) SELECT id, 1 FROM users WHERE ` + where +
-		` ON CONFLICT(user_id) DO UPDATE SET version=user_authority.version+1`
+// authorityTrigger raises the authority version of the accounts a row change names. who
+// selects them from users; ROW is each of rows (NEW, OLD) in turn. The account must still
+// exist, so a row that goes with its user's deletion writes nothing.
+type authorityTrigger struct {
+	name, event, table, when string
+	rows                     []string
+	who                      string
+	// holder: an account holder change. Everyone else's pending proofs end with the change
+	// (endProofsSQL); a holder's links, passkey grant and recovery steps stay, because a
+	// pending member made holder finishes the hand-over with them.
+	holder bool
+}
+
+// authorityTriggers is every change of rights read live per request: the KyIdentity role,
+// an administrative delegation, the account holder of an org, and for an administrator who
+// holds an app role KyIdentity evaluates (identityAppRoles), directly or through a group.
+// Deletes run before the row goes: a cascade from a deleted role or group must still see
+// the rows beside it.
+func authorityTriggers() []authorityTrigger {
+	changed := func(cols ...string) string {
+		for i, c := range cols {
+			cols[i] = `OLD.` + c + ` IS DISTINCT FROM NEW.` + c
+		}
+		return strings.Join(cols, " OR ")
+	}
+	listed := func(client, name string) string {
+		roles := make([]string, len(identityAppRoles))
+		for i, r := range identityAppRoles {
+			roles[i] = r.sql(client, name)
+		}
+		return `(` + strings.Join(roles, " OR ") + `)`
+	}
+	const admin = `role='admin' AND id`
+	held := ` AND EXISTS(SELECT 1 FROM app_roles r JOIN app_registry app ON app.id=r.app_id WHERE r.id=ROW.role_id AND ` + listed("app.client_id", "r.name") + `)`
+	mapped := ` AND EXISTS(SELECT 1 FROM app_role_group_assignments ga JOIN app_roles r ON r.id=ga.role_id JOIN app_registry app ON app.id=r.app_id WHERE ga.group_id=ROW.group_id AND ` + listed("app.client_id", "r.name") + `)`
+	holders := admin + ` IN (SELECT ua.user_id FROM app_role_user_assignments ua WHERE ua.role_id=ROW.id
+ UNION SELECT m.user_id FROM app_role_group_assignments ga JOIN group_memberships m ON m.group_id=ga.group_id WHERE ga.role_id=ROW.id)
+ AND EXISTS(SELECT 1 FROM app_registry app WHERE app.id=ROW.app_id AND ` + listed("app.client_id", "ROW.name") + `)`
+
+	triggers := []authorityTrigger{
+		{name: "users_authority_role", event: "AFTER UPDATE OF role", table: "users", when: changed("role"), rows: []string{"NEW"}, who: `id=ROW.id`},
+		{name: "orgs_authority_holder", event: "AFTER UPDATE OF account_holder_user_id", table: "orgs", when: changed("account_holder_user_id"), rows: []string{"OLD", "NEW"}, who: `id=ROW.account_holder_user_id`, holder: true},
+		{name: "app_roles_authority_update", event: "AFTER UPDATE OF name, app_id", table: "app_roles", when: changed("name", "app_id"), rows: []string{"OLD", "NEW"}, who: holders},
+		{name: "app_roles_authority_delete", event: "BEFORE DELETE", table: "app_roles", rows: []string{"OLD"}, who: holders},
+	}
+	for _, t := range []struct {
+		table, key, who string
+		cols            []string
+	}{
+		{"admin_delegations", "admin_delegations", `id=ROW.user_id`, []string{"user_id", "kind", "app_id"}},
+		{"app_role_user_assignments", "role_users", admin + `=ROW.user_id` + held, []string{"role_id", "user_id"}},
+		{"app_role_group_assignments", "role_groups", admin + ` IN (SELECT m.user_id FROM group_memberships m WHERE m.group_id=ROW.group_id)` + held, []string{"role_id", "group_id"}},
+		{"group_memberships", "group_members", admin + `=ROW.user_id` + mapped, []string{"group_id", "user_id", "expires_at"}},
+	} {
+		triggers = append(triggers,
+			authorityTrigger{name: t.key + "_authority_insert", event: "AFTER INSERT", table: t.table, rows: []string{"NEW"}, who: t.who},
+			authorityTrigger{name: t.key + "_authority_update", event: "AFTER UPDATE", table: t.table, when: changed(t.cols...), rows: []string{"OLD", "NEW"}, who: t.who},
+			authorityTrigger{name: t.key + "_authority_delete", event: "BEFORE DELETE", table: t.table, rows: []string{"OLD"}, who: t.who})
+	}
+	return triggers
+}
+
+// comparedChallenges are the WebAuthn challenges of a sign-in, whose finish compares the
+// version of its first proof and answers sign_in_again.
+const comparedChallenges = `'authenticate','hosted_authenticate'`
+
+// endProofsSQL ends what lets the accounts named by who set a credential or enrol a device
+// without a session, and carries no version to compare: activation and reset links,
+// recovery codes, links and tickets with their unsent messages, device pairing tokens, and
+// passkey, onboarding and recovery challenges. It runs in the change's own transaction, so
+// whichever release writes the change, none outlives it. Rows are ended at their own
+// creation time: the database clock may run behind a replica's.
+func endProofsSQL(who string) string {
+	in := `user_id IN (SELECT id FROM users WHERE ` + who + `)`
+	return `UPDATE account_tokens SET expires_at=created_at WHERE used_at IS NULL AND ` + in + `;
+ UPDATE device_pairing_tokens SET expires_at=created_at WHERE used_at IS NULL AND ` + in + `;
+ UPDATE webauthn_challenges SET used_at=created_at WHERE used_at IS NULL AND purpose NOT IN (` + comparedChallenges + `) AND ` + in + `;
+ DELETE FROM recovery_proofs WHERE ` + in + `;
+ DELETE FROM recovery_outbox WHERE NOT notice AND ` + in + `; `
+}
+
+func (t authorityTrigger) body() string {
+	var b strings.Builder
+	for _, row := range t.rows {
+		sql := `INSERT INTO user_authority(user_id, version) SELECT id, 1 FROM users WHERE ` + t.who +
+			` ON CONFLICT(user_id) DO UPDATE SET version=user_authority.version+1; `
+		if !t.holder {
+			sql += endProofsSQL(t.who)
+		}
+		b.WriteString(strings.ReplaceAll(sql, "ROW.", row+"."))
+	}
+	return b.String()
+}
+
+func (t authorityTrigger) whenSQL() string {
+	if t.when == "" {
+		return ""
+	}
+	return ` WHEN (` + t.when + `)`
 }
 
 func migrateAuthorityVersion(tx *sql.Tx) error {
@@ -106,42 +203,36 @@ func migrateAuthorityVersion(tx *sql.Tx) error {
 			}
 		}
 	}
-	_, err := tx.Exec(userAuthorityTableSQL + `;
-CREATE TRIGGER IF NOT EXISTS users_authority_role AFTER UPDATE OF role ON users
- WHEN OLD.role IS NOT NEW.role BEGIN ` + raiseAuthoritySQL(`id=NEW.id`) + `; END;
-CREATE TRIGGER IF NOT EXISTS admin_delegations_authority_insert AFTER INSERT ON admin_delegations BEGIN ` + raiseAuthoritySQL(`id=NEW.user_id`) + `; END;
-CREATE TRIGGER IF NOT EXISTS admin_delegations_authority_delete AFTER DELETE ON admin_delegations BEGIN ` + raiseAuthoritySQL(`id=OLD.user_id`) + `; END;
-CREATE TRIGGER IF NOT EXISTS orgs_authority_holder AFTER UPDATE OF account_holder_user_id ON orgs
- WHEN OLD.account_holder_user_id IS NOT NEW.account_holder_user_id BEGIN ` + raiseAuthoritySQL(`id IN (OLD.account_holder_user_id, NEW.account_holder_user_id)`) + `; END;`)
+	var b strings.Builder
+	b.WriteString(userAuthorityTableSQL + ";\n")
+	for _, t := range authorityTriggers() {
+		fmt.Fprintf(&b, "CREATE TRIGGER IF NOT EXISTS %s %s ON %s FOR EACH ROW%s BEGIN %sEND;\n", t.name, t.event, t.table, t.whenSQL(), t.body())
+	}
+	_, err := tx.Exec(b.String())
 	return err
 }
 
 func migrateAuthorityVersionPostgres(tx *sql.Tx) error {
-	_, err := tx.Exec(userAuthorityTableSQL + `;
-` + signInAuthorityPostgresSQL + `;
-CREATE OR REPLACE FUNCTION users_authority_role() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
- ` + raiseAuthoritySQL(`id=NEW.id`) + `; RETURN NULL; END $$;
-CREATE TRIGGER users_authority_role AFTER UPDATE OF role ON users
- FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role) EXECUTE FUNCTION users_authority_role();
-CREATE OR REPLACE FUNCTION admin_delegations_authority() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
- IF TG_OP = 'DELETE' THEN ` + raiseAuthoritySQL(`id=OLD.user_id`) + `;
- ELSE ` + raiseAuthoritySQL(`id=NEW.user_id`) + `; END IF;
- RETURN NULL; END $$;
-CREATE TRIGGER admin_delegations_authority_insert AFTER INSERT ON admin_delegations
- FOR EACH ROW EXECUTE FUNCTION admin_delegations_authority();
-CREATE TRIGGER admin_delegations_authority_delete AFTER DELETE ON admin_delegations
- FOR EACH ROW EXECUTE FUNCTION admin_delegations_authority();
-CREATE OR REPLACE FUNCTION orgs_authority_holder() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
- ` + raiseAuthoritySQL(`id IN (OLD.account_holder_user_id, NEW.account_holder_user_id)`) + `; RETURN NULL; END $$;
-CREATE TRIGGER orgs_authority_holder AFTER UPDATE OF account_holder_user_id ON orgs
- FOR EACH ROW WHEN (OLD.account_holder_user_id IS DISTINCT FROM NEW.account_holder_user_id) EXECUTE FUNCTION orgs_authority_holder();`)
+	var b strings.Builder
+	b.WriteString(userAuthorityTableSQL + ";\n" + signInAuthorityPostgresSQL + ";\n")
+	for _, t := range authorityTriggers() {
+		result := "NULL"
+		if strings.HasPrefix(t.event, "BEFORE") {
+			result = "OLD" // NULL would cancel the delete.
+		}
+		fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN %[2]sRETURN %[3]s; END $$;\nCREATE TRIGGER %[1]s %[4]s ON %[5]s FOR EACH ROW%[6]s EXECUTE FUNCTION %[1]s();\n",
+			t.name, t.body(), result, t.event, t.table, t.whenSQL())
+	}
+	_, err := tx.Exec(b.String())
 	return err
 }
 
 // endRaisedAuthorityTx ends what every account whose authority version moved past ended
 // was proven under an older version: sessions (back-channel logout, their tokens, codes and
-// grants with them) recorded under another version or none (sessionAuthoritySQL), and
-// pending second-factor steps stamped with another; then it sets ended. A sign-in completed
+// grants with them) recorded under another version or none (sessionAuthoritySQL), tokens
+// and forward-auth logins whose session is gone, and pending second-factor steps stamped
+// with another; then it sets ended. Links and other session-less proofs ended with the
+// change itself (endProofsSQL). A sign-in completed
 // since the change carries the current version and stays. The claim is one UPDATE, so two
 // passes at once (replicas, or a pass beside a change) take each account once: the second
 // waits on the row and then finds it ended. Every change of rights this version makes ends
@@ -173,6 +264,14 @@ func endRaisedAuthorityTx(tx *sql.Tx, now time.Time) ([]string, error) {
 	sort.Strings(ids)
 	for _, id := range ids {
 		if _, err := revokeSessionsTx(tx, now, `user_id=? AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=sessions.id),0)<>?`, id, raised[id]); err != nil {
+			return nil, err
+		}
+		// No session names these: they were issued before sessions were recorded, or outlived
+		// theirs.
+		if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL AND session_id IS NULL`, now, id); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=forward_sessions.session_id)`, id); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(`UPDATE mfa_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL AND proven_authority<>?`, now, id, AuthorityStamp(raised[id])); err != nil {

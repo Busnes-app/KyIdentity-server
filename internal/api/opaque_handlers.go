@@ -212,11 +212,16 @@ func writeCredentialChanged(w http.ResponseWriter) {
 }
 
 // authorityMoved reports whether the account's role, delegations or account-holder
-// standing changed since a sign-in's first step read them (stamp, an AuthorityStamp; ""
-// from an older replica's handle checks nothing). Such a sign-in starts over: the change
-// ended every sign-in under way, and this one must not carry the new rights.
+// standing changed since a sign-in's first step read them (stamp, an AuthorityStamp). A
+// handle an older replica made has none and counts as version 0, as a session without a
+// recorded version does: accepted until the account's version has moved. Such a sign-in
+// starts over: the change ended every sign-in under way, and this one must not carry the
+// new rights.
 func authorityMoved(stamp string, user *store.User) bool {
-	return stamp != "" && stamp != store.AuthorityStamp(user.AuthorityVersion)
+	if stamp == "" {
+		stamp = store.AuthorityStamp(0)
+	}
+	return stamp != store.AuthorityStamp(user.AuthorityVersion)
 }
 
 // writeSignInAgain answers a sign-in that read the account before a role, delegation or
