@@ -646,3 +646,45 @@ func TestSuitePeopleRateLimitedPerClient(t *testing.T) {
 		t.Fatal("people was never rate limited per client")
 	}
 }
+
+// A suite route whose database read fails answers 503 with Retry-After, never 500, so app
+// pollers keep their last state and retry; so does a client lookup that cannot be read.
+func TestSuiteStoreFailureIsUnavailable(t *testing.T) {
+	t.Parallel()
+	unavailable := func(t *testing.T, rr *httptest.ResponseRecorder) {
+		t.Helper()
+		var body map[string]string
+		_ = json.Unmarshal(rr.Body.Bytes(), &body)
+		if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") != "5" || body["error"] != "temporarily_unavailable" {
+			t.Fatalf("got %d Retry-After=%q %s", rr.Code, rr.Header().Get("Retry-After"), rr.Body.String())
+		}
+	}
+	rename := func(t *testing.T, srv *Server, table string) {
+		t.Helper()
+		raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		if _, err := raw.Exec(`ALTER TABLE ` + table + ` RENAME TO ` + table + `_gone`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("route read", func(t *testing.T) {
+		t.Parallel()
+		srv, _, cleanup := suiteFixture(t)
+		defer cleanup()
+		if rr := suiteGet(t, srv, "/api/suite/groups", "kycalendar", "cal-secret"); rr.Code != http.StatusOK {
+			t.Fatalf("before: %d %s", rr.Code, rr.Body.String())
+		}
+		rename(t, srv, "suite_groups")
+		unavailable(t, suiteGet(t, srv, "/api/suite/groups", "kycalendar", "cal-secret"))
+	})
+	t.Run("client lookup", func(t *testing.T) {
+		t.Parallel()
+		srv, _, cleanup := suiteFixture(t)
+		defer cleanup()
+		rename(t, srv, "oauth_clients")
+		unavailable(t, suiteGet(t, srv, "/api/suite/groups", "kycalendar", "cal-secret"))
+	})
+}
