@@ -183,11 +183,11 @@ func roleChangeTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) erro
 		return err
 	}
 	for _, uid := range users {
+		// The app's sessions end with its tokens (back-channel logout included), whether
+		// the role came directly, through a group or lapsed; the KyIdentity session stays,
+		// since an app role grants nothing in KyIdentity itself.
 		if app.ClientID != "" {
-			if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE client_id=? AND user_id=? AND revoked_at IS NULL`, now, app.ClientID, uid); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`DELETE FROM authorization_codes WHERE client_id=? AND user_id=?`, app.ClientID, uid); err != nil {
+			if err := endUserClientTx(tx, uid, app.ClientID, now); err != nil {
 				return err
 			}
 		}

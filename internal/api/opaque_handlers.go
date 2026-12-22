@@ -211,6 +211,12 @@ func writeCredentialChanged(w http.ResponseWriter) {
 	writeAPIError(w, http.StatusConflict, "credential_changed", "The password changed meanwhile. Start again.")
 }
 
+// writeSignInAgain answers a sign-in that read the account before a role, delegation or
+// holder change (store.ErrSignInAgain): the form shows the message and starts over.
+func writeSignInAgain(w http.ResponseWriter) {
+	writeAPIError(w, http.StatusConflict, "sign_in_again", "Your account changed while you were signing in. Sign in again.")
+}
+
 func writeInvalidLink(w http.ResponseWriter) {
 	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
 }

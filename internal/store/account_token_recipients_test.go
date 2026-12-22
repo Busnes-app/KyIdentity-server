@@ -318,6 +318,10 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Today's user reads name authority_version (version 59); lend it to the older schema.
+	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN authority_version BIGINT NOT NULL DEFAULT 0`); err != nil {
+		t.Fatal(err)
+	}
 	u := createTestUser(t, s)
 	if _, err := s.db.Exec(`UPDATE users SET email='Mixed+Tag@Example.TEST' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)

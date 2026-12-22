@@ -856,12 +856,14 @@ func (e *Engine) IssueMFAToken(userID, challengeID string, primaryAt time.Time) 
 // non-empty provenCredential (store.CredentialStamp) refuses the token (store.ErrNotFound)
 // once the account has another credential or is no longer active.
 func (e *Engine) IssueMFATokenForInteraction(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential string) (string, error) {
-	return e.IssueUpgradeMFAToken(userID, challengeID, primaryAt, interactionHash, provenCredential, "")
+	return e.IssueUpgradeMFAToken(userID, challengeID, primaryAt, interactionHash, provenCredential, "", "")
 }
 
 // IssueUpgradeMFAToken is IssueMFATokenForInteraction carrying a sealed pending legacy
-// upgrade (upgrade, "" for none): the second factor it funds completes that upgrade.
-func (e *Engine) IssueUpgradeMFAToken(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential, upgrade string) (string, error) {
+// upgrade (upgrade, "" for none): the second factor it funds completes that upgrade. A
+// non-empty provenAuthority (store.AuthorityStamp) refuses the token (store.ErrSignInAgain)
+// once a role, delegation or holder change has moved the account on.
+func (e *Engine) IssueUpgradeMFAToken(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential, provenAuthority, upgrade string) (string, error) {
 	raw, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		return "", err
@@ -869,6 +871,7 @@ func (e *Engine) IssueUpgradeMFAToken(userID, challengeID string, primaryAt time
 
 	token := &store.MFAToken{
 		ProvenCredential:       provenCredential,
+		ProvenAuthority:        provenAuthority,
 		InteractionHash:        interactionHash,
 		PrimaryAuthenticatedAt: &primaryAt,
 		ID:                     uuid.New().String(),

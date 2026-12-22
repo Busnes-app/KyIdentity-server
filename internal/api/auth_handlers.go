@@ -482,7 +482,13 @@ func (h *AuthHandler) afterPrimary(w http.ResponseWriter, r *http.Request, user 
 
 		// The token is persisted and bound to this user and challenge. The user identity is
 		// read back from that record on completion; it is never parsed from client input.
-		mfaToken, err := h.mfaEngine.IssueUpgradeMFAToken(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user.CredentialVersion), upgrade)
+		beforeSignInWrite(user.ID)
+		mfaToken, err := h.mfaEngine.IssueUpgradeMFAToken(user.ID, challengeID, primaryAt, interactionHash, store.CredentialStamp(user.CredentialVersion), store.AuthorityStamp(user.AuthorityVersion), upgrade)
+		if errors.Is(err, store.ErrSignInAgain) {
+			h.audit.Observe("auth.login", user.ID, "", user.ID, "user", ip, "", "failure", map[string]any{"reason": "account_changed"})
+			writeSignInAgain(w)
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			h.audit.Observe("auth.login", user.ID, "", user.ID, "user", ip, "", "failure", map[string]any{"reason": "credentials_changed"})
 			http.Error(w, invalidCredentials, http.StatusUnauthorized)
@@ -542,6 +548,10 @@ func refusal(user *store.User, locked bool) string {
 	return ""
 }
 
+// beforeSignInWrite runs between a sign-in's read of the account and the write that starts
+// its session or second-factor step. Tests only (TestSignInRacingAnAuthorityChange).
+var beforeSignInWrite = func(userID string) {}
+
 func (h *AuthHandler) createSessionAndRespond(w http.ResponseWriter, r *http.Request, user *store.User, evidence store.AuthenticationEvidence, interactionHash string) {
 	h.respondWithSession(w, r, user, evidence, interactionHash, "")
 }
@@ -565,6 +575,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		SessionTokenHash:       tokenHash,
 		ExpiresAt:              expiresAt,
 		ProvenCredential:       store.CredentialStamp(user.CredentialVersion),
+		ProvenAuthority:        store.AuthorityStamp(user.AuthorityVersion),
 		ProvenHostedPasskey:    hostedPasskeyID,
 		Org:                    user.Org(),
 	}
@@ -576,6 +587,7 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 	sess.Office = h.office.signIn(r, user, evidence)
 
 	restartAuthorization := false
+	beforeSignInWrite(user.ID)
 	err = h.store.CreateSessionForInteraction(sess, interactionHash, h.middleware.authorizationBrowserHash(r))
 	if errors.Is(err, store.ErrAuthorizationInteraction) {
 		// Proof has already succeeded and may have spent a recovery code. Preserve
@@ -587,6 +599,11 @@ func (h *AuthHandler) respondWithSession(w http.ResponseWriter, r *http.Request,
 		// Every factor passed, so only a holder of the credentials learns this (owner answer 4).
 		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "denied", map[string]any{"reason": "org_suspended"})
 		writeAPIError(w, http.StatusForbidden, "org_suspended", "Your organisation is suspended")
+		return
+	}
+	if errors.Is(err, store.ErrSignInAgain) {
+		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "failure", map[string]any{"reason": "account_changed"})
+		writeSignInAgain(w)
 		return
 	}
 	if errors.Is(err, store.ErrAppAccessDenied) {

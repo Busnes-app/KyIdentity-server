@@ -1289,9 +1289,12 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 		}
 		sess.ProvenCredential = CredentialStamp(sess.LegacyUpgrade.Next)
 	}
+	// A role, delegation or holder change after the sign-in read the account has ended
+	// its sessions too; this one would carry the new rights from the older proof.
 	eligible := `EXISTS(SELECT 1 FROM users JOIN orgs o ON o.id=users.org_id WHERE users.id=? AND users.status='active' AND (?='' OR ('v' || CAST(users.credential_version AS TEXT))=?)
+ AND ` + authorityMatchSQL + `
  AND (o.status='active' OR ` + exportOnlySQL("users", "o") + `))`
-	args := []any{sess.UserID, sess.ProvenCredential, sess.ProvenCredential}
+	args := []any{sess.UserID, sess.ProvenCredential, sess.ProvenCredential, sess.ProvenAuthority, sess.ProvenAuthority}
 	if sess.Org.id != "" { // the write lock was taken for this org: it must be the user's
 		eligible += ` AND EXISTS(SELECT 1 FROM users WHERE id=? AND org_id=?)`
 		args = append(args, sess.UserID, sess.Org.id)
@@ -1319,6 +1322,12 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 		if org, err := orgRefusedTx(tx, sess.UserID); err != nil || org {
 			if err == nil {
 				err = ErrOrgSuspended
+			}
+			return err
+		}
+		if again, err := signInAgainTx(tx, sess.UserID, sess.ProvenAuthority); err != nil || again {
+			if err == nil {
+				err = ErrSignInAgain
 			}
 			return err
 		}
@@ -2483,7 +2492,7 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 	if t.ChallengeID != "" {
 		challengeID = t.ChallengeID
 	}
-	if t.ProvenCredential == "" {
+	if t.ProvenCredential == "" && t.ProvenAuthority == "" {
 		_, err := s.atomicDB().Exec(query, t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade)
 		return err
 	}
@@ -2496,12 +2505,20 @@ func (s *Store) CreateMFAToken(t *MFAToken) error {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, challenge_id, expires_at, created_at, primary_authenticated_at, interaction_hash, legacy_upgrade)
- SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND ('v' || CAST(credential_version AS TEXT))=?)`,
-		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade, t.UserID, t.ProvenCredential)
+ SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND (?='' OR ('v' || CAST(credential_version AS TEXT))=?) AND `+authorityMatchSQL+`)`,
+		t.ID, t.UserID, t.TokenHash, challengeID, t.ExpiresAt, t.CreatedAt, t.PrimaryAuthenticatedAt, t.InteractionHash, t.LegacyUpgrade, t.UserID, t.ProvenCredential, t.ProvenCredential, t.ProvenAuthority, t.ProvenAuthority)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
+		// A role, delegation or holder change spent the pending sign-ins; this one read
+		// the account before it and must start again.
+		if again, err := signInAgainTx(tx, t.UserID, t.ProvenAuthority); err != nil || again {
+			if err == nil {
+				err = ErrSignInAgain
+			}
+			return err
+		}
 		return ErrNotFound
 	}
 	return tx.Commit()

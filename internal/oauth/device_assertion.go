@@ -372,6 +372,8 @@ func (e *Engine) ExchangeDeviceAssertion(compact, clientID, ip, userAgent string
 		ID: uuid.NewString(), UserID: user.ID, SessionTokenHash: crypto.HashSHA256(uuid.NewString()),
 		ExpiresAt: now.Add(AccessTokenTTL), CreatedAt: now, LastActiveAt: now,
 		AuthenticationEvidence: evidence,
+		// A role, delegation or holder change since the user was read refuses the session.
+		ProvenAuthority: store.AuthorityStamp(user.AuthorityVersion),
 	}
 	if err := e.store.CreateSession(sess); errors.Is(err, store.ErrOrgSuspended) {
 		return nil, who, fmt.Errorf("%w: %w", ErrDeviceSignOnNotPermitted, err)
