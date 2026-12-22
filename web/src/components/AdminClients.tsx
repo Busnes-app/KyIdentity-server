@@ -6,7 +6,7 @@ const SUITE_CLIENT_IDS = ['kypost', 'kycalendar', 'kydrive', 'kymessage', 'kydns
 
 export const isSuiteClient = (id: string) => SUITE_CLIENT_IDS.includes(id.trim().toLowerCase());
 import { OAuthClient } from '../types';
-import { apiJson, apiRequest, errorMessage, isRecord } from '../api';
+import { ApiError, apiJson, apiRequest, errorMessage, isRecord } from '../api';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { Modal } from './Modal';
 import { parseCreatedClientSecret, parseOAuthClients, parseOIDCIssuer } from '../parsers';
@@ -155,7 +155,9 @@ export const AdminClients: React.FC = () => {
       fetchClients();
     } catch (err) {
       if (isCancelled(err)) return;
-      alert(errorMessage(err, 'Failed to rotate client secret'));
+      const refusal = rotateRefusal(err, client.clientName);
+      if (!refusal.reload) alert(refusal.text);
+      else if (confirm(refusal.text)) fetchClients();
     }
   };
 
@@ -531,6 +533,18 @@ const AUDIENCES: [Audience, string, string][] = [
 ];
 
 /** The launcher fields to send: only those the admin changed, so an untouched unset value stays unset. */
+/** What to tell the administrator when a rotation fails. A 409 client_changed means another
+ * edit reached the application first: nothing was written, so offer to reload and retry. */
+export function rotateRefusal(err: unknown, name: string): { text: string; reload: boolean } {
+  if (err instanceof ApiError && err.status === 409 && err.code === 'client_changed') {
+    return {
+      text: `Someone else changed '${name}' at the same moment, so the secret was not rotated and the current one still works.\n\nReload the list and try again?`,
+      reload: true,
+    };
+  }
+  return { text: errorMessage(err, 'Failed to rotate client secret'), reload: false };
+}
+
 export function launcherChanges(client: OAuthClient, name: string, audience: Audience): { launcherName?: string; launcherAudience?: Audience } {
   const changes: { launcherName?: string; launcherAudience?: Audience } = {};
   if (name.trim() !== client.launcherName) changes.launcherName = name.trim();

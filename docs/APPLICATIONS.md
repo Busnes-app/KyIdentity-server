@@ -114,7 +114,13 @@ assign it to dedicated administrators before upgrading those receivers. See
 authentication claims and `roles`. The ID token and UserInfo apply the same rules to the
 same granted scope, so neither can widen the other. Allowed scopes on a client are drawn
 from `openid`, `profile` and `email`; an unknown scope is refused at registration, not
-silently accepted. A multi-tenant install also puts `org_id`, the user's organisation as an
+silently accepted. Removing an allowed scope from a client signs its users out of that
+app: its tokens and refresh tokens are revoked and its unused codes deleted. It sends no
+back-channel logout, and an ID token already issued keeps its claims until it expires. A
+stored list that is empty, null or not a JSON list allows no scope at all. Reordering
+or adding scopes changes nothing for existing sign-ins. An edit saved after someone else
+changed the same app is refused (`409 client_changed`) rather than writing back the older
+values; reload and try again. Launcher card edits change only the card. A multi-tenant install also puts `org_id`, the user's organisation as an
 opaque UUID, in every access, ID and logout token and in UserInfo; a single-tenant install
 never does, so an absent `org_id` means single-tenant. If the roles and groups mapped for a user do not fit in a token
 (4 KiB of identity claims), the token request fails with `invalid_request` naming the

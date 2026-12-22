@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ClientName, ClientRowActions, isSuiteClient, launcherChanges } from './AdminClients';
+import { ClientName, ClientRowActions, isSuiteClient, launcherChanges, rotateRefusal } from './AdminClients';
+import { ApiError } from '../api';
 import type { OAuthClient } from '../types';
 
 const client: OAuthClient = {
@@ -50,5 +51,18 @@ describe('isSuiteClient', () => {
   it('locks the suite servers to confidential, as the server does', () => {
     for (const id of ['kypost', 'KyCalendar', ' kydrive ', 'kymessage']) expect(isSuiteClient(id)).toBe(true);
     for (const id of ['kymessage-chat', 'kymessages', 'pub']) expect(isSuiteClient(id)).toBe(false);
+  });
+});
+
+describe('rotateRefusal', () => {
+  it('offers a reload when another edit reached the application first', () => {
+    const r = rotateRefusal(new ApiError(409, { error: 'client_changed', error_description: 'x' }), 'Console');
+    expect(r.reload).toBe(true);
+    expect(r.text).toContain("Someone else changed 'Console'");
+    expect(r.text).toContain('the secret was not rotated');
+  });
+  it('shows any other failure as before', () => {
+    expect(rotateRefusal(new ApiError(409, { error: 'other', error_description: 'Conflict' }), 'Console')).toEqual({ text: 'Conflict', reload: false });
+    expect(rotateRefusal(new ApiError(500, {}), 'Console')).toEqual({ text: 'HTTP 500', reload: false });
   });
 });
