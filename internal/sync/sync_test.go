@@ -532,3 +532,14 @@ func TestLegacyQueuedWebhookRoles(t *testing.T) {
 		}
 	}
 }
+
+// One reconcile tick runs exactly one provisioning repair (RunDueExpiries' closing one).
+func TestReconcileTickRepairsProvisioningOnce(t *testing.T) {
+	e, s, _, cleanup := setupTestSyncEngine(t)
+	defer cleanup()
+	before := s.ProvisioningRepairsForTest()
+	e.reconcileTick(context.Background())
+	if n := s.ProvisioningRepairsForTest() - before; n != 1 {
+		t.Fatalf("tick ran %d provisioning repairs, want 1", n)
+	}
+}
