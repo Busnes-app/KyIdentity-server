@@ -26,7 +26,7 @@ func ValidLauncherAudience(audience string) bool {
 // administrator: the user holds one of the app's administrator roles, or the app has none
 // and the user is a KyIdentity administrator. It grants nothing; access is checked apart.
 func (s *Store) LauncherAdminClients(userID string) (map[string]bool, error) {
-	ids, err := scanStrings(s.db.Query(`SELECT a.client_id FROM app_registry a WHERE a.client_id IS NOT NULL AND (
+	ids, err := scanStrings(s.rdb.Query(`SELECT a.client_id FROM app_registry a WHERE a.client_id IS NOT NULL AND (
  EXISTS(SELECT 1 FROM app_roles r WHERE r.app_id=a.id AND r.administrator AND (
   EXISTS(SELECT 1 FROM app_role_user_assignments x WHERE x.role_id=r.id AND x.user_id=?)
   OR EXISTS(SELECT 1 FROM app_role_group_assignments g JOIN live_group_memberships m ON m.group_id=g.group_id WHERE g.role_id=r.id AND m.user_id=?)))
