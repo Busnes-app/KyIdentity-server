@@ -82,6 +82,10 @@ type officeNetworks struct {
 
 	deny  atomic.Pointer[officeDeny]
 	index atomic.Pointer[officeIndex]
+	// skew is the database's clock minus this replica's, in nanoseconds, read on every
+	// poll. Deny-list ages are database times, so they are judged on listNow, never on
+	// a replica clock that may run fast or slow.
+	skew atomic.Int64
 
 	refreshMu  gosync.Mutex
 	refreshing chan struct{}
@@ -144,6 +148,9 @@ func (o *officeNetworks) reloadDeny() error {
 	if err != nil {
 		return err
 	}
+	if err := o.readSkew(); err != nil {
+		return err
+	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	var b strings.Builder
 	for _, src := range list {
@@ -168,20 +175,45 @@ func (o *officeNetworks) reloadIndex() error {
 	return nil
 }
 
+// readSkew measures how far the database's clock is from this replica's.
+func (o *officeNetworks) readSkew() error {
+	db, err := o.store.DatabaseNow()
+	if err != nil {
+		return err
+	}
+	o.skew.Store(int64(db.Sub(o.now())))
+	return nil
+}
+
+// listNow is the database's time as this replica estimates it: what a deny-list fetch
+// time, stamped by the database, is compared with.
+func (o *officeNetworks) listNow() time.Time {
+	return o.now().Add(time.Duration(o.skew.Load()))
+}
+
+// syncDeny rebuilds the loaded list only when the stored one differs from it (a source's
+// digest or fetch time changed), and measures the clock skew either way. A full list is
+// about 80 MiB, and the old copy stays live while the new one is built, so nothing else
+// rebuilds an unchanged one.
+func (o *officeNetworks) syncDeny() error {
+	states, err := o.store.OfficeDenyStates()
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, st := range states {
+		denyKey(st.Source, st.Digest, st.FetchedAt, &b)
+	}
+	if d := o.deny.Load(); d != nil && d.key == b.String() {
+		return o.readSkew()
+	}
+	return o.reloadDeny()
+}
+
 // poll reloads the deny list or the index when another replica changed them.
 func (o *officeNetworks) poll() {
-	if states, err := o.store.OfficeDenyStates(); err != nil {
-		log.Printf("office networks: reading deny-list state: %v", err)
-	} else {
-		var b strings.Builder
-		for _, st := range states {
-			denyKey(st.Source, st.Digest, st.FetchedAt, &b)
-		}
-		if d := o.deny.Load(); d == nil || d.key != b.String() {
-			if err := o.reloadDeny(); err != nil {
-				log.Printf("office networks: loading the deny list: %v", err)
-			}
-		}
+	if err := o.syncDeny(); err != nil {
+		log.Printf("office networks: loading the deny list: %v", err)
 	}
 	if rev, err := o.store.OfficeNetworksRevision(); err != nil {
 		log.Printf("office networks: reading the revision: %v", err)
@@ -215,7 +247,7 @@ func (o *officeNetworks) lookup(addr netip.Addr) []store.OfficeIndexRange {
 // fetched source is within officeDenyFresh (store.ErrOfficeDenyUnavailable).
 func (o *officeNetworks) freshCheck() store.OfficeDenyCheck {
 	d := o.deny.Load()
-	if d == nil || !d.set.Fresh(o.now(), officeDenyFresh) {
+	if d == nil || !d.set.Fresh(o.listNow(), officeDenyFresh) {
 		return nil
 	}
 	return d.check
@@ -376,11 +408,11 @@ func (o *officeNetworks) refreshDeny(ctx context.Context, maxAge time.Duration) 
 		return errOfficeRefreshBusy
 	}
 	defer release()
-	if err := o.reloadDeny(); err != nil {
+	if err := o.syncDeny(); err != nil {
 		return err
 	}
 	ages := o.deny.Load().set.Ages()
-	now := o.now()
+	now := o.listNow()
 	var stale []officedeny.Source
 	for _, src := range o.sources {
 		if at, ok := ages[src.Name]; !ok || officedeny.Expired(now, at, maxAge) {
@@ -399,7 +431,7 @@ func (o *officeNetworks) refreshDeny(ctx context.Context, maxAge time.Duration) 
 			defer func() { <-sem }()
 			f, err := o.fetcher.Fetch(ctx, src)
 			if err == nil {
-				err = o.store.ReplaceOfficeDenySource(f, o.now())
+				err = o.store.ReplaceOfficeDenySource(f)
 			}
 			if err != nil {
 				log.Printf("office networks: deny source %s: %v", src.Name, err)
@@ -410,7 +442,7 @@ func (o *officeNetworks) refreshDeny(ctx context.Context, maxAge time.Duration) 
 		}()
 	}
 	wg.Wait()
-	if err := o.reloadDeny(); err != nil {
+	if err := o.syncDeny(); err != nil {
 		return err
 	}
 	// Every pass, not only after a fetch: a suspension that failed, or a list another
@@ -461,7 +493,7 @@ func (o *officeNetworks) staleAlert() {
 	if d == nil {
 		return
 	}
-	stale := d.set.Stale(o.now(), officeDenyStaleAlert)
+	stale := d.set.Stale(o.listNow(), officeDenyStaleAlert)
 	if len(stale) == 0 {
 		return
 	}
@@ -913,7 +945,7 @@ func (o *officeNetworks) denyStatus() map[string]any {
 	if d != nil {
 		set = d.set
 	}
-	stale := set.Stale(o.now(), officeDenyFresh)
+	stale := set.Stale(o.listNow(), officeDenyFresh)
 	if stale == nil {
 		stale = []string{}
 	}
@@ -1015,14 +1047,25 @@ func (o *officeNetworks) Unsuspend(w http.ResponseWriter, r *http.Request) {
 	if !o.requireCompleteDeny(w, r, action, id) {
 		return
 	}
+	// The list the deny pass applies, fresh or not: a range it covers would be suspended
+	// again on the next pass.
+	var deny store.OfficeDenyCheck
+	if d := o.deny.Load(); d != nil {
+		deny = d.check
+	}
 	pending := o.audit.Prepare(action, user.ID, "", id, "office_network", o.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	if err := orgStore(r).UnsuspendOfficeNetwork(id, o.now(), pending.Row); err != nil {
+	if err := orgStore(r).UnsuspendOfficeNetwork(id, deny, o.now(), pending.Row); err != nil {
 		var refusal *store.OfficeRefusal
 		if errors.As(err, &refusal) && refusal.Reason == store.OfficeRefusedUnavailable {
 			// A range suspended while pending would come back overlapping another org's
 			// pending or verified range; it stays suspended. Never name the other org.
 			o.observe(r, action, id, "denied", map[string]any{"reason": refusal.Reason})
 			writeAPIError(w, http.StatusConflict, "range_refused", "This range now overlaps another organisation's office network, so it stays suspended. Remove it, or remove or narrow the other range first.")
+			return
+		}
+		if errors.As(err, &refusal) {
+			o.observe(r, action, id, "denied", map[string]any{"reason": refusal.Reason})
+			writeAPIError(w, http.StatusConflict, "range_denylisted", officeRefusalText(refusal.Reason)+" It stays suspended while the network list covers it.")
 			return
 		}
 		o.officeError(w, r, action, id, err)
