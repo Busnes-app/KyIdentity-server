@@ -64,6 +64,15 @@ func sessionAuthoritySQL(s string) string {
 	return `COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=` + s + `.id),0)=COALESCE((SELECT ua.version FROM user_authority ua WHERE ua.user_id=` + s + `.user_id),0)`
 }
 
+// forwardAuthoritySQL: forward session f was opened under its user's current authority
+// version. That is its login session's version while the login exists. A forward session may
+// outlive its login; then it holds unless a change is still to be ended (ended<>version),
+// because ending one deletes the forward sessions whose login is gone (endRaisedAuthorityTx).
+func forwardAuthoritySQL(f string) string {
+	return `COALESCE((SELECT ` + sessionAuthoritySQL("fl") + ` FROM sessions fl WHERE fl.id=` + f + `.session_id),
+ NOT EXISTS(SELECT 1 FROM user_authority fu WHERE fu.user_id=` + f + `.user_id AND fu.ended<>fu.version))`
+}
+
 // recordSessionAuthorityTx records the authority version session id was opened under: the
 // account's current one (CreateSessionForInteraction has just checked it against the
 // sign-in's stamp), or for a workstation session the version of the browser session that
@@ -105,7 +114,9 @@ type authorityTrigger struct {
 // an administrative delegation, the account holder of an org, and for an administrator who
 // holds an app role KyIdentity evaluates (identityAppRoles), directly or through a group.
 // Deletes run before the row goes: a cascade from a deleted role or group must still see
-// the rows beside it.
+// the rows beside it. A membership's end date changes a right only when it moves across
+// now, in either direction; when it is reached, the due-expiry sweep (RunDueExpiries)
+// deletes the row, and the delete raises.
 func authorityTriggers() []authorityTrigger {
 	changed := func(cols ...string) string {
 		for i, c := range cols {
@@ -133,18 +144,20 @@ func authorityTriggers() []authorityTrigger {
 		{name: "app_roles_authority_update", event: "AFTER UPDATE OF name, app_id", table: "app_roles", when: changed("name", "app_id"), rows: []string{"OLD", "NEW"}, who: holders},
 		{name: "app_roles_authority_delete", event: "BEFORE DELETE", table: "app_roles", rows: []string{"OLD"}, who: holders},
 	}
+	live := func(row string) string {
+		return `(` + row + `.expires_at IS NULL OR ` + row + `.expires_at>unixepoch())`
+	}
 	for _, t := range []struct {
-		table, key, who string
-		cols            []string
+		table, key, who, when string
 	}{
-		{"admin_delegations", "admin_delegations", `id=ROW.user_id`, []string{"user_id", "kind", "app_id"}},
-		{"app_role_user_assignments", "role_users", admin + `=ROW.user_id` + held, []string{"role_id", "user_id"}},
-		{"app_role_group_assignments", "role_groups", admin + ` IN (SELECT m.user_id FROM group_memberships m WHERE m.group_id=ROW.group_id)` + held, []string{"role_id", "group_id"}},
-		{"group_memberships", "group_members", admin + `=ROW.user_id` + mapped, []string{"group_id", "user_id", "expires_at"}},
+		{"admin_delegations", "admin_delegations", `id=ROW.user_id`, changed("user_id", "kind", "app_id")},
+		{"app_role_user_assignments", "role_users", admin + `=ROW.user_id` + held, changed("role_id", "user_id")},
+		{"app_role_group_assignments", "role_groups", admin + ` IN (SELECT m.user_id FROM group_memberships m WHERE m.group_id=ROW.group_id)` + held, changed("role_id", "group_id")},
+		{"group_memberships", "group_members", admin + `=ROW.user_id` + mapped, changed("group_id", "user_id") + ` OR ` + live("OLD") + `<>` + live("NEW")},
 	} {
 		triggers = append(triggers,
 			authorityTrigger{name: t.key + "_authority_insert", event: "AFTER INSERT", table: t.table, rows: []string{"NEW"}, who: t.who},
-			authorityTrigger{name: t.key + "_authority_update", event: "AFTER UPDATE", table: t.table, when: changed(t.cols...), rows: []string{"OLD", "NEW"}, who: t.who},
+			authorityTrigger{name: t.key + "_authority_update", event: "AFTER UPDATE", table: t.table, when: t.when, rows: []string{"OLD", "NEW"}, who: t.who},
 			authorityTrigger{name: t.key + "_authority_delete", event: "BEFORE DELETE", table: t.table, rows: []string{"OLD"}, who: t.who})
 	}
 	return triggers
@@ -212,9 +225,17 @@ func migrateAuthorityVersion(tx *sql.Tx) error {
 	return err
 }
 
+// migrateAuthorityVersionPostgres waits at most pgMigration52LockTimeout for each lock: while
+// it waits, everything that needs the table queues behind it. A lock not free by then rolls
+// the migration back, and applyMigration tries again after a pause, a bounded number of
+// times. The columns come last: they need the only locks that stop reads (ACCESS EXCLUSIVE),
+// so those are held no longer than the commit.
 func migrateAuthorityVersionPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
 	var b strings.Builder
-	b.WriteString(userAuthorityTableSQL + ";\n" + signInAuthorityPostgresSQL + ";\n")
+	b.WriteString(userAuthorityTableSQL + ";\n")
 	for _, t := range authorityTriggers() {
 		result := "NULL"
 		if strings.HasPrefix(t.event, "BEFORE") {
@@ -223,6 +244,7 @@ func migrateAuthorityVersionPostgres(tx *sql.Tx) error {
 		fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN %[2]sRETURN %[3]s; END $$;\nCREATE TRIGGER %[1]s %[4]s ON %[5]s FOR EACH ROW%[6]s EXECUTE FUNCTION %[1]s();\n",
 			t.name, t.body(), result, t.event, t.table, t.whenSQL())
 	}
+	b.WriteString(signInAuthorityPostgresSQL)
 	_, err := tx.Exec(b.String())
 	return err
 }

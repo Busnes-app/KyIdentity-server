@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -424,13 +425,19 @@ func TestCalendarAdminRoleIsAChangeOfRights(t *testing.T) {
 	step("direct assignment to an ordinary user", assign(calendarAdmin, "users", member.ID, true), member, false)
 	step("another Calendar role for an administrator", assign(viewer, "users", admin.ID, true), admin, false)
 	step("joining a group that holds it", func() error { return s.DefaultOrg().SetGroupMembership("signers", admin.ID, true, nil) }, admin, true)
-	step("that membership's expiry", func() error {
-		if _, err := s.db.Exec(`UPDATE group_memberships SET expires_at=unixepoch()-1 WHERE user_id=?`, admin.ID); err != nil {
-			return err
-		}
-		_, err := s.Platform().RunDueExpiries(time.Now().UTC())
-		return err
-	}, admin, true)
+	// Moving the end date moves no right; reaching it does, and the sweep ends the session then.
+	now := time.Now().UTC()
+	until := func(at time.Time) func() error {
+		return func() error { return s.DefaultOrg().SetGroupMembershipUntil("signers", admin.ID, &at, "", nil) }
+	}
+	sweep := func(at time.Time) func() error {
+		return func() error { _, err := s.Platform().RunDueExpiries(at); return err }
+	}
+	step("that membership gets an end date", until(now.Add(time.Hour)), admin, false)
+	step("a later end date", until(now.Add(3*time.Hour)), admin, false)
+	step("an earlier end date", until(now.Add(2*time.Hour)), admin, false)
+	step("a sweep before it", sweep(now.Add(time.Hour)), admin, false)
+	step("the sweep once it is reached", sweep(now.Add(2*time.Hour+time.Second)), admin, true)
 	step("assignment again", assign(calendarAdmin, "users", admin.ID, true), admin, true)
 	step("the role's deletion", func() error { return s.DeleteAppRole(app, calendarAdmin.ID, nil) }, admin, true)
 }
@@ -527,8 +534,16 @@ func TestEveryWriteOfAnIdentityAppRoleRaisesTheVersion(t *testing.T) {
 			write("the role moves to another group", both, `UPDATE `+groups+` SET group_id='readers' WHERE role_id='listed'`)
 			write("and back", both, `UPDATE `+groups+` SET group_id='signers' WHERE role_id='listed'`)
 			write("joining", []*User{second}, join, "signers", second.ID)
-			write("an end date", a, `UPDATE `+members+` SET expires_at=? WHERE group_id='signers' AND user_id=?`, now.Add(time.Hour).Unix(), admin.ID)
+			until := func(at time.Time) []any { return []any{at.Unix(), admin.ID} }
+			const end = `UPDATE ` + members + ` SET expires_at=? WHERE group_id='signers' AND user_id=?`
+			write("an end date", nil, end, until(now.Add(time.Hour))...)
 			write("the same end date", nil, `UPDATE `+members+` SET expires_at=expires_at WHERE group_id='signers'`)
+			write("a later end date", nil, end, until(now.Add(2*time.Hour))...)
+			write("an earlier end date", nil, end, until(now.Add(time.Hour))...)
+			write("an end date in the past", a, end, until(now.Add(-time.Hour))...)
+			write("another one in the past", nil, end, until(now.Add(-2*time.Hour))...)
+			write("live again", a, end, until(now.Add(time.Hour))...)
+			write("no end date", nil, `UPDATE `+members+` SET expires_at=NULL WHERE group_id='signers' AND user_id=?`, admin.ID)
 			write("leaving", []*User{second}, `DELETE FROM `+members+` WHERE group_id='signers' AND user_id=?`, second.ID)
 			write("the group loses the role", a, `DELETE FROM `+groups+` WHERE role_id='listed'`)
 			exec(`INSERT INTO ` + groups + `(role_id,group_id) VALUES('listed','signers')`)
@@ -716,6 +731,263 @@ func TestTokensWithoutASessionFollowTheVersion(t *testing.T) {
 		}
 		if tokens != want || forward != want {
 			t.Fatalf("after the tick: %d tokens, %d forward-auth logins, want %d", tokens, forward, want)
+		}
+	}
+}
+
+// A forward-auth cookie, and a code not yet redeemed, hold only under the version their login
+// was opened with: after a change an older replica writes (plain SQL) the check, the re-check
+// of a shared cached answer and the redemption refuse them at once, before any tick, whether
+// or not the login is still there. Another account's keep working, and so does the next
+// sign-in's, also once its login is gone.
+func TestForwardAuthFollowsTheVersion(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	const host = "wiki.test"
+	card := &Application{ID: uuid.NewString(), Name: "Wiki", URL: "https://" + host + "/", IconName: "book", Enabled: true}
+	if err := s.CreateProxyApp(card, &ProxyApp{ID: card.ID, Host: host, LoginHeader: "X-Ky-User", Bypass: []string{}, SessionSeconds: 3600, SecretHash: "h"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	exec(`UPDATE app_registry SET access_mode='all_active_users', auth_factor='password' WHERE launcher_id=?`, card.ID)
+	redeem := func(name string) error {
+		_, _, err := s.RedeemForwardCode(name, host, "nonce", name, nil)
+		return err
+	}
+	// login opens a session and mints a code in it; both are named name.
+	login := func(u *User, name string) {
+		t.Helper()
+		at := time.Now().UTC()
+		if err := s.CreateSession(&Session{ID: name, UserID: u.ID, SessionTokenHash: name, ExpiresAt: at.Add(time.Hour), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &at}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CreateForwardCode(&ForwardCode{Hash: name, AppID: card.ID, Host: host, SessionID: name, UserID: u.ID, NonceHash: "nonce", Path: "/"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	purge := func(name string) { t.Helper(); exec(`DELETE FROM sessions WHERE id=?`, name) }
+	works := func(when, name string, want bool) {
+		t.Helper()
+		fs, err := s.ForwardSessionFor(name, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live, err := s.ForwardSessionLive(name, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (fs != nil) != want || live != want {
+			t.Fatalf("%s: %s: check %v, cached answer %v, want %v", when, name, fs != nil, live, want)
+		}
+	}
+	changed, other := createTestUserNamed(t, s, "changed"), createTestUserNamed(t, s, "unchanged")
+	for _, u := range []*User{changed, other} {
+		for _, kind := range []string{"cookie-", "purged-", "pending-"} {
+			login(u, kind+u.Username)
+		}
+		for _, kind := range []string{"cookie-", "purged-"} {
+			if err := redeem(kind + u.Username); err != nil {
+				t.Fatal(err)
+			}
+		}
+		purge("purged-" + u.Username)
+		works("before the change", "cookie-"+u.Username, true)
+		works("before the change", "purged-"+u.Username, true)
+	}
+	exec(`UPDATE users SET role='admin' WHERE id=?`, changed.ID)
+	works("after the change", "cookie-changed", false)
+	works("after the change", "purged-changed", false)
+	works("after the change", "cookie-unchanged", true)
+	works("after the change", "purged-unchanged", true)
+	if err := redeem("pending-changed"); !errors.Is(err, ErrForwardDenied) {
+		t.Fatalf("a code from before the change: %v", err)
+	}
+	if err := redeem("pending-unchanged"); err != nil {
+		t.Fatalf("another account's code: %v", err)
+	}
+	login(changed, "since")
+	if err := redeem("since"); err != nil {
+		t.Fatalf("a code from after the change: %v", err)
+	}
+	works("signed in again", "since", true)
+	if _, err := s.Platform().EndRaisedAuthority(time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	works("after the tick", "since", true)
+	works("after the tick", "cookie-changed", false)
+	works("after the tick", "purged-changed", false)
+	purge("since")
+	works("after the tick, login gone", "since", true)
+}
+
+// Re-authenticating renews the browser's session in place, with its tokens. A session from
+// before a change of rights is not renewed: its ID under the new version would bring its
+// earlier tokens back. The sign-in opens a session of its own.
+func TestASessionFromBeforeAChangeIsNotRenewed(t *testing.T) {
+	t.Parallel()
+	for _, change := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%v", change), func(t *testing.T) {
+			s, u, _, _ := rolesFixture(t)
+			now := time.Now().UTC()
+			if err := s.RecordIssuedToken(&IssuedToken{JTI: "before", UserID: u.ID, ClientID: "billing", SessionID: "session", ExpiresAt: now.Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.CreateAuthorizationInteraction(&AuthorizationInteraction{Hash: "again", BrowserHash: "browser", UserID: u.ID, OriginalSessionID: "session", CreatedAt: now, ExpiresAt: now.Add(time.Minute), Request: "client_id=billing"}); err != nil {
+				t.Fatal(err)
+			}
+			if change {
+				if _, err := s.db.Exec(`UPDATE users SET role='admin' WHERE id=?`, u.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := time.Now().UTC()
+			sess := &Session{ID: "own", UserID: u.ID, SessionTokenHash: "own", ExpiresAt: at.Add(time.Hour), AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &at}}
+			if err := s.CreateSessionForInteraction(sess, "again", "browser"); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]string{false: "session", true: "own"}[change]; sess.ID != want || !sessionLive(t, s, "own") {
+				t.Fatalf("the sign-in holds session %q, want %q", sess.ID, want)
+			}
+			for _, when := range []string{"before", "after"} {
+				if revoked, err := s.IsTokenRevoked("before"); err != nil || revoked != change {
+					t.Fatalf("%s the tick: the earlier token revoked=%v (%v), want %v", when, revoked, err, change)
+				}
+				if _, err := s.Platform().EndRaisedAuthority(time.Now().UTC()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// The writes that take the request's session as proof compare its version in their own
+// transaction, so a request already past the session lookup when an older replica writes a
+// change (plain SQL) does nothing with the new rights.
+func TestARequestUnderWayIsRefusedAfterAChange(t *testing.T) {
+	t.Parallel()
+	s, u, _, _ := rolesFixture(t)
+	org := s.DefaultOrg()
+	if _, err := s.db.Exec(`UPDATE users SET role='admin' WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := s.CreateSession(&Session{ID: "current", UserID: u.ID, SessionTokenHash: "current", ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateStepUpToken(&StepUpToken{ID: "grant", UserID: u.ID, SessionID: "current", TokenHash: "grant", Operation: "op", ExpiresAt: now.Add(time.Minute)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	policies, err := s.ListEnrollmentPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := func(when string, want bool) {
+		t.Helper()
+		if ok, err := s.HasValidStepUpToken("grant", u.ID, "current", "op"); err != nil || ok != want {
+			t.Fatalf("%s: step-up grant valid %v (%v), want %v", when, ok, err, want)
+		}
+		if p, err := s.PreviewEnrollmentPolicy(policies[0], "current"); err != nil || p.CanActivate != want {
+			t.Fatalf("%s: the administrator may activate a policy %v (%v), want %v", when, p.CanActivate, err, want)
+		}
+	}
+	expect("before the change", true)
+	if err := org.ChangePassword(u.ID, "current", 1, 0, []byte("record"), nil); err != nil {
+		t.Fatalf("before the change: %v", err)
+	}
+	if err := s.CreateStepUpToken(&StepUpToken{ID: "grant2", UserID: u.ID, SessionID: "current", TokenHash: "grant2", Operation: "op", ExpiresAt: now.Add(time.Minute)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE step_up_tokens SET token_hash='spent' WHERE id='grant'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE step_up_tokens SET token_hash='grant' WHERE id='grant2'`); err != nil {
+		t.Fatal(err)
+	}
+	expect("after the password change", true)
+	if _, err := s.db.Exec(`INSERT INTO admin_delegations(user_id,kind,created_at) VALUES(?,'auditor',?)`, u.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	expect("after the change", false)
+	if err := org.ChangePassword(u.ID, "current", 1, 1, []byte("record"), nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after the change: %v", err)
+	}
+}
+
+// On PostgreSQL migration 59 adds columns to the tables of a sign-in under way, and a long
+// reader (a dump) can keep it from the lock. It gives up each wait quickly and pauses, so
+// sign-ins never queue behind it for long; it fails while the reader stays, leaving the
+// schema as it was, and succeeds within its retries once the reader goes.
+func TestPostgresAuthorityMigrationDoesNotHoldUpSignIns(t *testing.T) {
+	requirePostgres(t)
+	saved, savedTimeout := migrations, pgMigration52LockTimeout
+	t.Cleanup(func() { migrations, pgMigration52LockTimeout = saved, savedTimeout })
+	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= 59 })
+	s, err := New(filepath.Join(t.TempDir(), "schema-58.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pgMigration52LockTimeout = "200ms"
+	tables := []string{"opaque_logins", "mfa_tokens", "webauthn_challenges"}
+	for _, held := range tables {
+		migrations = saved
+		conn, err := s.rdb.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM ` + held).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		stop := make(chan struct{})
+		slowest := make(chan time.Duration)
+		go func() {
+			var longest time.Duration
+			for {
+				select {
+				case <-stop:
+					slowest <- longest
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				start := time.Now()
+				for _, table := range tables {
+					var n int
+					if err := s.atomicDB().QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+						t.Error(table, err)
+					}
+				}
+				longest = max(longest, time.Since(start))
+			}
+		}()
+		start := time.Now()
+		err = s.withMigrationLease(s.migrate)
+		took := time.Since(start)
+		close(stop)
+		// Each wait of the default lock_timeout is 5 s.
+		if longest := <-slowest; longest > 3*time.Second {
+			t.Errorf("%s: a sign-in's read waited %s behind the migration", held, longest)
+		}
+		if !isPostgresOnlineIndexRetryable(err) || took > 15*time.Second {
+			t.Fatalf("%s held: %v after %s", held, err, took)
+		}
+		var version int
+		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 58 {
+			t.Fatalf("%s held: schema version %d (%v)", held, version, err)
+		}
+		if held != tables[len(tables)-1] {
+			_ = conn.Rollback()
+			continue
+		}
+		time.AfterFunc(500*time.Millisecond, func() { _ = conn.Rollback() })
+		if err := s.withMigrationLease(s.migrate); err != nil {
+			t.Fatalf("the reader went away: %v", err)
 		}
 	}
 }

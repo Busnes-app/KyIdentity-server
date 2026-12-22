@@ -1258,7 +1258,9 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 			return err
 		}
 		if original != "" {
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires_at>?)`, original, sess.UserID, now).Scan(&renew); err != nil {
+			// One opened under earlier rights is not renewed: its ID would bring its earlier
+			// tokens and codes under the new version.
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=? AND expires_at>? AND `+sessionAuthoritySQL("sessions")+`)`, original, sess.UserID, now).Scan(&renew); err != nil {
 				return err
 			}
 			if renew {
