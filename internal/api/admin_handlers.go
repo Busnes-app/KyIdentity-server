@@ -718,6 +718,10 @@ type UpdateClientRequest struct {
 	BackchannelLogoutURI   *string   `json:"backchannelLogoutUri,omitempty"`
 }
 
+// clientEditRead runs after a client edit reads the client and before it writes. Tests use
+// it to land another edit in between.
+var clientEditRead = func() {}
+
 // UpdateOAuthClient edits a registered client in place.
 //
 // This exists so a client registered without a secret can be promoted to confidential, and
@@ -743,6 +747,8 @@ func (h *AdminHandler) UpdateOAuthClient(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"client_not_found"}`, http.StatusNotFound)
 		return
 	}
+	clientEditRead()
+	read := *client
 	wasEnabled, wasConfidential, prevScopes := client.Enabled, client.ClientType == "confidential", client.AllowedScopesJSON
 
 	if req.ClientName != nil && strings.TrimSpace(*req.ClientName) != "" {
@@ -895,7 +901,15 @@ func (h *AdminHandler) UpdateOAuthClient(w http.ResponseWriter, r *http.Request)
 		"enabledChanged":           req.Enabled != nil,
 		"tokensRevoked":            revokeTokens,
 	})
-	if err := h.store.UpdateOAuthClientWithAudit(client, revokeTokens, updated.Row); err != nil {
+	// Written only if the row still matches what this request read: an edit from an old
+	// copy would otherwise put back a scope, secret or state changed in the meantime.
+	if err := h.store.EditOAuthClient(&read, client, revokeTokens, updated.Row); errors.Is(err, store.ErrClientChanged) {
+		writeAPIError(w, http.StatusConflict, "client_changed", "The application was changed by someone else. Reload it and try again.")
+		return
+	} else if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, `{"error":"client_not_found"}`, http.StatusNotFound)
+		return
+	} else if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -1174,6 +1188,7 @@ func (h *AdminHandler) UpdateClientLauncher(w http.ResponseWriter, r *http.Reque
 		http.Error(w, `{"error":"client_not_found"}`, http.StatusNotFound)
 		return
 	}
+	clientEditRead()
 	previousIcon := client.IconName
 
 	if req.Description != nil {
@@ -1207,8 +1222,28 @@ func (h *AdminHandler) UpdateClientLauncher(w http.ResponseWriter, r *http.Reque
 
 	updated := h.audit.Prepare("admin.client_launcher_updated", admin.ID, admin.Username, clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "success",
 		map[string]any{"launcherName": client.LauncherName, "launcherAudience": client.LauncherAudience})
-	if err := h.store.UpdateOAuthClientWithAudit(client, false, updated.Row); err != nil {
+	// Only the launcher columns: writing the whole row read above would undo any edit to
+	// scopes, secret, redirects or state that committed after the read.
+	var description, iconName, launcherName, audience *string
+	if req.Description != nil {
+		description = &client.Description
+	}
+	if req.IconName != nil {
+		iconName = &client.IconName
+	}
+	if req.LauncherName != nil {
+		launcherName = &client.LauncherName
+	}
+	if req.LauncherAudience != nil {
+		audience = &client.LauncherAudience
+	}
+	found, err := h.store.UpdateOAuthClientLauncher(clientID, description, iconName, launcherName, audience, updated.Row)
+	if err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.Error(w, `{"error":"client_not_found"}`, http.StatusNotFound)
 		return
 	}
 	updated.Committed()

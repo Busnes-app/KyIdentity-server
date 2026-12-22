@@ -2,8 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 // editScopes sets the client's allowed scopes through the admin route and reports whether
@@ -80,5 +84,74 @@ func TestClientScopeEditAppliesToWorkstationGrants(t *testing.T) {
 	}
 	if status, _ := f.refresh(heldRefresh); status != http.StatusBadRequest {
 		t.Fatalf("adding a scope revived a revoked family: %d", status)
+	}
+}
+
+// TestOverlappingClientEdits lands a scope removal, made through a second store handle,
+// between a client edit's read and its write, and also after the edit. The removal must
+// survive either way, and the tokens it revoked must stay revoked.
+func TestOverlappingClientEdits(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	other, err := store.NewTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
+	holder := newUser(t, db, "user")
+	defer func() { clientEditRead = func() {} }()
+
+	for i, tc := range []struct {
+		name, path, body string
+		between          bool
+		want             int
+	}{
+		{"launcher edit, removal in between", "/launcher", `{"launcherName":"Card"}`, true, http.StatusOK},
+		{"launcher edit, removal after", "/launcher", `{"launcherName":"Card"}`, false, http.StatusOK},
+		{"full edit, removal in between", "", `{"clientName":"Renamed"}`, true, http.StatusConflict},
+		{"full edit, removal after", "", `{"clientName":"Renamed"}`, false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("overlap-%d", i)
+			if err := db.CreateOAuthClient(&store.OAuthClient{ID: id, ClientName: id, ClientType: "confidential", ClientSecretHash: "x",
+				RedirectURIsJSON: `["https://app.test/cb"]`, AllowedScopesJSON: `["openid","profile","email"]`, Enabled: true}, nil); err != nil {
+				t.Fatal(err)
+			}
+			jti := issueToken(t, db, holder.ID, id)
+			remove := func() {
+				c, err := other.GetOAuthClientByID(id)
+				if err != nil || c == nil {
+					t.Fatal(c, err)
+				}
+				c.AllowedScopesJSON = `["openid","profile"]`
+				if err := other.UpdateOAuthClientWithAudit(c, false, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clientEditRead = func() {}
+			if tc.between {
+				clientEditRead = func() { clientEditRead = func() {}; remove() }
+			}
+			rr := adminRequest(t, srv, "PUT", "/api/admin/clients/"+id+tc.path, admin, tc.body)
+			if rr.Code != tc.want {
+				t.Fatalf("edit: %d %s", rr.Code, rr.Body.String())
+			}
+			if !tc.between {
+				remove()
+			}
+			c, err := db.GetOAuthClientByID(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.AllowedScopesJSON != `["openid","profile"]` {
+				t.Fatalf("removed scope came back: %s", c.AllowedScopesJSON)
+			}
+			assertRevoked(t, db, jti, true, "token issued before the removal")
+			applied := c.LauncherName == "Card" || c.ClientName == "Renamed"
+			if applied != (tc.want == http.StatusOK) {
+				t.Fatalf("edit applied=%v with status %d: %+v", applied, rr.Code, c)
+			}
+		})
 	}
 }
