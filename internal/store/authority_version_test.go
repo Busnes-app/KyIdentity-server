@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -240,6 +241,43 @@ func TestEarlierTokensAreRefusedAfterAnOlderReplicasHolderChange(t *testing.T) {
 	var revoked bool
 	if err := s.db.QueryRow(`SELECT revoked_at IS NOT NULL FROM issued_tokens WHERE jti='beforeportal'`).Scan(&revoked); err != nil || revoked {
 		t.Fatalf("the earlier token was revoked before the tick (%v), so this test proves nothing", err)
+	}
+}
+
+// The two writes that spend a step-up grant beside the session lookup refuse, in their own
+// transaction, a grant the new account holder proved before an older replica's change.
+func TestEarlierGrantsAreRefusedAfterAnOlderReplicasHolderChange(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	f := newOfficeFixture(t, s, "office", 1)
+	next := f.members[0]
+	n, err := f.request(t, "198.51.100.0/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.approve(t, n.ID, f.staffB); err != nil {
+		t.Fatal(err)
+	}
+	op := "POST /api/user/office-networks/" + n.ID + "/confirm"
+	confirm := func(session, hash string) error {
+		return f.orgStore.HolderConfirmOfficeNetwork(OfficeConfirmation{NetworkID: n.ID, HolderID: next, SessionID: session, GrantHash: hash, Operation: op,
+			From: netip.MustParseAddr("198.51.100.5"), Attest: true}, nil)
+	}
+	confirmSession, confirmHash := f.grant(t, next, op, "totp")
+	eraseSession, eraseHash := f.grant(t, next, testEraseOp, "totp")
+	tenancyExec(t, s, `UPDATE orgs SET account_holder_user_id='`+next+`' WHERE id='office'`)
+	if err := confirm(confirmSession, confirmHash); !errors.Is(err, ErrOfficeStepUp) {
+		t.Errorf("office network confirmed with the earlier grant: %v", err)
+	}
+	if _, err := f.orgStore.Erase(next, eraseSession, eraseHash, testEraseOp, &AuditEvent{ID: uuid.NewString()}); !errors.Is(err, ErrErasureStepUp) {
+		t.Errorf("erased with the earlier grant: %v", err)
+	}
+	if err := confirm(f.grant(t, next, op, "totp")); err != nil {
+		t.Errorf("office network with the next sign-in's grant: %v", err)
+	}
+	if _, err := erase(t, s, "office", next, "totp"); err != nil {
+		t.Errorf("erasure with the next sign-in's grant: %v", err)
 	}
 }
 
