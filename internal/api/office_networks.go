@@ -383,7 +383,7 @@ func (o *officeNetworks) refreshDeny(ctx context.Context, maxAge time.Duration) 
 	now := o.now()
 	var stale []officedeny.Source
 	for _, src := range o.sources {
-		if at, ok := ages[src.Name]; !ok || now.Sub(at) > maxAge {
+		if at, ok := ages[src.Name]; !ok || officedeny.Expired(now, at, maxAge) {
 			stale = append(stale, src)
 		}
 	}
@@ -413,9 +413,9 @@ func (o *officeNetworks) refreshDeny(ctx context.Context, maxAge time.Duration) 
 	if err := o.reloadDeny(); err != nil {
 		return err
 	}
-	if len(stale) > len(failed) {
-		o.recheckRanges()
-	}
+	// Every pass, not only after a fetch: a suspension that failed, or a list another
+	// replica stored, is applied on the next pass rather than after the next fetch.
+	o.recheckRanges()
 	if len(failed) > 0 {
 		sort.Strings(failed)
 		return fmt.Errorf("office deny list: %d of %d sources kept their last good copy: %s", len(failed), len(stale), strings.Join(failed, ","))

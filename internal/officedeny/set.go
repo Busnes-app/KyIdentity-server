@@ -6,6 +6,17 @@ import (
 	"time"
 )
 
+// FutureSkew is how far ahead of the reader's clock a fetch time may be and still count.
+// A replica whose clock runs fast stores fetch times in the future; past this they are
+// stale, so the source is fetched again rather than trusted for longer than maxAge.
+const FutureSkew = 5 * time.Minute
+
+// Expired reports whether a source fetched at at is too old, or too far in the future, to
+// use at now.
+func Expired(now, at time.Time, maxAge time.Duration) bool {
+	return now.Sub(at) > maxAge || at.Sub(now) > FutureSkew
+}
+
 // SourceData is one deny source as stored: its canonical prefixes and when they were
 // fetched.
 type SourceData struct {
@@ -100,14 +111,15 @@ func (s *Set) Ages() map[string]time.Time {
 }
 
 // Fresh reports whether every fetched source was fetched within maxAge of now (spec §1.3,
-// "every fetched source must be ≤ 24 h old"). A source never stored is not fresh.
+// "every fetched source must be ≤ 24 h old") and not more than FutureSkew after it. A
+// source never stored is not fresh.
 func (s *Set) Fresh(now time.Time, maxAge time.Duration) bool {
 	if s == nil {
 		return false
 	}
 	for _, src := range Sources {
 		at, ok := s.ages[src.Name]
-		if !ok || now.Sub(at) > maxAge {
+		if !ok || Expired(now, at, maxAge) {
 			return false
 		}
 	}
@@ -130,7 +142,8 @@ func (s *Set) Missing() []string {
 	return out
 }
 
-// Stale lists the sources older than maxAge, or missing, at now.
+// Stale lists the sources older than maxAge, dated more than FutureSkew ahead, or missing,
+// at now.
 func (s *Set) Stale(now time.Time, maxAge time.Duration) []string {
 	var out []string
 	for _, src := range Sources {
@@ -138,7 +151,7 @@ func (s *Set) Stale(now time.Time, maxAge time.Duration) []string {
 		if s != nil {
 			at, ok = s.ages[src.Name]
 		}
-		if !ok || now.Sub(at) > maxAge {
+		if !ok || Expired(now, at, maxAge) {
 			out = append(out, src.Name)
 		}
 	}

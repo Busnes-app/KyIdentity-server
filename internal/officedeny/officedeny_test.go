@@ -347,3 +347,32 @@ func TestRIPEStatAnswersAreValidated(t *testing.T) {
 		}
 	}
 }
+
+// A fetch time a few minutes ahead of the reader is clock noise; one further ahead came from
+// a replica whose clock runs fast and is stale, so the source is fetched again.
+func TestFutureFetchTimesAreStale(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *Set {
+		var all []SourceData
+		for _, s := range Sources {
+			all = append(all, SourceData{Name: s.Name, FetchedAt: now.Add(d)})
+		}
+		return NewSet(all, nil)
+	}
+	for _, c := range []struct {
+		ahead time.Duration
+		fresh bool
+	}{{-time.Hour, true}, {time.Minute, true}, {FutureSkew, true}, {FutureSkew + time.Second, false}, {48 * time.Hour, false}} {
+		s := at(c.ahead)
+		if got := s.Fresh(now, 24*time.Hour); got != c.fresh {
+			t.Errorf("fetched %v from now: Fresh = %v, want %v", c.ahead, got, c.fresh)
+		}
+		if got := len(s.Stale(now, 24*time.Hour)) == 0; got != c.fresh {
+			t.Errorf("fetched %v from now: Stale = %v", c.ahead, s.Stale(now, 24*time.Hour))
+		}
+		if got := Expired(now, now.Add(c.ahead), 24*time.Hour); got == c.fresh {
+			t.Errorf("fetched %v from now: Expired = %v", c.ahead, got)
+		}
+	}
+}
