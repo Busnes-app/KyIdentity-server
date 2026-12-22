@@ -43,6 +43,15 @@ var suitePeers = map[[2]string]bool{
 	{"kypost", "kypulse"}:       true,
 }
 
+// suiteUnavailable answers a suite route whose read or write failed: 503 with Retry-After,
+// as a failed session check does, never 500. App pollers keep their last state, leave their
+// cursor where it was and retry.
+func suiteUnavailable(w http.ResponseWriter, err error) {
+	log.Printf("suite request failed: %v", err)
+	w.Header().Set("Retry-After", "5")
+	suiteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable"})
+}
+
 func suiteJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -64,7 +73,7 @@ func (h *SuiteHandler) Authenticate(next func(http.ResponseWriter, *http.Request
 		case http.StatusTooManyRequests:
 			suiteJSON(w, status, map[string]string{"error": "rate_limit_exceeded"})
 		default:
-			suiteJSON(w, status, map[string]string{"error": "internal_error"})
+			suiteUnavailable(w, errors.New("client authentication failed"))
 		}
 	})
 }
@@ -100,12 +109,12 @@ func (h *SuiteHandler) Apps(w http.ResponseWriter, r *http.Request, caller *stor
 		keys, err = h.store.EnabledAppKeys()
 	}
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	apps, err := launcherApps(h.store, config.HostedBuild, h.issuerURL, func(key string) bool { return keys[key] }, admin, regions)
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	out := []suiteApp{}
@@ -160,7 +169,7 @@ func (h *SuiteHandler) People(w http.ResponseWriter, r *http.Request, caller *st
 		people, err = h.store.Org(user.Org()).SuitePeople(caller.ID, text, emails, limit)
 	}
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	for _, p := range people {
@@ -187,7 +196,7 @@ func (h *SuiteHandler) Peer(w http.ResponseWriter, r *http.Request, caller *stor
 	}
 	peer, err := h.store.GetOAuthClientByID(r.URL.Query().Get("client"))
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	origin := ""
@@ -202,7 +211,7 @@ func (h *SuiteHandler) Peer(w http.ResponseWriter, r *http.Request, caller *stor
 	if h.multiTenant {
 		regions, err := h.store.ClientRegionOrigins(peer.ID)
 		if err != nil {
-			suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+			suiteUnavailable(w, err)
 			return
 		}
 		if regions, _ = splitRegions(*peer, regions); len(regions) > 0 {
@@ -232,7 +241,7 @@ func (h *SuiteHandler) Groups(w http.ResponseWriter, r *http.Request, caller *st
 		}
 		o, ok, err := h.store.SuiteOrg(caller.ID, id)
 		if err != nil {
-			suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+			suiteUnavailable(w, err)
 			return
 		}
 		if !ok {
@@ -243,7 +252,7 @@ func (h *SuiteHandler) Groups(w http.ResponseWriter, r *http.Request, caller *st
 	}
 	groups, err := org.SuiteGroupsFor(caller.ID)
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	suiteJSON(w, http.StatusOK, map[string]any{"groups": groups})
@@ -264,7 +273,7 @@ func (h *SuiteHandler) GroupChanges(w http.ResponseWriter, r *http.Request, call
 	}
 	groups, err := h.store.Platform().SuiteGroupChanges(caller.ID, after, afterID, limit)
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	body, ok := h.restoreChecked(w, r, after, afterID)
@@ -310,7 +319,7 @@ func suitePage(q url.Values) (after int64, afterID string, limit int, ok bool) {
 func (h *SuiteHandler) restoreChecked(w http.ResponseWriter, r *http.Request, after int64, afterID string) (map[string]any, bool) {
 	generation, err := h.store.Platform().OrgRestoreGeneration()
 	if err != nil {
-		suiteJSON(w, 500, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return nil, false
 	}
 	// A restored directory requires replacing caches, including entries missing from it.
@@ -359,7 +368,7 @@ func (h *SuiteHandler) Orgs(w http.ResponseWriter, r *http.Request, caller *stor
 	}
 	orgs, err := h.store.Platform().SuiteOrgs(caller.ID, after, afterID, limit)
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	body, ok := h.restoreChecked(w, r, after, afterID)
@@ -402,7 +411,7 @@ func (h *SuiteHandler) Erased(w http.ResponseWriter, r *http.Request, caller *st
 	}
 	subjects, err := h.store.Platform().SuiteErased(caller.ID, since, limit)
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	body := map[string]any{"subjects": subjects}
@@ -434,8 +443,7 @@ func (h *SuiteHandler) StorageRead(w http.ResponseWriter, r *http.Request, calle
 		pool, used, ok, err = h.store.SuiteOrgStorage(caller.ID, user.Org())
 	}
 	if err != nil {
-		log.Printf("suite storage read: internal error: %v", err)
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	if !ok {
@@ -494,8 +502,7 @@ func (h *SuiteHandler) Storage(w http.ResponseWriter, r *http.Request, caller *s
 	}
 	results, err := h.store.Platform().ReportStorage(r.Context(), caller.ID, reports, time.Now().UTC())
 	if err != nil {
-		log.Printf("suite storage: internal error: %v", err)
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	suiteJSON(w, http.StatusOK, map[string]any{"results": results})

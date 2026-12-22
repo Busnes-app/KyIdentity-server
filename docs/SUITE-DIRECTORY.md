@@ -17,6 +17,10 @@ HTTP Basic, `client_id:client_secret`, exactly as at the token endpoint
 replica); a missing or failed authentication is limited per address instead.
 Responses are `Cache-Control: no-store`.
 
+When KyIdentity cannot read or write its database, every route here answers
+`503 {"error":"temporarily_unavailable"}` with `Retry-After: 5`, never 500. Keep the last
+state you read and your cursor where it was, and retry.
+
 ## `GET /api/suite/apps`
 
 The suite apps a person can open, for an app switcher.
