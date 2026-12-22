@@ -138,10 +138,10 @@ func TestSuiteEmailDomainsLogsReadFailure(t *testing.T) {
 	output := captureOutput(t)
 	rr := suiteGet(t, srv, "/api/suite/email-domains", "kypost", "post-secret")
 	logged := output()
-	if rr.Code != http.StatusInternalServerError || strings.TrimSpace(rr.Body.String()) != `{"error":"internal_error"}` {
+	if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") != "5" || strings.TrimSpace(rr.Body.String()) != `{"error":"temporarily_unavailable"}` {
 		t.Fatalf("corrupt row: %d %s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(logged, "suite domains read failed") {
-		t.Fatalf("500 not logged; output: %q", logged)
+	if !strings.Contains(logged, "suite request failed") {
+		t.Fatalf("503 not logged; output: %q", logged)
 	}
 }

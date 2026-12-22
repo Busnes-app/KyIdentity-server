@@ -81,7 +81,12 @@ that source, which keeps its last good copy (`TestRIPEStatAnswersAreValidated`,
 
 Each source is fetched over HTTPS only, with no redirects, a 32 MiB cap and a 60 s timeout.
 If any feed of a source fails, the whole source fails and keeps its last good copy and age.
-A source is replaced atomically, together with its `fetched_at`.
+A source is replaced atomically, together with its `fetched_at`, which the database's clock
+sets in the write (`ReplaceOfficeDenySource`), never the fetching replica's. Every age is
+judged on the database's clock too: each replica measures its skew from it on every poll
+(`listNow`), so a replica whose clock runs days fast neither refetches a fresh list nor
+stores a future time that would send the others fetching
+(`TestOfficeFastReplicaFetchesOnTheDatabaseClock`).
 
 No deny data ships in the repository or the binary. The list is only what the runtime fetch
 stored: each source's last good copy in `office_denylist` and `office_denylist_sources`. A
@@ -92,7 +97,7 @@ starts. Start-up never waits for the network.
 | When | Rule |
 |---|---|
 | Any source has never been fetched (no stored copy) | Fail closed. Staff cannot declare, approve or unsuspend a range, and the holder cannot confirm one: `503 deny_list_unavailable` with `Retry-After`. The request starts a refresh and waits up to 15 s for it first. Each refusal is audited as `denied` with reason `deny_list_unavailable`. The check runs before any step-up grant is spent or any range is read. List and report show `"complete": false`. |
-| Declaring or verifying | Every source must be at most 24 h old, and dated no more than 5 minutes after the reader's clock (`officedeny.FutureSkew`: a fetch time a replica with a fast clock wrote further ahead counts as stale and is fetched again). Otherwise a refresh starts and the request waits up to 15 s for it. If it is still stale: `503 deny_list_unavailable` with `Retry-After`, audited. |
+| Declaring or verifying | Every source must be at most 24 h old, and dated no more than 5 minutes after the database's clock (`officedeny.FutureSkew`: a future time an earlier version wrote counts as stale and is fetched again). Otherwise a refresh starts and the request waits up to 15 s for it. If it is still stale: `503 deny_list_unavailable` with `Retry-After`, audited. |
 | Matching a verified range (next part) | Uses the last good list, whatever its age. A failed fetch never removes data. |
 | Each refresh pass | Re-checks every stored range, whether or not the pass fetched anything, so a suspension that failed, or a list another replica stored, is applied on the next pass (`TestOfficeDenyRecheckRunsWithoutAFetch`). A range the list now covers becomes `suspended` (`denylisted`): `system.office_network_denylisted` is written, with the category, and the holder is mailed. |
 | A source older than 3 days | Writes `system.office_denylist_stale` once a day: the `office_denylist_stale` platform alert, mailed to every staff administrator. |
@@ -104,6 +109,16 @@ Background work runs on every replica:
 - one refresh at start, then every 15 minutes, refetches sources that are missing, older
   than 20 h or dated more than 5 minutes ahead, under the `office-denylist-refresh` lease. A source that fails keeps its last
   good copy and age.
+
+Memory: the list is held in each replica's memory. With full-size feeds (about 380,000
+prefixes, most of them iCloud Private Relay) it takes about 80–90 MiB of heap. A pass that
+refetches every source peaks at about 280 MiB of heap while it parses the feeds and builds the
+new copy beside the old one. A replica rebuilds its copy only when a stored source's digest
+or fetch time changed (`syncDeny`), so polls and passes with nothing new build nothing.
+Hosted replicas load the list whether or not `KYIDENTITY_ORG_OFFICE_NETWORKS` is on.
+Self-hosted releases never load it: multi-tenant mode exists only in the hosted build, and
+the office worker stops at once in single-tenant mode, so small self-hosted machines need
+no allowance for it.
 
 A request that finds the list stale or incomplete starts at most one refresh per replica.
 If another replica holds the `office-denylist-refresh` lease, this one waits for its
@@ -139,7 +154,7 @@ installs answer 404. Each refusal is audited in the selected org's trail, with a
 | `POST /api/admin/office-networks` `{prefix,label,supportRef}` | a D14-eligible staff administrator | A pending range with a 14-day window: `staff.office_network_requested`. `label` is at most 48 printable characters; empty means no label, and whitespace alone or at either end is refused (`label`). The holder is mailed to confirm it. |
 | `POST /api/admin/office-networks/{id}/approve` | a different D14-eligible staff administrator | `staff.office_network_approved`. The same administrator gets `409 second_approver_required`. |
 | `POST …/{id}/suspend` `{reason}` | staff administrator; also with the switch off | `staff.office_network_suspended`. The reason is a short code or ticket reference. |
-| `POST …/{id}/unsuspend` | staff administrator | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). A range going back to pending gets the declaration's overlap check first: while suspended it is invisible to other orgs, so if another org has since declared an overlapping range that is pending or verified, the unsuspend is refused (`409 range_refused`, reason `unavailable`, audited `denied`, never naming the org) and the range stays suspended. |
+| `POST …/{id}/unsuspend` | staff administrator | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). A range the current list covers stays suspended (`409 range_denylisted`, reason its category, audited `denied`), since the next pass would suspend it again; the list loaded on that replica decides, as the pass would, whatever its age (`TestOfficeUnsuspendRefusedWhileListed`). A range going back to pending gets the declaration's overlap check first: while suspended it is invisible to other orgs, so if another org has since declared an overlapping range that is pending or verified, the unsuspend is refused (`409 range_refused`, reason `unavailable`, audited `denied`, never naming the org) and the range stays suspended. |
 | `DELETE …/{id}` | staff administrator; also with the switch off | Removes the range. The audit history stays. |
 | `PUT /api/admin/office-networks/limits` `{ceiling,maxRanges}` | staff administrator | Sets the budget ceiling (at most 500) and the range count (at most 32). `null` clears an override. |
 | `GET /api/admin/office-networks/report` | staff administrator, cross-org (no step-up) | Suspended, pending and lapsed ranges across orgs, and deny-list freshness. |
@@ -273,7 +288,10 @@ A whole-install restore puts verified ranges back to pending with a fresh window
 their evidence. Erasing an org deletes its ranges. A replica on a version before the office
 tables erases without them during a rolling upgrade, so housekeeping on every replica also
 deletes the ranges (with their requests and evidence) of every org whose status is
-`deleted` (`DeleteErasedOrgOfficeNetworks`, `TestErasedOrgOfficeNetworksAreSwept`).
+`deleted` (`DeleteErasedOrgOfficeNetworks`, `TestErasedOrgOfficeNetworksAreSwept`). It reads
+on `Store.rdb` and writes only for such an org, as a range write that raises
+`office_networks_revision`, so every replica drops the ranges from its index on its next
+poll (`TestOfficeSweptRangeLeavesEveryReplica`).
 
 ## Audit and addresses
 
@@ -307,6 +325,9 @@ the API fixture scans every table for the test clients' addresses.
   - `TestOfficeLapsePassSkipsSwitchOffTime`
   - `TestOfficeFastReplicaClockRecordsNoPause`
   - `TestOfficeUnsuspendOverlapRefusedOverHTTP`
+  - `TestOfficeUnsuspendRefusedWhileListed`
+  - `TestOfficeFastReplicaFetchesOnTheDatabaseClock`
+  - `TestOfficeSweptRangeLeavesEveryReplica`
   - `TestOfficeNetworksSingleTenant404`
   - `TestOfficeStaffRoutesRefuseCustomerAdmins`
   - `TestOfficeSwitchOffSurface`

@@ -424,7 +424,7 @@ func TestOfficeSuspendAndDeny(t *testing.T) {
 	if err := f.orgStore.SuspendOfficeNetwork(n.ID, f.staffA, "abuse-123", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.orgStore.UnsuspendOfficeNetwork(n.ID, time.Now(), nil); err != nil {
+	if err := f.orgStore.UnsuspendOfficeNetwork(n.ID, f.clear, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := f.orgStore.OfficeNetwork(n.ID); got.State != OfficePending {
@@ -438,7 +438,7 @@ func TestOfficeSuspendAndDeny(t *testing.T) {
 	if got.State != OfficeSuspended || got.SuspendedReason != "denylisted" {
 		t.Fatalf("denylisted = %+v", got)
 	}
-	if err := f.orgStore.UnsuspendOfficeNetwork(n.ID, time.Now(), nil); err != nil {
+	if err := f.orgStore.UnsuspendOfficeNetwork(n.ID, f.clear, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := f.orgStore.OfficeNetwork(n.ID); got.State != OfficeLapsed {
@@ -534,13 +534,13 @@ func TestOfficeDenyStore(t *testing.T) {
 	if list, err := s.OfficeDenyList(); err != nil || len(list) != 0 {
 		t.Fatalf("empty table = %+v, %v", list, err)
 	}
-	if err := s.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: officedeny.Digest(p)}, old); err != nil {
+	if err := s.ReplaceOfficeDenySourceAtForTest(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: officedeny.Digest(p)}, old); err != nil {
 		t.Fatal(err)
 	}
 	// A changed digest replaces the prefixes and the age together.
 	fresh := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	q := officedeny.Normalize([]netip.Prefix{netip.MustParsePrefix("3.0.0.0/15"), netip.MustParsePrefix("52.0.0.0/11")}, false)
-	if err := s.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: q, Digest: officedeny.Digest(q)}, fresh); err != nil {
+	if err := s.ReplaceOfficeDenySourceAtForTest(&officedeny.Fetched{Source: "aws", Prefixes: q, Digest: officedeny.Digest(q)}, fresh); err != nil {
 		t.Fatal(err)
 	}
 	list, err := s.OfficeDenyList()
@@ -549,14 +549,14 @@ func TestOfficeDenyStore(t *testing.T) {
 	}
 	// An unchanged digest only moves fetched_at.
 	later := fresh.Add(24 * time.Hour)
-	if err := s.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: q, Digest: officedeny.Digest(q)}, later); err != nil {
+	if err := s.ReplaceOfficeDenySourceAtForTest(&officedeny.Fetched{Source: "aws", Prefixes: q, Digest: officedeny.Digest(q)}, later); err != nil {
 		t.Fatal(err)
 	}
 	states, err := s.OfficeDenyStates()
 	if err != nil || len(states) != 1 || !states[0].FetchedAt.Equal(later) {
 		t.Fatalf("states = %+v, %v", states, err)
 	}
-	if err := s.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws"}, later); err == nil {
+	if err := s.ReplaceOfficeDenySourceAtForTest(&officedeny.Fetched{Source: "aws"}, later); err == nil {
 		t.Fatal("an empty source must never replace a good one")
 	}
 	// A large source is batched.
@@ -565,7 +565,7 @@ func TestOfficeDenyStore(t *testing.T) {
 		big = append(big, netip.PrefixFrom(netip.AddrFrom4([4]byte{17, byte(i >> 8), byte(i), 0}), 24))
 	}
 	big = officedeny.Normalize(big, false)
-	if err := s.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "icloud_private_relay", Prefixes: big, Digest: officedeny.Digest(big)}, later); err != nil {
+	if err := s.ReplaceOfficeDenySourceAtForTest(&officedeny.Fetched{Source: "icloud_private_relay", Prefixes: big, Digest: officedeny.Digest(big)}, later); err != nil {
 		t.Fatal(err)
 	}
 	if n := rowCount(t, s, `SELECT count(*) FROM office_denylist WHERE source='icloud_private_relay'`); n != 1200 {
@@ -745,7 +745,7 @@ func TestOfficeUnsuspendRechecksOverlap(t *testing.T) {
 		t.Fatalf("an overlap with a suspended range is allowed: %v", err)
 	}
 	before := rowCount(t, s, `SELECT count(*) FROM audit_events WHERE action='staff.office_network_unsuspended'`)
-	err = a.orgStore.UnsuspendOfficeNetwork(an.ID, time.Now(), &AuditEvent{ID: uuid.NewString(), ActorID: a.staffA, Action: "staff.office_network_unsuspended", Outcome: "success"})
+	err = a.orgStore.UnsuspendOfficeNetwork(an.ID, a.clear, time.Now(), &AuditEvent{ID: uuid.NewString(), ActorID: a.staffA, Action: "staff.office_network_unsuspended", Outcome: "success"})
 	if refusalReason(err) != OfficeRefusedUnavailable {
 		t.Fatalf("unsuspend over another org's pending range: %v", err)
 	}
@@ -757,12 +757,12 @@ func TestOfficeUnsuspendRechecksOverlap(t *testing.T) {
 	}
 	// Verified holds it off too.
 	tenancyExec(t, s, `UPDATE org_office_networks SET state='verified' WHERE id='`+bn.ID+`'`)
-	if err := a.orgStore.UnsuspendOfficeNetwork(an.ID, time.Now(), nil); refusalReason(err) != OfficeRefusedUnavailable {
+	if err := a.orgStore.UnsuspendOfficeNetwork(an.ID, a.clear, time.Now(), nil); refusalReason(err) != OfficeRefusedUnavailable {
 		t.Fatalf("unsuspend over another org's verified range: %v", err)
 	}
 	// Lapsed or gone, it does not.
 	tenancyExec(t, s, `UPDATE org_office_networks SET state='lapsed' WHERE id='`+bn.ID+`'`)
-	if err := a.orgStore.UnsuspendOfficeNetwork(an.ID, time.Now(), nil); err != nil {
+	if err := a.orgStore.UnsuspendOfficeNetwork(an.ID, a.clear, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := a.orgStore.OfficeNetwork(an.ID); got.State != OfficePending {
@@ -859,10 +859,18 @@ func TestErasedOrgOfficeNetworksAreSwept(t *testing.T) {
 	if n := rowCount(t, s, `SELECT COUNT(*) FROM org_office_networks WHERE org_id='gone'`); n != 1 {
 		t.Fatalf("the old erasure left %d ranges, want the 1 this test models", n)
 	}
+	before, err := s.OfficeNetworksRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := s.DeleteErasedOrgOfficeNetworks(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// One sweep that deleted something raises the revision once; the idle one does not.
+	if after, err := s.OfficeNetworksRevision(); err != nil || after != before+1 {
+		t.Fatalf("revision %d -> %d (%v), want one step", before, after, err)
 	}
 	if n := rowCount(t, s, `SELECT COUNT(*) FROM org_office_networks WHERE org_id='gone'`); n != 0 {
 		t.Fatalf("%d ranges of the erased org left", n)

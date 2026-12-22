@@ -252,10 +252,54 @@ func migrateOfficeNetworksPostgres(tx *sql.Tx) error {
 // DeleteErasedOrgOfficeNetworks deletes the office ranges of erased orgs; their evidence
 // and requests cascade. deleteOrgTx already empties them: this removes what an erasure by a
 // replica that predates the office tables left behind during a rolling upgrade. It is one
-// idempotent statement, run by housekeeping on every replica.
+// idempotent pass, run by housekeeping on every replica: a read on Store.rdb, and only for
+// an erased org that still has ranges, a range write that deletes them and raises
+// office_networks_revision, so every replica drops them from its index on its next poll.
 func (s *Store) DeleteErasedOrgOfficeNetworks() error {
-	_, err := s.atomicDB().Exec(`DELETE FROM org_office_networks WHERE org_id IN (SELECT id FROM orgs WHERE status='deleted')`)
-	return err
+	rows, err := s.rdb.Query(`SELECT DISTINCT n.org_id FROM org_office_networks n JOIN orgs o ON o.id=n.org_id WHERE o.status='deleted' ORDER BY n.org_id`)
+	if err != nil {
+		return err
+	}
+	var orgs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		orgs = append(orgs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, org := range orgs {
+		if err := s.deleteErasedOrgOfficeNetworks(org); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) deleteErasedOrgOfficeNetworks(org string) error {
+	tx, err := s.beginOfficeWrite(context.Background(), org)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM org_office_networks WHERE org_id=? AND org_id IN (SELECT id FROM orgs WHERE status='deleted')`, org)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return nil
+	}
+	if _, err := nextOfficeRevisionTx(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // officeDay is the evidence and last_seen_on granularity: a UTC calendar day.
@@ -1074,9 +1118,14 @@ func suspendOfficeNetworkTx(tx *sql.Tx, org, id, by, reason string, audit *Audit
 // one-range-per-address rule the index relies on; that is an *OfficeRefusal
 // ("unavailable") and the range stays suspended. One suspended while verified or lapsed
 // returns as lapsed, so it matches again only after a new confirmation from inside and the
-// deny-list and overlap checks (spec §2.4's re-verification). The audit row is
+// deny-list and overlap checks (spec §2.4's re-verification). A range the current deny
+// list covers stays suspended (*OfficeRefusal with its category), since the next deny pass
+// would suspend it again; a nil deny is ErrOfficeDenyUnavailable. The audit row is
 // staff.office_network_unsuspended.
-func (o *OrgStore) UnsuspendOfficeNetwork(id string, now time.Time, audit *AuditEvent) error {
+func (o *OrgStore) UnsuspendOfficeNetwork(id string, deny OfficeDenyCheck, now time.Time, audit *AuditEvent) error {
+	if deny == nil {
+		return ErrOfficeDenyUnavailable
+	}
 	return o.officeWrite(audit, func(tx *sql.Tx) error {
 		var state, prefix string
 		var from sql.NullString
@@ -1090,11 +1139,15 @@ func (o *OrgStore) UnsuspendOfficeNetwork(id string, now time.Time, audit *Audit
 		if state != OfficeSuspended {
 			return ErrOfficeState
 		}
+		p, err := netip.ParsePrefix(prefix)
+		if err != nil {
+			return err
+		}
+		// A range the list covers would be suspended again by the next deny pass.
+		if reason := deny(p.Masked()); reason != "" {
+			return &OfficeRefusal{reason}
+		}
 		if from.String == OfficePending {
-			p, err := netip.ParsePrefix(prefix)
-			if err != nil {
-				return err
-			}
 			if err := officeOverlapTx(tx, string(o.org), id, p); err != nil {
 				return err
 			}

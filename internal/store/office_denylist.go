@@ -19,22 +19,42 @@ import (
 // officeDenyBatch bounds one multi-row INSERT.
 const officeDenyBatch = 500
 
-// ReplaceOfficeDenySource stores one fetched source. An unchanged digest only moves
-// fetched_at; otherwise the source's prefixes are replaced atomically.
-func (s *Store) ReplaceOfficeDenySource(f *officedeny.Fetched, fetchedAt time.Time) error {
+// ReplaceOfficeDenySource stores one fetched source, stamped with the database's clock
+// (databaseClock) in the write: a replica whose own clock runs fast or slow can neither
+// store a future fetch time, which would make every other replica fetch again, nor an old
+// one. An unchanged digest only moves fetched_at; otherwise the source's prefixes are
+// replaced atomically.
+func (s *Store) ReplaceOfficeDenySource(f *officedeny.Fetched) error {
+	return s.replaceOfficeDenySource(f, s.databaseClock)
+}
+
+// ReplaceOfficeDenySourceAtForTest stores a source as fetched at a chosen time, for tests
+// that need a list of a given age.
+func (s *Store) ReplaceOfficeDenySourceAtForTest(f *officedeny.Fetched, at time.Time) error {
+	return s.replaceOfficeDenySource(f, fixedOfficeClock(at))
+}
+
+// DatabaseNow reads the database's clock, the one every replica shares.
+func (s *Store) DatabaseNow() (time.Time, error) { return s.databaseClock(s.rdb) }
+
+func (s *Store) replaceOfficeDenySource(f *officedeny.Fetched, clock officeClock) error {
 	if f == nil || f.Source == "" || len(f.Prefixes) == 0 {
 		return errors.New("store: an office deny source needs prefixes")
 	}
-	return s.writeOfficeDenySource(f.Source, f.Prefixes, f.Digest, fetchedAt)
+	return s.writeOfficeDenySource(f.Source, f.Prefixes, f.Digest, clock)
 }
 
-func (s *Store) writeOfficeDenySource(name string, prefixes []netip.Prefix, digest string, at time.Time) error {
+func (s *Store) writeOfficeDenySource(name string, prefixes []netip.Prefix, digest string, clock officeClock) error {
 	// A global writer of platform reference tables only: no org rows, no other table.
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	at, err := clock(tx)
+	if err != nil {
+		return err
+	}
 	var stored string
 	err = tx.QueryRow(`SELECT digest FROM office_denylist_sources WHERE source=?`, name).Scan(&stored)
 	switch {

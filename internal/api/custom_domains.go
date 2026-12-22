@@ -288,7 +288,7 @@ func (h *SuiteHandler) SuiteDomains(w http.ResponseWriter, r *http.Request, call
 	}
 	domains, err := h.store.Platform().SuiteDomains(caller.ID, org, after, afterID, limit)
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	body := map[string]any{"domains": domains}
@@ -314,7 +314,7 @@ func (h *SuiteHandler) DomainCells(w http.ResponseWriter, r *http.Request, calle
 	}
 	rows, err := h.store.Platform().DomainCells(caller.ID, cell)
 	if err != nil {
-		suiteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		suiteUnavailable(w, err)
 		return
 	}
 	var body any = map[string]any{"domains": rows}

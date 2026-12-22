@@ -81,7 +81,7 @@ func (f *officeHTTP) freshDenyList(t *testing.T, at time.Time) {
 	t.Helper()
 	for _, src := range officedeny.Sources {
 		p := []netip.Prefix{netip.MustParsePrefix(officeTestSources[src.Name])}
-		if err := f.db.ReplaceOfficeDenySource(&officedeny.Fetched{Source: src.Name, Prefixes: p, Digest: officedeny.Digest(p) + at.String()}, at); err != nil {
+		if err := f.db.ReplaceOfficeDenySourceAtForTest(&officedeny.Fetched{Source: src.Name, Prefixes: p, Digest: officedeny.Digest(p) + at.String()}, at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1002,7 +1002,7 @@ func TestOfficeDenyRecheckRunsWithoutAFetch(t *testing.T) {
 	f.srv.office.fetcher.AllowHTTP = true
 	f.srv.office.sources = officeFeedSources(feeds.URL)
 	p := []netip.Prefix{netip.MustParsePrefix("52.95.110.0/24"), netip.MustParsePrefix("81.2.69.64/26")}
-	if err := f.db.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: officedeny.Digest(p)}, time.Now().UTC()); err != nil {
+	if err := f.db.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: officedeny.Digest(p)}); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.network(t, id); n.State == store.OfficeSuspended {
@@ -1044,5 +1044,149 @@ func TestOfficeSignInDayIsTheDatabases(t *testing.T) {
 	}
 	if today := time.Now().UTC().Format(time.DateOnly); day != today {
 		t.Fatalf("evidence day = %s, want the database's %s", day, today)
+	}
+}
+
+// Two replicas share the database and one's clock runs three days fast. A fetch is stamped
+// with the database's clock and every age is judged on it, so the fast replica neither
+// refetches a fresh list nor stores a future time that sends the other replica fetching.
+func TestOfficeFastReplicaFetchesOnTheDatabaseClock(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	var hits atomic.Int64
+	feeds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(officeTestSources[strings.TrimPrefix(r.URL.Path, "/")] + "\n"))
+	}))
+	defer feeds.Close()
+	srv2, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
+	healthy, fast := f.srv.office, srv2.office
+	fast.now = func() time.Time { return time.Now().UTC().Add(72 * time.Hour) }
+	for _, o := range []*officeNetworks{healthy, fast} {
+		o.fetcher.AllowHTTP = true
+		o.sources = officeFeedSources(feeds.URL)
+	}
+	pass := func(o *officeNetworks) {
+		t.Helper()
+		o.poll()
+		if err := o.refreshDeny(context.Background(), officeDenyRefreshAfter); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The list is fresh by the database's clock: the fast replica fetches nothing.
+	pass(fast)
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the fast replica fetched %d sources of a fresh list", n)
+	}
+	if fast.freshCheck() == nil {
+		t.Fatal("the fast replica reads a fresh list as stale")
+	}
+
+	// One source goes stale. The fast replica fetches it and the database dates the fetch.
+	p := []netip.Prefix{netip.MustParsePrefix(officeTestSources["aws"])}
+	if err := f.db.ReplaceOfficeDenySourceAtForTest(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: "old"}, time.Now().UTC().Add(-4*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	pass(fast)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("the fast replica fetched %d sources, want the stale one", n)
+	}
+	states, err := f.db.OfficeDenyStates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range states {
+		if st.Source == "aws" && st.FetchedAt.Sub(time.Now().UTC()).Abs() > time.Minute {
+			t.Fatalf("fetch stored at %s, want the database's time", st.FetchedAt)
+		}
+	}
+
+	// The healthy replica finds every source fresh and fetches nothing again.
+	pass(healthy)
+	pass(healthy)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("after the fast replica's fetch the healthy one fetched %d more", n-1)
+	}
+	if healthy.freshCheck() == nil || fast.freshCheck() == nil {
+		t.Fatal("a replica reads the list as stale")
+	}
+}
+
+// A range an older replica's erasure left behind is swept by one replica, and another
+// replica drops it from its index on its next poll.
+func TestOfficeSweptRangeLeavesEveryReplica(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	f.request(t, "81.2.69.0/24")
+	srv2, _ := serverOn(t, f.srv.cfg.DBPath, f.srv.cfg)
+	other := srv2.office
+	inside := netip.MustParseAddrPort(officeInside).Addr()
+	other.poll()
+	if len(other.lookup(inside)) != 1 {
+		t.Fatal("the other replica does not index the range")
+	}
+	// What an erasure by a replica that predates the office tables leaves: the org is
+	// erased and its range is still stored.
+	f.raw(t, `UPDATE orgs SET status='deletion_scheduled', delete_after=1 WHERE id=?`, f.customer.String())
+	f.raw(t, `UPDATE orgs SET status='deleted' WHERE id=?`, f.customer.String())
+	if err := f.db.DeleteErasedOrgOfficeNetworks(); err != nil {
+		t.Fatal(err)
+	}
+	other.poll()
+	if got := other.lookup(inside); len(got) != 0 {
+		t.Fatalf("the other replica still indexes the swept range: %+v", got)
+	}
+}
+
+// Staff cannot unsuspend a range the current list covers: the next deny pass would suspend
+// it again with another audit row and notice. Once the list no longer covers it, they can.
+func TestOfficeUnsuspendRefusedWhileListed(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	setAWS := func(prefixes ...string) {
+		t.Helper()
+		var p []netip.Prefix
+		for _, s := range prefixes {
+			p = append(p, netip.MustParsePrefix(s))
+		}
+		if err := f.db.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: officedeny.Digest(p)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.srv.office.reloadDeny(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAWS("52.95.110.0/24", "81.2.69.64/26")
+	f.srv.office.recheckRanges()
+	if n := f.network(t, id); n.State != store.OfficeSuspended || n.SuspendedReason != "denylisted" {
+		t.Fatalf("covered range = %+v", n)
+	}
+	unsuspend := "/api/admin/office-networks/" + id + "/unsuspend"
+	rr := f.staffCall(t, http.MethodPost, unsuspend, f.staffA, "")
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"range_denylisted"`) || !strings.Contains(rr.Body.String(), "cloud or hosting provider") {
+		t.Fatalf("unsuspend of a listed range: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := f.network(t, id).State; got != store.OfficeSuspended {
+		t.Fatalf("state after a refused unsuspend = %s", got)
+	}
+	ev := staffAudit(t, f.db, f.customer, "staff.office_network_unsuspended")
+	if len(ev) != 1 || ev[0].Outcome != "denied" || !strings.Contains(ev[0].DetailsJSON, `"reason":"cloud"`) {
+		t.Fatalf("unsuspend audit: %+v", ev)
+	}
+	// The next pass finds nothing to do: no second suspension.
+	f.srv.office.recheckRanges()
+	if ev := staffAudit(t, f.db, f.customer, "system.office_network_denylisted"); len(ev) != 1 {
+		t.Fatalf("denylisted audits: %d", len(ev))
+	}
+	// The provider drops the range: staff may unsuspend it.
+	setAWS("52.95.110.0/24")
+	if rr := f.staffCall(t, http.MethodPost, unsuspend, f.staffA, ""); rr.Code != http.StatusOK {
+		t.Fatalf("unsuspend once clear: %d %s", rr.Code, rr.Body.String())
+	}
+	f.srv.office.recheckRanges()
+	if got := f.network(t, id).State; got == store.OfficeSuspended {
+		t.Fatal("a cleared range was suspended again")
 	}
 }
