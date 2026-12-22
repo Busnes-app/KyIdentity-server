@@ -68,11 +68,31 @@ transaction. An empty discovery takes no writer lock; a failed chunk stays repai
 the next pass. The credential predicates enforce expiry independently of housekeeping.
 Explicit policy writes still revoke and reconcile under their existing writer lock.
 A slice bounds the resource count, not the cost of a single heavily connected user or
-large group. See [operator metrics](../../RUNNING.md#postgresql-connection-budget) for
+large group.
+
+Both passes run on every replica each minute, so their discovery reads add up at 1,000
+organisations (22 December 2026). The batch read takes each org's `org_apps` and
+`org_storage` rows once (`storageBatchReadSQL`), not once per figure.
+Expiry discovery (`accessRepairSQL`) evaluates effective access once for all five
+branches and reads live, unexpired tokens from the partial index
+`idx_issued_tokens_live_pairs` (schema version 58, built concurrently). An expired token
+grants nothing (token checks and refresh need `expires_at` after now), and the write still
+revokes every token of each user it finds. The one difference: a user whose only leftover
+for a lost app is an expired, unrevoked token, such as an expired refresh family, is no
+longer found; the expired-token sweep deletes it. Provisioning discovery takes gains and
+losses in one join (`provisioningDriftSQL`). Nothing else changes in what is found or when
+it is repaired.
+See [operator metrics](../../RUNNING.md#postgresql-connection-budget) for
 pool, admission and writer-lock counters.
 
 ## Local proof and limits
 
+`TestPostgresStorageBatchMatchesOneOrgPath` checks the batch read against the one-org
+path, and `TestPostgresRepairDiscoveryMatchesReference` checks discovery against the
+queries it replaced. `TestPostgresRepairDiscoveryEdges` covers that difference, a token
+that expires exactly now, and direct and group grants that end at different times. `KY_BACKGROUND_COST=1` runs `TestPostgresBackgroundPassCost`, which
+prints each query's shared buffers and median time at 1,000 organisations beside the one
+it replaced.
 `TestPostgresStorageBatchStatementBound` covers 100 and 500 real reports, including
 batch-wide over-pool transitions; `TestPostgresStorageBatchOrderVisibilityAndRollback`
 covers hidden orgs, replays, audit failure and cursor order. The expiry tests pin quiet
