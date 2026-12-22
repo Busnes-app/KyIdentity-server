@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -209,5 +210,138 @@ func TestClientScopeEditRacesRefresh(t *testing.T) {
 				t.Fatalf("round %d: the refreshed family still rotates", round)
 			}
 		}
+	}
+}
+
+// Device sign-on and a scope removal, in each order and at once on two store handles. No
+// token carrying the removed scope is left usable.
+func TestClientScopeEditRacesDeviceSignOn(t *testing.T) {
+	t.Parallel()
+	f := newSignOnFixture(t)
+	other, err := store.NewTest(f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	setScopes := func(db *store.Store, scopesJSON string) {
+		t.Helper()
+		c, err := db.GetOAuthClientByID(f.client.ID)
+		if err != nil || c == nil {
+			t.Fatalf("load client: %v", err)
+		}
+		c.AllowedScopesJSON = scopesJSON
+		if err := db.UpdateOAuthClient(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signOn := func() (*TokenResponse, error) {
+		compact := signDeviceAssertionForTest(t, f.priv, testHeader("dev-1"), f.claims(nil))
+		resp, _, err := f.engine.ExchangeDeviceAssertion(compact, f.client.ID, "127.0.0.1", "test")
+		return resp, err
+	}
+	// usable fails the test if a token that still works carries the removed scope.
+	usable := func(what string, resp *TokenResponse) {
+		t.Helper()
+		if resp == nil {
+			return
+		}
+		if _, err := f.engine.GetUserinfo(resp.AccessToken); err == nil && hasScope(resp.Scope, "email") {
+			t.Fatalf("%s: a token with the removed scope still reads (scope %q)", what, resp.Scope)
+		}
+	}
+	all, narrow := `["openid","profile","email"]`, `["openid","profile"]`
+
+	// Removal first: sign-on is granted only what is left.
+	setScopes(other, narrow)
+	resp, err := signOn()
+	if err != nil || hasScope(resp.Scope, "email") {
+		t.Fatalf("sign-on after the removal: %v %+v", err, resp)
+	}
+	// Sign-on first: the removal revokes its token.
+	setScopes(f.db, all)
+	resp, err = signOn()
+	if err != nil || !hasScope(resp.Scope, "email") {
+		t.Fatalf("sign-on before the removal: %v %+v", err, resp)
+	}
+	setScopes(other, narrow)
+	usable("sign-on before the removal", resp)
+	// The removal lands after sign-on read its scope and before it registers the token.
+	setScopes(f.db, all)
+	sess := oauthSession(t, f.db, f.user.ID)
+	setScopes(other, narrow)
+	err = f.db.RecordIssuedToken(&store.IssuedToken{JTI: uuid.NewString(), UserID: f.user.ID, ClientID: f.client.ID, ExpiresAt: time.Now().UTC().Add(AccessTokenTTL),
+		SessionID: sess, ClientAuth: store.ClientAuthBinding{Scope: "openid profile email"}})
+	if !errors.Is(err, store.ErrScopeNotAllowed) {
+		t.Fatalf("registering a token with a scope removed after it was read: %v", err)
+	}
+	// At once, several rounds.
+	for round := range 8 {
+		setScopes(f.db, all)
+		var (
+			wg    sync.WaitGroup
+			start = make(chan struct{})
+			got   *TokenResponse
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			got, _ = signOn()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			c, err := other.GetOAuthClientByID(f.client.ID)
+			if err == nil {
+				c.AllowedScopesJSON = narrow
+				err = other.UpdateOAuthClient(c)
+			}
+			if err != nil {
+				t.Errorf("round %d edit: %v", round, err)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
+		usable("round "+strconv.Itoa(round), got)
+	}
+}
+
+// A stored scope list that is empty, null or not a JSON list allows nothing: saving one
+// ends the grants made under the old list, no new token is registered against it, and a
+// later edit back to a real list neither fails nor revives anything.
+func TestClientScopeListsThatAllowNothing(t *testing.T) {
+	t.Parallel()
+	for name, stored := range map[string]string{"empty list": `[]`, "null": `null`, "empty text": ``, "not JSON": `openid profile`, "object": `{"openid":true}`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRefreshFixture(t)
+			f.setScopes(f.db, `["openid","profile"]`)
+			held := f.login("openid profile")
+
+			f.setScopes(f.db, stored)
+
+			if _, err := f.e.GetUserinfo(held.AccessToken); err == nil {
+				t.Fatal("an access token outlived a list that allows nothing")
+			}
+			if _, err := f.refresh(held.RefreshToken); err == nil {
+				t.Fatal("a refresh family outlived a list that allows nothing")
+			}
+			err := f.db.RecordIssuedToken(&store.IssuedToken{JTI: uuid.NewString(), UserID: f.user.ID, ClientID: f.client.ID,
+				ExpiresAt: time.Now().UTC().Add(AccessTokenTTL), SessionID: f.session, ClientAuth: store.ClientAuthBinding{Scope: "openid"}})
+			if !errors.Is(err, store.ErrScopeNotAllowed) {
+				t.Fatalf("token registered against %q: %v", stored, err)
+			}
+
+			f.setScopes(f.db, `["openid","profile"]`)
+			if _, err := f.e.GetUserinfo(held.AccessToken); err == nil {
+				t.Fatal("restoring the list revived a revoked token")
+			}
+			if fresh := f.login("openid profile"); fresh.Scope != "openid profile" {
+				t.Fatalf("new grant after restoring the list: %q", fresh.Scope)
+			}
+		})
 	}
 }

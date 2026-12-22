@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,5 +154,58 @@ func TestOverlappingClientEdits(t *testing.T) {
 				t.Fatalf("edit applied=%v with status %d: %+v", applied, rr.Code, c)
 			}
 		})
+	}
+}
+
+// A secret rotation whose read is overtaken by another edit answers 409 and changes
+// nothing: no new secret is stored or shown, no token is revoked, and no success audit row
+// is written.
+func TestRotationOvertakenByAnotherEditChangesNothing(t *testing.T) {
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	other, err := store.NewTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	admin := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
+	holder := newUser(t, db, "user")
+	defer func() { clientEditRead = func() {} }()
+
+	const id = "rotation-overtaken"
+	if err := db.CreateOAuthClient(&store.OAuthClient{ID: id, ClientName: id, ClientType: "confidential", ClientSecretHash: "kept",
+		RedirectURIsJSON: `["https://app.test/cb"]`, AllowedScopesJSON: `["openid","profile"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	jti := issueToken(t, db, holder.ID, id)
+	before := countAudit(t, db, "admin.oauth_client_updated")
+	clientEditRead = func() {
+		clientEditRead = func() {}
+		c, err := other.GetOAuthClientByID(id)
+		if err != nil || c == nil {
+			t.Fatal(c, err)
+		}
+		c.ClientName = "Renamed elsewhere"
+		if err := other.UpdateOAuthClientWithAudit(c, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rr := adminRequest(t, srv, "PUT", "/api/admin/clients/"+id, admin, `{"rotateSecret":true}`)
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"client_changed"`) {
+		t.Fatalf("rotation over another edit: %d %s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "clientSecret") {
+		t.Fatalf("a refused rotation showed a secret: %s", rr.Body.String())
+	}
+	c, err := db.GetOAuthClientByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ClientSecretHash != "kept" || c.ClientName != "Renamed elsewhere" {
+		t.Fatalf("client after a refused rotation: %+v", c)
+	}
+	assertRevoked(t, db, jti, false, "token after a refused rotation")
+	if after := countAudit(t, db, "admin.oauth_client_updated"); after != before {
+		t.Fatalf("success audit rows %d -> %d for a refused rotation", before, after)
 	}
 }
