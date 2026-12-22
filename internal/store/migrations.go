@@ -82,7 +82,21 @@ var migrations = []migration{
 	{version: 55, name: "limiter_key_hashes", up: migrateLimiterKeyHashes},
 	{version: 56, name: "login_start_same_work", up: migrateLoginStartWork, pgUp: migrateLoginStartWorkPostgres},
 	{version: 57, name: "org_office_networks", up: migrateOfficeNetworks, pgUp: migrateOfficeNetworksPostgres},
+	{version: 58, name: "live_token_pairs_index", up: migrateLiveTokenPairs, pgUp: migrateLiveTokenPairsPostgres},
 }
+
+// liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
+// tokens from the index instead of the whole issued_tokens table.
+const liveTokenPairsIndex = `idx_issued_tokens_live_pairs ON issued_tokens(user_id, client_id, expires_at) WHERE revoked_at IS NULL`
+
+func migrateLiveTokenPairs(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS ` + liveTokenPairsIndex)
+	return err
+}
+
+// migrateLiveTokenPairsPostgres does nothing in the migration transaction: the index is
+// in pgOnlineIndexes and is built concurrently after it.
+func migrateLiveTokenPairsPostgres(*sql.Tx) error { return nil }
 
 const scaleIndexesSQL = `
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
@@ -140,6 +154,7 @@ var pgOnlineIndexes = []pgOnlineIndex{
 	{52, "idx_mfa_challenges_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_challenges_expires_at ON mfa_challenges(expires_at)`},
 	{52, "idx_mfa_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at)`},
 	{52, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
+	{58, "idx_issued_tokens_live_pairs", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + liveTokenPairsIndex},
 }
 
 var (
