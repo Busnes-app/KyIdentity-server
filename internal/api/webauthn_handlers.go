@@ -52,6 +52,12 @@ type beginRegistrationResponse struct {
 
 // issueChallenge mints and stores a single-use nonce for one user and one ceremony.
 func (h *WebAuthnHandler) issueChallenge(userID, purpose string) (string, error) {
+	return h.issueSignInChallenge(userID, purpose, "")
+}
+
+// issueSignInChallenge is issueChallenge keeping the AuthorityStamp the sign-in's first step
+// read, for its finish to compare (ConsumeSignInChallenge).
+func (h *WebAuthnHandler) issueSignInChallenge(userID, purpose, authority string) (string, error) {
 	raw, err := crypto.GenerateRandomBytes(32)
 	if err != nil {
 		return "", err
@@ -63,6 +69,7 @@ func (h *WebAuthnHandler) issueChallenge(userID, purpose string) (string, error)
 		Challenge: challenge,
 		Purpose:   purpose,
 		ExpiresAt: time.Now().UTC().Add(challengeTTL),
+		Authority: authority,
 	})
 }
 

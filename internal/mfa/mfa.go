@@ -858,22 +858,17 @@ func (e *Engine) CheckPushChallenge(challengeID string) (status, userID string, 
 // MFATokenTTL bounds how long a second factor may be completed after the password step.
 const MFATokenTTL = 5 * time.Minute
 
-// IssueMFAToken mints a single-use token recording that the primary factor passed for this
-// user. Only the hash is stored, so a leaked database cannot be used to complete a login.
-func (e *Engine) IssueMFAToken(userID, challengeID string, primaryAt time.Time) (string, error) {
-	return e.IssueMFATokenForInteraction(userID, challengeID, primaryAt, "", "")
-}
-
-// IssueMFATokenForInteraction is IssueMFAToken bound to an authorization interaction. A
-// non-empty provenCredential (store.CredentialStamp) refuses the token (store.ErrNotFound)
-// once the account has another credential or is no longer active.
-func (e *Engine) IssueMFATokenForInteraction(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential string) (string, error) {
-	return e.IssueUpgradeMFAToken(userID, challengeID, primaryAt, interactionHash, provenCredential, "")
-}
-
-// IssueUpgradeMFAToken is IssueMFATokenForInteraction carrying a sealed pending legacy
-// upgrade (upgrade, "" for none): the second factor it funds completes that upgrade.
-func (e *Engine) IssueUpgradeMFAToken(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential, upgrade string) (string, error) {
+// IssueUpgradeMFAToken mints a single-use token recording that the primary factor passed for
+// this user. Only the hash is stored, so a leaked database cannot be used to complete a login.
+//   - interactionHash binds it to an authorization interaction ("" for none).
+//   - A non-empty provenCredential (store.CredentialStamp) refuses the token
+//     (store.ErrNotFound) once the account has another credential or is no longer active.
+//   - provenAuthority (store.AuthorityStamp, read with the primary factor) refuses it
+//     (store.ErrSignInAgain) once a change of rights has moved the account on. Always pass it:
+//     an empty one is not checked here, and counts as version 0 when the sign-in finishes.
+//   - upgrade is a sealed pending legacy upgrade ("" for none): the second factor this token
+//     funds completes it.
+func (e *Engine) IssueUpgradeMFAToken(userID, challengeID string, primaryAt time.Time, interactionHash, provenCredential, provenAuthority, upgrade string) (string, error) {
 	raw, err := crypto.GenerateRandomHex(32)
 	if err != nil {
 		return "", err
@@ -881,6 +876,7 @@ func (e *Engine) IssueUpgradeMFAToken(userID, challengeID string, primaryAt time
 
 	token := &store.MFAToken{
 		ProvenCredential:       provenCredential,
+		ProvenAuthority:        provenAuthority,
 		InteractionHash:        interactionHash,
 		PrimaryAuthenticatedAt: &primaryAt,
 		ID:                     uuid.New().String(),

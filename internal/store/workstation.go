@@ -473,7 +473,7 @@ func (s *Store) RedeemDeviceCode(d *DeviceCode, sess *Session, access *IssuedTok
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrAppAccessDenied
 	}
-	if err = startWorkstationSessionTx(tx, sess, d.UserID, d.ClientID, d.AuthenticationEvidence, d.Policy, access, family, refreshHash, now); err != nil {
+	if err = startWorkstationSessionTx(tx, sess, d.ApprovedSessionID, d.UserID, d.ClientID, d.AuthenticationEvidence, d.Policy, access, family, refreshHash, now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -481,7 +481,8 @@ func (s *Store) RedeemDeviceCode(d *DeviceCode, sess *Session, access *IssuedTok
 
 // startWorkstationSessionTx creates a workstation session for an active user and
 // registers its access token and, when family is set, the refresh family and first token.
-func startWorkstationSessionTx(tx *sql.Tx, sess *Session, userID, clientID string, ev AuthenticationEvidence, policy AppPolicyBinding, access *IssuedToken, family *RefreshFamily, refreshHash string, now time.Time) error {
+// source is the browser session that approved it, whose authority version it inherits.
+func startWorkstationSessionTx(tx *sql.Tx, sess *Session, source, userID, clientID string, ev AuthenticationEvidence, policy AppPolicyBinding, access *IssuedToken, family *RefreshFamily, refreshHash string, now time.Time) error {
 	sess.IPAddress, sess.UserAgent = "", ""
 	res, err := tx.Exec(`INSERT INTO sessions (id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at,primary_authenticated_at,factor_authenticated_at,factor_method,workstation_client_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND status='active')`,
 		sess.ID, userID, sess.SessionTokenHash, "", "", sess.ExpiresAt, now, now, ev.PrimaryAuthenticatedAt, ev.FactorAuthenticatedAt, ev.FactorMethod, clientID, userID)
@@ -490,6 +491,9 @@ func startWorkstationSessionTx(tx *sql.Tx, sess *Session, userID, clientID strin
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrAppAccessDenied
+	}
+	if err := recordSessionAuthorityTx(tx, sess.ID, userID, source); err != nil {
+		return err
 	}
 	if _, err = tx.Exec(`UPDATE sessions SET enrollment_only=NOT (SELECT allowed FROM mfa_session_access_v2 WHERE id=?) WHERE id=?`, sess.ID, sess.ID); err != nil {
 		return err
@@ -534,7 +538,7 @@ func (s *Store) StartCodeWorkstationSession(code *AuthorizationCode, sess *Sessi
 		return ErrAppAccessDenied
 	}
 	policy := AppPolicyBinding{AppID: code.AuthenticationAppID, AuthRevision: code.AuthenticationPolicyRevision, RoleRevision: code.RoleRevision}
-	if err = startWorkstationSessionTx(tx, sess, code.UserID, code.ClientID, code.AuthenticationEvidence, policy, access, family, refreshHash, now); err != nil {
+	if err = startWorkstationSessionTx(tx, sess, code.SessionID, code.UserID, code.ClientID, code.AuthenticationEvidence, policy, access, family, refreshHash, now); err != nil {
 		return err
 	}
 	return tx.Commit()

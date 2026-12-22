@@ -640,7 +640,7 @@ func (o *OrgStore) HolderConfirmOfficeNetwork(c OfficeConfirmation, audit *Audit
 		}
 		res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation=? AND used_at IS NULL AND expires_at>?
  AND factor_method IN ('totp','push','webauthn')
- AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=step_up_tokens.session_id AND s.expires_at>? AND s.workstation_client_id IS NULL)`,
+ AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=step_up_tokens.session_id AND s.expires_at>? AND s.workstation_client_id IS NULL AND `+sessionAuthoritySQL("s")+`)`,
 			now, c.GrantHash, c.HolderID, c.SessionID, c.Operation, now, now)
 		if err != nil {
 			return err

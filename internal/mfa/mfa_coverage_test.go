@@ -249,7 +249,7 @@ func TestEngineWritesFailOnClosedStore(t *testing.T) {
 	if tok, pin, _, err := e.GenerateDevicePairingToken(user.ID, false, nil); err == nil || tok != "" || pin != "" {
 		t.Errorf("pairing token: %q %q %v", tok, pin, err)
 	}
-	if raw, err := e.IssueMFAToken(user.ID, "", time.Now()); err == nil || raw != "" {
+	if raw, err := e.IssueUpgradeMFAToken(user.ID, "", time.Now(), "", "", store.AuthorityStamp(0), ""); err == nil || raw != "" {
 		t.Errorf("mfa token: %q %v", raw, err)
 	}
 	if tok, err := e.ValidateMFAToken("abc"); err == nil || tok != nil {
@@ -292,7 +292,7 @@ func TestReserveMFAAttemptReportsExhaustion(t *testing.T) {
 	t.Parallel()
 	e, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
-	raw, err := e.IssueMFAToken(user.ID, "", time.Now().UTC())
+	raw, err := e.IssueUpgradeMFAToken(user.ID, "", time.Now().UTC(), "", "", store.AuthorityStamp(0), "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -211,6 +211,25 @@ func writeCredentialChanged(w http.ResponseWriter) {
 	writeAPIError(w, http.StatusConflict, "credential_changed", "The password changed meanwhile. Start again.")
 }
 
+// authorityMoved reports whether the account's role, delegations or account-holder
+// standing changed since a sign-in's first step read them (stamp, an AuthorityStamp). A
+// handle an older replica made has none and counts as version 0, as a session without a
+// recorded version does: accepted until the account's version has moved. Such a sign-in
+// starts over: the change ended every sign-in under way, and this one must not carry the
+// new rights.
+func authorityMoved(stamp string, user *store.User) bool {
+	if stamp == "" {
+		stamp = store.AuthorityStamp(0)
+	}
+	return stamp != store.AuthorityStamp(user.AuthorityVersion)
+}
+
+// writeSignInAgain answers a sign-in that read the account before a role, delegation or
+// holder change (store.ErrSignInAgain): the form shows the message and starts over.
+func writeSignInAgain(w http.ResponseWriter) {
+	writeAPIError(w, http.StatusConflict, "sign_in_again", "Your account changed while you were signing in. Sign in again.")
+}
+
 func writeInvalidLink(w http.ResponseWriter) {
 	http.Error(w, `{"error":"invalid_link","error_description":"This link is no longer valid. Ask for a new one."}`, http.StatusBadRequest)
 }
@@ -296,11 +315,16 @@ func (p *opaqueProver) start(user *store.User, account, purpose string, ke1 []by
 // is an audit row (store.EncodeDeferredAudit) the handle sweep records once the handle is
 // finished or expired; "" for none.
 func (p *opaqueProver) startWith(user *store.User, record []byte, version int64, account, purpose string, ke1 []byte, pressure store.OpaquePressure, deferred string) (handle string, ke2 []byte, err error) {
-	credID, userID, credential := p.op.FakeCredentialID(account), "", int64(-1)
+	credID, userID, credential, authority := p.op.FakeCredentialID(account), "", int64(-1), ""
 	if user == nil {
 		record = nil
-	} else if record != nil {
-		credID, userID, credential = store.OpaqueCredentialID(user.ID, version), user.ID, version
+	} else {
+		// The rights the account has as this first step reads it: finish refuses a sign-in
+		// whose account changed in between (authorityMoved).
+		authority = store.AuthorityStamp(user.AuthorityVersion)
+		if record != nil {
+			credID, userID, credential = store.OpaqueCredentialID(user.ID, version), user.ID, version
+		}
 	}
 	ke2, state, err := p.op.LoginStart(credID, record, ke1)
 	if err != nil {
@@ -314,7 +338,7 @@ func (p *opaqueProver) startWith(user *store.User, record []byte, version int64,
 	if err != nil {
 		return "", nil, err
 	}
-	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, credential, sealed, time.Now().Add(opaqueLoginTTL), pressure, deferred)
+	return handle, ke2, p.store.PutOpaqueLogin(row, userID, account, purpose, credential, sealed, time.Now().Add(opaqueLoginTTL), pressure, deferred, authority)
 }
 
 // finish checks KE3 for a handle of purpose. It names the account the handle was started for

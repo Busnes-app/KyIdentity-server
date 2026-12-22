@@ -397,7 +397,7 @@ func (s *Store) RedeemForwardCode(codeHash, host, nonceHash, sessionHash string,
 		return "", nil, err
 	}
 	var e AuthenticationEvidence
-	err = tx.QueryRow(`SELECT primary_authenticated_at,factor_authenticated_at,COALESCE(factor_method,'') FROM sessions WHERE id=? AND user_id=? AND expires_at>? AND NOT enrollment_only`, c.SessionID, c.UserID, now).
+	err = tx.QueryRow(`SELECT primary_authenticated_at,factor_authenticated_at,COALESCE(factor_method,'') FROM sessions WHERE id=? AND user_id=? AND expires_at>? AND NOT enrollment_only AND `+sessionAuthoritySQL("sessions"), c.SessionID, c.UserID, now).
 		Scan(&e.PrimaryAuthenticatedAt, &e.FactorAuthenticatedAt, &e.FactorMethod)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, errors.Join(ErrForwardDenied, tx.Commit())
@@ -451,7 +451,7 @@ func (s *Store) ForwardSessionFor(hash, host string) (*ForwardSession, error) {
 	var expires int64
 	err := s.db.QueryRow(`SELECT f.application_id,f.user_id,u.username,u.email,f.expires_at,f.primary_at,f.factor_at,f.factor_method
  FROM forward_sessions f JOIN proxy_apps p ON p.application_id=f.application_id JOIN users u ON u.id=f.user_id
- WHERE f.hash=? AND f.host=? AND p.host=? AND f.expires_at>? AND (NOT `+orgEnrollmentEnabled+` OR f.created_at>?)`, hash, host, host, now, now-HostedMaxForwardSession).
+ WHERE f.hash=? AND f.host=? AND p.host=? AND f.expires_at>? AND (NOT `+orgEnrollmentEnabled+` OR f.created_at>?) AND `+forwardAuthoritySQL("f"), hash, host, host, now, now-HostedMaxForwardSession).
 		Scan(&fs.AppID, &fs.UserID, &fs.Username, &fs.Email, &expires, &primary, &factor, &fs.Evidence.FactorMethod)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -482,11 +482,12 @@ func (s *Store) ForwardSessionFor(hash, host string) (*ForwardSession, error) {
 }
 
 // ForwardSessionLive reports whether the session for a cookie hash on host still exists
-// and has not expired. Every logout and revocation deletes or shortens the row, so replicas
-// check it on each cached answer: one primary-key read.
+// and has not expired, and that the user's rights are still those of its login
+// (forwardAuthoritySQL). Every logout and revocation deletes or shortens the row, so
+// replicas check it on each cached answer: one statement of primary-key reads.
 func (s *Store) ForwardSessionLive(hash, host string) (bool, error) {
 	var live bool
-	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM forward_sessions WHERE hash=? AND host=? AND expires_at>?)`, hash, host, time.Now().UTC().Unix()).Scan(&live)
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM forward_sessions f WHERE f.hash=? AND f.host=? AND f.expires_at>? AND `+forwardAuthoritySQL("f")+`)`, hash, host, time.Now().UTC().Unix()).Scan(&live)
 	return live, err
 }
 

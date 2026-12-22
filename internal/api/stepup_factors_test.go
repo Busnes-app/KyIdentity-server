@@ -268,6 +268,7 @@ func TestStepUpSupportsExistingClientIDsWithSpaces(t *testing.T) {
 	if _, err := f.store.DefaultOrg().EditUser(f.user.ID, nil, func(u *store.User) (bool, error) { u.Role = "admin"; return false, nil }); err != nil {
 		t.Fatal(err)
 	}
+	f.signInAgain(t) // the promotion ended the fixture's session
 	newClient(t, f.store, "app one", []string{"https://app.test/cb"}, []string{"openid"})
 	token := f.grant(t, "DELETE /api/admin/clients/app one")
 	r := f.do(t, "DELETE", "/api/admin/clients/app%20one", token)

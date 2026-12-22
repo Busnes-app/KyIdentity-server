@@ -604,6 +604,18 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 			return nil, erasureError(err)
 		}
 		details["account_holder_user_id"] = *req.AccountHolderUserID
+		// The holder's rights are read live (CheckHolderToken), so a portal token either
+		// holder already has would gain or keep them: both lose their sign-ins here. Their
+		// activation and reset links, passkey grant and recovery steps stay, so a pending
+		// new holder can still finish the hand-over.
+		for _, uid := range []string{o.AccountHolderUserID, *req.AccountHolderUserID} {
+			if err := endSignInsTx(tx, uid, now); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := endRaisedAuthorityTx(tx, now); err != nil {
+			return nil, err
+		}
 		old, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=? AND NOT pending AND status='active'`, id, o.AccountHolderUserID))
 		if err != nil {
 			return nil, err
@@ -625,6 +637,25 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 		return nil, err
 	}
 	return platformOrgTx(tx, id)
+}
+
+// endSignInsTx ends a user's sessions (queuing their back-channel logouts), tokens, codes,
+// step-up grants, pending second-factor steps and approved device codes: everything a
+// sign-in already holds, and nothing a person needs to sign in again.
+func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
+	if userID == "" {
+		return nil
+	}
+	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
+		return err
+	}
+	if err := revokeSessionGrantsTx(tx, `user_id=?`, now, userID); err != nil {
+		return err
+	}
+	if err := spendMFATokensTx(tx, now, userID); err != nil {
+		return err
+	}
+	return denyApprovedDeviceCodesTx(tx, userID, "")
 }
 
 // endOrgAccessTx ends every grant of every user of the org, queuing their back-channel

@@ -88,7 +88,9 @@ type legacyTicket struct {
 	Record   string `json:"r,omitempty"`
 	Code     string `json:"c,omitempty"`
 	Email    string `json:"m,omitempty"` // the verified address a code went to
-	Expires  int64  `json:"e"`
+	// Authority is the AuthorityStamp login/start read; each later step compares it.
+	Authority string `json:"a,omitempty"`
+	Expires   int64  `json:"e"`
 }
 
 func (l *legacyUpgrades) seal(t legacyTicket) (string, error) {
@@ -238,6 +240,11 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 		http.Error(w, invalidCredentials, http.StatusUnauthorized)
 		return
 	}
+	if authorityMoved(l.Authority, user) {
+		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", ip, ua, "failure", map[string]any{"reason": "account_changed", "legacy": true})
+		writeSignInAgain(w)
+		return
+	}
 	// The answer below is an OPRF evaluation under the key the account's new record will
 	// use. Whoever holds H (an old database copy) must not harvest them for later offline
 	// guessing against that record: a few per account an hour, however many addresses ask.
@@ -270,7 +277,7 @@ func (h *AuthHandler) LegacyFinish(w http.ResponseWriter, r *http.Request, p *op
 		stepUpInternalError(w)
 		return
 	}
-	ticket, err := h.legacy.seal(legacyTicket{User: user.ID, Verifier: verifier, Next: next})
+	ticket, err := h.legacy.seal(legacyTicket{User: user.ID, Verifier: verifier, Next: next, Authority: l.Authority})
 	if err != nil {
 		stepUpInternalError(w)
 		return
@@ -317,6 +324,10 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 	}
 	if user == nil || !user.CredentialPrincipal() || user.CredentialVersion != t.Next-1 {
 		writeCredentialChanged(w)
+		return
+	}
+	if authorityMoved(t.Authority, user) {
+		writeSignInAgain(w)
 		return
 	}
 	if hasRecord, err := h.store.HasOpaqueRecord(user.ID); err != nil {
@@ -434,6 +445,10 @@ func (h *AuthHandler) LegacyVerify(w http.ResponseWriter, r *http.Request) {
 		writeCredentialChanged(w)
 		return
 	}
+	if authorityMoved(t.Authority, user) {
+		writeSignInAgain(w)
+		return
+	}
 	accountLocked, err := h.store.IsAccountLocked(user.ID, "")
 	if err != nil {
 		stepUpInternalError(w)
@@ -477,6 +492,13 @@ func (h *AuthHandler) sessionAfterFactor(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		evidence.LegacyUpgrade = pending
+	}
+	// The password step's stamp (proven_authority), not this request's read of the account:
+	// a change since then, an older replica's included, ends this sign-in.
+	if authorityMoved(token.ProvenAuthority, user) {
+		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"reason": "account_changed"})
+		writeSignInAgain(w)
+		return
 	}
 	h.createSessionAndRespond(w, r, user, evidence, token.InteractionHash)
 }

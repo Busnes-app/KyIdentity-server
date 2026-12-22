@@ -579,3 +579,98 @@ func TestLegacyRoleRefreshPreservesUncertainAttempt(t *testing.T) {
 		t.Fatalf("reset effect/identity or role policy lost: %+v", got[0])
 	}
 }
+
+// An app role reaches only its app: a change to it, whether direct, through a group
+// membership or by that membership's expiry, ends that app's tokens and logins (the
+// receiver is told) in the change's transaction, and leaves the KyIdentity session, the
+// account's rights and every other app alone.
+func TestAppRoleChangeEndsOnlyThatAppsAccess(t *testing.T) {
+	t.Parallel()
+	s, u, billing, _ := rolesFixture(t)
+	for _, id := range []string{"billing", "hr"} {
+		c, err := s.GetOAuthClientByID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.BackchannelLogoutURI = "https://" + id + ".example.com/backchannel"
+		if err := s.UpdateOAuthClient(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DefaultOrg().CreateGroup(&Group{ID: "finance", Name: "Finance"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	role, err := s.CreateAppRole(billing.ID, "billing.admin", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DefaultOrg().SetAppRoleAssignment(billing.ID, role.ID, "groups", "finance", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.DefaultOrg().GetUserByID(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(step string) map[string]string {
+		t.Helper()
+		jtis := map[string]string{}
+		for _, client := range []string{"billing", "hr"} {
+			if _, err := s.EnsureClientSession(client, "session", u.ID); err != nil {
+				t.Fatal(err)
+			}
+			jtis[client] = step + "-" + client
+			if err := s.RecordIssuedToken(&IssuedToken{JTI: jtis[client], UserID: u.ID, ClientID: client, SessionID: "session", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+				t.Fatal(step, client, err)
+			}
+		}
+		return jtis
+	}
+	check := func(step string, jtis map[string]string) {
+		t.Helper()
+		for client, want := range map[string]bool{"billing": true, "hr": false} {
+			if revoked, err := s.IsTokenRevoked(jtis[client]); err != nil || revoked != want {
+				t.Fatalf("%s: %s token revoked=%v, want %v (%v)", step, client, revoked, want, err)
+			}
+			var sids, queued int
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM oidc_client_sessions WHERE user_id=? AND client_id=?`, u.ID, client).Scan(&sids); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.db.QueryRow(`SELECT COUNT(*) FROM logout_deliveries WHERE user_id=? AND client_id=? AND status='queued'`, u.ID, client).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			if want && (sids != 0 || queued == 0) || !want && (sids != 1 || queued != 0) {
+				t.Fatalf("%s: %s has %d sid mappings and %d queued logouts", step, client, sids, queued)
+			}
+		}
+		if _, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE user_id=?`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		if sess, err := s.GetSessionByTokenHash("hash", time.Hour); err != nil || sess == nil {
+			t.Fatalf("%s: the KyIdentity session ended: %v", step, err)
+		}
+		if after, err := s.DefaultOrg().GetUserByID(u.ID); err != nil || after.AuthorityVersion != before.AuthorityVersion {
+			t.Fatalf("%s: an app role moved the account's authority", step)
+		}
+	}
+
+	jtis := signIn("join")
+	if err := s.DefaultOrg().SetGroupMembership("finance", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("group membership", jtis)
+
+	jtis = signIn("expire")
+	if _, err := s.db.Exec(`UPDATE group_memberships SET expires_at=unixepoch()-1 WHERE user_id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	check("membership expiry", jtis)
+
+	jtis = signIn("direct")
+	if err := s.DefaultOrg().SetAppRoleAssignment(billing.ID, role.ID, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("direct assignment", jtis)
+}

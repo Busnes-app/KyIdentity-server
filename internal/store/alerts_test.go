@@ -33,10 +33,9 @@ func auditedAt(t *testing.T, s *Store, at time.Time, ip, action, actorName, targ
 
 func alertAdmin(t *testing.T, s *Store, name string) *User {
 	t.Helper()
-	u := createTestUserNamed(t, s, name)
-	u.Role = "admin"
-	if err := s.UpdateUserWithSyncEvents(u, false, nil); err != nil {
-		t.Fatal(err)
+	u := &User{ID: uuid.New().String(), Username: name, DisplayName: name, Email: name + "@test.invalid", PasswordHash: "x", Role: "admin", Status: "active"}
+	if err := s.DefaultOrg().CreateUser(u); err != nil {
+		t.Fatalf("CreateUser: %v", err)
 	}
 	return u
 }

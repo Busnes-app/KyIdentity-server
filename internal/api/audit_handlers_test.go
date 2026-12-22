@@ -23,10 +23,10 @@ func TestAuditSearchAndExport(t *testing.T) {
 	exp := time.Now().UTC().Add(time.Hour)
 	admin := newSession(t, db, newUser(t, db, "admin"), exp)
 	auditor := newUser(t, db, "user")
-	auditorCookie := newSession(t, db, auditor, exp)
 	if err := db.DefaultOrg().SetDelegations(auditor.ID, store.Delegations{Auditor: true}, nil); err != nil {
 		t.Fatal(err)
 	}
+	auditorCookie := newSession(t, db, auditor, exp)
 	formulaUser := &store.User{
 		ID: "formula-actor-id", Username: "=cmd|' /C calc'!A0", DisplayName: "Formula",
 		Email: "formula@test.invalid", PasswordHash: "h", Role: "user", Status: "active",

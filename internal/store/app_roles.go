@@ -174,20 +174,45 @@ func (o *OrgStore) ListAppRoles(appID string) ([]AppRole, error) {
 	return out, tx.Commit()
 }
 
+// identityAppRole is an app role KyIdentity itself evaluates: holding it gives a right
+// inside KyIdentity, not only in its app.
+type identityAppRole struct{ client, name string }
+
+// calendarAdminRole opens the browser keyring to hosted Calendar's dedicated
+// administrators (calendarAdminSQL).
+var calendarAdminRole = identityAppRole{client: "kycalendar", name: "kycalendar.admin"}
+
+// identityAppRoles is every app role KyIdentity evaluates. For an administrator, a change
+// in who holds one is a change of rights: the triggers built from this list
+// (authorityTriggers) raise the authority version. No other query in this package compares
+// an app role's name (TestOnlyListedAppRolesAreEvaluatedByName). Migration 59 installs those
+// triggers, so once it has shipped a new entry needs a migration that replaces them.
+var identityAppRoles = []identityAppRole{calendarAdminRole}
+
+// sql is "this role of this client" over the given client ID and role name columns.
+func (r identityAppRole) sql(client, name string) string {
+	return client + `='` + r.client + `' AND ` + name + `='` + r.name + `'`
+}
+
 // roleChangeTx is the follow-up to any role or mapping change: bump the app's role
 // revision (which blocks exchange of every code issued before it), revoke the affected
 // users' live tokens and pending codes for the app's client, and push their new desired
-// state to the app's provisioning connection.
+// state to the app's provisioning connection. Where the change moved who holds an identity
+// app role (identityAppRoles), the triggers have raised the administrators among them, and
+// their sign-ins end here, as with a change of their KyIdentity role.
 func roleChangeTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE app_registry SET role_revision=role_revision+1,revision=revision+1 WHERE id=?`, app.ID); err != nil {
 		return err
 	}
+	if _, err := endRaisedAuthorityTx(tx, now); err != nil {
+		return err
+	}
 	for _, uid := range users {
+		// The app's sessions end with its tokens (back-channel logout included), whether
+		// the role came directly, through a group or lapsed. The KyIdentity session stays,
+		// unless the role is one KyIdentity evaluates itself (above).
 		if app.ClientID != "" {
-			if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE client_id=? AND user_id=? AND revoked_at IS NULL`, now, app.ClientID, uid); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(`DELETE FROM authorization_codes WHERE client_id=? AND user_id=?`, app.ClientID, uid); err != nil {
+			if err := endUserClientTx(tx, uid, app.ClientID, now); err != nil {
 				return err
 			}
 		}
