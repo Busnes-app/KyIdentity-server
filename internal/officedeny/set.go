@@ -7,8 +7,9 @@ import (
 )
 
 // FutureSkew is how far ahead of the reader's clock a fetch time may be and still count.
-// A replica whose clock runs fast stores fetch times in the future; past this they are
-// stale, so the source is fetched again rather than trusted for longer than maxAge.
+// Fetch times are the database's and readers compare them with the database's time, so
+// this only catches a future time an earlier version stamped with a fast replica clock;
+// past it the source is stale and fetched again, never trusted for longer than maxAge.
 const FutureSkew = 5 * time.Minute
 
 // Expired reports whether a source fetched at at is too old, or too far in the future, to
