@@ -1347,7 +1347,14 @@ func (s *Store) CreateSessionForInteraction(sess *Session, interactionHash, brow
 		return err
 	}
 	if sess.Office != nil && !sess.Enrollment.Restricted && !sess.Enrollment.ExportOnly {
-		if err := recordOfficeSignInTx(tx, sess.UserID, sess.Office, now); err != nil {
+		// The day comes from the database, not this replica: a fast clock must not date
+		// evidence or last_seen_on ahead. Only a sign-in from an office range reads it.
+		at, err := s.databaseClock(tx)
+		if err != nil {
+			return err
+		}
+		sess.Office.Day = officeDay(at)
+		if err := recordOfficeSignInTx(tx, sess.UserID, sess.Office, at); err != nil {
 			return err
 		}
 	}

@@ -1354,6 +1354,7 @@ func purgeExpired(s *store.Store, now time.Time) error {
 		{"platform API answers", func() error { return s.Platform().DeleteExpiredPlatformRequests(now) }},
 		{"delivered platform events", func() error { return s.Platform().DeleteDeliveredPlatformEvents(now.Add(-7 * 24 * time.Hour)) }},
 		{"orphaned launcher icons", func() error { _, err := s.DeleteOrphanedLauncherIcons(time.Hour); return err }},
+		{"office networks of erased orgs", s.DeleteErasedOrgOfficeNetworks},
 	}
 	var errs []error
 	for _, p := range purges {
