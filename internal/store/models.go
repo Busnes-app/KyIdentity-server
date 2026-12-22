@@ -304,12 +304,14 @@ type IssuedToken struct {
 // the token endpoint. When Checked is true, recordIssuedTokenTx rechecks inside its write
 // transaction that the client is still enabled, still has ClientType, still matches
 // ClientSecretHash (for confidential clients), and (when RedirectURI is non-empty) still
-// allows RedirectURI.
+// allows RedirectURI. When Scope is non-empty, Checked or not, it also requires the client
+// to be enabled and every scope in Scope to be on its current allowed_scopes_json.
 type ClientAuthBinding struct {
 	Checked          bool
 	ClientType       string
 	ClientSecretHash string
 	RedirectURI      string
+	Scope            string
 }
 
 // DeviceBinding names the native device a sign-on token was verified against.

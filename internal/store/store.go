@@ -2848,11 +2848,17 @@ func (s *Store) CreateOAuthClient(c *OAuthClient, audit *AuditEvent) error {
 }
 
 func (s *Store) GetOAuthClientByID(id string) (*OAuthClient, error) {
+	return getOAuthClient(s.rdb, id)
+}
+
+func getOAuthClient(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, id string) (*OAuthClient, error) {
 	query := `SELECT id, client_name, client_type, client_secret_hash, redirect_uris_json, allowed_scopes_json, launch_url, description, icon_name, enabled, created_at, post_logout_redirect_uris_json, backchannel_logout_uri, launcher_name, launcher_audience, id_token_signed_response_alg FROM oauth_clients WHERE id = ?`
 	c := &OAuthClient{}
 	var secretHash sql.NullString
 	var launchURL sql.NullString
-	err := s.rdb.QueryRow(query, id).Scan(&c.ID, &c.ClientName, &c.ClientType, &secretHash, &c.RedirectURIsJSON, &c.AllowedScopesJSON, &launchURL, &c.Description, &c.IconName, &c.Enabled, &c.CreatedAt, &c.PostLogoutRedirectURIsJSON, &c.BackchannelLogoutURI, &c.LauncherName, &c.LauncherAudience, &c.IDTokenSignedResponseAlg)
+	err := q.QueryRow(query, id).Scan(&c.ID, &c.ClientName, &c.ClientType, &secretHash, &c.RedirectURIsJSON, &c.AllowedScopesJSON, &launchURL, &c.Description, &c.IconName, &c.Enabled, &c.CreatedAt, &c.PostLogoutRedirectURIsJSON, &c.BackchannelLogoutURI, &c.LauncherName, &c.LauncherAudience, &c.IDTokenSignedResponseAlg)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -2911,20 +2917,56 @@ func (s *Store) UpdateOAuthClient(c *OAuthClient) error {
 // keep accepting a revoked token until it expires; short access-token TTLs, not this
 // table, are what bound that window.
 func (s *Store) UpdateOAuthClientWithAudit(c *OAuthClient, revokeTokens bool, audit *AuditEvent) error {
+	return s.EditOAuthClient(nil, c, revokeTokens, audit)
+}
+
+// ErrClientChanged: the client changed after the caller read it, so writing the caller's
+// copy back would undo that change.
+var ErrClientChanged = errors.New("store: client changed since it was read")
+
+// EditOAuthClient writes next over the whole client row. When read is the copy next was
+// made from, the row must still equal it under the write lock, or nothing is written and
+// the error is ErrClientChanged: an edit made from an old copy must not restore a removed
+// scope, an old secret or a disabled client.
+func (s *Store) EditOAuthClient(read, c *OAuthClient, revokeTokens bool, audit *AuditEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if read != nil {
+		now, err := getOAuthClient(tx, c.ID)
+		if err != nil {
+			return err
+		}
+		if now == nil {
+			return ErrNotFound
+		}
+		if !sameClientRow(read, now) {
+			return ErrClientChanged
+		}
+	}
 	if c.PostLogoutRedirectURIsJSON == "" {
 		c.PostLogoutRedirectURIsJSON = "[]"
 	}
+	// Compared with the row read under the write lock, not the caller's copy, so a
+	// concurrent edit cannot hide a removed scope.
+	var prevScopes string
+	if err := tx.QueryRow(`SELECT allowed_scopes_json FROM oauth_clients WHERE id = ?`, c.ID).Scan(&prevScopes); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	scopesReduced := ScopesReduced(prevScopes, c.AllowedScopesJSON)
 	if _, err := tx.Exec(`UPDATE oauth_clients SET client_name = ?, client_type = ?, client_secret_hash = ?, redirect_uris_json = ?, allowed_scopes_json = ?, launch_url = ?, description = ?, icon_name = ?, enabled = ?, post_logout_redirect_uris_json = ?, backchannel_logout_uri = ?, launcher_name = ?, launcher_audience = ?, id_token_signed_response_alg = ? WHERE id = ?`,
 		c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg, c.ID); err != nil {
 		return err
 	}
-	if revokeTokens || !c.Enabled {
+	if revokeTokens || !c.Enabled || scopesReduced {
 		if err := revokeClientTokensTx(tx, c.ID, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if scopesReduced {
+		if _, err := tx.Exec(`DELETE FROM authorization_codes WHERE client_id = ? AND used_at IS NULL`, c.ID); err != nil {
 			return err
 		}
 	}
@@ -2938,6 +2980,80 @@ func (s *Store) UpdateOAuthClientWithAudit(c *OAuthClient, revokeTokens bool, au
 		return err
 	}
 	return nil
+}
+
+// sameClientRow compares every column EditOAuthClient writes.
+func sameClientRow(a, b *OAuthClient) bool {
+	return a.ClientName == b.ClientName && a.ClientType == b.ClientType && a.ClientSecretHash == b.ClientSecretHash &&
+		a.RedirectURIsJSON == b.RedirectURIsJSON && a.AllowedScopesJSON == b.AllowedScopesJSON && a.LaunchURL == b.LaunchURL &&
+		a.Description == b.Description && a.IconName == b.IconName && a.Enabled == b.Enabled &&
+		a.PostLogoutRedirectURIsJSON == b.PostLogoutRedirectURIsJSON && a.BackchannelLogoutURI == b.BackchannelLogoutURI &&
+		a.LauncherName == b.LauncherName && a.LauncherAudience == b.LauncherAudience && a.IDTokenSignedResponseAlg == b.IDTokenSignedResponseAlg
+}
+
+// UpdateOAuthClientLauncher sets only the launcher columns it is given (nil keeps the
+// stored value), with its audit row. It reports whether the client exists. It never
+// writes a column that carries authority, so an edit here cannot undo one made there.
+func (s *Store) UpdateOAuthClientLauncher(id string, description, iconName, launcherName, launcherAudience *string, audit *AuditEvent) (bool, error) {
+	found := false
+	err := s.auditedTx(audit, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE oauth_clients SET description=COALESCE(?,description), icon_name=COALESCE(?,icon_name), launcher_name=COALESCE(?,launcher_name), launcher_audience=COALESCE(?,launcher_audience) WHERE id=?`,
+			description, iconName, launcherName, launcherAudience, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if found = n == 1; !found {
+			return ErrNotFound
+		}
+		return nil
+	})
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return found, err
+}
+
+// ScopesReduced reports whether next, a client's new allowed_scopes_json, leaves out a
+// scope prev allowed. Order and repeats do not count, and neither does adding a scope.
+// An unreadable list allows nothing, as GrantedScope treats it.
+func ScopesReduced(prev, next string) bool {
+	allowed := allowedScopeSet(next)
+	for s := range allowedScopeSet(prev) {
+		if !allowed[s] {
+			return true
+		}
+	}
+	return false
+}
+
+func allowedScopeSet(allowedJSON string) map[string]bool {
+	var list []string
+	if err := json.Unmarshal([]byte(allowedJSON), &list); err != nil {
+		return nil
+	}
+	set := make(map[string]bool, len(list))
+	for _, s := range list {
+		if s = strings.TrimSpace(s); s != "" {
+			set[s] = true
+		}
+	}
+	return set
+}
+
+// scopeAllowed reports whether every scope in the space-separated scope is on the
+// client's allowed_scopes_json.
+func scopeAllowed(allowedJSON, scope string) bool {
+	allowed := allowedScopeSet(allowedJSON)
+	for _, s := range strings.Fields(scope) {
+		if !allowed[s] {
+			return false
+		}
+	}
+	return true
 }
 
 // DeleteOAuthClient removes a client, revokes every token it issued, and records the
@@ -2993,6 +3109,9 @@ var (
 	// ErrInvalidRedirectURI reports that the requested redirect URI is not registered on the
 	// live OAuth client row inside the code/token write transaction. It wraps ErrAppAccessDenied.
 	ErrInvalidRedirectURI = fmt.Errorf("%w: redirect URI not registered", ErrAppAccessDenied)
+	// ErrScopeNotAllowed reports that a token would carry a scope the live OAuth client row
+	// no longer allows. It wraps ErrAppAccessDenied.
+	ErrScopeNotAllowed = fmt.Errorf("%w: scope not allowed for client", ErrAppAccessDenied)
 )
 
 func oauthRedirectRegistered(registeredJSON, uri string) bool {
@@ -3124,12 +3243,12 @@ func (s *Store) RecordIssuedToken(t *IssuedToken) error {
 }
 
 func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
-	if t.ClientAuth.Checked {
+	if t.ClientAuth.Checked || t.ClientAuth.Scope != "" {
 		var enabled bool
 		var clientType string
 		var secretHash sql.NullString
-		var redirectURIsJSON string
-		if err := tx.QueryRow(`SELECT enabled, client_type, client_secret_hash, redirect_uris_json FROM oauth_clients WHERE id=?`, t.ClientID).Scan(&enabled, &clientType, &secretHash, &redirectURIsJSON); err != nil {
+		var redirectURIsJSON, allowedScopesJSON string
+		if err := tx.QueryRow(`SELECT enabled, client_type, client_secret_hash, redirect_uris_json, allowed_scopes_json FROM oauth_clients WHERE id=?`, t.ClientID).Scan(&enabled, &clientType, &secretHash, &redirectURIsJSON, &allowedScopesJSON); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrOAuthClientDisabled
 			}
@@ -3138,16 +3257,23 @@ func recordIssuedTokenTx(tx *sql.Tx, t *IssuedToken) error {
 		if !enabled {
 			return ErrOAuthClientDisabled
 		}
-		if clientType != t.ClientAuth.ClientType {
-			return ErrAppAccessDenied
-		}
-		if clientType == "confidential" {
-			if !secretHash.Valid || secretHash.String == "" || subtle.ConstantTimeCompare([]byte(secretHash.String), []byte(t.ClientAuth.ClientSecretHash)) != 1 {
+		if t.ClientAuth.Checked {
+			if clientType != t.ClientAuth.ClientType {
 				return ErrAppAccessDenied
 			}
+			if clientType == "confidential" {
+				if !secretHash.Valid || secretHash.String == "" || subtle.ConstantTimeCompare([]byte(secretHash.String), []byte(t.ClientAuth.ClientSecretHash)) != 1 {
+					return ErrAppAccessDenied
+				}
+			}
+			if t.ClientAuth.RedirectURI != "" && !oauthRedirectRegistered(redirectURIsJSON, t.ClientAuth.RedirectURI) {
+				return ErrInvalidRedirectURI
+			}
 		}
-		if t.ClientAuth.RedirectURI != "" && !oauthRedirectRegistered(redirectURIsJSON, t.ClientAuth.RedirectURI) {
-			return ErrInvalidRedirectURI
+		// An edit that removed a scope committed after the grant was read but before this
+		// write: the token must not carry it.
+		if t.ClientAuth.Scope != "" && !scopeAllowed(allowedScopesJSON, t.ClientAuth.Scope) {
+			return ErrScopeNotAllowed
 		}
 	}
 	var handoffGate string
