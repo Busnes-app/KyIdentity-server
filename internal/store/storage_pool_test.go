@@ -208,6 +208,58 @@ func TestStorageGrantZero(t *testing.T) {
 	}
 }
 
+// Reports after an outage can add up to more than the pool: an app that lost the answer
+// lowering its ceiling filled the earlier one, and another app has been given those bytes.
+// Each report is accepted and gets no headroom, and so does the next one, until usage is
+// back within the pool.
+func TestStorageReportsAfterAnOutage(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	org, apps := poolFixture(t, s, OrgLimits{MaxSeats: 1, StorageBytes: 16 * gib}) // each app's share is 1 GiB
+	seq := map[string]int64{}
+	next := func(app string, used int64) StorageResult {
+		t.Helper()
+		seq[app]++
+		r := report(t, s, app, StorageReport{OrgID: org.id, UsedBytes: used, Seq: seq[app], WantBytes: 2 * gib})[0]
+		if r.Result != "ok" || r.Seq != seq[app] {
+			t.Fatalf("%s: report %d of %d bytes: %+v", app, seq[app], used, r)
+		}
+		return r
+	}
+	if r := next("kydrive", 7*gib); r.CeilingBytes != 8*gib {
+		t.Fatalf("drive before the outage %+v", r.StorageGrant)
+	}
+	next("kypost", 7*gib)
+
+	// Drive's usage drops and its ceiling with it, but that answer is lost. Once the old
+	// ceiling is no longer reserved, KyPost fills what it freed.
+	if r := next("kydrive", 6*gib); r.CeilingBytes != 7*gib || !r.Shrunk {
+		t.Fatalf("drive's lost answer %+v", r.StorageGrant)
+	}
+	tenancyExec(t, s, `UPDATE org_storage SET fence_until=0 WHERE org_id='`+org.id+`' AND app_id='`+apps["kydrive"]+`'`)
+	next("kypost", 8*gib)
+	if r := next("kypost", 9*gib); r.CeilingBytes != 9*gib || r.OverSince != nil {
+		t.Fatalf("post fills the pool %+v", r.StorageGrant)
+	}
+
+	// The outage ends. Drive sends its waiting report again, then what it stores now.
+	if r := report(t, s, "kydrive", StorageReport{OrgID: org.id, UsedBytes: 6 * gib, Seq: seq["kydrive"], WantBytes: 2 * gib})[0]; r.Result != "ok" || r.CeilingBytes != 7*gib {
+		t.Fatalf("the waiting report again %+v", r)
+	}
+	for range 2 {
+		if r := next("kydrive", 8*gib); r.CeilingBytes != 8*gib || r.OverSince == nil || r.OrgUsedBytes != 17*gib {
+			t.Fatalf("drive over the pool %+v", r.StorageGrant)
+		}
+		if r := next("kypost", 9*gib); r.CeilingBytes != 9*gib || r.OverSince == nil || r.OrgUsedBytes != 17*gib {
+			t.Fatalf("post over the pool %+v", r.StorageGrant)
+		}
+	}
+	if r := next("kydrive", 5*gib); r.CeilingBytes <= 5*gib || r.OverSince != nil {
+		t.Fatalf("within the pool again %+v", r.StorageGrant)
+	}
+}
+
 // Another app's org, a deleted org, a staff org and a missing one answer the same.
 func TestStorageUnknownOrg(t *testing.T) {
 	t.Parallel()
