@@ -76,9 +76,12 @@ organisations (22 December 2026). The batch read takes each org's `org_apps` and
 Expiry discovery (`accessRepairSQL`) evaluates effective access once for all five
 branches and reads live, unexpired tokens from the partial index
 `idx_issued_tokens_live_pairs` (schema version 58, built concurrently). An expired token
-grants nothing, so leaving it out finds no fewer users, and the write still revokes every
-token of each user it finds. Provisioning discovery takes gains and losses in one join
-(`provisioningDriftSQL`). None of this changes what is found or when it is repaired.
+grants nothing (token checks and refresh need `expires_at` after now), and the write still
+revokes every token of each user it finds. The one difference: a user whose only leftover
+for a lost app is an expired, unrevoked token, such as an expired refresh family, is no
+longer found; the expired-token sweep deletes it. Provisioning discovery takes gains and
+losses in one join (`provisioningDriftSQL`). Nothing else changes in what is found or when
+it is repaired.
 See [operator metrics](../../RUNNING.md#postgresql-connection-budget) for
 pool, admission and writer-lock counters.
 
@@ -86,7 +89,8 @@ pool, admission and writer-lock counters.
 
 `TestPostgresStorageBatchMatchesOneOrgPath` checks the batch read against the one-org
 path, and `TestPostgresRepairDiscoveryMatchesReference` checks discovery against the
-queries it replaced. `KY_BACKGROUND_COST=1` runs `TestPostgresBackgroundPassCost`, which
+queries it replaced. `TestPostgresRepairDiscoveryEdges` covers that difference, a token
+that expires exactly now, and direct and group grants that end at different times. `KY_BACKGROUND_COST=1` runs `TestPostgresBackgroundPassCost`, which
 prints each query's shared buffers and median time at 1,000 organisations beside the one
 it replaced.
 `TestPostgresStorageBatchStatementBound` covers 100 and 500 real reports, including

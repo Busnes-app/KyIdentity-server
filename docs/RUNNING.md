@@ -479,6 +479,15 @@ shared app policy. An older replica also takes the install-wide lock, so a rolli
 preserves ordering but cannot remove all global contention until every replica is upgraded.
 Reads are unaffected. SQLite still allows one writer at a time.
 
+Connect directly or through session-mode PgBouncer, never a transaction pooler: schema
+migrations and the indexes built after them with `CREATE INDEX CONCURRENTLY` (schema
+versions 52 and 58) hold a session advisory lock and session settings on one connection.
+A release refuses to start on a schema newer than it knows ("database schema is version N
+but this binary knows only up to M"). During a rolling upgrade that adds a schema version,
+an old replica that restarts after the first new one has migrated therefore stays down, so
+keep enough upgraded replicas available before old ones are stopped or rescheduled. To
+roll back, restore the backup taken before the upgrade.
+
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.
 

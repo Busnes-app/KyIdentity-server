@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -159,6 +160,120 @@ func TestPostgresRepairDiscoveryMatchesReference(t *testing.T) {
 	if want := sorted(user(0, 1), user(1, 1), user(1, 2), user(3, 1), user(4, 2)); !slices.Equal(drift, want) {
 		t.Fatalf("provisioning discovery %v, want %v", drift, want)
 	}
+}
+
+// The edges of expiry discovery. Its one intended difference from the query it replaced:
+// a user whose only leftover for a lost app is an expired, unrevoked token is no longer
+// found. That token opens nothing (token checks and refresh need expires_at after now) and
+// the expired-token sweep deletes it.
+func TestPostgresRepairDiscoveryEdges(t *testing.T) {
+	t.Parallel()
+	matches := func(t *testing.T, s *Store, now time.Time) []string {
+		t.Helper()
+		access := discovered(t, s, accessRepairSQL, now)
+		if want := discovered(t, s, referenceAccessRepairSQL(" AND t.expires_at>?"), now); !slices.Equal(access, want) {
+			t.Fatalf("access discovery %v, reference %v", access, want)
+		}
+		return access
+	}
+
+	t.Run("an expired refresh family alone", func(t *testing.T) {
+		t.Parallel()
+		s, orgs := backgroundFixture(t, 2)
+		u := orgs[0] + "-u1"
+		now := time.Now().UTC()
+		tenancyExec(t, s,
+			`UPDATE users SET status='disabled' WHERE id='`+u+`'`,
+			`DELETE FROM issued_tokens WHERE user_id='`+u+`'`,
+			`DELETE FROM oidc_client_sessions WHERE user_id='`+u+`'`,
+			`INSERT INTO issued_tokens(jti,user_id,client_id,expires_at,session_id) VALUES('fam-expired','`+u+`','kydrive',now()-interval '5 minute','sess-`+u+`-kydrive')`,
+			`INSERT INTO refresh_families(jti,scope,auth_app_id,auth_revision,role_revision,idle_seconds)
+ SELECT 'fam-expired','openid',id,auth_revision,role_revision,3600 FROM app_registry WHERE client_id='kydrive'`,
+			`INSERT INTO refresh_tokens(token_hash,family_jti,expires_at,created_at) VALUES('rt-expired','fam-expired',now()-interval '5 minute',now()-interval '1 hour')`)
+		if access := matches(t, s, now); slices.Contains(access, u) {
+			t.Fatalf("access discovery %v finds a user whose only token has expired", access)
+		}
+		if old := discovered(t, s, referenceAccessRepairSQL("")); !slices.Contains(old, u) {
+			t.Fatalf("the query as it was finds %v, want %s too", old, u)
+		}
+		if revoked, err := s.IsTokenRevoked("fam-expired"); err != nil || !revoked {
+			t.Fatalf("expired family reads as live: revoked=%v err=%v", revoked, err)
+		}
+		if err := s.repairExpiries(now); err != nil {
+			t.Fatal(err)
+		}
+		var revokedAt sql.NullTime
+		if err := s.db.QueryRow(`SELECT revoked_at FROM issued_tokens WHERE jti='fam-expired'`).Scan(&revokedAt); err != nil || revokedAt.Valid {
+			t.Fatalf("the pass wrote the expired family: revoked_at=%v err=%v", revokedAt, err)
+		}
+		if err := s.DeleteExpiredIssuedTokens(); err != nil {
+			t.Fatal(err)
+		}
+		var left int
+		if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM issued_tokens WHERE jti='fam-expired')+(SELECT COUNT(*) FROM refresh_families WHERE jti='fam-expired')+(SELECT COUNT(*) FROM refresh_tokens WHERE family_jti='fam-expired')`).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("after the sweep %d rows of the family remain (%v)", left, err)
+		}
+	})
+
+	t.Run("a token that expires exactly now", func(t *testing.T) {
+		t.Parallel()
+		s, orgs := backgroundFixture(t, 2)
+		u := orgs[0] + "-u1"
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		tenancyExec(t, s,
+			`UPDATE users SET status='disabled' WHERE id='`+u+`'`,
+			`DELETE FROM issued_tokens WHERE user_id='`+u+`'`,
+			`DELETE FROM oidc_client_sessions WHERE user_id='`+u+`'`)
+		if _, err := s.db.Exec(`INSERT INTO issued_tokens(jti,user_id,client_id,expires_at) VALUES('at-now',?,'kydrive',?)`, u, now); err != nil {
+			t.Fatal(err)
+		}
+		if access := matches(t, s, now); slices.Contains(access, u) {
+			t.Fatalf("a token whose expiry equals now is found: %v", access)
+		}
+		if _, err := s.db.Exec(`UPDATE issued_tokens SET expires_at=? WHERE jti='at-now'`, now.Add(time.Microsecond)); err != nil {
+			t.Fatal(err)
+		}
+		if access := matches(t, s, now); !slices.Contains(access, u) {
+			t.Fatalf("a token one microsecond from expiry is not found: %v", access)
+		}
+	})
+
+	t.Run("direct and group grants that expire at different times", func(t *testing.T) {
+		t.Parallel()
+		s, orgs := backgroundFixture(t, 2)
+		org, u, other := orgs[0], orgs[0]+"-u1", orgs[0]+"-u2"
+		now := time.Now().UTC()
+		past, future := now.Add(-time.Hour).Unix(), now.Add(time.Hour).Unix()
+		tenancyExec(t, s,
+			// kydrive is assigned-only in this org; the other user holds nothing for it.
+			`UPDATE org_apps SET access_mode='assigned_only' WHERE org_id='`+org+`' AND app_id=(SELECT id FROM app_registry WHERE client_id='kydrive')`,
+			`DELETE FROM issued_tokens WHERE user_id='`+other+`' AND client_id='kydrive'`,
+			`DELETE FROM oidc_client_sessions WHERE user_id='`+other+`' AND client_id='kydrive'`,
+			`INSERT INTO directory_groups(org_id,id,name,created_at,updated_at) VALUES('`+org+`','grp','Drive',now(),now())`,
+			`INSERT INTO app_group_assignments(app_id,group_id) SELECT id,'grp' FROM app_registry WHERE client_id='kydrive'`,
+			`INSERT INTO app_user_assignments(app_id,user_id) SELECT id,'`+u+`' FROM app_registry WHERE client_id='kydrive'`,
+			`INSERT INTO group_memberships(org_id,group_id,user_id) VALUES('`+org+`','grp','`+u+`')`)
+		for _, c := range []struct {
+			name          string
+			direct, group int64
+			found         bool
+		}{
+			{"the direct grant ended, the group grant holds", past, future, false},
+			{"the group grant ended, the direct grant holds", future, past, false},
+			{"the direct grant ends first, both have ended", past - 60, past, true},
+			{"the group grant ends first, both have ended", past, past - 60, true},
+		} {
+			if _, err := s.db.Exec(`UPDATE app_user_assignments SET expires_at=? WHERE user_id=?`, c.direct, u); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE group_memberships SET expires_at=? WHERE user_id=?`, c.group, u); err != nil {
+				t.Fatal(err)
+			}
+			if access := matches(t, s, now); slices.Contains(access, u) != c.found {
+				t.Fatalf("%s: access discovery %v, want %s found=%v", c.name, access, u, c.found)
+			}
+		}
+	})
 }
 
 // TestPostgresBackgroundPassCost prints what each background query reads at about
