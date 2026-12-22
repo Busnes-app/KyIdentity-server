@@ -87,3 +87,52 @@ func BenchmarkPostgresQuietExpiryRepair(b *testing.B) {
 	}
 	b.ReportMetric(float64(*count)/float64(b.N), "writer-pool-statements/op")
 }
+
+// The pass ends with exactly one provisioning repair whatever happened before it: with
+// nothing due, and when a scan for due expiries fails.
+func TestExpiryPassAlwaysEndsWithTheProvisioningRepair(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]func(t *testing.T, s *Store) []string{
+		"nothing due": func(*testing.T, *Store) []string { return nil },
+		"ended accounts scan fails": func(t *testing.T, s *Store) []string {
+			// A due account whose row cannot be read fails the scan, not the repair.
+			u := createTestUser(t, s)
+			if s.postgres {
+				return []string{`ALTER TABLE users ALTER COLUMN display_name DROP NOT NULL`,
+					`UPDATE users SET display_name=NULL, ends_at=1 WHERE id='` + u.ID + `'`}
+			}
+			return []string{`UPDATE users SET created_at='not a time', ends_at=1 WHERE id='` + u.ID + `'`}
+		},
+		"memberships scan fails": func(*testing.T, *Store) []string {
+			return []string{`ALTER TABLE group_memberships RENAME COLUMN expires_at TO expires_later`}
+		},
+		"assignments scan fails": func(*testing.T, *Store) []string {
+			return []string{`ALTER TABLE app_user_assignments RENAME COLUMN expires_at TO expires_later`}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := provisioningFixture(t, s, "target")
+			u := createTestUser(t, s)
+			// Access granted behind the store's back: only the repair queues its create.
+			tenancyExec(t, s, `INSERT INTO app_user_assignments(app_id,user_id) VALUES('`+app+`','`+u.ID+`')`)
+			tenancyExec(t, s, broken(t, s)...)
+			if got := pendingFor(t, s, "target", u.ID); len(got) != 0 {
+				t.Fatal("queued before the pass", got)
+			}
+			before := s.ProvisioningRepairsForTest()
+			_, err := s.Platform().RunDueExpiries(time.Now().UTC())
+			if (err != nil) != (name != "nothing due") {
+				t.Fatalf("pass error = %v", err)
+			}
+			if n := s.ProvisioningRepairsForTest() - before; n != 1 {
+				t.Fatalf("pass ran %d provisioning repairs, want 1", n)
+			}
+			if got := pendingFor(t, s, "target", u.ID); len(got) != 1 || got[0].Type != "user.created" {
+				t.Fatalf("provisioning repair did not run: %+v", got)
+			}
+		})
+	}
+}

@@ -192,7 +192,7 @@ func (o *OrgStore) ListLogoutDeliveries(userID string, limit int) ([]LogoutDeliv
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT `+logoutDeliveryColumns+` FROM logout_deliveries d LEFT JOIN oauth_clients c ON c.id=d.client_id WHERE d.org_id=? AND d.user_id=? ORDER BY d.created_at DESC, d.id LIMIT ?`, o.org, userID, limit)
+	rows, err := s.rdb.Query(`SELECT `+logoutDeliveryColumns+` FROM logout_deliveries d LEFT JOIN oauth_clients c ON c.id=d.client_id WHERE d.org_id=? AND d.user_id=? ORDER BY d.created_at DESC, d.id LIMIT ?`, o.org, userID, limit)
 	if err != nil {
 		return nil, err
 	}
