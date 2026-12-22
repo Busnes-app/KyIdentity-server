@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// users.authority_version moves on with every change of rights read live per request, on
+// The authority version (user_authority) moves on with every change of rights read live per request, on
 // any writer (plain SQL here stands for an older replica), and nothing else moves it; a
 // session or second-factor step proven against an older value starts nothing.
 func TestAuthorityVersionFollowsEveryChangeOfRights(t *testing.T) {

@@ -16,7 +16,7 @@ type User struct {
 	// against an older one is refused (spec §4.6).
 	CredentialVersion int64 `json:"-"`
 	// AuthorityVersion moves on with every role, delegation and account-holder change
-	// (database triggers, migration 59); a sign-in proven against an older one starts nothing.
+	// (user_authority, raised by database triggers, migration 59); a sign-in proven against an older one starts nothing.
 	AuthorityVersion int64 `json:"-"`
 	// HasPassword: an OPAQUE record, or a legacy hash until the upgrade window closes.
 	HasPassword bool   `json:"-"`

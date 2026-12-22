@@ -110,7 +110,7 @@ func scimGroupPayload(groupID string) []byte {
 }
 
 const userColumns = `id, username, display_name, email, password_hash, role, status, pending, password_change_required, email_verified_at, source_connector_id, external_id, source_active, locally_disabled, ends_at, created_at, updated_at, org_id, mailbox_address,
- credential_version, authority_version, (password_hash<>'' OR EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id))`
+ credential_version, COALESCE((SELECT a.version FROM user_authority a WHERE a.user_id=users.id), 0), (password_hash<>'' OR EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id))`
 
 // scanUser reads a user row. An account past its end date reads as disabled, so every
 // decision that checks status honours the end date without a worker.
