@@ -985,3 +985,64 @@ func TestOfficeLapsePassAuditsARefusalOnce(t *testing.T) {
 		t.Fatalf("state = %s", got)
 	}
 }
+
+// A pass that fetches nothing still applies the stored list: here another replica stored a
+// list covering a range and its suspension never ran. The next pass suspends the range
+// without waiting for a source to go stale.
+func TestOfficeDenyRecheckRunsWithoutAFetch(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	var hits atomic.Int64
+	feeds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer feeds.Close()
+	f.srv.office.fetcher.AllowHTTP = true
+	f.srv.office.sources = officeFeedSources(feeds.URL)
+	p := []netip.Prefix{netip.MustParsePrefix("52.95.110.0/24"), netip.MustParsePrefix("81.2.69.64/26")}
+	if err := f.db.ReplaceOfficeDenySource(&officedeny.Fetched{Source: "aws", Prefixes: p, Digest: officedeny.Digest(p)}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.network(t, id); n.State == store.OfficeSuspended {
+		t.Fatalf("suspended before any pass: %+v", n)
+	}
+	if err := f.srv.office.refreshDeny(context.Background(), officeDenyRefreshAfter); err != nil {
+		t.Fatalf("pass with every source fresh: %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("a pass with every source fresh fetched %d feeds", hits.Load())
+	}
+	if n := f.network(t, id); n.State != store.OfficeSuspended || n.SuspendedReason != "denylisted" {
+		t.Fatalf("covered range after a pass = %+v", n)
+	}
+	// Later passes find nothing more to do and audit nothing twice.
+	if err := f.srv.office.refreshDeny(context.Background(), officeDenyRefreshAfter); err != nil {
+		t.Fatal(err)
+	}
+	if ev := staffAudit(t, f.db, f.customer, "system.office_network_denylisted"); len(ev) != 1 {
+		t.Fatalf("denylisted audits: %d", len(ev))
+	}
+}
+
+// A replica whose clock runs two days fast dates sign-in evidence by the database's clock.
+func TestOfficeSignInDayIsTheDatabases(t *testing.T) {
+	t.Parallel()
+	f := newOfficeHTTP(t)
+	id := f.request(t, "81.2.69.0/24")
+	f.srv.office.now = func() time.Time { return time.Now().UTC().Add(48 * time.Hour) }
+	f.signIn(t, f.members[0], officeInside, "totp")
+	db, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var day string
+	if err := db.QueryRow(`SELECT day FROM org_office_network_evidence WHERE network_id=? AND user_id=?`, id, f.members[0].ID).Scan(&day); err != nil {
+		t.Fatalf("evidence row: %v", err)
+	}
+	if today := time.Now().UTC().Format(time.DateOnly); day != today {
+		t.Fatalf("evidence day = %s, want the database's %s", day, today)
+	}
+}

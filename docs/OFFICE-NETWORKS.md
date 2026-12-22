@@ -92,17 +92,17 @@ starts. Start-up never waits for the network.
 | When | Rule |
 |---|---|
 | Any source has never been fetched (no stored copy) | Fail closed. Staff cannot declare, approve or unsuspend a range, and the holder cannot confirm one: `503 deny_list_unavailable` with `Retry-After`. The request starts a refresh and waits up to 15 s for it first. Each refusal is audited as `denied` with reason `deny_list_unavailable`. The check runs before any step-up grant is spent or any range is read. List and report show `"complete": false`. |
-| Declaring or verifying | Every source must be at most 24 h old. Otherwise a refresh starts and the request waits up to 15 s for it. If it is still stale: `503 deny_list_unavailable` with `Retry-After`, audited. |
+| Declaring or verifying | Every source must be at most 24 h old, and dated no more than 5 minutes after the reader's clock (`officedeny.FutureSkew`: a fetch time a replica with a fast clock wrote further ahead counts as stale and is fetched again). Otherwise a refresh starts and the request waits up to 15 s for it. If it is still stale: `503 deny_list_unavailable` with `Retry-After`, audited. |
 | Matching a verified range (next part) | Uses the last good list, whatever its age. A failed fetch never removes data. |
-| Each refresh | Re-checks every stored range. A range the list now covers becomes `suspended` (`denylisted`): `system.office_network_denylisted` is written, with the category, and the holder is mailed. |
+| Each refresh pass | Re-checks every stored range, whether or not the pass fetched anything, so a suspension that failed, or a list another replica stored, is applied on the next pass (`TestOfficeDenyRecheckRunsWithoutAFetch`). A range the list now covers becomes `suspended` (`denylisted`): `system.office_network_denylisted` is written, with the category, and the holder is mailed. |
 | A source older than 3 days | Writes `system.office_denylist_stale` once a day: the `office_denylist_stale` platform alert, mailed to every staff administrator. |
 
 Background work runs on every replica:
 
 - a 15 s poll reloads the list or the index when the stored digests, fetch times or the
   `office_networks_revision` setting change;
-- one refresh at start, then every 15 minutes, refetches sources that are missing or older
-  than 20 h, under the `office-denylist-refresh` lease. A source that fails keeps its last
+- one refresh at start, then every 15 minutes, refetches sources that are missing, older
+  than 20 h or dated more than 5 minutes ahead, under the `office-denylist-refresh` lease. A source that fails keeps its last
   good copy and age.
 
 A request that finds the list stale or incomplete starts at most one refresh per replica.
@@ -136,7 +136,7 @@ installs answer 404. Each refusal is audited in the selected org's trail, with a
 | Route | Who | Effect |
 |---|---|---|
 | `GET /api/admin/office-networks` | staff administrator (no step-up) | The org's ranges, evidence progress, budget, the switch, and the deny list's state (`fresh`, `complete`, `stale`). |
-| `POST /api/admin/office-networks` `{prefix,label,supportRef}` | a D14-eligible staff administrator | A pending range with a 14-day window: `staff.office_network_requested`. The holder is mailed to confirm it. |
+| `POST /api/admin/office-networks` `{prefix,label,supportRef}` | a D14-eligible staff administrator | A pending range with a 14-day window: `staff.office_network_requested`. `label` is at most 48 printable characters; empty means no label, and whitespace alone or at either end is refused (`label`). The holder is mailed to confirm it. |
 | `POST /api/admin/office-networks/{id}/approve` | a different D14-eligible staff administrator | `staff.office_network_approved`. The same administrator gets `409 second_approver_required`. |
 | `POST …/{id}/suspend` `{reason}` | staff administrator; also with the switch off | `staff.office_network_suspended`. The reason is a short code or ticket reference. |
 | `POST …/{id}/unsuspend` | staff administrator | The range goes back to pending with a fresh window, or to lapsed if it had been verified (it must be confirmed again). A range going back to pending gets the declaration's overlap check first: while suspended it is invisible to other orgs, so if another org has since declared an overlapping range that is pending or verified, the unsuspend is refused (`409 range_refused`, reason `unavailable`, audited `denied`, never naming the org) and the range stays suspended. |
@@ -210,7 +210,10 @@ own erasure, an administrator's deletion, the org's deletion) leaves none behind
 (`TestOfficeEvidenceLeavesWithTheUser`).
 
 A sign-in from inside a verified range sets its `last_seen_on`, at most once a day per
-replica.
+replica. The day of an evidence row and of `last_seen_on` is the database's UTC date, read in
+the session's transaction only when the sign-in matched a range, never the replica's
+(`TestOfficeSignInDayIsTheDatabases`). Deny-list fetch times still come from the replica that
+fetched, bounded by the 5-minute rule above.
 
 ## Lifecycle
 
@@ -267,7 +270,10 @@ How it is kept (`internal/store/office_service.go`):
   parse is read as no pauses, which can only lapse a range sooner.
 
 A whole-install restore puts verified ranges back to pending with a fresh window, and drops
-their evidence. Erasing an org deletes its ranges.
+their evidence. Erasing an org deletes its ranges. A replica on a version before the office
+tables erases without them during a rolling upgrade, so housekeeping on every replica also
+deletes the ranges (with their requests and evidence) of every org whose status is
+`deleted` (`DeleteErasedOrgOfficeNetworks`, `TestErasedOrgOfficeNetworksAreSwept`).
 
 ## Audit and addresses
 
@@ -293,6 +299,8 @@ the API fixture scans every table for the test clients' addresses.
   - `TestOfficeNoDenyListYetFailsClosed`
   - `TestOfficeDenyRefreshRechecksRanges`
   - `TestOfficeDenyRefreshRetriesAfterAFailedPeer`
+  - `TestOfficeDenyRecheckRunsWithoutAFetch`
+  - `TestOfficeSignInDayIsTheDatabases`
   - `TestOfficeStaffManagementOverHTTP`
   - `TestOfficeLapsePassExpires`
   - `TestOfficeLapsePassAuditsARefusalOnce`

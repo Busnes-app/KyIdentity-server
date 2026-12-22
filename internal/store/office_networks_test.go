@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"net/netip"
+	"slices"
 
 	"strings"
 	"testing"
@@ -827,5 +828,63 @@ func TestOfficeVerifyRefusalAuditedOncePerReason(t *testing.T) {
 	}
 	if got := rowCount(t, s, `SELECT count(*) FROM org_office_networks WHERE id=? AND verify_refused IS NULL`, n.ID); got != 1 {
 		t.Fatal("verification kept the refusal marker")
+	}
+}
+
+// An org erased by a replica from before the office tables (its deleteOrgTx list has no
+// org_office_networks) leaves its ranges and their requests behind; the housekeeping sweep
+// removes them and leaves live orgs' ranges alone. Not parallel: it swaps orgRowTables.
+func TestErasedOrgOfficeNetworksAreSwept(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	gone, kept := newOfficeFixture(t, s, "gone", 0), newOfficeFixture(t, s, "kept", 0)
+	goneNet, err := gone.request(t, "192.0.2.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptNet, err := kept.request(t, "198.51.100.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := orgRowTables
+	orgRowTables = slices.DeleteFunc(slices.Clone(current), func(table string) bool { return table == "org_office_networks" })
+	_, err = erase(t, s, "gone", gone.holder, "totp")
+	orgRowTables = current
+	if err != nil {
+		t.Fatalf("erase: %v", err)
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM orgs WHERE id='gone' AND status='deleted'`); n != 1 {
+		t.Fatalf("org not erased")
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM org_office_networks WHERE org_id='gone'`); n != 1 {
+		t.Fatalf("the old erasure left %d ranges, want the 1 this test models", n)
+	}
+	for range 2 {
+		if err := s.DeleteErasedOrgOfficeNetworks(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM org_office_networks WHERE org_id='gone'`); n != 0 {
+		t.Fatalf("%d ranges of the erased org left", n)
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM org_office_network_requests WHERE network_id=?`, goneNet.ID); n != 0 {
+		t.Fatalf("%d requests of the erased org left", n)
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM org_office_networks WHERE id=?`, keptNet.ID); n != 1 {
+		t.Fatal("the sweep removed a live org's range")
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM org_office_network_requests WHERE network_id=?`, keptNet.ID); n != 1 {
+		t.Fatal("the sweep removed a live org's request")
+	}
+}
+
+// An empty label is a range with no label (the column defaults to ”); whitespace alone is
+// not a label.
+func TestOfficeLabelEmptyAndBlank(t *testing.T) {
+	t.Parallel()
+	for label, ok := range map[string]bool{"": true, "HQ": true, "Head office": true, " ": false, "   ": false, "\t": false, " HQ": false} {
+		if got := ValidOfficeLabel(label); got != ok {
+			t.Errorf("ValidOfficeLabel(%q) = %v, want %v", label, got, ok)
+		}
 	}
 }

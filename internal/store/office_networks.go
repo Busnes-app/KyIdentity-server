@@ -249,6 +249,15 @@ func migrateOfficeNetworksPostgres(tx *sql.Tx) error {
 	return err
 }
 
+// DeleteErasedOrgOfficeNetworks deletes the office ranges of erased orgs; their evidence
+// and requests cascade. deleteOrgTx already empties them: this removes what an erasure by a
+// replica that predates the office tables left behind during a rolling upgrade. It is one
+// idempotent statement, run by housekeeping on every replica.
+func (s *Store) DeleteErasedOrgOfficeNetworks() error {
+	_, err := s.atomicDB().Exec(`DELETE FROM org_office_networks WHERE org_id IN (SELECT id FROM orgs WHERE status='deleted')`)
+	return err
+}
+
 // officeDay is the evidence and last_seen_on granularity: a UTC calendar day.
 func officeDay(t time.Time) string { return t.UTC().Format(time.DateOnly) }
 
