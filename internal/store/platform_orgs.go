@@ -613,6 +613,9 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 				return nil, err
 			}
 		}
+		if _, err := endRaisedAuthorityTx(tx, now); err != nil {
+			return nil, err
+		}
 		old, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=? AND NOT pending AND status='active'`, id, o.AccountHolderUserID))
 		if err != nil {
 			return nil, err

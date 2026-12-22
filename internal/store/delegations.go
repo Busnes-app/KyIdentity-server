@@ -117,6 +117,9 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 		if err := revokeUserAccessTx(tx, userID, now); err != nil {
 			return err
 		}
+		if _, err := endRaisedAuthorityTx(tx, now); err != nil {
+			return err
+		}
 		// Delegates are out of other delegates' reach; a link issued before must not
 		// hand one over.
 		if d.Helpdesk || d.Auditor || len(apps) > 0 {

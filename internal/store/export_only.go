@@ -38,10 +38,11 @@ func exportOnlySQL(u, o string) string {
 }
 
 // sessionOrgSQL: session s may still be granted access through its org. Its user's org is
-// active, or the session is export-only and still allowed one.
+// active, or the session is export-only and still allowed one; and the user's rights are
+// those the session was opened under (sessionAuthoritySQL).
 func sessionOrgSQL(s string) string {
 	return `EXISTS(SELECT 1 FROM users ou JOIN orgs oo ON oo.id=ou.org_id WHERE ou.id=` + s + `.user_id AND ou.org_id=oo.id
- AND (oo.status='active' OR ` + s + `.export_only AND ` + exportOnlySQL("ou", "oo") + `))`
+ AND (oo.status='active' OR ` + s + `.export_only AND ` + exportOnlySQL("ou", "oo") + `)) AND ` + sessionAuthoritySQL(s)
 }
 
 // exportOnlyNowSQL: session s is export-only now. The stored flag holds only while its

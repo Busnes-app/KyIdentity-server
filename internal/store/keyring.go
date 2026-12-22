@@ -150,7 +150,7 @@ var calendarAdminSQL = `u.role='admin' AND ` + orgEnrollmentEnabled + activeKeyr
  AND s.factor_authenticated_at IS NOT NULL AND s.factor_method IN ('totp','push','webauthn')
  AND EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry app ON app.id=e.app_id
  JOIN oauth_clients c ON c.id=app.client_id JOIN app_roles r ON r.app_id=app.id
- WHERE e.user_id=u.id AND c.id='kycalendar' AND c.enabled AND r.name='kycalendar.admin'
+ WHERE e.user_id=u.id AND ` + calendarAdminRole.sql("c.id", "r.name") + ` AND c.enabled
  AND (` + appRoleHeldBy("u.id") + `))`
 
 var browserKeyringFrom = keyringAccountFrom + ` AND (u.role='user' OR (` + calendarAdminSQL + `))`

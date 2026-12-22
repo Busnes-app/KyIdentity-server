@@ -306,19 +306,29 @@ func applyGroupMembershipTx(tx *sql.Tx, org, groupID, userID string, member bool
 	return groupName, username, nil
 }
 
-// mappedRoleApps lists the apps with a role mapped to the group.
-func mappedRoleApps(tx *sql.Tx, groupID string) ([]AppRecord, error) {
+// mappedApp is an app with the names of its roles mapped to one group.
+type mappedApp struct {
+	AppRecord
+	roles []string
+}
+
+// mappedRoleApps lists the apps with a role mapped to the group, and those roles.
+func mappedRoleApps(tx *sql.Tx, groupID string) ([]mappedApp, error) {
 	ids, err := scanStrings(tx.Query(`SELECT DISTINCT r.app_id FROM app_role_group_assignments a JOIN app_roles r ON r.id=a.role_id WHERE a.group_id=?`, groupID))
 	if err != nil {
 		return nil, err
 	}
-	apps := make([]AppRecord, 0, len(ids))
+	apps := make([]mappedApp, 0, len(ids))
 	for _, id := range ids {
 		app, err := scanAppRecord(tx.QueryRow(appRecordSelect+appRecordFrom+` WHERE a.id=?`, id))
 		if err != nil {
 			return nil, err
 		}
-		apps = append(apps, app)
+		roles, err := scanStrings(tx.Query(`SELECT r.name FROM app_role_group_assignments a JOIN app_roles r ON r.id=a.role_id WHERE a.group_id=? AND r.app_id=?`, groupID, id))
+		if err != nil {
+			return nil, err
+		}
+		apps = append(apps, mappedApp{app, roles})
 	}
 	return apps, nil
 }
@@ -333,13 +343,13 @@ func groupRoleChangeTx(tx *sql.Tx, groupID string, users []string) error {
 	return roleChangeForAppsTx(tx, apps, users)
 }
 
-func roleChangeForAppsTx(tx *sql.Tx, apps []AppRecord, users []string) error {
+func roleChangeForAppsTx(tx *sql.Tx, apps []mappedApp, users []string) error {
 	if len(users) == 0 {
 		return nil
 	}
 	now := time.Now().UTC()
 	for _, app := range apps {
-		if err := roleChangeTx(tx, app, users, now); err != nil {
+		if err := roleChangeTx(tx, app.AppRecord, app.roles, users, now); err != nil {
 			return err
 		}
 	}

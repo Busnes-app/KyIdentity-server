@@ -219,8 +219,9 @@ type MFAToken struct {
 	// ProvenCredential (CredentialStamp), when set, stores the token only while the account
 	// is active and still has the credential the sign-in proved. Not persisted.
 	ProvenCredential string `json:"-"`
-	// ProvenAuthority (AuthorityStamp), when set, stores the token only while the account's
-	// rights are those the password step read. Not persisted.
+	// ProvenAuthority (AuthorityStamp) is the account's authority as the sign-in's first step
+	// (the OPAQUE start) read it. Set, the token is stored only while the account still has
+	// it, and kept (proven_authority) so the second factor's session is held to it too.
 	ProvenAuthority        string     `json:"-"`
 	InteractionHash        string     `json:"-"`
 	PrimaryAuthenticatedAt *time.Time `json:"-"`
@@ -421,4 +422,6 @@ type WebAuthnChallenge struct {
 	ExpiresAt time.Time  `json:"expiresAt"`
 	UsedAt    *time.Time `json:"usedAt,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
+	// Authority is the AuthorityStamp a sign-in challenge was issued with ("" for none).
+	Authority string `json:"-"`
 }

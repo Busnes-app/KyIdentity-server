@@ -117,7 +117,23 @@ func SetAccountHolderForTest(s *Store, org OrgID, userID string) error {
 	if !testing.Testing() {
 		panic("store: SetAccountHolderForTest outside a test binary")
 	}
-	_, err := s.db.Exec(`UPDATE orgs SET account_holder_user_id=?,revision=`+nextOrgRevisionSQL+` WHERE id=?`, userID, org.id)
+	if _, err := s.db.Exec(`UPDATE orgs SET account_holder_user_id=?,revision=`+nextOrgRevisionSQL+` WHERE id=?`, userID, org.id); err != nil {
+		return err
+	}
+	// A fixture: the account holds the org as if from before its sessions. A real change of
+	// holder ends them (PatchOrg).
+	return carryAuthorityForTest(s)
+}
+
+// carryAuthorityForTest lets every live session keep its account's current authority, as
+// if a fixture's change of rights (plain SQL) predated the session, and marks it ended.
+func carryAuthorityForTest(s *Store) error {
+	if _, err := s.db.Exec(`INSERT INTO session_authority(session_id, version)
+ SELECT s.id, a.version FROM sessions s JOIN user_authority a ON a.user_id=s.user_id WHERE TRUE
+ ON CONFLICT(session_id) DO UPDATE SET version=excluded.version`); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE user_authority SET ended=version`)
 	return err
 }
 

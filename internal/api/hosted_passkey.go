@@ -95,7 +95,7 @@ func (h *WebAuthnHandler) beginHostedPasskeyLogin(w http.ResponseWriter, r *http
 	}
 	var challenge string
 	if u != nil {
-		challenge, err = h.issueChallenge(u.ID, hostedAuthentication)
+		challenge, err = h.issueSignInChallenge(u.ID, hostedAuthentication, store.AuthorityStamp(u.AuthorityVersion))
 	} else {
 		// An unknown address receives the same options, with no usable challenge.
 		var raw []byte
@@ -128,7 +128,13 @@ func (h *WebAuthnHandler) finishHostedPasskeyLogin(w http.ResponseWriter, r *htt
 		writeAPIError(w, http.StatusUnauthorized, "invalid_credential", "")
 		return
 	}
-	if !h.spendHostedChallenge(w, challenge, hostedAuthentication, u.ID) {
+	spent, authority, err := h.store.ConsumeSignInChallenge(challenge, hostedAuthentication, u.ID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if !spent {
+		writeAPIError(w, http.StatusUnauthorized, "invalid_credential", "")
 		return
 	}
 	cred, err := h.store.GetWebAuthnCredential(u.ID, req.CredentialID)
@@ -153,6 +159,11 @@ func (h *WebAuthnHandler) finishHostedPasskeyLogin(w http.ResponseWriter, r *htt
 	})
 	if err != nil || !assertion.UserVerified() {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_credential", "")
+		return
+	}
+	// Proven, but for the rights the account had when the challenge was issued.
+	if authorityMoved(authority, u) {
+		writeSignInAgain(w)
 		return
 	}
 	now := time.Now().UTC()

@@ -308,6 +308,11 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	h.releasePasswordAttempt(r, user.ID)
+	if authorityMoved(proof.Authority, user) {
+		h.audit.Observe("auth.login", user.ID, "", user.ID, "user", ip, "", "failure", map[string]any{"reason": "account_changed"})
+		writeSignInAgain(w)
+		return
+	}
 	if refusal(user, false) == "user_pending" {
 		if h.passwordAlone(w, r, user) {
 			h.resumeGuided(w, r, user)

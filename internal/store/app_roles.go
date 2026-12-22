@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -174,18 +175,69 @@ func (o *OrgStore) ListAppRoles(appID string) ([]AppRole, error) {
 	return out, tx.Commit()
 }
 
+// identityAppRole is an app role KyIdentity itself evaluates: holding it gives a right
+// inside KyIdentity, not only in its app.
+type identityAppRole struct{ client, name string }
+
+// calendarAdminRole opens the browser keyring to hosted Calendar's dedicated
+// administrators (calendarAdminSQL).
+var calendarAdminRole = identityAppRole{client: "kycalendar", name: "kycalendar.admin"}
+
+// identityAppRoles is every app role KyIdentity evaluates. For an administrator, a change
+// in who holds one is a change of rights (roleChangeTx). No other query in this package
+// compares an app role's name (TestOnlyListedAppRolesAreEvaluatedByName).
+var identityAppRoles = []identityAppRole{calendarAdminRole}
+
+// sql is "this role of this client" over the given client ID and role name columns.
+func (r identityAppRole) sql(client, name string) string {
+	return client + `='` + r.client + `' AND ` + name + `='` + r.name + `'`
+}
+
+// changesIdentityRole reports whether a change to these roles of the client's app changes
+// who holds a role KyIdentity evaluates.
+func changesIdentityRole(client string, roles []string) bool {
+	for _, r := range identityAppRoles {
+		if r.client == client && slices.Contains(roles, r.name) {
+			return true
+		}
+	}
+	return false
+}
+
 // roleChangeTx is the follow-up to any role or mapping change: bump the app's role
 // revision (which blocks exchange of every code issued before it), revoke the affected
 // users' live tokens and pending codes for the app's client, and push their new desired
-// state to the app's provisioning connection.
-func roleChangeTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) error {
+// state to the app's provisioning connection. roles names the roles whose holders changed
+// (nil: none, only the claim shape); for an identity app role (identityAppRoles) the
+// administrators among users lose all access, as with a change of their KyIdentity role.
+func roleChangeTx(tx *sql.Tx, app AppRecord, roles, users []string, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE app_registry SET role_revision=role_revision+1,revision=revision+1 WHERE id=?`, app.ID); err != nil {
 		return err
 	}
+	if changesIdentityRole(app.ClientID, roles) {
+		for _, uid := range users {
+			res, err := tx.Exec(raiseAuthoritySQL(`id=? AND role='admin'`), uid)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n == 0 {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if err := revokeUserAccessTx(tx, uid, now); err != nil {
+				return err
+			}
+		}
+		if _, err := endRaisedAuthorityTx(tx, now); err != nil {
+			return err
+		}
+	}
 	for _, uid := range users {
 		// The app's sessions end with its tokens (back-channel logout included), whether
-		// the role came directly, through a group or lapsed; the KyIdentity session stays,
-		// since an app role grants nothing in KyIdentity itself.
+		// the role came directly, through a group or lapsed. The KyIdentity session stays,
+		// unless the role is one KyIdentity evaluates itself (above).
 		if app.ClientID != "" {
 			if err := endUserClientTx(tx, uid, app.ClientID, now); err != nil {
 				return err
@@ -276,7 +328,7 @@ func appRoleShapeChangeTx(tx *sql.Tx, app AppRecord, boundary int, now time.Time
 	if err != nil {
 		return err
 	}
-	return roleChangeTx(tx, app, users, now)
+	return roleChangeTx(tx, app, nil, users, now)
 }
 
 // roleHoldersTx lists every user who holds the role directly or through a group.
@@ -303,7 +355,7 @@ func (s *Store) DeleteAppRole(appID, roleID string, audit *AuditEvent) error {
 			}
 			return err
 		}
-		if err := roleChangeTx(tx, app, holders, now); err != nil {
+		if err := roleChangeTx(tx, app, []string{name}, holders, now); err != nil {
 			return err
 		}
 		// Re-send empty app roles when the final definition is removed.
@@ -363,7 +415,7 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 			}
 		}
 		if changed, _ := res.RowsAffected(); changed > 0 {
-			if err := roleChangeTx(tx, app, affected, now); err != nil {
+			if err := roleChangeTx(tx, app, []string{roleLabel}, affected, now); err != nil {
 				return err
 			}
 		}

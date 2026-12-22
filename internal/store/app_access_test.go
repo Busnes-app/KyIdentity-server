@@ -43,6 +43,9 @@ func TestAppAccessUnionAndRevocation(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE users SET role='admin' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := carryAuthorityForTest(s); err != nil { // an administrator from before the session
+		t.Fatal(err)
+	}
 	if allowed, _ := s.ClientAccessAllowed(u.ID, "client"); allowed {
 		t.Fatal("admin bypassed assignment")
 	}
