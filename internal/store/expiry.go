@@ -109,9 +109,10 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 
 	// Accounts past their end date are disabled and offboarded. The last administrator
 	// is kept and the refusal audited; the invariant outranks the schedule.
+	// A scan that fails is reported and its step skipped; the repair at the end still runs.
 	ended, err := scanUsers(s.rdb.Query(`SELECT `+userColumns+` FROM users WHERE ends_at IS NOT NULL AND ends_at<=? AND status='active'`, unix))
 	if err != nil {
-		return run, err
+		errs = append(errs, err)
 	}
 	for _, due := range ended {
 		var endedNow bool
@@ -160,7 +161,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 	// scheduled the instant already spent step-up; no live session is needed now.
 	members, err := scanIDPairs(s.rdb.Query(`SELECT group_id,user_id FROM group_memberships WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
 	if err != nil {
-		return run, errors.Join(append(errs, err)...)
+		errs = append(errs, err)
 	}
 	for _, m := range members {
 		var expired bool
@@ -199,7 +200,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 
 	assignments, err := scanIDPairs(s.rdb.Query(`SELECT app_id,user_id FROM app_user_assignments WHERE expires_at IS NOT NULL AND expires_at<=?`, unix))
 	if err != nil {
-		return run, errors.Join(append(errs, err)...)
+		errs = append(errs, err)
 	}
 	for _, d := range assignments {
 		var expired bool
@@ -228,6 +229,7 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 
 	// Repair work isn't limited to the rows this pass removed. The views may have
 	// denied access even when a previous follow-up failed before it could revoke.
+	s.provisioningRepairs.Add(1)
 	if s.postgres {
 		if err := s.repairExpiries(now); err != nil {
 			fail("access.expiry_reconcile_failed", "", "directory", err)

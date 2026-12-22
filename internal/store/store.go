@@ -32,6 +32,8 @@ type Store struct {
 	limits     atomic.Pointer[SessionLimits]
 	limitsSeed atomic.Pointer[SessionLimits]
 	limitsAt   atomic.Int64
+	// provisioningRepairs counts provisioning repair passes (ProvisioningRepairsForTest).
+	provisioningRepairs atomic.Int64
 	// postgres is set on the shared Postgres backend (NewPostgres); migrationKey is its
 	// schema migration advisory lock and onlineIndexKey is its separate advisory lock for
 	// non-transactional CONCURRENTLY index builds.

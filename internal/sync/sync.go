@@ -808,6 +808,26 @@ func (e *Engine) alertWorker(ctx context.Context) {
 	}
 }
 
+// reconcileTick is the minute's housekeeping. RunDueExpiries always ends with the
+// provisioning repair, even when one of its steps fails, and each erasure reconciles in
+// its own transaction, so the tick runs no second provisioning pass.
+func (e *Engine) reconcileTick(ctx context.Context) {
+	if _, err := e.store.Platform().RunDueExpiries(time.Now().UTC()); err != nil && ctx.Err() == nil {
+		log.Printf("expiry follow-up failed: %v", err)
+	}
+	if e.multiTenant {
+		if _, err := e.store.Platform().FinishDueErasures(); err != nil && ctx.Err() == nil {
+			log.Printf("erasure follow-up failed: %v", err)
+		}
+	}
+	if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {
+		log.Printf("reconciliation scheduling failed: %v", err)
+	}
+	if _, err := e.store.ExpireADPasswords(time.Now().UTC()); err != nil && ctx.Err() == nil {
+		log.Printf("directory password expiry failed: %v", err)
+	}
+}
+
 func (e *Engine) StartWorker(ctx context.Context) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
@@ -835,22 +855,7 @@ func (e *Engine) StartWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-reconcile.C:
-			if _, err := e.store.Platform().RunDueExpiries(time.Now().UTC()); err != nil && ctx.Err() == nil {
-				log.Printf("expiry follow-up failed: %v", err)
-			}
-			if e.multiTenant {
-				if _, err := e.store.Platform().FinishDueErasures(); err != nil && ctx.Err() == nil {
-					log.Printf("erasure follow-up failed: %v", err)
-				}
-			}
-			// RunDueExpiries ends with the provisioning repair and each erasure reconciles in
-			// its own transaction, so the tick runs no second provisioning pass.
-			if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {
-				log.Printf("reconciliation scheduling failed: %v", err)
-			}
-			if _, err := e.store.ExpireADPasswords(time.Now().UTC()); err != nil && ctx.Err() == nil {
-				log.Printf("directory password expiry failed: %v", err)
-			}
+			e.reconcileTick(ctx)
 		case <-ticker.C:
 			if err := e.DispatchPendingEvents(ctx); err != nil && ctx.Err() == nil {
 				// Delivery failures are recorded per event; this is the local persistence
