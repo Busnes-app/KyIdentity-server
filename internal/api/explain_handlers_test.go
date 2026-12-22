@@ -28,10 +28,10 @@ func TestExplanationsFollowViewerPermissions(t *testing.T) {
 	appA, _, _ := db.ListAppRecords("app-a", 1, 0)
 	appB, _, _ := db.ListAppRecords("app-b", 1, 0)
 	ownerB := newUser(t, db, "user")
-	ownerBCookie := newSession(t, db, ownerB, exp)
 	if err := db.DefaultOrg().SetDelegations(ownerB.ID, store.Delegations{AppOwner: []string{appB[0].ID}}, nil); err != nil {
 		t.Fatal(err)
 	}
+	ownerBCookie := newSession(t, db, ownerB, exp)
 	if err := db.DefaultOrg().CreateGroup(&store.Group{ID: "secret", Name: "Secret Project"}, nil); err != nil {
 		t.Fatal(err)
 	}

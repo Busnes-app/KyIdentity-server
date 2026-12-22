@@ -80,7 +80,9 @@ guidance, not by the software. See [Known limitations](../SECURITY.md#known-limi
   targets are refused unless explicitly allowed. A wrong-length key is a startup error, never a
   weaker key. A full rate-limit table refuses new buckets rather than evicting old ones.
 - **Complete mediation.** Permissions are never cached in the session; every request recomputes
-  them, so a demotion or disable takes effect on the next request.
+  them, so a demotion or disable takes effect on the next request. A gain of rights does too,
+  and any change of role or delegated permissions also ends the account's existing sessions,
+  so the new rights need a new sign-in.
 - **Economy of mechanism.** Go’s standard library and established FLOSS libraries
   implement HTTP, JWT signing, TOTP and AES-GCM ([ARCHITECTURE.md](ARCHITECTURE.md)).
 - **Separation of privilege.** Multi-factor sign-in, step-up for destructive admin actions, and

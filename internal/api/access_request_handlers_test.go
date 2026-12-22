@@ -21,7 +21,6 @@ func TestAccessRequestsEndToEnd(t *testing.T) {
 	requester := newUser(t, db, "user")
 	userCookie := newSession(t, db, requester, exp)
 	owner := newUser(t, db, "user")
-	ownerCookie := newSession(t, db, owner, exp)
 	for _, id := range []string{"open-app", "private-app"} {
 		if err := db.CreateOAuthClient(&store.OAuthClient{ID: id, ClientName: id, ClientType: "public", RedirectURIsJSON: `["https://a/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
 			t.Fatal(err)
@@ -32,6 +31,7 @@ func TestAccessRequestsEndToEnd(t *testing.T) {
 	if err := db.DefaultOrg().SetDelegations(owner.ID, store.Delegations{AppOwner: []string{open[0].ID}}, nil); err != nil {
 		t.Fatal(err)
 	}
+	ownerCookie := newSession(t, db, owner, exp)
 	// Only a global administrator opens an app to requests; the owner cannot.
 	if res := adminRequest(t, srv, "PUT", "/api/admin/app-registry/"+open[0].ID+"/requestable", ownerCookie, `{"requestable":true,"revision":1}`); res.Code != http.StatusForbidden {
 		t.Fatalf("owner opened the app: %d", res.Code)
@@ -84,10 +84,10 @@ func TestAccessRequestsEndToEnd(t *testing.T) {
 	}
 	// A second owner of a different app is refused by the store's recheck.
 	other := newUser(t, db, "user")
-	otherCookie := newSession(t, db, other, exp)
 	if err := db.DefaultOrg().SetDelegations(other.ID, store.Delegations{AppOwner: []string{private[0].ID}}, nil); err != nil {
 		t.Fatal(err)
 	}
+	otherCookie := newSession(t, db, other, exp)
 	if res := adminRequest(t, srv, "POST", approve, otherCookie, `{}`); res.Code != http.StatusForbidden {
 		t.Fatalf("other owner approved: %d %s", res.Code, res.Body.String())
 	}

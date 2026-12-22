@@ -50,10 +50,10 @@ func TestAlertInboxAndAcknowledgement(t *testing.T) {
 	exp := time.Now().UTC().Add(time.Hour)
 	admin := newSession(t, db, newUser(t, db, "admin"), exp)
 	auditor := newUser(t, db, "user")
-	auditorCookie := newSession(t, db, auditor, exp)
 	if err := db.DefaultOrg().SetDelegations(auditor.ID, store.Delegations{Auditor: true}, nil); err != nil {
 		t.Fatal(err)
 	}
+	auditorCookie := newSession(t, db, auditor, exp)
 	target := newUser(t, db, "user")
 	// A role change through the API carries roleChanged; an unchanged role does not.
 	if res := adminRequest(t, srv, "PUT", "/api/admin/users/"+target.ID, admin, `{"role":"admin"}`); res.Code != http.StatusOK {
@@ -133,10 +133,10 @@ func TestAlertSettings(t *testing.T) {
 	adminUser := newUser(t, db, "admin")
 	admin := newSession(t, db, adminUser, exp)
 	auditor := newUser(t, db, "user")
-	auditorCookie := newSession(t, db, auditor, exp)
 	if err := db.DefaultOrg().SetDelegations(auditor.ID, store.Delegations{Auditor: true}, nil); err != nil {
 		t.Fatal(err)
 	}
+	auditorCookie := newSession(t, db, auditor, exp)
 	plain := newUser(t, db, "user")
 	res := adminRequest(t, srv, "GET", "/api/admin/alerts/settings", auditorCookie, "")
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"loginFailureThreshold":10`) {

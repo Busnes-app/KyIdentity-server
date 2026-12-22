@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 )
@@ -73,6 +74,10 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 		if !exists {
 			return ErrUserMissing
 		}
+		before, err := delegationSetTx(tx, userID)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM admin_delegations WHERE user_id=?`, userID); err != nil {
 			return err
 		}
@@ -102,6 +107,18 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 		if err := invalidateUserEnrollmentTx(tx, userID); err != nil {
 			return err
 		}
+		// Permissions are read live on every request, so a changed set ends the account's
+		// sessions, tokens and links, as a role change does: a session opened before a
+		// grant must not carry it.
+		after, err := delegationSetTx(tx, userID)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(before, after) {
+			if err := revokeUserAccessTx(tx, userID, now); err != nil {
+				return err
+			}
+		}
 		// Delegates are out of other delegates' reach; a link issued before must not
 		// hand one over.
 		if d.Helpdesk || d.Auditor || len(apps) > 0 {
@@ -111,6 +128,11 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 		}
 		return appRegistryAudit(audit, map[string]any{"user": userID, "helpdesk": d.Helpdesk, "auditor": d.Auditor, "appOwner": apps})
 	})
+}
+
+// delegationSetTx is a user's delegations as sorted "kind:app" entries.
+func delegationSetTx(tx *sql.Tx, userID string) ([]string, error) {
+	return scanStrings(tx.Query(`SELECT kind||':'||COALESCE(app_id,'') FROM admin_delegations WHERE user_id=? ORDER BY 1`, userID))
 }
 
 // ListAppRecordsOwnedBy pages the app records the user owns through a delegation.

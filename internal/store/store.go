@@ -1117,13 +1117,6 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 			return nil, err
 		}
 	}
-	if oldRole != "admin" && u.Role == "admin" {
-		// A link a delegate issued while the account was ordinary must not hand them an
-		// administrator: delegates never act on administrators.
-		if err := expireAccountTokensTx(tx, now, `user_id=?`, u.ID); err != nil {
-			return nil, err
-		}
-	}
 	if oldEmail != u.Email && !sameAccountRecipient(oldEmail, u.Email) {
 		// A new address is unproven, and a link mailed to the old one must not act on it.
 		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL, email_verified_source='' WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
@@ -1142,7 +1135,13 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 		if err := offboardUserTx(tx, stored, false, now); err != nil {
 			return nil, err
 		}
-	case revokeAccess:
+	case revokeAccess || oldRole != stored.Role:
+		// Any role change ends the account's sessions, tokens and links, as a revocation
+		// does, so no caller can forget it. The role is read live on every request, so a
+		// session opened as an ordinary user would otherwise carry administrator rights
+		// (and a demoted administrator's signed ID tokens keep "role":"admin"). Ending the
+		// links also covers one a delegate issued while the account was ordinary:
+		// delegates never act on administrators.
 		if err := revokeUserAccessTx(tx, u.ID, now); err != nil {
 			return nil, err
 		}
