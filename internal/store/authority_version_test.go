@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -148,6 +149,97 @@ func TestOlderReplicaPromotionRefusesEarlierSessionsAtOnce(t *testing.T) {
 	}
 	if !sessionLive(t, s, "after") {
 		t.Fatal("a session opened after the promotion is refused")
+	}
+}
+
+// An older replica moves the account holder without ending anything (plain SQL stands for
+// its write). Every write or read admitted by an access token alone refuses the new holder's
+// earlier token at once, without waiting for the tick; the next sign-in's token is admitted.
+func TestEarlierTokensAreRefusedAfterAnOlderReplicasHolderChange(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	const org, next = "moves", "moves-next"
+	erasureOrg(t, s, org, map[string]string{"next": "active"})
+	for _, client := range []string{"portal", "kydrive"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: client, ClientName: client, ClientType: "confidential",
+			RedirectURIsJSON: `["https://` + client + `.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		tenancyExec(t, s, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='`+client+`'`,
+			`INSERT INTO org_apps(org_id,app_id,enabled) SELECT '`+org+`',id,TRUE FROM app_registry WHERE client_id='`+client+`' ON CONFLICT DO NOTHING`)
+	}
+	if err := s.SetMFAMethod(&MFAMethod{ID: "m-next", UserID: next, MethodType: "totp", EncryptedSecret: "enc"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE users SET email_verified_at=? WHERE id=?`, time.Now().UTC(), next); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(id string) {
+		t.Helper()
+		at := time.Now().UTC().Add(-time.Second)
+		if err := s.CreateSession(&Session{ID: id, UserID: next, SessionTokenHash: id, ExpiresAt: at.Add(time.Hour),
+			AuthenticationEvidence: AuthenticationEvidence{PrimaryAuthenticatedAt: &at, FactorAuthenticatedAt: &at, FactorMethod: "totp"}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range []string{"portal", "kydrive"} {
+			if err := s.RecordIssuedToken(&IssuedToken{JTI: id + client, UserID: next, ClientID: client, SessionID: id, ExpiresAt: at.Add(15 * time.Minute)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	p, o := s.Platform(), s.Org(OrgID{org})
+	checks := []struct {
+		name    string
+		run     func(session string) error
+		refused error
+	}{
+		{"member write", func(id string) error {
+			return s.inTx(func(tx *sql.Tx) error {
+				return p.CheckHolderToken(tx, time.Now().UTC(), org, next, "portal", id+"portal")
+			})
+		}, ErrHolderToken},
+		{"termination", func(id string) error {
+			return s.inTx(func(tx *sql.Tx) error {
+				return p.CheckHolderStepUp(tx, time.Now().UTC(), org, next, "portal", id+"portal")
+			})
+		}, ErrHolderToken},
+		{"org blocks grant", func(id string) error {
+			_, err := p.IssueOrgBlocksGrant(t.Context(), org, next, "portal", id+"portal", PlatformCaller{},
+				func(string, string, time.Time) (string, error) { return "grant", nil })
+			return err
+		}, ErrHolderToken},
+		{"keyring read", func(id string) error {
+			_, err := o.KeyringAppKeyForToken(next, "kydrive", id+"kydrive")
+			if errors.Is(err, sql.ErrNoRows) { // admitted; no key was ever stored
+				return nil
+			}
+			return err
+		}, ErrKeyringDenied},
+		{"seen heads", func(id string) error {
+			_, err := o.SeenHeadsRead(SeenCaller{UserID: next, Client: "kydrive", JTI: id + "kydrive"}, 0, 0, time.Now().UTC())
+			return err
+		}, ErrSeenHeadsDenied},
+	}
+	signIn("before")
+	for _, c := range checks[3:] { // the first three need the holder
+		if err := c.run("before"); err != nil {
+			t.Fatalf("%s before the change: %v", c.name, err)
+		}
+	}
+	tenancyExec(t, s, `UPDATE orgs SET account_holder_user_id='`+next+`' WHERE id='`+org+`'`)
+	signIn("after")
+	for _, c := range checks {
+		if err := c.run("before"); !errors.Is(err, c.refused) {
+			t.Errorf("%s with the earlier token: %v, want %v", c.name, err, c.refused)
+		}
+		if err := c.run("after"); err != nil {
+			t.Errorf("%s with a token from the next sign-in: %v", c.name, err)
+		}
+	}
+	var revoked bool
+	if err := s.db.QueryRow(`SELECT revoked_at IS NOT NULL FROM issued_tokens WHERE jti='beforeportal'`).Scan(&revoked); err != nil || revoked {
+		t.Fatalf("the earlier token was revoked before the tick (%v), so this test proves nothing", err)
 	}
 }
 
