@@ -539,7 +539,8 @@ next poll from it. An error changes nothing.
 
 Each customer organisation has one storage pool shared by every app (tenancy design, "Org
 storage pool"). Each app reports the bytes it stores per organisation and gets a headroom
-grant: a ceiling it may fill until the grant expires. Same authentication, rate limit and
+grant: a ceiling it may fill until the grant expires, or during an outage under *When KyIdentity
+cannot be reached*. Same authentication, rate limit and
 `no-store`; `404 {"error":"not_found"}` in a single-tenant install. The app is the calling
 client, never a body field.
 
@@ -590,9 +591,9 @@ A report that lowered the ceiling (see Safe shrink) answers, until the old grant
   whose ceiling reaches the reserved one ends the reservation. Other apps get the bytes
   only on a report after it ends.
 - The grant expires `ttl_seconds` after the app **sent** the request, by the app's clock.
-  Take that time before the request leaves, never when the answer arrives, and never keep
-  a grant past it. Time the grant with a monotonic clock, or with the same clock the
-  writes are checked against (the app's database clock, or one host's). The 60 s in Safe
+  Take that time before the request leaves, never when the answer arrives. A grant is kept
+  past it only when KyIdentity cannot be reached (below). Time the grant with a monotonic
+  clock, or with the same clock the writes are checked against (the app's database clock, or one host's). The 60 s in Safe
   shrink covers only bounded clock skew. A fixed offset between the app and KyIdentity
   cancels out, because each side checks its own clock. But if the clock that checks a write
   runs more than 60 s behind the clock that stamped the grant (two app replicas, or a
@@ -602,7 +603,8 @@ A report that lowered the ceiling (see Safe shrink) answers, until the old grant
   no client timestamp. The clients checked against this rule are listed under "Grant
   timing by client" below.
   Allow a write that adds `n` bytes only when committed usage plus `n` is at most
-  `ceiling_bytes` and the grant has not expired, checked inside the write's own transaction.
+  `ceiling_bytes` and the grant has not expired (or the outage rule below holds), checked
+  inside the write's own transaction.
   Writes that add nothing are always allowed. Report about every 60 s for each organisation
   whose usage changed, at once when half the grant is used, and at least once per
   `ttl_seconds` for every grant held (`want_bytes: 0` releases it).
@@ -611,12 +613,44 @@ A report that lowered the ceiling (see Safe shrink) answers, until the old grant
   two byte figures. Reports themselves are not audited. Nothing is ever deleted: over the
   pool, refuse new stored content and keep reads, deletes and exports working.
 
+#### When KyIdentity cannot be reached
+
+Owner decision, 22 Dec 2026, for every app: writes that grow storage go on for 24 hours, up to
+the last ceiling KyIdentity gave.
+
+- **How long.** 24 hours from the time the app sent the last report that was answered, by the
+  app's database clock. Not from the grant's expiry. After that such writes answer `503` with
+  `Retry-After` until a report is answered. Reads, deletes and writes that add nothing always work.
+- **How much.** The last `ceiling_bytes`, checked as above. A report that waits for its answer
+  does not lower it.
+- **An outage** is a report without an answer about the organisation: a connection error, a
+  timeout, a `5xx`, a `429`, or `401 invalid_client`. That `401` is about the app's own
+  credentials, so the app logs it as an error for its operator. An app that cannot tell why its
+  grant was not renewed (its worker stopped) may treat that as an outage too.
+- **An answer is not an outage.** The latest one counts at once and for the whole outage that
+  follows: a lower ceiling, a grant of `0`, `over_since`, `unknown_org`. After `stale` the grant
+  ends at its expiry. A suspended, disabled or deleted organisation the app knows about stays
+  stopped.
+- **`ttl_seconds` stays 900.** It says when to renew, and when KyIdentity may release a lowered
+  ceiling (Safe shrink).
+- **What it can cost.** KyIdentity keeps an app's last ceiling reserved until that app's next
+  report, expired or not, so an outage alone never takes usage past the pool. Two cases can: the
+  last answer before the outage lowered the ceiling and was lost, so its bytes were released
+  while the app still used them; or the pool was made smaller during the outage. Usage then
+  passes the pool by at most the headroom that was unused under the earlier ceiling, which is never
+  more than the organisation's cap on all grants.
+- **Afterwards.** Resend the waiting report with the same `seq` and bytes, then report current
+  usage with the next `seq`. A report above the pool is `ok`: it is applied, the grant is `0`
+  (`ceiling_bytes` equals `used_bytes`), and `over_since` is set until usage is back within the
+  pool. It is never refused, so there is nothing to retry.
+
 #### Grant timing by client
 
 Checked on 18 Dec 2026 against each default branch at the commit shown (lines refer to that
 commit). In every client, the time the grant starts from is taken before the request is
 sent, and the stored expiry is checked on each write. None times a grant from the answer's
-arrival, and none uses a grant past `ttl_seconds`.
+arrival, and at those commits none used a grant past `ttl_seconds`; the outage rule above is
+newer.
 
 | Client | Send time taken before the request | Expiry = send time + TTL | Clock |
 |---|---|---|---|
