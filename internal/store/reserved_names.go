@@ -212,6 +212,11 @@ func (s *Store) checkNamesTx(tx *sql.Tx, org, target string, actor *AuditEvent, 
 		}
 		// A sign-in email on a bound custom domain is mail its org controls (design section 5).
 		if claim.Field == nameLogin {
+			if inUse, err := mailboxInUseTx(tx, claim.Value, target); err != nil {
+				return errors.Join(ErrNamePolicy, err)
+			} else if inUse {
+				return ErrEmailInUse
+			}
 			if hosted, err := customHostedTx(tx, claim.Value); err != nil {
 				return errors.Join(ErrNamePolicy, err)
 			} else if hosted {

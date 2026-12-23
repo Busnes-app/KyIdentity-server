@@ -97,8 +97,10 @@ func TestCustomDomainHostedAddresses(t *testing.T) {
 	if !errors.Is(err, ErrEmailInUse) {
 		t.Fatalf("sign-in email on a bound domain: %v", err)
 	}
-	if ok, err := f.s.Platform().EmailAvailable("bob@acme.com"); err != nil || ok {
-		t.Fatalf("preflight: %v %v", ok, err)
+	for _, a := range []string{"bob@acme.com", "bob+tag@acme.com"} {
+		if ok, err := f.s.Platform().EmailAvailable(a); err != nil || ok {
+			t.Fatalf("preflight of %s: %v %v", a, ok, err)
+		}
 	}
 	// Removal keeps the address out of reset and sign-in: whoever held the binding hosted it.
 	if err := f.s.RemoveOrgDomain(context.Background(), a, ah.ID, d.ID, nil); err != nil {

@@ -240,6 +240,112 @@ func TestRetiredAddressesNeedTheirKey(t *testing.T) {
 	}
 }
 
+// Two servers with different keys both record their first address: the first one's key
+// stands, and the other records nothing.
+func TestFirstRetirementsUnderTwoKeys(t *testing.T) {
+	t.Parallel()
+	s := retiredFixture(t)
+	setMailbox(t, s, "away", "away-kid", "away@example.com")
+	other := replicasOf(t, s, 2)[1]
+	other.sealKey = bytes.Repeat([]byte{8}, 32)
+	tx, err := s.Org(OrgID{"home"}).beginCustomerWrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := s.retireAddressTx(tx, "kid@example.com", "", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() { second <- other.Org(OrgID{"away"}).DeleteUserWithSyncEvents("away-kid", nil) }()
+	select {
+	case err := <-second:
+		t.Fatalf("the second did not wait: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; !errors.Is(err, errRetiredAddressKey) {
+		t.Fatalf("under another key: %v", err)
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM retired_mailbox_addresses`); n != 1 {
+		t.Errorf("%d entries, want the first one's", n)
+	}
+	if ok, err := s.Platform().EmailAvailable("kid@example.com"); ok || err != nil {
+		t.Errorf("the first one's address: available %v %v", ok, err)
+	}
+}
+
+// An address whose mail reaches somebody's mailbox is in use, tag or not. Its own account
+// may use it, and outside the suite domains every address stands for itself.
+func TestTaggedAddressIsInUseWithItsMailbox(t *testing.T) {
+	t.Parallel()
+	s := retiredFixture(t)
+	signIn := func(id, email string) error {
+		org, _, _ := strings.Cut(id, "-")
+		return s.inTx(func(tx *sql.Tx) error {
+			_, err := s.updateUserTx(tx, org, id, nil, func(_ *sql.Tx, u *User) (bool, error) { u.Email = email; return false, nil })
+			return err
+		})
+	}
+	wantAddress(t, s, "kid@example.com", false) // an activated account's mailbox
+	wantAddress(t, s, "new@example.com", false) // a pending one's
+	wantAddress(t, s, "kidd@example.com", true)
+	if err := signIn("home-kid", "kid+me@example.com"); err != nil {
+		t.Errorf("the mailbox's own account: %v", err)
+	}
+	// The other way round: a tagged sign-in email holds the mailbox it is delivered to.
+	if err := signIn("away-kid", "solo_x+tag@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for address, free := range map[string]bool{"solo_x@example.com": false, "solo_x+other@example.com": false, "solo-x@example.com": true} {
+		if got, err := s.Platform().EmailAvailable(address); err != nil || got != free {
+			t.Errorf("%s available = %v (%v), want %v", address, got, err, free)
+		}
+	}
+	if _, _, err := s.Org(OrgID{"home"}).SetMailboxAddress("home-new", "solo_x@example.com", true, nil); !errors.Is(err, ErrMailboxAddressTaken) {
+		t.Errorf("mailbox under another account's sign-in email: %v", err)
+	}
+	setMailbox(t, s, "away", "away-kid", "solo_x@example.com")
+	// Outside, name@ and name+tag@ are two people's.
+	if err := signIn("away-kid", "name@gmail.com"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Platform().EmailAvailable("name+tag@gmail.com"); !ok || err != nil {
+		t.Errorf("outside address with a tag: available %v %v", ok, err)
+	}
+	if err := s.inTx(func(tx *sql.Tx) error {
+		_, err := s.addPendingMemberTx(tx, "home", "name+tag@gmail.com", "N", "", time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		_, err = s.addPendingMemberTx(tx, "home", "own+tag@example.com", "O", "own@example.com", time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Errorf("new members: %v", err)
+	}
+}
+
+// Of a mailbox and a tagged sign-in email for it, claimed at once by two orgs, one wins.
+func TestMailboxAndTaggedClaimRace(t *testing.T) {
+	t.Parallel()
+	s := retiredFixture(t)
+	for i := range 12 {
+		mailbox, tagged := fmt.Sprintf("both%d@example.com", i), fmt.Sprintf("both%d+t@example.com", i)
+		var wg sync.WaitGroup
+		var mail, login error
+		wg.Go(func() { _, _, mail = s.Org(OrgID{"away"}).SetMailboxAddress("away-kid", mailbox, true, nil) })
+		wg.Go(func() {
+			login = s.Org(OrgID{"home"}).CreateUserWithSyncEvents(&User{ID: uuid.NewString(), Username: fmt.Sprint("both", i), DisplayName: "B", Email: tagged, Role: "user", Status: "active"}, nil)
+		})
+		wg.Wait()
+		if !(mail == nil && errors.Is(login, ErrEmailInUse) || login == nil && errors.Is(mail, ErrMailboxAddressTaken)) {
+			t.Fatalf("round %d: mailbox claim %v, sign-in claim %v", i, mail, login)
+		}
+	}
+}
+
 // A self-hosted install assigns no mailbox addresses, so nothing changes there, key or not.
 func TestSelfHostedInstallRetiresNoAddress(t *testing.T) {
 	t.Parallel()

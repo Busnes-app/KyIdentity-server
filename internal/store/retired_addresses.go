@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -35,15 +34,10 @@ CREATE INDEX IF NOT EXISTS idx_retired_mailbox_addresses_user ON retired_mailbox
 // SetSealKey sets the master key for a command that does not run SealPushAuth.
 func (s *Store) SetSealKey(key []byte) { s.sealKey = key }
 
-// retiredAddressHash is the entry address has or would have, "" when no mailbox can have
-// it. A plus tag is not part of the mailbox (KyPost reads it as routing).
+// retiredAddressHash is the entry address has or would have, "" when no mailbox can have it.
 func (s *Store) retiredAddressHash(tx *sql.Tx, address string, record bool) (string, error) {
-	if at := strings.LastIndexByte(address, '@'); at > 0 {
-		local, _, _ := strings.Cut(address[:at], "+")
-		address = local + address[at:]
-	}
-	address, err := NormalizeMailboxAddress(address)
-	if err != nil {
+	address = deliveryMailbox(address)
+	if address == "" {
 		return "", nil
 	}
 	if len(s.sealKey) != 32 {
@@ -59,8 +53,17 @@ func (s *Store) retiredAddressHash(tx *sql.Tx, address string, record bool) (str
 	}
 	switch {
 	case have == "" && !entries && record:
-		if err := setSetting(tx, retiredAddressKeySetting, want); err != nil {
+		// Two first retirements can both find no proof. The first one's stands; the other
+		// waits for it here, then compares.
+		if _, err := tx.Exec(`INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO NOTHING`, retiredAddressKeySetting, want); err != nil {
 			return "", err
+		}
+		have, err := getSetting(tx, retiredAddressKeySetting)
+		if err != nil {
+			return "", err
+		}
+		if have != want {
+			return "", errRetiredAddressKey
 		}
 	case have == "" && !entries:
 	case have != want:

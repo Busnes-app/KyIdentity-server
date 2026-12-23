@@ -188,8 +188,8 @@ func (p *PlatformStore) CheckHolderStepUp(tx *sql.Tx, now time.Time, org, user, 
 }
 
 // EmailAvailable reports whether CreateOrg could take email as holder_email: no account's
-// sign-in email, username or mailbox address is it, in any org (D5), and no account left
-// it behind. A pending account holds its address. Not an address is an InputError.
+// sign-in email, username or mailbox address is it, in any org (D5), its mail would reach
+// nobody's mailbox, and no account left it behind. A pending account holds its address. Not an address is an InputError.
 func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if !validMemberEmail(email) {
@@ -216,9 +216,13 @@ func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	inUse, err := mailboxInUseTx(tx, email, "")
+	if err != nil {
+		return false, err
+	}
 	var taken bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
-	return !taken && !retired && !hosted && len(matches) == 0, err
+	return !taken && !inUse && !retired && !hosted && len(matches) == 0, err
 }
 
 // AddMember creates a pending member with its activation link. An existing member of this

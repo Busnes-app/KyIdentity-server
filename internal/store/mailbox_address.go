@@ -94,6 +94,46 @@ func NormalizeMailboxAddress(raw string) (string, error) {
 	return strings.ToLower(local) + "@" + domain, nil
 }
 
+// deliveryMailbox is the mailbox KyPost would deliver address to, "" when no mailbox can
+// have it. A plus tag is not part of it (KyPost reads it as routing).
+func deliveryMailbox(address string) string {
+	if at := strings.LastIndexByte(address, '@'); at > 0 {
+		local, _, _ := strings.Cut(address[:at], "+")
+		address = local + address[at:]
+	}
+	mailbox, err := NormalizeMailboxAddress(address)
+	if err != nil {
+		return ""
+	}
+	return mailbox
+}
+
+// mailboxInUseTx reports whether another account than userID has address's mailbox, or
+// signs in with an address delivered to it. Only on a suite mail domain: anywhere else
+// each address stands for itself. A claim asks after addressRetiredTx, under its lock.
+func mailboxInUseTx(tx *sql.Tx, address, userID string) (bool, error) {
+	mailbox := deliveryMailbox(address)
+	if mailbox == "" {
+		return false, nil
+	}
+	domains, err := suiteEmailDomains(settingsTx{tx})
+	if err != nil || !slices.Contains(domains, mailboxDomain(mailbox)) {
+		return false, err
+	}
+	// The patterns only narrow the search: a domain may be stored in another spelling, and
+	// '_' matches any character.
+	local, _, _ := strings.Cut(mailbox, "@")
+	plain, tagged := local+"@%", local+"+%"
+	others, err := scanStrings(tx.Query(`SELECT mailbox_address FROM users WHERE mailbox_address=? AND id<>?
+ UNION ALL SELECT CAST(email AS TEXT) FROM users WHERE (email LIKE ? OR email LIKE ?) AND id<>?
+ UNION ALL SELECT CAST(username AS TEXT) FROM users WHERE (username LIKE ? OR username LIKE ?) AND id<>?`,
+		mailbox, userID, plain, tagged, userID, plain, tagged, userID))
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(others, func(a string) bool { return deliveryMailbox(a) == mailbox }), nil
+}
+
 // sameMailboxAddress admits only suite mailbox grammar, then compares recipients
 // without folding local-part case. Allocation cannot prove a different recipient.
 func sameMailboxAddress(a, b string) bool {
@@ -159,6 +199,11 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 	}
 	if err := s.checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
 		return nil, false, err
+	}
+	if inUse, err := mailboxInUseTx(tx, addr, userID); err != nil {
+		return nil, false, err
+	} else if inUse {
+		return nil, false, ErrMailboxAddressTaken
 	}
 	now := rowTime()
 	verified := u.EmailVerifiedAt
