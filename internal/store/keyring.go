@@ -157,13 +157,16 @@ var calendarAdminSQL = `u.role='admin' AND ` + orgEnrollmentEnabled + activeKeyr
 
 var browserKeyringFrom = keyringAccountFrom + ` AND (u.role='user' OR (` + calendarAdminSQL + `))`
 var browserKeyringWriter = browserKeyringFrom + keyringBinding + activeKeyringSession
-var browserKeyringReader = browserKeyringFrom + keyringBinding + ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+var browserKeyringReader = browserKeyringFrom + keyringBinding + readingKeyringSession
 
-// Calendar excludes hosted export sessions. Other apps keep their member-only
-// read policy, including delivery of an existing key to an export session.
+// readingKeyringSession also admits a member's export-only session: it reads keys that
+// exist and writes nothing. A dedicated Calendar admin never has one (calendarAdminSQL).
+var readingKeyringSession = ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
+
+// Only Calendar's key is open to its dedicated admins (browserKeyringFrom).
 func keyringAppScope(client string) string {
 	if client == "kycalendar" {
-		return ` AND (NOT ` + orgEnrollmentEnabled + ` OR NOT s.export_only)`
+		return ""
 	}
 	return ` AND u.role='user'`
 }
