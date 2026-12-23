@@ -115,7 +115,81 @@ func TestSignInEmailRoutesKeepMailsAddress(t *testing.T) {
 	if code, body := patch(email); code != http.StatusOK {
 		t.Errorf("upstream after that: %d %s", code, body)
 	}
-	if code, body := patch(strings.Replace(email, "moved", "left", 1) + `,{"op":"replace","path":"active","value":false}`); code != http.StatusOK {
-		t.Errorf("upstream offboarding: %d %s", code, body)
+	// An offboarding goes through, also when the upstream sends it again, and the answer has the
+	// email Mail has. Enabled again, the person still has it, and only then is the change refused.
+	left := strings.Replace(email, "moved", "left", 1)
+	off, on := `,{"op":"replace","path":"active","value":false}`, `{"op":"replace","path":"active","value":true}`
+	stands := func(what string, code int, body string, active bool) {
+		t.Helper()
+		u, err := db.DefaultOrg().GetUserByID(upstream)
+		if code != http.StatusOK || err != nil || u.Email != "moved@new.test" || (u.Status == "active") != active || !strings.Contains(body, "moved@new.test") || strings.Contains(body, "left@new.test") {
+			t.Errorf("%s: %d %s, stored %+v %v", what, code, body, u, err)
+		}
 	}
+	for _, what := range []string{"upstream offboarding", "the same again"} {
+		code, body := patch(left + off)
+		stands(what, code, body, false)
+	}
+	code, body := patch(on)
+	stands("enabled again", code, body, true)
+	if code, body := patch(left); code != http.StatusConflict {
+		t.Errorf("upstream, enabled again: %d %s", code, body)
+	}
+	if code, body := edit(local.ID, `{"email":"left@new.test","status":"disabled"}`); code != http.StatusOK || !strings.Contains(body, "local@new.test") || strings.Contains(body, "left@new.test") || !strings.Contains(body, `"status":"disabled"`) {
+		t.Errorf("administrator's offboarding: %d %s", code, body)
+	}
+}
+
+// The confirmation speaks of Mail, so it changes an upstream directory's email only for an
+// account Mail has, and the audit log mentions it only for a change it allowed.
+func TestMailConfirmationCountsOnlyWithMail(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	cookie := newSession(t, db, newOrgUser(t, db, db.DefaultOrg().ID(), "admin"), time.Now().UTC().Add(time.Hour))
+	_, token := connectorWithToken(t, srv, db, cookie, "write")
+	made := scimCall(t, srv, token, "POST", "/scim/v2/Users", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"upstream","externalId":"ext-1","active":true,"emails":[{"value":"upstream@old.test","primary":true}]}`)
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", made.Code, made.Body)
+	}
+	upstream := scimUser(t, made.Body.Bytes())["id"].(string)
+	execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+upstream+`'`)
+	local := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
+	edit := func(id, body string, want int, wantBody string) {
+		t.Helper()
+		if res := adminRequest(t, srv, "PUT", "/api/admin/users/"+id, cookie, body); res.Code != want || !strings.Contains(res.Body.String(), wantBody) {
+			t.Errorf("%s: %d %s", body, res.Code, res.Body)
+		}
+	}
+	noted := func(want int) {
+		t.Helper()
+		rows, _, err := db.DefaultOrg().ListAuditEvents(100, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range rows {
+			if strings.Contains(e.DetailsJSON, "mailAddressConfirmed") {
+				n++
+				if !strings.Contains(e.DetailsJSON, `"userId"`) {
+					t.Errorf("the other details are gone: %s", e.DetailsJSON)
+				}
+			}
+		}
+		if n != want {
+			t.Errorf("%d audit entries mention the confirmation, want %d", n, want)
+		}
+	}
+	edit(upstream, `{"email":"moved@new.test","mailAddressConfirmed":true}`, http.StatusBadRequest, "source_owned")
+	edit(local.ID, `{"email":"local@new.test","mailAddressConfirmed":true}`, http.StatusOK, "local@new.test")
+	noted(0)
+	execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','kypost','https://mail.test/cb','x','active')`)
+	execRaw(t, srv, `UPDATE app_registry SET access_mode='all_active_users' WHERE system_id='mail'`)
+	if err := db.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	edit(local.ID, `{"displayName":"New name","email":"local@new.test","mailAddressConfirmed":true}`, http.StatusOK, "New name")
+	noted(0)
+	edit(upstream, `{"email":"moved@new.test","mailAddressConfirmed":true}`, http.StatusOK, "moved@new.test")
+	noted(1)
 }

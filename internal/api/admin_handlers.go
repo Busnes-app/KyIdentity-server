@@ -294,8 +294,6 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			"demoted":       demoted,
 			"roleChanged":   user.Role != wasRole,
 			"accessRevoked": revokeAccess,
-			// The administrator confirmed an email change that Mail may not follow.
-			"mailAddressConfirmed": req.MailAddressConfirmed,
 		})
 		updated.Row.DetailsJSON = string(details)
 		return revokeAccess, nil
@@ -306,7 +304,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"user_not_found"}`, http.StatusNotFound)
 		case errors.Is(err, errCustomerCredentialsProtected):
 			writeCustomerCredentialsProtected(w)
-		case errors.Is(err, errSourceOwned):
+		case errors.Is(err, errSourceOwned), errors.Is(err, store.ErrMailDoesNotUseEmail):
 			http.Error(w, `{"error":"source_owned","error_description":"Name and email of this account are managed by its SCIM connector"}`, http.StatusBadRequest)
 		case errors.Is(err, store.ErrMailAddressInUse):
 			writeAPIError(w, http.StatusConflict, "mail_address_in_use", "Nothing was changed. This person already uses Mail. If Mail hosts their mailbox at this email address, it can't move it to another one yet: they would get no mail and could not open it.")

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -20,6 +21,9 @@ var (
 	ErrMailAddressMoved = errors.New("Mail already uses an address of this account")
 	// ErrMailAddressNotPrevious refuses putting back an address the account never had.
 	ErrMailAddressNotPrevious = errors.New("the account did not have this address before")
+	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's email when
+	// Mail has no record of the account: the email then stays the upstream's.
+	ErrMailDoesNotUseEmail = errors.New("the email is the upstream directory's and Mail does not use it")
 )
 
 // mailHasUserTx reports whether Mail was ever told of the account: the connector keeps its
@@ -35,7 +39,11 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 //
 // Since schema version 63 every address an account leaves is kept as a hash, so addr must be
 // one of theirs. A change from before that left only its audit row, with the domains. Then
-// staff are taken at their word, because the address Mail has may be the one without a hash.
+// staff are taken at their word, because the address Mail has may be the one without a hash:
+// Mail has A, staff changed A to B before version 63, and B to C after it. Mail still needs A,
+// but only B has a hash. Always asking for a hash would refuse A and accept B, and keep out the
+// very person this is for.
+//
 // The audit log keeps 180 days (auditRetention in cmd/kyidentity): once that row is gone, only
 // the addresses with a hash can be put back, and without any the change is refused.
 func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack bool) error {
@@ -73,15 +81,46 @@ func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack
 
 // checkMailEmailTx refuses changing the sign-in email of a single-tenant account Mail has. An
 // administrator may confirm the change (User.MailAddressConfirmed): this server cannot tell
-// whether Mail hosts the mailbox or only reads one elsewhere. Taking the account's access
-// away is never held up.
-func checkMailEmailTx(tx *sql.Tx, org string, current, next *User) error {
-	if org != DefaultOrgID || next.MailAddressConfirmed || current.Email == "" || strings.EqualFold(current.Email, next.Email) ||
-		current.Status == "active" && next.Status == "disabled" {
+// whether Mail hosts the mailbox or only reads one elsewhere. The confirmation also passes for
+// an email an upstream directory owns, but only here, where it means something.
+//
+// Taking the account's access away is never held up: the email then stays as it is, or the
+// person would be locked out of Mail once the account is enabled again. An upstream sends the
+// whole account each time, so for a disabled one it is not refused either.
+func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *User) error {
+	if org != DefaultOrgID || strings.EqualFold(current.Email, next.Email) {
 		return nil
 	}
-	if has, err := mailHasUserTx(tx, org, current.ID); err != nil || !has {
+	upstream := current.SourceConnectorID != ""
+	has, err := mailHasUserTx(tx, org, current.ID)
+	switch {
+	case err != nil:
 		return err
+	case next.MailAddressConfirmed && has:
+		return addAuditDetail(audit, "mailAddressConfirmed")
+	case next.MailAddressConfirmed && upstream:
+		return ErrMailDoesNotUseEmail
+	case !has || current.Email == "":
+		return nil
+	case next.Status == "disabled" && (current.Status == "active" || upstream):
+		next.Email = current.Email
+		return addAuditDetail(audit, "emailKept")
 	}
 	return ErrMailAddressInUse
+}
+
+// addAuditDetail sets one flag beside the details the caller wrote.
+func addAuditDetail(audit *AuditEvent, flag string) error {
+	if audit == nil {
+		return nil
+	}
+	details := map[string]any{}
+	if audit.DetailsJSON != "" {
+		if err := json.Unmarshal([]byte(audit.DetailsJSON), &details); err != nil {
+			return err
+		}
+	}
+	details[flag] = true
+	setAuditDetails(audit, details)
+	return nil
 }

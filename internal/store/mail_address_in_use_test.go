@@ -28,6 +28,7 @@ func TestMailboxAddressStaysWhileMailHasIt(t *testing.T) {
 		"access lost":   `UPDATE sync_resource_state SET active=FALSE,offboarded_at=CURRENT_TIMESTAMP`,
 		"not delivered": `UPDATE sync_resource_state SET provisioned=FALSE`,
 		"connector off": `UPDATE paired_systems SET status='disabled'`,
+		"set long ago":  before63,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -151,7 +152,7 @@ func TestPutBackNeedsTheirOwnAddress(t *testing.T) {
 }
 
 // In a single-tenant install Mail makes the mailbox at the sign-in email. Its change needs an
-// administrator's word, and never holds up an offboarding.
+// administrator's word. An offboarding always goes through and leaves the email as it is.
 func TestSignInEmailStaysWhileMailHasIt(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -177,21 +178,52 @@ func TestSignInEmailStaysWhileMailHasIt(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(u *User){
-		"another name":        func(u *User) { u.DisplayName = "New" },
-		"the same, uppercase": func(u *User) { u.Email = strings.ToUpper(u.Email) },
-		"confirmed":           func(u *User) { u.Email, u.MailAddressConfirmed = "new@new.test", true },
-		"offboarding":         func(u *User) { u.Email, u.Status = "gone@new.test", "disabled" },
+		"another name":          func(u *User) { u.DisplayName = "New" },
+		"the same, uppercase":   func(u *User) { u.Email = strings.ToUpper(u.Email) },
+		"confirmed":             func(u *User) { u.Email, u.MailAddressConfirmed = "new@new.test", true },
+		"offboarding":           func(u *User) { u.Email, u.Status = "gone@new.test", "disabled" },
+		"offboarding, no email": func(u *User) { u.Email, u.Status = "", "disabled" },
+		"offboarding, confirmed": func(u *User) {
+			u.Email, u.Status, u.MailAddressConfirmed = "off@new.test", "disabled", true
+		},
 	} {
 		p := createTestUser(t, s)
 		if err := s.ReconcileProvisioning(); err != nil {
 			t.Fatal(err)
 		}
-		if err := edit(p, change); err != nil {
-			t.Errorf("%s: %v", name, err)
+		want := *p
+		change(&want)
+		detail := ""
+		switch {
+		case want.MailAddressConfirmed:
+			detail = `{"mailAddressConfirmed":true}`
+		case want.Status == "disabled":
+			want.Email, detail = p.Email, `{"emailKept":true}`
+		}
+		audit := moveAudit(p)
+		got, err := o.EditUser(p.ID, audit, func(u *User) (bool, error) { change(u); return false, nil })
+		if err != nil || got.Email != want.Email || got.Status != want.Status || audit.DetailsJSON != detail {
+			t.Errorf("%s: %+v %v, audit %s", name, got, err, audit.DetailsJSON)
 		}
 	}
 	if got, err := o.GetUserByID(u.ID); err != nil || got.Email != u.Email {
 		t.Fatalf("email %q %v after the refusals", got.Email, err)
+	}
+	// An account without an email has no mailbox to lose.
+	none := createTestUser(t, s)
+	tenancyExec(t, s, `UPDATE users SET email='' WHERE id='`+none.ID+`'`)
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit(none, email("first@new.test")); err != nil {
+		t.Fatalf("the first email: %v", err)
+	}
+	// An administrator who edits the email of a disabled account is told, and asked.
+	if err := edit(u, func(u *User) { u.Status = "disabled" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit(u, email("later@new.test")); !errors.Is(err, ErrMailAddressInUse) {
+		t.Fatalf("a disabled account: %v", err)
 	}
 }
 

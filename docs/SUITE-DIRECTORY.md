@@ -436,7 +436,11 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
   KyPost hosts the mailbox or reads one at another provider. An inbound SCIM change gets
-  `409` until an administrator has made it. A change that also disables the account goes through.
+  `409` until an administrator has made it. A change that also disables the account disables it and
+  keeps the present email, so the person can use Mail again if the account comes back; the answer
+  shows the account as stored, and the audit entry says `emailKept`. An upstream may repeat that.
+  An administrator's confirmation changes an email that an upstream owns only if KyPost has the
+  account (else `source_owned`), and the audit entry mentions it only then.
   The sign-in email of a hosted member is not their mailbox and stays free.
 - Never in single-tenant webhooks, generic SCIM or Active Directory bodies, tokens, UserInfo
   or `/api/suite/people`.

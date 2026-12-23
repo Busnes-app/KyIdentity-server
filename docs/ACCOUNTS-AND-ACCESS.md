@@ -89,6 +89,8 @@ On a single-tenant install, changing the email of somebody who uses Mail needs a
 if Mail hosts their mailbox at that address, it can't move it yet, and they are locked out of
 their mail until the old email is back. An upstream directory (SCIM) can't confirm, so its
 change is refused until an administrator makes the same change under Users › *Edit user*.
+This never holds up disabling the account: a new email in the same change is left out, and
+the account keeps the one Mail has.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
 Recipient canonicalization preserves local-part bytes and normalizes the domain.
 Domain case-only edits, including external plus addresses, retain verification and links.
