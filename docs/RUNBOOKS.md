@@ -190,17 +190,42 @@ last one plus one if that is higher. Five things are yours to get right:
   do the resets made in that time again.
 - **Rolling back to such a release:** stop every new server first. The backup from before the
   upgrade holds the old, low versions, and the older release counts on from them, so the apps
-  would ignore what it sends. After you put the backup back and before the first start, raise
-  them, then start the older release and run **Resync** on every connector:
+  would ignore what it sends. Raise them above everything an app may have seen:
 
-  ```sql
-  -- PostgreSQL
-  UPDATE sync_resource_state SET delivery_revision = (EXTRACT(EPOCH FROM now()) * 1000)::bigint;
-  -- SQLite
-  UPDATE sync_resource_state SET delivery_revision = CAST(strftime('%s','now') AS INTEGER) * 1000;
-  -- both
-  UPDATE account_sync_events SET delivery_revision = 0 WHERE status IN ('pending','failed');
-  ```
+  1. In the database you are leaving, note the highest version it gave out. If that database
+     is lost, use 0:
+
+     ```sql
+     SELECT MAX(delivery_revision) FROM sync_resource_state;
+     ```
+
+  2. Put the backup back. Before the first start, run this on it, with your number in place of
+     the 0:
+
+     ```sql
+     -- PostgreSQL
+     UPDATE sync_resource_state SET delivery_revision = 3600000 + GREATEST(0,
+       (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint,
+       (SELECT MAX(delivery_revision) FROM sync_resource_state));
+     -- SQLite
+     UPDATE sync_resource_state SET delivery_revision = 3600000 + MAX(0,
+       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER),
+       (SELECT MAX(delivery_revision) FROM sync_resource_state));
+     -- both
+     UPDATE account_sync_events SET delivery_revision = 0 WHERE status IN ('pending','failed');
+     ```
+
+  3. Start the older release and run **Resync** on every connector, one at a time.
+
+  The 3600000 is one hour in milliseconds. It covers versions that the database you are
+  leaving no longer shows, those of a deleted connector for example, given out while its clock
+  was up to an hour ahead.
+
+  The older release starts from 1 for what the backup does not know: a person who was given an
+  app after it was made, or an app that you pair again. The app ignores that. Once the person
+  has the app again, or the app is paired, run the first `UPDATE` and **Resync** once more.
+  Each run adds another hour. After you upgrade again, do not pair an app again until the
+  clock has passed that point: a new connector starts from the clock and would be too low.
 
 ## Mailbox addresses that stay unavailable
 

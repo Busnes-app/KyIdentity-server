@@ -200,6 +200,9 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	if err = recordAnswerTx(tx, ev.ID, ans, status == "delivered", now); err != nil {
 		return err
 	}
+	if err = settleRepeatsTx(tx, ev.ID, status); err != nil {
+		return err
+	}
 	if status == "delivered" {
 		if err = provisionedTx(tx, ev, now); err != nil {
 			return err
@@ -212,6 +215,54 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 		return err
 	}
 	return tx.Commit()
+}
+
+// settleRepeatsTx keeps a deletion, erasure or MFA reset from being applied twice, or not at
+// all, when ResyncSystem queued a repeat behind its attempt. Delivered, its repeat is
+// dropped: a second reset would remove factors set up since. Refused, it gives way to the
+// one that waits, which has a newer version.
+func settleRepeatsTx(tx *sql.Tx, eventID, status string) error {
+	switch status {
+	case "delivered":
+		return dropRepeatsTx(tx, eventID)
+	case "failed":
+		_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=? AND `+statelessEventSQL+` AND `+sameWaitingSQL, eventID)
+		return err
+	}
+	return nil
+}
+
+// dropRepeatsTx deletes what ResyncSystem queued as a repeat of the event. A repeat keeps
+// its created_at; a request made since has its own.
+func dropRepeatsTx(tx *sql.Tx, eventID string) error {
+	rows, err := tx.Query(`SELECT w.id,w.created_at,account_sync_events.created_at FROM account_sync_events
+ JOIN account_sync_events w ON w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id AND w.user_id=account_sync_events.user_id
+ AND w.event_type=account_sync_events.event_type AND w.id<>account_sync_events.id AND w.status IN ('pending','failed')
+ WHERE account_sync_events.id=? AND account_sync_events.`+statelessEventSQL, eventID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var repeats []string
+	for rows.Next() {
+		var id string
+		var created, original time.Time
+		if err := rows.Scan(&id, &created, &original); err != nil {
+			return err
+		}
+		if created.Equal(original) {
+			repeats = append(repeats, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range repeats {
+		if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type SyncDeliveryAttempt struct {
@@ -267,7 +318,18 @@ func (s *Store) ResumeSyncDelivery(systemID, token string, allowCreateRetry bool
 	return tx.Commit()
 }
 
+// releaseAttemptEventTx sends the attempt's event again. A reset gets a new version for it, so
+// it is its own repeat; a deletion keeps its version, and its repeat still waits behind it.
 func releaseAttemptEventTx(tx *sql.Tx, eventID string) error {
+	var reset bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE id=? AND event_type='user.mfa_reset')`, eventID).Scan(&reset); err != nil {
+		return err
+	}
+	if reset {
+		if err := dropRepeatsTx(tx, eventID); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',delivery_revision=CASE WHEN event_type='user.mfa_reset' THEN 0 ELSE delivery_revision END,updated_at=? WHERE id=?`, time.Now().UTC(), eventID)
 	return err
 }

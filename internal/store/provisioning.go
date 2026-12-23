@@ -398,13 +398,12 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []str
 	// as supersession would have done; reviving it would replay an old create after a
 	// later disable. Deletion and MFA reset carry no desired state and always retry.
 	current := `(SELECT st.revision FROM sync_resource_state st WHERE st.org_id=account_sync_events.org_id AND st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id)`
-	stateless := `event_type IN ('user.deleted','user.erased','user.mfa_reset')`
 	scope, args = repairScopeSQL("user_id", resources)
 	args = append([]any{org, org}, args...)
-	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND `+failedUnfencedSQL+` AND NOT `+stateless+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
+	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND `+failedUnfencedSQL+` AND NOT `+statelessEventSQL+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND `+retryableProvisioningSQL+` AND (`+stateless+` OR revision=`+current+`)
+	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND `+retryableProvisioningSQL+` AND (`+statelessEventSQL+` OR revision=`+current+`)
  AND EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`+scope, append([]any{now.Add(30 * time.Minute), now}, args...)...)
 	return err
 }
@@ -520,11 +519,19 @@ func (s *Store) ProvisioningRepairsForTest() int64 {
 	return s.provisioningRepairs.Load()
 }
 
+// statelessEventSQL matches the events that the desired state does not replace.
+const statelessEventSQL = `event_type IN ('user.deleted','user.erased','user.mfa_reset')`
+
+// sameWaitingSQL: another event of the same kind for the same account waits to be sent.
+const sameWaitingSQL = `EXISTS(SELECT 1 FROM account_sync_events w WHERE w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id
+ AND w.user_id=account_sync_events.user_id AND w.event_type=account_sync_events.event_type AND w.id<>account_sync_events.id AND w.status='pending')`
+
 // ResyncSystem re-sends the desired state of every account the connector holds or held,
 // removals included, and of every assigned group. It never provisions a user outside the
 // connector's effective access. Undelivered deletions and MFA resets, which that state does
-// not replace, go out again as new events with new versions, a refused one included. The
-// audit row commits with the queued work.
+// not replace, go out again as new events with new versions, a refused one included; one
+// whose attempt is under way gets a repeat behind it. The audit row commits with the queued
+// work.
 func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -542,8 +549,16 @@ func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 	if err := reconcileProvisioningTx(tx, now); err != nil {
 		return err
 	}
+	// One under way keeps its ID and claim: its outcome may come yet. A repeat waits behind it
+	// (settleRepeatsTx), unless one that does the same is waiting already.
+	if _, err := tx.Exec(`INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
+ SELECT org_id,lower(hex(randomblob(16))),user_id,system_id,event_type,payload_json,0,'pending',created_at,updated_at,revision FROM account_sync_events
+ WHERE system_id=? AND status='pending' AND `+statelessEventSQL+`
+ AND EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id) AND NOT `+sameWaitingSQL, systemID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE account_sync_events SET id=lower(hex(randomblob(16))),status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,delivery_revision=0,updated_at=?
- WHERE system_id=? AND status IN ('pending','failed') AND event_type IN ('user.deleted','user.erased','user.mfa_reset')
+ WHERE system_id=? AND status IN ('pending','failed') AND `+statelessEventSQL+`
  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID); err != nil {
 		return err
 	}
