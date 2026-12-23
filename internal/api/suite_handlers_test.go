@@ -702,7 +702,8 @@ func TestSuiteStoreFailureIsUnavailable(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer raw.Close()
-		if _, err := raw.Exec(`UPDATE oauth_clients SET created_at='unreadable' WHERE id='off'`); err != nil {
+		// PostgreSQL stores infinity in the column; on both backends it can't be read as a time.
+		if _, err := raw.Exec(`UPDATE oauth_clients SET created_at='infinity' WHERE id='off'`); err != nil {
 			t.Fatal(err)
 		}
 		for _, path := range paths {
