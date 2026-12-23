@@ -3,7 +3,8 @@
 KyIdentity tells suite apps about each other, so cross-app features work without an
 operator copying URLs or secrets between servers. Four read-only service endpoints, called
 server to server by a registered app with its own OAuth client credentials. A multi-tenant
-install adds `/api/suite/orgs`, `/api/suite/erased` and `POST /api/suite/storage`, and
+install adds `/api/suite/orgs`, `/api/suite/erased`, `POST /api/suite/purge-orders` (KyPost
+only) and `POST /api/suite/storage`, and
 scopes people and groups by organisation (see Multi-tenant installs). The people route
 is contract A2 of the wave-1 suite integrations (`ky-redesign/integrations/suite-integrations-contracts.md`);
 this file is the durable copy.
@@ -747,6 +748,55 @@ limit and `no-store`. `404 {"error":"not_found"}` in a single-tenant install.
 
 Delete the data of each listed subject. Re-read the list from `since=0`, with
 `/api/suite/orgs`, after restoring a backup, before serving again.
+
+### `POST /api/suite/purge-orders`
+
+Signs the erasure of stored mail for one KyPost database. KyPost's servers cannot erase mail
+with their own rights: its database accepts only an order that this route signed, and checks
+it against its own list. Same authentication, rate limit and `no-store`; client ID `kypost`
+only, multi-tenant only, `404 {"error":"not_found"}` otherwise. The body is at most 8 MiB.
+
+```json
+{"org_id": "…", "issuer": "", "subject": "", "database": "<32 hex digits>", "list": "<base64>"}
+```
+
+`issuer` and `subject` name an erased member (`subject` is their KyIdentity ID, `issuer` this
+install's issuer URL); both empty means the whole organisation. `list` is everything the
+erasure covers, one line per entry: kind (`mailbox`, `subject` or `user`), tab, issuer (only
+for a `subject`), tab, ID, line feed. The lines ascend in byte order and none comes twice.
+
+KyIdentity signs only what it recorded as erased itself: the organisation is `deleted` (so
+its export window is over), or the member used Delete everything. Every listed subject must be
+one of that organisation's erased or deleted accounts. The answer:
+
+```json
+{"order": "<base64>", "key_id": 1, "ed25519": "<base64, 64 bytes>", "slhdsa": "<base64, 16224 bytes>"}
+```
+
+`order` is the line `kypost-purge-order/2`, a line feed and a JSON object with exactly the keys
+`kind` (`org` or `member`), `org_id`, `issuer`, `subject`, `database`, `cell` (the
+organisation's `home_region`), `list_sha256`, `list_count`, `nonce` and `issued_at` (unix
+seconds). Ed25519 signs these bytes, and so does SLH-DSA-SHA2-192s (FIPS 205, pure, empty
+context); both signatures are required. The receiver accepts an order for five minutes and
+each nonce once. `internal/purgeorder/testdata/order.json` is a signed example that both
+products test against. Signing takes about a second, one order at a time in each replica.
+
+A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
+
+| Reason | Meaning |
+|---|---|
+| `not_erased` | KyIdentity has not recorded this organisation or member as erased |
+| `current_account` | the list has somebody who has an account now |
+| `unknown_member` | the list has somebody this organisation never had |
+| `other_members` | a member's list has another person, or not the member |
+| `other_issuer` | an issuer that is not this install |
+| `unknown_org` | no organisation this app is told about |
+| `no_signing_key` | no key for the organisation's cell ([Keys](RUNNING.md#erasure-signing-keys-hosted)) |
+
+A malformed request is `400 invalid_request`. Erased people KyPost does not list are no
+refusal: it never had them. Every order and every refusal is audited as `suite.purge_order`
+with opaque IDs, the hash of the list and of the order, and counts; an order whose audit row
+cannot be stored is not sent. Each refusal also raises the `purge_refused` alert.
 
 ### `user.erased`
 

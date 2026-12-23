@@ -200,13 +200,17 @@ func NewServer(
 }
 
 // maxRequestBody caps any single request body. Every handler here decodes small JSON
-// documents; nothing legitimate approaches this.
+// documents; nothing else than an erasure's list (maxPurgeOrderBody) approaches this.
 const maxRequestBody = 256 << 10 // 256 KiB
 
 func limitRequestBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+			limit := int64(maxRequestBody)
+			if r.URL.Path == purgeOrderPath {
+				limit = maxPurgeOrderBody
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -398,7 +402,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /oauth/revoke", oauthH.clientRateLimit("oauth_revoke", 30, 1.0)(http.HandlerFunc(oauthH.Revoke)))
 
 	// Suite directory: server-to-server, HTTP Basic client credentials (docs/SUITE-DIRECTORY.md).
-	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi"}
+	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi", purgeKeys: s.cfg.PurgeKeys}
 	mux.Handle("GET /api/suite/apps", suiteH.Authenticate(suiteH.Apps))
 	mux.Handle("GET /api/suite/peer", suiteH.Authenticate(suiteH.Peer))
 	mux.Handle("GET /api/suite/people", suiteH.Authenticate(suiteH.People))
@@ -409,6 +413,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("PUT /api/suite/v1/org-domains/{id}/mail-status", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("POST /api/suite/v1/org-domains/{id}/miss", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("GET /api/suite/erased", suiteH.Authenticate(suiteH.Erased))
+	mux.Handle("POST "+purgeOrderPath, suiteH.Authenticate(suiteH.PurgeOrder))
 	mux.Handle("POST /api/suite/storage", suiteH.Authenticate(suiteH.Storage))
 	mux.Handle("GET /api/suite/storage", suiteH.Authenticate(suiteH.StorageRead))
 

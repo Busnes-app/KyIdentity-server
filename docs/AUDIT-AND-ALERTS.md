@@ -60,7 +60,9 @@ mail, it resolves itself without mail once the count falls below the setting, an
 opening mail follows the same one-per-four-hours bound as login failures; both numbers
 are in the alert settings, 5 to 10,000 accounts within 1 minute to 1 day), push fatigue (three denied or unanswered sign-in pushes for one
 account within an hour),
-failed or refused scheduled access removal, and outages (a connector whose deliveries are failing,
+failed or refused scheduled access removal, an erasure order for KyPost that KyIdentity did not sign
+(`purge_refused`, one per organisation, mailed to every staff administrator;
+[reasons](SUITE-DIRECTORY.md#post-apisuitepurge-orders)), and outages (a connector whose deliveries are failing,
 given up, a removal still retrying after five attempts or blocked past recovery, a client whose back-channel logouts were given up). Every audit insert
 queues its id through a trigger, the evaluator writes alerts and drains the queue in one
 transaction, and a worker goroutine of its own runs it every few seconds with a bounded

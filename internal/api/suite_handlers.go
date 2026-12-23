@@ -19,6 +19,7 @@ import (
 	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/oauth"
+	"github.com/Busnes-app/kyidentity-server/internal/purgeorder"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -32,6 +33,8 @@ type SuiteHandler struct {
 	issuerURL     string
 	// multiTenant scopes groups by org_id and serves /api/suite/orgs (tenancy design).
 	multiTenant bool
+	// purgeKeys signs erasure orders (PurgeOrder); nil without KYIDENTITY_PURGE_KEYS_FILE.
+	purgeKeys *purgeorder.Signer
 }
 
 // suitePeers are the pairs KyIdentity introduces, each as {a, b} with a < b.

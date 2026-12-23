@@ -67,7 +67,7 @@ var replicaShared = map[string]string{
 	"LegacyUntil":                "KYIDENTITY_LEGACY_PASSWORD_UNTIL",
 }
 
-// Proxy trust, PlatformEventsURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, SMSSender, Verify and Email are compared only in multi-tenant mode.
+// Proxy trust, PlatformEventsURL, TerminationGrantsEnabled, OrgOfficeNetworks, OfficeEdgeCIDRs, HostedSMTP, SMSSender, Verify, Email and PurgeKeys (its public halves) are compared only in multi-tenant mode.
 // RSAKeyPath, MLDSAKeyPath and VAPIDKeyPath are paths, so per host; the keys they name are
 // compared as RSAPublicKeyField, MLDSAPublicKeyField and VAPIDPublicKeyField. RecoveryKeyID
 // stays per host so the documented rolling recovery-key replacement keeps working. RPID and
@@ -76,7 +76,7 @@ var replicaPerHost = []string{
 	"Port", "ListenHost", "RPID", "Origin", "DBPath", "DatabaseURL", "PostgresPools", "MaxInflightRequests", "DataDir",
 	"RSAKeyPath", "MLDSAKeyPath", "VAPIDKeyPath", "VAPIDKeyMounted", "TrustedProxyCIDRs", "ForwardedHeader",
 	"BootstrapUser", "BootstrapPass", "BackupDir", "BackupKeep", "RecoveryKeyID", "PlatformListen", "PlatformEventsURL",
-	"PlatformPortalClientID", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "DomainResolver", "SMSSender", "ActivationSink", "Verify", "Email",
+	"PlatformPortalClientID", "TerminationGrantsEnabled", "OrgOfficeNetworks", "OfficeEdgeCIDRs", "HostedSMTP", "DomainResolver", "SMSSender", "ActivationSink", "Verify", "Email", "PurgeKeys",
 }
 
 // The key files' public halves, reported under the variables that name the files.
@@ -164,6 +164,11 @@ func sharedValues(c *Config, k ReplicaKeys) ([][2]string, error) {
 			email = c.Email.KeySID + "|" + c.Email.secret + "|" + c.Email.From
 		}
 		values = append(values, [2]string{EmailKeySIDFileEnv, email})
+		purge := ""
+		for _, k := range c.PurgeKeys.Public() {
+			purge += k.Line() + "\n"
+		}
+		values = append(values, [2]string{PurgeKeysFileEnv, purge})
 	}
 	return values, nil
 }

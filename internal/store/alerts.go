@@ -310,7 +310,7 @@ func (s *Store) evaluateBatch(now time.Time, settings AlertSettings) (int, error
 				org = sql.NullString{}
 			}
 			recipients := settings.Recipients
-			if spec.rule == "mfa_reset_approved" || spec.rule == "office_network_contested" || spec.rule == "office_denylist_stale" {
+			if spec.rule == "mfa_reset_approved" || spec.rule == "office_network_contested" || spec.rule == "office_denylist_stale" || spec.rule == "purge_refused" {
 				// Platform alert to all staff administrators, whatever the configured list says.
 				org = sql.NullString{}
 				if recipients, err = staffAdminsTx(tx); err != nil {
@@ -425,6 +425,16 @@ func (s *Store) classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, no
 	case "system.office_denylist_stale":
 		return alertSpec{"office_denylist_stale", "install", "warning", "Office network deny list is stale",
 			"At least one office network deny-list source has not refreshed for more than 3 days. Verified ranges keep matching against the last good copy; new ranges are refused until it refreshes.", 1}, nil
+	case "suite.purge_order":
+		// An erasure that is owed does not go on, or an app lists what it may not erase.
+		if !success {
+			org := alertText(e.target)
+			if org == "" {
+				org = "unknown-org"
+			}
+			return alertSpec{"purge_refused", org, "critical", "Erasure order refused for " + org,
+				"KyIdentity did not sign the erasure of mail in organisation " + org + ": " + alertText(e.detail("reason")) + ". Nothing of it is erased until this is resolved.", 1}, nil
+		}
 	case "auth.password_reset":
 		if success {
 			return alertSpec{"recovery_use", e.target, "warning", "Recovery used for " + user(), "A password reset link was redeemed for " + user() + ".", 1}, nil
