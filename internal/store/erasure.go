@@ -166,7 +166,7 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 	out := &Erasure{Holder: holder == userID}
 	if !out.Holder {
 		setAuditDetails(audit, map[string]any{"scope": "self"})
-		if err := eraseUserTx(tx, o.org, u, audit, now); err != nil {
+		if err := o.s.eraseUserTx(tx, o.org, u, audit, now); err != nil {
 			return nil, err
 		}
 		out.Deleted = true
@@ -184,7 +184,7 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 		return nil, erasureError(err)
 	}
 	if !others {
-		if err := deleteOrgTx(tx, o.org, audit, now); err != nil {
+		if err := o.s.deleteOrgTx(tx, o.org, audit, now); err != nil {
 			return nil, err
 		}
 		out.Deleted = true
@@ -263,7 +263,7 @@ func (o *OrgStore) ErasureScope(userID string) (*ErasureScope, error) {
 // eraseUserTx deletes one member and tells every app to delete their data: user.erased
 // to every enabled suite webhook, held or not (as deletion's fan-out), and user.deleted to
 // generic SCIM and AD, which only disable. Every payload is the bare inactive user.
-func eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, now time.Time) error {
+func (s *Store) eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, now time.Time) error {
 	if err := offboardErasedTx(tx, org, u.ID, now); err != nil {
 		return err
 	}
@@ -289,6 +289,9 @@ func eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, now time.Ti
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND target=?`, org, u.ID); err != nil {
+		return err
+	}
+	if err := s.retireAccountAddressesTx(tx, org, u.ID, now); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM users WHERE org_id=? AND id=?`, org, u.ID); err != nil {
@@ -423,7 +426,7 @@ var (
 // deleteOrgTx deletes every org row, leaving the orgs tombstone, and records it as a
 // platform audit row (the org's own log goes with it). The org must be deletable: the
 // orgs triggers refuse otherwise.
-func deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.Time) error {
+func (s *Store) deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.Time) error {
 	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=?`, org))
 	if err != nil {
 		return err
@@ -438,6 +441,9 @@ func deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.Time) error
 	}
 	boundDomains, err := scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state IN ('verified','lapsed','releasing') ORDER BY domain`, org))
 	if err != nil {
+		return err
+	}
+	if err := s.retireAccountAddressesTx(tx, org, "", now); err != nil {
 		return err
 	}
 	counts := map[string]int64{}
@@ -521,7 +527,7 @@ func (p *PlatformStore) FinishDueErasures() (int, error) {
 				return err
 			}
 			details, _ := json.Marshal(map[string]any{"orgId": org})
-			return deleteOrgTx(tx, org, &AuditEvent{ID: uuid.NewString(), ActorID: holder, Action: "org.erased", TargetID: org, TargetType: "org",
+			return p.s.deleteOrgTx(tx, org, &AuditEvent{ID: uuid.NewString(), ActorID: holder, Action: "org.erased", TargetID: org, TargetType: "org",
 				Outcome: "success", DetailsJSON: string(details), CreatedAt: time.Now().UTC()}, time.Now().UTC())
 		})
 		switch {

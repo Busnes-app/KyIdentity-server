@@ -86,6 +86,7 @@ var migrations = []migration{
 	{version: 59, name: "authority_version", up: migrateAuthorityVersion, pgUp: migrateAuthorityVersionPostgres},
 	{version: 60, name: "device_pairing_state", up: migrateDevicePairingState, pgUp: migrateDevicePairingStatePostgres},
 	{version: 61, name: "app_session_links", up: migrateAppSessionLinks, pgUp: migrateAppSessionLinksPostgres},
+	{version: 63, name: "retired_mailbox_addresses", up: migrateRetiredAddresses},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live

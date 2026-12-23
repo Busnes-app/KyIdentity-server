@@ -222,7 +222,8 @@ sign-in email, which still receives activation and reset mail. It must be on a s
 domain and unique across the platform, including against every other account's sign-in
 email. It is set once when the member is added; afterwards only staff change it, under
 Users › ⋯ › *Mailbox address*, with step-up, audited as `admin.user_mailbox_address_changed`
-(old and new domains only). It cannot be cleared. A single-tenant install never shows or
+(old and new domains only). It cannot be cleared. An address a member leaves, by deletion or
+by a change, is not given out again; the page says it is in use. A single-tenant install never shows or
 stores one. Contract: `docs/SUITE-DIRECTORY.md`, "Mailbox address". *Default theme* picks the theme every app applies
 until a user picks their own; the user's choice always wins. It is display only, so no
 step-up is asked; it is audited as `admin.suite_default_theme_changed` and public at

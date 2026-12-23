@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
@@ -13,6 +14,7 @@ func TestExternalSendPayment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	t.Cleanup(func() { s.Close() })
 	platformTestTokenRow(t, s)
 	o, _ := platformOrg(t, s, "external")

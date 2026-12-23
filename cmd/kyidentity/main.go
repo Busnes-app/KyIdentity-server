@@ -666,6 +666,7 @@ func runBootstrap(args []string) {
 		log.Fatalf("Store error: %v", err)
 	}
 	defer dbStore.Close()
+	dbStore.SetSealKey(cfg.EncryptionKey)
 
 	raw, orgID, err := bootstrapAdmin(dbStore, req.username, req.email, "kyidentity-cli")
 	if err != nil {
