@@ -280,6 +280,18 @@ func TestRecoveryCountriesAndCalls(t *testing.T) {
 	if n := count(t, ps, `SELECT COUNT(DISTINCT country) FROM recovery_sends WHERE country IN ('DE','GL')`); n != 2 {
 		t.Fatalf("the sends name %d countries", n)
 	}
+	// A reset request doesn't say which of these it was.
+	cooldown(t, ps)
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,country)
+ WITH RECURSIVE f(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM f WHERE n<100) SELECT 'fill-'||n,'sms','fill','fill','fill','',FALSE,?,'DE' FROM f`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range [][2]string{{"+32470123456", "sms"}, {"+299221234", "call"}, {"+4915123456789", "sms"}} {
+		w := anonPostFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 80+i), "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": tc[0], "delivery": tc[1]})
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer {
+			t.Errorf("reset to %s by %s: %d %s", tc[0], tc[1], w.Code, w.Body)
+		}
+	}
 	ps.srv.cfg.Verify = nil
 	if ps.srv.recoveryCallAllowed("+4915123456789") {
 		t.Fatal("a call without Verify")
