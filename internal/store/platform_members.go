@@ -188,8 +188,8 @@ func (p *PlatformStore) CheckHolderStepUp(tx *sql.Tx, now time.Time, org, user, 
 }
 
 // EmailAvailable reports whether CreateOrg could take email as holder_email: no account's
-// sign-in email, username or mailbox address is it, in any org (D5). A pending account
-// holds its address. Not an address is an InputError.
+// sign-in email, username or mailbox address is it, in any org (D5), and no account left
+// it behind. A pending account holds its address. Not an address is an InputError.
 func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if !validMemberEmail(email) {
@@ -212,9 +212,13 @@ func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	retired, err := p.s.addressRetiredTx(tx, email, "", false)
+	if err != nil {
+		return false, err
+	}
 	var taken bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE email=? OR username=? OR mailbox_address=?)`, email, email, email).Scan(&taken)
-	return !taken && !hosted && len(matches) == 0, err
+	return !taken && !retired && !hosted && len(matches) == 0, err
 }
 
 // AddMember creates a pending member with its activation link. An existing member of this
@@ -247,7 +251,7 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 				return 0, nil, nil, nil, ErrMailboxDomain
 			}
 			claim := nameAdmission{existing.ID, c.audit("", existing.ID, "user", now)}
-			if _, _, err := setMailboxAddressTx(tx, org, existing.ID, addr, false, nil, claim); err != nil {
+			if _, _, err := p.s.setMailboxAddressTx(tx, org, existing.ID, addr, false, nil, claim); err != nil {
 				if errors.Is(err, ErrMailboxAddressTaken) || errors.Is(err, ErrReservedName) {
 					return 0, nil, nil, nil, ErrEmailInUse
 				}
@@ -257,7 +261,7 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 		return 200, &MemberResult{existing.ID, memberStatus(existing)}, nil, nil, nil
 	}
 	claim := nameAdmission{provisionalName("member-create", email), c.audit("", org, "org", now)}
-	inv, err := addPendingMember(tx, org, email, name, mailbox, "", false, now, claim)
+	inv, err := p.s.addPendingMember(tx, org, email, name, mailbox, "", false, now, claim)
 	if err != nil {
 		return 0, nil, nil, nil, err
 	}
@@ -358,7 +362,7 @@ func (p *PlatformStore) SetMemberEnabled(tx *sql.Tx, now time.Time, c PlatformCa
 	if u.Status == want {
 		return &MemberResult{u.ID, want}, nil, nil
 	}
-	stored, err := updateUserTx(tx, org, u.ID, nil, func(_ *sql.Tx, row *User) (bool, error) { row.Status = want; return !enable, nil })
+	stored, err := p.s.updateUserTx(tx, org, u.ID, nil, func(_ *sql.Tx, row *User) (bool, error) { row.Status = want; return !enable, nil })
 	if err != nil {
 		return nil, nil, erasureError(err)
 	}
@@ -379,7 +383,7 @@ func (p *PlatformStore) RemoveMember(tx *sql.Tx, now time.Time, c PlatformCaller
 	if u.ID == holder {
 		return nil, nil, ErrAccountHolder
 	}
-	if err := deleteUserTx(tx, org, u, now); err != nil {
+	if err := p.s.deleteUserTx(tx, org, u, now); err != nil {
 		return nil, nil, erasureError(err)
 	}
 	notice, err := memberWriteTx(tx, now, c, org, holder, u, "removed")

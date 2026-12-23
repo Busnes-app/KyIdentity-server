@@ -1,0 +1,145 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
+)
+
+// Retired mailbox addresses (multi-tenant only). KyPost gives an address it has served to
+// nobody else, so an address an account leaves behind stays unavailable here too: every
+// check answers it as it answers a living account's. The table holds a keyed hash and a
+// date, never the address. Entries never expire. An account that was never activated
+// leaves nothing: no app was told its address.
+const retiredAddressLabel = "kyidentity:retired-mailbox-address:v1"
+
+// retiredAddressKeySetting proves the key. Under another key every entry would stop
+// matching without a sign, so a mismatch refuses instead.
+const retiredAddressKeySetting = "retired_mailbox_address_key"
+
+var errRetiredAddressKey = errors.New("retired mailbox addresses: the encryption key is missing or is not the one they were recorded under")
+
+// user_id is set only while the account that left the address still exists: it alone may
+// take the address back. It is cleared with the account.
+func migrateRetiredAddresses(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS retired_mailbox_addresses (hash TEXT PRIMARY KEY, retired_at BIGINT NOT NULL, user_id TEXT);
+CREATE INDEX IF NOT EXISTS idx_retired_mailbox_addresses_user ON retired_mailbox_addresses(user_id) WHERE user_id IS NOT NULL;`)
+	return err
+}
+
+// SetSealKey sets the master key for a command that does not run SealPushAuth.
+func (s *Store) SetSealKey(key []byte) { s.sealKey = key }
+
+// retiredAddressHash is the entry address has or would have, "" when no mailbox can have
+// it. A plus tag is not part of the mailbox (KyPost reads it as routing).
+func (s *Store) retiredAddressHash(tx *sql.Tx, address string, record bool) (string, error) {
+	if at := strings.LastIndexByte(address, '@'); at > 0 {
+		local, _, _ := strings.Cut(address[:at], "+")
+		address = local + address[at:]
+	}
+	address, err := NormalizeMailboxAddress(address)
+	if err != nil {
+		return "", nil
+	}
+	if len(s.sealKey) != 32 {
+		return "", errRetiredAddressKey
+	}
+	key := crypto.DeriveKey(s.sealKey, retiredAddressLabel)
+	want := hex.EncodeToString(crypto.DeriveKey(key, "key"))
+	var have string
+	var entries bool
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT value FROM system_settings WHERE key=?),''),EXISTS(SELECT 1 FROM retired_mailbox_addresses)`,
+		retiredAddressKeySetting).Scan(&have, &entries); err != nil {
+		return "", err
+	}
+	switch {
+	case have == "" && !entries && record:
+		if err := setSetting(tx, retiredAddressKeySetting, want); err != nil {
+			return "", err
+		}
+	case have == "" && !entries:
+	case have != want:
+		return "", errRetiredAddressKey
+	}
+	return hex.EncodeToString(crypto.DeriveKey(key, address)), nil
+}
+
+// lockAddressTx orders a retirement and a claim of the same address: writers of two orgs
+// run side by side on Postgres, and the address changes tables between them. A claim that
+// waits here reads the retirement that made it wait.
+func (s *Store) lockAddressTx(tx *sql.Tx, hash string) error {
+	if !s.postgres {
+		return nil
+	}
+	hi, lo := pgdialect.RequestLockKey(s.writerKey, "", "mailbox_address:"+hash)
+	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(?, ?)`, hi, lo)
+	return err
+}
+
+// retireAddressTx records address as left by userID, "" when that account goes too.
+func (s *Store) retireAddressTx(tx *sql.Tx, address, userID string, now time.Time) error {
+	hash, err := s.retiredAddressHash(tx, address, true)
+	if err != nil || hash == "" {
+		return err
+	}
+	if err := s.lockAddressTx(tx, hash); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO retired_mailbox_addresses(hash,retired_at,user_id) VALUES(?,?,NULLIF(?,''))
+ ON CONFLICT (hash) DO UPDATE SET retired_at=excluded.retired_at,user_id=excluded.user_id`, hash, now.Unix(), userID)
+	return err
+}
+
+// retireAccountAddressesTx runs before a deletion of userID, or of every account of org
+// when userID is "".
+func (s *Store) retireAccountAddressesTx(tx *sql.Tx, org, userID string, now time.Time) error {
+	const accounts = ` FROM users WHERE org_id=? AND (?='' OR id=?)`
+	addresses, err := scanStrings(tx.Query(`SELECT mailbox_address`+accounts+` AND mailbox_address IS NOT NULL AND NOT pending ORDER BY mailbox_address`, org, userID, userID))
+	if err != nil {
+		return err
+	}
+	for _, address := range addresses {
+		if err := s.retireAddressTx(tx, address, "", now); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`UPDATE retired_mailbox_addresses SET user_id=NULL WHERE user_id IN (SELECT id`+accounts+`)`, org, userID, userID)
+	return err
+}
+
+// addressRetiredTx reports whether address is retired for userID.
+func (s *Store) addressRetiredTx(tx *sql.Tx, address, userID string, claim bool) (bool, error) {
+	hash, err := s.retiredAddressHash(tx, address, false)
+	if err != nil || hash == "" {
+		return false, err
+	}
+	if claim {
+		if err := s.lockAddressTx(tx, hash); err != nil {
+			return false, err
+		}
+	}
+	var retired bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE hash=? AND (user_id IS NULL OR user_id<>?))`, hash, userID).Scan(&retired)
+	return retired, err
+}
+
+// moveAddressTx records what userID's change from old to next leaves behind, and drops the
+// entry of an address the account takes back.
+func (s *Store) moveAddressTx(tx *sql.Tx, u *User, old, next string, now time.Time) error {
+	if old != "" && old != next && !u.Pending {
+		if err := s.retireAddressTx(tx, old, u.ID, now); err != nil {
+			return err
+		}
+	}
+	hash, err := s.retiredAddressHash(tx, next, false)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM retired_mailbox_addresses WHERE hash=? AND user_id=?`, hash, u.ID)
+	return err
+}

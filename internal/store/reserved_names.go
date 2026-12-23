@@ -188,7 +188,7 @@ func provisionalName(kind string, parts ...string) string {
 	return kind + ":" + crypto.HashSHA256(strings.Join(parts, "\x00"))
 }
 
-func checkNamesTx(tx *sql.Tx, org, target string, actor *AuditEvent, claims ...NameClaim) error {
+func (s *Store) checkNamesTx(tx *sql.Tx, org, target string, actor *AuditEvent, claims ...NameClaim) error {
 	if org == DefaultOrgID || len(claims) == 0 {
 		return nil
 	}
@@ -201,6 +201,15 @@ func checkNamesTx(tx *sql.Tx, org, target string, actor *AuditEvent, claims ...N
 		return err
 	}
 	for _, claim := range claims {
+		if claim.Field == nameLogin || claim.Field == nameMailbox {
+			if retired, err := s.addressRetiredTx(tx, claim.Value, target, true); err != nil {
+				return errors.Join(ErrNamePolicy, err)
+			} else if retired && claim.Field == nameLogin {
+				return ErrEmailInUse
+			} else if retired {
+				return ErrMailboxAddressTaken
+			}
+		}
 		// A sign-in email on a bound custom domain is mail its org controls (design section 5).
 		if claim.Field == nameLogin {
 			if hosted, err := customHostedTx(tx, claim.Value); err != nil {

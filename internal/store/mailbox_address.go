@@ -123,7 +123,7 @@ func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	u, changed, err := setMailboxAddressTx(tx, o.org, userID, addr, overwrite, audit, nameAdmission{userID, audit})
+	u, changed, err := o.s.setMailboxAddressTx(tx, o.org, userID, addr, overwrite, audit, nameAdmission{userID, audit})
 	if err != nil || !changed {
 		return u, false, err
 	}
@@ -131,7 +131,7 @@ func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *
 }
 
 // setMailboxAddressTx is SetMailboxAddress inside the caller's transaction, addr normalised.
-func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, audit *AuditEvent, claim nameAdmission) (*User, bool, error) {
+func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, audit *AuditEvent, claim nameAdmission) (*User, bool, error) {
 	// Read under the writer lock, so a domain removal cannot race this write.
 	domains, err := suiteEmailDomains(settingsTx{tx})
 	if err != nil {
@@ -157,7 +157,7 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 	if old != "" && old != addr && !overwrite {
 		return nil, false, ErrMailboxAddressSet
 	}
-	if err := checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
+	if err := s.checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
 		return nil, false, err
 	}
 	now := rowTime()
@@ -182,6 +182,9 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 		case isUniqueViolation(err):
 			return nil, false, ErrMailboxAddressTaken
 		}
+		return nil, false, err
+	}
+	if err := s.moveAddressTx(tx, u, old, addr, now); err != nil {
 		return nil, false, err
 	}
 	// Read the database-enforced result: SQL deliberately revokes conservatively

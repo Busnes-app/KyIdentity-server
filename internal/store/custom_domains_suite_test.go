@@ -92,7 +92,7 @@ func TestCustomDomainHostedAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = checkNamesTx(tx, b, provisionalName("member-create", "bob@acme.com"), nil, NameClaim{Field: nameLogin, Value: "bob@acme.com"})
+	err = f.s.checkNamesTx(tx, b, provisionalName("member-create", "bob@acme.com"), nil, NameClaim{Field: nameLogin, Value: "bob@acme.com"})
 	tx.Rollback()
 	if !errors.Is(err, ErrEmailInUse) {
 		t.Fatalf("sign-in email on a bound domain: %v", err)
@@ -349,7 +349,7 @@ func TestCustomDomainFeedOmitsPendingProofsAndContestedClaims(t *testing.T) {
 		tx.Rollback()
 		t.Fatal(err)
 	}
-	if err := deleteOrgTx(tx, c, &AuditEvent{ID: "erase-c-audit", ActorID: ch.ID, Action: "org.erased", TargetID: c, TargetType: "org", Outcome: "success", CreatedAt: time.Now().UTC()}, time.Now().UTC()); err != nil {
+	if err := f.s.deleteOrgTx(tx, c, &AuditEvent{ID: "erase-c-audit", ActorID: ch.ID, Action: "org.erased", TargetID: c, TargetType: "org", Outcome: "success", CreatedAt: time.Now().UTC()}, time.Now().UTC()); err != nil {
 		tx.Rollback()
 		t.Fatal(err)
 	}
