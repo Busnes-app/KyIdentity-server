@@ -6,12 +6,21 @@ import (
 	"time"
 )
 
-// Hosted Calendar requires an eligible member or dedicated admin browser. An
-// export-only session is excluded even with an existing key. Recheck eligibility at
-// the browser boundary and in the code and token transactions.
-var calendarBrowserSQL = `SELECT 1` + browserKeyringFrom + activeKeyringSession + ` AND s.workstation_client_id IS NULL`
+// Hosted Calendar requires an eligible member or dedicated admin browser, or a member's
+// export-only session, which gets an existing key only. Recheck eligibility at the browser
+// boundary and in the code and token transactions.
+var calendarBrowserSQL = `SELECT 1` + browserKeyringFrom + readingKeyringSession + ` AND s.workstation_client_id IS NULL`
 
-var sessionKeyringEligibleSQL = `EXISTS(` + calendarBrowserSQL + ` AND s.id=? AND s.expires_at>?)`
+// sessionKeyringEligibleSQL is a browser that may also manage the keyring (Settings), so
+// never an export-only one.
+var sessionKeyringEligibleSQL = `EXISTS(` + calendarBrowserSQL + activeKeyringSession + ` AND s.id=? AND s.expires_at>?)`
+
+// CalendarKeyringAllowed reports whether the session may use hosted Calendar's handoff.
+func (s *Store) CalendarKeyringAllowed(sessionID string) (bool, error) {
+	var allowed bool
+	err := s.rdb.QueryRow(`SELECT EXISTS(`+calendarBrowserSQL+` AND s.id=? AND s.expires_at>?)`, sessionID, time.Now().UTC()).Scan(&allowed)
+	return allowed, err
+}
 
 func (s *Store) KeyringEligible(sessionID string) (bool, error) {
 	var allowed bool

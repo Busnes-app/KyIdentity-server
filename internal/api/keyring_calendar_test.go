@@ -212,10 +212,10 @@ func TestHostedCalendarHandoffAdmission(t *testing.T) {
 					t.Fatalf("fixture rows: %d, %v", n, err)
 				}
 			}
-			// Hold a completed member code across the export transition as well.
+			// Hold a completed member code across the staff transition as well.
 			var outstanding string
 			var candidate *store.AuthorizationCode
-			if tc.client == "kycalendar" && tc.state == "export-only" {
+			if tc.client == "kycalendar" && tc.state == "staff" {
 				earlier := p.do("GET", authorize, nil)
 				interaction := location(earlier.Header().Get("Location")).Query().Get("interaction")
 				w := p.do("POST", "/api/user/keyring/handoff/"+interaction+"/complete", nil, device)
@@ -260,11 +260,11 @@ func TestHostedCalendarHandoffAdmission(t *testing.T) {
 			path := "/api/user/keyring/handoff/" + id
 			details := p.do("GET", path, nil, headers...)
 			complete := p.do("POST", path+"/complete", nil, append(headers, device)...)
-			if tc.client == "kycalendar" {
+			if tc.state != "export-only" {
 				if next.Code != http.StatusFound || target.Path == "" || target.Path == "/keyring-handoff" || target.Query().Get("code") != "" {
 					t.Errorf("ineligible authorization: status %d, path %q", next.Code, target.Path)
 				}
-				if (tc.state == "export-only" || tc.state == "staff") && target.Query().Get("error") != "access_denied" {
+				if tc.state == "staff" && target.Query().Get("error") != "access_denied" {
 					t.Error("expected an explicit authorization refusal")
 				}
 				if (details.Code != 401 && details.Code != 403) || (complete.Code != 401 && complete.Code != 403) {
@@ -291,6 +291,10 @@ func TestHostedCalendarHandoffAdmission(t *testing.T) {
 				return
 			}
 			var done struct{ Code string }
+			if w := p.provision(id, 2, device); w.Code < 400 {
+				t.Errorf("an export-only session wrote a key: %d", w.Code)
+			}
+			assertKeyringEligible(t, p, false) // Settings offers it nothing to change
 			if next.Code != 302 || target.Path != "/keyring-handoff" || details.Code != 200 || complete.Code != 200 || json.Unmarshal(complete.Body.Bytes(), &done) != nil || done.Code == "" {
 				t.Fatalf("export handoff: authorize %d (%s), details %d, complete %d", next.Code, target.Path, details.Code, complete.Code)
 			}

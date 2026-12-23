@@ -95,6 +95,8 @@ func sortedTableSQL(def string) string {
 // is the hash of the schema after one shipped version on one backend, as origin/master
 // built it; every build must build the same. A version not listed has not shipped.
 // After a version merges, append its line (the failure log of this test prints it).
+// Every lower version must have merged by then: a version that merges later still runs earlier
+// in a new database, and changes the hashes after it.
 func TestShippedMigrationsUnchanged(t *testing.T) {
 	backend := "sqlite"
 	if testDatabaseURL() != "" {
