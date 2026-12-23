@@ -163,7 +163,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 // FinishLogoutDelivery records an attempt's outcome under the worker's claim token. A
 // failure schedules the next attempt with exponential backoff until the attempts run out. If
 // the delivery lost its reason while it was in flight, the app has been told the wrong cause:
-// it is due again at once. (The last ELSE only gives the times their type on Postgres.)
+// it stays due at once with all its attempts, as dropLogoutReasonSQL left it.
 func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error) error {
 	s := p.s
 	now := time.Now().UTC()
@@ -179,9 +179,9 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 		}
 		next = now.Add(logoutRetryDelay(d.Attempts))
 	}
-	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=CASE WHEN reason=? THEN ? ELSE 'queued' END, attempts=CASE WHEN reason=? THEN attempts ELSE 0 END,
- last_error=?, next_attempt_at=CASE WHEN reason=? THEN ? WHEN TRUE THEN ? ELSE next_attempt_at END, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
-		d.Reason, status, d.Reason, message, d.Reason, next, now, now, d.ID, d.ClaimToken)
+	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=CASE WHEN reason=? THEN ? ELSE 'queued' END,
+ last_error=?, next_attempt_at=CASE WHEN reason=? THEN ? ELSE next_attempt_at END, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
+		d.Reason, status, message, d.Reason, next, now, d.ID, d.ClaimToken)
 	if err != nil {
 		return err
 	}

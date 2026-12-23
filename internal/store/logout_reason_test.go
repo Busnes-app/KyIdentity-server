@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -272,6 +273,85 @@ func TestLogoutReasonIsWithdrawnAfterDelivery(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every other way a login ends for a cause of the person's own, or by a policy edit, also takes
+// the reason from the earlier logout an app may have ignored. First while the login itself is
+// still there, then with only its logout left.
+func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
+	t.Parallel()
+	tx := func(f *reasonFixture, run func(tx *sql.Tx) error) {
+		f.t.Helper()
+		tx, err := f.o.beginWrite()
+		f.ok(err)
+		defer tx.Rollback()
+		f.ok(run(tx))
+		f.ok(tx.Commit())
+	}
+	for name, tc := range map[string]struct {
+		end      func(f *reasonFixture, keep string)
+		liveOnly bool // ends logins, not what is left of earlier ones
+	}{
+		"signs out": {func(f *reasonFixture, _ string) { f.ok(f.o.RevokeSession(f.member.ID, f.session, nil)) }, true},
+		"password change": {func(f *reasonFixture, keep string) {
+			tenancyExec(f.t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+f.member.ID+`'`)
+			f.ok(f.o.ChangePassword(f.member.ID, keep, 1, 0, []byte("record"), nil))
+		}, false},
+		"lost browser removed": {func(f *reasonFixture, keep string) {
+			p, device := KeyringSession{UserID: f.member.ID, SessionID: keep}, keyringTestWrapper("device")
+			grant := func(op string) KeyringGrant {
+				g := keyringTestGrant(f.t, f.s, p, op)
+				tenancyExec(f.t, f.s, `UPDATE step_up_tokens SET factor_method='totp' WHERE token_hash='`+g.Hash+`'`)
+				return g
+			}
+			f.ok(f.o.InitializeKeyring(p, uuid.NewString(), device, keyringTestWrapper("recovery"), grant("init"), nil))
+			f.ok(f.o.RevokeKeyringWrapper(p, device.ID, true, grant("revoke"), nil))
+		}, false},
+		"sign-ins ended": {func(f *reasonFixture, _ string) {
+			tx(f, func(tx *sql.Tx) error { return endSignInsTx(tx, f.member.ID, time.Now().UTC()) })
+		}, false},
+		"history key reset": {func(f *reasonFixture, _ string) {
+			// The reset is KyDrive's; here "app" stands in for it.
+			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='`+seenHeadsClient+`' WHERE client_id='app'`)
+			tx(f, func(tx *sql.Tx) error { return revokeSeenHeadsClientTx(tx, f.member.ID, time.Now().UTC()) })
+			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='app' WHERE client_id='`+seenHeadsClient+`'`)
+		}, false},
+		"policy edit": {func(f *reasonFixture, _ string) {
+			tx(f, func(tx *sql.Tx) error { return invalidateAppGrantsTx(tx, "app") })
+		}, false},
+	} {
+		for _, gone := range []bool{false, true} {
+			if gone && tc.liveOnly {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, login gone %v", name, gone), func(t *testing.T) {
+				t.Parallel()
+				f := newReasonFixture(t)
+				if name == "history key reset" {
+					seedLogoutClient(t, f.s, seenHeadsClient, "https://drive.example/bc")
+				}
+				f.setApps(map[string]bool{"app": false})
+				f.want("app", "queued:"+LogoutOrgNotActive)
+				if gone {
+					tenancyExec(t, f.s, `DELETE FROM sessions WHERE id='`+f.session+`'`)
+				}
+				now := time.Now().UTC()
+				tc.end(f, seedSession(t, f.s, f.member.ID, now.Add(time.Hour), now))
+				f.want("app", "queued:")
+			})
+		}
+	}
+}
+
+// The repair finds a person whose own access ended by time, where only the logout is left.
+func TestLogoutReasonIsFoundByTheRepair(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.suspend()
+	tenancyExec(t, f.s, `UPDATE users SET status='disabled' WHERE id='`+f.member.ID+`'`)
+	f.want("app", "queued:"+LogoutOrgNotActive)
+	f.runExpiries()
+	f.want("app", "queued:")
 }
 
 // A logout that was given up, waits for a later attempt, or was on its last attempt when its
