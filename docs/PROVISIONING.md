@@ -119,6 +119,9 @@ targets don't get it.
   That includes every update queued before schema version 61. **Don't turn an app off during
   the upgrade, or before the apps know the field:** they would treat everyone who had it as
   having lost it.
+- Some receivers accept only one body per `meta.version`. If an older replica sends an update
+  without the field during the upgrade and gets no answer, they refuse the repeat with the field.
+  The person was already switched off by the first one; clear the refused removal after the upgrade.
 
 The access policy preview reports how many users would gain or lose access, which is
 the number of downstream account changes a linked connector will receive. Mutation,
