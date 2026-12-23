@@ -333,6 +333,109 @@ func TestTaggedAddressIsInUseWithItsMailbox(t *testing.T) {
 	}
 }
 
+// Every claim asks this under a lock, so it must read a few index entries, not the table.
+func TestMailboxInUseReadsItsIndexes(t *testing.T) {
+	t.Parallel()
+	s := retiredFixture(t)
+	if _, _, err := s.SetSuiteEmailDomains([]string{"example.com", "bücher.example", "übung.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	people := 2_000   // SQLite picks its indexes whatever the size; PostgreSQL weighs the cost
+	if s.Postgres() { // the seat limit counts the org's accounts again for every row
+		people = 100_000
+		tenancyExec(t, s, `ALTER TABLE users DISABLE TRIGGER USER`)
+	}
+	if _, err := s.db.Exec(`INSERT INTO users(id,username,display_name,email,password_hash,role,status,org_id)
+ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<` + fmt.Sprint(people) + `)
+ SELECT 'many-'||i,'many'||i||'@example.com','Many','many'||i||'@example.com','','user','active','` + DefaultOrgID + `' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	for id, email := range map[string]string{"many-70": "Some.One+Tag@EXAMPLE.com", "many-71": "post@BÜCHER.example", "many-72": "info@übung.example"} {
+		tenancyExec(t, s, `UPDATE users SET username='`+id+`',email='`+email+`' WHERE id='`+id+`'`)
+	}
+	if s.Postgres() {
+		tenancyExec(t, s, `ALTER TABLE users ENABLE TRIGGER USER`)
+	}
+	tenancyExec(t, s, `ANALYZE users`)
+	inUse := func(address, userID string) (used bool) {
+		t.Helper()
+		if err := s.inTx(func(tx *sql.Tx) (err error) { used, err = mailboxInUseTx(tx, address, userID); return err }); err != nil {
+			t.Fatal(err)
+		}
+		return used
+	}
+	for address, want := range map[string]bool{
+		"some.one@example.com": true, "SOME.ONE+x@example.com": true, "post@xn--bcher-kva.example": true, "info@xn--bung-zra.example": true, "many1999+a@example.com": true,
+		"some.on@example.com": false, "some.one1@example.com": false, "post@example.com": false, "many@example.com": false,
+	} {
+		if got := inUse(address, ""); got != want {
+			t.Errorf("%s in use = %v, want %v", address, got, want)
+		}
+	}
+	if inUse("many5@example.com", "many-5") {
+		t.Error("an account's own address is in use by another")
+	}
+	args := []any{"many5@example.com", ""}
+	for range 2 {
+		args = append(args, "many5@", "many5@"+maxRune, "many5+", "many5+"+maxRune, "")
+	}
+	noScan := func(plan, scan string) {
+		t.Helper()
+		t.Log(plan)
+		if plan == "" || strings.Contains(plan, scan) {
+			t.Errorf("reads the whole table:\n%s", plan)
+		}
+	}
+	if err := s.inTx(func(tx *sql.Tx) error {
+		if !s.Postgres() {
+			noScan(planOf(t, tx, `EXPLAIN QUERY PLAN `+mailboxUsersSQL, args...), "SCAN users")
+			return nil
+		}
+		noScan(planOf(t, tx, `EXPLAIN (ANALYZE, BUFFERS) `+mailboxUsersSQL, args...), "Seq Scan")
+		// The plan a prepared statement gets once PostgreSQL stops looking at the values.
+		for _, q := range []string{`SET LOCAL plan_cache_mode=force_generic_plan`, `PREPARE mailbox_users AS ` + mailboxUsersSQL} {
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+		noScan(planOf(t, tx, `EXPLAIN EXECUTE mailbox_users('`+strings.Trim(strings.Repeat("x','", len(args)), ",'")+`')`), "Seq Scan")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// planOf returns the last column of every row of an EXPLAIN.
+func planOf(t *testing.T, tx *sql.Tx, query string, args ...any) string {
+	t.Helper()
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for rows.Next() {
+		var line string
+		row := make([]any, len(columns))
+		for i := range row {
+			row[i] = new(any)
+		}
+		row[len(row)-1] = &line
+		if err := rows.Scan(row...); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // A tagged sign-in email waits for an uncommitted claim of its mailbox and is refused.
 func TestTaggedClaimWaitsForItsMailbox(t *testing.T) {
 	t.Parallel()

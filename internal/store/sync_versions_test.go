@@ -381,3 +381,191 @@ func TestResyncRepairsLowDeliveryVersions(t *testing.T) {
 		t.Fatalf("%d updates left", n)
 	}
 }
+
+// A resync while a deletion, an erasure or a reset is on its way: whatever becomes of that
+// attempt, the app applies it once. Refused, the repeat goes out with a new version;
+// delivered, it does not.
+func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"user.mfa_reset", "user.deleted", "user.erased"} {
+		for _, outcome := range []string{"delivered", "refused", "retried", "held"} {
+			if outcome == "held" && eventType != "user.mfa_reset" {
+				continue
+			}
+			t.Run(eventType+" "+outcome, func(t *testing.T) {
+				t.Parallel()
+				s, cleanup := setupTestStore(t)
+				defer cleanup()
+				app := provisioningFixture(t, s, "target")
+				u := createTestUser(t, s)
+				if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+					t.Fatal(err)
+				}
+				deliverAll(t, s)
+				queue := func() {
+					t.Helper()
+					if eventType == "user.mfa_reset" {
+						if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+					if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
+						t.Fatal(err)
+					}
+					mustExec(t, s, `UPDATE account_sync_events SET event_type=? WHERE status='pending'`, eventType)
+				}
+				queue()
+				events, err := s.ClaimDueSyncEvents(50, time.Minute)
+				if err != nil || len(events) != 1 {
+					t.Fatal(events, err)
+				}
+				first := events[0]
+				if ok, err := s.BeginSyncDelivery(first, time.Minute); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				waiting := func(want int) {
+					t.Helper()
+					if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE event_type=? AND status='pending' AND id<>?`, eventType, first.ID); n != want {
+						t.Fatalf("%d repeats wait, want %d", n, want)
+					}
+				}
+				for range 2 {
+					if err := s.ResyncSystem("target", nil); err != nil {
+						t.Fatal(err)
+					}
+					waiting(1)
+				}
+				if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events e JOIN sync_delivery_attempts a ON a.event_id=e.id AND a.token=e.claim_token WHERE e.id=? AND e.delivery_revision=?`, first.ID, first.DeliveryRevision); n != 1 {
+					t.Fatal("the attempt under way changed")
+				}
+				finish := func(status string, ans DeliveryAnswer) {
+					t.Helper()
+					message := ""
+					if status != "delivered" {
+						message = "answer"
+					}
+					if err := s.FinishSyncDeliveryAnswer(first, status, message, 1, nil, ans); err != nil {
+						t.Fatal(err)
+					}
+				}
+				sent := 0
+				switch outcome {
+				case "delivered":
+					finish("delivered", DeliveryAnswer{HTTPStatus: 200})
+					waiting(0)
+					sent++
+				case "refused":
+					finish("pending", DeliveryAnswer{HTTPStatus: 422, Body: "stale"})
+					waiting(1)
+				case "retried":
+					finish("pending", DeliveryAnswer{HTTPStatus: 503})
+				case "held":
+					if err := s.MarkSyncDeliveryUncertain(first); err != nil {
+						t.Fatal(err)
+					}
+					mustExec(t, s, `UPDATE sync_delivery_attempts SET recover_after=?`, time.Now().UTC().Add(-time.Second))
+					if err := s.ResumeSyncDelivery("target", first.ClaimToken, false, nil); err != nil {
+						t.Fatal(err)
+					}
+					waiting(0)
+				}
+				last := first.DeliveryRevision
+				var after []AccountSyncEvent
+				for range 3 {
+					after = append(after, deliverAll(t, s)...)
+				}
+				for _, ev := range after {
+					if outcome == "retried" && ev.ID == first.ID {
+						sent++
+						continue
+					}
+					if ev.DeliveryRevision <= last || outcome != "held" && ev.ID == first.ID {
+						t.Fatalf("want a new event above %d, got %+v", last, ev)
+					}
+					last = ev.DeliveryRevision
+					if ev.EventType == eventType {
+						sent++
+					}
+				}
+				if sent != 1 || len(after) == 0 || after[len(after)-1].EventType != "user.updated" {
+					t.Fatalf("applied %d times, then sent %+v", sent, after)
+				}
+				if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); n != 0 {
+					t.Fatalf("%d updates left", n)
+				}
+			})
+		}
+	}
+}
+
+// A reset asked for while another is on its way is no repeat of it: it still goes out, after
+// the first one, and in place of it when that one was refused.
+func TestNewResetFollowsTheOneOnItsWay(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		for _, newFirst := range []bool{false, true} {
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := provisioningFixture(t, s, "target")
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			deliverAll(t, s)
+			reset := func() {
+				t.Helper()
+				if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reset()
+			events, err := s.ClaimDueSyncEvents(50, time.Minute)
+			if err != nil || len(events) != 1 {
+				t.Fatal(events, err)
+			}
+			if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if newFirst {
+				reset()
+			}
+			if err := s.ResyncSystem("target", nil); err != nil {
+				t.Fatal(err)
+			}
+			if !newFirst {
+				reset()
+			}
+			// A removal moves waiting resets behind itself; the repeat is still known as one.
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if refused {
+				err = s.FinishSyncDeliveryAnswer(events[0], "pending", "answer", 1, nil, DeliveryAnswer{HTTPStatus: 422, Body: "stale"})
+				if !newFirst {
+					want = 2 // the repeat of the first, then the new one
+				}
+			} else {
+				err = s.FinishSyncDeliveryAnswer(events[0], "delivered", "", 1, nil, DeliveryAnswer{HTTPStatus: 200})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			resets := 0
+			for range 4 {
+				for _, ev := range deliverAll(t, s) {
+					if ev.EventType == "user.mfa_reset" {
+						resets++
+					}
+				}
+			}
+			if resets != want {
+				t.Errorf("refused %v, new one first %v: %d resets sent after it, want %d", refused, newFirst, resets, want)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); n != 0 {
+				t.Errorf("%d updates left", n)
+			}
+		}
+	}
+}
