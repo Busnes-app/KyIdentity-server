@@ -148,9 +148,9 @@ connector that was ever paired again, or on each if KyIdentity was ever restored
 is delivered at up to 50 accounts every three seconds per server, oldest first, and other
 updates queue behind it: resync one connector at a time, at a quiet hour.
 While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
-every organisation of the install; sessions that exist go on working. For 10,000 people that
-was about 9 seconds on a busy laptop with PostgreSQL. An app that gives up on a refresh in that
-time and repeats it loses that sign-in.
+every organisation of the install; sessions that exist go on working. On PostgreSQL each of them
+waits at most 5 seconds and then fails: people have to try again, and an app gets a 503 for a
+refresh and keeps its token. Queueing 10,000 people took about 9 seconds on a busy laptop.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
