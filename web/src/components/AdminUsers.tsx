@@ -74,6 +74,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [withheld, setWithheld] = useState<string[]>([]);
   const [mailboxUser, setMailboxUser] = useState<User | null>(null);
   const [mailboxValue, setMailboxValue] = useState('');
+  // Mail can't move a mailbox yet, so the server refuses a new address for somebody who uses
+  // Mail. Offered is true once it said that this can be confirmed; confirmed is the checkbox.
+  const [mailOffered, setMailOffered] = useState(false);
+  const [mailConfirmed, setMailConfirmed] = useState(false);
   const [filter, setFilter] = useState<UserFilter>(NO_FILTER);
   const shown = users ? filterUsers(users, filter) : [];
 
@@ -176,7 +180,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
         `Changing '${selectedUser.username}' can alter their role or access.`, `PUT /api/admin/users/${selectedUser.id}`);
       await apiRequest(`/api/admin/users/${selectedUser.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '' }),
+        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '', mailAddressConfirmed: mailConfirmed }),
         stepUpToken: grant,
       });
       setShowEditModal(false);
@@ -184,6 +188,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       fetchUsers();
     } catch (err) {
       if (isCancelled(err)) return;
+      if (err instanceof ApiError && err.code === 'mail_address_in_use') setMailOffered(true);
       setFormError(errorMessage(err, 'Failed to update user'));
     } finally {
       setSubmitting(false);
@@ -203,6 +208,9 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
 
   const openEditModal = (u: User) => {
     setSelectedUser(u);
+    // The page can't change an upstream email otherwise; SCIM is refused with the same reason.
+    setMailOffered(Boolean(u.sourceConnectorId) && !mailboxDomains);
+    setMailConfirmed(false);
     setUsername(u.username);
     setDisplayName(u.displayName || u.username);
     setEmail(u.email);
@@ -215,6 +223,8 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const openMailbox = (u: User) => {
     setFormError(null);
     setMailboxValue(u.mailboxAddress ?? '');
+    setMailOffered(false);
+    setMailConfirmed(false);
     setMailboxUser(u);
   };
 
@@ -226,11 +236,12 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
     const path = `/api/admin/users/${mailboxUser.id}/mailbox-address`;
     try {
       const grant = await requestGrant(`Setting the mailbox address of '${mailboxUser.username}' decides where their hosted mail goes.`, `PUT ${path}`);
-      await apiRequest(path, { method: 'PUT', body: JSON.stringify({ mailboxAddress: mailboxValue }), stepUpToken: grant });
+      await apiRequest(path, { method: 'PUT', body: JSON.stringify({ mailboxAddress: mailboxValue, putBack: mailConfirmed }), stepUpToken: grant });
       setMailboxUser(null);
       fetchUsers();
     } catch (err) {
       if (isCancelled(err)) return;
+      if (err instanceof ApiError && err.code === 'mail_address_moved') setMailOffered(true);
       setFormError(errorMessage(err, 'Failed to set the mailbox address'));
     } finally {
       setSubmitting(false);
@@ -558,6 +569,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                 {mailboxDomains.length ? `On one of the suite mail domains: ${mailboxDomains.join(', ')}.` : 'No suite mail domains are set yet (Administration › Suite settings).'}
                 {mailboxUser.mailboxAddress && ' A change is recorded in the audit log. The address cannot be cleared.'}
               </p>
+              {mailOffered && <label>
+                <input type="checkbox" checked={mailConfirmed} onChange={(e) => setMailConfirmed(e.target.checked)} />
+                <span>This is the address they had before their mail stopped. Any other one keeps their mail from working.</span>
+              </label>}
             </div>
             <div className="modal-footer">
               <button type="button" className="secondary-btn" onClick={() => setMailboxUser(null)}>Cancel</button>
@@ -595,9 +610,13 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                 className="form-input"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                readOnly={Boolean(selectedUser.sourceConnectorId)}
+                readOnly={Boolean(selectedUser.sourceConnectorId) && !mailConfirmed}
                 required
               />
+              {mailOffered && <label>
+                <input type="checkbox" checked={mailConfirmed} onChange={(e) => setMailConfirmed(e.target.checked)} />
+                <span>Change the email of somebody who uses Mail: Mail doesn't host this mailbox, or it already has the new address.</span>
+              </label>}
             </div>
 
             <div className="form-row">

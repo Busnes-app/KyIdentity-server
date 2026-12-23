@@ -1106,6 +1106,9 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		return nil, err
 	}
 	u.ApplySourceState()
+	if err := checkMailEmailTx(tx, org, current, u); err != nil {
+		return nil, err
+	}
 	oldRole, oldStatus, oldEmail := current.Role, current.Status, current.Email
 	// A newly set end date is a schedule: it must lie ahead, and scheduling the last
 	// administrator's end is refused like removing them would be. An end date the row

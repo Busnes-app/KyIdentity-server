@@ -1,0 +1,182 @@
+package store
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+// giveMail pairs Mail under the given connector type and tells it of the person.
+func giveMail(t *testing.T, s *Store, u *User, systemType string) {
+	t.Helper()
+	tenancyExec(t, s, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','`+systemType+`','https://mail.test/cb','x','active')`,
+		`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES('`+u.Org().String()+`','mail','`+u.ID+`','user',TRUE,TRUE,1)`)
+}
+
+func moveAudit(u *User) *AuditEvent {
+	return &AuditEvent{ID: uuid.NewString(), Action: "admin.user_mailbox_address_changed", Outcome: "success", TargetID: u.ID, TargetType: "user"}
+}
+
+// The address of a hosted member stays once Mail was told of them, whatever became of their
+// access since. Before that staff can still correct it.
+func TestMailboxAddressStaysWhileMailHasIt(t *testing.T) {
+	t.Parallel()
+	for name, later := range map[string]string{
+		"using it":      ``,
+		"access lost":   `UPDATE sync_resource_state SET active=FALSE,offboarded_at=CURRENT_TIMESTAMP`,
+		"not delivered": `UPDATE sync_resource_state SET provisioned=FALSE`,
+		"connector off": `UPDATE paired_systems SET status='disabled'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, org, u := mailboxFixture(t, "example.com")
+			set := func(address string) error {
+				_, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u))
+				return err
+			}
+			if err := set("first@example.com"); err != nil {
+				t.Fatalf("first address: %v", err)
+			}
+			giveMail(t, s, u, "kypost")
+			if later != "" {
+				tenancyExec(t, s, later)
+			}
+			for _, putBack := range []bool{false, true} { // nothing to put back: it never changed
+				if _, _, err := org.setMailboxAddress(u.ID, "second@example.com", true, putBack, moveAudit(u)); !errors.Is(err, ErrMailAddressInUse) {
+					t.Fatalf("change, put back %v: %v", putBack, err)
+				}
+			}
+			if v := mailboxOf(t, s, u.ID); v != "first@example.com" {
+				t.Fatalf("stored %q after the refusal", v)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM audit_events`); n != 1 {
+				t.Fatalf("%d audit rows, want the first set only", n)
+			}
+			if err := set("first@example.com"); err != nil {
+				t.Fatalf("the same address again: %v", err)
+			}
+		})
+	}
+}
+
+func TestFirstMailboxAddressIsNeverHeldUp(t *testing.T) {
+	t.Parallel()
+	s, org, u := mailboxFixture(t, "example.com")
+	giveMail(t, s, u, "kypost")
+	if _, changed, err := org.SetMailboxAddress(u.ID, "first@example.com", true, moveAudit(u)); err != nil || !changed {
+		t.Fatalf("first address of somebody Mail knows: %v %v", changed, err)
+	}
+}
+
+// Another app never holds the address, and a Mail connector of the general type does.
+func TestMailIsFoundByItsConnector(t *testing.T) {
+	t.Parallel()
+	for name, client := range map[string]string{"another app": "kydrive", "mail": "kypost"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, org, u := mailboxFixture(t, "example.com")
+			if _, _, err := org.SetMailboxAddress(u.ID, "first@example.com", true, moveAudit(u)); err != nil {
+				t.Fatal(err)
+			}
+			giveMail(t, s, u, "suite_webhook")
+			seedLogoutClient(t, s, client, "https://app.example/bc")
+			tenancyExec(t, s, `DELETE FROM app_registry WHERE system_id='mail'`, `UPDATE app_registry SET system_id='mail' WHERE client_id='`+client+`'`)
+			_, _, err := org.SetMailboxAddress(u.ID, "second@example.com", true, moveAudit(u))
+			if want := client == "kypost"; errors.Is(err, ErrMailAddressInUse) != want || !want && err != nil {
+				t.Fatalf("change: %v, want refused %v", err, want)
+			}
+		})
+	}
+}
+
+// Somebody locked out by an earlier change gets the first address back, also when the change
+// was made before addresses were recorded as left (version 63), and nothing else by mistake.
+func TestMailboxAddressCanBePutBack(t *testing.T) {
+	t.Parallel()
+	for name, forget := range map[string]string{
+		"recorded as left": `DELETE FROM audit_events`,
+		"only in the log":  `DELETE FROM retired_mailbox_addresses`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, org, u := mailboxFixture(t, "example.com")
+			for _, address := range []string{"first@example.com", "second@example.com"} {
+				if _, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			giveMail(t, s, u, "kypost")
+			tenancyExec(t, s, forget)
+			if _, _, err := org.SetMailboxAddress(u.ID, "first@example.com", true, moveAudit(u)); !errors.Is(err, ErrMailAddressMoved) {
+				t.Fatalf("without saying so: %v", err)
+			}
+			audit := moveAudit(u)
+			if _, changed, err := org.PutBackMailboxAddress(u.ID, "first@example.com", audit); err != nil || !changed {
+				t.Fatalf("put back: %v %v", changed, err)
+			}
+			if v := mailboxOf(t, s, u.ID); v != "first@example.com" || audit.DetailsJSON != `{"domain":"example.com","oldDomain":"example.com","putBack":true}` {
+				t.Fatalf("stored %q, audit %s", v, audit.DetailsJSON)
+			}
+		})
+	}
+}
+
+// In a single-tenant install Mail makes the mailbox at the sign-in email. Its change needs an
+// administrator's word, and never holds up an offboarding.
+func TestSignInEmailStaysWhileMailHasIt(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	o := s.DefaultOrg()
+	edit := func(u *User, change func(u *User)) error {
+		_, err := o.EditUser(u.ID, nil, func(u *User) (bool, error) { change(u); return false, nil })
+		return err
+	}
+	email := func(v string) func(u *User) { return func(u *User) { u.Email = v } }
+	early, u := createTestUser(t, s), createTestUser(t, s)
+	if err := edit(early, email("early@new.test")); err != nil {
+		t.Fatalf("before Mail is there: %v", err)
+	}
+	tenancyExec(t, s, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','kypost','https://mail.test/cb','x','active')`,
+		`UPDATE app_registry SET access_mode='all_active_users' WHERE system_id='mail'`)
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]string{"another address": "new@new.test", "no address": ""} {
+		if err := edit(u, email(v)); !errors.Is(err, ErrMailAddressInUse) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for name, change := range map[string]func(u *User){
+		"another name":        func(u *User) { u.DisplayName = "New" },
+		"the same, uppercase": func(u *User) { u.Email = strings.ToUpper(u.Email) },
+		"confirmed":           func(u *User) { u.Email, u.MailAddressConfirmed = "new@new.test", true },
+		"offboarding":         func(u *User) { u.Email, u.Status = "gone@new.test", "disabled" },
+	} {
+		p := createTestUser(t, s)
+		if err := s.ReconcileProvisioning(); err != nil {
+			t.Fatal(err)
+		}
+		if err := edit(p, change); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got, err := o.GetUserByID(u.ID); err != nil || got.Email != u.Email {
+		t.Fatalf("email %q %v after the refusals", got.Email, err)
+	}
+}
+
+// Mail reads only the mailbox address of a hosted member, so their sign-in email is free.
+func TestHostedSignInEmailIsFree(t *testing.T) {
+	t.Parallel()
+	s, org, u := mailboxFixture(t, "example.com")
+	if _, _, err := org.SetMailboxAddress(u.ID, "first@example.com", true, moveAudit(u)); err != nil {
+		t.Fatal(err)
+	}
+	giveMail(t, s, u, "kypost")
+	if _, err := org.EditUser(u.ID, nil, func(u *User) (bool, error) { u.Email = "private@elsewhere.test"; return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+}

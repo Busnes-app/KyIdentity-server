@@ -257,7 +257,7 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 				return 0, nil, nil, nil, ErrMailboxDomain
 			}
 			claim := nameAdmission{existing.ID, c.audit("", existing.ID, "user", now)}
-			if _, _, err := p.s.setMailboxAddressTx(tx, org, existing.ID, addr, false, nil, claim); err != nil {
+			if _, _, err := p.s.setMailboxAddressTx(tx, org, existing.ID, addr, false, false, nil, claim); err != nil {
 				if errors.Is(err, ErrMailboxAddressTaken) || errors.Is(err, ErrReservedName) {
 					return 0, nil, nil, nil, ErrEmailInUse
 				}

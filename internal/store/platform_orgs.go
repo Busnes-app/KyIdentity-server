@@ -458,7 +458,7 @@ func (s *Store) addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHas
 		if err != nil {
 			return nil, ErrMailboxDomain
 		}
-		if _, _, err := s.setMailboxAddressTx(tx, org, u.ID, addr, false, nil, claim); err != nil {
+		if _, _, err := s.setMailboxAddressTx(tx, org, u.ID, addr, false, false, nil, claim); err != nil {
 			if errors.Is(err, ErrMailboxAddressTaken) || errors.Is(err, ErrReservedName) {
 				return nil, ErrEmailInUse
 			}

@@ -475,6 +475,8 @@ func (h *SCIMHandler) save(w http.ResponseWriter, r *http.Request, action string
 	case errors.Is(err, store.ErrUserConflict), errors.Is(err, store.ErrEmailInUse):
 		scimError(w, http.StatusConflict, "uniqueness", "userName or email is already in use")
 	case writeSCIMNameRefusal(w, err):
+	case errors.Is(err, store.ErrMailAddressInUse):
+		scimError(w, http.StatusConflict, "mutability", "Mail already uses this account's email and may not be able to move the mailbox. An administrator must change the email in KyIdentity first")
 	case errors.Is(err, store.ErrPrivilegedIdentity):
 		h.audit.Observe(action, c.ID, "connector:"+c.Name, id, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "privileged_identity"})
 		scimError(w, http.StatusConflict, "mutability", "userName and email of an administrator or delegated account are managed locally")

@@ -424,6 +424,18 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   by a change may take it back. An account that was never activated leaves nothing behind.
 - Absent means the member has none yet. A change arrives as `user.updated` with the new value.
   It is never cleared while the account exists.
+- **It stays while Mail has the member.** KyPost can't move a mailbox to another address yet:
+  after a change the member gets no mail and can't open Mail. So once KyPost's connector has a
+  record of the member, also a disabled one or one who lost the app, KyIdentity answers a change
+  with `409 mail_address_in_use`. Setting the first address and correcting one before that
+  works. If the address was changed earlier, the answer is `409 mail_address_moved`, and staff
+  can put back the address Mail has with `"putBack": true` (audited with the change).
+- KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
+  its connector has a record of the account, a new email is refused with `mail_address_in_use`
+  until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
+  KyPost hosts the mailbox or reads one at another provider. An inbound SCIM change gets
+  `409` until an administrator has made it. A change that also disables the account goes through.
+  The sign-in email of a hosted member is not their mailbox and stays free.
 - Never in single-tenant webhooks, generic SCIM or Active Directory bodies, tokens, UserInfo
   or `/api/suite/people`.
 

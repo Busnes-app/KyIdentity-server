@@ -48,6 +48,9 @@ type User struct {
 	// MailboxAddress is a hosted member's mailbox (multi-tenant only), separate from the
 	// sign-in Email. Only SetMailboxAddress writes it.
 	MailboxAddress string `json:"mailboxAddress,omitempty"`
+	// MailAddressConfirmed is set by an administrator's edit to change Email although Mail has
+	// the account (checkMailEmailTx). Never stored.
+	MailAddressConfirmed bool `json:"-"`
 	// orgID is set only by the store, so Org cannot name an org a caller chose.
 	orgID string
 }
