@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -734,5 +735,100 @@ func TestKyDriveSeenResetOpVerifies(t *testing.T) {
 	}
 	if pub.Verify(SeenHeadsOpDomain, SeenOpMessage("reset", v.Origin, v.Sub, v.Generation+1, hexSHA256(key)), sig) == nil {
 		t.Fatal("KyDrive's reset verifies at another generation")
+	}
+}
+
+// KyDrive's servers send everybody's calls from one address. Each person has their own limit
+// there and the app one of its own, which a request that fails the device proof never spends.
+// Without a token of a confidential client the address is limited.
+func TestSeenHeadsAreLimitedPerPersonAndApp(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	freeze(srv)
+	if err := db.CreateOAuthClient(&store.OAuthClient{ID: "kydrive", ClientName: "Drive", ClientType: "confidential", ClientSecretHash: hexSHA256([]byte("s")),
+		RedirectURIsJSON: `["https://drive.example/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	allowTestAppAccess(t, db, "kydrive")
+	newClient(t, db, "drive-phone", []string{"https://phone.example/cb"}, []string{"openid"})
+	const read = seenHeadsPath + "?log=0&after=0"
+	at := func(ip string) seenOpt {
+		return func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = ip + ":41000" }
+	}
+	node, other := at("10.42.0.7"), at("10.42.0.8")
+	dev, served := p256Device(t), 0
+	get := func(c *seenHTTP, from seenOpt) int {
+		code := c.do(dev, "GET", read, "", nil, from).Code
+		if code == http.StatusOK {
+			served++
+		}
+		return code
+	}
+
+	// Many people through one node, far past what one address may do.
+	for i := range 50 {
+		c := newSeenHTTP(t, srv, db, "kydrive")
+		for range 3 {
+			if code := get(c, node); code != http.StatusOK {
+				t.Fatalf("person %d behind the node got %d", i+1, code)
+			}
+		}
+	}
+	// One person past their own limit is refused; the next is not.
+	busy, calm := newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kydrive")
+	for i := range 60 {
+		if code := get(busy, node); code != http.StatusOK {
+			t.Fatalf("read %d within the person's limit got %d", i+1, code)
+		}
+	}
+	if code := get(busy, node); code != http.StatusTooManyRequests {
+		t.Fatalf("a person past their limit got %d", code)
+	}
+	// Requests without the device's proof use up that person's budget and nobody else's.
+	broken := newSeenHTTP(t, srv, db, "kydrive")
+	for i := range 120 {
+		if code := broken.do(nil, "GET", read, "", nil, node).Code; code != http.StatusUnauthorized {
+			t.Fatalf("unproven read %d got %d", i+1, code)
+		}
+	}
+	if code := broken.do(nil, "GET", read, "", nil, node).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("unproven reads past the budget got %d", code)
+	}
+	if code := get(calm, node); code != http.StatusOK {
+		t.Fatalf("somebody else behind the node got %d", code)
+	}
+
+	// Without a valid token, or with a public client's, the address is limited.
+	forged, phone := *calm, newSeenHTTP(t, srv, db, "drive-phone")
+	forged.token += "x"
+	for i := range 119 {
+		if code := forged.do(dev, "GET", read, "", nil, other).Code; code != http.StatusUnauthorized {
+			t.Fatalf("forged read %d got %d", i+1, code)
+		}
+	}
+	if code := phone.do(dev, "GET", read, "", nil, other).Code; code == http.StatusTooManyRequests {
+		t.Fatal("a public client's first call was refused")
+	}
+	if code := phone.do(dev, "GET", read, "", nil, other).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("a public client's token past the address's limit got %d", code)
+	}
+	if code := forged.do(dev, "GET", read, "", nil, other).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("a forged token past the address's limit got %d", code)
+	}
+	if code := get(calm, other); code != http.StatusOK {
+		t.Fatalf("KyDrive at a used-up address got %d", code)
+	}
+
+	// The app's cap counts only what passed, and is apart from its sign-ins and from writes.
+	h, spent := &seenHeadsHandler{s: srv}, 0
+	for i := 0; h.allowPerson("GET", fmt.Sprintf("person-%d", i/60), "kydrive"); i++ {
+		spent++
+	}
+	if want := seenAppReadBurst - served; spent != want {
+		t.Fatalf("the app had %d reads left, want %d", spent, want)
+	}
+	if !h.allowPerson("PUT", "writer", "kydrive") || !srv.middleware.allowApp("kydrive") || !h.allowPerson("GET", "reader", "drive-phone") {
+		t.Fatal("the app's read cap limited something else")
 	}
 }

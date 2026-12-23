@@ -62,8 +62,8 @@ func seenHeadsPublisher(encryptionKey []byte) *hybridsig.PrivateKey {
 
 func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey)}
-	read := s.middleware.RateLimit("seen_heads_read", 120, 4)
-	write := s.middleware.RateLimit("seen_heads_write", 60, 2)
+	read := h.rateLimit("seen_heads_read", 120, 4)
+	write := h.rateLimit("seen_heads_write", 60, 2)
 	mux.Handle("GET "+seenHeadsPath, h.cors(read(h.authenticated(h.get))))
 	mux.Handle("PUT "+seenHeadsPath, h.cors(write(h.authenticated(h.put))))
 	mux.Handle("PUT "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.pin))))
@@ -73,6 +73,64 @@ func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 		mux.Handle("OPTIONS "+p, h.cors(http.HandlerFunc(preflightDone)))
 	}
 	mux.Handle("GET "+seenHeadsPublisherPath, read(http.HandlerFunc(h.publisherKey)))
+}
+
+// KyDrive's servers send every web user's calls from a few addresses, so such a call counts
+// against the person and then against the app, never against the address.
+//
+// The app's cap only stops a runaway: allowPerson bounds everybody's share of it. It is sized
+// for 5,000 people who each save one file a minute at the same time. A save is about 4 reads
+// and 2 writes, so 5,000*4/60 = 333 reads and 5,000*2/60 = 167 writes a second, and half as
+// much again. The burst is 5,000 people opening a workspace at once, one read each. It is apart
+// from allowApp, so saving files never uses up KyDrive's sign-ins and refreshes. Each replica
+// counts on its own: a shared count would make every call of every person wait for one row,
+// and allowPerson is already shared.
+const (
+	seenAppReadBurst, seenAppReadRate   = 5000, 500
+	seenAppWriteBurst, seenAppWriteRate = 2500, 250
+)
+
+// rateLimit counts a request whose token is validly signed for a confidential client against
+// that token's account, and any other request against its address. It runs before the device's
+// signature is checked, so requests that fail it use up only the account's own budget. The
+// token authorizes nothing here.
+func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m := h.s.middleware
+			key := m.rateLimitIP(r)
+			if raw, ok := seenBearer(r); ok {
+				if sub, client, _, _, ok := h.s.oauthEngine.KeyringAccessToken(raw); ok && m.confidentialApp(client) {
+					key = sub
+				}
+			}
+			if !m.allowRateLimit(bucket+":"+key, burst, refill) {
+				rateLimited(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// allowPerson spends from the account's budget, then from the app's.
+func (h *seenHeadsHandler) allowPerson(method, userID, client string) bool {
+	m := h.s.middleware
+	bucket, burst, refill, appBurst, appRate := "write:", 30.0, 2.0, float64(seenAppWriteBurst), float64(seenAppWriteRate)
+	if method == http.MethodGet {
+		bucket, burst, refill, appBurst, appRate = "read:", 60, 2, seenAppReadBurst, seenAppReadRate
+	}
+	return m.allowRateLimit("seen_heads_user_"+bucket+userID, burst, refill) &&
+		m.allowLocal("seen_heads_app_"+bucket+client, appBurst, appRate, m.now())
+}
+
+// seenBearer is the request's bearer token.
+func seenBearer(r *http.Request) (string, bool) {
+	auth := strings.Fields(r.Header.Get("Authorization"))
+	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || len(auth[1]) > 16384 {
+		return "", false
+	}
+	return auth[1], true
 }
 
 func preflightDone(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
@@ -200,12 +258,12 @@ func singleHeader(r *http.Request, name string) (string, bool) {
 func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Request, seenHeadsRequest)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
-		auth := strings.Fields(r.Header.Get("Authorization"))
-		if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || len(auth[1]) > 16384 {
+		token, ok := seenBearer(r)
+		if !ok {
 			seenHeadsUnauthorized(w)
 			return
 		}
-		sub, client, jti, org, valid := h.s.oauthEngine.KeyringAccessToken(auth[1])
+		sub, client, jti, org, valid := h.s.oauthEngine.KeyringAccessToken(token)
 		if !valid {
 			seenHeadsUnauthorized(w)
 			return
@@ -249,7 +307,7 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			seenHeadsUnauthorized(w)
 			return
 		}
-		msg, ok := SeenHeadsRequestMessage(seenHeadsOrigin(h.s.cfg.IssuerURL), r.Method, r.RequestURI, date, nonce, ifMatch, body, auth[1])
+		msg, ok := SeenHeadsRequestMessage(seenHeadsOrigin(h.s.cfg.IssuerURL), r.Method, r.RequestURI, date, nonce, ifMatch, body, token)
 		if !ok || !crypto.VerifyDeviceSignature(keyText, SeenHeadsRequestLabel, []byte(msg), sig) {
 			seenHeadsUnauthorized(w)
 			return
@@ -275,11 +333,7 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			writeAPIError(w, http.StatusForbidden, "access_denied", "")
 			return
 		}
-		bucket, burst, refill := "seen_heads_user_write:", 30.0, 2.0
-		if r.Method == http.MethodGet {
-			bucket, burst, refill = "seen_heads_user_read:", 60, 2
-		}
-		if !h.s.middleware.allowRateLimit(bucket+user.ID, burst, refill) {
+		if !h.allowPerson(r.Method, user.ID, client) {
 			writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Try again shortly.")
 			return
 		}
