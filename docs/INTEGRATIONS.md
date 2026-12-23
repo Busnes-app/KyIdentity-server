@@ -190,6 +190,13 @@ administrators see the transport error text, since it can name the receiver's ho
 Deliveries run on four workers with at most one in flight per client, so a receiver that
 never answers delays only its own queue. Delivered rows are pruned after seven days; a failed delivery stays until it succeeds
 or an administrator retries it, because its absence would read as success.
+
+Nothing is sent to an app whose OAuth client is disabled. Its deliveries stay pending, spend no
+attempt and go out once the client is enabled again; until then the offboarding view of a removed
+account stays open. Disabling the client signs nobody out of the app by itself. Deleting an app drops the deliveries it has not received, and its
+receiver is no longer known: end the app's sessions first, and wait until the deliveries are
+acknowledged.
+
 A session that reaches its idle or absolute limit is dropped without a logout token:
 expiry is not a sign-out action, and apps rely on their own session lifetimes for it.
 

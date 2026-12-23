@@ -122,13 +122,13 @@ CREATE TRIGGER oidc_client_sessions_keep_link AFTER DELETE ON oidc_client_sessio
 // endKeptLinksTx queues the logout of every kept link (alias cs: sid, client_id, user_id)
 // matching where, and removes it. Cleanup takes no writer lock, so a link it adds between
 // the two statements stays for the next event; only a link whose logout is queued, or whose
-// client takes none, is removed.
+// client is gone or takes none, is removed.
 func endKeptLinksTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, args ...any) error {
 	if err := enqueueLogoutFromTx(tx, now, event, "app_session_links", `NOT `+logoutQueuedSQL("cs.sid")+` AND (`+where+`)`, args...); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM app_session_links AS cs WHERE (`+logoutQueuedSQL("cs.sid")+`
- OR NOT EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=cs.client_id AND c.enabled AND c.backchannel_logout_uri<>'')) AND (`+where+`)`, args...)
+ OR NOT EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=cs.client_id AND c.backchannel_logout_uri<>'')) AND (`+where+`)`, args...)
 	return err
 }
 
@@ -162,7 +162,7 @@ func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string
 		}
 		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, ?, 'queued', 0, ?, ?, ?
- FROM users u JOIN oauth_clients c ON c.id=? WHERE u.id=? AND c.enabled AND c.backchannel_logout_uri<>''`,
+ FROM users u JOIN oauth_clients c ON c.id=? WHERE u.id=? AND c.backchannel_logout_uri<>''`,
 			m.prefix+before+"."+id, now, now, now, m.client, userID); err != nil {
 			return err
 		}

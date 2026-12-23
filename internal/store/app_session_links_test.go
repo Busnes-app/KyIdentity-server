@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -252,7 +253,7 @@ func TestMarkersGoToEachRegisteredApp(t *testing.T) {
 		{"no KyMessages", []string{"kypost"}, nil, []string{"kypost:agents."}},
 		{"KyPost off", all, func(t *testing.T, s *Store) {
 			mustExec(t, s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
-		}, []string{"kydrive:devices.", "kymessage:agents.", "kymessages:agents."}},
+		}, []string{"kydrive:devices.", "kymessage:agents.", "kymessages:agents.", "kypost:agents."}},
 		{"KyMessages takes no logout", all, func(t *testing.T, s *Store) {
 			mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id LIKE 'kymessage%'`)
 		}, []string{"kydrive:devices.", "kypost:agents."}},
@@ -281,7 +282,7 @@ func TestMarkersGoToEachRegisteredApp(t *testing.T) {
 }
 
 // The markers need no sign-in at the app and no kept link, a repeat queues them again with a
-// time of its own, and an app that is off or takes no logout gets none.
+// time of its own, and an app that takes no logout gets none.
 func TestMarkersNeedNoSignIn(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -309,11 +310,169 @@ func TestMarkersNeedNoSignIn(t *testing.T) {
 		t.Fatalf("%d different markers after a repeat, want 6", n)
 	}
 	mustExec(t, s, `DELETE FROM logout_deliveries`)
-	mustExec(t, s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kydrive'`)
-	mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id IN ('kypost','kymessages')`)
+	mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri=''`)
 	revoke()
 	if n := countDeliveries(t, s, `TRUE`); n != 0 {
 		t.Fatalf("%d deliveries to apps that take none", n)
+	}
+}
+
+// takeDue claims and delivers what is due, as "client:sid", with markers cut to their prefix.
+func takeDue(t *testing.T, s *Store) []string {
+	t.Helper()
+	out := []string{}
+	for {
+		d, err := s.Platform().ClaimLogoutDelivery(time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d == nil {
+			slices.Sort(out)
+			return out
+		}
+		if d.Attempts != 1 {
+			t.Fatalf("%s took %d attempts", d.ClientID, d.Attempts)
+		}
+		if err := s.Platform().FinishLogoutDelivery(d, nil); err != nil {
+			t.Fatal(err)
+		}
+		sid, _, marker := strings.Cut(d.SID, ".")
+		if marker {
+			sid += "."
+		}
+		out = append(out, d.ClientID+":"+sid)
+	}
+}
+
+func setClientEnabled(s *Store, id string, enabled bool) error {
+	c, err := s.GetOAuthClientByID(id)
+	if err != nil {
+		return err
+	}
+	c.Enabled = enabled
+	return s.EditOAuthClient(nil, c, false, nil)
+}
+
+// What an app is owed while it is off waits for it: nothing is sent, no attempt is spent and
+// no link is dropped. Switching the app off signs nobody out by itself.
+func TestLogoutsWaitForAnAppThatIsOff(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t)
+	mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+	switchDrive := func(on bool) {
+		t.Helper()
+		if err := setClientEnabled(f.s, "kydrive", on); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switchDrive(false)
+	switchDrive(true)
+	if got := takeDue(t, f.s); len(got) != 0 {
+		t.Fatalf("switching the app off and on sent %v", got)
+	}
+	switchDrive(false)
+	if stale, err := scanStrings(f.s.db.Query(accessRepairSQL, time.Now().UTC())); err != nil || len(stale) != 0 {
+		t.Fatalf("the repair finds %v again and again while the app is off (%v)", stale, err)
+	}
+	if err := f.s.DefaultOrg().RevokeOtherSessions(f.user.ID, f.keep, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := takeDue(t, f.s), []string{"kymessages:agents.", "kypost:" + f.post, "kypost:agents."}; !slices.Equal(got, want) {
+		t.Fatalf("while the app is off: %v, want %v", got, want)
+	}
+	switchDrive(true)
+	// f.now's link was kept as the app went off; its browser session is not told from the
+	// others any more, so it ends too.
+	want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:devices."}
+	slices.Sort(want)
+	if got := takeDue(t, f.s); !slices.Equal(got, want) {
+		t.Fatalf("once the app is on: %v, want %v", got, want)
+	}
+}
+
+// Access lost while the app is off is told once it is on.
+func TestAccessLostWhileAnAppIsOff(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t)
+	mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+	repair := func() {
+		t.Helper()
+		if _, err := f.s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
+	mustExec(t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='kypost'`)
+	repair()
+	if got := queuedSIDs(t, f.s); len(got) != 0 {
+		t.Fatalf("queued %v while the app is off", got)
+	}
+	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='kypost'`)
+	repair()
+	if got, want := takeDue(t, f.s), []string{"kypost:" + f.post}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// A revocation and the app's return at the same moment: whichever commits first, the app
+// hears of the login and gets the marker.
+func TestRevocationMeetsAnAppComingBack(t *testing.T) {
+	t.Parallel()
+	for range 8 {
+		f := newLinkFixture(t)
+		mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+		if err := setClientEnabled(f.s, "kydrive", false); err != nil {
+			t.Fatal(err)
+		}
+		start, done := make(chan struct{}), make(chan error, 2)
+		go func() { <-start; done <- setClientEnabled(f.s, "kydrive", true) }()
+		go func() { <-start; done <- f.s.DefaultOrg().RevokeOtherSessions(f.user.ID, f.keep, nil) }()
+		close(start)
+		if err := errors.Join(<-done, <-done); err != nil {
+			t.Fatal(err)
+		}
+		got := takeDue(t, f.s)
+		for _, want := range []string{"kydrive:" + f.drive, "kydrive:devices."} {
+			if !slices.Contains(got, want) {
+				t.Fatalf("got %v, without %s", got, want)
+			}
+		}
+	}
+}
+
+// KyDrive's reset ends the app's logins but not the browser's: the next sign-in there gets a
+// sid of its own, and the old one is not ended twice.
+func TestSeenHeadsResetForgetsTheLogin(t *testing.T) {
+	t.Parallel()
+	f := newSeenFixture(t)
+	now := time.Now().UTC()
+	mustExec(t, f.s, `UPDATE oauth_clients SET backchannel_logout_uri='https://drive.example/bc' WHERE id=?`, seenHeadsClient)
+	session := seedSession(t, f.s, f.user.ID, now.Add(time.Hour), now)
+	old, err := f.s.EnsureClientSession(seenHeadsClient, session, f.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := KeyringSession{UserID: f.user.ID, SessionID: session}
+	if err := f.org.SeenHeadsResetKey(p, keyringTestGrant(t, f.s, p, "reset"), accountKey, false, signedBy(accountKey), nil); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.s.EnsureClientSession(seenHeadsClient, session, f.user.ID)
+	if err != nil || next == old {
+		t.Fatalf("the sign-in after the reset has the ended sid (%v)", err)
+	}
+	if err := f.s.DefaultOrg().RevokeSession(f.user.ID, session, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{seenHeadsClient + ":" + old, seenHeadsClient + ":" + next}
+	slices.Sort(want)
+	if got := queuedSIDs(t, f.s); !slices.Equal(got, want) {
+		t.Fatalf("queued %v, want each login once: %v", got, want)
+	}
+	if n := count(t, f.s, `SELECT COUNT(*) FROM app_session_links`); n != 0 {
+		t.Fatalf("%d links left of ended logins", n)
 	}
 }
 
