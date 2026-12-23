@@ -1073,14 +1073,20 @@ func TestExportOutlastsTheIdleTimeout(t *testing.T) {
 	t.Parallel()
 	requirePostgres(t)
 	path := filepath.Join(t.TempDir(), "idle")
-	s, err := newTestPostgres(testDatabaseURL()+"&idle_in_transaction_session_timeout=20", path, true)
+	// Only the export runs under the limit: the setup's own transactions may pause too.
+	setup, err := NewTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Close()
+	if _, err := setup.db.Exec(`INSERT INTO audit_events(id,action,ip_address,user_agent,outcome) SELECT 'a'||g, repeat('x', 200), '', '', 'success' FROM generate_series(1, 20000) g`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newTestPostgres(testDatabaseURL()+"&idle_in_transaction_session_timeout=100", path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err := s.db.Exec(`INSERT INTO leases(name,token,until_ms) SELECT 'l'||g, repeat('x', 200), 0 FROM generate_series(1, 20000) g`); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.SnapshotTo(filepath.Join(t.TempDir(), "snap.db")); err != nil {
 		t.Fatal(err)
 	}
