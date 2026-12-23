@@ -197,7 +197,9 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO opaque_login_failures (name_hash,domain,source,seen_at) VALUES('copy-failed','copy.test','copy-source',?)`, []any{time.Now().Unix()}},
 		{`INSERT INTO login_decoys (decoy_id,source,failures,last_failure_at) VALUES('copy-decoy','iph_0123456789abcdef',1,?)`, []any{time.Now().UTC()}},
 		{`INSERT INTO opaque_deferred_audits (handle_hash,body) VALUES('copy-moved','{"id":"copy-moved-event","action":"auth.login","ipAddress":"","userAgent":"","outcome":"failure","createdAt":"2026-12-01T00:00:00Z"}')`, nil},
-		{`INSERT INTO app_session_links (sid,client_id,user_id,ended_at) VALUES('copy-kept-sid','copy-kept-client',?,1700000000)`, []any{userID}},
+		// The kept link stays only for somebody who could use the app if it were on.
+		{`INSERT INTO app_user_assignments (app_id,user_id) SELECT id,? FROM app_registry WHERE client_id='client-2'`, []any{userID}},
+		{`INSERT INTO app_session_links (sid,client_id,user_id,ended_at) VALUES('copy-kept-sid','client-2',?,1700000000)`, []any{userID}},
 		{`INSERT INTO recovery_contacts (org_id,user_id,kind,id,sealed,digest,verified_at) VALUES(?,?,'email','copy-contact','sealed-contact','contact-digest',1700000000)`, []any{DefaultOrgID, userID}},
 		{`INSERT INTO recovery_proofs (id,org_id,user_id,purpose,kind,contact_id,sealed,digest,proof,attempts,expires_at,created_at) VALUES('copy-proof',?,?,'reset','email','copy-contact','sealed-proof','proof-digest','proof-mac',2,?,1700000000)`, []any{DefaultOrgID, userID, time.Now().Add(time.Minute).Unix()}},
 		{`INSERT INTO recovery_sends (id,channel,user_id,dest,source,prefix,notice,at) VALUES('copy-send','sms',?,'dest-digest','192.0.2.1','192.0.2.1',TRUE,?)`, []any{userID, time.Now().Unix()}},

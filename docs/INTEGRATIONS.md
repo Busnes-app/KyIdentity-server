@@ -459,8 +459,8 @@ Sync events are queued per paired system; a system only receives what was queued
 
 **Device pairing requires a P-256 public key.** A device without one can never approve a
 push, and pairing it previously enrolled push MFA that no response could satisfy.
-Five wrong pairing PINs for one account expire all of its live pairing tokens; generate a
-new code to try again. A paired phone signs in to suite apps only when the pairing request
+Five wrong pairing PINs for one account end the PIN of each code that was live for them; its
+QR code keeps working. Scan it, or generate a new code to try a PIN again. A paired phone signs in to suite apps only when the pairing request
 sent `signOn: true` (the web UI sends the checkbox value); an omitted field means no.
 Removing a phone or changing whether it approves MFA or signs in spends a step-up grant.
 Push stays offered at sign-in only while some approver phone with a key remains.

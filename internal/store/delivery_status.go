@@ -11,8 +11,8 @@ import (
 // Directory delivery visibility (audit F-2-05, F-2-09). Each attempt that got an HTTP
 // answer records the receiver's status and, for a signed webhook, a bounded sanitised
 // start of its body. A permanent refusal (explicit permanent status or machine-readable
-// permanent error code) stamps refused_at once; it stays until the receiver answers
-// something else or the work is superseded.
+// permanent error code) stamps refused_at once; it stays until the event, or the one that
+// took it over, is delivered or superseded, or an administrator retries it.
 
 var deliveryStatusColumns = [][3]string{
 	{"account_sync_events", "last_http_status", "INTEGER"},
@@ -159,7 +159,8 @@ func ExtractErrorCode(raw []byte) string {
 // 4xx, 5xx) always keep retrying. Machine-readable receiver error codes take precedence
 // over bare status codes. 401 and 403 require a permanent code (a bare one may be clock
 // skew or secret rollover). A 409 fails closed: receivers answer an unapplied username or
-// org conflict in prose, so only an explicit transient code keeps it retrying.
+// org conflict in prose, so only an explicit transient code keeps it retrying. The caller
+// gives a suite app's bare 404 a transient code (sync.postWebhook).
 func PermanentRefusal(status int, errorCode, body string) bool {
 	switch status {
 	case 400, 401, 403, 404, 409, 410, 422:
@@ -200,12 +201,16 @@ func (s *Store) stuckWorkSQL() string {
 
 // recordAnswerTx stores the receiver's answer for one finished attempt. No answer
 // (status 0: transport failure, AD, shutdown) leaves the last answer as it was. A
-// delivered event is never refused (a removal's 404 means already gone).
+// delivered event is never refused (a SCIM removal's 404 means already gone).
 func recordAnswerTx(tx *sql.Tx, eventID string, ans DeliveryAnswer, delivered bool, now time.Time) error {
 	if ans.HTTPStatus == 0 {
 		return nil
 	}
 	refused := !delivered && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
+	if !delivered && !refused { // a refusal taken over from an earlier event stays on record
+		_, err := tx.Exec(`UPDATE account_sync_events SET last_http_status=?, last_error_body=? WHERE id=? AND refused_at IS NULL`, ans.HTTPStatus, ans.Body, eventID)
+		return err
+	}
 	_, err := tx.Exec(`UPDATE account_sync_events SET last_http_status=?, last_error_body=?,
  refused_at=CASE WHEN ? THEN COALESCE(refused_at, ?) ELSE NULL END WHERE id=?`, ans.HTTPStatus, ans.Body, refused, now, eventID)
 	return err
