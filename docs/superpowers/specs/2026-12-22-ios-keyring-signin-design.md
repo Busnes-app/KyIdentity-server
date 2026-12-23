@@ -1,6 +1,6 @@
 # Krotri Account sign-in on iPhone and iPad
 
-**Status:** Approved by the owner on 22 Dec 2026, after security review (section 10). Nothing built yet. The real-iPhone checks in section 7 come first and can still stop it.
+**Status:** Approved by the owner on 22 Dec 2026, after the first security reviews (section 10). Added on 23 Dec 2026, after the pull request's security review: step 10's revocation record, leaving marker and crash table. The owner's approval of that addition is pending; the pull request records the answer. Nothing built yet. The real-iPhone checks in section 7 come first and can still stop it.
 **Request (owner, 22 Dec 2026):** write the iPhone sign-in design; security review, then owner approval, before any code.
 **Builds on:** [Wave 3 Android](2026-12-10-keyring-wave3-native-design.md) ("W3"), [`docs/KEYRING.md`](../../KEYRING.md), [fast mobile re-sign-in](2026-12-11-fast-mobile-signin-design.md). Their wire formats, lifetimes and owner decisions stay unchanged. This spec lists only what differs on iOS.
 
