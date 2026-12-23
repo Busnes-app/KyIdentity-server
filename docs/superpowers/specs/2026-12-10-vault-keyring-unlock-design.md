@@ -129,13 +129,14 @@ Read 2026-12-23 at `bitwarden/sdk-internal@e5d44db`, `dani-garcia/vaultwarden` t
 
 **The initializer (§2.3).** It keeps its proof, its single transaction and its `409`. The payload becomes `{keyringUserKey, keyVersion, userKeyId, accountKeys}`, where `accountKeys` is upstream's V2 object: key pair with signed public key, signature key pair, security state.
 
-- V2 is all or nothing. A payload that is missing any part, or is V1, gets `400` and changes no row.
+- V2 is all or nothing. A payload that is missing any part, including `userKeyId`, or is V1, gets `400` and changes no row.
+- `userKeyId` is the ID the SDK gave the new user key. The guarded `users` update stores it in `users.key_id` with the other keys. Upstream's rotation refuses a stale key only when an ID is stored, so without it two first rotations after a D5 opt-out could mix two user keys.
 - The `user_signature_key_pairs` row is written in the **same transaction** as the `users` row and the wrap. Upstream saves it separately, before the user. Copying that would let the loser of a race replace the winner's signing key.
 - "Uninitialised" also requires no signature key pair, signed public key or security state.
 - The order inside the transaction is: consume the proof, run the guarded `users` update, and only if it changed one row, insert the wrap and the signature key pair. SQLite keeps its `BEGIN IMMEDIATE`. The checks on the wrap and signature tables run after the `users` row is locked, as `user_has_wrap` does today, so MySQL takes no shared gap lock.
 - Stock first-key routes stay refused, including upstream's new V2 set-password path.
 
-**Every response carries the whole V2 state.** One function builds the account keys, and each of these uses it: the token response (`src/api/identity.rs`, which builds its own V1 object today), the profile inside `/api/sync`, `GET /api/accounts/profile`, `GET /api/accounts/keys` and the restricted export. A V1-shaped answer from any of them would lock a V2 account. The web client that loses a first-open race installs the winner's full V2 state from `GET /api/accounts/keys`; today it installs a V1 state built from `privateKey` alone (`vault-keyring.service.ts`, `initialize`).
+**Every response carries the whole V2 state.** One function builds the account keys, and each of these uses it: the token response (`src/api/identity.rs`, which builds its own V1 object today), the profile inside `/api/sync`, `GET`, `PUT` and `POST /api/accounts/profile`, `PUT /api/accounts/avatar`, `GET /api/accounts/keys` and the restricted export. A V1-shaped answer from any of them would lock a V2 account. The web client that loses a first-open race installs the winner's full V2 state from `GET /api/accounts/keys`; today it installs a V1 state built from `privateKey` alone (`vault-keyring.service.ts`, `initialize`).
 
 **No downgrade.** On a hosted account a client refuses to unlock if the opened key is 64 bytes or is not an XAES-256-GCM key, or if the server returns V1 account keys or only part of the V2 state. Length alone does not prove the algorithm. The SDK's V2 initialisation then checks that the key opens both private keys and that the signatures match, so the envelope needs no extra signature. The check applies to every way in: keyring, master password, cached phone key and restricted export. It never falls back to V1. The user sees the existing locked state, not a new-account flow.
 
@@ -179,7 +180,8 @@ Steps 4 and 5 go live together: an old web build cannot initialise against the n
 9. In hosted mode a signed-in device cannot create or approve an auth request, with the row unchanged. The list routes return an empty list. Self-hosted keeps today's behaviour.
 10. With `post-quantum-e2e-crypto-m1` on, our creation call still makes an RSA-2048 key pair, and `initialize` refuses an ML-KEM one with `400`.
 11. A master-password wrap, a Personal Recovery Kit, item history and storage accounting each work on a V2 account.
-12. Existing tests 1, 6, 13 and 15 pass with V2 keys.
+12. `initialize` stores the new key's ID. After a D5 opt-out, a rotation that names an older key ID is refused and changes no row.
+13. Existing tests 1, 6, 13 and 15 pass with V2 keys.
 
 ---
 
