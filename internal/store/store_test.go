@@ -793,7 +793,7 @@ func TestNativeDeviceCHECKsWidenForLinux(t *testing.T) {
 	u := createTestUser(t, s)
 	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	old := strings.NewReplacer(", 'linux')", ")", ", 'ubuntupush')", ")").Replace(nativeDevicesSchema)
-	if _, err := s.db.Exec(`CREATE TEMP TABLE c AS SELECT * FROM native_devices; DROP TABLE native_devices;` + old + `INSERT INTO native_devices SELECT * FROM c; DROP TABLE c;`); err != nil {
+	if _, err := s.db.Exec(`CREATE TEMP TABLE c AS SELECT * FROM native_devices; DROP TABLE native_devices;` + old + `ALTER TABLE native_devices ADD COLUMN paired_at_ms BIGINT NOT NULL DEFAULT 0; INSERT INTO native_devices SELECT * FROM c; DROP TABLE c;`); err != nil {
 		t.Fatal(err)
 	}
 	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone", PublicKey: "pk",

@@ -825,7 +825,7 @@ func (e *Engine) RespondPushChallenge(challengeID, namedDeviceID, selectedDigits
 		return false, device.ID, nil
 	}
 
-	ok, err := e.store.TransitionMFAChallengeStatus(ch.ID, "pending", "approved")
+	ok, err := e.store.ApproveMFAChallenge(ch.ID, device.ID)
 	if err != nil {
 		return false, device.ID, err
 	}

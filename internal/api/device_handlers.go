@@ -279,10 +279,15 @@ func (h *DeviceHandler) RevokeNativeDevice(w http.ResponseWriter, r *http.Reques
 	}
 
 	deleted := h.audit.Prepare("device.deleted", dev.UserID, "", dev.ID, "device", "", r.UserAgent(), "success", map[string]any{"by": "device"})
-	err = h.store.DeleteNativeDeviceByKey(dev.ID, dev.UserID, dev.PublicKey, deleted.Row)
-	if errors.Is(err, sql.ErrNoRows) { // removed or paired again meanwhile
-		w.WriteHeader(http.StatusNoContent)
-		return
+	err = h.store.DeleteNativeDeviceByKey(dev.ID, dev.UserID, dev.PublicKey, req.IssuedAt, deleted.Row)
+	if errors.Is(err, sql.ErrNoRows) {
+		if dev, err = h.store.GetNativeDevice(deviceID); err == nil && dev == nil { // removed meanwhile
+			w.WriteHeader(http.StatusNoContent)
+			return
+		} else if err == nil {
+			http.Error(w, `{"error":"stale_request","error_description":"the device has paired since this request was signed"}`, http.StatusBadRequest)
+			return
+		}
 	}
 	if !deviceChangeFailed(w, err) {
 		deleted.Committed()

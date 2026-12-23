@@ -2001,7 +2001,7 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 	// RETURNING: on re-pairing the conflict keeps the stored row's id and created_at.
 	if err := tx.QueryRow(nativeDeviceUpsert+`
 		RETURNING id, created_at
-	`, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt).Scan(&storedID, &dev.CreatedAt); err != nil {
+	`, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt, now.UnixMilli()).Scan(&storedID, &dev.CreatedAt); err != nil {
 		return false, err
 	}
 	if storedID != dev.ID && dev.PushAuth != "" { // re-pair: the row keeps its id, so reseal under it
@@ -2040,8 +2040,8 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 // nativeDeviceUpsert enrols a device, or re-pairs it in place. The grade is the request's own,
 // written with the key it graded, so a re-pair never inherits the previous key's grade.
 const nativeDeviceUpsert = `
-	INSERT INTO native_devices (id, user_id, device_name, device_identifier, platform, public_key, push_token, push_transport, push_p256dh, push_auth, is_mfa_approver, can_sign_on, attested_level, attested_at, boot_state, attestation_serials, last_seen_at, created_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO native_devices (id, user_id, device_name, device_identifier, platform, public_key, push_token, push_transport, push_p256dh, push_auth, is_mfa_approver, can_sign_on, attested_level, attested_at, boot_state, attestation_serials, last_seen_at, created_at, paired_at_ms)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(user_id, device_identifier) DO UPDATE SET
 		device_name = excluded.device_name,
 		platform = excluded.platform,
@@ -2056,7 +2056,8 @@ const nativeDeviceUpsert = `
 		attested_at = excluded.attested_at,
 		boot_state = excluded.boot_state,
 		attestation_serials = excluded.attestation_serials,
-		last_seen_at = excluded.last_seen_at`
+		last_seen_at = excluded.last_seen_at,
+		paired_at_ms = excluded.paired_at_ms`
 
 // prepareEnrollment stamps an enrolment at now and returns the attestation column values.
 // An ungraded device enrols as none/unknown.
@@ -2109,7 +2110,8 @@ func attestationColumns(level, bootState string, serials []string, at time.Time)
 }
 
 func (s *Store) UpsertNativeDevice(dev *NativeDevice) error {
-	attestedAt, serials, err := dev.prepareEnrollment(time.Now().UTC())
+	now := time.Now().UTC()
+	attestedAt, serials, err := dev.prepareEnrollment(now)
 	if err != nil {
 		return err
 	}
@@ -2130,7 +2132,7 @@ func (s *Store) UpsertNativeDevice(dev *NativeDevice) error {
 		_, err = tx.Exec(`UPDATE native_devices SET push_auth = ? WHERE id = ?`, nullIfEmpty(resealed), id)
 		return err
 	}
-	return s.changeEnrollmentDeviceTx(dev.UserID, nil, reseal, nativeDeviceUpsert, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt)
+	return s.changeEnrollmentDeviceTx(dev.UserID, nil, reseal, nativeDeviceUpsert, dev.ID, dev.UserID, dev.DeviceName, dev.DeviceIdentifier, dev.Platform, dev.PublicKey, dev.PushToken, dev.PushTransport, dev.PushP256dh, sealedAuth, dev.IsMFAApprover, dev.CanSignOn, dev.AttestedLevel, attestedAt, dev.BootState, serials, dev.LastSeenAt, dev.CreatedAt, now.UnixMilli())
 }
 
 func (s *Store) ListUserNativeDevices(userID string) ([]NativeDevice, error) {
@@ -2301,10 +2303,11 @@ func (s *Store) DeleteNativeDevice(deviceID, userID string, audit *AuditEvent) e
 	return s.changeEnrollmentDevice(userID, audit, `DELETE FROM native_devices WHERE id = ? AND user_id = ?`, deviceID, userID)
 }
 
-// DeleteNativeDeviceByKey is DeleteNativeDevice for a request the device signed with publicKey:
-// a device that has paired again since holds another key and stays (sql.ErrNoRows).
-func (s *Store) DeleteNativeDeviceByKey(deviceID, userID, publicKey string, audit *AuditEvent) error {
-	return s.changeEnrollmentDevice(userID, audit, `DELETE FROM native_devices WHERE id = ? AND user_id = ? AND public_key = ?`, deviceID, userID, publicKey)
+// DeleteNativeDeviceByKey is DeleteNativeDevice for a request the device signed with publicKey
+// at signedAtMS: a device that has paired again since, with another key or the same one, stays
+// (sql.ErrNoRows).
+func (s *Store) DeleteNativeDeviceByKey(deviceID, userID, publicKey string, signedAtMS int64, audit *AuditEvent) error {
+	return s.changeEnrollmentDevice(userID, audit, `DELETE FROM native_devices WHERE id = ? AND user_id = ? AND public_key = ? AND paired_at_ms <= ?`, deviceID, userID, publicKey, signedAtMS)
 }
 
 // ClearNativeDevicePushToken forgets the push target the provider reported gone, unless a
@@ -2491,6 +2494,37 @@ func (s *Store) TransitionMFAChallengeStatus(challengeID, from, to string) (bool
 		return false, err
 	}
 	return n == 1, nil
+}
+
+// ApproveMFAChallenge records deviceID's approval of a pending challenge, so that the approval
+// ends with the device (approvalStandsSQL). It reports false when the challenge is not pending.
+func (s *Store) ApproveMFAChallenge(challengeID, deviceID string) (bool, error) {
+	res, err := s.atomicDB().Exec(`UPDATE mfa_challenges SET status = 'approved', verified_at = ?, device_id = ? WHERE id = ? AND status = 'pending'`,
+		time.Now().UTC(), deviceID, challengeID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// approvalStandsSQL holds for an unused, unexpired approval whose device is still an approver
+// of its account. The statement that uses an approval up checks it, so a removal that has
+// committed always wins, however late the approval was written. Argument: now.
+const approvalStandsSQL = `status = 'approved' AND verified_at IS NOT NULL AND expires_at > ?
+	AND (device_id IS NULL OR EXISTS (SELECT 1 FROM native_devices d WHERE d.id = mfa_challenges.device_id AND d.user_id = mfa_challenges.user_id AND d.is_mfa_approver))`
+
+const useApprovalSQL = `UPDATE mfa_challenges SET device_id = '' WHERE id = ? AND user_id = ? AND ` + approvalStandsSQL
+
+// UseMFAApproval uses up an approved push challenge of the user's, once. It reports false
+// when the approval doesn't stand (approvalStandsSQL).
+func (s *Store) UseMFAApproval(challengeID, userID string) (bool, error) {
+	res, err := s.atomicDB().Exec(useApprovalSQL, challengeID, userID, time.Now().UTC())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // DeleteExpiredMFAChallenges keeps challenges an hour past expiry for CountUnansweredLoginPushes.
