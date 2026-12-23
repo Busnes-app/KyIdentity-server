@@ -26,14 +26,21 @@ const maxAppSessionLinks = 1000
 // A marker is a logout that names no login: its sid is "<prefix><unix seconds>.<random>", and
 // it ends one kind of thing the subject holds at one app since before that time
 // (docs/INTEGRATIONS.md). A login's sid is 64 hex digits, so it can never start with a
-// prefix, and a receiver that does not know one finds no login to end. Each goes to its one
-// client only: an app may end more than a sid names.
+// prefix. A marker goes only to the clients listed: an app that does not know the form may end
+// more than the sid names.
 const (
-	LinkedDevicesClient = "kydrive"
-	DevicesSIDPrefix    = "devices." // computers and phones linked to KyDrive
-	AgentTokensClient   = "kypost"
-	AgentsSIDPrefix     = "agents." // KyPost's AI agent tokens
+	DevicesSIDPrefix = "devices." // computers, phones and service tokens at KyDrive
+	AgentsSIDPrefix  = "agents."  // AI agent tokens at KyPost, bot tokens at KyMessages
 )
+
+// markerClients is each app that gets a marker. KyMessages is registered as kymessage or
+// kymessages, depending on the install.
+var markerClients = []struct{ client, prefix string }{
+	{"kydrive", DevicesSIDPrefix},
+	{"kypost", AgentsSIDPrefix},
+	{"kymessage", AgentsSIDPrefix},
+	{"kymessages", AgentsSIDPrefix},
+}
 
 // logoutEvent is why logouts are queued. Every path that queues them names one, so that a
 // delivery can be treated by its reason.
@@ -64,7 +71,7 @@ const (
 
 // everywhere holds for what the account's owner or an administrator means as "sign out
 // everywhere". A suspended or resumed organisation is never one: its members' devices stay
-// linked and their agent tokens stay.
+// linked and their tokens stay.
 func (e logoutEvent) everywhere() bool {
 	switch e {
 	case logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset:
@@ -148,7 +155,7 @@ func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string
 		return nil
 	}
 	before := strconv.FormatInt(max(now.Unix(), time.Now().Unix()), 10)
-	for _, m := range [][2]string{{LinkedDevicesClient, DevicesSIDPrefix}, {AgentTokensClient, AgentsSIDPrefix}} {
+	for _, m := range markerClients {
 		id, err := generateSID()
 		if err != nil {
 			return err
@@ -156,7 +163,7 @@ func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string
 		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, ?, 'queued', 0, ?, ?, ?
  FROM users u JOIN oauth_clients c ON c.id=? WHERE u.id=? AND c.enabled AND c.backchannel_logout_uri<>''`,
-			m[1]+before+"."+id, now, now, now, m[0], userID); err != nil {
+			m.prefix+before+"."+id, now, now, now, m.client, userID); err != nil {
 			return err
 		}
 	}

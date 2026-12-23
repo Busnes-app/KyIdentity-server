@@ -261,7 +261,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleRevokeSessions = async (u: User) => {
-    if (!confirm(`Revoke all active sessions for '${u.username}'? Their apps close too, and computers and phones they linked to ${names.drive} must be linked again. AI agents they connected to ${names.mail} need a new token.`)) return;
+    if (!confirm(`Revoke all active sessions for '${u.username}'? Their apps close too. Computers and phones they linked to ${names.drive} must be linked again. Their tokens for AI agents, bots and services stop working.`)) return;
 
     await rowAction(u.id, 'Failed to revoke sessions', async () => {
       await apiRequest(`/api/admin/users/${u.id}/revoke-sessions`, { method: 'POST' });

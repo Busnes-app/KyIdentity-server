@@ -20,6 +20,18 @@ Verify the resolved address through the existing `/api/installer/network` respon
 and sign-in audit, following [Security](../SECURITY.md#verification-confirm-your-setup).
 No client-IP parser or installer-network response change accompanies this check.
 
+## Sign out everywhere
+
+From schema version 61, "Sign out other sessions", an administrator's Revoke sessions and a
+password change or reset also reach devices and tokens in other apps
+([contract](INTEGRATIONS.md)). Update in this order, also when you host the apps yourself:
+
+1. KyMessages, and every KyDrive replica.
+2. KyIdentity.
+
+KyPost can be updated before or after KyIdentity. Until an app has its part, its devices or tokens
+stay. An older KyMessages also ends the account's sessions that carry no sign-in ID.
+
 ## OPAQUE sign-in
 
 From schema version 32 KyIdentity never receives a password ([design](superpowers/specs/2026-12-01-opaque-design.md)):

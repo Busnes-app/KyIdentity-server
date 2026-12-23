@@ -125,8 +125,10 @@ and closes the sessions your apps opened from any earlier sign-in, also when tha
 session has already expired. A password change or reset and an administrator's Revoke sessions
 do the same. All three also disconnect the computers and phones linked to KyDrive: syncing
 stops and each shows that it must be linked again. Files already on a computer stay there.
-AI agent tokens made in KyPost before that moment end too; an agent needs a new one. Signing
-out of one browser ends only that sign-in: no device is disconnected and no token ends.
+Tokens made before that moment end too: for AI agents in KyPost, bots in KyMessages and
+services in KyDrive. Each needs a new one. Signing out of one browser ends only that sign-in:
+no device is disconnected and no token ends. This needs the app versions named in
+[Update order](UPGRADES-AND-RECOVERY.md#sign-out-everywhere).
 
 **Lockout.** Ten failures, with no 15-minute gap between them, lock an account for 15
 minutes. Wrong passwords (at sign-in and step-up) count per client address (an IPv6 /64),

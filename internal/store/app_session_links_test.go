@@ -54,7 +54,7 @@ func markers(t *testing.T, s *Store, userID string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	form := regexp.MustCompile(`^(kydrive:devices\.|kypost:agents\.)(\d+)\.[0-9a-f]{64}$`)
+	form := regexp.MustCompile(`^(kydrive:devices\.|(?:kypost|kymessages?):agents\.)(\d+)\.[0-9a-f]{64}$`)
 	out := []string{}
 	for _, sid := range sids {
 		m := form.FindStringSubmatch(sid)
@@ -70,7 +70,7 @@ func markers(t *testing.T, s *Store, userID string) []string {
 	return slices.Compact(out)
 }
 
-var everywhereMarkers = []string{"kydrive:devices.", "kypost:agents."}
+var everywhereMarkers = []string{"kydrive:devices.", "kymessages:agents.", "kypost:agents."}
 
 type linkFixture struct {
 	s                *Store
@@ -88,6 +88,7 @@ func newLinkFixture(t *testing.T) linkFixture {
 	now := time.Now().UTC()
 	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
 	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+	seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
 	seedLogoutClient(t, s, "silent", "")
 	sid := func(client, session, user string) string {
 		got, err := s.EnsureClientSession(client, session, user)
@@ -234,6 +235,51 @@ func editRole(f linkFixture, role string) error {
 	return err
 }
 
+// Each registered app gets a delivery of its own: one that is missing, off or takes no logout
+// does not stop another's, and KyMessages gets it under either of its client IDs.
+func TestMarkersGoToEachRegisteredApp(t *testing.T) {
+	t.Parallel()
+	all := []string{"kydrive", "kymessage", "kymessages", "kypost"}
+	for _, tc := range []struct {
+		name   string
+		apps   []string // registered
+		change func(t *testing.T, s *Store)
+		want   []string
+	}{
+		{"hosted", []string{"kydrive", "kymessages", "kypost"}, nil, []string{"kydrive:devices.", "kymessages:agents.", "kypost:agents."}},
+		{"self-hosted", []string{"kydrive", "kymessage", "kypost"}, nil, []string{"kydrive:devices.", "kymessage:agents.", "kypost:agents."}},
+		{"no KyPost", []string{"kymessages"}, nil, []string{"kymessages:agents."}},
+		{"no KyMessages", []string{"kypost"}, nil, []string{"kypost:agents."}},
+		{"KyPost off", all, func(t *testing.T, s *Store) {
+			mustExec(t, s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
+		}, []string{"kydrive:devices.", "kymessage:agents.", "kymessages:agents."}},
+		{"KyMessages takes no logout", all, func(t *testing.T, s *Store) {
+			mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id LIKE 'kymessage%'`)
+		}, []string{"kydrive:devices.", "kypost:agents."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			for _, app := range tc.apps {
+				seedLogoutClient(t, s, app, "https://"+app+".example/bc")
+			}
+			if tc.change != nil {
+				tc.change(t, s)
+			}
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().RevokeUserAccess(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := markers(t, s, u.ID); !slices.Equal(got, tc.want) {
+				t.Fatalf("markers %v, want %v", got, tc.want)
+			}
+			if n := countDeliveries(t, s, `TRUE`); n != len(tc.want) {
+				t.Fatalf("%d deliveries, want %d", n, len(tc.want))
+			}
+		})
+	}
+}
+
 // The markers need no sign-in at the app and no kept link, a repeat queues them again with a
 // time of its own, and an app that is off or takes no logout gets none.
 func TestMarkersNeedNoSignIn(t *testing.T) {
@@ -242,6 +288,7 @@ func TestMarkersNeedNoSignIn(t *testing.T) {
 	defer cleanup()
 	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
 	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+	seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
 	seedLogoutClient(t, s, "kynotes", "https://notes.example/bc")
 	u := createTestUser(t, s)
 	revoke := func() {
@@ -254,16 +301,16 @@ func TestMarkersNeedNoSignIn(t *testing.T) {
 	if got := markers(t, s, u.ID); !slices.Equal(got, everywhereMarkers) {
 		t.Fatalf("markers %v", got)
 	}
-	if n := countDeliveries(t, s, `user_id=?`, u.ID); n != 2 {
-		t.Fatalf("%d deliveries, want the two markers", n)
+	if n := countDeliveries(t, s, `user_id=?`, u.ID); n != 3 {
+		t.Fatalf("%d deliveries, want the three markers", n)
 	}
 	revoke()
-	if n := count(t, s, `SELECT COUNT(DISTINCT sid) FROM logout_deliveries`); n != 4 {
-		t.Fatalf("%d different markers after a repeat, want 4", n)
+	if n := count(t, s, `SELECT COUNT(DISTINCT sid) FROM logout_deliveries`); n != 6 {
+		t.Fatalf("%d different markers after a repeat, want 6", n)
 	}
 	mustExec(t, s, `DELETE FROM logout_deliveries`)
 	mustExec(t, s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kydrive'`)
-	mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id='kypost'`)
+	mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id IN ('kypost','kymessages')`)
 	revoke()
 	if n := countDeliveries(t, s, `TRUE`); n != 0 {
 		t.Fatalf("%d deliveries to apps that take none", n)
@@ -277,6 +324,7 @@ func TestMarkerTimeIsTakenUnderTheLock(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+	seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
 	u := createTestUser(t, s)
 	before := time.Now().Unix()
 	if err := s.inTx(func(tx *sql.Tx) error {
@@ -321,6 +369,7 @@ func TestRecoveryResetSendsMarkers(t *testing.T) {
 	defer cleanup()
 	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
 	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+	seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
 	now := time.Now().UTC()
 	user, raw := guidedHolder(t, s, now).AccountHolderUserID, strings.Repeat("b", 64)
 	if err := s.IssuePasskeyTicket(user, RecoveryProof{ID: "ticket", Proof: crypto.HashSHA256(raw), Expires: now.Add(time.Hour)}); err != nil {
@@ -361,6 +410,7 @@ func TestOrganisationEventsReachKeptLinks(t *testing.T) {
 			platformTestTokenRow(t, s)
 			seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
 			seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+			seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
 			org, holder := platformOrg(t, s, "links")
 			mustExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id=?`, org.ID)
 			mustExec(t, s, `UPDATE users SET status='active', pending=FALSE WHERE id=?`, holder.ID)

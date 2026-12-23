@@ -138,13 +138,17 @@ login. End every app session, and every device paired from one, at most 32 days 
 sign-in with KyIdentity, so that a logout can still reach it.
 
 **Sign out everywhere.** After "sign out other sessions", an administrator's revoke sessions, or
-a password change or reset, two apps also get a marker: a logout token that names no login. Its
+a password change or reset, three apps also get a marker: a logout token that names no login. Its
 `sid` is `<name>.<unix seconds>.<random>`. An ID token's `sid` never contains a dot.
 
 | `sid` starts with | Sent only to | What ends |
 |---|---|---|
-| `devices.` | `kydrive` | the computers and phones `sub` linked before that time; files on them stay |
+| `devices.` | `kydrive` | the computers and phones `sub` linked, and the service tokens `sub` made, before that time; files on a computer stay |
 | `agents.` | `kypost` | the AI agent tokens of `sub` created at or before that time |
+| `agents.` | `kymessages` or `kymessage`, whichever is registered | the bot tokens of `sub` created at or before that time |
+
+Each app gets its own delivery. An app that is not registered, is off or takes no logout does not
+stop the others.
 
 For example, the claims sent to KyPost:
 
@@ -158,15 +162,23 @@ A receiver of a marker:
 
 - Ends only what the table names. Web sessions, paired phones and their data stay.
 - Compares creation times with the time in the `sid`, or with `iat` if that is earlier, and never
-  with the time of arrival. A late or repeated marker then ends nothing newer. KyPost compares
-  whole seconds, and a token of the same second ends.
+  with the time of arrival. A late or repeated marker then ends nothing newer. An `agents.`
+  marker compares whole seconds, and a token of the same second ends.
 - Answers 200 when there was nothing to end, and 400 to a marker it cannot read.
 
 The time comes from KyIdentity's clock (UTC). There is no allowance for a difference, so keep both
 servers on network time. The marker goes to every account the event is about, also one that never
 opened the app. No other event sends one: not an ordinary sign-out, and not suspending or resuming
-an organisation. A release of either app that does not know its marker finds no login for that
-`sid`, answers 200 and does nothing, so the servers can be updated in any order.
+an organisation.
+
+**Update order.** Update KyMessages, and every KyDrive replica, before a KyIdentity release that
+sends the markers. This holds for self-hosted installs too. KyPost can be updated before or after.
+A release without its part answers 200, and:
+
+- KyMessages ends the account's sessions that carry no `sid`, and no bot token.
+- KyDrive disconnects nothing and ends no token. A computer or phone linked through an older
+  KyDrive replica can also stay linked after a later notice.
+- KyPost ends nothing.
 
 A worker POSTs
 `logout_token=<JWT>` as a form body with no redirects followed, a ten-second timeout and a
