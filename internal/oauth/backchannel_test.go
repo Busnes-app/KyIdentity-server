@@ -207,7 +207,7 @@ func TestBackchannelDeliveryRetriesServerErrorsWithAFreshToken(t *testing.T) {
 	}
 	first := rcv.last.Load().(interface{ Get(string) string }).Get("logout_token")
 	rows, _ := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
-	if rows[0].Status != "queued" || rows[0].Attempts != 1 || rows[0].LastError == "" {
+	if rows[0].Status != "queued" || rows[0].Attempts != 0 || rows[0].LastError == "" {
 		t.Fatalf("after 500: %+v", rows[0])
 	}
 	if _, err := db.DefaultOrg().RetryLogoutDeliveryNow(u.ID, rows[0].ID, nil); err != nil {
@@ -333,7 +333,11 @@ func TestBackchannelDeliveryToABusyAppCostsNoAttempt(t *testing.T) {
 		{http.StatusServiceUnavailable, 0, "junk", time.Minute},
 		{http.StatusBadGateway, 0, "", time.Minute},
 		{http.StatusGatewayTimeout, 0, "", time.Minute},
-		{http.StatusInternalServerError, 1, "600", time.Minute},
+		{http.StatusInternalServerError, 0, "", time.Minute},
+		{522, 0, "", time.Minute}, // a proxy's own
+		{http.StatusBadRequest, 1, "600", time.Minute},
+		{http.StatusUnauthorized, 1, "", time.Minute},
+		{http.StatusForbidden, 1, "", time.Minute},
 		{http.StatusNotFound, 1, "", time.Minute},
 		{http.StatusTooEarly, 1, "", time.Minute},
 	} {

@@ -121,7 +121,7 @@ func TestBusyAppKeepsTheAttemptsForOtherFailures(t *testing.T) {
 		if got, _ := f.row(id); got.Status != "queued" || got.Attempts != i-1 {
 			t.Fatalf("busy, after %d failures: %+v", i-1, got)
 		}
-		f.finish(f.next(), errors.New("receiver answered 500"))
+		f.finish(f.next(), errors.New("receiver answered 400"))
 		if i < logoutDeliveryAttempts {
 			f.refused(id, 0)
 		}

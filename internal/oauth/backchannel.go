@@ -95,9 +95,9 @@ func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid,
 		return nil
 	}
 	refused := errors.New("receiver answered " + resp.Status)
-	switch resp.StatusCode {
-	// 502 and 504 are a proxy's word for an app it can't reach.
-	case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
+	// Every 5xx: an app whose database is down often answers 500, and a proxy that can't reach
+	// the app 502, 504 or a number of its own.
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		return &store.LogoutBusy{Err: refused, RetryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	return refused
