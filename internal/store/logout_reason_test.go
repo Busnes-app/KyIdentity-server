@@ -513,3 +513,20 @@ func TestLogoutReasonRowsGoWithAnErasedPerson(t *testing.T) {
 func TestPostgresLogoutReasonMigrationDoesNotHoldUpSignIns(t *testing.T) {
 	migrationDoesNotHoldUpSignIns(t, 62, "logout_deliveries")
 }
+
+// lendLogoutReason gives a schema from before version 62 what today's code reads from it.
+// Call the result before the real upgrade.
+func lendLogoutReason(t *testing.T, s *Store) (takeBack func()) {
+	t.Helper()
+	for _, c := range logoutReasonColumns {
+		tenancyExec(t, s, `ALTER TABLE `+c[0]+` ADD COLUMN `+c[1]+` TEXT NOT NULL DEFAULT ''`)
+	}
+	tenancyExec(t, s, `CREATE VIEW own_app_access AS SELECT * FROM effective_app_access`)
+	return func() {
+		t.Helper()
+		tenancyExec(t, s, `DROP VIEW own_app_access`)
+		for _, c := range logoutReasonColumns {
+			tenancyExec(t, s, `ALTER TABLE `+c[0]+` DROP COLUMN `+c[1])
+		}
+	}
+}
