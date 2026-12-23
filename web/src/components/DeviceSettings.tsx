@@ -134,7 +134,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
   };
 
   const handleRevokeOthers = async () => {
-    if (!confirm(`Sign out everywhere else? This browser stays signed in. Apps you opened from another sign-in close their sessions, and computers and phones linked to ${names.drive} must be linked again.`)) return;
+    if (!confirm(`Sign out everywhere else? This browser stays signed in. Apps you opened from another sign-in close their sessions, and computers and phones linked to ${names.drive} must be linked again. AI agents connected to ${names.mail} need a new token.`)) return;
     try {
       await apiRequest('/api/user/sessions/revoke-others', { method: 'POST' });
       loadSessions();

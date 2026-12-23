@@ -137,12 +137,36 @@ deleting the account end those logins too. Signing out of one browser ends only 
 login. End every app session, and every device paired from one, at most 32 days after its last
 sign-in with KyIdentity, so that a logout can still reach it.
 
-When an account signs out everywhere ("sign out other sessions", an administrator's revoke
-sessions, a password change or reset), the client `kydrive` also gets a delivery whose `sid`
-is `devices.<unix seconds>.<random>`. It names no login: KyDrive disconnects the computers and
-phones that `sub` linked before that time, without deleting files on them. An ID token's `sid`
-never contains a dot. A KyDrive release that does not know this form acknowledges it and does
-nothing.
+**Sign out everywhere.** After "sign out other sessions", an administrator's revoke sessions, or
+a password change or reset, two apps also get a marker: a logout token that names no login. Its
+`sid` is `<name>.<unix seconds>.<random>`. An ID token's `sid` never contains a dot.
+
+| `sid` starts with | Sent only to | What ends |
+|---|---|---|
+| `devices.` | `kydrive` | the computers and phones `sub` linked before that time; files on them stay |
+| `agents.` | `kypost` | the AI agent tokens of `sub` created at or before that time |
+
+For example, the claims sent to KyPost:
+
+```json
+{"iss": "https://id.example.com", "aud": "kypost", "sub": "7c1f0c0e-6a55-4f3c-9d2e-0b8f1c2d3e4f",
+ "sid": "agents.1787520000.<64 hex digits>", "iat": 1787520003, "exp": 1787520123, "jti": "<UUID>",
+ "events": {"http://schemas.openid.net/event/backchannel-logout": {}}}
+```
+
+A receiver of a marker:
+
+- Ends only what the table names. Web sessions, paired phones and their data stay.
+- Compares creation times with the time in the `sid`, or with `iat` if that is earlier, and never
+  with the time of arrival. A late or repeated marker then ends nothing newer. KyPost compares
+  whole seconds, and a token of the same second ends.
+- Answers 200 when there was nothing to end, and 400 to a marker it cannot read.
+
+The time comes from KyIdentity's clock (UTC). There is no allowance for a difference, so keep both
+servers on network time. The marker goes to every account the event is about, also one that never
+opened the app. No other event sends one: not an ordinary sign-out, and not suspending or resuming
+an organisation. A release of either app that does not know its marker finds no login for that
+`sid`, answers 200 and does nothing, so the servers can be updated in any order.
 
 A worker POSTs
 `logout_token=<JWT>` as a form body with no redirects followed, a ten-second timeout and a
@@ -169,7 +193,7 @@ reject a `jti` it has already seen; it should then end every local session tied 
 no-store`. An acknowledgement means the receiver accepted the token, not that it proved it
 ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-wide logout
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
-login.
+login or is a marker.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

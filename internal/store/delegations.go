@@ -114,7 +114,7 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 		// Permissions are read live on every request, so a changed set ends the account's
 		// sessions, tokens and links, as a role change does: a session opened before a
 		// grant must not carry it.
-		if err := revokeUserAccessTx(tx, userID, now); err != nil {
+		if err := revokeUserAccessTx(tx, userID, logoutRightsChanged, now); err != nil {
 			return err
 		}
 		if _, err := endRaisedAuthorityTx(tx, now); err != nil {

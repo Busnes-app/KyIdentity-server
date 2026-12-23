@@ -23,14 +23,55 @@ const AppSessionLinkRetention = 33 * 24 * time.Hour
 // than thirty sign-ins to that app a day for a month; the oldest logins past it are ended.
 const maxAppSessionLinks = 1000
 
-// LinkedDevicesClient is the one app that ends linked devices on DevicesSIDPrefix.
-const LinkedDevicesClient = "kydrive"
+// A marker is a logout that names no login: its sid is "<prefix><unix seconds>.<random>", and
+// it ends one kind of thing the subject holds at one app since before that time
+// (docs/INTEGRATIONS.md). A login's sid is 64 hex digits, so it can never start with a
+// prefix, and a receiver that does not know one finds no login to end. Each goes to its one
+// client only: an app may end more than a sid names.
+const (
+	LinkedDevicesClient = "kydrive"
+	DevicesSIDPrefix    = "devices." // computers and phones linked to KyDrive
+	AgentTokensClient   = "kypost"
+	AgentsSIDPrefix     = "agents." // KyPost's AI agent tokens
+)
 
-// DevicesSIDPrefix starts the sid of a logout that names no login: "devices.<unix
-// seconds>.<random>" tells LinkedDevicesClient to disconnect the devices the subject linked
-// before that time (docs/INTEGRATIONS.md). A login's sid is 64 hex digits, so it can never
-// start this way, and a receiver that does not know the form finds no login to end.
-const DevicesSIDPrefix = "devices."
+// logoutEvent is why logouts are queued. Every path that queues them names one, so that a
+// delivery can be treated by its reason.
+type logoutEvent int
+
+const (
+	logoutSession         logoutEvent = iota + 1 // one session, by its owner or an administrator
+	logoutOtherSessions                          // "Sign out other sessions"
+	logoutAdminRevoke                            // an administrator's "Revoke sessions"
+	logoutPasswordChange                         // by the signed-in owner
+	logoutPasswordReset                          // by a reset link or a recovery contact
+	logoutActivation                             // a new account's first password
+	logoutMFAReset                               // factors reset by an administrator
+	logoutBrowserRemoved                         // a trusted browser removed with "sign out others"
+	logoutRightsChanged                          // role, delegations, account holder
+	logoutAppRole                                // a role in one app
+	logoutAppRevoked                             // one app, for one user
+	logoutAppAccessLost                          // one app, by policy, group or end date
+	logoutAppPolicy                              // one workstation app, for everybody
+	logoutAppReset                               // KyDrive's grants, when its record is reset
+	logoutAccountDisabled                        // also by a directory source or an end date
+	logoutAccountDeleted                         // also erased, and with its organisation
+	logoutOrgNotActive                           // organisation suspended or scheduled for deletion
+	logoutSessionLimits                          // past new session limits
+	logoutReplayedCode                           // a device code presented twice
+	logoutLinkLimit                              // past maxAppSessionLinks
+)
+
+// everywhere holds for what the account's owner or an administrator means as "sign out
+// everywhere". A suspended or resumed organisation is never one: its members' devices stay
+// linked and their agent tokens stay.
+func (e logoutEvent) everywhere() bool {
+	switch e {
+	case logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset:
+		return true
+	}
+	return false
+}
 
 // logoutQueuedSQL holds while the logout of sid is owed and no attempt has begun.
 func logoutQueuedSQL(sid string) string {
@@ -75,8 +116,8 @@ CREATE TRIGGER oidc_client_sessions_keep_link AFTER DELETE ON oidc_client_sessio
 // matching where, and removes it. Cleanup takes no writer lock, so a link it adds between
 // the two statements stays for the next event; only a link whose logout is queued, or whose
 // client takes none, is removed.
-func endKeptLinksTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
-	if err := enqueueLogoutFromTx(tx, now, "app_session_links", `NOT `+logoutQueuedSQL("cs.sid")+` AND (`+where+`)`, args...); err != nil {
+func endKeptLinksTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, args ...any) error {
+	if err := enqueueLogoutFromTx(tx, now, event, "app_session_links", `NOT `+logoutQueuedSQL("cs.sid")+` AND (`+where+`)`, args...); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`DELETE FROM app_session_links AS cs WHERE (`+logoutQueuedSQL("cs.sid")+`
@@ -98,20 +139,28 @@ var noKeptLinks keptLinks
 // session, none of the kept links can be that one's: its row still exists.
 func keptLinksOf(userID string) keptLinks { return keptLinks{userID} }
 
-// endLinkedDevicesTx tells LinkedDevicesClient to disconnect the devices userID linked
-// before now. Only an event the account's owner or an administrator means as "sign out
-// everywhere" calls it: signing out other sessions, an administrator revoking sessions, and
-// a password change or reset. Signing out one browser never does.
-func endLinkedDevicesTx(tx *sql.Tx, now time.Time, userID string) error {
-	id, err := generateSID()
-	if err != nil {
-		return err
+// endEverywhereTx queues userID's markers when event means "everywhere". They need no login
+// and no kept link. A marker is no login's logout: it never carries the event's reason. Its
+// time is read here, under the write lock, not the caller's now: that may be from before a
+// wait for the lock, and what the subject created meanwhile must end too.
+func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string) error {
+	if !event.everywhere() {
+		return nil
 	}
-	_, err = tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
+	before := strconv.FormatInt(max(now.Unix(), time.Now().Unix()), 10)
+	for _, m := range [][2]string{{LinkedDevicesClient, DevicesSIDPrefix}, {AgentTokensClient, AgentsSIDPrefix}} {
+		id, err := generateSID()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, ?, 'queued', 0, ?, ?, ?
  FROM users u JOIN oauth_clients c ON c.id=? WHERE u.id=? AND c.enabled AND c.backchannel_logout_uri<>''`,
-		DevicesSIDPrefix+strconv.FormatInt(now.Unix(), 10)+"."+id, now, now, now, LinkedDevicesClient, userID)
-	return err
+			m[1]+before+"."+id, now, now, now, m[0], userID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteExpiredAppSessionLinks drops links past AppSessionLinkRetention, whose app sessions
@@ -132,6 +181,6 @@ func (p *PlatformStore) trimAppSessionLinks(now time.Time, limit int) error {
 		return err
 	}
 	return p.s.auditedTx(nil, func(tx *sql.Tx) error {
-		return endKeptLinksTx(tx, now, `cs.sid IN (SELECT sid FROM (SELECT sid, ROW_NUMBER() OVER (PARTITION BY user_id, client_id ORDER BY ended_at DESC, sid) AS n FROM app_session_links) ranked WHERE n>?)`, limit)
+		return endKeptLinksTx(tx, now, logoutLinkLimit, `cs.sid IN (SELECT sid FROM (SELECT sid, ROW_NUMBER() OVER (PARTITION BY user_id, client_id ORDER BY ended_at DESC, sid) AS n FROM app_session_links) ranked WHERE n>?)`, limit)
 	})
 }

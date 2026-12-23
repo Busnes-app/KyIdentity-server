@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/config"
+	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 )
 
 // purgeBrowserSessions ages every browser session past its expiry and runs the cleanup, as
@@ -34,10 +36,10 @@ func purgeBrowserSessions(t *testing.T, s *Store, ids ...string) {
 	}
 }
 
-// queuedSIDs is every login's queued logout as "client:sid", without the linked-device rows.
+// queuedSIDs is every login's queued logout as "client:sid", without the markers.
 func queuedSIDs(t *testing.T, s *Store) []string {
 	t.Helper()
-	out, err := scanStrings(s.db.Query(`SELECT client_id||':'||sid FROM logout_deliveries WHERE sid NOT LIKE 'devices.%'`))
+	out, err := scanStrings(s.db.Query(`SELECT client_id||':'||sid FROM logout_deliveries WHERE sid NOT LIKE '%.%'`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,10 +47,30 @@ func queuedSIDs(t *testing.T, s *Store) []string {
 	return out
 }
 
-func deviceLogouts(t *testing.T, s *Store, userID string) int {
+// markers is userID's queued markers as "client:prefix", once each however often queued.
+func markers(t *testing.T, s *Store, userID string) []string {
 	t.Helper()
-	return countDeliveries(t, s, `client_id='kydrive' AND user_id=? AND sid LIKE 'devices.%'`, userID)
+	sids, err := scanStrings(s.db.Query(`SELECT client_id||':'||sid FROM logout_deliveries WHERE user_id=? AND sid LIKE '%.%'`, userID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := regexp.MustCompile(`^(kydrive:devices\.|kypost:agents\.)(\d+)\.[0-9a-f]{64}$`)
+	out := []string{}
+	for _, sid := range sids {
+		m := form.FindStringSubmatch(sid)
+		if m == nil {
+			t.Fatalf("marker %q", sid)
+		}
+		if at, _ := strconv.ParseInt(m[2], 10, 64); time.Since(time.Unix(at, 0)).Abs() > time.Minute {
+			t.Fatalf("marker %q has another time", sid)
+		}
+		out = append(out, m[1])
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
+
+var everywhereMarkers = []string{"kydrive:devices.", "kypost:agents."}
 
 type linkFixture struct {
 	s                *Store
@@ -98,28 +120,36 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 	both := func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kypost:" + f.post} }
 	all := func(f linkFixture) []string { return append(both(f), "kydrive:"+f.now) }
 	for _, tc := range []struct {
-		name    string
-		run     func(f linkFixture) error
-		want    func(f linkFixture) []string
-		devices int
-		once    bool // a repeat does something else, or is refused
+		name       string
+		run        func(f linkFixture) error
+		want       func(f linkFixture) []string
+		everywhere bool // the markers go out too
+		once       bool // a repeat does something else, or is refused
 	}{
 		{"sign out others", func(f linkFixture) error {
 			return f.s.DefaultOrg().RevokeOtherSessions(f.user.ID, f.keep, nil)
-		}, both, 1, false},
-		{"administrator revokes sessions", func(f linkFixture) error { return f.s.DefaultOrg().RevokeUserAccess(f.user.ID, nil) }, all, 1, false},
+		}, both, true, false},
+		{"administrator revokes sessions", func(f linkFixture) error { return f.s.DefaultOrg().RevokeUserAccess(f.user.ID, nil) }, all, true, false},
 		{"password change", func(f linkFixture) error {
 			return f.s.DefaultOrg().ChangePassword(f.user.ID, f.keep, 1, 0, []byte("record"), nil)
-		}, both, 1, false},
-		{"MFA reset", func(f linkFixture) error { return f.s.DefaultOrg().ResetUserMFA(f.user.ID, nil) }, all, 0, false},
+		}, both, true, false},
+		{"password reset by link", func(f linkFixture) error {
+			raw, err := f.s.DefaultOrg().IssueAccountToken(f.user.ID, "reset", "manual", time.Hour, nil)
+			if err != nil {
+				return err
+			}
+			_, err = f.s.RedeemAccountToken(raw, "reset", 1, 0, []byte("record"), nil)
+			return err
+		}, all, true, true},
+		{"MFA reset", func(f linkFixture) error { return f.s.DefaultOrg().ResetUserMFA(f.user.ID, nil) }, all, false, false},
 		{"one app revoked", func(f linkFixture) error {
 			return f.s.DefaultOrg().RevokeUserClientAccess(f.user.ID, "kydrive", nil)
-		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, 0, true},
+		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, false, true},
 		{"account disabled", func(f linkFixture) error {
 			_, err := f.s.DefaultOrg().EditUser(f.user.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return false, nil })
 			return err
-		}, all, 0, false},
-		{"made an administrator", func(f linkFixture) error { return editRole(f, "admin") }, all, 0, true},
+		}, all, false, false},
+		{"made an administrator", func(f linkFixture) error { return editRole(f, "admin") }, all, false, true},
 		{"no longer an administrator", func(f linkFixture) error {
 			// An earlier promotion, already ended: only the demotion is looked at.
 			mustExec(t, f.s, `UPDATE users SET role='admin' WHERE id=?`, f.user.ID)
@@ -127,28 +157,28 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 			mustExec(t, f.s, `UPDATE users SET role='admin' WHERE id=?`, f.other.ID)
 			mustExec(t, f.s, `UPDATE user_authority SET ended=version`)
 			return editRole(f, "user")
-		}, all, 0, true},
+		}, all, false, true},
 		{"delegations changed", func(f linkFixture) error {
 			return f.s.DefaultOrg().SetDelegations(f.user.ID, Delegations{Helpdesk: true}, nil)
-		}, all, 0, false},
+		}, all, false, false},
 		{"rights changed by an older replica", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE users SET role='admin' WHERE id=?`, f.user.ID)
 			_, err := f.s.Platform().EndRaisedAuthority(time.Now().UTC())
 			return err
-		}, all, 0, false},
+		}, all, false, false},
 		{"directory source deactivates", func(f linkFixture) error {
 			_, err := f.s.DefaultOrg().EditUser(f.user.ID, nil, func(u *User) (bool, error) {
 				u.SourceActive, u.Status = false, "disabled"
 				return false, nil
 			})
 			return err
-		}, all, 0, false},
+		}, all, false, false},
 		{"end date reached", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
 			mustExec(t, f.s, `UPDATE users SET ends_at=? WHERE id=?`, time.Now().Add(-time.Minute).Unix(), f.user.ID)
 			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
 			return err
-		}, all, 0, false},
+		}, all, false, false},
 		{"role in one app changed", func(f linkFixture) error {
 			rows, _, err := f.s.ListAppRecords("kydrive", 25, 0)
 			if err != nil || len(rows) != 1 {
@@ -159,13 +189,13 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 				return err
 			}
 			return f.s.DefaultOrg().SetAppRoleAssignment(rows[0].ID, role.ID, "users", f.user.ID, true, nil)
-		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, 0, true},
-		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserWithSyncEvents(f.user.ID, nil) }, all, 0, true},
+		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, false, true},
+		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserWithSyncEvents(f.user.ID, nil) }, all, false, true},
 		{"app access lost", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode=CASE WHEN client_id='kypost' THEN 'assigned_only' ELSE 'all_active_users' END`)
 			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
 			return err
-		}, func(f linkFixture) []string { return []string{"kypost:" + f.post} }, 0, false},
+		}, func(f linkFixture) []string { return []string{"kypost:" + f.post} }, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLinkFixture(t)
@@ -182,11 +212,15 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 			if got := queuedSIDs(t, f.s); !slices.Equal(got, want) {
 				t.Fatalf("queued %v, want %v", got, want)
 			}
-			if n := deviceLogouts(t, f.s, f.user.ID); (n > 0) != (tc.devices > 0) {
-				t.Fatalf("linked-device logouts: %d", n)
+			wantMarkers := []string{}
+			if tc.everywhere {
+				wantMarkers = everywhereMarkers
 			}
-			if n := deviceLogouts(t, f.s, f.other.ID); n != 0 {
-				t.Fatal("another account's devices were named")
+			if got := markers(t, f.s, f.user.ID); !slices.Equal(got, wantMarkers) {
+				t.Fatalf("markers %v, want %v", got, wantMarkers)
+			}
+			if got := markers(t, f.s, f.other.ID); len(got) != 0 {
+				t.Fatalf("another account's markers: %v", got)
 			}
 			if n := count(t, f.s, `SELECT COUNT(*) FROM app_session_links WHERE user_id=?`, f.other.ID); n != 1 {
 				t.Fatalf("another account's links: %d", n)
@@ -200,8 +234,109 @@ func editRole(f linkFixture, role string) error {
 	return err
 }
 
+// The markers need no sign-in at the app and no kept link, a repeat queues them again with a
+// time of its own, and an app that is off or takes no logout gets none.
+func TestMarkersNeedNoSignIn(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
+	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+	seedLogoutClient(t, s, "kynotes", "https://notes.example/bc")
+	u := createTestUser(t, s)
+	revoke := func() {
+		t.Helper()
+		if err := s.DefaultOrg().RevokeUserAccess(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revoke()
+	if got := markers(t, s, u.ID); !slices.Equal(got, everywhereMarkers) {
+		t.Fatalf("markers %v", got)
+	}
+	if n := countDeliveries(t, s, `user_id=?`, u.ID); n != 2 {
+		t.Fatalf("%d deliveries, want the two markers", n)
+	}
+	revoke()
+	if n := count(t, s, `SELECT COUNT(DISTINCT sid) FROM logout_deliveries`); n != 4 {
+		t.Fatalf("%d different markers after a repeat, want 4", n)
+	}
+	mustExec(t, s, `DELETE FROM logout_deliveries`)
+	mustExec(t, s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kydrive'`)
+	mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id='kypost'`)
+	revoke()
+	if n := countDeliveries(t, s, `TRUE`); n != 0 {
+		t.Fatalf("%d deliveries to apps that take none", n)
+	}
+}
+
+// A marker's time is when the event takes effect, not when its request began to wait for the
+// write lock: what the subject created meanwhile ends too.
+func TestMarkerTimeIsTakenUnderTheLock(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+	u := createTestUser(t, s)
+	before := time.Now().Unix()
+	if err := s.inTx(func(tx *sql.Tx) error {
+		return endEverywhereTx(tx, time.Now().UTC().Add(-time.Hour), logoutPasswordChange, u.ID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sid string
+	if err := s.db.QueryRow(`SELECT sid FROM logout_deliveries`).Scan(&sid); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := strconv.ParseInt(strings.Split(sid, ".")[1], 10, 64); err != nil || at < before {
+		t.Fatalf("marker %q is from before the event", sid)
+	}
+}
+
+// Only the four events the owner's decision names mean "everywhere", and a logout without an
+// event is refused.
+func TestOnlySignOutEverywhereSendsMarkers(t *testing.T) {
+	t.Parallel()
+	var got []logoutEvent
+	for e := logoutEvent(0); e <= logoutLinkLimit+1; e++ {
+		if e.everywhere() {
+			got = append(got, e)
+		}
+	}
+	if want := []logoutEvent{logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset}; !slices.Equal(got, want) {
+		t.Fatalf("everywhere: %v, want %v", got, want)
+	}
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	if err := s.inTx(func(tx *sql.Tx) error { return enqueueLogoutTx(tx, time.Now(), 0, `TRUE`) }); err == nil {
+		t.Fatal("a logout without an event was queued")
+	}
+}
+
+// A password reset by a recovery ticket ends everything and sends the markers, as one by a
+// link does.
+func TestRecoveryResetSendsMarkers(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
+	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
+	now := time.Now().UTC()
+	user, raw := guidedHolder(t, s, now).AccountHolderUserID, strings.Repeat("b", 64)
+	if err := s.IssuePasskeyTicket(user, RecoveryProof{ID: "ticket", Proof: crypto.HashSHA256(raw), Expires: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RedeemRecoveryTicket(raw, 1, 0, []byte("record"), nil, func([]RecoveryContact) ([]RecoveryMessage, error) { return nil, nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := markers(t, s, user); !slices.Equal(got, everywhereMarkers) {
+		t.Fatalf("markers %v", got)
+	}
+}
+
 // Moving an organisation's account holder ends the kept links of the old and the new holder;
-// suspending the organisation ends those of every member.
+// suspending it or scheduling its deletion ends those of every member. Neither, nor resuming
+// it, sends a marker: linked devices and agent tokens stay.
 func TestOrganisationEventsReachKeptLinks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -216,12 +351,16 @@ func TestOrganisationEventsReachKeptLinks(t *testing.T) {
 		{"suspended", func(p *PlatformStore, tx *sql.Tx, now time.Time, org string, _ *User) (*PlatformOrg, error) {
 			return p.SuspendOrg(tx, now, testCaller, org, "payment", 2)
 		}, 0},
+		{"deletion scheduled", func(p *PlatformStore, tx *sql.Tx, now time.Time, org string, _ *User) (*PlatformOrg, error) {
+			return p.ScheduleDeletion(tx, now, testCaller, org, 30, 2)
+		}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, cleanup := setupTestStore(t)
 			defer cleanup()
 			platformTestTokenRow(t, s)
 			seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
+			seedLogoutClient(t, s, "kypost", "https://post.example/bc")
 			org, holder := platformOrg(t, s, "links")
 			mustExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id=?`, org.ID)
 			mustExec(t, s, `UPDATE users SET status='active', pending=FALSE WHERE id=?`, holder.ID)
@@ -244,6 +383,16 @@ func TestOrganisationEventsReachKeptLinks(t *testing.T) {
 			}
 			if got := queuedSIDs(t, s); len(got) != 3-tc.left {
 				t.Fatalf("queued %v", got)
+			}
+			if tc.left == 0 {
+				if _, err := lifecycle(s, "resume", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+					return s.Platform().ResumeOrg(tx, now, testCaller, org.ID, 3)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n := countDeliveries(t, s, `TRUE`); n != 3-tc.left {
+				t.Fatalf("%d deliveries, want the %d logouts and no marker", n, 3-tc.left)
 			}
 		})
 	}
@@ -411,8 +560,8 @@ func TestOneBrowsersSignOutEndsOnlyItself(t *testing.T) {
 	if got := queuedSIDs(t, f.s); !slices.Equal(got, []string{"kydrive:" + f.now}) {
 		t.Fatalf("queued %v", got)
 	}
-	if n := deviceLogouts(t, f.s, f.user.ID); n != 0 {
-		t.Fatal("an ordinary sign-out named the linked devices")
+	if got := markers(t, f.s, f.user.ID); len(got) != 0 {
+		t.Fatalf("an ordinary sign-out queued %v", got)
 	}
 	if n := count(t, f.s, `SELECT COUNT(*) FROM app_session_links WHERE user_id=?`, f.user.ID); n != 2 {
 		t.Fatalf("kept links: %d", n)
@@ -530,7 +679,7 @@ func TestOlderReplicasKeepLinksToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := enqueueLogoutFromTx(tx, now, "oidc_client_sessions", `cs.session_id=?`, f.keep); err != nil {
+	if err := enqueueLogoutFromTx(tx, now, logoutSession, "oidc_client_sessions", `cs.session_id=?`, f.keep); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE id=?`, f.keep); err != nil {
