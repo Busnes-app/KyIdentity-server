@@ -323,8 +323,8 @@ func TestSweptPairingCodeStillRefusesAnEarlierOne(t *testing.T) {
 	s, u := newStoreWithUser(t, "user")
 	other := createTestUser(t, s)
 	livePairingTokens(t, s, u.ID, "earlier", "later")
-	livePairingTokens(t, s, other.ID, "spent")
-	for _, c := range []struct{ user, code string }{{u.ID, "later"}, {other.ID, "spent"}} {
+	livePairingTokens(t, s, other.ID, "first", "spent")
+	for _, c := range []struct{ user, code string }{{u.ID, "later"}, {other.ID, "first"}, {other.ID, "spent"}} {
 		dev, m := pairingDevice(c.user, c.code)
 		if ok, err := s.RegisterNativeDeviceWithPairingToken(c.user+c.code, dev, m, nil); err != nil || !ok {
 			t.Fatalf("%s code = %v, %v", c.code, ok, err)
@@ -340,7 +340,8 @@ func TestSweptPairingCodeStillRefusesAnEarlierOne(t *testing.T) {
 			t.Fatalf("%d codes left after %s expired, want %d", n, expire, left)
 		}
 	}
-	sweep("spent", 2) // nothing earlier to refuse
+	sweep("spent", 3) // the one before it is spent too: nothing to refuse
+	sweep("first", 2)
 	sweep("later", 2)
 	dev, m := pairingDevice(u.ID, "earlier")
 	if ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+"earlier", dev, m, nil); err != nil || ok {
