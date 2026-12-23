@@ -620,7 +620,8 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	switch {
 	case eventType == "user.created" && refusal.status == http.StatusConflict:
 		kind, key = "user.updated", eventID+":update"
-	case eventType == "user.updated" && refusal.status == http.StatusNotFound && !inactiveUser(payload):
+	case eventType == "user.updated" && refusal.status == http.StatusNotFound && !inactiveUser(payload) &&
+		!store.PermanentRefusal(refusal.status, refusal.code, refusal.body):
 		kind, key = "user.created", eventID+":create"
 	default:
 		return err

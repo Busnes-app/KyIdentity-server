@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	stdsync "sync"
 	"sync/atomic"
 	"testing"
@@ -328,7 +329,17 @@ func TestSuiteNotFoundOfAnActiveAccount(t *testing.T) {
 	if f, err := s.ListFailingSyncEvents(sys.ID); err != nil || len(f) != 0 {
 		t.Fatalf("read as a refusal: %+v %v", f, err)
 	}
+	// A code we don't know says no more than none: the account is made again.
+	unknown := scriptedAnswer{code: http.StatusNotFound, body: `{"error":"user_not_found"}`}
+	s, sys, u, recv = resyncAfter(t, map[string]scriptedAnswer{"user.updated": unknown, "user.created": {code: http.StatusCreated}})
+	if got := recv.seen(); !slices.Equal(got, []string{"user.updated", "user.created"}) || len(outbox(t, s, sys.ID, u.ID)) != 0 {
+		t.Fatalf("events %v, want update then create", got)
+	}
 	coded := scriptedAnswer{code: http.StatusNotFound, body: `{"error":"org_mismatch"}`}
+	s, sys, _, recv = resyncAfter(t, map[string]scriptedAnswer{"user.updated": coded, "user.created": {code: http.StatusCreated}})
+	if f, err := s.ListFailingSyncEvents(sys.ID); err != nil || len(f) != 1 || f[0].RefusedAt == nil || len(recv.seen()) != 1 {
+		t.Fatalf("a create went past the app's refusal: %+v %v, events %v", f, err, recv.seen())
+	}
 	s, sys, _, _ = createRefused(t, map[string]scriptedAnswer{"user.created": coded})
 	if f, err := s.ListFailingSyncEvents(sys.ID); err != nil || len(f) != 1 || f[0].RefusedAt == nil {
 		t.Fatalf("the app's own code was not read: %+v %v", f, err)
