@@ -5,7 +5,7 @@
 **Builds on:** `2026-12-07-app-keyring-integration-design.md` ("the keyring spec"). Its contract (§1), lifecycle (§1.5), threat model (§5) and tests (§7) apply unless this spec says otherwise. Its §3.2, §5.2 and §6.2 used to keep Vault outside the boundary; this spec's PR updates them to point here. Android follows `2026-12-10-keyring-wave3-native-design.md` ("the Android spec", KyIdentity #422) and changes only what §7 names.
 **Audited baselines (`origin/<default>`, re-read 2026-12-10):** `KyVault-backend@74d74a2a` (Rust Vaultwarden fork), `KyVault-web@f4f11ca` (Angular Bitwarden web fork), `KyIdentity-server@6dd8fc45`, `KyNotes-server@55e88c2`, `KyMessages-Native@942004c`, `ky-ui` and `ky-primitives` at their default heads; the Android spec at #422 head `980739d7`; `ky-kubernetes@f7d6890`; upstream `bitwarden/android` at `b620cf47` and as read in the fork research (`2026-12-10-vault-android-fork-vs-scratch.md`, sea-holly-r). Anything not checked against code is marked **unverified**. Revision 4's findings were re-read at `KyVault-backend@74d74a2a` and `KyIdentity-server@919d47b6`.
 
-**Revision 6 (owner, 23 Dec 2026): V2 account keys from the first account.** "As we are starting fresh, and we generate keys from the KyIdentity Keyring, we should build V2 keys from go." New decision D11 and new §1.5. Where §1.5 differs from §§1.1, 1.3, 2.1, 2.3, 5.4, 7.3 or 7.4, §1.5 wins. **Status of §1.5: draft, awaiting a Daybreak council. No code before that.**
+**Revision 6 (owner, 23 Dec 2026): V2 account keys from the first account.** "As we are starting fresh, and we generate keys from the KyIdentity Keyring, we should build V2 keys from go." New decision D11 and new §1.5. Where §1.5 differs from §§1.1, 1.3, 2.1, 2.3, 5.4, 7.3 or 7.4, §1.5 wins. **Status of §1.5:** approved by the Daybreak council on 23 Dec (round 3, 9/10). Spec only; the build follows its build order.
 
 **Revision 5.1 (security review, P2 at `dbe15c48`, plus the earlier fail-safe gap).** §5.4 gains a fourth KyIdentity change, a read-only store scope that lets an eligible export-only session read the keyring metadata, wrappers, app-key ciphertext and handoff claim while every mutation stays on the active-session policy (work item 3, tests 16(a) and 16(f)). It also says how an export-only `KYR1` or passkey unlock counts as delivered: Vault keys off the claim's versions and `#kh=`, never `delivered`. Spec only.
 
@@ -105,7 +105,7 @@ New, all hosted-only. Migrations go to all four backends (`migrations/{sqlite,my
 
 **Must never:** the server never receives, logs or stores the subkey, a KEK, the seed, the `#kh=` fragment or an unwrapped user key. Nothing it stores opens the vault: the envelope needs the subkey, which exists only in the client after an X-Wing open (keyring spec §5.2). The access log never sees `keyring_pk`, because flows start by POST only.
 
-### 1.5 V2 account keys from the first account (D11, draft)
+### 1.5 V2 account keys from the first account (D11)
 
 Read 2026-12-23 at `bitwarden/sdk-internal@e5d44db`, `dani-garcia/vaultwarden` tag `1.38.0`, and `origin/main` of the Vault repositories. Nothing here was run.
 
