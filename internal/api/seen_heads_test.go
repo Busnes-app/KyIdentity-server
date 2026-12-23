@@ -877,6 +877,35 @@ func TestSeenHeadsAreLimitedPerPersonAndApp(t *testing.T) {
 	}
 }
 
+// What another app sends with a person's token, device proof included, leaves that person's
+// KyDrive budget alone.
+func TestSeenHeadsAnotherAppLeavesTheBudget(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	freeze(srv)
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	newClient(t, db, "kynotes", []string{"https://notes.example/cb"}, []string{"openid"})
+	u, dev := newUser(t, db, "user"), p256Device(t)
+	drive, notes := seenHTTPFor(t, srv, db, u, "kydrive"), seenHTTPFor(t, srv, db, u, "kynotes")
+	for _, method := range []string{"GET", "PUT"} {
+		target := seenHeadsPath
+		if method == "GET" {
+			target += "?log=0&after=0"
+		}
+		// Four addresses, so that none reaches its own limit.
+		for i := range 121 {
+			from := func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = fmt.Sprintf("10.42.0.%d:41000", i%4) }
+			if code := notes.do(dev, method, target, "", nil, from).Code; code != http.StatusForbidden {
+				t.Fatalf("%s %d with another app's token got %d", method, i+1, code)
+			}
+		}
+		if code := drive.do(dev, method, target, "", nil).Code; code == http.StatusTooManyRequests {
+			t.Fatalf("the person's own %s was refused", method)
+		}
+	}
+}
+
 // One person may add 200 files at once: 1,000 reads and 1,000 writes.
 func TestSeenHeadsLetOnePersonAdd200Files(t *testing.T) {
 	t.Parallel()

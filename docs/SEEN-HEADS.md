@@ -48,7 +48,7 @@ The message is `kyidentity-seen-heads-request-v1` followed by these fields, each
 8. the hex SHA-256 of the bearer token.
 
 Each header must appear exactly once. Every failure before the account check is the same
-`401 invalid_token`.
+`401 invalid_token`, except that a valid token of another app gets `403 access_denied`.
 
 The device key is taken on first use. It binds a request to one token and stops replay.
 **It does not stop a token thief**, who can make a key of their own. The record key

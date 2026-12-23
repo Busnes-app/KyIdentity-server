@@ -283,7 +283,8 @@ func singleHeader(r *http.Request, name string) (string, bool) {
 // authenticated checks, in order: the bearer access token's signature and purpose, the
 // device's signature over the request and token, the nonce (once, across replicas), then
 // the token's account. The store transaction rechecks the session, the issued token and
-// app access. Every refusal before the store is the same 401.
+// app access. Every refusal before the store is the same 401, except another app's token
+// (403).
 func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Request, seenHeadsRequest)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
@@ -299,6 +300,11 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 		}
 		if revoked, err := h.s.store.IsTokenRevoked(jti); err != nil || revoked {
 			seenHeadsUnauthorized(w)
+			return
+		}
+		// Another app's token never gets as far as the account's KyDrive budget.
+		if client != seenHeadsClient {
+			writeAPIError(w, http.StatusForbidden, "access_denied", "")
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, seenHeadsMaxBody))
