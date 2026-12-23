@@ -1,8 +1,10 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -475,14 +477,20 @@ func TestKeptEmailGetsNoLinks(t *testing.T) {
 				if mailed, _, err = o.IssueAccountTokenToEmail(id, "reset", time.Hour, nil); err != nil || !live() {
 					t.Fatalf("no live link before the change: %v", err)
 				}
-				for _, active := range states {
+				for _, active := range append(states, states[len(states)-1]) {
 					scimCall(t, srv, token, "PUT", "/scim/v2/Users/"+id, account("new@new.test", active))
+				}
+				if n := auditsSaying(t, o, `"emailUnsettled":true`); n > 1 {
+					t.Fatalf("%d audit entries for a refusal that repeats", n)
 				}
 				// Switched on without naming an email, it stays unsettled.
 				scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":true}]}`)
 				u, err := o.GetUserByID(id)
 				if err != nil || u.Status != "active" || u.Email != "old@old.test" || u.EmailVerifiedAt != nil || !u.EmailUnsettled {
 					t.Fatalf("stored %+v %v", u, err)
+				}
+				if res := adminRequest(t, srv, "GET", "/api/admin/users", cookie, ""); !strings.Contains(res.Body.String(), `"emailUnsettled":true`) {
+					t.Fatalf("the user list does not say so: %s", res.Body)
 				}
 				if live() {
 					t.Fatal("the link mailed before still works")
@@ -508,5 +516,57 @@ func TestKeptEmailGetsNoLinks(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func auditsSaying(t *testing.T, o *store.OrgStore, detail string) (n int) {
+	t.Helper()
+	rows, _, err := o.ListAuditEvents(200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range rows {
+		if strings.Contains(e.DetailsJSON, detail) {
+			n++
+		}
+	}
+	return n
+}
+
+// Other mail to the person stays away from an unsettled address too.
+func TestUnsettledEmailGetsNoAccessRequestNotice(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	u := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var dialed atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dialed.Add(1)
+			c.Close()
+		}
+	}()
+	h := &AccessRequestHandler{mailSource: func() (*mail.Settings, error) {
+		return &mail.Settings{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "id@example.test", Security: "starttls"}, nil
+	}}
+	notify := func() int32 {
+		h.notify(db.DefaultOrg(), &store.AccessRequest{UserID: u.ID, AppName: "Drive", Status: "approved"})
+		return dialed.Load()
+	}
+	if n := notify(); n != 1 {
+		t.Fatalf("%d connections to the relay before", n)
+	}
+	execRaw(t, srv, `UPDATE users SET email_unsettled=TRUE`)
+	if n := notify(); n != 1 {
+		t.Fatalf("%d connections to the relay with an unsettled email", n)
 	}
 }

@@ -170,9 +170,13 @@ func TestReservedSCIMClaims(t *testing.T) {
 	// A refused name never holds up switching the account off.
 	const op = `{"op":"replace","path":"%s","value":"%s"}`
 	for _, tc := range []struct{ path, value, kept string }{{"userName", "m1crosoft", "usernameKept"}, {"displayName", "Apple Support", "displayNameKept"}} {
-		body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[` + fmt.Sprintf(op, tc.path, tc.value) + `,{"op":"replace","path":"active","value":false}]}`
+		same := "" // the stored email in other letters is no other email
+		if tc.path == "displayName" {
+			same = `{"op":"replace","path":"emails","value":[{"value":"ALICIA@example.org","primary":true}]},`
+		}
+		body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[` + same + fmt.Sprintf(op, tc.path, tc.value) + `,{"op":"replace","path":"active","value":false}]}`
 		rr := scimCall(t, srv, token, "PATCH", path+"/"+id, body)
-		if u := mustOrgUser(t, db, staff, id); rr.Code != 200 || strings.Contains(rr.Body.String(), tc.value) || u.SourceActive || u.Username != "alicia" || u.DisplayName != "Alice Nguyen" {
+		if u := mustOrgUser(t, db, staff, id); rr.Code != 200 || strings.Contains(rr.Body.String(), tc.value) || u.SourceActive || u.Username != "alicia" || u.DisplayName != "Alice Nguyen" || u.EmailUnsettled {
 			t.Fatalf("%s: %d %s, stored %+v", tc.path, rr.Code, rr.Body, u)
 		}
 		if events := staffAudit(t, db, staff, "scim.user_updated"); len(events) == 0 || !strings.Contains(events[0].DetailsJSON, `"`+tc.kept+`":true`) {
