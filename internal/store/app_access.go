@@ -101,14 +101,14 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	// The sid mapping and its logout delivery must change in the same transaction.
 	scope, args = repairScopeSQL("cs.user_id", users)
 	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
-	if err := enqueueLogoutTx(tx, now, lostSession, args...); err != nil {
+	if err := enqueueLogoutTx(tx, now, logoutAppAccessLost, lostSession, args...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions AS cs WHERE `+lostSession, args...); err != nil {
 		return err
 	}
 	scope, args = repairScopeSQL("sessions.user_id", users)
-	_, err := revokeSessionsTx(tx, now, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...)
+	_, err := revokeSessionsTx(tx, now, logoutAppAccessLost, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...)
 	return err
 }
 func (s *Store) ClientAccessAllowed(userID, clientID string) (bool, error) {

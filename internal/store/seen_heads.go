@@ -711,7 +711,7 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKe
 // revokeSeenHeadsClientTx ends the account's KyDrive grants, as RevokeUserClientAccess
 // does for one app, but leaves the KyIdentity browser session that is resetting.
 func revokeSeenHeadsClientTx(tx *sql.Tx, user string, now time.Time) error {
-	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, user, seenHeadsClient); err != nil {
+	if err := enqueueLogoutTx(tx, now, logoutAppReset, `cs.user_id=? AND cs.client_id=?`, user, seenHeadsClient); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, user, seenHeadsClient); err != nil {
