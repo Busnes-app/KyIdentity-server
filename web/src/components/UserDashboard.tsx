@@ -34,17 +34,26 @@ const SECOND_FACTORS = ['push', 'webauthn', 'totp'];
 export const UserDashboard: React.FC<UserDashboardProps> = (props) =>
   props.manage ? <ManageCards user={props.user} /> : <Applications {...props} />;
 
+/** A failed load never reads as "no applications". */
+export const LauncherLoadError: React.FC<{ retry: () => void }> = ({ retry }) => (
+  <div className="alert-box error" role="alert">
+    <span>Your applications could not be loaded.</span>
+    <button type="button" className="secondary-btn sm" onClick={retry}>Try again</button>
+  </div>
+);
+
 /** The everyday launcher, arranged the way this user chose. */
 const Applications: React.FC<UserDashboardProps> = ({ user, onNavigateToDevices, onNavigateToConnections }) => {
   const [launcher, setLauncher] = useState<Launcher | null>(null);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = () =>
     apiJson('/api/user/applications', parseLauncher)
-      .then(setLauncher)
-      .catch((err) => setError(errorMessage(err, 'Could not load your applications')));
+      .then((l) => { setLauncher(l); setLoadFailed(false); })
+      .catch(() => setLoadFailed(true));
 
   useEffect(() => {
     load();
@@ -115,6 +124,7 @@ const Applications: React.FC<UserDashboardProps> = ({ user, onNavigateToDevices,
         </p>
       )}
       {errorBox}
+      {loadFailed && <LauncherLoadError retry={load} />}
       {launcher && apps.length === 0 && (
         <p className="app-empty">
           {user.role === 'admin'

@@ -23,6 +23,11 @@ func (s *Server) recoveryPhone(raw string) (string, bool) {
 	return canonicalUSPhone(raw)
 }
 
+// recoveryCallAllowed reports whether a canonical number may be called.
+func (s *Server) recoveryCallAllowed(to string) bool {
+	return s.cfg.Verify != nil && s.cfg.Verify.VoiceCountries.Allows(to)
+}
+
 func (s *Server) recoveryPhoneAllowed(id, sealed string) bool {
 	raw, err := crypto.Open(s.cfg.EncryptionKey, "recovery_contact", id, sealed)
 	if err != nil {
@@ -47,6 +52,8 @@ func (s *Server) sendEmail(ctx context.Context, m store.RecoveryMessage, env rec
 	}
 }
 
+func (s *Server) utcDay() int64 { return s.middleware.now().Unix() / 86400 }
+
 func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env recoveryEnvelope) {
 	if m.Notice {
 		// Notices are email-only (owner, 5 Dec 2026). Verify cannot carry free text, so an SMS
@@ -60,9 +67,10 @@ func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env re
 		return
 	}
 	to, ok := s.recoveryPhone(env.To)
-	if !ok || to != env.To {
+	if !ok || to != env.To || m.Voice && !s.recoveryCallAllowed(to) {
 		return
 	}
+	day := s.utcDay()
 	attempt, err := s.store.BeginVerifyAttempt(m.ID)
 	if err != nil {
 		return
@@ -73,6 +81,12 @@ func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env re
 	}
 	ctx, cancel := context.WithDeadline(ctx, m.Expires)
 	defer cancel()
+	// A send after midnight counts for the new day, or isn't made when that day is full.
+	if s.utcDay() != day {
+		if err := s.store.MoveVerifyAttempt(m.ID, attempt); err != nil {
+			return
+		}
+	}
 	result, err := s.verify.Start(ctx, sms.Code{To: env.To, Value: env.Code, Channel: channel})
 	sid := ""
 	if err == nil {

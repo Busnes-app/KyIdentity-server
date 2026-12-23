@@ -28,6 +28,7 @@ export type Setup = {
   factor: boolean;
   sms: boolean;
   voice?: boolean;
+  countries: string[];
   ring: Omit<RingContext, 'keyring_version'>;
 };
 
@@ -41,6 +42,7 @@ export function parseSetup(value: unknown): Setup {
   const s = value.steps;
   return {
     address: str(s, 'address'), recovery: s.recovery === true, factor: s.factor === true, sms: value.sms === true, voice: value.voice === true,
+    countries: Array.isArray(value.countries) ? value.countries.filter((c): c is string => typeof c === 'string') : [],
     ring: { issuer: str(value, 'issuer'), org_id: str(s, 'org_id'), user_id: str(s, 'user_id') },
   };
 }
@@ -60,7 +62,11 @@ async function step(path: string, body: object) {
 }
 
 export const guided = {
-  sendCode: (kind: 'email' | 'sms', contact: string, delivery: 'sms' | 'call' = 'sms') => step('recovery/start', { kind, contact, delivery }),
+  /** Resolves to whether this number may be called instead. */
+  sendCode: async (kind: 'email' | 'sms', contact: string, delivery: 'sms' | 'call' = 'sms') => {
+    const v = await send('recovery/start', { kind, contact, delivery });
+    return isRecord(v) && v.call === true;
+  },
   verifyCode: (code: string) => step('recovery/verify', { code }),
   passkeyBegin: async () => parseBeginRegistration(await send('passkey/begin', {})),
   passkeyFinish: (r: FinishRegistration) => step('passkey/finish', r),

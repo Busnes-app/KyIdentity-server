@@ -195,6 +195,38 @@ func TestVersionedMigrationAppliesOnceAcrossReplicas(t *testing.T) {
 	}
 }
 
+// A release may bring a version below one the database already recorded, when the change with
+// the lower number merges later. It is applied once, and the higher one is not run again.
+func TestALowerVersionThatArrivesLaterIsApplied(t *testing.T) {
+	low, high := nextVersion(), nextVersion()+1
+	ups := map[int]int{}
+	probe := func(version int) migration {
+		table := fmt.Sprintf("test_probe_%d", version)
+		return migration{version: version, name: table, up: func(tx *sql.Tx) error {
+			ups[version]++
+			_, err := tx.Exec(`CREATE TABLE ` + table + ` (n INTEGER)`)
+			return err
+		}}
+	}
+	path := filepath.Join(t.TempDir(), "gap.db")
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	migrations = append(append([]migration{}, saved...), probe(high))
+	openAndClose(t, path)
+	if got := schemaVersions(t, path); got != v1+fmt.Sprintf(",%d:test_probe_%d", high, high) {
+		t.Fatalf("before: %q", got)
+	}
+	migrations = append(append([]migration{}, saved...), probe(low), probe(high))
+	openAndClose(t, path)
+	openAndClose(t, path)
+	if got := schemaVersions(t, path); got != v1+fmt.Sprintf(",%d:test_probe_%d,%d:test_probe_%d", low, low, high, high) {
+		t.Fatalf("after: %q", got)
+	}
+	if ups[low] != 1 || ups[high] != 1 {
+		t.Fatalf("runs per version: %v", ups)
+	}
+}
+
 // A failing migration leaves neither its change nor its version row, and the next start
 // retries it.
 func TestFailingMigrationRollsBackAndRetries(t *testing.T) {

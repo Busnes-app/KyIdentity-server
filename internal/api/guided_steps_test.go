@@ -361,7 +361,7 @@ func TestGuidedOnboardingEndToEnd(t *testing.T) {
 	start := func(kind, contact string) {
 		t.Helper()
 		w := anonPostFrom(t, ps.srv, "192.0.2.60", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": kind, "contact": contact})
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "If those details match") {
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer {
 			t.Fatalf("recovery start: %d %s", w.Code, w.Body)
 		}
 	}
@@ -552,9 +552,33 @@ func TestGuidedSMSAndKyAuth(t *testing.T) {
 	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND purpose='ticket'`, u.ID); n != 0 {
 		t.Fatal("KyAuth holder holds a reset ticket")
 	}
-	// The SMS route resets with a code to the verified number.
+	// Once the day's texts are used up, no text goes out and the answer is the usual one.
 	cooldown(t, ps)
+	resets := func() int {
+		return count(t, ps, `SELECT COUNT(*) FROM recovery_proofs WHERE user_id=? AND purpose='reset'`, u.ID)
+	}
+	before := resets()
+	if _, err := rawDB(t, ps).Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at)
+ WITH RECURSIVE f(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM f WHERE n<500) SELECT 'fill-'||n,'sms','fill','fill','fill','',FALSE,? FROM f`, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	w = anonPostFrom(t, ps.srv, "192.0.2.72", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": "202-555-0143"})
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer || resets() != before {
+		t.Fatalf("no texts left: %d %s, %d new proofs", w.Code, w.Body, resets()-before)
+	}
+	if _, err := rawDB(t, ps).Exec(`DELETE FROM recovery_sends WHERE user_id='fill'`); err != nil {
+		t.Fatal(err)
+	}
+	// Nor does a call where none may be made.
+	w = anonPostFrom(t, ps.srv, "192.0.2.73", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": "202-555-0143", "delivery": "call"})
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer || resets() != before {
+		t.Fatalf("a call without calls: %d %s, %d new proofs", w.Code, w.Body, resets()-before)
+	}
+	// The SMS route resets with a code to the verified number.
 	anonPostFrom(t, ps.srv, "192.0.2.71", "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": "202-555-0143"})
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_sends WHERE user_id=? AND country<>'US'`, u.ID); n != 0 {
+		t.Fatalf("%d texts don't name their country", n)
+	}
 	code = sixDigits.FindString(waitMessage(t, ps, sink, "+12025550143"))
 	w = anonPostFrom(t, ps.srv, "192.0.2.71", "/api/auth/recovery/redeem", map[string]string{"address": b.address, "code": code})
 	var out struct{ Ticket string }
@@ -602,6 +626,9 @@ func newSessionFor(t *testing.T, db *store.Store, u *store.User) string {
 	t.Helper()
 	return newSession(t, db, u, time.Now().UTC().Add(time.Hour))
 }
+
+// recoveryStartAnswer is what every reset request gets, whatever happened to it.
+const recoveryStartAnswer = `{"message":"If those details match, we'll send reset instructions. If no text or call arrives, use your recovery email or another recovery method.","success":true}`
 
 // cooldown ages the send ledger past the per-number one-minute cooldown.
 func cooldown(t *testing.T, ps *platformSuite) {
