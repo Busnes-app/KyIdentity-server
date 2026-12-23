@@ -191,6 +191,16 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		// the capsule may have sent it since, and newer updates after it.
 		// It also starts afresh: a refusal it met before the snapshot would keep it from
 		// being tried again.
+		// So one with a repeat behind it doesn't need that any more.
+		stateless, err := undeliveredStatelessTx(tx, "")
+		if err != nil {
+			return err
+		}
+		for id := range stateless {
+			if err := dropRepeatTx(tx, id); err != nil {
+				return err
+			}
+		}
 		kept := `CASE WHEN event_type='user.mfa_reset' OR ` + s.removalSQL() + ` THEN `
 		res, err = tx.Exec(`UPDATE account_sync_events SET status='failed', id=`+kept+`lower(hex(randomblob(16))) ELSE id END, revision=`+kept+`revision ELSE ? END, last_error=?, updated_at=?, lease_until=NULL, claim_token='',delivery_revision=`+kept+`0 ELSE delivery_revision END,
  attempts=`+kept+`0 ELSE attempts END, next_attempt_at=`+kept+`NULL ELSE next_attempt_at END, refused_at=`+kept+`NULL ELSE refused_at END, last_http_status=`+kept+`NULL ELSE last_http_status END, last_error_body=`+kept+`'' ELSE last_error_body END

@@ -169,7 +169,12 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 	// Its inactive snapshot follows the removal; ClaimDueSyncEvents assigns a distinct
 	// delivery version without advancing the desired-state counter.
 	var resets []AccountSyncEvent
+	var refusals []refusal
 	if d.kind == "user" && (!d.active || d.deleted) {
+		var err error
+		if refusals, err = resetRefusalsTx(tx, d.systemID, d.resourceID); err != nil {
+			return err
+		}
 		rows, err := tx.Query(`DELETE FROM account_sync_events WHERE `+unsent+` AND event_type='user.mfa_reset' RETURNING `+syncEventColumns, d.systemID, d.resourceID)
 		if err != nil {
 			return err
@@ -216,7 +221,39 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 			return err
 		}
 	}
+	for _, r := range refusals {
+		if _, err := tx.Exec(`UPDATE account_sync_events SET last_http_status=?,last_error_body=?,refused_at=? WHERE id=?`, r.status, r.body, r.at, r.id); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// refusal is what a receiver answered to an event that is sent again.
+type refusal struct {
+	id, body string
+	status   int
+	at       time.Time
+}
+
+// resetRefusalsTx returns the refusals on record for a user's waiting MFA resets.
+func resetRefusalsTx(tx *sql.Tx, systemID, userID string) ([]refusal, error) {
+	rows, err := tx.Query(`SELECT id,last_error_body,COALESCE(last_http_status,0),refused_at FROM account_sync_events
+ WHERE system_id=? AND user_id=? AND event_type='user.mfa_reset' AND status='pending' AND refused_at IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, systemID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []refusal
+	for rows.Next() {
+		var r refusal
+		if err := rows.Scan(&r.id, &r.body, &r.status, &r.at); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func insertResourceEventTx(tx *sql.Tx, systemID, resourceID, eventType string, payload []byte, revision int, now time.Time) error {
@@ -526,6 +563,78 @@ const statelessEventSQL = `event_type IN ('user.deleted','user.erased','user.mfa
 const sameWaitingSQL = `EXISTS(SELECT 1 FROM account_sync_events w WHERE w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id
  AND w.user_id=account_sync_events.user_id AND w.event_type=account_sync_events.event_type AND w.id<>account_sync_events.id AND w.status='pending')`
 
+// repeatID links a repeat to its event: only the repeat of that event can have this ID. It
+// looks like any other renewed ID, so nothing changes for a receiver that stores it.
+func repeatID(eventID string) string {
+	sum := sha256.Sum256([]byte("kyidentity:repeat-of:" + eventID))
+	return hex.EncodeToString(sum[:16])
+}
+
+// undeliveredStatelessTx returns the IDs of the undelivered events the desired state does not
+// replace, of one connector or of all (""), and whether each has an attempt under way.
+func undeliveredStatelessTx(tx *sql.Tx, systemID string) (map[string]bool, error) {
+	rows, err := tx.Query(`SELECT id,EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id) FROM account_sync_events
+ WHERE (?='' OR system_id=?) AND status IN ('pending','failed') AND `+statelessEventSQL, systemID, systemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	fenced := map[string]bool{}
+	for rows.Next() {
+		var id string
+		var held bool
+		if err := rows.Scan(&id, &held); err != nil {
+			return nil, err
+		}
+		fenced[id] = held
+	}
+	return fenced, rows.Err()
+}
+
+// renewStatelessEventsTx sends the connector's undelivered deletions, erasures and MFA resets
+// again as new events. A refusal stays on record until the new one is delivered. An event
+// whose attempt is under way keeps its ID and claim, as its outcome may come yet: a repeat
+// waits behind it (settleRepeatsTx), unless one that does the same is waiting already.
+func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
+	fenced, err := undeliveredStatelessTx(tx, systemID)
+	if err != nil {
+		return err
+	}
+	repeats := map[string]bool{}
+	for id, held := range fenced {
+		repeat := repeatID(id)
+		if _, waits := fenced[repeat]; !waits {
+			continue
+		}
+		repeats[repeat] = true
+		if !held { // renewed below, which is all its repeat was for
+			if err := dropRepeatTx(tx, id); err != nil {
+				return err
+			}
+		}
+	}
+	for id, held := range fenced {
+		if held || repeats[id] {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE account_sync_events SET id=lower(hex(randomblob(16))),status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',
+ last_error=CASE WHEN refused_at IS NULL THEN '' ELSE last_error END,last_http_status=CASE WHEN refused_at IS NULL THEN NULL ELSE last_http_status END,
+ last_error_body=CASE WHEN refused_at IS NULL THEN '' ELSE last_error_body END,updated_at=CASE WHEN refused_at IS NULL THEN ? ELSE updated_at END,delivery_revision=0 WHERE id=?`, now, id); err != nil {
+			return err
+		}
+	}
+	for id, held := range fenced {
+		if !held {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
+ SELECT org_id,?,user_id,system_id,event_type,payload_json,0,'pending',created_at,updated_at,revision FROM account_sync_events WHERE id=? AND NOT `+sameWaitingSQL, repeatID(id), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ResyncSystem re-sends the desired state of every account the connector holds or held,
 // removals included, and of every assigned group. It never provisions a user outside the
 // connector's effective access. Undelivered deletions and MFA resets, which that state does
@@ -549,17 +658,7 @@ func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 	if err := reconcileProvisioningTx(tx, now); err != nil {
 		return err
 	}
-	// One under way keeps its ID and claim: its outcome may come yet. A repeat waits behind it
-	// (settleRepeatsTx), unless one that does the same is waiting already.
-	if _, err := tx.Exec(`INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
- SELECT org_id,lower(hex(randomblob(16))),user_id,system_id,event_type,payload_json,0,'pending',created_at,updated_at,revision FROM account_sync_events
- WHERE system_id=? AND status='pending' AND `+statelessEventSQL+`
- AND EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id) AND NOT `+sameWaitingSQL, systemID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE account_sync_events SET id=lower(hex(randomblob(16))),status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,delivery_revision=0,updated_at=?
- WHERE system_id=? AND status IN ('pending','failed') AND `+statelessEventSQL+`
- AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID); err != nil {
+	if err := renewStatelessEventsTx(tx, systemID, now); err != nil {
 		return err
 	}
 	rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID)

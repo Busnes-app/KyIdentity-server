@@ -536,6 +536,8 @@ func TestNewResetFollowsTheOneOnItsWay(t *testing.T) {
 			if !newFirst {
 				reset()
 			}
+			// The same time, as after a clock was set back, does not make it a repeat.
+			mustExec(t, s, `UPDATE account_sync_events SET created_at=(SELECT created_at FROM account_sync_events WHERE id=?) WHERE event_type='user.mfa_reset'`, events[0].ID)
 			// A removal moves waiting resets behind itself; the repeat is still known as one.
 			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
 				t.Fatal(err)
@@ -567,5 +569,168 @@ func TestNewResetFollowsTheOneOnItsWay(t *testing.T) {
 				t.Errorf("%d updates left", n)
 			}
 		}
+	}
+}
+
+// refusals returns what the administrator's list shows as refused for the connector.
+func refusals(t *testing.T, s *Store) (out []FailingSyncEvent) {
+	t.Helper()
+	events, err := s.ListFailingSyncEvents("target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range events {
+		if ev.RefusedAt != nil {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// A refusal stays on the administrator's list while the event that makes up for it is on its
+// way, behind the refused attempt or on hold, and goes when that one is delivered.
+func TestRefusalStaysUntilSomethingNewerIsDelivered(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"user.mfa_reset", "user.erased"} {
+		for _, waits := range []bool{false, true} { // a newer one waits, or a resync renews it
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := provisioningFixture(t, s, "target")
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			deliverAll(t, s)
+			if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, s, `UPDATE account_sync_events SET event_type=? WHERE status='pending'`, eventType)
+			events, err := s.ClaimDueSyncEvents(50, time.Minute)
+			if err != nil || len(events) != 1 {
+				t.Fatal(events, err)
+			}
+			begin := func(ev AccountSyncEvent) {
+				t.Helper()
+				if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			finish := func(ev AccountSyncEvent, status int, body string) {
+				t.Helper()
+				outcome, message := "pending", "answer"
+				if status == 200 {
+					outcome, message = "delivered", ""
+				}
+				if err := s.FinishSyncDeliveryAnswer(ev, outcome, message, ev.Attempts+1, nil, DeliveryAnswer{HTTPStatus: status, Body: body}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			listed := func(step string) {
+				t.Helper()
+				if got := refusals(t, s); len(got) != 1 || got[0].EventType != eventType || got[0].HTTPStatus != 422 || got[0].ErrorBody != "stale" {
+					t.Fatalf("%s, newer one waits %v, %s: refusals %+v", eventType, waits, step, got)
+				}
+				if tasks, err := s.ListRefusedRemovals(); err != nil || len(tasks) != map[string]int{"user.erased": 1}[eventType] {
+					t.Fatalf("%s, %s: tasks %+v, %v", eventType, step, tasks, err)
+				}
+				if sys, err := s.GetPairedSystemByID("target"); err != nil || sys.Status != "failing" {
+					t.Fatalf("%s, %s: connector %+v, %v", eventType, step, sys, err)
+				}
+			}
+			begin(events[0])
+			if waits {
+				if err := s.ResyncSystem("target", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finish(events[0], 422, "stale")
+			listed("refused")
+			mustExec(t, s, `UPDATE paired_systems SET provisioning_hold=TRUE WHERE id='target'`)
+			if err := s.ResyncSystem("target", nil); err != nil {
+				t.Fatal(err)
+			}
+			listed("resync on hold")
+			if got, err := s.ClaimDueSyncEvents(50, time.Minute); err != nil || len(got) != 0 {
+				t.Fatal("claimed on hold", got, err)
+			}
+			// A removal moves a waiting reset behind itself.
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			listed("removal queued")
+			mustExec(t, s, `UPDATE paired_systems SET provisioning_hold=FALSE WHERE id='target'`)
+			delivered := false
+			for i := 0; !delivered; i++ {
+				got, err := s.ClaimDueSyncEvents(50, time.Minute)
+				if err != nil || len(got) != 1 || i > 2 {
+					t.Fatal(got, err)
+				}
+				begin(got[0])
+				if got[0].EventType == eventType {
+					finish(got[0], 503, "busy")
+					listed("tried again")
+					if got, err = s.ClaimDueSyncEvents(50, time.Minute); err != nil || len(got) != 1 {
+						t.Fatal(got, err)
+					}
+					begin(got[0])
+					delivered = true
+				}
+				finish(got[0], 200, "")
+			}
+			if got := refusals(t, s); len(got) != 0 {
+				t.Fatalf("%s: refusals left after delivery: %+v", eventType, got)
+			}
+			deliverAll(t, s)
+			if sys, err := s.GetPairedSystemByID("target"); err != nil || sys.Status != "active" {
+				t.Fatal("connector still failing", sys, err)
+			}
+		}
+	}
+}
+
+// A restored attempt is no longer under way: its event goes out again, and only once.
+func TestRestoreSendsAnEventAndItsRepeatOnce(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	u := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, s)
+	if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(events) != 1 {
+		t.Fatal(events, err)
+	}
+	if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := s.ResyncSystem("target", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResumeProvisioning("target", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET next_attempt_at=NULL`)
+	resets := 0
+	for range 4 {
+		for _, ev := range deliverAll(t, s) {
+			if ev.EventType == "user.mfa_reset" {
+				resets++
+			}
+		}
+	}
+	if resets != 1 {
+		t.Fatalf("%d resets sent, want 1", resets)
 	}
 }
