@@ -147,6 +147,10 @@ After upgrading from a release that numbered updates from 1, run one resync per 
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
 is delivered at up to 50 accounts every three seconds per server, oldest first, and other
 updates queue behind it: resync one connector at a time, at a quiet hour.
+While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
+every organisation of the install; sessions that exist go on working. On PostgreSQL each of them
+waits at most 5 seconds and then fails: people have to try again, and an app gets a 503 for a
+refresh and keeps its token. Queueing 10,000 people took about 9 seconds on a busy laptop.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
@@ -154,7 +158,9 @@ Installers run the same resync from inside the container with
 For native KyPost recovery, `POST /api/admin/systems/{id}/recovery-evidence`
 (global admin, operation-bound step-up) returns a nonce-bound complete signed
 snapshot for 1–256 requested restored subjects, including explicit inactive
-entries and known sync revisions. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
+entries and known sync revisions. Version 2 of the same request signs up to 10,000 people in
+parts, each with a new number, and `POST /api/admin/systems/{id}/recovery-release` states whose
+updates KyPost has not confirmed. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
 This does not release either restore hold; a held identity connection refuses export.
 
 ### Reconciliation

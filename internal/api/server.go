@@ -525,6 +525,7 @@ func (s *Server) routes() *http.ServeMux {
 		{"POST", "/api/admin/systems", permAdmin, platformRoute, true, http.HandlerFunc(adminH.CreatePairedSystem)},
 		{"POST", "/api/admin/systems/{id}/resync", permAdmin, platformRoute, false, http.HandlerFunc(adminH.ResyncSystem)},
 		{"POST", "/api/admin/systems/{id}/recovery-evidence", permAdmin, platformRoute, true, http.HandlerFunc(adminH.ExportRecoveryEvidence)},
+		{"POST", "/api/admin/systems/{id}/recovery-release", permAdmin, platformRoute, true, http.HandlerFunc(adminH.ExportRecoveryRelease)},
 		{"POST", "/api/admin/systems/{id}/provisioning/resume", permAdmin, platformRoute, true, http.HandlerFunc(adminH.ResumeProvisioning)},
 		{"DELETE", "/api/admin/systems/{id}", permAdmin, platformRoute, true, http.HandlerFunc(adminH.DeletePairedSystem)},
 		{"GET", "/api/admin/systems/{id}/active-directory", permRead, platformRoute, false, http.HandlerFunc(adminH.GetActiveDirectory)},

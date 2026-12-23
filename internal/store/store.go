@@ -1702,6 +1702,9 @@ func (s *Store) DeletePairedSystem(systemID string, audit *AuditEvent) (bool, er
 	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE system_id = ?`, systemID); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(`DELETE FROM system_settings WHERE key = ?`, recoveryResyncSetting+systemID); err != nil {
+		return false, err
+	}
 	if err := recordAuditTx(tx, audit); err != nil {
 		return false, err
 	}
