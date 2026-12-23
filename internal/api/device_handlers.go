@@ -2,7 +2,12 @@ package api
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +18,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
@@ -209,6 +215,84 @@ func (h *DeviceHandler) RefreshNativeDevicePushToken(w http.ResponseWriter, r *h
 	}
 	pending.Committed()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type deviceRevokeRequest struct {
+	IssuedAt  int64  `json:"issuedAt"`
+	Signature string `json:"signature"`
+}
+
+// absentDeviceKey is checked for a device that does not exist, so it costs what a wrong
+// signature does. Nobody holds its private half.
+var absentDeviceKey = sync.OnceValues(func() (string, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	return base64.StdEncoding.EncodeToString(der), err
+})
+
+// RevokeNativeDevice lets a paired device remove itself, authenticated by its enrolled key.
+// A device that is already gone answers like a removed one, so a repeated request succeeds.
+func (h *DeviceHandler) RevokeNativeDevice(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("id")
+	var req deviceRevokeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil || req.IssuedAt <= 0 || req.Signature == "" {
+		http.Error(w, `{"error":"invalid_request","error_description":"issuedAt and signature are required"}`, http.StatusBadRequest)
+		return
+	}
+	now, issuedAt := time.Now(), time.UnixMilli(req.IssuedAt)
+	if issuedAt.Before(now.Add(-pushTokenClockSkew)) || issuedAt.After(now.Add(pushTokenClockSkew)) {
+		http.Error(w, `{"error":"stale_request","error_description":"issuedAt is outside the allowed clock window"}`, http.StatusBadRequest)
+		return
+	}
+
+	absentKey, err := absentDeviceKey()
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	origin, err := mfa.IssuerOrigin(h.issuerURL)
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	dev, err := h.store.GetNativeDevice(deviceID)
+	if err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	}
+	publicKey := absentKey
+	if dev != nil {
+		publicKey = dev.PublicKey
+	}
+	message, err := mfa.DeviceRevokeMessage(origin, deviceID, req.IssuedAt)
+	signed := err == nil && crypto.VerifyDeviceSignature(publicKey, crypto.DeviceRevokeLabel, message, req.Signature)
+	if dev == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !signed {
+		http.Error(w, `{"error":"device_authentication_failed"}`, http.StatusUnauthorized)
+		return
+	}
+
+	deleted := h.audit.Prepare("device.deleted", dev.UserID, "", dev.ID, "device", "", r.UserAgent(), "success", map[string]any{"by": "device"})
+	err = h.store.DeleteNativeDeviceByKey(dev.ID, dev.UserID, dev.PublicKey, req.IssuedAt, deleted.Row)
+	if errors.Is(err, sql.ErrNoRows) {
+		if dev, err = h.store.GetNativeDevice(deviceID); err == nil && dev == nil { // removed meanwhile
+			w.WriteHeader(http.StatusNoContent)
+			return
+		} else if err == nil {
+			http.Error(w, `{"error":"stale_request","error_description":"issuedAt is before the device's current pairing: the request is an old one, or the device's clock is slow"}`, http.StatusBadRequest)
+			return
+		}
+	}
+	if !deviceChangeFailed(w, err) {
+		deleted.Committed()
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // ListUserDevices lists registered devices for current user.

@@ -743,6 +743,18 @@ func PushTokenRefreshMessage(origin, deviceID string, issuedAtMS int64, transpor
 	}, "|")), nil
 }
 
+// DeviceRevokeMessage builds the exact string a device signs to remove itself.
+func DeviceRevokeMessage(origin, deviceID string, issuedAtMS int64) ([]byte, error) {
+	for _, f := range []string{origin, deviceID} {
+		if f == "" || strings.Contains(f, "|") {
+			return nil, store.InputError("invalid device revoke field")
+		}
+	}
+	return []byte(strings.Join([]string{
+		"kyidentity-device-revoke-v1", origin, deviceID, strconv.FormatInt(issuedAtMS, 10),
+	}, "|")), nil
+}
+
 // verifyDeviceSignature checks the response against the one device it names. Every failure
 // after the enrollment check is the same error, so a caller learns nothing about which part failed.
 func (e *Engine) verifyDeviceSignature(ch *store.MFAChallenge, deviceID string, approve bool, selectedDigits, signature string) (*store.NativeDevice, error) {
@@ -813,12 +825,12 @@ func (e *Engine) RespondPushChallenge(challengeID, namedDeviceID, selectedDigits
 		return false, device.ID, nil
 	}
 
-	ok, err := e.store.TransitionMFAChallengeStatus(ch.ID, "pending", "approved")
+	ok, err := e.store.ApproveMFAChallenge(ch.ID, device.ID, device.PublicKey)
 	if err != nil {
 		return false, device.ID, err
 	}
 	if !ok {
-		return false, device.ID, errors.New("challenge is no longer pending")
+		return false, device.ID, errors.New("challenge is no longer pending, or the device was removed or paired again")
 	}
 	return true, device.ID, nil
 }

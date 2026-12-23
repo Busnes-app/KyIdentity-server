@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -250,5 +252,72 @@ func TestSuccessfulMutationsCommitTheirAuditRow(t *testing.T) {
 	}
 	if events[0].CreatedAt.IsZero() {
 		t.Fatal("the committed audit row has no timestamp")
+	}
+}
+
+func TestDeleteNativeDeviceByKey(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	dev := &NativeDevice{ID: "phone", UserID: u.ID, DeviceName: "phone", DeviceIdentifier: "phone", PublicKey: "new-key", PushToken: "token"}
+	if err := s.UpsertNativeDevice(dev); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	// The key the request was checked with has been replaced since.
+	if err := s.DeleteNativeDeviceByKey(dev.ID, u.ID, "old-key", now, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old key: %v, want sql.ErrNoRows", err)
+	}
+	// Signed before the pairing.
+	if err := s.DeleteNativeDeviceByKey(dev.ID, u.ID, "new-key", now-60_000, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("earlier request: %v, want sql.ErrNoRows", err)
+	}
+	if err := s.DeleteNativeDeviceByKey(dev.ID, u.ID, "new-key", now, poisonedAudit(t, s, "device.deleted", dev.ID)); err == nil {
+		t.Fatal("a removal without its audit row reported success")
+	}
+	if stored, err := s.GetNativeDevice(dev.ID); err != nil || stored == nil {
+		t.Fatalf("the device is gone: %v", err)
+	}
+	if err := s.DeleteNativeDeviceByKey(dev.ID, u.ID, "new-key", now, nil); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := s.GetNativeDevice(dev.ID); err != nil || stored != nil {
+		t.Fatalf("the device is still there: %v", err)
+	}
+}
+
+// Guided onboarding uses the approval only while the phone that gave it is still paired.
+func TestGuidedApprovalEndsWithThePhone(t *testing.T) {
+	t.Parallel()
+	phones := []string{"removed", "paired again", "kept"}
+	for _, approver := range phones {
+		s, u := newStoreWithUser(t, "user")
+		pair := func(id, key string) {
+			if err := s.UpsertNativeDevice(&NativeDevice{ID: id, UserID: u.ID, DeviceName: id, DeviceIdentifier: id, PublicKey: key, PushToken: "token", IsMFAApprover: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range phones {
+			pair(id, id)
+		}
+		now := time.Now().UTC()
+		if err := s.CreateMFAChallenge(&MFAChallenge{ID: "c", UserID: u.ID, MethodType: "push", MatchDigits: "1", DecoyDigitsJSON: "[]", Status: "pending", Purpose: "step_up", ExpiresAt: now.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := s.ApproveMFAChallenge("c", approver, approver); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if err := s.DeleteNativeDevice("removed", u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		pair("paired again", "another key")
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = GuidedKyAuthProvedTx(tx, now, u.Org(), u.ID, "c")
+		_ = tx.Rollback()
+		if refused := errors.Is(err, ErrProofRejected); refused != (approver != "kept") {
+			t.Fatalf("approved by the %s phone: %v", approver, err)
+		}
 	}
 }

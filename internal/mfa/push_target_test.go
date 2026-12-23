@@ -87,6 +87,19 @@ func TestPushTokenRefreshMessageRefusesSeparators(t *testing.T) {
 	}
 }
 
+// The apps hold the same vector (KyAuth for Android: DeviceRevokeClientTest).
+func TestDeviceRevokeMessage(t *testing.T) {
+	msg, err := DeviceRevokeMessage("https://id.example.com", "d-456", 1791331200000)
+	if want := "kyidentity-device-revoke-v1|https://id.example.com|d-456|1791331200000"; err != nil || string(msg) != want {
+		t.Fatalf("message = %q, %v, want %q", msg, err, want)
+	}
+	for _, f := range [][2]string{{"https://a|b", "d"}, {"https://a", "d|e"}, {"", "d"}, {"https://a", ""}} {
+		if msg, err := DeviceRevokeMessage(f[0], f[1], 1); err == nil {
+			t.Errorf("accepted %q", msg)
+		}
+	}
+}
+
 func TestRegistrationValidatesPushTarget(t *testing.T) {
 	e, _, _, cleanup := setupTestMFAEngine(t)
 	defer cleanup()

@@ -390,10 +390,11 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at `+stamp,
 		`ALTER TABLE account_tokens ADD COLUMN recipient TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`,
+		`ALTER TABLE native_devices ADD COLUMN paired_at_ms BIGINT NOT NULL DEFAULT 0`,
 		`CREATE VIEW enrolled_factors_v2 AS SELECT * FROM enrolled_factors`,
 		`CREATE VIEW mfa_session_access_v2 AS SELECT * FROM mfa_session_access`)
 	copyFixture(t, s)
-	tenancyExec(t, s, `DROP TABLE app_session_links`, `DROP VIEW mfa_session_access_v2`, `DROP VIEW enrolled_factors_v2`,
+	tenancyExec(t, s, `DROP TABLE app_session_links`, `DROP VIEW mfa_session_access_v2`, `DROP VIEW enrolled_factors_v2`, `ALTER TABLE native_devices DROP COLUMN paired_at_ms`,
 		`ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
 		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,
 		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE user_authority`, `DROP TABLE session_authority`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`, `DROP TABLE recovery_outbox`,
