@@ -656,7 +656,7 @@ func migratePairingProofKeyPostgres(tx *sql.Tx) error {
 }
 
 // devicePairingStateColumns: which device approved a push challenge (NULL: approved by a
-// replica from before this version; empty once the approval is used) and in which pairing
+// replica from before this version, which no sign-in accepts; empty once the approval is used) and in which pairing
 // (devicePairingSQL), when a device last paired (0: before this version), and which device a
 // spent pairing code enrolled, in which pairing (empty: unknown).
 var devicePairingStateColumns = [][3]string{
