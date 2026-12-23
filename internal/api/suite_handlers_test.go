@@ -680,6 +680,38 @@ func TestSuiteStoreFailureIsUnavailable(t *testing.T) {
 		rename(t, srv, "suite_groups")
 		unavailable(t, suiteGet(t, srv, "/api/suite/groups", "kycalendar", "cal-secret"))
 	})
+	// Every read but the client list works, so only the list can turn the answer. A person's
+	// launcher reads the same list and answers 500.
+	t.Run("client list", func(t *testing.T) {
+		t.Parallel()
+		srv, db, cleanup := suiteFixture(t)
+		defer cleanup()
+		user := newUser(t, db, "user")
+		cookie := newSession(t, db, user, time.Now().UTC().Add(time.Hour))
+		paths := []string{"/api/suite/apps", "/api/suite/apps?sub=" + user.ID}
+		for _, path := range paths {
+			if rr := suiteGet(t, srv, path, "kycalendar", "cal-secret"); rr.Code != http.StatusOK {
+				t.Fatalf("before: %s %d %s", path, rr.Code, rr.Body.String())
+			}
+		}
+		if rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/applications", cookie, ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "client:devapp") {
+			t.Fatalf("before: launcher %d %s", rr.Code, rr.Body.String())
+		}
+		raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		if _, err := raw.Exec(`UPDATE oauth_clients SET created_at='unreadable' WHERE id='off'`); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range paths {
+			unavailable(t, suiteGet(t, srv, path, "kycalendar", "cal-secret"))
+		}
+		if rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/applications", cookie, ""); rr.Code != http.StatusInternalServerError || !strings.Contains(rr.Body.String(), "internal_error") {
+			t.Fatalf("launcher: %d %s", rr.Code, rr.Body.String())
+		}
+	})
 	t.Run("client lookup", func(t *testing.T) {
 		t.Parallel()
 		srv, _, cleanup := suiteFixture(t)
