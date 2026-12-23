@@ -18,6 +18,8 @@ var (
 	// ErrMailAddressMoved refuses it too, but the address was changed before: staff may put
 	// back the one Mail has (PutBackMailboxAddress).
 	ErrMailAddressMoved = errors.New("Mail already uses an address of this account")
+	// ErrMailAddressNotPrevious refuses putting back an address the account never had.
+	ErrMailAddressNotPrevious = errors.New("the account did not have this address before")
 )
 
 // mailHasUserTx reports whether Mail was ever told of the account: the connector keeps its
@@ -29,22 +31,42 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 }
 
 // checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail has them.
-// With putBack staff say that Mail has the new address already; that needs an earlier change.
-func checkMailboxMoveTx(tx *sql.Tx, org, userID string, putBack bool) error {
+// With putBack staff say that addr is the one Mail already has; that needs an earlier change.
+//
+// Since schema version 63 every address an account leaves is kept as a hash, so addr must be
+// one of theirs. A change from before that left only its audit row, with the domains. Then
+// staff are taken at their word, because the address Mail has may be the one without a hash.
+// The audit log keeps 180 days (auditRetention in cmd/kyidentity): once that row is gone, only
+// the addresses with a hash can be put back, and without any the change is refused.
+func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack bool) error {
 	if has, err := mailHasUserTx(tx, org, userID); err != nil || !has {
 		return err
 	}
-	var moved bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE user_id=?)
- OR EXISTS(SELECT 1 FROM audit_events WHERE org_id=? AND target_id=? AND action='admin.user_mailbox_address_changed' AND outcome='success' AND details_json NOT LIKE '%"oldDomain":""%')`,
-		userID, org, userID).Scan(&moved); err != nil {
+	var left, unrecorded bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE user_id=?),
+ EXISTS(SELECT 1 FROM audit_events WHERE org_id=? AND target_id=? AND action='admin.user_mailbox_address_changed' AND outcome='success' AND details_json NOT LIKE '%"oldDomain":""%'
+  AND created_at<(SELECT applied_at FROM schema_migrations WHERE version=63))`,
+		userID, org, userID).Scan(&left, &unrecorded); err != nil {
 		return err
 	}
 	switch {
-	case !moved:
+	case !left && !unrecorded:
 		return ErrMailAddressInUse
 	case !putBack:
 		return ErrMailAddressMoved
+	case unrecorded:
+		return nil
+	}
+	hash, err := s.retiredAddressHash(tx, addr, false)
+	if err != nil {
+		return err
+	}
+	var theirs bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE hash=? AND user_id=?)`, hash, userID).Scan(&theirs); err != nil {
+		return err
+	}
+	if !theirs {
+		return ErrMailAddressNotPrevious
 	}
 	return nil
 }

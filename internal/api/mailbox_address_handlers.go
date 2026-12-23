@@ -53,6 +53,8 @@ func (h *AdminHandler) PutMailboxAddress(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, http.StatusConflict, "mail_address_in_use", mailAddressStays)
 	case errors.Is(err, store.ErrMailAddressMoved):
 		writeAPIError(w, http.StatusConflict, "mail_address_moved", mailAddressStays+" If their mail stopped after an earlier change, you can put back the address they had before it.")
+	case errors.Is(err, store.ErrMailAddressNotPrevious):
+		writeAPIError(w, http.StatusConflict, "mail_address_not_previous", "The address was not changed. This person did not have that address before. Check the spelling: only an address they had can be put back.")
 	case errors.Is(err, store.ErrMailboxAddressTaken), errors.Is(err, store.ErrReservedName):
 		writeAPIError(w, http.StatusConflict, "mailbox_address_taken", unavailableName)
 	case errors.Is(err, store.ErrMailboxCustomerOnly):

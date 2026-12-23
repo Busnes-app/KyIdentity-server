@@ -215,7 +215,7 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 		return nil, false, ErrMailboxAddressSet
 	}
 	if old != "" && old != addr {
-		if err := checkMailboxMoveTx(tx, org, userID, putBack); err != nil {
+		if err := s.checkMailboxMoveTx(tx, org, userID, addr, putBack); err != nil {
 			return nil, false, err
 		}
 	}

@@ -58,6 +58,7 @@ func TestMailboxAddressRouteKeepsMailsAddress(t *testing.T) {
 		{stays, `{"mailboxAddress":"new@example.com"}`, http.StatusConflict, `"mail_address_in_use"`},
 		{stays, `{"mailboxAddress":"new@example.com","putBack":true}`, http.StatusConflict, `"mail_address_in_use"`},
 		{moved, `{"mailboxAddress":"first@example.com"}`, http.StatusConflict, `"mail_address_moved"`},
+		{moved, `{"mailboxAddress":"frist@example.com","putBack":true}`, http.StatusConflict, `"mail_address_not_previous"`},
 		{moved, `{"mailboxAddress":"first@example.com","putBack":true}`, http.StatusOK, `"first@example.com"`},
 	} {
 		if code, body := put(tc.u, tc.body); code != tc.code || !strings.Contains(body, tc.want) {
