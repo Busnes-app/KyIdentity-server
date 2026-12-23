@@ -62,8 +62,8 @@ func seenHeadsPublisher(encryptionKey []byte) *hybridsig.PrivateKey {
 
 func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey)}
-	read := h.rateLimit("seen_heads_read", 120, 4)
-	write := h.rateLimit("seen_heads_write", 60, 2)
+	read := h.rateLimit("seen_heads_read", 120, 4, seenPersonRead)
+	write := h.rateLimit("seen_heads_write", 60, 2, seenPersonWrite)
 	mux.Handle("GET "+seenHeadsPath, h.cors(read(h.authenticated(h.get))))
 	mux.Handle("PUT "+seenHeadsPath, h.cors(write(h.authenticated(h.put))))
 	mux.Handle("PUT "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.pin))))
@@ -78,33 +78,42 @@ func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 // KyDrive's servers send every web user's calls from a few addresses, so such a call counts
 // against the person and then against the app, never against the address.
 //
-// The app's cap only stops a runaway: allowPerson bounds everybody's share of it. It is sized
-// for 5,000 people who each save one file a minute at the same time. A save is about 4 reads
-// and 2 writes, so 5,000*4/60 = 333 reads and 5,000*2/60 = 167 writes a second, and half as
-// much again. The burst is 5,000 people opening a workspace at once, one read each. It is apart
-// from allowApp, so saving files never uses up KyDrive's sign-ins and refreshes. Each replica
-// counts on its own, so the real total is these numbers times the replicas: a shared count
-// would make every call of every person wait for one row, and allowPerson is already shared.
-const (
-	seenAppReadBurst, seenAppReadRate   = 5000, 500
-	seenAppWriteBurst, seenAppWriteRate = 2500, 250
+// What the KyDrive page sends (its web/src/vault/client.ts and seen.ts, December 2026):
+//
+//	a new file (its version, then its place)   3 reads  2 appends + 3 pins = 5 writes
+//	a new version, a rename or a move          2 reads  1 append  + 2 pins = 3 writes
+//	opening or refreshing a workspace          1 read                1 pin = 1 write
+//
+// A person may add 200 files at once (1,000 writes) in about two minutes. The app's cap is
+// sized for 5,000 people who each add one file a minute, 250 reads and 417 writes a second, and
+// at least half as much again; its burst is all of them opening a workspace at once. It is apart
+// from allowApp, so saving files never uses up KyDrive's sign-ins and refreshes.
+//
+// The app's cap is a guard against a runaway client, not a promise of what the database can do.
+// Each replica counts on its own and the database carries the sum: a shared count would make
+// every call of every person wait for one row, and allowPerson is already shared.
+type seenLimit struct{ burst, refill float64 }
+
+var (
+	seenPersonRead, seenPersonWrite = seenLimit{120, 6}, seenLimit{120, 8}
+	seenAppRead, seenAppWrite       = seenLimit{5000, 500}, seenLimit{5000, 650}
 )
 
 // rateLimit counts a request whose token is validly signed for a confidential client against
-// that token's account, and any other request against its address. It runs before the device's
-// signature is checked, so requests that fail it use up only the account's own budget. The
-// token authorizes nothing here.
-func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(http.Handler) http.Handler {
+// that token's account (person), and any other request against its address (burst, refill). It
+// runs before the device's signature is checked, so requests that fail it use up only the
+// account's own budget. The token authorizes nothing here.
+func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64, person seenLimit) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := h.s.middleware
-			key := m.rateLimitIP(r)
+			key, limit := m.rateLimitIP(r), seenLimit{burst, refill}
 			if raw, ok := seenBearer(r); ok {
 				if sub, client, _, _, ok := h.s.oauthEngine.KeyringAccessToken(raw); ok && m.confidentialApp(client) {
-					key = sub
+					key, limit = sub, person
 				}
 			}
-			if !m.allowRateLimit(bucket+":"+key, burst, refill) {
+			if !m.allowRateLimit(bucket+":"+key, limit.burst, limit.refill) {
 				rateLimited(w)
 				return
 			}
@@ -113,15 +122,15 @@ func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(
 	}
 }
 
-// allowPerson spends from the account's budget, then from the app's.
+// allowPerson spends from the account's budget, whatever the address, then from the app's.
 func (h *seenHeadsHandler) allowPerson(method, userID, client string) bool {
 	m := h.s.middleware
-	bucket, burst, refill, appBurst, appRate := "write:", 30.0, 2.0, float64(seenAppWriteBurst), float64(seenAppWriteRate)
+	bucket, person, app := "write:", seenPersonWrite, seenAppWrite
 	if method == http.MethodGet {
-		bucket, burst, refill, appBurst, appRate = "read:", 60, 2, seenAppReadBurst, seenAppReadRate
+		bucket, person, app = "read:", seenPersonRead, seenAppRead
 	}
-	return m.allowRateLimit("seen_heads_user_"+bucket+userID, burst, refill) &&
-		m.allowLocal("seen_heads_app_"+bucket+client, appBurst, appRate, m.now())
+	return m.allowRateLimit("seen_heads_user_"+bucket+userID, person.burst, person.refill) &&
+		m.allowLocal("seen_heads_app_"+bucket+client, app.burst, app.refill, m.now())
 }
 
 // seenBearer is the request's bearer token.

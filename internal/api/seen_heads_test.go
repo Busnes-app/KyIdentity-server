@@ -777,7 +777,7 @@ func TestSeenHeadsAreLimitedPerPersonAndApp(t *testing.T) {
 	}
 	// One person past their own limit is refused; the next is not.
 	busy, calm := newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kydrive")
-	for i := range 60 {
+	for i := range 120 {
 		if code := get(busy, node); code != http.StatusOK {
 			t.Fatalf("read %d within the person's limit got %d", i+1, code)
 		}
@@ -794,6 +794,12 @@ func TestSeenHeadsAreLimitedPerPersonAndApp(t *testing.T) {
 	}
 	if code := broken.do(nil, "GET", read, "", nil, node).Code; code != http.StatusTooManyRequests {
 		t.Fatalf("unproven reads past the budget got %d", code)
+	}
+	// A person may send more writes at once than an address.
+	for i := range 120 {
+		if code := broken.do(nil, "PUT", seenHeadsPath, "{}", nil, node).Code; code != http.StatusUnauthorized {
+			t.Fatalf("unproven write %d got %d", i+1, code)
+		}
 	}
 	if code := get(calm, node); code != http.StatusOK {
 		t.Fatalf("somebody else behind the node got %d", code)
@@ -822,13 +828,36 @@ func TestSeenHeadsAreLimitedPerPersonAndApp(t *testing.T) {
 
 	// The app's cap counts only what passed, and is apart from its sign-ins and from writes.
 	h, spent := &seenHeadsHandler{s: srv}, 0
-	for i := 0; h.allowPerson("GET", fmt.Sprintf("person-%d", i/60), "kydrive"); i++ {
+	for i := 0; h.allowPerson("GET", fmt.Sprintf("person-%d", i/100), "kydrive"); i++ {
 		spent++
 	}
-	if want := seenAppReadBurst - served; spent != want {
+	if want := int(seenAppRead.burst) - served; spent != want {
 		t.Fatalf("the app had %d reads left, want %d", spent, want)
 	}
 	if !h.allowPerson("PUT", "writer", "kydrive") || !srv.middleware.allowApp("kydrive") || !h.allowPerson("GET", "reader", "drive-phone") {
 		t.Fatal("the app's read cap limited something else")
+	}
+	// A person's own limit holds whatever the address, and for each kind of request.
+	for _, method := range []string{"GET", "PUT"} {
+		for i := range 120 {
+			if !h.allowPerson(method, "roaming", "drive-phone") {
+				t.Fatalf("%s %d within the person's limit was refused", method, i+1)
+			}
+		}
+		if h.allowPerson(method, "roaming", "drive-phone") {
+			t.Fatalf("%s past the person's limit passed", method)
+		}
+	}
+	// 200 new files, 1,000 writes, take about two minutes.
+	var waited time.Duration
+	now := srv.middleware.now()
+	srv.middleware.now = func() time.Time { return now.Add(waited) }
+	for range 1000 {
+		for !h.allowPerson("PUT", "uploader", "kydrive") {
+			waited += time.Second
+		}
+	}
+	if waited > 2*time.Minute {
+		t.Fatalf("200 new files took %s", waited)
 	}
 }
