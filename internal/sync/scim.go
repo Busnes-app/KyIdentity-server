@@ -296,6 +296,8 @@ func (e *Engine) deliverSCIM(ctx context.Context, sys *store.PairedSystem, secre
 	// IDs established by this call's externalId lookup have already been checked.
 	if verifyMapping {
 		current, err := c.GetUser(ctx, remoteID)
+		// 404 is a SCIM service's normal answer for an account that is gone (RFC 7644, 3.12).
+		// Unlike a suite app (postWebhook) it has no other way to say so.
 		if deactivate && errors.Is(err, scim.ErrNotFound) {
 			return nil
 		}
