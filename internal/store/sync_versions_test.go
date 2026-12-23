@@ -388,7 +388,7 @@ func TestResyncRepairsLowDeliveryVersions(t *testing.T) {
 func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 	t.Parallel()
 	for _, eventType := range []string{"user.mfa_reset", "user.deleted", "user.erased"} {
-		for _, outcome := range []string{"delivered", "refused", "retried", "held"} {
+		for _, outcome := range []string{"delivered", "refused", "retried", "retried after a resync", "held"} {
 			if outcome == "held" && eventType != "user.mfa_reset" {
 				continue
 			}
@@ -460,6 +460,12 @@ func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 					waiting(1)
 				case "retried":
 					finish("pending", DeliveryAnswer{HTTPStatus: 503})
+				case "retried after a resync": // the event itself is new now
+					finish("pending", DeliveryAnswer{HTTPStatus: 503})
+					if err := s.ResyncSystem("target", nil); err != nil {
+						t.Fatal(err)
+					}
+					waiting(1)
 				case "held":
 					if err := s.MarkSyncDeliveryUncertain(first); err != nil {
 						t.Fatal(err)
