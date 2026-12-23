@@ -109,3 +109,102 @@ func TestLegacyDeliveryVersionMigration(t *testing.T) {
 		t.Fatal("legacy reset not safely sequenced", got)
 	}
 }
+
+// A receiver refuses a version it has passed, so neither a new pairing, a restore nor a
+// clock set back may send a lower one than before.
+func TestDeliveryVersionsRiseAcrossANewPairing(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	last := 0
+	for _, system := range []string{"first", "second"} {
+		app := provisioningFixture(t, s, system)
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			got := deliverAll(t, s)
+			if len(got) != 1 || got[0].DeliveryRevision <= last {
+				t.Fatalf("%s pairing: want one update above %d, got %+v", system, last, got)
+			}
+			last = got[0].DeliveryRevision
+			if err := s.ResyncSystem(system, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ok, err := s.DeletePairedSystem(system, nil); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+}
+
+func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	u := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The capsule holds this removal with its version. Its server went on to send it, and
+	// then newer updates.
+	sent, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(sent) != 1 || sent[0].DeliveryRevision == 0 {
+		t.Fatal(sent, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	received := int(time.Now().UnixMilli())
+	time.Sleep(5 * time.Millisecond)
+	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResumeProvisioning("target", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE account_sync_events SET next_attempt_at=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	removal := deliverAll(t, s)
+	if len(removal) != 1 || !removal[0].Removal() || removal[0].DeliveryRevision <= received || removal[0].ID == sent[0].ID {
+		t.Fatalf("kept removal after %d (event %s): %+v", received, sent[0].ID, removal)
+	}
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if next := deliverAll(t, s); len(next) != 1 || next[0].DeliveryRevision <= removal[0].DeliveryRevision {
+		t.Fatal("update after the restore", next)
+	}
+}
+
+func TestDeliveryVersionsRiseWhenTheClockGoesBack(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	u := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, s)
+	ahead := int(time.Now().Add(time.Hour).UnixMilli())
+	if _, err := s.db.Exec(`UPDATE sync_resource_state SET delivery_revision=? WHERE system_id='target'`, ahead); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := s.ResyncSystem("target", nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := deliverAll(t, s); len(got) != 1 || got[0].DeliveryRevision != ahead+i {
+			t.Fatalf("want version %d, got %+v", ahead+i, got)
+		}
+	}
+}
