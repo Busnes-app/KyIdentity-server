@@ -254,9 +254,12 @@ func TestMarkersGoToEachRegisteredApp(t *testing.T) {
 		{"KyPost off", all, func(t *testing.T, s *Store) {
 			mustExec(t, s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
 		}, []string{"kydrive:devices.", "kymessage:agents.", "kymessages:agents.", "kypost:agents."}},
-		{"KyMessages takes no logout", all, func(t *testing.T, s *Store) {
-			mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id LIKE 'kymessage%'`)
+		{"KyMessages never took a logout", all, func(t *testing.T, s *Store) {
+			mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='', had_logout_receiver=FALSE WHERE id LIKE 'kymessage%'`)
 		}, []string{"kydrive:devices.", "kypost:agents."}},
+		{"KyPost's address removed", all, func(t *testing.T, s *Store) {
+			mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id='kypost'`)
+		}, []string{"kydrive:devices.", "kymessage:agents.", "kymessages:agents.", "kypost:agents."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, cleanup := setupTestStore(t)
@@ -282,7 +285,7 @@ func TestMarkersGoToEachRegisteredApp(t *testing.T) {
 }
 
 // The markers need no sign-in at the app and no kept link, a repeat queues them again with a
-// time of its own, and an app that takes no logout gets none.
+// time of its own, and an app that never took a logout gets none.
 func TestMarkersNeedNoSignIn(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -310,7 +313,7 @@ func TestMarkersNeedNoSignIn(t *testing.T) {
 		t.Fatalf("%d different markers after a repeat, want 6", n)
 	}
 	mustExec(t, s, `DELETE FROM logout_deliveries`)
-	mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri=''`)
+	mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='', had_logout_receiver=FALSE`)
 	revoke()
 	if n := countDeliveries(t, s, `TRUE`); n != 0 {
 		t.Fatalf("%d deliveries to apps that take none", n)
@@ -426,6 +429,67 @@ func TestLogoutsWaitNinetyDays(t *testing.T) {
 	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
 	if n := age(logoutWaitLimit + time.Hour); n != 0 {
 		t.Fatalf("%d left past the limit, want none", n)
+	}
+}
+
+// Removing an app's logout address loses nothing it is owed: a live login, a kept link and the
+// marker wait until it has one again. An app that never had one is owed nothing.
+func TestLogoutsWaitForARemovedAddress(t *testing.T) {
+	t.Parallel()
+	setAddress := func(t *testing.T, s *Store, id, uri string) {
+		t.Helper()
+		c, err := s.GetOAuthClientByID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.BackchannelLogoutURI = uri
+		if err := s.EditOAuthClient(nil, c, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		remove func(t *testing.T, s *Store)
+	}{
+		{"by this release", func(t *testing.T, s *Store) { setAddress(t, s, "kydrive", "") }},
+		{"by an older replica", func(t *testing.T, s *Store) {
+			// It writes the address alone, first a new one, then none.
+			mustExec(t, s, `UPDATE oauth_clients SET had_logout_receiver=FALSE, backchannel_logout_uri='' WHERE id='kydrive'`)
+			mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='https://old.example/bc' WHERE id='kydrive'`)
+			mustExec(t, s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id='kydrive'`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLinkFixture(t)
+			tc.remove(t, f.s)
+			// The browser session of f.now ends by itself while the address is gone.
+			purgeBrowserSessions(t, f.s, f.keep)
+			live := seedSession(t, f.s, f.user.ID, time.Now().UTC().Add(time.Hour), time.Now().UTC())
+			sid, err := f.s.EnsureClientSession("kydrive", live, f.user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.EnsureClientSession("silent", live, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.DefaultOrg().RevokeUserAccess(f.user.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, got := range takeDue(t, f.s) {
+				if strings.HasPrefix(got, "kydrive:") {
+					t.Fatalf("sent %s without an address", got)
+				}
+			}
+			setAddress(t, f.s, "kydrive", "https://new.example/bc")
+			want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:" + sid, "kydrive:devices."}
+			slices.Sort(want)
+			if got := takeDue(t, f.s); !slices.Equal(got, want) {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+			if n := countDeliveries(t, f.s, `client_id='silent'`); n != 0 {
+				t.Fatalf("%d deliveries owed to an app that never had an address", n)
+			}
+		})
 	}
 }
 
@@ -651,14 +715,14 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 	t.Parallel()
 	known := map[string]string{
 		// noKeptLinks
-		"RevokeSession":               "one named session",
-		"SetSessionLimits":            "browser sessions past a new limit: an expiry",
-		"migrateHostedSessionCeiling": "browser sessions past the hosted limit: an expiry",
-		"revokeUsersLostAppAccessTx":  "workstation sessions; enqueueLogoutTx covers the apps' links",
-		"endUserClientTx":             "workstation sessions; enqueueLogoutTx covers the app's links",
-		"UpdateWorkstationApp":        "one workstation app's sessions",
-		"invalidateAppGrantsTx":       "one app for everybody; enqueueLogoutTx covers its links",
-		"EndReplayedDeviceCode":       "one named workstation session",
+		"RevokeSession":              "one named session",
+		"SetSessionLimits":           "browser sessions past a new limit: an expiry",
+		"clampHostedSessionsTx":      "browser sessions past the hosted limit: an expiry",
+		"revokeUsersLostAppAccessTx": "workstation sessions; enqueueLogoutTx covers the apps' links",
+		"endUserClientTx":            "workstation sessions; enqueueLogoutTx covers the app's links",
+		"UpdateWorkstationApp":       "one workstation app's sessions",
+		"invalidateAppGrantsTx":      "one app for everybody; enqueueLogoutTx covers its links",
+		"EndReplayedDeviceCode":      "one named workstation session",
 		// Deletions outside revokeSessionsTx
 		"revokeSessionsPipelineTx":     "revokeSessionsTx itself",
 		"DeleteSession":                "a sign-in that failed half-way; it told no app",

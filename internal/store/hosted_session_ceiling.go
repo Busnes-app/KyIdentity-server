@@ -23,6 +23,21 @@ import (
 //
 // Single-tenant databases are untouched.
 func migrateHostedSessionCeiling(tx *sql.Tx) error {
+	// Ending a session reads this column, which version 61 adds.
+	if err := addLogoutReceiverColumn(tx); err != nil {
+		return err
+	}
+	return clampHostedSessionsTx(tx)
+}
+
+func migrateHostedSessionCeilingPostgres(tx *sql.Tx) error {
+	if err := addLogoutReceiverColumnPostgres(tx); err != nil {
+		return err
+	}
+	return clampHostedSessionsTx(tx)
+}
+
+func clampHostedSessionsTx(tx *sql.Tx) error {
 	var multi bool
 	if err := tx.QueryRow(`SELECT ` + orgEnrollmentEnabled).Scan(&multi); err != nil || !multi {
 		return err

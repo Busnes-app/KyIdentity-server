@@ -126,7 +126,7 @@ A client may register one back-channel logout URI (public HTTPS, same guard as
 provisioning callbacks). Whenever a login ends, whether by the logout button, RP-initiated
 logout, "sign out other sessions", an administrator revoking a session or an app's tokens,
 or an account being disabled, KyIdentity queues one delivery per client that saw that login
-and has a receiver, in the same transaction as the revocation.
+and has or once had a receiver, in the same transaction as the revocation.
 
 An app's own session may last longer than the browser session it was opened from. When a
 browser session expires, KyIdentity tells the app nothing, but remembers which login the app
@@ -197,7 +197,7 @@ or an administrator retries it, because its absence would read as success.
 Nothing is sent to an app whose OAuth client is disabled, or whose logout URI was removed. Its
 deliveries stay pending, spend no attempt and go out once the app can be told again; until then the
 offboarding view of a removed account stays open. After 90 days they are dropped: nothing from
-before the logout lasts that long. An app without a logout URI when a login ends is owed nothing.
+before the logout lasts that long. An app that never had a logout URI is owed nothing.
 Disabling the client signs nobody out of the app by itself. Deleting an app drops the deliveries it has not received, and its
 receiver is no longer known: end the app's sessions first, and wait until the deliveries are
 acknowledged.
