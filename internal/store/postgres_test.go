@@ -310,3 +310,58 @@ func TestWriteTransactionsAreReadCommitted(t *testing.T) {
 		t.Fatalf("a write transaction runs at %q (%v), want read committed", level, err)
 	}
 }
+
+// A new schema is one transaction. One that waited too long for a lock is tried again as a
+// whole, for the first start of a hosted install and for the tests' own schemas.
+func TestPostgresNewSchemaIsTriedAgainForALock(t *testing.T) {
+	requirePostgres(t)
+	saved, savedBackoff := migrations, pgOnlineIndexRetryBackoff
+	t.Cleanup(func() { migrations, pgOnlineIndexRetryBackoff = saved, savedBackoff })
+	pgOnlineIndexRetryBackoff = time.Millisecond
+	failures, code := 0, "55P03"
+	migrations = append(slices.Clone(saved), migration{version: saved[len(saved)-1].version + 1, name: "busy", up: func(tx *sql.Tx) error {
+		if failures == 0 {
+			return nil
+		}
+		failures--
+		_, err := tx.Exec(`DO $$ BEGIN RAISE EXCEPTION 'busy' USING ERRCODE = '` + code + `'; END $$`)
+		return err
+	}})
+	hosted := func() (*Store, error) {
+		schema, note, err := testSchema(filepath.Join(t.TempDir(), "hosted.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := createTestSchema(testDatabaseURL(), schema, note); err != nil {
+			t.Fatal(err)
+		}
+		return openPostgres(testDatabaseURL(), schema+",public", true, false, true, testPostgresPools)
+	}
+	for name, open := range map[string]func() (*Store, error){
+		"hosted": hosted,
+		"test":   func() (*Store, error) { return NewTest(filepath.Join(t.TempDir(), "new.db")) },
+	} {
+		failures, code = pgOnlineIndexMaxAttempts-1, "55P03"
+		s, err := open()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var versions int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&versions); err != nil || versions != len(migrations)+1 {
+			t.Fatalf("%s: %d versions (%v), want %d", name, versions, err, len(migrations)+1)
+		}
+		_ = s.Close()
+		failures, code = pgOnlineIndexMaxAttempts, "55P03"
+		if s, err := open(); err == nil {
+			_ = s.Close()
+			t.Fatalf("%s: started without its lock", name)
+		}
+		failures, code = 2, "P0001"
+		if s, err := open(); err == nil || failures != 1 {
+			if s != nil {
+				_ = s.Close()
+			}
+			t.Fatalf("%s: another error was tried again (%v)", name, err)
+		}
+	}
+}
