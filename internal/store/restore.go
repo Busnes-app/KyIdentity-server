@@ -186,10 +186,10 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		// still retry. Resets retain their revision and narrow stale access before delivery.
 		// A removal (an inactive update, a deletion) keeps its revision: reconciliation
 		// re-derives only what is still active, so a closed-out removal would never be sent
-		// again. It still waits behind the hold, and the safety net re-pends it. It goes out
-		// as a new event with a new version: the server that made the capsule may have sent
-		// it since, and newer updates after it.
-		res, err = tx.Exec(`UPDATE account_sync_events SET status='failed', id=CASE WHEN `+s.removalSQL()+` THEN lower(hex(randomblob(16))) ELSE id END, revision=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN revision ELSE ? END, last_error=?, updated_at=?, lease_until=NULL, claim_token='',delivery_revision=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN 0 ELSE delivery_revision END WHERE status IN ('pending','failed') AND revision<>? AND COALESCE(last_error,'')<>?`,
+		// again. It still waits behind the hold, and the safety net re-pends it.
+		// Whatever is kept goes out as a new event with a new version: the server that made
+		// the capsule may have sent it since, and newer updates after it.
+		res, err = tx.Exec(`UPDATE account_sync_events SET status='failed', id=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN lower(hex(randomblob(16))) ELSE id END, revision=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN revision ELSE ? END, last_error=?, updated_at=?, lease_until=NULL, claim_token='',delivery_revision=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN 0 ELSE delivery_revision END WHERE status IN ('pending','failed') AND revision<>? AND COALESCE(last_error,'')<>?`,
 			restoredRevision, restoredReason, now, restoredRevision, restoredReason)
 		if err != nil {
 			return err

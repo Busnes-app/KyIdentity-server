@@ -165,6 +165,24 @@ those are in the capsule too. Recovery codes issued before the snapshot still wo
 rotate them for anyone whose account matters if the capsule's handling was not clean.
 Invitations and reset links sent before the snapshot are dead: reissue them.
 
+## Keeping directory updates in order
+
+Every directory update to a suite app carries a version, and the app acts only on a higher
+one than it has seen. The version is the time in milliseconds on the database's clock, or the
+last one plus one if that is higher. Three things are yours to get right:
+
+- **Pairing an app again:** delete the old connector first, then pair. While both exist, both
+  send the app updates, and an old connector still sends what changes in its own scope.
+- **A clock that is far ahead:** check the database server's clock before you pair an app
+  again or restore. Versions given out under a clock that was ahead stay with the app. After a
+  new pairing or a restore, updates are too low for it until real time has caught up. Run
+  **Resync** on the connector then. Without a new pairing or a restore nothing is lost:
+  versions go on from the last one.
+- **A database put back without KyIdentity's own restore**, such as a PostgreSQL snapshot or
+  a copied SQLite file: updates still queued in it keep the version they had. Run **Resync**
+  on every connector, one at a time; it sends everybody's state again as new updates. Such a
+  copy also brings back its old sessions, so prefer the restore in [RESTORE.md](RESTORE.md).
+
 ## Downstream product compatibility notes
 
 KyIdentity can express more than every downstream product currently consumes. Adopters

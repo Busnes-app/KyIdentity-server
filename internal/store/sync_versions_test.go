@@ -139,24 +139,41 @@ func TestDeliveryVersionsRiseAcrossANewPairing(t *testing.T) {
 	}
 }
 
+// Every kind of update a capsule can hold, each already numbered by its server: a removal,
+// an MFA reset and an ordinary update.
 func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	app := provisioningFixture(t, s, "target")
-	u := createTestUser(t, s)
-	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
-		t.Fatal(err)
+	removed, reset, renamed := createTestUser(t, s), createTestUser(t, s), createTestUser(t, s)
+	for _, u := range []*User{removed, reset, renamed} {
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	deliverAll(t, s)
-	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", removed.ID, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The capsule holds this removal with its version. Its server went on to send it, and
-	// then newer updates.
+	if err := s.DefaultOrg().ResetUserMFA(reset.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	renamed.DisplayName = "Renamed"
+	if err := s.UpdateUserWithSyncEvents(renamed, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Their server went on to send them, and newer updates after them.
+	old := map[string]bool{}
 	sent, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(sent) != 1 || sent[0].DeliveryRevision == 0 {
+	if err != nil || len(sent) != 3 {
 		t.Fatal(sent, err)
+	}
+	for _, ev := range sent {
+		if ev.DeliveryRevision == 0 {
+			t.Fatal("not numbered", ev)
+		}
+		old[ev.ID] = true
 	}
 	time.Sleep(5 * time.Millisecond)
 	received := int(time.Now().UnixMilli())
@@ -173,15 +190,36 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE account_sync_events SET next_attempt_at=NULL`); err != nil {
 		t.Fatal(err)
 	}
-	removal := deliverAll(t, s)
-	if len(removal) != 1 || !removal[0].Removal() || removal[0].DeliveryRevision <= received || removal[0].ID == sent[0].ID {
-		t.Fatalf("kept removal after %d (event %s): %+v", received, sent[0].ID, removal)
+	check := func(what string, want map[string]bool) map[string]AccountSyncEvent {
+		t.Helper()
+		got := map[string]AccountSyncEvent{}
+		for _, ev := range deliverAll(t, s) {
+			if old[ev.ID] || ev.DeliveryRevision <= received || !want[ev.UserID] {
+				t.Fatalf("%s: want a new event above %d, got %+v", what, received, ev)
+			}
+			got[ev.UserID] = ev
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s: %+v", what, got)
+		}
+		return got
 	}
-	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+	kept := check("kept by the restore", map[string]bool{removed.ID: true, reset.ID: true})
+	if ev := kept[removed.ID]; !ev.Removal() {
+		t.Fatal("not a removal", ev)
+	}
+	if ev := kept[reset.ID]; ev.EventType != "user.mfa_reset" {
+		t.Fatal("not a reset", ev)
+	}
+	// The ordinary update is closed; a resync sends the state again.
+	if err := s.ResyncSystem("target", nil); err != nil {
 		t.Fatal(err)
 	}
-	if next := deliverAll(t, s); len(next) != 1 || next[0].DeliveryRevision <= removal[0].DeliveryRevision {
-		t.Fatal("update after the restore", next)
+	after := check("resync", map[string]bool{removed.ID: true, reset.ID: true, renamed.ID: true})
+	for id, ev := range kept {
+		if after[id].DeliveryRevision <= ev.DeliveryRevision {
+			t.Fatalf("resync did not follow the kept event: %+v then %+v", ev, after[id])
+		}
 	}
 }
 

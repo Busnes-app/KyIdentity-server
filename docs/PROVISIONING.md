@@ -133,10 +133,10 @@ or was meant to hold (a state row, delivered or not, or a remote ID mapping) tha
 disabled, unassigned or deleted gets
 an inactive update again, so a target restored from an older backup cannot readmit it.
 Replays deactivate and never delete; repeating a resync queues nothing extra.
-Run one resync per suite connector after upgrading from a release that numbered updates from
-1, if that connector was ever paired again or KyIdentity was ever restored: the app may have
-ignored updates with a lower version than it had seen. When you pair an app again, delete the
-old connector first, so only one connector sends it updates.
+After upgrading from a release that numbered updates from 1, run one resync per suite
+connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
+is delivered at up to 50 accounts every three seconds per server, oldest first, and other
+updates queue behind it: resync one connector at a time, at a quiet hour.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
