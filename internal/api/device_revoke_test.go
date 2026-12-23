@@ -168,6 +168,15 @@ func TestDeviceRevokeRefusals(t *testing.T) {
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
 	otherID, otherKey := pairPhone(t, f.store, f.user.ID, "phone-2")
+	// Paired long ago, so that only the clock window refuses an old request.
+	raw, err := store.OpenRawForTest(f.server.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE native_devices SET paired_at_ms=0`); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UnixMilli()
 	skew := pushTokenClockSkew.Milliseconds() + 1000
 	pushToken := signPushTokenRefresh(t, f.devKey, testIssuerOrigin, f.deviceID, "token", now)
