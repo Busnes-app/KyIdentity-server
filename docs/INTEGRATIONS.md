@@ -161,7 +161,7 @@ login.
 
 A sign-out, a disabled or removed account, one person losing the app, a reset and a deleted
 organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
-schema version 61.
+schema version 62.
 
 - An app that doesn't know the claim or its value ends the session, as before.
 - An app that keeps a session because of `org_not_active` refuses its requests with

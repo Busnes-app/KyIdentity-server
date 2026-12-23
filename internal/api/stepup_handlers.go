@@ -487,6 +487,10 @@ func (h *AuthHandler) FinishStepUp(w http.ResponseWriter, r *http.Request, wh *W
 		stepUpInternalError(w)
 		return
 	}
+	if !completed && c.Method == "push" { // the approval doesn't stand (any more), or was used
+		http.Error(w, `{"error":"push_denied","error_description":"This approval no longer counts; try again to get a new request on your phone"}`, 400)
+		return
+	}
 	if !completed {
 		http.Error(w, `{"error":"invalid_challenge"}`, 400)
 		return

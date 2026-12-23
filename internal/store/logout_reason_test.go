@@ -511,5 +511,5 @@ func TestLogoutReasonRowsGoWithAnErasedPerson(t *testing.T) {
 }
 
 func TestPostgresLogoutReasonMigrationDoesNotHoldUpSignIns(t *testing.T) {
-	migrationDoesNotHoldUpSignIns(t, 61, "logout_deliveries")
+	migrationDoesNotHoldUpSignIns(t, 62, "logout_deliveries")
 }

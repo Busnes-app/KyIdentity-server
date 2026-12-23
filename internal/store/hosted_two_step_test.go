@@ -164,7 +164,7 @@ func TestHostedTwoStepMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Today's reconcileResourcesTx reads refused_at (version 41) and logouts have a reason
-		// (version 61); lend both for the pre-40 fixture and drop them before the real upgrade.
+		// (version 62); lend both for the pre-40 fixture and drop them before the real upgrade.
 		refusedType := "DATETIME"
 		if s.postgres {
 			refusedType = "TIMESTAMPTZ"

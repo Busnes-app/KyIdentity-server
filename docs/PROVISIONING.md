@@ -116,7 +116,7 @@ targets don't get it.
 - A suspended organisation, or one whose deletion is scheduled, sends no update per person.
   Read its status from `GET /api/suite/orgs`.
 - An update without `ky_reason`, or with a value the app doesn't know, means what it always did.
-  That includes every update queued before schema version 61. **Don't turn an app off during
+  That includes every update queued before schema version 62. **Don't turn an app off during
   the upgrade, or before the apps know the field:** they would treat everyone who had it as
   having lost it.
 - Some receivers accept only one body per `meta.version`. If an older replica sends an update
