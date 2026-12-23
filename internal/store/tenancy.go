@@ -121,13 +121,18 @@ func tenancyTriggers() []tenancyTrigger {
 // when the user's org has every app or an enabled org_apps row. With one all_apps org the
 // rows are the same as before.
 func appAccessFactsSQL(now string) string {
+	return appFactsSQL(now) + `
+ WHERE o.all_apps OR oa.enabled`
+}
+
+// appFactsSQL is appAccessFactsSQL without the org gate.
+func appFactsSQL(now string) string {
 	return `SELECT a.id app_id,u.id user_id,
  (u.status='active' AND (u.ends_at IS NULL OR u.ends_at>` + now + `)) active,COALESCE(oa.access_mode,a.access_mode) access_mode,a.enabled,
  (a.client_id IS NULL OR EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=a.client_id AND c.enabled)) client_enabled,
  EXISTS(SELECT 1 FROM app_user_assignments d WHERE d.app_id=a.id AND d.user_id=u.id AND (d.expires_at IS NULL OR d.expires_at>` + now + `)) direct,
  EXISTS(SELECT 1 FROM app_group_assignments g JOIN live_group_memberships m ON m.group_id=g.group_id WHERE g.app_id=a.id AND m.user_id=u.id) group_assigned
- FROM app_registry a CROSS JOIN users u JOIN orgs o ON o.id=u.org_id LEFT JOIN org_apps oa ON oa.org_id=u.org_id AND oa.app_id=a.id
- WHERE o.all_apps OR oa.enabled`
+ FROM app_registry a CROSS JOIN users u JOIN orgs o ON o.id=u.org_id LEFT JOIN org_apps oa ON oa.org_id=u.org_id AND oa.app_id=a.id`
 }
 
 // activePrincipalsSQL is every user that may be granted access: active, not ended, in an

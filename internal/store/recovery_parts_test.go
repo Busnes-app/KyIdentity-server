@@ -652,6 +652,10 @@ func TestRecoveryReleaseLeavesOtherConnectorsAlone(t *testing.T) {
 		mustExec(t, s, `INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,status,attempts,revision,created_at,updated_at) VALUES(?,?,?,'other','user.updated','{"active":false}','failed',9,?,?,?)`,
 			DefaultOrgID, id, id, map[string]int{"stale": 0, "retry": 1}[id], time.Now().UTC(), time.Now().UTC())
 	}
+	// And one of our own apps an account whose cause has changed.
+	provisioningFixture(t, s, "own")
+	mustExec(t, s, `UPDATE paired_systems SET system_type='kydrive' WHERE id='own'`)
+	mustExec(t, s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision,reason) VALUES(?,'own',?,'user',FALSE,TRUE,1,?)`, DefaultOrgID, late.ID, LogoutOrgNotActive)
 	other := func() string {
 		return fmt.Sprint(count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE system_id='other' AND status='failed'`),
 			count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE system_id='other' AND status='pending'`), len(pendingFor(t, s, "other", late.ID)))
@@ -660,6 +664,9 @@ func TestRecoveryReleaseLeavesOtherConnectorsAlone(t *testing.T) {
 	if got := other(); got != "2 0 0" {
 		t.Fatal("another connector's work was touched:", got)
 	}
+	if got := pendingFor(t, s, "own", late.ID); len(got) != 0 {
+		t.Fatal("a changed cause was queued for another connector", got)
+	}
 	// The worker does all of it: one stale event goes, one is tried again, two people and two
 	// groups are queued.
 	if err := s.ReconcileProvisioning(); err != nil {
@@ -667,6 +674,9 @@ func TestRecoveryReleaseLeavesOtherConnectorsAlone(t *testing.T) {
 	}
 	if got := other(); got != "0 5 1" {
 		t.Fatal("the worker:", got)
+	}
+	if got := pendingFor(t, s, "own", late.ID); len(got) != 1 {
+		t.Fatal("the worker, changed cause:", got)
 	}
 }
 

@@ -646,6 +646,9 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 	if userID == "" {
 		return nil
 	}
+	if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+		return err
+	}
 	if _, err := revokeSessionsTx(tx, now, logoutRightsChanged, keptLinksOf(userID), `user_id=?`, userID); err != nil {
 		return err
 	}
@@ -659,7 +662,8 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 }
 
 // endOrgAccessTx ends every grant of every user of the org, queuing their back-channel
-// logouts, and expires their outstanding links (suspension step 2 and 3).
+// logouts with the reason that the organisation is the cause, and expires their outstanding
+// links (suspension step 2 and 3).
 func endOrgAccessTx(tx *sql.Tx, org string, now time.Time) error {
 	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? ORDER BY id`, org))
 	if err != nil {

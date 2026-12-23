@@ -192,15 +192,17 @@ which restores the attempt budget; the retry is audited as `admin.logout_retry`.
 administrators see the transport error text, since it can name the receiver's host.
 Deliveries run on four workers with at most one in flight per client, so a receiver that
 never answers delays only its own queue. Delivered rows are pruned after seven days; a failed delivery stays until it succeeds
-or an administrator retries it, because its absence would read as success.
+or an administrator retries it, because its absence would read as success. One delivered with a
+`ky_reason` (below) is kept for 90 days.
 
 Nothing is sent to an app whose OAuth client is disabled, or whose logout URI was removed. Its
 deliveries stay pending, spend no attempt and go out once the app can be told again; until then the
+Sessions view shows them as "Waiting until the app is on again" and the
 offboarding view of a removed account stays open. After 90 days they are dropped: nothing from
 before the logout lasts that long. An app that never had a logout URI is owed nothing.
 Disabling the client signs nobody out of the app by itself. Deleting an app drops the deliveries it has not received, and its
 receiver is no longer known: end the app's sessions first, and wait until the deliveries are
-acknowledged.
+acknowledged. That includes sessions it kept because of `ky_reason`: it hears nothing more about them.
 
 A session that reaches its idle or absolute limit is dropped without a logout token:
 expiry is not a sign-out action, and apps rely on their own session lifetimes for it.
@@ -218,6 +220,33 @@ no-store`. An acknowledgement means the receiver accepted the token, not that it
 ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-wide logout
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
 login or is a marker.
+
+`ky_reason` says that the person is not the cause:
+
+| Value | Cause | An app that knows it |
+|---|---|---|
+| `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
+| `sign_in_again` | KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+
+A sign-out, a disabled or removed account, one person losing the app, a reset and a deleted
+organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
+schema version 62.
+
+- When an app with a suite connector is turned off, its `org_not_active` logout waits up to
+  10 seconds until the app has confirmed the person's account update, so normally the update is
+  there first. If the app confirms none in that time (it was unreachable, its connector is on
+  hold, or many people are concerned), the logout goes alone. Every other logout goes at once.
+- An app that doesn't know the claim or its value ends the session, as before.
+- An app that keeps a session because of `org_not_active` refuses its requests with
+  `403 org_not_active` while the organisation isn't active (`GET /api/suite/orgs`) or the
+  person's last account update says `org_not_active`
+  ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)), and
+  acknowledges the token. If it can't read the organisation's status it answers 503, and the
+  token is sent again.
+- If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
+  when the first token was acknowledged. End the session then.
+- After a restore of KyIdentity the same `sid` is sent again with `sign_in_again`. End the kept
+  session as expired then.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

@@ -35,6 +35,7 @@ func TestScaleIndexesAndEnrolledFactorsView(t *testing.T) {
 		"idx_mfa_tokens_expires_at",
 		"idx_device_pairing_tokens_expires_at",
 		"idx_issued_tokens_live_pairs", // schema version 58
+		"idx_logout_deliveries_reason", // schema version 62
 	}
 	for _, idx := range wantIndexes {
 		var exists bool
@@ -692,19 +693,9 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	if err := s51.CreateOAuthClient(client, nil); err != nil {
 		t.Fatal(err)
 	}
-	apps, _, err := s51.ListAppRecords(client.ID, 10, 0)
-	if err != nil || len(apps) != 1 {
-		t.Fatalf("app records: %v", err)
-	}
-	// Today's access check reads app_session_links and had_logout_receiver (version 61): lend
-	// them for this call.
-	mustExec(t, s51, `ALTER TABLE oauth_clients ADD COLUMN had_logout_receiver BOOLEAN NOT NULL DEFAULT FALSE`)
-	mustExec(t, s51, `CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`)
-	if err := s51.SetAppPolicy(apps[0].ID, "all_active_users", true, apps[0].Revision, nil); err != nil {
+	if _, err := s51.db.Exec(`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id=?`, client.ID); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, s51, `DROP TABLE app_session_links`)
-	mustExec(t, s51, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`)
 	for i := range 60 {
 		sid := fmt.Sprintf("seed-sess-%d", i)
 		method := "totp"

@@ -530,6 +530,11 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) erro
 			if _, exists := profile["status"]; exists {
 				profile["status"] = json.RawMessage(`"disabled"`)
 			}
+			reason, err := inactiveReasonTx(tx, ev.SystemID, ev.UserID)
+			if err != nil {
+				return err
+			}
+			profile["ky_reason"] = json.RawMessage(`"` + reason + `"`)
 		}
 		payload, err := json.Marshal(profile)
 		if err != nil {

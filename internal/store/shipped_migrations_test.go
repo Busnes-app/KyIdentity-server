@@ -162,14 +162,13 @@ func TestShippedMigrationsUnchanged(t *testing.T) {
 	}
 }
 
-// Version 63 shipped before 61. A database that has it still gets 61, and ends as a new one
-// does. A build that knows 63 but not 61 compares only the highest version, so it starts on
-// the result: docs/UPGRADES-AND-RECOVERY.md says to stop every older replica first.
-func TestVersion61FollowsVersion63(t *testing.T) {
+// Version 63 shipped before 61 and 62. A database that has it still gets them, and ends as a
+// new one does. A build that knows 63 but not the others compares only the highest version, so
+// it starts on the result: docs/UPGRADES-AND-RECOVERY.md says to stop every older replica first.
+func TestVersions61And62FollowVersion63(t *testing.T) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
-	between := slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version == 61 })
-	open := func(path string, known []migration) (schema string, links int) {
+	open := func(path string, known []migration) (schema string, late int) {
 		t.Helper()
 		migrations = known
 		s, err := New(path)
@@ -177,18 +176,21 @@ func TestVersion61FollowsVersion63(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		return schemaText(t, s), count(t, s, `SELECT COUNT(*) FROM schema_migrations WHERE version=61`)
+		return schemaText(t, s), count(t, s, `SELECT COUNT(*) FROM schema_migrations WHERE version IN (61,62)`)
 	}
 	dir := t.TempDir()
-	path := filepath.Join(dir, "between.db")
-	if _, links := open(path, between); links != 0 {
-		t.Fatal("version 61 is there already")
-	}
-	upgraded, links := open(path, saved)
-	if fresh, _ := open(filepath.Join(dir, "fresh.db"), saved); links != 1 || upgraded != fresh {
-		t.Fatalf("version 61 after 63: applied %d times, same schema as a new database: %v", links, upgraded == fresh)
-	}
-	if after, _ := open(path, between); after != upgraded {
-		t.Fatal("the build between the two changed the schema")
+	fresh, _ := open(filepath.Join(dir, "fresh.db"), saved)
+	for from := 61; from <= 62; from++ {
+		between := slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= from && m.version <= 62 })
+		path := filepath.Join(dir, strconv.Itoa(from)+".db")
+		if _, late := open(path, between); late != from-61 {
+			t.Fatalf("a build without versions %d to 62 has %d of them", from, late)
+		}
+		if upgraded, late := open(path, saved); late != 2 || upgraded != fresh {
+			t.Fatalf("versions %d to 62 after 63: %d present, same schema as a new database: %v", from, late, upgraded == fresh)
+		}
+		if after, _ := open(path, between); after != fresh {
+			t.Fatalf("the build without versions %d to 62 changed the schema", from)
+		}
 	}
 }

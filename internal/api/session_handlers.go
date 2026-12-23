@@ -76,7 +76,7 @@ func (h *SessionHandler) writeInventory(w http.ResponseWriter, org *store.OrgSto
 func logoutViews(deliveries []store.LogoutDelivery, admin bool) []logoutDeliveryView {
 	out := make([]logoutDeliveryView, 0, len(deliveries))
 	for _, d := range deliveries {
-		v := logoutDeliveryView{ID: d.ID, ClientID: d.ClientID, ClientName: d.ClientName, Status: d.Status, Attempts: d.Attempts, NextAttemptAt: d.NextAttemptAt, UpdatedAt: d.UpdatedAt}
+		v := logoutDeliveryView{ID: d.ID, ClientID: d.ClientID, ClientName: d.ClientName, Status: d.Status, Waiting: d.Waiting, Attempts: d.Attempts, NextAttemptAt: d.NextAttemptAt, UpdatedAt: d.UpdatedAt}
 		if admin {
 			v.LastError = d.LastError
 		}
@@ -91,6 +91,7 @@ type logoutDeliveryView struct {
 	ClientID      string    `json:"clientId"`
 	ClientName    string    `json:"clientName"`
 	Status        string    `json:"status"`
+	Waiting       bool      `json:"waiting"` // queued until the app is on again: no due time, no retry
 	Attempts      int       `json:"attempts"`
 	LastError     string    `json:"lastError"`
 	NextAttemptAt time.Time `json:"nextAttemptAt"`

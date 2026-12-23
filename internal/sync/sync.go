@@ -138,6 +138,10 @@ type SCIMUserResource struct {
 	Meta        *SCIMMeta   `json:"meta,omitempty"`
 	// OrgID is set on signed suite webhooks in multi-tenant mode only (tenancy design D4).
 	OrgID string `json:"org_id,omitempty"`
+	// KyReason says why an account is inactive (store.LogoutOrgNotActive,
+	// store.UpdateAccessEnded). Only suite webhooks send it: a generic SCIM or Active
+	// Directory delivery builds its own body.
+	KyReason string `json:"ky_reason,omitempty"`
 }
 
 // UserToSCIMResource converts an internal KySignOn user into a standard SCIM 2.0 User resource.

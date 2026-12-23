@@ -339,6 +339,9 @@ func (o *OrgStore) RevokeKeyringWrapper(p KeyringSession, id string, signOutOthe
 		if err != nil {
 			return err
 		}
+		if err := dropOtherLogoutReasonsTx(tx, p.UserID, p.SessionID); err != nil {
+			return err
+		}
 		setAuditDetails(audit, map[string]any{"sessions_revoked": n})
 		_, err = tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, p.UserID, p.SessionID)
 		return err
