@@ -453,7 +453,9 @@ The organisations the calling app serves. Same authentication, rate limit and `n
 
 - Listed: every organisation that has (or had) the calling app enabled, with `enabled`
   `false` once its plan turns the app off, and every deleted organisation (a tombstone, never
-  reused). Others are absent.
+  reused). Others are absent. `enabled` is also `false` while an organisation waits for its
+  deletion without being open for exports (`export` below); its app settings are kept, and a
+  resume brings them back.
 - `revision` rises across the whole install with each change to an organisation or its
   apps, so a poll asks only for what changed: `since=<revision>` lists what changed after it.
 - Ordered by `revision`, then `id`. `limit` 1 to 500, default 100. A full page carries
@@ -498,9 +500,13 @@ old replica can return the new revision with the old response shape.
 KyPost entries additionally carry `external_send` (`none`, `ramp`, or `plan`) and,
 when paid, `external_send_since` (the Unix second of the first completed payment).
 These are top-level authority, never values from editable `quotas`, token claims or
-client input. Other apps receive neither field. An unpaid or unknown hosted org is
-`none`, regardless of its plan or a card on file. Self-hosted installations have no
-org feed and retain their existing sending behavior.
+client input. KyDrive entries carry the same two fields, but KyDrive uses only the date:
+it opens public links once its own waiting time after `external_send_since` has passed, and
+without that date it offers none. `external_send` describes outside mail, so neither `ramp`
+nor `plan` says that an organisation may make public links. KyDrive gets none of the mail
+limits below. Other apps receive neither field. An unpaid or unknown hosted org is `none`,
+regardless of its plan or a card on file. Self-hosted installations have no org feed and
+retain their existing sending behavior.
 
 Billing reports `first_payment_completed_at` on the existing private, authenticated
 `POST /platform/v1/orgs` or `PATCH /platform/v1/orgs/{id}` (`orgs:write`). It must verify
@@ -537,13 +543,18 @@ serving Identity replica before a fresh KyPost snapshot and before billing sends
 new field; an old replica can otherwise return a new revision with the old shape or
 refuse the new write field. Existing paid orgs stay locked until billing supplies
 verified payment evidence. No live backfill or rollout is performed by this migration.
+Schema version 65 replays every organisation KyDrive is told about once more, deleted ones
+excepted, so that KyDrive reads its two fields; other apps may see that new `revision` with
+unchanged content.
 
 `export` is `true` while the organisation is not active but its members may sign in to
 export: its plan is paused for an open payment, or its deletion is scheduled and the date
 has not come. It is absent otherwise, and always for an organisation blocked for abuse,
 also when its deletion is scheduled afterwards. Decide by `export`, never by `status`
 alone: only a JSON `true` opens the export. An app that doesn't know the field stays closed
-for a paused plan.
+for a paused plan. An organisation in `deletion_scheduled` without `export` also has
+`enabled` `false`, so an app that goes by the status closes too. Treat that as a pause:
+erase and revoke nothing for it.
 
 A pause, a block or a scheduled deletion turns no app off for a person: the directory
 updates stay `active: true`, and only the organisation's entry tells of it. An `active: false`
@@ -554,7 +565,7 @@ suspension, a resume, a scheduled deletion, a block for abuse, and also the dele
 itself, within about a minute of it. From the date on KyIdentity issues no export sign-in,
 whether or not an app has heard yet. Schema version 65 gives every organisation that is
 suspended or waiting for its deletion one new `revision`, so that apps read it again with the
-field. An older KyIdentity replica would answer that revision without the field, so stop all
+field, and every other one that KyDrive is told about (External mail after first payment). An older KyIdentity replica would answer that revision without the field, so stop all
 old servers before the first new one starts.
 
 `status` is `active`, `suspended`, `deletion_scheduled` or `deleted`. Apps poll about every

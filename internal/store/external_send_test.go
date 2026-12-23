@@ -18,7 +18,7 @@ func TestExternalSendPayment(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	platformTestTokenRow(t, s)
 	o, _ := platformOrg(t, s, "external")
-	for _, id := range []string{"kypost", "kycalendar"} {
+	for _, id := range []string{"kypost", "kydrive", "kycalendar"} {
 		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -52,6 +52,14 @@ func TestExternalSendPayment(t *testing.T) {
 		if state == "none" && rows[0].ExternalSendSince != nil || state != "none" && (rows[0].ExternalSendSince == nil || *rows[0].ExternalSendSince != at) {
 			t.Fatalf("wrong first payment: %+v", rows[0])
 		}
+		// KyDrive gets the same state, and none of the mail limits.
+		drive := feed("kydrive", now, 0)
+		if len(drive) != 1 || drive[0].ExternalSend != state || (drive[0].ExternalSendSince == nil) != (state == "none") || state != "none" && *drive[0].ExternalSendSince != at {
+			t.Fatalf("at %s KyDrive reads %+v, want %s", now, drive, state)
+		}
+		if d := drive[0]; d.MemberSendPerHour != 0 || d.MemberRecipientsPerDay != 0 || d.ExternalSendPerHour != 0 || d.ExternalRecipientsPerDay != 0 {
+			t.Fatalf("mail limits on KyDrive: %+v", d)
+		}
 		return rows[0]
 	}
 	before := check(paid.Add(time.Hour), "none")
@@ -72,6 +80,9 @@ func TestExternalSendPayment(t *testing.T) {
 	changes := feed("kypost", paid, before.Revision)
 	if len(changes) != 1 || changes[0].Revision <= before.Revision || changes[0].ExternalSend != "ramp" {
 		t.Fatalf("first payment not published incrementally: %+v", changes)
+	}
+	if drive := feed("kydrive", paid, before.Revision); len(drive) != 1 || drive[0].ExternalSend != "ramp" {
+		t.Fatalf("first payment not published to KyDrive incrementally: %+v", drive)
 	}
 	for i, value := range []int64{at + 1, at - 8*86400} {
 		if err := patch([]string{"renewal", "earlier"}[i], int64(3+i), &value); err != nil {

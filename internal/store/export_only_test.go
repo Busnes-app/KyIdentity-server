@@ -243,6 +243,98 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 	}
 }
 
+// Waiting for its deletion without being open for exports, an org has every app off in the
+// feed. The stored settings stay for a resume, and the final deletion still runs.
+func TestClosedDeletionTurnsAppsOffInTheFeed(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	for _, id := range []string{"kydrive", "kypost"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://` + id + `.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := s.Platform()
+	org, _ := platformOrg(t, s, "closed")
+	billing := int64(1)
+	write := func(fn func(tx *sql.Tx, now time.Time) (*PlatformOrg, error)) {
+		t.Helper()
+		billing++
+		if _, err := lifecycle(s, uuid.NewString(), fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	on, off := true, false
+	write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		o, _, err := p.PatchOrg(tx, now, testCaller, org.ID, OrgPatch{Revision: billing, Apps: map[string]OrgApp{
+			"kydrive": {Enabled: &on, Quotas: json.RawMessage(`{"storage_gb":5}`)}, "kypost": {Enabled: &off}}})
+		return o, err
+	})
+	suspend := func(reason string) {
+		t.Helper()
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.SuspendOrg(tx, now, testCaller, org.ID, reason, billing)
+		})
+	}
+	resume := func() {
+		t.Helper()
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ResumeOrg(tx, now, testCaller, org.ID, billing)
+		})
+	}
+	schedule := func() {
+		t.Helper()
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ScheduleDeletion(tx, now, testCaller, org.ID, 30, billing)
+		})
+	}
+	// check reads the org as each app does. admits is the apps' own rule for an export.
+	check := func(step, status string, enabled, admits bool) {
+		t.Helper()
+		for _, app := range []string{"kydrive", "kypost"} {
+			got, err := p.SuiteOrgs(app, 0, "", 10)
+			if err != nil || len(got) != 1 || got[0].ID != org.ID || got[0].Status != status {
+				t.Fatalf("%s: %s reads %+v %v, want %s", step, app, got, err, status)
+			}
+			o, turnedOn := got[0], app == "kydrive"
+			if o.Enabled != (enabled && turnedOn) {
+				t.Errorf("%s: %s enabled %v", step, app, o.Enabled)
+			}
+			if may := o.Enabled && (o.Status == "deletion_scheduled" || o.Status == "suspended" && o.Export); may != (admits && turnedOn) {
+				t.Errorf("%s: %s admits an export: %v", step, app, may)
+			}
+			if turnedOn && status != "deleted" && string(o.Quotas) != `{"storage_gb":5}` {
+				t.Errorf("%s: quotas %s", step, o.Quotas)
+			}
+		}
+	}
+	deleteAfter := func(at int64) {
+		tenancyExec(t, s, fmt.Sprintf(`UPDATE orgs SET delete_after=%d WHERE id='%s'`, at, org.ID))
+	}
+	check("active", "active", true, false)
+	suspend("payment")
+	check("paused for an open payment", "suspended", true, true)
+	schedule()
+	check("paused, then scheduled", "deletion_scheduled", true, true)
+	deleteAfter(1000000000)
+	check("the date passed", "deletion_scheduled", false, false)
+	deleteAfter(time.Now().Add(time.Hour).Unix())
+	resume()
+	check("resumed", "active", true, false)
+	suspend("abuse")
+	check("blocked for abuse", "suspended", true, false)
+	schedule()
+	check("blocked, then scheduled", "deletion_scheduled", false, false)
+	resume()
+	check("the block lifted", "active", true, false)
+	suspend("abuse")
+	schedule()
+	deleteAfter(1000000000)
+	write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) { return p.DeleteOrg(tx, now, testCaller, org.ID) })
+	check("deleted", "deleted", false, false)
+}
+
 // An app that read the orgs before the feed carried export gets every one that isn't active
 // again, once.
 func TestExportFeedReplayOnUpgrade(t *testing.T) {
@@ -257,12 +349,17 @@ func TestExportFeedReplayOnUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { s.Close() }()
-	if err := s.CreateOAuthClient(&OAuthClient{ID: "kydrive", ClientName: "d", ClientType: "confidential", RedirectURIsJSON: `["https://drive.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"kydrive", "kycalendar"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://` + id + `.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	want := map[string]bool{"paused": true, "going": true, "blocked": false}
+	// Each org that isn't active, and each running one KyDrive is told about.
+	want := map[string]bool{"running": false, "drive": false, "paused": true, "going": true, "blocked": false}
 	for org, state := range map[string]string{
 		"running": `status='active'`,
+		"drive":   `status='active'`,
+		"other":   `status='active'`,
 		"paused":  `status='suspended',status_reason='payment'`,
 		"going":   `status='deletion_scheduled',delete_after=4102444800`,
 		"blocked": `status='suspended',status_reason='abuse'`,
@@ -275,10 +372,28 @@ func TestExportFeedReplayOnUpgrade(t *testing.T) {
 		tenancyExec(t, s, `UPDATE orgs SET id='`+org+`',all_apps=TRUE,`+state+` WHERE id='`+o.String()+`'`)
 	}
 	tenancyExec(t, s, `UPDATE orgs SET status='deleted',name='' WHERE id='gone'`)
+	for org, client := range map[string]string{"drive": "kydrive", "other": "kycalendar"} {
+		app, err := s.suiteAppID(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tenancyExec(t, s, `UPDATE orgs SET all_apps=FALSE WHERE id='`+org+`'`)
+		if err := EnableOrgAppForTest(s, OrgID{org}, app, `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var since int64
 	if err := s.db.QueryRow(`SELECT MAX(revision) FROM orgs`).Scan(&since); err != nil {
 		t.Fatal(err)
 	}
+	calendar := func() (rev int64) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT revision FROM orgs WHERE id='other'`).Scan(&rev); err != nil {
+			t.Fatal(err)
+		}
+		return rev
+	}
+	untouched := calendar()
 	migrations = saved
 	for range 2 {
 		s.Close()
@@ -294,7 +409,13 @@ func TestExportFeedReplayOnUpgrade(t *testing.T) {
 			if export, ok := want[o.ID]; !ok || o.Export != export || o.Revision <= last {
 				t.Errorf("replayed %+v after revision %d, want export %v", o, last, export)
 			}
+			if o.ExternalSend != "none" {
+				t.Errorf("%s replayed with external_send %q, want none", o.ID, o.ExternalSend)
+			}
 			last = o.Revision
+		}
+		if rev := calendar(); rev != untouched {
+			t.Errorf("an org KyDrive isn't told about moved from revision %d to %d", untouched, rev)
 		}
 	}
 }

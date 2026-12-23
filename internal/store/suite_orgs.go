@@ -15,7 +15,8 @@ const nextOrgRevisionSQL = `(SELECT COALESCE(MAX(revision),0)+1 FROM orgs)`
 
 // Schema version 65: orgs.export_ended_for is the delete_after whose passing the apps were
 // told about (EndDueExports). Every org that isn't active takes a new revision, so that apps
-// which saw it before the feed carried export read it again.
+// which saw it before the feed carried export read it again, and so does every org KyDrive is
+// told about, whose entries now carry the first payment (external_send).
 func migrateOrgExportFeed(tx *sql.Tx) error {
 	var exists bool
 	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('orgs') WHERE name='export_ended_for')`).Scan(&exists); err != nil {
@@ -26,20 +27,21 @@ func migrateOrgExportFeed(tx *sql.Tx) error {
 			return err
 		}
 	}
-	return replayInactiveOrgsTx(tx)
+	return replayOrgExportFeedTx(tx)
 }
 
 func migrateOrgExportFeedPostgres(tx *sql.Tx) error {
 	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS export_ended_for BIGINT`); err != nil {
 		return err
 	}
-	return replayInactiveOrgsTx(tx)
+	return replayOrgExportFeedTx(tx)
 }
 
-func replayInactiveOrgsTx(tx *sql.Tx) error {
+func replayOrgExportFeedTx(tx *sql.Tx) error {
 	_, err := tx.Exec(`WITH replay AS (
  SELECT o.id, (SELECT COALESCE(MAX(revision),0) FROM orgs) + ROW_NUMBER() OVER (ORDER BY o.revision,o.id) AS revision
- FROM orgs o WHERE o.status IN ('suspended','deletion_scheduled'))
+ FROM orgs o WHERE o.status IN ('suspended','deletion_scheduled') OR o.kind<>'default' AND o.status<>'deleted' AND (o.all_apps OR EXISTS (
+  SELECT 1 FROM org_apps oa JOIN app_registry a ON a.id=oa.app_id WHERE oa.org_id=o.id AND a.client_id='kydrive')))
  UPDATE orgs SET revision=replay.revision FROM replay WHERE orgs.id=replay.id`)
 	return err
 }
@@ -88,19 +90,22 @@ type SuiteOrg struct {
 	Revision int64  `json:"revision"`
 	// HomeRegion is where every multi-region app keeps the org (tenancy design, "Home region").
 	HomeRegion string `json:"home_region"`
-	Enabled    bool   `json:"enabled"`
+	// Enabled is also false while the org waits for its deletion and is not open for exports;
+	// the org_apps row stays, so a resume brings it back.
+	Enabled bool `json:"enabled"`
 	// Export: the org's members may sign in to export although it is not active.
 	Export bool            `json:"export,omitempty"`
 	Quotas json.RawMessage `json:"quotas"`
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
-	// Only KyPost receives these. Billing, never editable Quotas, owns their authority.
-	MemberSendPerHour        int    `json:"memberSendPerHour,omitempty"`
-	MemberRecipientsPerDay   int    `json:"memberRecipientsPerDay,omitempty"`
-	ExternalSend             string `json:"external_send,omitempty"`
-	ExternalSendSince        *int64 `json:"external_send_since,omitempty"`
-	ExternalSendPerHour      int    `json:"externalSendPerHour,omitempty"`
-	ExternalRecipientsPerDay int    `json:"externalRecipientsPerDay,omitempty"`
+	// Only KyPost and KyDrive receive these. Billing, never editable Quotas, owns their authority.
+	ExternalSend      string `json:"external_send,omitempty"`
+	ExternalSendSince *int64 `json:"external_send_since,omitempty"`
+	// Only KyPost receives these, with the same authority.
+	MemberSendPerHour        int `json:"memberSendPerHour,omitempty"`
+	MemberRecipientsPerDay   int `json:"memberRecipientsPerDay,omitempty"`
+	ExternalSendPerHour      int `json:"externalSendPerHour,omitempty"`
+	ExternalRecipientsPerDay int `json:"externalRecipientsPerDay,omitempty"`
 }
 
 // SuiteStorage is the org's pool and when its usage passed it (unix seconds, null while
@@ -132,7 +137,7 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		return []SuiteOrg{}, err
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
- (o.status<>'deleted' AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),`+orgExportSQL("o")+`,
+ (o.status<>'deleted' AND (o.status<>'deletion_scheduled' OR `+orgExportSQL("o")+`) AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),`+orgExportSQL("o")+`,
  o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
@@ -152,8 +157,10 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)
-		if clientID == "kypost" {
+		if clientID == "kypost" || clientID == "kydrive" {
 			o.ExternalSend, o.ExternalSendSince = externalSendState(paid, now)
+		}
+		if clientID == "kypost" {
 			o.MemberSendPerHour, o.MemberRecipientsPerDay = 20, 100
 			o.ExternalSendPerHour, o.ExternalRecipientsPerDay = 10, 50
 			if plan == "business" {
