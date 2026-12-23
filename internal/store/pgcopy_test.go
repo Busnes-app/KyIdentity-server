@@ -862,6 +862,45 @@ func TestImportBringsAnOlderFileUpToDate(t *testing.T) {
 	}
 }
 
+// A connection still open when the updated copy is closed leaves the newest changes in the
+// copy's log. The import reads them there.
+func TestImportReadsTheLogOfAnUpdatedCopy(t *testing.T) {
+	requirePostgres(t)
+	src := liteFixture(t, filepath.Join(t.TempDir(), "kyidentity.db"))
+	const update = `UPDATE users SET display_name = 'migrated'`
+	withTestMigration(t, migration{version: nextVersion(), name: "test", up: func(tx *sql.Tx) error {
+		var path string
+		if err := tx.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path); err != nil {
+			return err
+		}
+		held, err := sql.Open("sqlite", path)
+		if err != nil {
+			return err
+		}
+		t.Cleanup(func() { _ = held.Close() })
+		var n int
+		if err := held.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
+			return err
+		}
+		_, err = tx.Exec(update)
+		return err
+	}, pgUp: func(tx *sql.Tx) error {
+		_, err := tx.Exec(update)
+		return err
+	}})
+	pgPath := filepath.Join(t.TempDir(), "pg")
+	if _, err := ImportSQLite(testURL(t, pgPath), src, ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var users, migrated int64
+	if err := testPostgres(t, pgPath).db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE display_name = 'migrated') FROM users`).Scan(&users, &migrated); err != nil {
+		t.Fatal(err)
+	}
+	if users == 0 || users != migrated {
+		t.Fatalf("%d of %d users carry the migration", migrated, users)
+	}
+}
+
 func mustVersions(t *testing.T, q querier) []int {
 	t.Helper()
 	v, err := readVersions(q)
