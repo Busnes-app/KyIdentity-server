@@ -229,7 +229,12 @@ func (f *pushFixture) approvedChallengeFor(t *testing.T, username string) *store
 	if err != nil {
 		t.Fatalf("CreatePushChallenge failed: %v", err)
 	}
-	moved, err := f.store.TransitionMFAChallengeStatus(challenge.ID, "pending", "approved")
+	phone, _ := pairPhone(t, f.store, other.ID, "phone-"+username)
+	dev, err := f.store.GetNativeDevice(phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := f.store.ApproveMFAChallenge(challenge.ID, phone, dev.PublicKey)
 	if err != nil || !moved {
 		t.Fatalf("setup: could not approve challenge (moved=%v err=%v)", moved, err)
 	}

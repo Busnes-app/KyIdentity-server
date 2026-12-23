@@ -35,7 +35,7 @@ func TestScaleIndexesAndEnrolledFactorsView(t *testing.T) {
 		"idx_mfa_tokens_expires_at",
 		"idx_device_pairing_tokens_expires_at",
 		"idx_issued_tokens_live_pairs", // schema version 58
-		"idx_logout_deliveries_reason", // schema version 61
+		"idx_logout_deliveries_reason", // schema version 62
 	}
 	for _, idx := range wantIndexes {
 		var exists bool

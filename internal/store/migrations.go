@@ -85,7 +85,7 @@ var migrations = []migration{
 	{version: 58, name: "live_token_pairs_index", up: migrateLiveTokenPairs, pgUp: migrateLiveTokenPairsPostgres},
 	{version: 59, name: "authority_version", up: migrateAuthorityVersion, pgUp: migrateAuthorityVersionPostgres},
 	{version: 60, name: "device_pairing_state", up: migrateDevicePairingState, pgUp: migrateDevicePairingStatePostgres},
-	{version: 61, name: "logout_reason", up: migrateLogoutReason, pgUp: migrateLogoutReasonPostgres},
+	{version: 62, name: "logout_reason", up: migrateLogoutReason, pgUp: migrateLogoutReasonPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -158,7 +158,7 @@ var pgOnlineIndexes = []pgOnlineIndex{
 	{52, "idx_mfa_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at)`},
 	{52, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
 	{58, "idx_issued_tokens_live_pairs", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + liveTokenPairsIndex},
-	{61, "idx_logout_deliveries_reason", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutReasonIndex},
+	{62, "idx_logout_deliveries_reason", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutReasonIndex},
 }
 
 var (
@@ -658,7 +658,7 @@ func migratePairingProofKeyPostgres(tx *sql.Tx) error {
 }
 
 // devicePairingStateColumns: which device approved a push challenge (NULL: approved by a
-// replica from before this version; empty once the approval is used) and in which pairing
+// replica from before this version, which no sign-in accepts; empty once the approval is used) and in which pairing
 // (devicePairingSQL), when a device last paired (0: before this version), and which device a
 // spent pairing code enrolled, in which pairing (empty: unknown).
 var devicePairingStateColumns = [][3]string{
