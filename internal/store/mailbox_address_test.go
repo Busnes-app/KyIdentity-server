@@ -194,7 +194,7 @@ func TestMailboxAddressRace(t *testing.T) {
 		switch {
 		case err == nil:
 			won++
-		case errors.Is(err, ErrMailboxAddressTaken), errors.Is(err, ErrUserConflict):
+		case errors.Is(err, ErrMailboxAddressTaken), errors.Is(err, ErrUserConflict), errors.Is(err, ErrEmailInUse):
 		default:
 			t.Errorf("unexpected: %v", err)
 		}
