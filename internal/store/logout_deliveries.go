@@ -25,7 +25,8 @@ type LogoutDelivery struct {
 const logoutDeliveryAttempts = 5
 
 // LogoutOrgNotActive is the reason of a logout whose only cause is the organisation: it is
-// suspended, its deletion is scheduled, or it has the app turned off. The person did nothing
+// suspended, its deletion is scheduled, or the app is turned off for it or for everyone. An
+// inactive account update carries it too (inactiveReasonTx). The person did nothing
 // and lost nothing of their own, so an app may keep the login and answer it by the
 // organisation's status.
 const LogoutOrgNotActive = "org_not_active"

@@ -73,9 +73,10 @@ func lostAppAccessSQL(user, client string) string {
 	return `NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=` + user + ` AND a.client_id=` + client + `)`
 }
 
-// ownAppAccessSQL holds while the user may use the client's app but for their organisation:
-// the account is live and the app is on, open to all or granted to them. For a user without
-// effective access it says that the organisation is the only cause.
+// ownAppAccessSQL holds while the user may use the client's app but for a switch that is not
+// theirs: the account is live and the app is open to all or granted to them. For a user
+// without effective access it says that the only cause is the app being off, for their
+// organisation or for everyone.
 func ownAppAccessSQL(user, client string) string {
 	return `EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry r ON r.id=e.app_id WHERE e.user_id=` + user + ` AND r.client_id=` + client + `)`
 }

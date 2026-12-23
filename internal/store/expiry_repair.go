@@ -86,6 +86,7 @@ const provisioningDriftSQL = `SELECT COALESCE(x.user_id,st.resource_id)
 
 // provisioningRepairSQL finds every resource whose desired state may have drifted.
 var provisioningRepairSQL = provisioningDriftSQL + `
+ UNION SELECT st.resource_id ` + provisioningRecauseSQL + `
  UNION SELECT g.id ` + provisioningGroupsSQL + ` AND NOT EXISTS (
   SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=g.id AND st.active
   AND st.members=encode(sha256(convert_to(g.name||chr(10)||COALESCE((

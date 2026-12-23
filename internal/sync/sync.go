@@ -138,6 +138,9 @@ type SCIMUserResource struct {
 	Meta        *SCIMMeta   `json:"meta,omitempty"`
 	// OrgID is set on signed suite webhooks in multi-tenant mode only (tenancy design D4).
 	OrgID string `json:"org_id,omitempty"`
+	// KyReason says why an account is inactive, on signed suite webhooks only
+	// (store.LogoutOrgNotActive, store.UpdateAccessEnded).
+	KyReason string `json:"ky_reason,omitempty"`
 }
 
 // UserToSCIMResource converts an internal KySignOn user into a standard SCIM 2.0 User resource.
@@ -478,6 +481,9 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			// "No roles" is an assertion the receiver must see, never a missing field.
 			if scimUser.Roles == nil {
 				scimUser.Roles = []SCIMRole{}
+			}
+			if sys.SystemType == "scim" || sys.SystemType == adSystemType {
+				scimUser.KyReason = ""
 			}
 			// The event row's org, from its user when queued; syncauth.Sign covers the body.
 			// The mailbox address goes only there, beside it (tenancy design).

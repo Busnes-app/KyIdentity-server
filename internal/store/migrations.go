@@ -703,23 +703,25 @@ func migrateDevicePairingStatePostgres(tx *sql.Tx) error {
 const logoutReasonIndex = `idx_logout_deliveries_reason ON logout_deliveries(session_id) WHERE reason<>''`
 
 // logoutReasonColumns: why a logout was queued (LogoutOrgNotActive, LogoutSignInAgain, else empty), and the
-// login it ended, kept only with a reason. A replica from before this version sets neither.
-var logoutReasonColumns = []string{"reason", "session_id"}
+// login it ended, kept only with a reason; and the reason last sent with an inactive account
+// update. A replica from before this version sets none of them.
+var logoutReasonColumns = [][2]string{{"logout_deliveries", "reason"}, {"logout_deliveries", "session_id"}, {"sync_resource_state", "reason"}}
 
-// ownAppAccessViewSQL is effective_app_access without the org gate (ownAppAccessSQL).
+// ownAppAccessViewSQL is effective_app_access without the org gate and the app's own switch
+// (ownAppAccessSQL).
 func ownAppAccessViewSQL() string {
-	return `CREATE VIEW own_app_access AS SELECT f.app_id,f.user_id FROM (` + appFactsSQL("unixepoch()") + `) f WHERE ` + appAllowedSQL("f.access_mode", "f.enabled")
+	return `CREATE VIEW own_app_access AS SELECT f.app_id,f.user_id FROM (` + appFactsSQL("unixepoch()") + `) f WHERE f.active AND (f.access_mode='all_active_users' OR f.direct OR f.group_assigned)`
 }
 
 func migrateLogoutReason(tx *sql.Tx) error {
 	for _, c := range logoutReasonColumns {
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('logout_deliveries') WHERE name = ?`, c).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&n); err != nil {
 			return err
 		} else if n == 1 {
 			continue
 		}
-		if _, err := tx.Exec(`ALTER TABLE logout_deliveries ADD COLUMN ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
@@ -734,7 +736,7 @@ func migrateLogoutReasonPostgres(tx *sql.Tx) error {
 		return err
 	}
 	for _, c := range logoutReasonColumns {
-		if _, err := tx.Exec(`ALTER TABLE logout_deliveries ADD COLUMN IF NOT EXISTS ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN IF NOT EXISTS ` + c[1] + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

@@ -175,7 +175,7 @@ func TestLogoutReasonByCause(t *testing.T) {
 		{"app turned off for everyone", func(f *reasonFixture) {
 			tenancyExec(f.t, f.s, `UPDATE app_registry SET enabled=FALSE WHERE client_id='app'`)
 			f.runExpiries()
-		}, person, ""},
+		}, org, ""},
 		{"signed out", func(f *reasonFixture) { f.ok(f.o.RevokeSession(f.member.ID, f.session, nil)) }, person, person},
 		{"signed out everywhere", func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, person, person},
 		{"disabled", func(f *reasonFixture) { f.disable() }, person, person},

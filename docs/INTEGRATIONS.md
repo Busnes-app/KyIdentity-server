@@ -156,7 +156,7 @@ login.
 
 | Value | Cause | An app that knows it |
 |---|---|---|
-| `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the whole organisation | may keep the session |
+| `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
 | `sign_in_again` | KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
 
 A sign-out, a disabled or removed account, one person losing the app, a reset and a deleted
@@ -165,7 +165,9 @@ schema version 61.
 
 - An app that doesn't know the claim or its value ends the session, as before.
 - An app that keeps a session because of `org_not_active` refuses its requests with
-  `403 org_not_active` while the organisation isn't active (`GET /api/suite/orgs`), and
+  `403 org_not_active` while the organisation isn't active (`GET /api/suite/orgs`) or the
+  person's last account update says `org_not_active`
+  ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)), and
   acknowledges the token. If it can't read the organisation's status it answers 503, and the
   token is sent again.
 - If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
