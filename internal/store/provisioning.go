@@ -164,10 +164,15 @@ const UpdateAccessEnded = "access_ended"
 func inactiveReasonTx(tx *sql.Tx, systemID, userID string) (string, error) {
 	var own bool
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&own)
+	return inactiveReason(own), err
+}
+
+// inactiveReason is the reason for somebody inactive; own is whether own_app_access has them.
+func inactiveReason(own bool) string {
 	if own {
-		return LogoutOrgNotActive, err
+		return LogoutOrgNotActive
 	}
-	return UpdateAccessEnded, err
+	return UpdateAccessEnded
 }
 
 func withReason(payload []byte, reason string) ([]byte, error) {
