@@ -620,7 +620,7 @@ func newSessionFor(t *testing.T, db *store.Store, u *store.User) string {
 }
 
 // recoveryStartAnswer is what every reset request gets, whatever happened to it.
-const recoveryStartAnswer = `{"message":"If those details match, we'll send reset instructions. If no text arrives, use your recovery email or another recovery method.","success":true}`
+const recoveryStartAnswer = `{"message":"If those details match, we'll send reset instructions. If no text or call arrives, use your recovery email or another recovery method.","success":true}`
 
 // cooldown ages the send ledger past the per-number one-minute cooldown.
 func cooldown(t *testing.T, ps *platformSuite) {

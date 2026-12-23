@@ -23,6 +23,11 @@ func (s *Server) recoveryPhone(raw string) (string, bool) {
 	return canonicalUSPhone(raw)
 }
 
+// recoveryCallAllowed reports whether a canonical number may be called.
+func (s *Server) recoveryCallAllowed(to string) bool {
+	return s.cfg.Verify != nil && s.cfg.Verify.VoiceCountries.Allows(to)
+}
+
 func (s *Server) recoveryPhoneAllowed(id, sealed string) bool {
 	raw, err := crypto.Open(s.cfg.EncryptionKey, "recovery_contact", id, sealed)
 	if err != nil {
@@ -62,7 +67,7 @@ func (s *Server) sendVerify(ctx context.Context, m store.RecoveryMessage, env re
 		return
 	}
 	to, ok := s.recoveryPhone(env.To)
-	if !ok || to != env.To {
+	if !ok || to != env.To || m.Voice && !s.recoveryCallAllowed(to) {
 		return
 	}
 	day := s.utcDay()

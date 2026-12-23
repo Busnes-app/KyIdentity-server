@@ -1089,7 +1089,10 @@ func loadSMSSender(issuer *url.URL) (string, error) {
 const (
 	RecoveryTextsEnv           = "KYIDENTITY_RECOVERY_TEXTS_PER_DAY"
 	DefaultRecoveryTextsPerDay = 500
-	MaxRecoveryTextsPerDay     = 2000
+	// DefaultRecoveryCountryPerDay is the part of them one country but the US gets, unless
+	// the Verify file names another.
+	DefaultRecoveryCountryPerDay = 100
+	MaxRecoveryTextsPerDay       = 2000
 )
 
 func loadRecoveryTexts() (int, error) {

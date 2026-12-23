@@ -61,6 +61,8 @@ type Store struct {
 	sealKey []byte
 	// recoveryTexts is SetRecoveryTextLimit's daily limit; 0 is the default.
 	recoveryTexts int
+	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.
+	recoveryCountry int
 
 	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
 	bgMu     sync.Mutex

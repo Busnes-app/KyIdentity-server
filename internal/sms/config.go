@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -14,7 +15,13 @@ type Config struct {
 	Key        string    `json:"keySid"`
 	SecretFile string    `json:"secretFile"`
 	Countries  Countries `json:"countries"`
-	secret     string
+	// VoiceCountries is the part of Countries that may get a call. Empty means no calls:
+	// Fraud Guard doesn't cover them.
+	VoiceCountries Countries `json:"voiceCountries"`
+	// CountryPerDay is how many texts and calls each country but the US gets a UTC day; 0 is
+	// config.DefaultRecoveryCountryPerDay.
+	CountryPerDay int `json:"countryPerDay"`
+	secret        string
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -31,6 +38,12 @@ func LoadConfig(path string) (*Config, error) {
 	c.Countries, err = NewCountries(c.Countries)
 	if err != nil {
 		return nil, err
+	}
+	if c.VoiceCountries, err = subset("voiceCountries", c.VoiceCountries, c.Countries); err != nil {
+		return nil, err
+	}
+	if c.CountryPerDay < 0 || c.CountryPerDay > 2000 {
+		return nil, errors.New("verify: countryPerDay must be from 1 to 2000")
 	}
 	c.secret, err = protectedFile(c.SecretFile, 512)
 	if err != nil {
@@ -56,7 +69,12 @@ func (c *Config) FingerprintValue() string {
 	if c == nil {
 		return ""
 	}
-	return c.Service + "|" + c.Key + "|" + c.secret + "|" + strings.Join(c.Countries, ",")
+	v := c.Service + "|" + c.Key + "|" + c.secret + "|" + strings.Join(c.Countries, ",")
+	// A file without these keeps the value recorded before they existed, so an upgrade starts.
+	if len(c.VoiceCountries) > 0 || c.CountryPerDay != 0 {
+		v += "|" + strings.Join(c.VoiceCountries, ",") + "|" + strconv.Itoa(c.CountryPerDay)
+	}
+	return v
 }
 
 func protectedFile(path string, limit int64) (string, error) {

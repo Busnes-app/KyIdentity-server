@@ -83,6 +83,8 @@ type RecoverySend struct {
 	Notice                                  bool
 	Voice                                   bool
 	ProofID                                 string
+	// Country is a text's or call's destination country, empty for email.
+	Country string
 }
 
 // RecoveryProof is a pending verification, a reset proof or a reset ticket. Proof is the
@@ -120,6 +122,31 @@ func (s *Store) recoveryTextLimit() (limit, alertAt int) {
 	return limit, (limit*9 + 9) / 10
 }
 
+// SetRecoveryCountryLimit sets how many of those one country gets, so that one expensive
+// country can't use up the day for all. The US has only the limit for everyone together.
+func (s *Store) SetRecoveryCountryLimit(n int) { s.recoveryCountry = n }
+
+// recoveryCountryLimit is that limit, and the count at which operators are told.
+func (s *Store) recoveryCountryLimit() (limit, alertAt int) {
+	limit = s.recoveryCountry
+	if limit == 0 {
+		limit = config.DefaultRecoveryCountryPerDay
+	}
+	return limit, (limit*9 + 9) / 10
+}
+
+// recoveryCountryFullTx reports whether a country has used up its texts and calls of the UTC
+// day, not counting the reservation except.
+func (s *Store) recoveryCountryFullTx(tx *sql.Tx, now time.Time, country, except string) (bool, error) {
+	if country == "" || country == "US" {
+		return false, nil
+	}
+	var n int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=? AND country=? AND id<>?`, now.Truncate(recoveryDay).Unix(), country, except).Scan(&n)
+	limit, _ := s.recoveryCountryLimit()
+	return n >= limit, err
+}
+
 func (s *Store) reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 	day := now.Add(-recoveryDay).Unix()
 	utcDay := now.Truncate(recoveryDay).Unix()
@@ -137,6 +164,11 @@ func (s *Store) reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySe
 		return err
 	}
 	if n >= limit {
+		return ErrRecoveryBudget
+	}
+	if full, err := s.recoveryCountryFullTx(tx, now, send.Country, ""); err != nil {
+		return err
+	} else if full {
 		return ErrRecoveryBudget
 	}
 	if !send.Notice {
@@ -179,8 +211,8 @@ func (s *Store) reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySe
 			}
 		}
 	}
-	_, err = tx.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,voice,proof_id) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		send.ID, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix(), send.Voice, send.ProofID)
+	_, err = tx.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,voice,proof_id,country) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		send.ID, send.Channel, send.User, send.Dest, send.Source, send.Prefix, send.Notice, now.Unix(), send.Voice, send.ProofID, send.Country)
 	return err
 }
 

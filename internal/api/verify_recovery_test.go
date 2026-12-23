@@ -231,3 +231,71 @@ func TestVerifySendAfterMidnightNeedsAPlaceInTheNewDay(t *testing.T) {
 		})
 	}
 }
+
+// The page is told what a number's country allows: nothing, texts only, or texts and calls.
+func TestRecoveryCountriesAndCalls(t *testing.T) {
+	t.Parallel()
+	ps, _ := newGuidedSuite(t)
+	var calls atomic.Int32
+	service := "VA00000000000000000000000000000000"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(sms.Verification{SID: "VE11111111111111111111111111111111", Service: service, Status: "pending", Channel: r.FormValue("Channel")})
+	}))
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	countries, voice := mustCountries(t, "DE", "GL"), mustCountries(t, "DE")
+	client, err := sms.NewVerify(service, "SK00000000000000000000000000000000", strings.Repeat("a", 32), countries.Allows, verifyTestTransport{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps.srv.cfg.Verify, ps.srv.sms, ps.srv.verify = &sms.Config{Countries: countries, VoiceCountries: voice}, nil, client
+	b := startGuided(t, ps, "countries")
+	for _, tc := range []struct{ phone, delivery, code string }{
+		{"+32470123456", "sms", "country_unsupported"},
+		{"+18762101234", "sms", "country_unsupported"},
+		{"+12125550123", "call", "country_unsupported"},
+		{"+4930123456", "sms", "invalid_contact"},
+		{"+499001234567", "sms", "invalid_contact"},
+		{"12", "sms", "invalid_contact"},
+		{"+299221234", "call", "call_unsupported"},
+	} {
+		w := b.post("recovery/start", map[string]string{"kind": "sms", "contact": tc.phone, "delivery": tc.delivery})
+		if w.Code != 400 || !strings.Contains(w.Body.String(), `"`+tc.code+`"`) {
+			t.Errorf("%s by %s: %d %s, want %s", tc.phone, tc.delivery, w.Code, w.Body, tc.code)
+		}
+	}
+	if n := count(t, ps, `SELECT COUNT(*) FROM recovery_sends`); n != 0 {
+		t.Fatalf("%d refused numbers spent a place", n)
+	}
+	for phone, call := range map[string]bool{"+299221234": false, "+4915123456789": true} {
+		w := b.post("recovery/start", map[string]string{"kind": "sms", "contact": phone})
+		if w.Code != 200 || !strings.Contains(w.Body.String(), fmt.Sprintf(`"call":%v`, call)) {
+			t.Errorf("%s: %d %s, want call %v", phone, w.Code, w.Body, call)
+		}
+	}
+	if n := count(t, ps, `SELECT COUNT(DISTINCT country) FROM recovery_sends WHERE country IN ('DE','GL')`); n != 2 {
+		t.Fatalf("the sends name %d countries", n)
+	}
+	// A call queued before its country lost calls isn't made; a text still is.
+	ps.srv.deliverRecovery(t.Context())
+	until := time.Now().Add(10 * time.Second)
+	for count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE NOT attempted`) != 0 {
+		if time.Now().After(until) {
+			t.Fatal("texts not sent")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	before := calls.Load()
+	env := recoveryEnvelope{To: "+299221234", Code: "123456", ProofID: "p"}
+	m := store.RecoveryMessage{ID: "none", Channel: "sms", ProofID: "p", Voice: true, Expires: time.Now().Add(time.Minute)}
+	ps.srv.sendVerify(t.Context(), m, env)
+	if calls.Load() != before || !ps.srv.recoveryCallAllowed("+4915123456789") {
+		t.Fatal("a call went to a country without calls")
+	}
+	ps.srv.cfg.Verify = nil
+	if ps.srv.recoveryCallAllowed("+4915123456789") {
+		t.Fatal("a call without Verify")
+	}
+}

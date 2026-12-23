@@ -45,3 +45,49 @@ func TestVerifyProtectedConfiguration(t *testing.T) {
 		t.Fatal("multiple configuration values accepted")
 	}
 }
+
+// Calls need a list of their own inside countries, and the limit per country a sane number.
+func TestVerifyVoiceCountriesAndCountryLimit(t *testing.T) {
+	dir := t.TempDir()
+	secret, settings := filepath.Join(dir, "secret"), filepath.Join(dir, "settings")
+	if err := os.WriteFile(secret, []byte(strings.Repeat("z", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(extra string) (*Config, error) {
+		t.Helper()
+		raw := `{"serviceSid":"` + testService + `","keySid":"SK00000000000000000000000000000000","secretFile":"` + secret + `","countries":["US","DE","GL"]` + extra + `}`
+		if err := os.WriteFile(settings, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadConfig(settings)
+	}
+	old, err := load("")
+	if err != nil || len(old.VoiceCountries) != 0 || old.VoiceCountries.Allows("+12125550123") {
+		t.Fatalf("no voiceCountries must mean no calls: %v, %v", old, err)
+	}
+	// What a release before these keys recorded: an unchanged file must still start.
+	if want := testService + "|SK00000000000000000000000000000000|" + strings.Repeat("z", 32) + "|DE,GL,US"; old.FingerprintValue() != want {
+		t.Fatal("an unchanged file changed its fingerprint")
+	}
+	seen := map[string]bool{old.FingerprintValue(): true}
+	for _, extra := range []string{`,"voiceCountries":["US","DE"]`, `,"voiceCountries":["US"]`, `,"countryPerDay":50`, `,"voiceCountries":["US"],"countryPerDay":2000`} {
+		c, err := load(extra)
+		if err != nil {
+			t.Fatalf("%s: %v", extra, err)
+		}
+		if fp := c.FingerprintValue(); seen[fp] {
+			t.Errorf("%s isn't in the fingerprint", extra)
+		} else {
+			seen[fp] = true
+		}
+	}
+	c, err := load(`,"voiceCountries":["US","DE"],"countryPerDay":50`)
+	if err != nil || c.CountryPerDay != 50 || !c.VoiceCountries.Allows("+4915123456789") || c.VoiceCountries.Allows("+299221234") {
+		t.Fatalf("voice policy: %+v, %v", c, err)
+	}
+	for _, extra := range []string{`,"voiceCountries":["FR"]`, `,"voiceCountries":["US","US"]`, `,"voiceCountries":["us"]`, `,"countryPerDay":-1`, `,"countryPerDay":2001`} {
+		if _, err := load(extra); err == nil {
+			t.Errorf("accepted %s", extra)
+		}
+	}
+}

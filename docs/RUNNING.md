@@ -407,7 +407,7 @@ end-to-end harness, which reads them at `GET /platform/v1/test/sms/{number}` on 
 listener (`orgs:read`). The sink is refused in the hosted build and for any issuer outside
 `.test`, and it holds texts per replica. Opt-in `twilio` requires the protected
 `KYIDENTITY_VERIFY_FILE` in multi-tenant mode and supports SMS plus a tightly limited Voice
-fallback. Every replica must agree on the loaded service, credentials and country policy.
+fallback, to the countries `voiceCountries` names and to none without it. Every replica must agree on the loaded service, credentials and country policy.
 `KYIDENTITY_RECOVERY_TEXTS_PER_DAY` (1 to 2,000, default 500) limits the texts and calls of all
 customers together per UTC day; with several cells, their numbers must add up to the total.
 Read [Verify recovery configuration and qualification](VERIFY-RECOVERY.md) before enabling

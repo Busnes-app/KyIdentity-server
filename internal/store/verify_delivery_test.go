@@ -299,3 +299,99 @@ func TestVerifyAttemptMovesToTheNewUTCDay(t *testing.T) {
 		})
 	}
 }
+
+// One country can't use up the day for everybody: each but the US has a limit of its own, also
+// for a second attempt and for a send that slips past midnight.
+func TestRecoveryCountryLimit(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	at := time.Now().UTC()
+	n := 0
+	send := func(country string) error {
+		n++
+		id := fmt.Sprint("c", n)
+		return s.recoveryWrite(func(tx *sql.Tx, _ time.Time) error {
+			return s.reserveRecoverySendTx(tx, at, RecoverySend{Channel: "sms", User: id, Dest: id, Source: id, Country: country})
+		})
+	}
+	fill := func(country string, times int) {
+		t.Helper()
+		for i := range times {
+			if err := send(country); err != nil {
+				t.Fatalf("%s %d: %v", country, i+1, err)
+			}
+		}
+	}
+	fill("GL", 100)
+	if err := send("GL"); !errors.Is(err, ErrRecoveryBudget) {
+		t.Fatalf("101st to one country: %v", err)
+	}
+	fill("DE", 1)
+	fill("US", 101)
+	s.SetRecoveryCountryLimit(1)
+	if err := send("DE"); !errors.Is(err, ErrRecoveryBudget) {
+		t.Fatalf("a lowered limit: %v", err)
+	}
+	fill("US", 1)
+	at = at.Add(24 * time.Hour)
+	fill("GL", 1)
+}
+
+func TestRecoveryCountryLimitHoldsForLaterAttempts(t *testing.T) {
+	t.Parallel()
+	for _, room := range []bool{true, false} {
+		t.Run(fmt.Sprint("room ", room), func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			moved, again := queuedVerify(t, s, "moved", false), queuedVerify(t, s, "again", false)
+			attempt, err := s.BeginVerifyAttempt(moved.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			midnight := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+			mustExec(t, s, `UPDATE recovery_sends SET country='GL',at=?`, midnight-61)
+			s.SetRecoveryCountryLimit(3)
+			if !room {
+				queuedVerify(t, s, "today", false)
+				mustExec(t, s, `UPDATE recovery_sends SET country='GL' WHERE at>=?`, midnight)
+				s.SetRecoveryCountryLimit(1)
+			}
+			err = s.MoveVerifyAttempt(moved.ID, attempt)
+			_, again2 := s.BeginVerifyAttempt(again.ID)
+			if room && (err != nil || again2 != nil) {
+				t.Fatalf("with room: %v, %v", err, again2)
+			}
+			if !room && (!errors.Is(err, ErrRecoveryBudget) || !errors.Is(again2, ErrRecoveryBudget)) {
+				t.Fatalf("a full country: %v, %v", err, again2)
+			}
+			if got := count(t, s, fmt.Sprintf(`SELECT COUNT(*) FROM recovery_sends WHERE country='GL' AND at>=%d`, midnight)); got != map[bool]int{true: 2, false: 1}[room] {
+				t.Fatalf("%d of the new day name the country", got)
+			}
+		})
+	}
+}
+
+// Operators hear when one country has used nine tenths of its share.
+func TestRecoveryCountryLimitAlerts(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	s.SetRecoveryCountryLimit(10)
+	open := func(country string, times int) bool {
+		t.Helper()
+		for range times {
+			mustExec(t, s, `INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,outcome,country) VALUES(?,'sms','u','d','s','',FALSE,?,'accepted',?)`, fmt.Sprint(country, count(t, s, `SELECT COUNT(*) FROM recovery_sends`)), time.Now().Unix(), country)
+		}
+		evaluate(t, s)
+		_, ok := openAlerts(t, s)["recovery_outage/install"]
+		return ok
+	}
+	if open("US", 20) || open("GL", 8) || open("DE", 8) {
+		t.Fatal("alerted below nine tenths of one country's share")
+	}
+	if !open("GL", 1) {
+		t.Fatal("nine of ten to one country were invisible")
+	}
+}
