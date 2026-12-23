@@ -128,6 +128,8 @@ func (s *Store) removalSQL() string {
 
 // BeginSyncDelivery turns a valid unsent claim into a durable resource fence.
 // Expiration is a diagnostic/recovery threshold, never permission to send again.
+// On Postgres it takes the exclusive writer lock, so whatever renews or removes unsent
+// events under a writer lock (a resync, a retry, a restore) sees every attempt that began.
 func (s *Store) BeginSyncDelivery(ev AccountSyncEvent, duration time.Duration) (bool, error) {
 	now := time.Now().UTC()
 	r, err := s.db.Exec(`INSERT INTO sync_delivery_attempts(org_id,system_id,user_id,token,event_id,event_type,started_at,recover_after)
@@ -160,8 +162,8 @@ func (ev AccountSyncEvent) Removal() bool {
 	return false
 }
 
-// FinishSyncDelivery only releases the exact attempt whose HTTP outcome is known.
-// The event may have been removed by account deletion while the request ran.
+// FinishSyncDelivery only releases the exact attempt whose HTTP outcome is known, together
+// with its event. Without that event it fails and keeps the attempt, for an operator.
 func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, attempts int, next *time.Time) error {
 	return s.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, DeliveryAnswer{})
 }
@@ -193,9 +195,15 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 		return errors.New("delivery attempt changed")
 	}
 	now := time.Now().UTC()
-	_, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=? AND claim_token=?`, status, message, attempts, next, now, ev.ID, ev.ClaimToken)
+	r, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=? AND claim_token=?`, status, message, attempts, next, now, ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err
+	}
+	if n, err = r.RowsAffected(); err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("the event of the delivery attempt changed")
 	}
 	if err = recordAnswerTx(tx, ev.ID, ans, status == "delivered", now); err != nil {
 		return err

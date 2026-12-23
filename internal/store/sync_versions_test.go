@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -502,6 +503,143 @@ func TestResyncRepeatsWhatIsOnItsWay(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A resync and the start of an attempt overlap on two servers, in either order, each stopped
+// halfway: they take turns on the writer lock, and the reset goes out once.
+func TestPostgresResyncAndAttemptTakeTurns(t *testing.T) {
+	t.Parallel()
+	requirePostgres(t)
+	for _, resyncFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("resync first %v", resyncFirst), func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			other := replicasOf(t, s, 2)[1]
+			app := provisioningFixture(t, s, "target")
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			deliverAll(t, s)
+			if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			events, err := s.ClaimDueSyncEvents(50, time.Minute)
+			if err != nil || len(events) != 1 {
+				t.Fatal(events, err)
+			}
+			first := events[0]
+
+			// Without the writer lock, stop the first of the two at the row it writes: the
+			// resync after it looked for an attempt, the attempt before it is on record.
+			block, err := s.atomicDB().Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer block.Rollback()
+			var pid int
+			if err := block.QueryRow(`SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			stop := `UPDATE account_sync_events SET updated_at=updated_at WHERE id=?`
+			if !resyncFirst {
+				stop = `INSERT INTO sync_delivery_attempts(org_id,system_id,user_id,token,event_id,event_type,started_at,recover_after)
+ SELECT org_id,system_id,user_id,'block',id,event_type,created_at,created_at FROM account_sync_events WHERE id=?`
+			}
+			if _, err := block.Exec(stop, first.ID); err != nil {
+				t.Fatal(err)
+			}
+			var begun bool
+			done := make(chan error, 2)
+			resync := func() { done <- s.ResyncSystem("target", nil) }
+			begin := func() {
+				ok, err := other.BeginSyncDelivery(first, time.Minute)
+				begun = ok
+				done <- err
+			}
+			steps := []func(){resync, begin}
+			if !resyncFirst {
+				steps = []func(){begin, resync}
+			}
+			for _, step := range steps {
+				go step()
+				for deadline := time.Now().Add(4 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+					next := 0
+					if err := s.atomicDB().QueryRow(`SELECT COALESCE(MIN(pid),0) FROM pg_stat_activity WHERE ?=ANY(pg_blocking_pids(pid))`, pid).Scan(&next); err != nil {
+						t.Fatal(err)
+					}
+					if next != 0 {
+						pid = next
+						break
+					}
+					if len(done) > 0 || time.Now().After(deadline) {
+						t.Fatal("the two did not take turns")
+					}
+				}
+			}
+			if err := block.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			for range steps {
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if begun == resyncFirst {
+				t.Fatalf("attempt started: %v", begun)
+			}
+			sent := 0
+			if begun {
+				if err := other.FinishSyncDelivery(first, "delivered", "", 1, nil); err != nil {
+					t.Fatal(err)
+				}
+				sent++
+			}
+			for range 3 {
+				for _, ev := range deliverAll(t, s) {
+					if ev.EventType == "user.mfa_reset" {
+						sent++
+					}
+				}
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); sent != 1 || n != 0 {
+				t.Fatalf("the reset went out %d times, %d updates left", sent, n)
+			}
+		})
+	}
+}
+
+// An outcome that finds no event is an error: the attempt stays for an operator.
+func TestFinishFailsWithoutItsEvent(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"delivered", "pending", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := provisioningFixture(t, s, "target")
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			events, err := s.ClaimDueSyncEvents(50, time.Minute)
+			if err != nil || len(events) != 1 {
+				t.Fatal(events, err)
+			}
+			if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			mustExec(t, s, `UPDATE account_sync_events SET id='renewed'`)
+			if err := s.FinishSyncDelivery(events[0], status, "", 1, nil); err == nil {
+				t.Fatal("an outcome without its event succeeded")
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM sync_delivery_attempts a JOIN paired_systems p ON p.id=a.system_id WHERE a.token=? AND p.last_synced_at IS NULL`, events[0].ClaimToken); n != 1 {
+				t.Fatal("the attempt was released")
+			}
+		})
 	}
 }
 
