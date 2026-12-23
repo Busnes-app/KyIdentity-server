@@ -179,7 +179,7 @@ nobody needs the rest of this section.
 Startup does not always stop an older replica from coming back: a build that has schema version
 63 but not 62 (63 came out first) still starts on the new schema. So check that none is left.
 The same goes for a rollback: stop every replica on this release first, and run *Resync
-Directory* for each connector afterwards.
+directory* for each connector afterwards.
 
 ### If you roll the replicas anyway
 

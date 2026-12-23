@@ -232,6 +232,10 @@ A sign-out, a disabled or removed account, one person losing the app, a reset an
 organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
 schema version 62.
 
+- When an app with a suite connector is turned off, its `org_not_active` logout waits up to
+  10 seconds until the app has confirmed the person's account update, so normally the update is
+  there first. If the app confirms none in that time (it was unreachable, its connector is on
+  hold, or many people are concerned), the logout goes alone. Every other logout goes at once.
 - An app that doesn't know the claim or its value ends the session, as before.
 - An app that keeps a session because of `org_not_active` refuses its requests with
   `403 org_not_active` while the organisation isn't active (`GET /api/suite/orgs`) or the

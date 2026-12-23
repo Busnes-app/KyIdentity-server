@@ -112,6 +112,8 @@ targets don't get it.
   `org_not_active` (the person is back, the app is still off), what was revoked stays revoked;
   the person signs in again once the app is on.
 - `active: true` lifts either one.
+- The update normally arrives before the logout with the same `ky_reason`, which waits for it up
+  to 10 seconds ([Back-channel logout](INTEGRATIONS.md)).
 - `user.deleted` and `user.erased` carry no `ky_reason`: they always end access.
 - A suspended organisation, or one whose deletion is scheduled, sends no update per person.
   Read its status from `GET /api/suite/orgs`.

@@ -32,6 +32,17 @@ const logoutClientOnSQL = `client_id IN (SELECT id FROM oauth_clients WHERE enab
 // device or token from before the logout lasts longer: the longest is a 90-day token.
 const logoutWaitLimit = 90 * 24 * time.Hour
 
+// logoutUpdateWait is how long a logout with LogoutOrgNotActive lets the account update of the
+// same person at the same app go first, so that an app that keeps logins for that reason knows
+// it already. Without a delivered update by then, the logout goes alone.
+const logoutUpdateWait = 10 * time.Second
+
+// logoutWaitsSQL holds for such a delivery while the app has not confirmed that update.
+// Argument: the latest creation time that waits no more. Every other logout goes at once.
+const logoutWaitsSQL = `(reason='` + LogoutOrgNotActive + `' AND created_at>? AND EXISTS(SELECT 1 FROM app_registry r
+ JOIN sync_resource_state st ON st.system_id=r.system_id AND st.resource_id=logout_deliveries.user_id
+ WHERE r.client_id=logout_deliveries.client_id AND st.kind='user' AND NOT st.active AND st.offboarded_at IS NULL))`
+
 // LogoutOrgNotActive is the reason of a logout whose only cause is the organisation: it is
 // suspended, its deletion is scheduled, or the app is turned off for it or for everyone. An
 // inactive account update carries it too (inactiveReasonTx). The person did nothing
@@ -136,13 +147,15 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 // still claimable, whatever serialises the writers. Claims take turns on logoutScope, so
 // two replicas never lease two rows of one client; queueing and retries run beside them.
 // Nothing is sent to a client that is off or has no receiver: its rows wait, spending no
-// attempt, for logoutWaitLimit.
+// attempt, for logoutWaitLimit. One that waits for its account update (logoutWaitsSQL) is passed
+// over, so the client's other logouts go meanwhile.
 func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDelivery, error) {
 	s := p.s
 	now := time.Now().UTC()
+	waited := now.Add(-logoutUpdateWait)
 	// Expired leases count as work even with no claimable deliveries: the final attempt must settle.
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='queued'
- AND ((lease_until<=? AND attempts>=?) OR (COALESCE(lease_until,next_attempt_at)<=? AND `+logoutClientOnSQL+`)))`, now, logoutDeliveryAttempts, now); err != nil || !ready {
+ AND ((lease_until<=? AND attempts>=?) OR (COALESCE(lease_until,next_attempt_at)<=? AND `+logoutClientOnSQL+` AND NOT `+logoutWaitsSQL+`)))`, now, logoutDeliveryAttempts, now, waited); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(logoutScope, nil)
@@ -157,10 +170,10 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	token := uuid.NewString()
 	res, err := tx.Exec(`UPDATE logout_deliveries SET claim_token=?, lease_until=?, attempts=attempts+1, updated_at=?
  WHERE id=(SELECT id FROM logout_deliveries WHERE status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
-   AND `+logoutClientOnSQL+` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?) ORDER BY created_at LIMIT 1)
+   AND `+logoutClientOnSQL+` AND NOT `+logoutWaitsSQL+` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?) ORDER BY created_at LIMIT 1)
  AND status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
- AND `+logoutClientOnSQL+` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`,
-		token, now.Add(lease), now, now, now, logoutDeliveryAttempts, now, now, now, logoutDeliveryAttempts, now)
+ AND `+logoutClientOnSQL+` AND NOT `+logoutWaitsSQL+` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`,
+		token, now.Add(lease), now, now, now, logoutDeliveryAttempts, waited, now, now, now, logoutDeliveryAttempts, waited, now)
 	if err != nil {
 		return nil, err
 	}
