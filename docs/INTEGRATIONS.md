@@ -245,6 +245,8 @@ schema version 62.
   token is sent again.
 - If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
   when the first token was acknowledged. End the session then.
+- After a restore of KyIdentity the same `sid` is sent again with `sign_in_again`. End the kept
+  session as expired then.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

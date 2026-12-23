@@ -506,6 +506,96 @@ func TestLogoutReasonOfARestore(t *testing.T) {
 	}
 }
 
+// An app may have kept a login it was told of because of the organisation. A restore ends that
+// one too, or it would go on when the organisation is active again. Doing it twice changes nothing.
+func TestRestoreEndsTheLoginsAnAppKept(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]func(f *reasonFixture){
+		"waiting":   func(f *reasonFixture) {},
+		"delivered": func(f *reasonFixture) { f.deliver() },
+		"given up": func(f *reasonFixture) {
+			tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='failed',attempts=5,last_error='x'`)
+		},
+		"in flight": func(f *reasonFixture) {
+			for range 2 { // one for each app
+				d, err := f.s.Platform().ClaimLogoutDelivery(time.Hour)
+				f.ok(err)
+				if d == nil {
+					t.Fatal("nothing to claim")
+				}
+			}
+		},
+		"queued twice": func(f *reasonFixture) {
+			tenancyExec(t, f.s, `INSERT INTO logout_deliveries (org_id,id,client_id,user_id,sid,reason,session_id,status,attempts,next_attempt_at,created_at,updated_at)
+ SELECT org_id,'z'||id,client_id,user_id,sid,reason,session_id,status,attempts,next_attempt_at,created_at,updated_at FROM logout_deliveries`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.suspend()
+			before(f)
+			f.resume()
+			again := f.signIn(f.member.ID) // a login that is still there
+			report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			if report.LogoutsQueued != 4 {
+				t.Fatalf("%d logouts queued, want 2 logins at 2 apps", report.LogoutsQueued)
+			}
+			for pass := range 2 {
+				for _, app := range []string{"app", "other"} {
+					f.want(app, "queued:"+LogoutSignInAgain, "queued:"+LogoutSignInAgain)
+				}
+				if n := countDeliveries(t, f.s, `attempts=0 AND last_error='' AND claim_token='' AND lease_until IS NULL`); n != 4 {
+					t.Fatalf("pass %d: %d of 4 start afresh", pass, n)
+				}
+				if n := count(t, f.s, `SELECT COUNT(DISTINCT client_id||sid) FROM logout_deliveries`); n != 4 {
+					t.Fatalf("pass %d: %d different logouts", pass, n)
+				}
+				if n := countDeliveries(t, f.s, `session_id='`+again+`'`); n != 2 {
+					t.Fatalf("pass %d: %d logouts of the login that was still there", pass, n)
+				}
+				report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+				f.ok(err)
+				if report.LogoutsQueued != 0 {
+					t.Fatalf("a repeat queued %d logouts more", report.LogoutsQueued)
+				}
+			}
+			if told := f.deliver(); told["app"] != LogoutSignInAgain || told["other"] != LogoutSignInAgain {
+				t.Fatalf("told %q", told)
+			}
+			_, err = f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			f.want("app", "delivered:"+LogoutSignInAgain, "delivered:"+LogoutSignInAgain)
+		})
+	}
+}
+
+// A logout for good stays one: a restore neither repeats it nor gives it a reason.
+func TestRestoreKeepsALogoutForGood(t *testing.T) {
+	t.Parallel()
+	for name, told := range map[string]bool{"waiting": false, "delivered": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.suspend()
+			f.disable()
+			state := "queued:"
+			if told {
+				f.deliver()
+				state = "delivered:"
+			}
+			report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			f.want("app", state)
+			f.want("other", state)
+			if report.LogoutsQueued != 0 {
+				t.Fatalf("%d logouts queued", report.LogoutsQueued)
+			}
+		})
+	}
+}
+
 // Rows kept because of a reason hold opaque IDs only, and go with an erased person: told once
 // more without the reason, they are pruned after a week like any other.
 func TestLogoutReasonRowsGoWithAnErasedPerson(t *testing.T) {
@@ -630,5 +720,78 @@ func lendLogoutReason(t *testing.T, s *Store) (takeBack func()) {
 		for _, c := range logoutReasonColumns {
 			tenancyExec(t, s, `ALTER TABLE `+c[0]+` DROP COLUMN `+c[1])
 		}
+	}
+}
+
+// While all that is due belongs to an app with a delivery under way, a poll doesn't touch the
+// write lock: idle workers would keep the one that records the outcome waiting.
+func TestNothingClaimableTakesNoWriteLock(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	second := f.signIn(f.member.ID)
+	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+	f.ok(f.o.RevokeSession(f.member.ID, f.session, nil))
+	f.ok(f.o.RevokeSession(f.member.ID, second, nil))
+	claim := func() (*LogoutDelivery, error) { return f.s.Platform().ClaimLogoutDelivery(time.Minute) }
+	first, err := claim()
+	f.ok(err)
+	if first == nil {
+		t.Fatal("nothing to claim")
+	}
+	tx, err := f.s.db.BeginTx(logoutScope, nil)
+	f.ok(err)
+	defer tx.Rollback()
+	done := make(chan error, 1)
+	go func() {
+		d, err := claim()
+		if err == nil && d != nil {
+			err = errors.New("claimed a second delivery of the app")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		f.ok(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the poll waits for the write lock")
+	}
+	f.ok(tx.Rollback())
+	f.ok(f.s.Platform().FinishLogoutDelivery(first, nil))
+	if next, err := claim(); err != nil || next == nil || next.ID == first.ID {
+		t.Fatalf("after the first, the second is due: %+v, %v", next, err)
+	}
+}
+
+// A lease that ran out is work again for the look before the write lock, also when nothing else
+// is due: the delivery is claimed again, and after its last attempt it fails, app on or off.
+func TestExpiredLeaseIsFoundWithoutTheWriteLock(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+	f.ok(f.o.RevokeSession(f.member.ID, f.session, nil))
+	claim := func() *LogoutDelivery {
+		d, err := f.s.Platform().ClaimLogoutDelivery(time.Minute)
+		f.ok(err)
+		return d
+	}
+	for attempt := 1; attempt <= logoutDeliveryAttempts; attempt++ {
+		if d := claim(); d == nil || d.Attempts != attempt {
+			t.Fatalf("attempt %d: %+v", attempt, d)
+		}
+		if d := claim(); d != nil {
+			t.Fatalf("claimed again while attempt %d is under way: %+v", attempt, d)
+		}
+		_, err := f.s.db.Exec(`UPDATE logout_deliveries SET lease_until=?`, time.Now().UTC().Add(-time.Second))
+		f.ok(err)
+	}
+	// The last one settles also while its app is off, when nothing can be claimed for it.
+	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE`)
+	if d := claim(); d != nil {
+		t.Fatalf("claimed after the last attempt: %+v", d)
+	}
+	var status string
+	f.ok(f.s.db.QueryRow(`SELECT status FROM logout_deliveries`).Scan(&status))
+	if status != "failed" {
+		t.Fatalf("a delivery whose last lease ran out is %q, want failed", status)
 	}
 }

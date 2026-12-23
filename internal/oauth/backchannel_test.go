@@ -261,12 +261,22 @@ func TestATarpittedReceiverDoesNotBlockOtherApps(t *testing.T) {
 	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
+	u := testUser(t, db)
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
-	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	// Whether an attempt at the slow app had ended when the fast one was told. The order counts,
+	// not the speed: a blocked queue gets to the fast app only after such an attempt.
+	afterSlow := make(chan bool, 1)
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
+		ended := err != nil || len(rows) != 3
+		for _, d := range rows {
+			ended = ended || d.ClientID == "slow" && d.LastError != ""
+		}
+		afterSlow <- ended
+	}))
 	defer fast.Close()
 
-	u := testUser(t, db)
 	for _, c := range []struct{ id, url string }{{"slow", slow.URL}, {"fast", fast.URL}} {
 		client := testClient(t, db, c.id, "public", []string{"https://app/cb"}, []string{"openid"})
 		client.BackchannelLogoutURI = c.url + "/backchannel"
@@ -296,7 +306,7 @@ func TestATarpittedReceiverDoesNotBlockOtherApps(t *testing.T) {
 		defer close(stopped)
 		e.StartLogoutWorker(ctx)
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		rows, _ := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
 		fastDone := false
@@ -310,6 +320,9 @@ func TestATarpittedReceiverDoesNotBlockOtherApps(t *testing.T) {
 			t.Fatalf("fast app not told while slow app tarpits: %+v", rows)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if <-afterSlow {
+		t.Error("the fast app was told only after an attempt at the slow one had ended")
 	}
 	cancel()
 	close(release)

@@ -67,7 +67,8 @@ type RestoreReport struct {
 	// ADEntriesDiscarded counts sealed directory-queue entries discarded; none may reach AD.
 	ADEntriesDiscarded int
 	// LogoutsQueued counts back-channel logouts newly queued for the logins this
-	// restore ended. Logouts already owed are kept, not counted again.
+	// restore ended, those an app may have kept (LogoutOrgNotActive) included. Other
+	// logouts already owed are kept, not counted again.
 	LogoutsQueued int
 	// HeldConnectors counts connectors whose outbound provisioning is now held, and
 	// Connectors names them: their stored credentials are in the capsule and the
@@ -75,6 +76,24 @@ type RestoreReport struct {
 	HeldConnectors int
 	Connectors     []string
 	HeldOrgs       int `json:",omitempty"`
+}
+
+// endKeptLoginsTx tells every app to end the logins it was told, or is still owed, to end for
+// the organisation's sake (LogoutOrgNotActive), and returns how many. It may have kept them, and
+// their sid mapping is gone, so nothing else would: they would go on once the organisation is
+// active, when everybody else has to sign in again. Each attempt signs a new token, so a
+// receiver takes a second one for the same row. There is one per client and login.
+func endKeptLoginsTx(tx *sql.Tx, now time.Time) (int64, error) {
+	if _, err := tx.Exec(`DELETE FROM logout_deliveries WHERE reason='` + LogoutOrgNotActive + `' AND EXISTS(SELECT 1 FROM logout_deliveries o
+ WHERE o.client_id=logout_deliveries.client_id AND o.sid=logout_deliveries.sid AND (o.reason<>'` + LogoutOrgNotActive + `' OR o.id<logout_deliveries.id))`); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`UPDATE logout_deliveries SET reason='`+LogoutSignInAgain+`', status='queued', attempts=0, last_error='', claim_token='', lease_until=NULL, next_attempt_at=?, updated_at=?
+ WHERE reason='`+LogoutOrgNotActive+`'`, now, now)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *Store) migrateRestoreHold() error {
@@ -126,6 +145,10 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		// sessions, so this cannot be done afterwards. A logout only ever removes
 		// access, so re-announcing one is safe; a login already announced is not
 		// queued twice.
+		paused, err := endKeptLoginsTx(tx, now)
+		if err != nil {
+			return err
+		}
 		res, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, reason, session_id, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, '`+LogoutSignInAgain+`', cs.session_id, 'queued', 0, ?, ?, ?
  FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
@@ -138,7 +161,7 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		if err != nil {
 			return err
 		}
-		report.LogoutsQueued = int(queued)
+		report.LogoutsQueued = int(paused + queued)
 		// A delivery that was in flight when the snapshot was taken is owed by a process
 		// that no longer exists: release the lease and let it go out again.
 		if _, err := tx.Exec(`UPDATE logout_deliveries SET claim_token='', lease_until=NULL, attempts=0, next_attempt_at=?, updated_at=? WHERE status='queued'`, now, now); err != nil {
