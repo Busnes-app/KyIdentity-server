@@ -322,6 +322,7 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 	if _, err := s.db.Exec(userAuthorityTableSQL); err != nil {
 		t.Fatal(err)
 	}
+	takeBack := lendLogoutReason(t, s)
 	u := createTestUser(t, s)
 	if _, err := s.db.Exec(`UPDATE users SET email='Mixed+Tag@Example.TEST' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)
@@ -351,6 +352,7 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	takeBack()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
