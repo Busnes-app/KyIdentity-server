@@ -312,8 +312,14 @@ func TestTaggedAddressIsInUseWithItsMailbox(t *testing.T) {
 	if err := signIn("away-kid", "name@gmail.com"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.Platform().EmailAvailable("name+tag@gmail.com"); !ok || err != nil {
-		t.Errorf("outside address with a tag: available %v %v", ok, err)
+	if err := signIn("home-holder", "a-b@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	// Nor does another domain or a similar name count.
+	for _, address := range []string{"name+tag@gmail.com", "name@example.com", "a_b@example.com"} {
+		if ok, err := s.Platform().EmailAvailable(address); !ok || err != nil {
+			t.Errorf("%s: available %v %v", address, ok, err)
+		}
 	}
 	if err := s.inTx(func(tx *sql.Tx) error {
 		_, err := s.addPendingMemberTx(tx, "home", "name+tag@gmail.com", "N", "", time.Now().UTC())
@@ -327,22 +333,32 @@ func TestTaggedAddressIsInUseWithItsMailbox(t *testing.T) {
 	}
 }
 
-// Of a mailbox and a tagged sign-in email for it, claimed at once by two orgs, one wins.
-func TestMailboxAndTaggedClaimRace(t *testing.T) {
+// A tagged sign-in email waits for an uncommitted claim of its mailbox and is refused.
+func TestTaggedClaimWaitsForItsMailbox(t *testing.T) {
 	t.Parallel()
 	s := retiredFixture(t)
-	for i := range 12 {
-		mailbox, tagged := fmt.Sprintf("both%d@example.com", i), fmt.Sprintf("both%d+t@example.com", i)
-		var wg sync.WaitGroup
-		var mail, login error
-		wg.Go(func() { _, _, mail = s.Org(OrgID{"away"}).SetMailboxAddress("away-kid", mailbox, true, nil) })
-		wg.Go(func() {
-			login = s.Org(OrgID{"home"}).CreateUserWithSyncEvents(&User{ID: uuid.NewString(), Username: fmt.Sprint("both", i), DisplayName: "B", Email: tagged, Role: "user", Status: "active"}, nil)
-		})
-		wg.Wait()
-		if !(mail == nil && errors.Is(login, ErrEmailInUse) || login == nil && errors.Is(mail, ErrMailboxAddressTaken)) {
-			t.Fatalf("round %d: mailbox claim %v, sign-in claim %v", i, mail, login)
-		}
+	tx, err := s.Org(OrgID{"away"}).beginCustomerWrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, _, err := s.setMailboxAddressTx(tx, "away", "away-kid", "both@example.com", true, nil, nameAdmission{target: "away-kid"}); err != nil {
+		t.Fatal(err)
+	}
+	claimed := make(chan error, 1)
+	go func() {
+		claimed <- s.Org(OrgID{"home"}).CreateUserWithSyncEvents(&User{ID: uuid.NewString(), Username: "claimer", DisplayName: "C", Email: "both+t@example.com", Role: "user", Status: "active"}, nil)
+	}()
+	select {
+	case err := <-claimed:
+		t.Fatalf("the claim did not wait: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-claimed; !errors.Is(err, ErrEmailInUse) {
+		t.Fatalf("claim after the mailbox was given out: %v", err)
 	}
 }
 
