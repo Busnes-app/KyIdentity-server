@@ -561,6 +561,7 @@ func TestLogoutReasonWithdrawnWhileTheAppIsOff(t *testing.T) {
 					t.Fatalf("told %q", told)
 				}
 				f.want("app", "delivered:")
+				tenancyExec(t, f.s, `UPDATE oauth_clients SET `+off+` WHERE id='app'`)
 				if f.appLogout().Waiting {
 					t.Fatal("a delivered logout waits")
 				}
