@@ -186,6 +186,17 @@ A confirmation also opens that phone's encrypted sends (`/api/mail/send-pgp`). E
 
 **No key on the account yet.** The OpenPGP bridge in Mail for Apple cannot create the v4 and v6 keys. The first version says "Finish setting up Krotri Mail in your browser" with a link that opens in Safari. It never uploads or replaces a key. Creating keys on the iPhone is a separate change (owner decision 1).
 
+**Built differently (Mail for Apple, 23 Dec 2026).** Where this differs from the text above, this is what the app does:
+
+- Cached mail is always deleted before the pairing, not only when the marker could not be written.
+- Unpair and account change share one kind of owed erase.
+- There is no sign-in journal. The new phone's removal record means "started", the unpair marker means "saving", and the old phone's record means "saved". So if the app dies while it saves a **repeat** sign-in, the phone comes back signed out, with cached mail and the key gone and the contacts kept. The table above kept the old key. **Waits for the owner's answer.**
+- Enrollment by QR code is kept apart from a sign-in in the vault: it refuses to write over sign-in keys, and stops when a key is erased meanwhile.
+- A key that is kept is stored again, because the proof names the phone.
+- A network failure while checking a kept key ends the attempt and leaves the old sign-in as it was.
+- The sheet has a window of its own, so the app's window stays free to show the lock screen.
+- The app sends the proof right after signing in.
+
 ## 5. Server changes
 
 ### KyPost-Server
