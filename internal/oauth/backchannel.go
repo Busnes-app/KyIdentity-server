@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/netguard"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
 
@@ -86,14 +87,20 @@ func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid,
 	req.Header.Set("Cache-Control", "no-store")
 	resp, err := netguard.Client(10 * time.Second).Do(req)
 	if err != nil {
-		return fmt.Errorf("delivery failed: %w", err)
+		return &store.LogoutBusy{Err: fmt.Errorf("delivery failed: %w", err)}
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	return errors.New("receiver answered " + resp.Status)
+	refused := errors.New("receiver answered " + resp.Status)
+	switch resp.StatusCode {
+	// 502 and 504 are a proxy's word for an app it can't reach.
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
+		return &store.LogoutBusy{Err: refused, RetryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After"))}
+	}
+	return refused
 }
 
 // logoutWorkers bounds concurrent deliveries. Claims are exclusive per client, so a

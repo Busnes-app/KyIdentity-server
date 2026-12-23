@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -196,7 +197,7 @@ func TestBackchannelDeliveryRetriesServerErrorsWithAFreshToken(t *testing.T) {
 	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
-	rcv := &receiver{status: http.StatusServiceUnavailable}
+	rcv := &receiver{status: http.StatusInternalServerError}
 	srv := httptest.NewServer(rcv.handler(t))
 	defer srv.Close()
 	u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
@@ -207,7 +208,7 @@ func TestBackchannelDeliveryRetriesServerErrorsWithAFreshToken(t *testing.T) {
 	first := rcv.last.Load().(interface{ Get(string) string }).Get("logout_token")
 	rows, _ := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
 	if rows[0].Status != "queued" || rows[0].Attempts != 1 || rows[0].LastError == "" {
-		t.Fatalf("after 503: %+v", rows[0])
+		t.Fatalf("after 500: %+v", rows[0])
 	}
 	if _, err := db.DefaultOrg().RetryLogoutDeliveryNow(u.ID, rows[0].ID, nil); err != nil {
 		t.Fatal(err)
@@ -315,4 +316,51 @@ func TestATarpittedReceiverDoesNotBlockOtherApps(t *testing.T) {
 	close(release)
 	<-stopped
 	slow.Close()
+}
+
+// An app that is busy or can't be reached costs a delivery none of its attempts.
+func TestBackchannelDeliveryToABusyAppCostsNoAttempt(t *testing.T) {
+	netguard.AllowPrivate, netguard.AllowLoopback = true, true
+	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
+	for _, tc := range []struct {
+		status, attempts int // 0: nothing listens
+		retryAfter       string
+		wait             time.Duration
+	}{
+		{0, 0, "", time.Minute},
+		{http.StatusTooManyRequests, 0, "", time.Minute},
+		{http.StatusTooManyRequests, 0, "600", 10 * time.Minute},
+		{http.StatusServiceUnavailable, 0, "junk", time.Minute},
+		{http.StatusBadGateway, 0, "", time.Minute},
+		{http.StatusGatewayTimeout, 0, "", time.Minute},
+		{http.StatusInternalServerError, 1, "600", time.Minute},
+		{http.StatusNotFound, 1, "", time.Minute},
+		{http.StatusTooEarly, 1, "", time.Minute},
+	} {
+		t.Run(strconv.Itoa(tc.status)+" "+tc.retryAfter, func(t *testing.T) {
+			e, db, cleanup := setupTestOAuthEngine(t)
+			defer cleanup()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", tc.retryAfter)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			if tc.status == 0 {
+				srv.Close()
+			}
+			u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
+			before := time.Now()
+			if did, err := e.DeliverPendingLogout(context.Background()); err != nil || !did {
+				t.Fatal(did, err)
+			}
+			rows, err := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err)
+			}
+			d := rows[0]
+			if wait := d.NextAttemptAt.Sub(before); d.Status != "queued" || d.Attempts != tc.attempts || d.LastError == "" || wait < tc.wait-time.Second || wait > tc.wait+10*time.Second {
+				t.Fatalf("%+v, next in %s", d, wait)
+			}
+		})
+	}
 }

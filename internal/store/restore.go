@@ -141,7 +141,7 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		report.LogoutsQueued = int(queued)
 		// A delivery that was in flight when the snapshot was taken is owed by a process
 		// that no longer exists: release the lease and let it go out again.
-		if _, err := tx.Exec(`UPDATE logout_deliveries SET claim_token='', lease_until=NULL, attempts=0, next_attempt_at=?, updated_at=? WHERE status='queued'`, now, now); err != nil {
+		if _, err := tx.Exec(`UPDATE logout_deliveries SET claim_token='', lease_until=NULL, attempts=0, next_attempt_at=?, created_at=?, updated_at=? WHERE status='queued'`, now, now, now); err != nil {
 			return err
 		}
 		// Claims the capsule's server held are not this server's: every capsule is taken

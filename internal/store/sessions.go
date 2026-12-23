@@ -190,7 +190,7 @@ func revokeSessionsForTx(tx *sql.Tx, pipeline bool, reason string, now time.Time
 	}
 	statements := sessionGrantStatements(theirs, now, args)
 	if reason == personLogout {
-		statements = append(statements, sqlStatement{dropLogoutReasonSQL(theirs), append([]any{now, now}, args...)})
+		statements = append(statements, sqlStatement{dropLogoutReasonSQL(theirs), append([]any{now, now, now}, args...)})
 	}
 	if err := execStatements(tx, pipeline, statements); err != nil {
 		return 0, err
