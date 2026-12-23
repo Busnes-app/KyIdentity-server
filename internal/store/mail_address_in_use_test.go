@@ -39,6 +39,13 @@ func TestMailboxAddressStaysWhileMailHasIt(t *testing.T) {
 			if err := set("first@example.com"); err != nil {
 				t.Fatalf("first address: %v", err)
 			}
+			// Another person's earlier change offers this one nothing.
+			other := testOrgUser(t, org, "user").ID
+			for _, address := range []string{"theirs@example.com", "now@example.com"} {
+				if _, _, err := org.SetMailboxAddress(other, address, true, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			giveMail(t, s, u, "kypost")
 			if later != "" {
 				tenancyExec(t, s, later)
