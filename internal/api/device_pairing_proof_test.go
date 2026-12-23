@@ -69,9 +69,12 @@ func TestRegisterWithPairingProof(t *testing.T) {
 		t.Fatalf("reply proof %q, want %q", got, want)
 	}
 
-	// Spent: the same proof cannot pair a second device.
+	// Spent: the same code cannot pair a second device.
+	body = registerBody(t, mfa.NativeDeviceRegisterRequest{
+		UserID: user.ID, DeviceName: "p", DeviceIdentifier: "i2", PublicKey: testSPKI(t), PushToken: "fcm",
+	})
 	if rec := postProofRegister(server, body, proofFor(token, testIssuerOrigin, body)); rec.Code != http.StatusBadRequest {
-		t.Fatalf("replayed proof: status %d", rec.Code)
+		t.Fatalf("second device on a spent code: status %d", rec.Code)
 	}
 }
 
