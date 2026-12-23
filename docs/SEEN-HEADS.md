@@ -238,7 +238,9 @@ token KyIdentity signed for KyDrive counts against its account, also when that t
 revoked or the device proof is wrong, and once it is proven against KyDrive as a whole, a much
 higher limit. Every other call counts against its address: one with no token, a forged or
 expired one, or another app's. In front of both, each address has a limit for a flood of calls,
-high enough for one KyDrive server to carry 5,000 people. A refused call gets `429`; nothing
+high enough for one KyDrive server to carry 5,000 people. An address that sent 30 tokens which
+turned out not to be KyDrive's (then one a second) gets `429` for any token KyIdentity has not
+seen valid before, until it stops; calls with tokens that were valid before go on. A refused call gets `429`; nothing
 was stored, so it can be sent again a little later.
 
 **The cancellation reserve.** When KyDrive cancels a write but its evidence append is

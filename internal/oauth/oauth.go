@@ -13,6 +13,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -926,6 +927,14 @@ func (e *Engine) KeyringAccessToken(raw string) (sub, client, jti, org string, v
 	jti, _ = claims["jti"].(string)
 	org, _ = claims["org_id"].(string)
 	return sub, client, jti, org, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
+}
+
+// AccessTokenExpired reports whether a token's own words put its end in the past. Nothing is
+// verified: true is enough to refuse it without a signature check, false says nothing.
+func (e *Engine) AccessTokenExpired(raw string) bool {
+	var claims jwt.RegisteredClaims
+	_, _, err := jwt.NewParser().ParseUnverified(raw, &claims)
+	return err == nil && claims.ExpiresAt != nil && !time.Now().Before(claims.ExpiresAt.Time)
 }
 
 // AccessTokenClient is the audience of a validly signed access token of this issuer,

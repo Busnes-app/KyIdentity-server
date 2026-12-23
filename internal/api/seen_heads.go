@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
@@ -48,6 +50,8 @@ const (
 type seenHeadsHandler struct {
 	s         *Server
 	publisher *hybridsig.PrivateKey
+	verify    func(raw string) (sub, client, jti, org string, valid bool)
+	known     knownTokens
 }
 
 // seenHeadsPublisher derives the receipt key from the server encryption key, as the AD
@@ -62,7 +66,11 @@ func seenHeadsPublisher(encryptionKey []byte) *hybridsig.PrivateKey {
 }
 
 func (s *Server) registerSeenHeads(mux *http.ServeMux) {
-	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey)}
+	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey), verify: s.oauthEngine.KeyringAccessToken}
+	h.routes(mux)
+}
+
+func (h *seenHeadsHandler) routes(mux *http.ServeMux) {
 	read := h.rateLimit("seen_heads_read", 120, 4)
 	write := h.rateLimit("seen_heads_write", 60, 2)
 	handle := func(pattern string, next http.Handler) { mux.Handle(pattern, h.flood(next)) }
@@ -129,8 +137,16 @@ func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(
 			m := h.s.middleware
 			key, limit := m.rateLimitIP(r), seenLimit{burst, refill}
 			if raw, ok := seenBearer(r); ok {
-				if sub, client, _, _, ok := h.s.oauthEngine.KeyringAccessToken(raw); ok && client == seenHeadsClient {
-					key, limit = sub, seenPerson
+				token, valid, checked := h.checkToken(m.rateLimitIP(r), raw)
+				if !checked {
+					rateLimited(w)
+					return
+				}
+				if valid {
+					r = r.WithContext(context.WithValue(r.Context(), seenTokenKey{}, token))
+					if token.client == seenHeadsClient {
+						key, limit = token.sub, seenPerson
+					}
 				}
 			}
 			if !m.allowRateLimit(bucket+":"+key, limit.burst, limit.refill) {
@@ -140,6 +156,75 @@ func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// seenToken is what a validly signed access token says; rateLimit leaves it in the request's
+// context, so each request's token is checked once.
+type seenToken struct{ raw, sub, client, jti, org string }
+
+type seenTokenKey struct{}
+
+// checkToken verifies a bearer token. An address has a budget of checks that did not end in a
+// KyDrive token (authenticateApp's numbers), looked at before the check and spent after a failed
+// one, so KyDrive's own calls never use it up. While it is spent only tokens that passed here
+// before are checked; for any other, checked is false. An expired token is refused unchecked and
+// costs nothing: browsers that wake up send those, and they must not hold up the renewed ones.
+func (h *seenHeadsHandler) checkToken(address, raw string) (token seenToken, valid, checked bool) {
+	if h.s.oauthEngine.AccessTokenExpired(raw) {
+		return seenToken{}, false, true
+	}
+	m, key, hash := h.s.middleware, "seen_heads_token_fail:"+address, sha256.Sum256([]byte(raw))
+	if !h.known.has(hash) && !m.peekLocal(key, appAuthFailBurst, appAuthFailRate) {
+		return seenToken{}, false, false
+	}
+	token.raw = raw
+	token.sub, token.client, token.jti, token.org, valid = h.verify(raw)
+	if valid && token.client == seenHeadsClient {
+		h.known.add(hash)
+		return token, true, true
+	}
+	h.known.drop(hash)
+	m.allowLocal(key, appAuthFailBurst, appAuthFailRate, m.now())
+	return token, valid, true
+}
+
+// knownTokensMax tokens or more are remembered: half an hour of 5,000 people's
+// renewals, twice as long as a token lives.
+const knownTokensMax = 10000
+
+// knownTokens holds the hashes of KyDrive tokens that passed the check in this process, at most
+// twice knownTokensMax. When recent is full it becomes older and what was older is forgotten; a
+// token in use moves back to recent. Being known only admits a token to the check.
+type knownTokens struct {
+	mu            sync.Mutex
+	recent, older map[[sha256.Size]byte]struct{}
+}
+
+func (k *knownTokens) has(hash [sha256.Size]byte) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	_, recent := k.recent[hash]
+	_, older := k.older[hash]
+	return recent || older
+}
+
+func (k *knownTokens) add(hash [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.recent[hash]; ok {
+		return
+	}
+	if k.recent == nil || len(k.recent) >= knownTokensMax {
+		k.recent, k.older = map[[sha256.Size]byte]struct{}{}, k.recent
+	}
+	k.recent[hash] = struct{}{}
+}
+
+func (k *knownTokens) drop(hash [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.recent, hash)
+	delete(k.older, hash)
 }
 
 // allowPerson spends from the account's budget, whatever the address, then from the app's.
@@ -288,16 +373,13 @@ func singleHeader(r *http.Request, name string) (string, bool) {
 func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Request, seenHeadsRequest)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
-		token, ok := seenBearer(r)
+		// rateLimit checked the signature and the purpose.
+		t, ok := r.Context().Value(seenTokenKey{}).(seenToken)
 		if !ok {
 			seenHeadsUnauthorized(w)
 			return
 		}
-		sub, client, jti, org, valid := h.s.oauthEngine.KeyringAccessToken(token)
-		if !valid {
-			seenHeadsUnauthorized(w)
-			return
-		}
+		token, sub, client, jti, org := t.raw, t.sub, t.client, t.jti, t.org
 		if revoked, err := h.s.store.IsTokenRevoked(jti); err != nil || revoked {
 			seenHeadsUnauthorized(w)
 			return

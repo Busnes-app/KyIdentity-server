@@ -831,9 +831,15 @@ func TestSeenHeadsAreLimitedPerPersonAndApp(t *testing.T) {
 	forged, phone := *calm, newSeenHTTP(t, srv, db, "drive-phone")
 	forged.token += "x"
 	notes := newSeenHTTP(t, srv, db, "kynotes")
+	none := *calm
+	none.token = ""
 	for i := range 118 {
-		if code := forged.do(dev, "GET", read, "", nil, other).Code; code != http.StatusUnauthorized {
-			t.Fatalf("forged read %d got %d", i+1, code)
+		c := &none
+		if i < 20 {
+			c = &forged
+		}
+		if code := c.do(nil, "GET", read, "", nil, other).Code; code != http.StatusUnauthorized {
+			t.Fatalf("read %d without a valid token got %d", i+1, code)
 		}
 	}
 	for name, c := range map[string]*seenHTTP{"public": phone, "confidential": notes} {
@@ -888,14 +894,14 @@ func TestSeenHeadsAnotherAppLeavesTheBudget(t *testing.T) {
 	newClient(t, db, "kynotes", []string{"https://notes.example/cb"}, []string{"openid"})
 	u, dev := newUser(t, db, "user"), p256Device(t)
 	drive, notes := seenHTTPFor(t, srv, db, u, "kydrive"), seenHTTPFor(t, srv, db, u, "kynotes")
-	for _, method := range []string{"GET", "PUT"} {
+	for n, method := range []string{"GET", "PUT"} {
 		target := seenHeadsPath
 		if method == "GET" {
 			target += "?log=0&after=0"
 		}
-		// Four addresses, so that none reaches its own limit.
+		// Five addresses for each, so that none reaches its own limits.
 		for i := range 121 {
-			from := func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = fmt.Sprintf("10.42.0.%d:41000", i%4) }
+			from := func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = fmt.Sprintf("10.42.%d.%d:41000", n, i%5) }
 			if code := notes.do(dev, method, target, "", nil, from).Code; code != http.StatusForbidden {
 				t.Fatalf("%s %d with another app's token got %d", method, i+1, code)
 			}
@@ -984,5 +990,101 @@ func TestSeenHeadsRefuseAFloodFirst(t *testing.T) {
 		if code := c.do(dev, "GET", read, "", nil, calm).Code; code != http.StatusOK {
 			t.Fatalf("read %d from another address got %d", i+1, code)
 		}
+	}
+}
+
+// An address may cause only so many checks that end without a KyDrive token. After that an
+// unknown token is refused unchecked, and people whose tokens passed before go on.
+func TestSeenHeadsTokenChecksAreBounded(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	freeze(srv)
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	newClient(t, db, "kynotes", []string{"https://notes.example/cb"}, []string{"openid"})
+	checks, mux := 0, http.NewServeMux()
+	h := &seenHeadsHandler{s: srv, verify: func(raw string) (string, string, string, string, bool) {
+		checks++
+		return srv.oauthEngine.KeyringAccessToken(raw)
+	}}
+	h.routes(mux)
+	srv.httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		mux.ServeHTTP(w, r)
+	})
+	const read = seenHeadsPath + "?log=0&after=0"
+	from := func(ip string) seenOpt {
+		return func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = ip + ":41000" }
+	}
+	office, elsewhere := from("10.42.0.7"), from("10.42.0.8")
+	dev := p256Device(t)
+	get := func(c *seenHTTP, at seenOpt, code, checked int) {
+		t.Helper()
+		checks = 0
+		if got := c.do(dev, "GET", read, "", nil, at).Code; got != code || checks != checked {
+			t.Fatalf("got %d after %d checks, want %d after %d", got, checks, code, checked)
+		}
+	}
+	worker, late, notes := newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kynotes")
+	// KyDrive's own calls never use up the budget, and each costs one check.
+	for range 2 * appAuthFailBurst {
+		get(worker, office, http.StatusOK, 1)
+	}
+	// Nor does an expired token, which is refused without a check.
+	expired := *late
+	var err error
+	expired.token, err = srv.keyManager.SignJWT(map[string]any{"iss": srv.cfg.IssuerURL, "sub": late.sub, "aud": "kydrive",
+		"exp": time.Now().Add(-time.Minute).Unix(), "jti": late.jti, "token_use": "access_token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * appAuthFailBurst {
+		get(&expired, office, http.StatusUnauthorized, 0)
+	}
+	// Forged tokens and another app's share one budget, whatever the token.
+	forged := *late
+	for i := range appAuthFailBurst - 1 {
+		forged.token = late.token[:len(late.token)-6] + fmt.Sprintf("%06d", i)
+		get(&forged, office, http.StatusUnauthorized, 1)
+	}
+	get(notes, office, http.StatusForbidden, 1)
+	forged.token = late.token[:len(late.token)-6] + "999999"
+	for range 50 {
+		get(&forged, office, http.StatusTooManyRequests, 0)
+		get(notes, office, http.StatusTooManyRequests, 0)
+	}
+	// Whoever was working goes on; a token not seen before waits, but only at that address.
+	get(worker, office, http.StatusOK, 1)
+	get(late, office, http.StatusTooManyRequests, 0)
+	get(late, elsewhere, http.StatusOK, 1)
+	get(late, office, http.StatusOK, 1)
+	// A known token that no longer passes loses its place.
+	h.known.add(sha256.Sum256([]byte(forged.token)))
+	get(&forged, office, http.StatusUnauthorized, 1)
+	get(&forged, office, http.StatusTooManyRequests, 0)
+	// The budget comes back.
+	now := srv.middleware.now().Add(2 * time.Second)
+	srv.middleware.now = func() time.Time { return now }
+	fresh := newSeenHTTP(t, srv, db, "kydrive")
+	get(fresh, office, http.StatusOK, 1)
+}
+
+func TestKnownTokensAreBounded(t *testing.T) {
+	t.Parallel()
+	var k knownTokens
+	hash := func(i int) [sha256.Size]byte { return sha256.Sum256([]byte(strconv.Itoa(i))) }
+	for i := range 5 * knownTokensMax {
+		k.add(hash(i))
+		k.add(hash(0))
+		if len(k.recent) > knownTokensMax || len(k.older) > knownTokensMax {
+			t.Fatalf("%d and %d tokens are kept", len(k.recent), len(k.older))
+		}
+	}
+	if !k.has(hash(0)) || !k.has(hash(5*knownTokensMax-1)) || k.has(hash(1)) {
+		t.Fatal("a token in use or a new one was forgotten, or an old one kept")
+	}
+	k.drop(hash(0))
+	if k.has(hash(0)) {
+		t.Fatal("a dropped token is still known")
 	}
 }
