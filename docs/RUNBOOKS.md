@@ -175,13 +175,54 @@ Invitations and reset links sent before the snapshot are dead: reissue them.
 **Stop every replica on an older release, then start the first one on this release** (on
 Kubernetes, scale to zero or use the `Recreate` strategy once). It costs a short outage, and
 [Sign out everywhere](UPGRADES-AND-RECOVERY.md#sign-out-everywhere) needs it too. Update every
-connected app to a release that knows `ky_reason` first. A single server only needs that, and
-nobody needs the rest of this section.
+connected app to a release that knows `ky_reason` first; a single server needs that too.
 
 Startup does not always stop an older replica from coming back: a build that has schema version
-63 but not 62 (63 came out first) still starts on the new schema. So check that none is left.
-The same goes for a rollback: stop every replica on this release first, and run *Resync
-directory* for each connector afterwards.
+67 but not 62 (67 came out first) still starts on the new schema. So check that none is left.
+
+Don't delete an app's client while people's logouts with a reason are kept for it, up to 90
+days: they go with it, also if you make the client again, and the app then isn't told when such
+a person's own access ends. Turn the app off instead. This lists the clients concerned:
+
+```sql
+SELECT client_id, COUNT(*) FROM logout_deliveries WHERE reason <> '' GROUP BY client_id;
+```
+
+### Going back to an older release
+
+This is for a single server too. **The way back closes with the first suspended organisation,
+scheduled deletion, app turned off or restore on this release. From then on, only go forward.**
+
+1. Stop every server on this release, and start none until step 3 or 4.
+2. Ask the database whether anything carries a reason:
+
+   ```sql
+   SELECT
+     (SELECT COUNT(*) FROM logout_deliveries WHERE reason <> '') AS logouts,
+     (SELECT COUNT(*) FROM sync_resource_state WHERE reason = 'org_not_active'
+       AND system_id NOT IN (SELECT id FROM paired_systems
+         WHERE system_type IN ('scim', 'active_directory'))) AS updates;
+   ```
+
+3. **Both are 0:** start the older release, then run *Resync directory* for each connector. While
+   it runs, suspending an organisation or turning an app off ends the logins as revoked again.
+4. **One of them is not 0:** don't start the older release. Start this one again, or a later one
+   that has schema version 62, and repair the problem there.
+
+Deleting these rows doesn't open the way back. The older release doesn't know the reason:
+
+- It sends a waiting logout, and in a resync the account update of everyone whose app is off,
+  without the reason. The app ends the logins as revoked, and a phone app erases its copy of the
+  person's data.
+- It doesn't tell an app again about a login that the app kept. If that person signs out
+  everywhere later, the app keeps the login. That is so for a logout already delivered, and for
+  one whose row was deleted.
+
+A backup from before the upgrade is no way round this for phones: an older release that restores
+it signs everyone out without a reason.
+
+To keep the way back open until you are sure of this release, follow step 2 of the next part for
+that long. An expired plan or an account holder's own *Delete everything* can still close it.
 
 ### If you roll the replicas anyway
 
