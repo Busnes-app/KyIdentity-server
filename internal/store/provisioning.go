@@ -391,18 +391,20 @@ const failedUnfencedSQL = `status='failed' AND NOT EXISTS(SELECT 1 FROM sync_del
 const retryableProvisioningSQL = failedUnfencedSQL + ` AND refused_at IS NULL`
 
 func reconcileOrgProvisioningTx(tx *sql.Tx, now time.Time, org string) error {
-	return reconcileResourcesTx(tx, now, org, nil)
+	return reconcileResourcesTx(tx, now, org, "", nil)
 }
 
-func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []string) error {
+// reconcileResourcesTx limits the work to one org, one connector or some resources; empty or
+// nil is all of them.
+func reconcileResourcesTx(tx *sql.Tx, now time.Time, org, system string, resources []string) error {
 	reconcileRuns.Add(1)
 	scope, args := repairScopeSQL("u.id", resources)
-	gains, err := scanPairs(tx.Query(`SELECT s.id,u.id `+provisioningGainsSQL+` AND (?='' OR u.org_id=?)`+scope+` ORDER BY s.id,u.id`, append([]any{org, org}, args...)...))
+	gains, err := scanPairs(tx.Query(`SELECT s.id,u.id `+provisioningGainsSQL+` AND (?='' OR u.org_id=?) AND (?='' OR s.id=?)`+scope+` ORDER BY s.id,u.id`, append([]any{org, org, system, system}, args...)...))
 	if err != nil {
 		return err
 	}
 	scope, args = repairScopeSQL("st.resource_id", resources)
-	losses, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLossesSQL+` AND (?='' OR st.org_id=?)`+scope+` ORDER BY st.system_id,st.resource_id`, append([]any{org, org}, args...)...))
+	losses, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLossesSQL+` AND (?='' OR st.org_id=?) AND (?='' OR s.id=?)`+scope+` ORDER BY st.system_id,st.resource_id`, append([]any{org, org, system, system}, args...)...))
 	if err != nil {
 		return err
 	}
@@ -434,7 +436,7 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []str
 			return err
 		}
 	}
-	if err := reconcileGroupsTx(tx, now, org, resources); err != nil {
+	if err := reconcileGroupsTx(tx, now, org, system, resources); err != nil {
 		return err
 	}
 	// Exhausted work that still describes current desired state re-enters backoff: desired
@@ -444,11 +446,11 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []str
 	// later disable. Deletion and MFA reset carry no desired state and always retry.
 	current := `(SELECT st.revision FROM sync_resource_state st WHERE st.org_id=account_sync_events.org_id AND st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id)`
 	scope, args = repairScopeSQL("user_id", resources)
-	args = append([]any{org, org}, args...)
-	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND `+failedUnfencedSQL+` AND NOT `+statelessEventSQL+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
+	args = append([]any{org, org, system, system}, args...)
+	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND (?='' OR system_id=?) AND `+failedUnfencedSQL+` AND NOT `+statelessEventSQL+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND `+retryableProvisioningSQL+` AND (`+statelessEventSQL+` OR revision=`+current+`)
+	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND (?='' OR system_id=?) AND `+retryableProvisioningSQL+` AND (`+statelessEventSQL+` OR revision=`+current+`)
  AND EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`+scope, append([]any{now.Add(30 * time.Minute), now}, args...)...)
 	return err
 }
@@ -502,8 +504,8 @@ func groupMembersHashTx(tx *sql.Tx, g desiredGroup) (string, error) {
 
 // Group delivery is limited to generic SCIM connectors that opted in. Turning the flag
 // off leaves remote groups alone; only unassignment or deletion removes one.
-func reconcileGroupsTx(tx *sql.Tx, now time.Time, org string, resources []string) error {
-	desired, err := desiredGroupsForResourcesTx(tx, "", org, resources)
+func reconcileGroupsTx(tx *sql.Tx, now time.Time, org, system string, resources []string) error {
+	desired, err := desiredGroupsForResourcesTx(tx, system, org, resources)
 	if err != nil {
 		return err
 	}
@@ -525,7 +527,7 @@ func reconcileGroupsTx(tx *sql.Tx, now time.Time, org string, resources []string
 		}
 	}
 	scope, args := repairScopeSQL("st.resource_id", resources)
-	lost, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLostGroupsSQL+` AND (?='' OR st.org_id=?)`+scope, append([]any{org, org}, args...)...))
+	lost, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLostGroupsSQL+` AND (?='' OR st.org_id=?) AND (?='' OR s.id=?)`+scope, append([]any{org, org, system, system}, args...)...))
 	if err != nil {
 		return err
 	}

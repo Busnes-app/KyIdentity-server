@@ -123,7 +123,9 @@ the event ID `<nonce>.<part>`, so a part passes neither as version 1 nor as anot
 - **`profile`** of somebody with access: `id`, `externalId`, `userName`, `active`, `roles` (the
   first in alphabetical order is `primary`; an empty list without any) and `emails`, as in an
   update, including the hosted mailbox address. There is no display name. For everybody else,
-  and for `null`, it is version 1's four fields and says only "inactive".
+  and for `null`, it is version 1's four fields and says only "inactive". On a hosted server the
+  profile of everybody with a record, also of an inactive or deleted person, has the `org_id`
+  that their updates have. So a receiver can place somebody who isn't in its own backup.
 
 Version 2 also signs for a **failing** connection, which a restored KyPost usually has. A
 disabled or held one is refused with 409, as in version 1.
@@ -160,8 +162,10 @@ everybody whose update KyPost has not confirmed, with one `state` each:
 statement in which the two differ. Updates of groups and of other connections don't count.
 
 `issuedAt` and the signature's timestamp are the database's time from **before** KyIdentity
-queues what is due and not queued yet, such as an end date that has passed or an app that was
-switched off. It reads and signs after that. So whoever isn't named has every change from
+queues what is due and not queued yet for this connection: access that has ended, an app that
+was switched off, and a group membership that has ended and gave a role at KyPost, also when
+the person keeps access another way. KyIdentity ends such a membership here exactly as its
+worker would within the minute. It reads and signs after that. So whoever isn't named has every change from
 before `issuedAt`. A change during the signing is covered only by the time limit that the
 receiver sets from `issuedAt`: five minutes.
 

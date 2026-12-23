@@ -102,7 +102,12 @@ func (h *AdminHandler) ExportRecoveryEvidence(w http.ResponseWriter, r *http.Req
 	size, err := readRecoveryRequest(w, r, recoveryPartRequestBytes, &req)
 	part, version2 := req.part()
 	if err != nil || !lowerHex32(req.Nonce) || !recoverySubjectsValid(req.Subjects) || !version2 && !req.version1(size) {
-		http.Error(w, `{"error":"invalid_request","error_description":"Use a 64-character lowercase hex challenge and 1–256 unique subject identifiers, or one complete part of version 2 with 1–1000 of them in ascending order"}`, 400)
+		// Whoever doesn't ask for version 2 gets version 1's answer, unchanged.
+		text := `{"error":"invalid_request","error_description":"Use a 64-character lowercase hex challenge and 1–256 unique subject identifiers"}`
+		if req.Version != nil && *req.Version == 2 {
+			text = `{"error":"invalid_request","error_description":"Use a 64-character lowercase hex challenge and one complete part of version 2 with 1–1000 unique subject identifiers in ascending order"}`
+		}
+		http.Error(w, text, 400)
 		return
 	}
 	if !version2 {
@@ -113,7 +118,7 @@ func (h *AdminHandler) ExportRecoveryEvidence(w http.ResponseWriter, r *http.Req
 	}
 	details := map[string]any{"subjectCount": len(req.Subjects), "part": part.Part, "parts": part.Parts}
 	h.exportRecovery(w, r, "admin.recovery_evidence_exported", "recovery.evidence.part", req.Nonce+"."+strconv.Itoa(part.Part), details, func(id string, row *store.AuditEvent, sign recoverySigner) ([]byte, error) {
-		return h.store.ExportRecoveryPart(id, h.issuerURL, req.Nonce, part, req.Subjects, row, sign)
+		return h.store.ExportRecoveryPart(id, h.issuerURL, h.multiTenant, req.Nonce, part, req.Subjects, row, sign)
 	})
 }
 

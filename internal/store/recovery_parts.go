@@ -63,7 +63,7 @@ type RecoveryPartEvidence struct {
 }
 
 // recoveryProfile is the part of an update that the receiver uses here. The display name has
-// no fixed limit, so it is left out.
+// no fixed limit, so it is left out. OrgID is the update's too (UpdateOrgID).
 type recoveryProfile struct {
 	ID         string            `json:"id"`
 	ExternalID string            `json:"externalId"`
@@ -71,6 +71,7 @@ type recoveryProfile struct {
 	Active     bool              `json:"active"`
 	Roles      []scim.MultiValue `json:"roles"`
 	Emails     []scim.MultiValue `json:"emails,omitempty"`
+	OrgID      string            `json:"org_id,omitempty"`
 }
 
 // recoverySystemTx returns the KyPost connector a recovery is signed for. Unlike version 1 it
@@ -91,7 +92,7 @@ func recoverySystemTx(tx *sql.Tx, systemID string) (sys *PairedSystem, appID str
 // number for everybody it has a record of, so that the evidence is newer than every update
 // before it and older than every later one. The rules for sign and the output are those of
 // ExportRecoveryEvidence.
-func (s *Store) ExportRecoveryPart(systemID, issuer, nonce string, part RecoveryPart, subjects []string, audit *AuditEvent, sign func(*PairedSystem, []byte, time.Time) error) ([]byte, error) {
+func (s *Store) ExportRecoveryPart(systemID, issuer string, multiTenant bool, nonce string, part RecoveryPart, subjects []string, audit *AuditEvent, sign func(*PairedSystem, []byte, time.Time) error) ([]byte, error) {
 	var payload []byte
 	err := s.auditedTx(audit, func(tx *sql.Tx) error {
 		sys, appID, err := recoverySystemTx(tx, systemID)
@@ -105,7 +106,7 @@ func (s *Store) ExportRecoveryPart(systemID, issuer, nonce string, part Recovery
 		now := clock.Truncate(time.Second)
 		evidence := RecoveryPartEvidence{Version: 2, Issuer: issuer, SystemID: systemID, Nonce: nonce, RecoveryPart: part, IssuedAt: now, ExpiresAt: now.Add(recoveryPartValidity), Subjects: make([]RecoveryPartSubject, 0, len(subjects))}
 		for ids := range slices.Chunk(subjects, recoveryPartBatch) {
-			people, err := recoveryPeopleTx(tx, systemID, appID, ids, clock)
+			people, err := recoveryPeopleTx(tx, sys, appID, multiTenant, ids, clock)
 			if err != nil {
 				return err
 			}
@@ -124,18 +125,35 @@ func (s *Store) ExportRecoveryPart(systemID, issuer, nonce string, part Recovery
 
 // recoveryPeopleTx reserves the numbers of ids and reads what an update would say about them
 // now, in the order of ids.
-func recoveryPeopleTx(tx *sql.Tx, systemID, appID string, ids []string, clock time.Time) ([]RecoveryPartSubject, error) {
+func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant bool, ids []string, clock time.Time) ([]RecoveryPartSubject, error) {
 	in, list := `IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, make([]any, len(ids))
 	for i, id := range ids {
 		list[i] = id
 	}
-	numbers := map[string]int64{}
+	type record struct {
+		number int64
+		org    string
+	}
+	records := map[string]record{}
 	// The rule of prepareSyncDeliveryTx, which numbers the updates.
-	if err := eachPair(tx, `UPDATE sync_resource_state SET delivery_revision=CASE WHEN delivery_revision>=? THEN delivery_revision+1 ELSE ? END WHERE system_id=? AND kind='user' AND resource_id `+in+` RETURNING resource_id,delivery_revision`,
-		append([]any{clock.UnixMilli(), clock.UnixMilli(), systemID}, list...), func(id string, n int64) { numbers[id] = n }); err != nil {
+	rows, err := tx.Query(`UPDATE sync_resource_state SET delivery_revision=CASE WHEN delivery_revision>=? THEN delivery_revision+1 ELSE ? END WHERE system_id=? AND kind='user' AND resource_id `+in+` RETURNING resource_id,delivery_revision,org_id`,
+		append([]any{clock.UnixMilli(), clock.UnixMilli(), sys.ID}, list...)...)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE id `+in, list...)
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var r record
+		if err := rows.Scan(&id, &r.number, &r.org); err != nil {
+			return nil, err
+		}
+		records[id] = r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err = tx.Query(`SELECT `+userColumns+` FROM users WHERE id `+in, list...)
 	if err != nil {
 		return nil, err
 	}
@@ -164,16 +182,25 @@ func recoveryPeopleTx(tx *sql.Tx, systemID, appID string, ids []string, clock ti
 	out := make([]RecoveryPartSubject, 0, len(ids))
 	for _, id := range ids {
 		entry := RecoveryPartSubject{ID: id}
-		n, known := numbers[id]
+		r, known := records[id]
 		if known {
-			entry.Revision = &n
+			entry.Revision = &r.number
 		}
 		u := users[id]
 		entry.Deleted = known && u == nil
-		// Nothing but "inactive" is said about anybody without a record or without access.
-		var profile any = map[string]any{"id": id, "externalId": id, "active": false, "roles": []string{}}
+		// Nothing but "inactive" is said about anybody without access, and of whose org they are
+		// only if there is a record.
+		inactive := map[string]any{"id": id, "externalId": id, "active": false, "roles": []string{}}
+		org := UpdateOrgID(multiTenant, sys.SystemType, r.org)
+		if org != "" {
+			inactive["org_id"] = org
+		}
+		var profile any = inactive
 		if known && allowed[id] && u != nil && u.Status == "active" {
-			p := recoveryProfile{ID: id, ExternalID: id, UserName: u.Username, Active: true, Roles: roles[id], Emails: scimEmails(u)}
+			p := recoveryProfile{ID: id, ExternalID: id, UserName: u.Username, Active: true, Roles: roles[id], Emails: scimEmails(u), OrgID: org}
+			if org == "" {
+				p.Emails = slices.DeleteFunc(p.Emails, func(m scim.MultiValue) bool { return m.Type == MailboxEmailType })
+			}
 			slices.SortFunc(p.Roles, func(a, b scim.MultiValue) int { return strings.Compare(a.Value, b.Value) })
 			if len(p.Roles) == 0 {
 				p.Roles = []scim.MultiValue{}
@@ -232,21 +259,22 @@ type RecoveryRelease struct {
 }
 
 // ExportRecoveryRelease signs whose updates are open right now. The order matters: first the
-// time, then the updates that are due and not queued yet (an end date that passed, an app
-// switched off), then the reading. So whoever isn't named has every change from before
-// IssuedAt, and a change during the signing is at most as old as the statement.
+// time, then the updates that are due and not queued yet (an end date that passed, also that of
+// a membership which gave a role; an app switched off), then the reading. So whoever isn't named
+// has every change from before IssuedAt, and a change during the signing is at most as old as
+// the statement.
 func (s *Store) ExportRecoveryRelease(systemID, issuer, nonce string, audit *AuditEvent, sign func(*PairedSystem, []byte, time.Time) error) ([]byte, error) {
+	clock, err := s.endDueRoles(systemID)
+	if err != nil {
+		return nil, err
+	}
 	var payload []byte
-	err := s.auditedTx(audit, func(tx *sql.Tx) error {
+	err = s.auditedTx(audit, func(tx *sql.Tx) error {
 		sys, _, err := recoverySystemTx(tx, systemID)
 		if err != nil {
 			return err
 		}
-		clock, err := s.databaseClock(tx)
-		if err != nil {
-			return err
-		}
-		if err := reconcileProvisioningTx(tx, clock); err != nil {
+		if err := reconcileResourcesTx(tx, clock, "", systemID, nil); err != nil {
 			return err
 		}
 		release := RecoveryRelease{Version: 2, Issuer: issuer, SystemID: systemID, Nonce: nonce, IssuedAt: clock.Truncate(time.Second), Open: []RecoveryOpen{}}
@@ -268,6 +296,46 @@ func (s *Store) ExportRecoveryRelease(systemID, issuer, nonce string, audit *Aud
 	}
 	return payload, nil
 }
+
+// endDueRoles ends the memberships that are due and gave a role at one connector, and returns
+// the time from before that. Whoever keeps access may still lose a role with them, which a
+// comparison of access alone doesn't show. Each has its own transaction, as in the worker:
+// ending many of them takes seconds, and the statement's transaction must not wait for that.
+func (s *Store) endDueRoles(systemID string) (time.Time, error) {
+	clock, due, err := s.dueRoles(systemID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, m := range due {
+		if err := s.auditedTx(nil, func(tx *sql.Tx) error {
+			_, err := expireMembershipTx(tx, clock, m.a, m.b)
+			return err
+		}); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return clock, nil
+}
+
+func (s *Store) dueRoles(systemID string) (clock time.Time, due []idPair, err error) {
+	tx, err := s.rdb.Begin()
+	if err != nil {
+		return clock, nil, err
+	}
+	defer tx.Rollback()
+	_, appID, err := recoverySystemTx(tx, systemID)
+	if err != nil {
+		return clock, nil, err
+	}
+	if clock, err = s.databaseClock(tx); err != nil {
+		return clock, nil, err
+	}
+	due, err = scanIDPairs(tx.Query(recoveryDueRolesSQL, clock.Unix(), appID))
+	return clock, due, err
+}
+
+const recoveryDueRolesSQL = `SELECT m.group_id,m.user_id FROM group_memberships m WHERE m.expires_at IS NOT NULL AND m.expires_at<=?
+ AND EXISTS(SELECT 1 FROM app_role_group_assignments a JOIN app_roles r ON r.id=a.role_id WHERE r.app_id=? AND a.group_id=m.group_id) ORDER BY m.group_id,m.user_id`
 
 // recoveryOpenSQL lists everybody with an undelivered update or an attempt without a known
 // outcome at one connector. An attempt under way says nothing yet until it is marked uncertain

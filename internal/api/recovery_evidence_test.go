@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/syncauth"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/Busnes-app/kyidentity-server/internal/sync"
 )
@@ -94,8 +95,9 @@ func TestRecoveryEvidenceValidationAndUnavailableAuthority(t *testing.T) {
 	}
 	b, _ := json.Marshal(map[string]any{"nonce": strings.Repeat("a", 64), "subjects": ids})
 	bodies = append(bodies, string(b))
+	const text = `{"error":"invalid_request","error_description":"Use a 64-character lowercase hex challenge and 1–256 unique subject identifiers"}` + "\n"
 	for _, body := range bodies {
-		if res := adminRequest(t, srv, "POST", path, cookie, body); res.Code != 400 || res.Header().Get(syncauth.HeaderSignature) != "" {
+		if res := adminRequest(t, srv, "POST", path, cookie, body); res.Code != 400 || res.Body.String() != text || res.Header().Get(syncauth.HeaderSignature) != "" {
 			t.Fatalf("invalid request: %d %s", res.Code, res.Body.String())
 		}
 	}
@@ -298,5 +300,39 @@ func TestRecoveryPartAndReleaseValidation(t *testing.T) {
 		if res := adminRequest(t, srv, "POST", path, cookie, body); res.Code != 409 || res.Header().Get(syncauth.HeaderSignature) != "" {
 			t.Fatalf("%s without its secret: %d %s", path, res.Code, res.Body.String())
 		}
+	}
+}
+
+// Hosted, the evidence says whose org somebody is in. KyPost may not know: it had no record of
+// them when its backup was made.
+func TestHostedRecoveryPartNamesTheOrg(t *testing.T) {
+	t.Parallel()
+	srv, db, engine, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
+	defer cleanup()
+	sys, _, err := engine.CreateSystem(&sync.CreateSystemRequest{Name: "mail", SystemType: "kypost", CallbackURL: "https://mail.example.test/api/sync/events"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staffOrg, err := store.CreateOrgForTest(db, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := newSession(t, db, newOrgUser(t, db, staffOrg, "admin"), time.Now().UTC().Add(time.Hour))
+	org, err := store.CreateOrgForTest(db, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := newOrgUser(t, db, org, "user")
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision) VALUES(?,?,?,'user',FALSE,1)`, org.String(), sys.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := adminRequest(t, srv, "POST", "/api/admin/systems/"+sys.ID+"/recovery-evidence", cookie, recoveryPartBody(1, 1, 1, user.ID))
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"org_id":"`+org.String()+`"`) {
+		t.Fatalf("%d %s", res.Code, res.Body.String())
 	}
 }

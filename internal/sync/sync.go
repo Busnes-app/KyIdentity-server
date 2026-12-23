@@ -481,9 +481,7 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 			}
 			// The event row's org, from its user when queued; syncauth.Sign covers the body.
 			// The mailbox address goes only there, beside it (tenancy design).
-			if e.multiTenant && sys.SystemType != "scim" && sys.SystemType != adSystemType {
-				scimUser.OrgID = ev.OrgID
-			} else {
+			if scimUser.OrgID = store.UpdateOrgID(e.multiTenant, sys.SystemType, ev.OrgID); scimUser.OrgID == "" {
 				scimUser.Emails = slices.DeleteFunc(scimUser.Emails, func(m SCIMEmail) bool { return m.Type == store.MailboxEmailType })
 			}
 			payloadBytes, merr = json.Marshal(scimUser)

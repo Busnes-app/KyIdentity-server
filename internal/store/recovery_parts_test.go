@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 func unsigned(*PairedSystem, []byte, time.Time) error { return nil }
 
 func exportPart(s *Store, audit *AuditEvent, sign func(*PairedSystem, []byte, time.Time) error, ids ...string) ([]byte, error) {
-	return s.ExportRecoveryPart("mail", "https://identity.test", strings.Repeat("a", 64), RecoveryPart{Part: 2, Parts: 3, SetCount: 2001, SetSHA256: strings.Repeat("b", 64)}, ids, audit, sign)
+	return s.ExportRecoveryPart("mail", "https://identity.test", false, strings.Repeat("a", 64), RecoveryPart{Part: 2, Parts: 3, SetCount: 2001, SetSHA256: strings.Repeat("b", 64)}, ids, audit, sign)
 }
 
 func readPart(t *testing.T, s *Store, ids ...string) RecoveryPartEvidence {
@@ -169,8 +170,10 @@ func TestRecoveryPartWithoutRoles(t *testing.T) {
 	}
 }
 
-// Hosted, the mailbox address goes along as in an update.
-func TestRecoveryPartHasTheMailboxAddress(t *testing.T) {
+// Hosted, the mailbox address and the org go along as in an update, so that the receiver can
+// place somebody it had no record of when its backup was made. Of somebody without a record
+// here nothing is said, and in single-tenant mode neither is there at all.
+func TestRecoveryPartHasTheMailboxAddressAndTheOrg(t *testing.T) {
 	t.Parallel()
 	s, org, u := mailboxFixture(t, "example.com")
 	if _, _, err := org.SetMailboxAddress(u.ID, "alex@example.com", true, nil); err != nil {
@@ -178,11 +181,36 @@ func TestRecoveryPartHasTheMailboxAddress(t *testing.T) {
 	}
 	app := recoveryFixture(t, s)
 	mustExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) SELECT org_id,?,TRUE FROM users WHERE id=? ON CONFLICT DO NOTHING`, app, u.ID)
-	if err := org.SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+	gone := testOrgUser(t, org, "user")
+	for _, id := range []string{u.ID, gone.ID} {
+		if err := org.SetAppAssignment(app, "users", id, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliverAll(t, s)
+	if err := org.DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if p := string(readPart(t, s, u.ID).Subjects[0].Profile); !strings.Contains(p, `{"value":"alex@example.com","type":"mailbox"}`) {
-		t.Fatal(p)
+	ids := []string{u.ID, gone.ID, "zz-unknown"}
+	slices.Sort(ids)
+	for _, hosted := range []bool{true, false} {
+		b, err := s.ExportRecoveryPart("mail", "https://identity.test", hosted, strings.Repeat("a", 64), RecoveryPart{1, 1, 3, strings.Repeat("b", 64)}, ids, nil, unsigned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e RecoveryPartEvidence
+		if err := json.Unmarshal(b, &e); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range e.Subjects {
+			p := string(x.Profile)
+			if want := hosted && x.ID != "zz-unknown"; strings.Contains(p, `"org_id":"`+org.ID().String()+`"`) != want || strings.Contains(p, "org_id") != want {
+				t.Errorf("hosted %v: %s", hosted, p)
+			}
+			if x.ID == u.ID && strings.Contains(p, `{"value":"alex@example.com","type":"mailbox"}`) != hosted {
+				t.Errorf("hosted %v: %s", hosted, p)
+			}
+		}
 	}
 }
 
@@ -459,6 +487,96 @@ func TestRecoveryReleaseQueuesAnAppSwitchedOffForAnOrg(t *testing.T) {
 	}
 	if x := readPart(t, s, u.ID).Subjects[0]; x.Revision == nil || !strings.Contains(string(x.Profile), `"active":false`) {
 		t.Fatalf("%+v", x)
+	}
+}
+
+// Somebody keeps the app through a grant of their own and loses a role with a membership that
+// ends between their evidence and the statement. No access is gained or lost, and the
+// statement names them all the same.
+func TestRecoveryReleaseNamesWhoLosesOnlyARole(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app, o := recoveryFixture(t, s), s.DefaultOrg()
+	u := createTestUser(t, s)
+	if err := o.SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	role, err := s.CreateAppRole(app, "admin", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := provisioningFixture(t, s, "other")
+	otherRole, err := s.CreateAppRole(other, "admin", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, grant := range map[string][2]string{"mail-admins": {app, role.ID}, "other-admins": {other, otherRole.ID}} {
+		if err := o.CreateGroup(&Group{ID: id, Name: id}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.SetAppRoleAssignment(grant[0], grant[1], "groups", id, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.SetGroupMembership(id, u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliverAll(t, s)
+	evidence := readPart(t, s, u.ID).Subjects[0]
+	if !strings.Contains(string(evidence.Profile), `"roles":[{"value":"admin","primary":true}]`) {
+		t.Fatalf("the evidence: %s", evidence.Profile)
+	}
+	if r, _ := readRelease(t, s); r.OpenCount != 0 {
+		t.Fatalf("before: %+v", r)
+	}
+	mustExec(t, s, `UPDATE group_memberships SET expires_at=unixepoch()-1`)
+	// Memberships end before the statement's own transaction, so also when that one fails.
+	if _, err := s.ExportRecoveryRelease("mail", "https://identity.test", strings.Repeat("a", 64), nil, func(*PairedSystem, []byte, time.Time) error { return sql.ErrTxDone }); err != sql.ErrTxDone {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM group_memberships WHERE group_id='mail-admins'`); n != 0 {
+		t.Fatal("the statement's transaction ends the membership")
+	}
+	if r, open := readRelease(t, s); r.OpenCount != 1 || open[u.ID] != "waiting" {
+		t.Fatalf("the role ended: %+v", r)
+	}
+	// What the worker does for an ended membership was done, for this connector's roles only.
+	if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='group.membership_expired' AND target_id='mail-admins'`); n != 1 {
+		t.Fatalf("%d audit entries", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM group_memberships WHERE group_id='other-admins'`); n != 1 {
+		t.Fatal("another app's membership was ended")
+	}
+	events := deliverAll(t, s)
+	if len(events) != 1 || int64(events[0].DeliveryRevision) <= *evidence.Revision || !strings.Contains(events[0].PayloadJSON, `"roles":[]`) {
+		t.Fatalf("the update: %+v", events)
+	}
+	// It is queued once: the next statement is empty, also before the worker's own pass.
+	if r, _ := readRelease(t, s); r.OpenCount != 0 {
+		t.Fatalf("delivered: %+v", r)
+	}
+}
+
+// The statement queues for its own connector. The others keep to the worker, which doesn't
+// hold up everybody's writes for them.
+func TestRecoveryReleaseLeavesOtherConnectorsAlone(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	for _, app := range []string{recoveryFixture(t, s), provisioningFixture(t, s, "other")} {
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliverAll(t, s)
+	mustExec(t, s, `UPDATE users SET ends_at=unixepoch()-1`)
+	if r, open := readRelease(t, s); r.OpenCount != 1 || open[u.ID] != "waiting" {
+		t.Fatalf("%+v", r)
+	}
+	if got := pendingFor(t, s, "other", u.ID); len(got) != 0 {
+		t.Fatal("queued for another connector", got)
 	}
 }
 
