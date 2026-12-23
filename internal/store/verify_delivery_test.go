@@ -253,3 +253,49 @@ func TestHeldNoticeAlertsThenClears(t *testing.T) {
 		t.Fatal("the alert stayed open after the purge")
 	}
 }
+
+// An attempt fenced before midnight and sent after it counts for the new day. With that day
+// full, nothing is sent, the fence is released and no outage is reported for it.
+func TestVerifyAttemptMovesToTheNewUTCDay(t *testing.T) {
+	t.Parallel()
+	for _, room := range []bool{true, false} {
+		t.Run(fmt.Sprint("room ", room), func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			m := queuedVerify(t, s, "late", false)
+			attempt, err := s.BeginVerifyAttempt(m.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			midnight := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+			mustExec(t, s, `UPDATE recovery_sends SET at=?`, midnight-1)
+			queuedVerify(t, s, "today", false)
+			s.SetRecoveryTextLimit(1)
+			if room {
+				s.SetRecoveryTextLimit(2)
+			}
+			today := func() int {
+				return count(t, s, fmt.Sprintf(`SELECT COUNT(*) FROM recovery_sends WHERE at>=%d`, midnight))
+			}
+			err = s.MoveVerifyAttempt(m.ID, attempt)
+			held := count(t, s, `SELECT COUNT(*) FROM recovery_outbox WHERE id='late' AND attempted`)
+			uncertain := count(t, s, `SELECT COUNT(*) FROM recovery_sends WHERE outcome='uncertain'`)
+			if room && (err != nil || today() != 2 || held != 1 || uncertain != 1) {
+				t.Fatalf("moved: %v, today %d, held %d, uncertain %d", err, today(), held, uncertain)
+			}
+			if !room && (!errors.Is(err, ErrRecoveryBudget) || today() != 1 || held != 0 || uncertain != 0) {
+				t.Fatalf("a full day: %v, today %d, held %d, uncertain %d", err, today(), held, uncertain)
+			}
+			// Once the outcome is known, there is nothing left to move.
+			if room {
+				if err := s.FinishVerifyAttempt(m.ID, attempt, "VE1", false); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.MoveVerifyAttempt(m.ID, attempt); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("moved a finished attempt: %v", err)
+				}
+			}
+		})
+	}
+}

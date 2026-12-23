@@ -85,14 +85,17 @@ refused. The same proof may make another attempt only after an explicit refusal 
 placed) or when it is first picked up after UTC midnight, never after an uncertain outcome.
 
 Reservations happen before queueing and before every additional actual attempt. An initial
-reservation crossing a UTC day must reserve in the new day too. Reservations are never
-refunded.
+reservation crossing a UTC day must reserve in the new day too. If midnight passes between that
+check and the send, the reservation moves to the new day, or nothing is sent when that day is
+full. A request already on its way at midnight counts for the day it was reserved. Reservations
+are never refunded.
 
 The daily limit counts texts and calls of one install per UTC day. It is 500 (owner decision,
 23 December 2026) unless `KYIDENTITY_RECOVERY_TEXTS_PER_DAY` sets another number from 1 to
 2,000; above that the server refuses to start. At nine tenths of it (450 of 500) operators
 get the `recovery_outage` alert; once it is spent, no code goes out by text or call until
-midnight UTC, and recovery by email goes on. It isn't shared between databases: with more
+midnight UTC, and recovery by email goes on. The person isn't told that: every answer to a reset
+request is the same and says to use the recovery email or another method if no text arrives. It isn't shared between databases: with more
 than one cell, set each cell's number so that **their sum stays within the total**, since
 each starts at 500 otherwise. All replicas of a cell need the same number.
 

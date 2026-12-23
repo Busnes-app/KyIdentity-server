@@ -90,6 +90,40 @@ func (s *Store) BeginVerifyAttempt(id string) (string, error) {
 	return attempt, err
 }
 
+// MoveVerifyAttempt makes an attempt that is fenced but not sent yet count for the current UTC
+// day, when midnight passed since BeginVerifyAttempt. If that day has no room it releases the
+// fence, since nothing was sent, and returns ErrRecoveryBudget. The limits per number, account
+// and source look back a full day, so the reservation still counts there.
+func (s *Store) MoveVerifyAttempt(message, attempt string) error {
+	full := false
+	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		var sent int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=? AND id<>?`, now.Truncate(recoveryDay).Unix(), attempt).Scan(&sent); err != nil {
+			return err
+		}
+		limit, _ := s.recoveryTextLimit()
+		if full = sent >= limit; full {
+			if _, err := tx.Exec(`UPDATE recovery_sends SET outcome='' WHERE id=? AND outcome='uncertain'`, attempt); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`UPDATE recovery_outbox SET attempted=FALSE,next_at=? WHERE id=? AND attempted AND attempt_id=?`, now.Add(time.Minute).Unix(), message, attempt)
+			return err
+		}
+		res, err := tx.Exec(`UPDATE recovery_sends SET at=? WHERE id=? AND outcome='uncertain'`, now.Unix(), attempt)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, ErrNotFound)
+		}
+		return nil
+	})
+	if err == nil && full {
+		return ErrRecoveryBudget
+	}
+	return err
+}
+
 // FinishVerifyAttempt retains attribution even after proof revocation or a late response.
 func (s *Store) FinishVerifyAttempt(message, attempt, sid string, refused bool) error {
 	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
