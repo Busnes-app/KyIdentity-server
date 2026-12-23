@@ -104,10 +104,11 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	}
 	// The sid mapping and its logout delivery must change in the same transaction.
 	scope, args = repairScopeSQL("cs.user_id", users)
-	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
-	// Nobody can use an app that is off, but that ends no login: the links stay, and whoever
-	// has lost access is told once the app is on again.
-	if err := enqueueLogoutTx(tx, now, logoutAppAccessLost, clientNotOffSQL("cs.client_id")+` AND `+lostSession, args...); err != nil {
+	// Nobody can use an app that is off, but that ends no login. Its mappings and links stay, so
+	// that signing out one browser still finds its login there, and whoever has lost access is
+	// told once the app is on again.
+	lostSession := clientNotOffSQL("cs.client_id") + ` AND ` + lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
+	if err := enqueueLogoutTx(tx, now, logoutAppAccessLost, lostSession, args...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions AS cs WHERE `+lostSession, args...); err != nil {
