@@ -937,6 +937,7 @@ func migrationDoesNotHoldUpSignIns(t *testing.T, version int, tables ...string) 
 	saved, savedTimeout := migrations, pgMigration52LockTimeout
 	t.Cleanup(func() { migrations, pgMigration52LockTimeout = saved, savedTimeout })
 	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= version })
+	before := migrations[len(migrations)-1].version // numbers may have a gap
 	s, err := New(filepath.Join(t.TempDir(), "schema-before.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -986,7 +987,7 @@ func migrationDoesNotHoldUpSignIns(t *testing.T, version int, tables ...string) 
 			t.Fatalf("%s held: %v after %s", held, err, took)
 		}
 		var at int
-		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&at); err != nil || at != version-1 {
+		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&at); err != nil || at != before {
 			t.Fatalf("%s held: schema version %d (%v)", held, at, err)
 		}
 		if held != tables[len(tables)-1] {
