@@ -1,8 +1,11 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +166,136 @@ func TestExportOnlySessions(t *testing.T) {
 	u := createTestUserNamed(t, s, "alice")
 	if sess, err := newSessionFor(s, u.ID); err != nil || exportOnly(t, s, sess) {
 		t.Fatalf("default org: %v", err)
+	}
+}
+
+// An app reads only the orgs whose revision rose, so each change of export brings one.
+func TestExportChangesReachTheFeed(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "kydrive", ClientName: "d", ClientType: "confidential", RedirectURIsJSON: `["https://drive.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p := s.Platform()
+	org, _ := platformOrg(t, s, "feed")
+	erasureOrg(t, s, "asked", map[string]string{"kid": "active"})
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE kind='customer'`)
+	billing := int64(1)
+	write := func(fn func(tx *sql.Tx, now time.Time) (*PlatformOrg, error)) func() error {
+		return func() error { billing++; _, err := lifecycle(s, uuid.NewString(), fn); return err }
+	}
+	suspend := func(reason string) func() error {
+		return write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.SuspendOrg(tx, now, testCaller, org.ID, reason, billing)
+		})
+	}
+	resume := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.ResumeOrg(tx, now, testCaller, org.ID, billing)
+	})
+	schedule := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 30, billing)
+	})
+	dateComes := func() error {
+		tenancyExec(t, s, `UPDATE orgs SET delete_after=1000000000 WHERE id='`+org.ID+`'`)
+		if n, err := p.EndDueExports(); err != nil || n != 1 {
+			return fmt.Errorf("told of %d orgs, want 1: %v", n, err)
+		}
+		return nil
+	}
+	for i, c := range []struct {
+		name   string
+		act    func() error
+		org    string
+		export bool
+	}{
+		{"paused for an open payment", suspend("payment"), org.ID, true},
+		{"paid again", resume, org.ID, false},
+		{"paused once more", suspend("payment"), org.ID, true},
+		{"blocked for abuse", suspend("abuse"), org.ID, false},
+		{"unblocked", resume, org.ID, false},
+		{"deletion scheduled", schedule, org.ID, true},
+		{"deletion cancelled", resume, org.ID, false},
+		{"deletion scheduled again", schedule, org.ID, true},
+		{"the date comes", dateComes, org.ID, false},
+		{"the holder asks for the deletion", func() error { _, err := erase(t, s, "asked", "asked-holder", "totp"); return err }, "asked", true},
+	} {
+		var since int64
+		if err := s.db.QueryRow(`SELECT MAX(revision) FROM orgs`).Scan(&since); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.act(); err != nil {
+			t.Fatalf("%d %s: %v", i, c.name, err)
+		}
+		if got, err := p.SuiteOrgs("kydrive", since, "", 10); err != nil || len(got) != 1 || got[0].ID != c.org || got[0].Export != c.export {
+			t.Errorf("%d %s: feed %+v %v, want %s with export %v", i, c.name, got, err, c.org, c.export)
+		}
+		// Told once, and nothing is told before its date.
+		if n, err := p.EndDueExports(); err != nil || n != 0 {
+			t.Errorf("%d %s: told of %d orgs again: %v", i, c.name, n, err)
+		}
+	}
+	// A later date is a new one.
+	tenancyExec(t, s, `UPDATE orgs SET delete_after=1000000001 WHERE id='`+org.ID+`'`)
+	if n, err := p.EndDueExports(); err != nil || n != 1 {
+		t.Errorf("a new date: told of %d orgs: %v", n, err)
+	}
+}
+
+// An app that read the orgs before the feed carried export gets every one that isn't active
+// again, once.
+func TestExportFeedReplayOnUpgrade(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	for migrations[len(migrations)-1].version >= 65 {
+		migrations = migrations[:len(migrations)-1]
+	}
+	path := filepath.Join(t.TempDir(), "export.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "kydrive", ClientName: "d", ClientType: "confidential", RedirectURIsJSON: `["https://drive.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"paused": true, "going": true, "blocked": false}
+	for org, state := range map[string]string{
+		"running": `status='active'`,
+		"paused":  `status='suspended',status_reason='payment'`,
+		"going":   `status='deletion_scheduled',delete_after=4102444800`,
+		"blocked": `status='suspended',status_reason='abuse'`,
+		"gone":    `status='deletion_scheduled',delete_after=1000000000`,
+	} {
+		o, err := CreateOrgForTest(s, customerKind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tenancyExec(t, s, `UPDATE orgs SET id='`+org+`',all_apps=TRUE,`+state+` WHERE id='`+o.String()+`'`)
+	}
+	tenancyExec(t, s, `UPDATE orgs SET status='deleted',name='' WHERE id='gone'`)
+	var since int64
+	if err := s.db.QueryRow(`SELECT MAX(revision) FROM orgs`).Scan(&since); err != nil {
+		t.Fatal(err)
+	}
+	migrations = saved
+	for range 2 {
+		s.Close()
+		if s, err = New(path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Platform().SuiteOrgs("kydrive", since, "", 10)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("replayed %+v %v, want %d orgs", got, err, len(want))
+		}
+		last := since
+		for _, o := range got {
+			if export, ok := want[o.ID]; !ok || o.Export != export || o.Revision <= last {
+				t.Errorf("replayed %+v after revision %d, want export %v", o, last, export)
+			}
+			last = o.Revision
+		}
 	}
 }
 

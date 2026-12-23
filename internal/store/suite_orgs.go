@@ -13,6 +13,65 @@ import (
 // Postgres advisory lock), so two never take the same value.
 const nextOrgRevisionSQL = `(SELECT COALESCE(MAX(revision),0)+1 FROM orgs)`
 
+// Schema version 65: orgs.export_ended_for is the delete_after whose passing the apps were
+// told about (EndDueExports). Every org that isn't active takes a new revision, so that apps
+// which saw it before the feed carried export read it again.
+func migrateOrgExportFeed(tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('orgs') WHERE name='export_ended_for')`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN export_ended_for BIGINT`); err != nil {
+			return err
+		}
+	}
+	return replayInactiveOrgsTx(tx)
+}
+
+func migrateOrgExportFeedPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS export_ended_for BIGINT`); err != nil {
+		return err
+	}
+	return replayInactiveOrgsTx(tx)
+}
+
+func replayInactiveOrgsTx(tx *sql.Tx) error {
+	_, err := tx.Exec(`WITH replay AS (
+ SELECT o.id, (SELECT COALESCE(MAX(revision),0) FROM orgs) + ROW_NUMBER() OVER (ORDER BY o.revision,o.id) AS revision
+ FROM orgs o WHERE o.status IN ('suspended','deletion_scheduled'))
+ UPDATE orgs SET revision=replay.revision FROM replay WHERE orgs.id=replay.id`)
+	return err
+}
+
+// exportEndDueSQL: the org's deletion date has passed and the apps haven't been told.
+const exportEndDueSQL = `status='deletion_scheduled' AND delete_after<=unixepoch() AND export_ended_for IS DISTINCT FROM delete_after`
+
+// EndDueExports gives every org whose deletion date has passed a new revision, once per
+// date. orgExportSQL closes the export by the clock alone, and the apps only read orgs whose
+// revision rose. Safe on every replica at once: each org is checked again in its own write.
+func (p *PlatformStore) EndDueExports() (int, error) {
+	orgs, err := scanStrings(p.s.rdb.Query(`SELECT id FROM orgs WHERE ` + exportEndDueSQL + ` ORDER BY id`))
+	if err != nil {
+		return 0, err
+	}
+	told := 0
+	for _, org := range orgs {
+		if err := p.s.inTx(func(tx *sql.Tx) error {
+			res, err := tx.Exec(`UPDATE orgs SET export_ended_for=delete_after,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=? AND `+exportEndDueSQL, time.Now().UTC(), org)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			told += int(n)
+			return err
+		}); err != nil {
+			return told, err
+		}
+	}
+	return told, nil
+}
+
 // suiteOrgVisibleSQL: the orgs a suite app (app_registry row ?) is told about: every org
 // with all apps, every org with an org_apps row for the app, enabled or not, so the app
 // learns it was turned off, and every deleted org, whose org_apps rows went with it, so

@@ -542,9 +542,16 @@ verified payment evidence. No live backfill or rollout is performed by this migr
 export: its plan is paused for an open payment, or its deletion is scheduled and the date
 has not come. It is absent otherwise, and always for an organisation blocked for abuse,
 also when its deletion is scheduled afterwards. Decide by `export`, never by `status`
-alone. The date passes without a new `revision`, and KyIdentity then issues no export
-sign-in, so the last value you hold is safe to keep. An app that doesn't know the field
-stays closed for a paused plan.
+alone: only a JSON `true` opens the export. An app that doesn't know the field stays closed
+for a paused plan.
+
+Every change of `export` comes with a new `revision`, whatever the cause: a payment
+suspension, a resume, a scheduled deletion, a block for abuse, and also the deletion date
+itself, within about a minute of it. From the date on KyIdentity issues no export sign-in,
+whether or not an app has heard yet. Schema version 65 gives every organisation that is
+suspended or waiting for its deletion one new `revision`, so that apps read it again with the
+field. An older KyIdentity replica would answer that revision without the field, so stop all
+old servers before the first new one starts.
 
 `status` is `active`, `suspended`, `deletion_scheduled` or `deleted`. Apps poll about every
 60 s. Remember the highest `revision` seen once a pass ends without `next`, and start the
