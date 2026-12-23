@@ -931,13 +931,18 @@ func TestPostgresPairingMigrationDoesNotHoldUpSignIns(t *testing.T) {
 	migrationDoesNotHoldUpSignIns(t, 60, "mfa_challenges", "native_devices", "device_pairing_tokens")
 }
 
+// Migration 67 adds a column to the ledger that every recovery text reserves its place in.
+func TestPostgresRecoveryCountryMigrationDoesNotHoldUpSends(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 67, "recovery_sends")
+}
+
 func migrationDoesNotHoldUpSignIns(t *testing.T, version int, tables ...string) {
 	t.Helper()
 	requirePostgres(t)
 	saved, savedTimeout := migrations, pgMigration52LockTimeout
 	t.Cleanup(func() { migrations, pgMigration52LockTimeout = saved, savedTimeout })
 	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= version })
-	before := migrations[len(migrations)-1].version // numbers may have a gap
+	before := slices.MaxFunc(migrations, func(a, b migration) int { return a.version - b.version }).version
 	s, err := New(filepath.Join(t.TempDir(), "schema-before.db"))
 	if err != nil {
 		t.Fatal(err)

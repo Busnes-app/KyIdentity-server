@@ -59,6 +59,10 @@ type Store struct {
 	// sealKey is the master key push_auth is sealed under (SetSealKey); nil refuses to
 	// store one.
 	sealKey []byte
+	// recoveryTexts is SetRecoveryTextLimit's daily limit; 0 is the default.
+	recoveryTexts int
+	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.
+	recoveryCountry int
 
 	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
 	bgMu     sync.Mutex
@@ -1696,6 +1700,9 @@ func (s *Store) DeletePairedSystem(systemID string, audit *AuditEvent) (bool, er
 	// Its attempts go with the delete_sync_delivery_system trigger; queued events
 	// could never be delivered and would otherwise be revived on every reconcile.
 	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE system_id = ?`, systemID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM system_settings WHERE key = ?`, recoveryResyncSetting+systemID); err != nil {
 		return false, err
 	}
 	if err := recordAuditTx(tx, audit); err != nil {

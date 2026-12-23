@@ -22,22 +22,42 @@ The protected JSON file contains deployment metadata and a reference to a separa
   "serviceSid": "VA00000000000000000000000000000000",
   "keySid": "SK00000000000000000000000000000000",
   "secretFile": "/run/secrets/verify-key-secret",
-  "countries": ["US", "DE", "AT", "NL", "IE", "FR"]
+  "countries": ["AT", "CA", "CH", "DE", "DK", "FR", "GB", "GL", "IE", "IS", "MX", "NL", "PR", "UA", "US", "VG", "VI"],
+  "voiceCountries": ["AT", "CA", "DE", "DK", "FR", "GB", "IE", "IS", "NL", "PR", "US"],
+  "countryPerDay": 100
 }
 ```
 
 Those SIDs are placeholders, not usable credentials. Files must be regular, readable only
 by their owner or group and writable only by their owner; `0400` or `0440` suits mounted
 Secrets. Settings are bounded to 8 KiB. The key secret is opaque, never a browser setting
-or log field. All replicas compare the loaded service, key, secret and canonical country
-list through the existing keyed configuration fingerprint. Reconfigure through
+or log field. All replicas compare the loaded service, key, secret, both canonical country
+lists and the limit per country through the existing keyed configuration fingerprint. The first
+release with `voiceCountries` changes that fingerprint also when the file stays as it was: an
+older server calls every country and doesn't record where it sent, so the two must not run side
+by side. Stop every older server, run `accept-replica-config` once, then start the new ones. A
+rollback needs the same. Reconfigure through
 [the shared configuration procedure](RUNNING.md#shared-configuration).
 
-The selectable country set is US, Germany, Austria, the Netherlands, Ireland and France
-(owner clarification, 5 December 2026). France is allowed for hosted services. An empty
-list means US only; duplicate, unknown or other country codes refuse configuration.
+`countries` may name Austria, Canada, Denmark, France, Germany, Greenland, Iceland, Ireland,
+Mexico, the Netherlands, Puerto Rico, Switzerland, Ukraine, the United Kingdom, the United
+States, the British Virgin Islands and the US Virgin Islands (owner decision, 23 December
+2026). The example names all 17. An empty list means US only; duplicate, unknown or other
+country codes refuse configuration.
+
+`voiceCountries` is the part of `countries` that may get a call. Without it **nobody gets a
+call**: Fraud Guard doesn't cover calls. The example names the 11 countries the owner turned
+on for calls. A call to any other country is refused, and the page offers one only where it
+is allowed. A release before this list called every selected country, so add the list when
+upgrading.
+
 Pinned `nyaruka/phonenumbers/v2` numbering metadata validates the range and country;
-`+1` alone does not mean US. Premium, toll-free, non-mobile and unselected ranges are
+`+1` alone does not mean US: Canada, Puerto Rico and both Virgin Islands have it too, and so
+do Jamaica, Grenada, the Dominican Republic and others, which are refused. Guernsey, Jersey
+and the Isle of Man aren't the United Kingdom here, and neither the Faroe Islands Denmark nor
+Réunion and Guadeloupe France. In Canada, Denmark, Mexico, Puerto Rico, the US and the US
+Virgin Islands most numbers don't tell a mobile from a landline, so a landline is accepted
+there and simply gets no text. In the other countries it is refused. Premium, toll-free, non-mobile and unselected ranges are
 refused locally. Pattern validation is not proof that a number is active or SMS-capable.
 Review numbering metadata when updating dependencies.
 
@@ -46,17 +66,24 @@ code redemption, ticket consumption and immediately before provider start/check.
 a country can remove an existing recovery route. Qualify another route or support process
 before changing the list; a configuration edit does not migrate a contact.
 
+When a number is from a country that isn't selected, onboarding says so and names the recovery
+email instead (`400 country_unsupported`; `call_unsupported` for a call where only texts go).
+A reset request still gets the one answer everybody gets.
+
 ## Codes, Voice and local authority
 
 The worker submits a typed six-digit local `CustomCode` to the pinned Verify Service,
 using `Channel=sms` or `Channel=call`. Enable six-digit custom codes on that service before
-qualification. SMS explicitly supplies `RiskCheck=enable`; enable Fraud Guard **Max** and
-the same country policy in Twilio. Neither requests nor browser state can select a service,
-host, credential, Safe List or fraud bypass. Fraud Guard protects SMS, **not Voice**; its
-conditional credits are not a spending limit.
+qualification. In Twilio turn on Fraud Guard at **Max** (with custom codes it is supported at
+Standard and Max only) and set the same countries in Verify's Geo permissions: `countries`
+for SMS and `voiceCountries` for Voice. KyIdentity sends no `RiskCheck`: the service's setting already applies without it, and
+Twilio doesn't hold a verification sent with it to Geo permissions. KyIdentity's own country
+check comes first and doesn't depend on Twilio's. Neither requests nor browser state can
+select a service, host, credential, Safe List or fraud bypass. Fraud Guard protects SMS,
+**not Voice**; its conditional credits are not a spending limit.
 
-Both channels use the same recovery mobile number. The guided code page offers a call
-fallback after explaining the minute cooldown and separate daily limit. The reset API
+Both channels use the same recovery mobile number. Where the number's country allows calls,
+the guided code page offers a call fallback after explaining the minute cooldown and separate daily limit. The reset API
 accepts `delivery: "call"` alongside `kind: "sms"`; this selects delivery, not a different
 contact kind or factor. No Twilio passkeys, TOTP, Push or WhatsApp are enabled.
 
@@ -76,17 +103,33 @@ need an owner-authorized live qualification window.
 
 SMS and Voice share the existing replica-wide limits: one reservation per number per
 minute, three per number and account per rolling day, ten per trusted source and IPv6
-prefix per rolling day, and at most 90 request reservations per UTC day. The legacy
-100-message absolute ceiling is retained; the former ten-message SMS-notice reserve is
-not repurposed by this change. Voice additionally permits **one call request per number and
+prefix per rolling day, and a daily limit for all customers together. Voice additionally permits **one call request per number and
 one per account per rolling day**. Another proof's call counts even if it was incomplete or
 refused. The same proof may make another attempt only after an explicit refusal (no call
 placed) or when it is first picked up after UTC midnight, never after an uncertain outcome.
 
 Reservations happen before queueing and before every additional actual attempt. An initial
-reservation crossing a UTC day must reserve in the new day too. Reservations are never
-refunded. Separate cells must partition the launch-wide ceiling before enablement; these
-fixed limits are not a cross-database global quota service.
+reservation crossing a UTC day must reserve in the new day too. If midnight passes between that
+check and the send, the reservation moves to the new day, or nothing is sent when that day is
+full. A request already on its way at midnight counts for the day it was reserved. Reservations
+are never refunded.
+
+Each country but the US gets at most `countryPerDay` texts and calls together per UTC day, 100
+by default and from 1 to 2,000, so that one expensive country can't use up the day for all.
+What an older server sent earlier on the day of the upgrade names no country and counts for each
+of them, so for the rest of that day people there may only get the recovery email. The
+US has only the limit for everyone together. The ledger stores the country's two letters next
+to the number's keyed digest, for the two days it keeps a row. With several cells, each counts
+for itself.
+
+The daily limit counts texts and calls of one install per UTC day. It is 500 (owner decision,
+23 December 2026) unless `KYIDENTITY_RECOVERY_TEXTS_PER_DAY` sets another number from 1 to
+2,000; above that the server refuses to start. At nine tenths of it (450 of 500), or of one country's share (90 of 100), operators
+get the `recovery_outage` alert; once it is spent, no code goes out by text or call until
+midnight UTC, and recovery by email goes on. The person isn't told that: every answer to a reset
+request is the same and says to use the recovery email or another method if no text or call arrives. It isn't shared between databases: with more
+than one cell, set each cell's number so that **their sum stays within the total**, since
+each starts at 500 otherwise. All replicas of a cell need the same number.
 
 Before network I/O a transaction binds and durably fences the exact message/proof attempt.
 Transport errors, HTTP 408, server errors, redirects, malformed replies and lost responses
@@ -97,7 +140,7 @@ result from releasing a newer attempt. Expired, retired and spent proofs are not
 
 The `recovery_outage` platform alert opens for recent refused sends, uncertain sends older than
 five and a half minutes (so a send still in flight never raises it), a delivery
-backlog older than five minutes, or 80 SMS/Voice reservations in the UTC day. It contains
+backlog older than five minutes, or nine tenths of the daily limit or of one country's used. It contains
 no number or code. Inspect the provider's billing and delivery state; do not clear a fence
 or resubmit an uncertain delivery merely because no receipt arrived. There is no automatic
 operator fence-clear endpoint. Ledger retention is two days; code authority expires earlier.
@@ -198,6 +241,7 @@ Primary documentation:
 - [Verify Check](https://www.twilio.com/docs/verify/api/verification-check)
 - [Verify Service](https://www.twilio.com/docs/verify/api/service)
 - [Fraud Guard](https://www.twilio.com/docs/verify/preventing-toll-fraud/sms-fraud-guard)
+- [Verify Geo permissions](https://www.twilio.com/docs/verify/preventing-toll-fraud/verify-geo-permissions)
 - [Twilio Email](https://www.twilio.com/docs/email)
 - [Email API overview](https://www.twilio.com/docs/email/api/overview)
 - [Email resource](https://www.twilio.com/docs/email/api/reference/mail-send-resource)

@@ -175,6 +175,7 @@ func TestMultiTenantReplicasShareProxyTrust(t *testing.T) {
 		"OrgOfficeNetworks":        "KYIDENTITY_ORG_OFFICE_NETWORKS",
 		"OfficeEdgeCIDRs":          "KYIDENTITY_OFFICE_EDGE_CIDRS",
 		"SMSSender":                "KYIDENTITY_SMS_SENDER",
+		"RecoveryTextsPerDay":      RecoveryTextsEnv,
 		"Verify":                   "KYIDENTITY_VERIFY_FILE",
 		"Email":                    EmailKeySIDFileEnv,
 	} {

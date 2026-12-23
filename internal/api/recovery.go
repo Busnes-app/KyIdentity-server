@@ -248,6 +248,10 @@ func (s *Server) addRecoveryRoutes(mux *http.ServeMux, preAuth func(http.Handler
 	route("passkey/finish", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { wh.finishRecoveryPasskey(w, r) }))
 }
 
+// recoveryStartMessage answers every start alike, so it never says whether the account exists
+// or whether the day's texts are used up, only what to do when nothing comes.
+const recoveryStartMessage = "If those details match, we'll send reset instructions. If no text or call arrives, use your recovery email or another recovery method."
+
 // recoveryStart is step 1 of a forgotten password: every outcome reads the same, and a
 // message is queued only for a completed holder with that verified contact.
 func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
@@ -255,7 +259,7 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 	if !readHostedCeremony(w, r, &req) {
 		return
 	}
-	defer writeGroupJSON(w, map[string]any{"success": true, "message": "If those details match, we'll send reset instructions."})
+	defer writeGroupJSON(w, map[string]any{"success": true, "message": recoveryStartMessage})
 	address := strings.ToLower(strings.TrimSpace(powAccount(r, req.Address)))
 	var to string
 	var ok bool
@@ -268,7 +272,7 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 		}
 	case "sms":
 		to, ok = s.recoveryPhone(req.Contact)
-		ok = ok && s.recoverySMSAvailable() && validRecoveryDelivery(req.Delivery)
+		ok = ok && s.recoverySMSAvailable() && validRecoveryDelivery(req.Delivery) && (req.Delivery != "call" || s.recoveryCallAllowed(to))
 	}
 	if !ok || address == "" {
 		return
@@ -301,7 +305,7 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 	}
 	// The source cap keys on the rotating address token (IPv6 by /64, #477), never the address.
 	source := s.middleware.rateLimitIP(r)
-	issued, err := s.store.StartRecoveryReset(address, s.recoveryDigest(req.Kind, to), p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source}, m)
+	issued, err := s.store.StartRecoveryReset(address, s.recoveryDigest(req.Kind, to), p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source, Country: sms.Country(to)}, m)
 	if err != nil {
 		log.Print("recovery start: store error")
 	}

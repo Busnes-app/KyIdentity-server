@@ -100,5 +100,5 @@ var provisioningRepairSQL = provisioningDriftSQL + `
 
 func (s *Store) repairProvisioning(now time.Time) error {
 	return s.repairBatches(pgdialect.LockProvisioning, provisioningRepairSQL, nil,
-		func(tx *sql.Tx, ids []string) error { return reconcileResourcesTx(tx, now, "", ids) })
+		func(tx *sql.Tx, ids []string) error { return reconcileResourcesTx(tx, now, "", "", ids) })
 }

@@ -169,6 +169,8 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			{`DELETE FROM device_signon_jtis WHERE expires_at < ?`, []any{now}},
 			// Each environment records its own replica configuration on its first start.
 			{`DELETE FROM system_settings WHERE key=?`, []any{config.ReplicaConfigSetting}},
+			// The updates of a resync before the backup are closed out below.
+			{`DELETE FROM system_settings WHERE key LIKE ?`, []any{recoveryResyncSetting + "%"}},
 		} {
 			if _, err := tx.Exec(q.sql, q.args...); err != nil {
 				return err

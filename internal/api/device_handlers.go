@@ -637,7 +637,7 @@ func launcherApps(st *store.Store, hosted bool, issuer string, allow func(key st
 	}
 	oauthClients, err := st.ListOAuthClients()
 	if err != nil {
-		oauthClients = []store.OAuthClient{}
+		return nil, err
 	}
 
 	result := make([]store.Application, 0, len(customApps)+len(oauthClients))
