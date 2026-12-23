@@ -646,7 +646,7 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 	if userID == "" {
 		return nil
 	}
-	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, keptLinksOf(userID), `user_id=?`, userID); err != nil {
 		return err
 	}
 	if err := revokeSessionGrantsTx(tx, `user_id=?`, now, userID); err != nil {

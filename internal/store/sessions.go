@@ -89,7 +89,7 @@ func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) er
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `id=? AND user_id=?`, sessionID, userID)
+		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), noKeptLinks, `id=? AND user_id=?`, sessionID, userID)
 		if err != nil {
 			return err
 		}
@@ -113,7 +113,7 @@ func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *Audi
 			return err
 		}
 		now := time.Now().UTC()
-		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
 		if err := endLinkedDevicesTx(tx, now, userID); err != nil {
@@ -150,7 +150,7 @@ func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, userID, clientID); err != nil {
 		return err
 	}
-	if _, err := revokeSessionsTx(tx, now, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, noKeptLinks, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
 		return err
 	}
 	if err := denyApprovedDeviceCodesTx(tx, userID, clientID); err != nil {
@@ -162,21 +162,20 @@ func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
 
 // revokeSessionsTx ends every session matching sessionWhere: it queues back-channel
 // logout for the clients that saw those logins, invalidates everything the sessions
-// minted, then deletes the rows. A predicate over all of a user's logins (coversKeptLinks)
-// also queues logout for those whose browser session is already gone. It reports how many
-// sessions were removed.
-func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...any) (int64, error) {
-	return revokeSessionsPipelineTx(tx, false, now, sessionWhere, args...)
+// minted, then deletes the rows. kept says whose logins without a browser session end too.
+// It reports how many sessions were removed.
+func revokeSessionsTx(tx *sql.Tx, now time.Time, kept keptLinks, sessionWhere string, args ...any) (int64, error) {
+	return revokeSessionsPipelineTx(tx, false, now, kept, sessionWhere, args...)
 }
 
 // revokeSessionsPipelineTx is revokeSessionsTx; with pipeline (Postgres only) the grant
 // statements go as one script, one round trip under the writer lock.
-func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, sessionWhere string, args ...any) (int64, error) {
+func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, kept keptLinks, sessionWhere string, args ...any) (int64, error) {
 	if err := enqueueLogoutFromTx(tx, now, "oidc_client_sessions", `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
 		return 0, err
 	}
-	if coversKeptLinks(sessionWhere) {
-		if err := endKeptLinksTx(tx, now, `cs.user_id=?`, args[0]); err != nil {
+	if kept.userID != "" {
+		if err := endKeptLinksTx(tx, now, `cs.user_id=?`, kept.userID); err != nil {
 			return 0, err
 		}
 	}

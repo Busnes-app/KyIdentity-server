@@ -285,7 +285,7 @@ func endRaisedAuthorityTx(tx *sql.Tx, now time.Time) ([]string, error) {
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		if _, err := revokeSessionsTx(tx, now, `user_id=? AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=sessions.id),0)<>?`, id, raised[id]); err != nil {
+		if _, err := revokeSessionsTx(tx, now, keptLinksOf(id), `user_id=? AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=sessions.id),0)<>?`, id, raised[id]); err != nil {
 			return nil, err
 		}
 		// No session names these: they were issued before sessions were recorded, or outlived

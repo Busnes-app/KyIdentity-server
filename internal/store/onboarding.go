@@ -315,7 +315,7 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 		if err := putOpaqueRecordTx(tx, o.org, userID, version, next, record, now); err != nil {
 			return err
 		}
-		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
 		if err := endLinkedDevicesTx(tx, now, userID); err != nil {

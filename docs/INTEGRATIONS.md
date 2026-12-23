@@ -130,11 +130,12 @@ and has a receiver, in the same transaction as the revocation.
 
 An app's own session may last longer than the browser session it was opened from. When a
 browser session expires, KyIdentity tells the app nothing, but remembers which login the app
-saw for another 31 days: only the `sid`, the client, the account and the time. "Sign out other
+saw for another 33 days: only the `sid`, the client, the account and the time. "Sign out other
 sessions", an administrator revoking sessions, a password change or reset, an MFA reset,
-revoking one app and disabling or deleting the account end those logins too. Signing out of
-one browser ends only that browser's login. Keep an app session at most 30 days past its
-last sign-in with KyIdentity, so that a logout can still reach it.
+revoking one app, a change of role, delegated permissions or account holder, and disabling or
+deleting the account end those logins too. Signing out of one browser ends only that browser's
+login. End every app session, and every device paired from one, at most 32 days after its last
+sign-in with KyIdentity, so that a logout can still reach it.
 
 When an account signs out everywhere ("sign out other sessions", an administrator's revoke
 sessions, a password change or reset), the client `kydrive` also gets a delivery whose `sid`

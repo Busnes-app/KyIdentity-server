@@ -108,7 +108,7 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 		return err
 	}
 	scope, args = repairScopeSQL("sessions.user_id", users)
-	_, err := revokeSessionsTx(tx, now, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...)
+	_, err := revokeSessionsTx(tx, now, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...)
 	return err
 }
 func (s *Store) ClientAccessAllowed(userID, clientID string) (bool, error) {

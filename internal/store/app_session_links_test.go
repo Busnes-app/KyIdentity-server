@@ -1,10 +1,20 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 )
 
 // purgeBrowserSessions ages every browser session past its expiry and runs the cleanup, as
@@ -109,6 +119,47 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 			_, err := f.s.DefaultOrg().EditUser(f.user.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return false, nil })
 			return err
 		}, all, 0, false},
+		{"made an administrator", func(f linkFixture) error { return editRole(f, "admin") }, all, 0, true},
+		{"no longer an administrator", func(f linkFixture) error {
+			// An earlier promotion, already ended: only the demotion is looked at.
+			mustExec(t, f.s, `UPDATE users SET role='admin' WHERE id=?`, f.user.ID)
+			mustExec(t, f.s, `UPDATE user_authority SET ended=version`)
+			mustExec(t, f.s, `UPDATE users SET role='admin' WHERE id=?`, f.other.ID)
+			mustExec(t, f.s, `UPDATE user_authority SET ended=version`)
+			return editRole(f, "user")
+		}, all, 0, true},
+		{"delegations changed", func(f linkFixture) error {
+			return f.s.DefaultOrg().SetDelegations(f.user.ID, Delegations{Helpdesk: true}, nil)
+		}, all, 0, false},
+		{"rights changed by an older replica", func(f linkFixture) error {
+			mustExec(t, f.s, `UPDATE users SET role='admin' WHERE id=?`, f.user.ID)
+			_, err := f.s.Platform().EndRaisedAuthority(time.Now().UTC())
+			return err
+		}, all, 0, false},
+		{"directory source deactivates", func(f linkFixture) error {
+			_, err := f.s.DefaultOrg().EditUser(f.user.ID, nil, func(u *User) (bool, error) {
+				u.SourceActive, u.Status = false, "disabled"
+				return false, nil
+			})
+			return err
+		}, all, 0, false},
+		{"end date reached", func(f linkFixture) error {
+			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+			mustExec(t, f.s, `UPDATE users SET ends_at=? WHERE id=?`, time.Now().Add(-time.Minute).Unix(), f.user.ID)
+			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
+			return err
+		}, all, 0, false},
+		{"role in one app changed", func(f linkFixture) error {
+			rows, _, err := f.s.ListAppRecords("kydrive", 25, 0)
+			if err != nil || len(rows) != 1 {
+				return fmt.Errorf("%d apps, %w", len(rows), err)
+			}
+			role, err := f.s.CreateAppRole(rows[0].ID, "kydrive.editor", "", nil)
+			if err != nil {
+				return err
+			}
+			return f.s.DefaultOrg().SetAppRoleAssignment(rows[0].ID, role.ID, "users", f.user.ID, true, nil)
+		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, 0, true},
 		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserWithSyncEvents(f.user.ID, nil) }, all, 0, true},
 		{"app access lost", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode=CASE WHEN client_id='kypost' THEN 'assigned_only' ELSE 'all_active_users' END`)
@@ -141,6 +192,171 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 				t.Fatalf("another account's links: %d", n)
 			}
 		})
+	}
+}
+
+func editRole(f linkFixture, role string) error {
+	_, err := f.s.DefaultOrg().EditUser(f.user.ID, nil, func(u *User) (bool, error) { u.Role = role; return false, nil })
+	return err
+}
+
+// Moving an organisation's account holder ends the kept links of the old and the new holder;
+// suspending the organisation ends those of every member.
+func TestOrganisationEventsReachKeptLinks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		run  func(p *PlatformStore, tx *sql.Tx, now time.Time, org string, next *User) (*PlatformOrg, error)
+		left int
+	}{
+		{"holder moves", func(p *PlatformStore, tx *sql.Tx, now time.Time, org string, next *User) (*PlatformOrg, error) {
+			o, _, err := p.PatchOrg(tx, now, testCaller, org, OrgPatch{Revision: 2, AccountHolderUserID: &next.ID})
+			return o, err
+		}, 1},
+		{"suspended", func(p *PlatformStore, tx *sql.Tx, now time.Time, org string, _ *User) (*PlatformOrg, error) {
+			return p.SuspendOrg(tx, now, testCaller, org, "payment", 2)
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			platformTestTokenRow(t, s)
+			seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
+			org, holder := platformOrg(t, s, "links")
+			mustExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id=?`, org.ID)
+			mustExec(t, s, `UPDATE users SET status='active', pending=FALSE WHERE id=?`, holder.ID)
+			next, member := testOrgUser(t, s.Org(holder.Org()), "user"), testOrgUser(t, s.Org(holder.Org()), "user")
+			now := time.Now().UTC()
+			for _, u := range []*User{holder, next, member} {
+				sess := seedSession(t, s, u.ID, now.Add(time.Hour), now)
+				if _, err := s.EnsureClientSession("kydrive", sess, u.ID); err != nil {
+					t.Fatal(err)
+				}
+				purgeBrowserSessions(t, s, sess)
+			}
+			if _, err := lifecycle(s, tc.name, func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+				return tc.run(s.Platform(), tx, now, org.ID, next)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM app_session_links`); n != tc.left {
+				t.Fatalf("%d links left, want %d", n, tc.left)
+			}
+			if got := queuedSIDs(t, s); len(got) != 3-tc.left {
+				t.Fatalf("queued %v", got)
+			}
+		})
+	}
+}
+
+// Every path that ends a session is one of three: a revokeSessionsTx call that names whose
+// kept links end too, a call that says none do, or a deletion of its own. The last two are
+// listed here with the reason, so a new one fails until somebody has decided about the
+// logins whose browser session is already gone.
+func TestEverySessionEndingPathIsKnown(t *testing.T) {
+	t.Parallel()
+	known := map[string]string{
+		// noKeptLinks
+		"RevokeSession":               "one named session",
+		"SetSessionLimits":            "browser sessions past a new limit: an expiry",
+		"migrateHostedSessionCeiling": "browser sessions past the hosted limit: an expiry",
+		"revokeUsersLostAppAccessTx":  "workstation sessions; enqueueLogoutTx covers the apps' links",
+		"endUserClientTx":             "workstation sessions; enqueueLogoutTx covers the app's links",
+		"UpdateWorkstationApp":        "one workstation app's sessions",
+		"invalidateAppGrantsTx":       "one app for everybody; enqueueLogoutTx covers its links",
+		"EndReplayedDeviceCode":       "one named workstation session",
+		// Deletions outside revokeSessionsTx
+		"revokeSessionsPipelineTx":     "revokeSessionsTx itself",
+		"DeleteSession":                "a sign-in that failed half-way; it told no app",
+		"CleanupExpiredSessions":       "expiry: the trigger keeps the links",
+		"endKeptLinksTx":               "queues the logout first",
+		"DeleteExpiredAppSessionLinks": "the end of the retention",
+		"deleteUserTx":                 "offboardUserTx ends everything first",
+		"eraseUserTx":                  "offboardErasedTx ends everything first",
+	}
+	deletes := regexp.MustCompile(`(?i)DELETE\s+FROM\s+(sessions|oidc_client_sessions|app_session_links|users)\b`)
+	found := map[string]bool{}
+	files, err := filepath.Glob("../../internal/*/*.go")
+	if err != nil || len(files) < 100 {
+		t.Fatalf("%d files, %v", len(files), err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			owner := filepath.Base(name) // a package-level statement
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				owner = fn.Name.Name
+			}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.CallExpr:
+					for _, arg := range n.Args {
+						if id, ok := arg.(*ast.Ident); ok && id.Name == "noKeptLinks" {
+							found[owner] = true
+						}
+					}
+				case *ast.CompositeLit:
+					if id, ok := n.Type.(*ast.Ident); ok && id.Name == "keptLinks" && owner != "keptLinksOf" {
+						t.Errorf("%s builds keptLinks itself; use keptLinksOf or noKeptLinks", owner)
+					}
+				case *ast.BasicLit:
+					if n.Kind == token.STRING && deletes.MatchString(n.Value) {
+						found[owner] = true
+					}
+				}
+				return true
+			})
+		}
+	}
+	for owner := range found {
+		if known[owner] == "" {
+			t.Errorf("%s ends sessions without the kept links: use keptLinksOf(user), or list it here with the reason", owner)
+		}
+	}
+	for owner := range known {
+		if !found[owner] {
+			t.Errorf("%s no longer ends sessions: remove it from the list", owner)
+		}
+	}
+}
+
+// The retention covers a device paired at the very end of an app's web session that began as
+// the browser session ended, and a link goes exactly at its end.
+func TestAppSessionLinkRetentionCoversPairedDevices(t *testing.T) {
+	t.Parallel()
+	const appWebSession, pairingCode, pairedDevice = config.HostedMaxSessionTTL, 2 * time.Minute, 30 * 24 * time.Hour
+	last := appWebSession + pairingCode + pairedDevice
+	if AppSessionLinkRetention < last+24*time.Hour {
+		t.Fatalf("retention %v leaves less than a day after %v", AppSessionLinkRetention, last)
+	}
+	f := newLinkFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	mustExec(t, f.s, `UPDATE app_session_links SET ended_at=? WHERE sid=?`, now.Add(-last).Unix(), f.post)
+	mustExec(t, f.s, `UPDATE app_session_links SET ended_at=? WHERE sid=?`, now.Add(-AppSessionLinkRetention).Unix(), f.drive)
+	mustExec(t, f.s, `UPDATE app_session_links SET ended_at=? WHERE sid=?`, now.Add(-AppSessionLinkRetention).Unix()-1, f.otherSID)
+	if err := f.s.Platform().DeleteExpiredAppSessionLinks(now); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, f.s, `SELECT COUNT(*) FROM app_session_links WHERE sid=?`, f.otherSID); n != 0 {
+		t.Fatal("a link outlived its retention")
+	}
+	if err := f.s.DefaultOrg().RevokeOtherSessions(f.user.ID, f.keep, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"kydrive:" + f.drive, "kypost:" + f.post}
+	slices.Sort(want)
+	if got := queuedSIDs(t, f.s); !slices.Equal(got, want) {
+		t.Fatalf("queued %v, want %v", got, want)
 	}
 }
 

@@ -3,14 +3,21 @@ package store
 import (
 	"database/sql"
 	"strconv"
-	"strings"
 	"time"
 )
 
-// AppSessionLinkRetention is how long a link outlives its browser session: the longest an
-// app session bound to a sid can live (30 days, the native sessions of KyCalendar and
-// KyNotes) plus a day.
-const AppSessionLinkRetention = 31 * 24 * time.Hour
+// AppSessionLinkRetention is how long a link is kept after its browser session ended. No
+// login can start an app session after that moment, so it must cover the longest an app holds
+// one from there:
+//
+//	24 h  a hosted app's web session, opened as the browser session ended (HostedMaxSessionTTL)
+//	 2 m  a pairing code shown as that web session ended
+//	30 d  the phone or computer paired with it (KyPost, KyDrive)
+//
+// 31 days and 2 minutes; two more days leave room for clocks and late clean-up. Sessions an
+// app opens from the sign-in itself (KyCalendar, KyNotes) end after 30 days. An app must end
+// its sessions within this time (docs/INTEGRATIONS.md).
+const AppSessionLinkRetention = 33 * 24 * time.Hour
 
 // maxAppSessionLinks bounds the links one user has with one app. Reaching it takes more
 // than thirty sign-ins to that app a day for a month; the oldest logins past it are ended.
@@ -77,13 +84,19 @@ func endKeptLinksTx(tx *sql.Tx, now time.Time, where string, args ...any) error 
 	return err
 }
 
-// coversKeptLinks reports whether a revokeSessionsTx predicate speaks of a user's logins at
-// large: it opens with user_id=? and is not about one workstation app. Such an event also
-// ends the logins whose browser session is already gone; none of them can be the session
-// the event keeps. One about a named session or an expiry does not.
-func coversKeptLinks(sessionWhere string) bool {
-	return strings.HasPrefix(sessionWhere, "user_id=?") && !strings.Contains(sessionWhere, "workstation_client_id")
-}
+// keptLinks is the choice every caller of revokeSessionsTx makes: which logins whose browser
+// session is already gone end with the sessions it names. It is a struct, not a string, so a
+// call that leaves the choice out does not compile. TestEverySessionEndingPathIsKnown lists
+// the paths that end none, and those that remove sessions without revokeSessionsTx.
+type keptLinks struct{ userID string }
+
+// noKeptLinks is for an event about one named session, one workstation app or an expiry. One
+// app's logins end by enqueueLogoutTx, which covers its kept links itself.
+var noKeptLinks keptLinks
+
+// keptLinksOf is for an event about a user's logins at large. Where the event keeps a
+// session, none of the kept links can be that one's: its row still exists.
+func keptLinksOf(userID string) keptLinks { return keptLinks{userID} }
 
 // endLinkedDevicesTx tells LinkedDevicesClient to disconnect the devices userID linked
 // before now. Only an event the account's owner or an administrator means as "sign out
