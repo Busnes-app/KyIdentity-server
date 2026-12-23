@@ -919,22 +919,30 @@ func TestARequestUnderWayIsRefusedAfterAChange(t *testing.T) {
 	}
 }
 
-// On PostgreSQL migration 59 adds columns to the tables of a sign-in under way, and a long
-// reader (a dump) can keep it from the lock. It gives up each wait quickly and pauses, so
-// sign-ins never queue behind it for long; it fails while the reader stays, leaving the
+// On PostgreSQL migrations 59 and 60 add columns to the tables of a sign-in under way, and a
+// long reader (a dump) can keep them from the lock. They give up each wait quickly and pause,
+// so sign-ins never queue behind one for long; it fails while the reader stays, leaving the
 // schema as it was, and succeeds within its retries once the reader goes.
 func TestPostgresAuthorityMigrationDoesNotHoldUpSignIns(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 59, "opaque_logins", "mfa_tokens", "webauthn_challenges")
+}
+
+func TestPostgresPairingMigrationDoesNotHoldUpSignIns(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 60, "mfa_challenges", "native_devices", "device_pairing_tokens")
+}
+
+func migrationDoesNotHoldUpSignIns(t *testing.T, version int, tables ...string) {
+	t.Helper()
 	requirePostgres(t)
 	saved, savedTimeout := migrations, pgMigration52LockTimeout
 	t.Cleanup(func() { migrations, pgMigration52LockTimeout = saved, savedTimeout })
-	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= 59 })
-	s, err := New(filepath.Join(t.TempDir(), "schema-58.db"))
+	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= version })
+	s, err := New(filepath.Join(t.TempDir(), "schema-before.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	pgMigration52LockTimeout = "200ms"
-	tables := []string{"opaque_logins", "mfa_tokens", "webauthn_challenges"}
 	for _, held := range tables {
 		migrations = saved
 		conn, err := s.rdb.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
@@ -977,9 +985,9 @@ func TestPostgresAuthorityMigrationDoesNotHoldUpSignIns(t *testing.T) {
 		if !isPostgresOnlineIndexRetryable(err) || took > 15*time.Second {
 			t.Fatalf("%s held: %v after %s", held, err, took)
 		}
-		var version int
-		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 58 {
-			t.Fatalf("%s held: schema version %d (%v)", held, version, err)
+		var at int
+		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&at); err != nil || at != version-1 {
+			t.Fatalf("%s held: schema version %d (%v)", held, at, err)
 		}
 		if held != tables[len(tables)-1] {
 			_ = conn.Rollback()

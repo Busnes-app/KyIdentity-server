@@ -825,12 +825,12 @@ func (e *Engine) RespondPushChallenge(challengeID, namedDeviceID, selectedDigits
 		return false, device.ID, nil
 	}
 
-	ok, err := e.store.ApproveMFAChallenge(ch.ID, device.ID)
+	ok, err := e.store.ApproveMFAChallenge(ch.ID, device.ID, device.PublicKey)
 	if err != nil {
 		return false, device.ID, err
 	}
 	if !ok {
-		return false, device.ID, errors.New("challenge is no longer pending")
+		return false, device.ID, errors.New("challenge is no longer pending, or the device was removed or paired again")
 	}
 	return true, device.ID, nil
 }

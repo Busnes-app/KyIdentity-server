@@ -288,30 +288,35 @@ func TestDeleteNativeDeviceByKey(t *testing.T) {
 // Guided onboarding uses the approval only while the phone that gave it is still paired.
 func TestGuidedApprovalEndsWithThePhone(t *testing.T) {
 	t.Parallel()
-	for _, approver := range []string{"removed", "kept"} {
+	phones := []string{"removed", "paired again", "kept"}
+	for _, approver := range phones {
 		s, u := newStoreWithUser(t, "user")
-		for _, id := range []string{"removed", "kept"} {
-			if err := s.UpsertNativeDevice(&NativeDevice{ID: id, UserID: u.ID, DeviceName: id, DeviceIdentifier: id, PublicKey: id, PushToken: "token", IsMFAApprover: true}); err != nil {
+		pair := func(id, key string) {
+			if err := s.UpsertNativeDevice(&NativeDevice{ID: id, UserID: u.ID, DeviceName: id, DeviceIdentifier: id, PublicKey: key, PushToken: "token", IsMFAApprover: true}); err != nil {
 				t.Fatal(err)
 			}
+		}
+		for _, id := range phones {
+			pair(id, id)
 		}
 		now := time.Now().UTC()
 		if err := s.CreateMFAChallenge(&MFAChallenge{ID: "c", UserID: u.ID, MethodType: "push", MatchDigits: "1", DecoyDigitsJSON: "[]", Status: "pending", Purpose: "step_up", ExpiresAt: now.Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := s.ApproveMFAChallenge("c", approver); err != nil || !ok {
+		if ok, err := s.ApproveMFAChallenge("c", approver, approver); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if err := s.DeleteNativeDevice("removed", u.ID, nil); err != nil {
 			t.Fatal(err)
 		}
+		pair("paired again", "another key")
 		tx, err := s.db.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
 		err = GuidedKyAuthProvedTx(tx, now, u.Org(), u.ID, "c")
 		_ = tx.Rollback()
-		if refused := errors.Is(err, ErrProofRejected); refused != (approver == "removed") {
+		if refused := errors.Is(err, ErrProofRejected); refused != (approver != "kept") {
 			t.Fatalf("approved by the %s phone: %v", approver, err)
 		}
 	}

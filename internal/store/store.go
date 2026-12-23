@@ -2496,11 +2496,21 @@ func (s *Store) TransitionMFAChallengeStatus(challengeID, from, to string) (bool
 	return n == 1, nil
 }
 
-// ApproveMFAChallenge records deviceID's approval of a pending challenge, so that the approval
-// ends with the device (approvalStandsSQL). It reports false when the challenge is not pending.
-func (s *Store) ApproveMFAChallenge(challengeID, deviceID string) (bool, error) {
-	res, err := s.atomicDB().Exec(`UPDATE mfa_challenges SET status = 'approved', verified_at = ?, device_id = ? WHERE id = ? AND status = 'pending'`,
-		time.Now().UTC(), deviceID, challengeID)
+// devicePairingSQL names the current pairing of a device (d): it changes when the device pairs
+// again, with another key or the same one. The key is part of it because a replica from before
+// version 60 pairs without setting the time.
+const devicePairingSQL = `CAST(d.paired_at_ms AS TEXT) || ':' || d.public_key`
+
+// ApproveMFAChallenge records an approval of a pending challenge that deviceID signed with
+// publicKey, and the pairing it came from, so that the approval ends with that pairing
+// (approvalStandsSQL). It reports false when the challenge is not pending, or the device is no
+// longer paired with that key as an approver of the account.
+func (s *Store) ApproveMFAChallenge(challengeID, deviceID, publicKey string) (bool, error) {
+	res, err := s.atomicDB().Exec(`UPDATE mfa_challenges SET status = 'approved', verified_at = ?, device_id = ?,
+		device_pairing = (SELECT `+devicePairingSQL+` FROM native_devices d WHERE d.id = ?)
+	WHERE id = ? AND status = 'pending'
+	  AND EXISTS (SELECT 1 FROM native_devices d WHERE d.id = ? AND d.user_id = mfa_challenges.user_id AND d.public_key = ? AND d.is_mfa_approver)`,
+		time.Now().UTC(), deviceID, deviceID, challengeID, deviceID, publicKey)
 	if err != nil {
 		return false, err
 	}
@@ -2509,10 +2519,11 @@ func (s *Store) ApproveMFAChallenge(challengeID, deviceID string) (bool, error) 
 }
 
 // approvalStandsSQL holds for an unused, unexpired approval whose device is still an approver
-// of its account. The statement that uses an approval up checks it, so a removal that has
-// committed always wins, however late the approval was written. Argument: now.
+// of its account, in the pairing that approved. The statement that uses an approval up checks
+// it, so a removal or a new pairing that has committed always wins, however late the approval
+// was written. Argument: now.
 const approvalStandsSQL = `status = 'approved' AND verified_at IS NOT NULL AND expires_at > ?
-	AND (device_id IS NULL OR EXISTS (SELECT 1 FROM native_devices d WHERE d.id = mfa_challenges.device_id AND d.user_id = mfa_challenges.user_id AND d.is_mfa_approver))`
+	AND (device_id IS NULL OR EXISTS (SELECT 1 FROM native_devices d WHERE d.id = mfa_challenges.device_id AND d.user_id = mfa_challenges.user_id AND d.is_mfa_approver AND mfa_challenges.device_pairing = ` + devicePairingSQL + `))`
 
 const useApprovalSQL = `UPDATE mfa_challenges SET device_id = '' WHERE id = ? AND user_id = ? AND ` + approvalStandsSQL
 
