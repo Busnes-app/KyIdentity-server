@@ -13,6 +13,7 @@ import (
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
@@ -926,6 +927,21 @@ func (e *Engine) KeyringAccessToken(raw string) (sub, client, jti, org string, v
 	jti, _ = claims["jti"].(string)
 	org, _ = claims["org_id"].(string)
 	return sub, client, jti, org, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
+}
+
+// ExpiredAccessTokenClient is the audience of a validly signed access token of this issuer whose
+// time is over, and "" for any other token: enough to not count it as a failure, never to admit it.
+func (e *Engine) ExpiredAccessTokenClient(raw string) string {
+	claims, err := e.keyManager.VerifyExpiredJWT(raw, e.issuerURL, "access_token")
+	if err != nil {
+		return ""
+	}
+	exp, err := jwt.MapClaims(claims).GetExpirationTime()
+	if err != nil || exp == nil || time.Now().Before(exp.Time) {
+		return ""
+	}
+	aud, _ := claims["aud"].(string)
+	return aud
 }
 
 // AccessTokenClient is the audience of a validly signed access token of this issuer,
