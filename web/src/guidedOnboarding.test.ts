@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { countryList } from './components/GuidedOnboarding';
 import { checkGuidedSetup, guided, sealCheckedRecovery } from './guidedAPI';
 import { formatRecoveryKey, importKeyringSecret, newKeyringSecret, parseRecoveryKey, unwrapRoot } from './keyringCrypto';
 
@@ -42,7 +43,7 @@ describe('guided setup status', () => {
     vi.stubGlobal('fetch', request);
 
     for (let i = 0; i < 3; i++) expect(await checkGuidedSetup()).toBe('unavailable');
-    expect(await checkGuidedSetup()).toEqual({ address: 'ada@mail.example.test', recovery: false, factor: false, sms: true, voice: false,
+    expect(await checkGuidedSetup()).toEqual({ address: 'ada@mail.example.test', recovery: false, factor: false, sms: true, voice: false, countries: [],
       ring: { issuer: 'https://id.example.test', org_id: 'o1', user_id: 'u1' } });
     expect(request).toHaveBeenCalledTimes(4);
     for (const [url, options] of request.mock.calls) {
@@ -65,15 +66,24 @@ describe('guided setup status', () => {
 
 describe('guided steps', () => {
   it('binds Voice fallback to the same recovery number and exposes the privacy cost', async () => {
-    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ completed: false }));
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ completed: false, call: true }))
+      .mockResolvedValueOnce(Response.json({ completed: false, call: false })).mockResolvedValueOnce(Response.json({ completed: false }));
     vi.stubGlobal('fetch', request);
-    await guided.sendCode('sms', '+33612345678', 'call');
+    expect(await guided.sendCode('sms', '+33612345678', 'call')).toBe(true);
+    expect(await guided.sendCode('sms', '+299221234')).toBe(false);
+    expect(await guided.sendCode('email', 'ada@elsewhere.example')).toBe(false);
+    expect(page).toContain('{callable && ');
     expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({ kind: 'sms', contact: '+33612345678', delivery: 'call' });
     expect(page).toContain('Call this number instead');
     expect(page).toContain('US1 region, including EU numbers');
     expect(page).toContain('not by text message');
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it('names the countries the server lists', () => {
+    expect(countryList(['DE', 'GB', 'AT'])).toBe('Austria, Germany, or United Kingdom');
+    expect(countryList(['US'])).toBe('United States');
+  });
 
   it('sends each step with the token the previous answer rotated in, and no user handle', async () => {
     const request = vi.fn<typeof fetch>()

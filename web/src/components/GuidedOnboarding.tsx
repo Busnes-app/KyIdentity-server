@@ -96,6 +96,10 @@ function useRun() {
   return { busy, run, alert };
 }
 
+const countryNames = new Intl.DisplayNames(['en'], { type: 'region' });
+export const countryList = (codes: string[]) =>
+  new Intl.ListFormat('en', { type: 'disjunction' }).format(codes.map((c) => countryNames.of(c) ?? c).sort((a, b) => a.localeCompare(b, 'en')));
+
 const Progress = ({ n, label }: { n: number; label: string }) => <p className="ky-auth-note">Step {n} of 4 · {label}</p>;
 
 function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
@@ -103,6 +107,7 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
   const [kind, setKind] = useState<'email' | 'sms'>('email');
   const [contact, setContact] = useState('');
   const [sent, setSent] = useState(false);
+  const [callable, setCallable] = useState(false);
   const [code, setCode] = useState('');
 
   if (sent) {
@@ -117,13 +122,13 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
           <input id="guided-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus required />
         </div>
         <button type="submit" className="ky-auth-submit" disabled={busy}>Verify</button>
-        {kind === 'sms' && setup.voice && <><p className="ky-auth-note">No text? Wait at least a minute before requesting a call. Calls have a separate daily limit.</p><button type="button" className="secondary-btn" disabled={busy} onClick={() => { void run(async () => { await guided.sendCode('sms', contact.trim(), 'call'); setCode(''); }, 'Could not request a call. Wait a minute or use another recovery method.'); }}>Call this number instead</button></>}
+        {callable && <><p className="ky-auth-note">No text? Wait at least a minute before requesting a call. Calls have a separate daily limit.</p><button type="button" className="secondary-btn" disabled={busy} onClick={() => { void run(async () => { await guided.sendCode('sms', contact.trim(), 'call'); setCode(''); }, 'Could not request a call. Wait a minute or use another recovery method.'); }}>Call this number instead</button></>}
         <button type="button" className="secondary-btn" disabled={busy} onClick={() => { setSent(false); setCode(''); }}>Use a different contact</button>
       </form>
     );
   }
   return (
-    <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void run(async () => { await guided.sendCode(kind, contact.trim()); setSent(true); }, 'Could not send the code.'); }}>
+    <form className="ky-auth-step" aria-busy={busy} onSubmit={(e) => { e.preventDefault(); void run(async () => { setCallable(await guided.sendCode(kind, contact.trim())); setSent(true); }, 'Could not send the code.'); }}>
       <Progress n={2} label="Recovery contact" />
       <h2>Add a recovery contact</h2>
       <p className="ky-auth-note">We’ll send reset instructions here if you ever lose access. Use an address outside {setup.address.split('@')[1]}.</p>
@@ -135,7 +140,7 @@ function RecoveryStep({ setup, onDone }: { setup: Setup; onDone: (completed: boo
           <label><input type="radio" name="guided-kind" checked={kind === 'sms'} onChange={() => setKind('sms')} /> {setup.voice ? 'Text message' : 'Text message (US)'}</label>
         </fieldset>
       )}
-      {kind === 'sms' && setup.voice && <p className="ky-auth-note">Use a mobile number in a country enabled by this service: US, Germany, Austria, the Netherlands, Ireland or France. Twilio Verify processes your number and verification traffic in its US1 region, including EU numbers. This is not EU-only processing. You can use an external email instead. Security notices appear in your account and go to verified email contacts, not by text message.</p>}
+      {kind === 'sms' && setup.voice && <p className="ky-auth-note">Use a mobile number from {countryList(setup.countries)}. From any other country, use a recovery email. Twilio Verify processes your number and verification traffic in its US1 region, including EU numbers. This is not EU-only processing. Security notices appear in your account and go to verified email contacts, not by text message.</p>}
       <div className="ky-auth-field">
         <label htmlFor="guided-contact">{kind === 'email' ? 'Recovery email' : setup.voice ? 'Mobile number with country code' : 'US mobile number'}</label>
         <input id="guided-contact" type={kind === 'email' ? 'email' : 'tel'} autoComplete={kind === 'email' ? 'email' : 'tel'} value={contact} onChange={(e) => setContact(e.target.value)} maxLength={254} autoFocus required />
