@@ -146,6 +146,10 @@ transaction KyIdentity records the nonce. If the resync fails, neither is there.
 nonce counts. A restore of KyIdentity ends it, and a held or disabled connection is refused
 with 409. Without a body the route is the ordinary resync.
 
+**Start a large run at a quiet hour, one connection at a time.** While a resync is being queued,
+sign-ins and token refreshes wait, for every organisation of the install. See
+[Resync](PROVISIONING.md).
+
 The [statement for the release](#statement-for-the-release) says with `resyncQueued` whether
 that happened for its nonce, and names everybody whose update is still open. KyPost refuses the
 release when it is `false`, or when somebody is named whom it doesn't have. The updates of the

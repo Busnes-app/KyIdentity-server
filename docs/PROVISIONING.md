@@ -147,6 +147,10 @@ After upgrading from a release that numbered updates from 1, run one resync per 
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
 is delivered at up to 50 accounts every three seconds per server, oldest first, and other
 updates queue behind it: resync one connector at a time, at a quiet hour.
+While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
+every organisation of the install; sessions that exist go on working. For 10,000 people that
+was about 9 seconds on a busy laptop with PostgreSQL. An app that gives up on a refresh in that
+time and repeats it loses that sign-in.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
