@@ -85,6 +85,7 @@ var migrations = []migration{
 	{version: 58, name: "live_token_pairs_index", up: migrateLiveTokenPairs, pgUp: migrateLiveTokenPairsPostgres},
 	{version: 59, name: "authority_version", up: migrateAuthorityVersion, pgUp: migrateAuthorityVersionPostgres},
 	{version: 60, name: "device_pairing_state", up: migrateDevicePairingState, pgUp: migrateDevicePairingStatePostgres},
+	{version: 61, name: "logout_reason", up: migrateLogoutReason, pgUp: migrateLogoutReasonPostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -157,6 +158,7 @@ var pgOnlineIndexes = []pgOnlineIndex{
 	{52, "idx_mfa_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at)`},
 	{52, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
 	{58, "idx_issued_tokens_live_pairs", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + liveTokenPairsIndex},
+	{61, "idx_logout_deliveries_reason", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutReasonIndex},
 }
 
 var (
@@ -691,6 +693,43 @@ func migrateDevicePairingStatePostgres(tx *sql.Tx) error {
 	}
 	for _, c := range devicePairingStateColumns {
 		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN IF NOT EXISTS ` + c[1] + ` ` + c[2]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// logoutReasonIndex finds the few logouts that carry a reason (LogoutOrgNotActive) by login.
+const logoutReasonIndex = `idx_logout_deliveries_reason ON logout_deliveries(session_id) WHERE reason<>''`
+
+// logoutReasonColumns: why a logout was queued (LogoutOrgNotActive, else empty), and the
+// login it ended, kept only with a reason. A replica from before this version sets neither.
+var logoutReasonColumns = []string{"reason", "session_id"}
+
+func migrateLogoutReason(tx *sql.Tx) error {
+	for _, c := range logoutReasonColumns {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('logout_deliveries') WHERE name = ?`, c).Scan(&n); err != nil {
+			return err
+		} else if n == 1 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE logout_deliveries ADD COLUMN ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS ` + logoutReasonIndex)
+	return err
+}
+
+// migrateLogoutReasonPostgres bounds its lock wait as migrateDevicePairingStatePostgres does:
+// every sign-out writes this table. The index is built online (pgOnlineIndexes).
+func migrateLogoutReasonPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	for _, c := range logoutReasonColumns {
+		if _, err := tx.Exec(`ALTER TABLE logout_deliveries ADD COLUMN IF NOT EXISTS ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

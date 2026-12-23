@@ -714,6 +714,9 @@ func revokeSeenHeadsClientTx(tx *sql.Tx, user string, now time.Time) error {
 	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, user, seenHeadsClient); err != nil {
 		return err
 	}
+	if err := dropLogoutReasonTx(tx, now, `user_id=? AND client_id=?`, user, seenHeadsClient); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, user, seenHeadsClient); err != nil {
 		return err
 	}

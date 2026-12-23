@@ -115,10 +115,19 @@ func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *Audi
 		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
+		if err := dropOtherLogoutReasonsTx(tx, userID, keepSessionID); err != nil {
+			return err
+		}
 		// Forward sessions outlive their login row; end those whose login is already gone.
 		_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, userID, keepSessionID)
 		return err
 	})
+}
+
+// dropOtherLogoutReasonsTx takes the reason from the logouts of a user's logins other than
+// keep, also those whose session is already gone.
+func dropOtherLogoutReasonsTx(tx *sql.Tx, userID, keep string) error {
+	return dropLogoutReasonTx(tx, time.Now().UTC(), `user_id=? AND session_id<>?`, userID, keep)
 }
 
 // RevokeUserClientAccess revokes one app's tokens and pending codes for a user while
@@ -138,6 +147,9 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 // device codes and deletes pending codes. Browser sessions and other apps stay.
 func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
 	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
+		return err
+	}
+	if err := dropLogoutReasonTx(tx, now, `user_id=? AND client_id=?`, userID, clientID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE user_id=? AND client_id=?`, userID, clientID); err != nil {
@@ -166,10 +178,21 @@ func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...an
 // revokeSessionsPipelineTx is revokeSessionsTx; with pipeline (Postgres only) the grant
 // statements go as one script, one round trip under the writer lock.
 func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, sessionWhere string, args ...any) (int64, error) {
-	if err := enqueueLogoutTx(tx, now, `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
+	return revokeSessionsForTx(tx, pipeline, personLogout, now, sessionWhere, args...)
+}
+
+// revokeSessionsForTx is revokeSessionsPipelineTx with the reason of its logouts
+// (personLogout or orgLogout). Without one, an earlier logout of these logins loses its own.
+func revokeSessionsForTx(tx *sql.Tx, pipeline bool, reason string, now time.Time, sessionWhere string, args ...any) (int64, error) {
+	theirs := `session_id IN (SELECT id FROM sessions WHERE ` + sessionWhere + `)`
+	if err := enqueueLogoutForTx(tx, now, reason, `cs.`+theirs, args...); err != nil {
 		return 0, err
 	}
-	if err := revokeSessionGrantsPipelineTx(tx, pipeline, `session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, now, args...); err != nil {
+	statements := sessionGrantStatements(theirs, now, args)
+	if reason == personLogout {
+		statements = append(statements, sqlStatement{dropLogoutReasonSQL(theirs), append([]any{now, now}, args...)})
+	}
+	if err := execStatements(tx, pipeline, statements); err != nil {
 		return 0, err
 	}
 	res, err := tx.Exec(`DELETE FROM sessions WHERE `+sessionWhere, args...)
@@ -187,10 +210,16 @@ func revokeSessionGrantsTx(tx *sql.Tx, where string, now time.Time, args ...any)
 }
 
 func revokeSessionGrantsPipelineTx(tx *sql.Tx, pipeline bool, where string, now time.Time, args ...any) error {
-	statements := []struct {
-		sql  string
-		args []any
-	}{
+	return execStatements(tx, pipeline, sessionGrantStatements(where, now, args))
+}
+
+type sqlStatement struct {
+	sql  string
+	args []any
+}
+
+func sessionGrantStatements(where string, now time.Time, args []any) []sqlStatement {
+	return []sqlStatement{
 		{`UPDATE issued_tokens SET revoked_at=? WHERE revoked_at IS NULL AND ` + where, append([]any{now}, args...)},
 		{`DELETE FROM authorization_codes WHERE ` + where, args},
 		{`UPDATE step_up_tokens SET used_at=? WHERE used_at IS NULL AND ` + where, append([]any{now}, args...)},
@@ -199,6 +228,9 @@ func revokeSessionGrantsPipelineTx(tx *sql.Tx, pipeline bool, where string, now 
 		{`DELETE FROM forward_codes WHERE ` + where, args},
 		{`DELETE FROM forward_sessions WHERE ` + where, args},
 	}
+}
+
+func execStatements(tx *sql.Tx, pipeline bool, statements []sqlStatement) error {
 	script, bound := make([]string, len(statements)), make([][]any, len(statements))
 	for i, st := range statements {
 		script[i], bound[i] = st.sql, st.args

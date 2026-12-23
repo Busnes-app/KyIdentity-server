@@ -3819,7 +3819,17 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 }
 
 func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
-	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
+	if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+		return err
+	}
+	return revokeUserAccessForTx(tx, userID, personLogout, now)
+}
+
+// revokeUserAccessForTx is revokeUserAccessTx with the reason of its logouts. Only
+// endOrgAccessTx passes another than personLogout, and only revokeUserAccessTx takes the
+// reason from the user's earlier logouts.
+func revokeUserAccessForTx(tx *sql.Tx, userID, reason string, now time.Time) error {
+	if _, err := revokeSessionsForTx(tx, false, reason, now, `user_id=?`, userID); err != nil {
 		return err
 	}
 	// Revoked access also ends every reset link, code and ticket.

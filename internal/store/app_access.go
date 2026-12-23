@@ -73,6 +73,13 @@ func lostAppAccessSQL(user, client string) string {
 	return `NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=` + user + ` AND a.client_id=` + client + `)`
 }
 
+// ownAppAccessSQL holds while the user may use the client's app but for their organisation:
+// the account is live and the app is on, open to all or granted to them. For a user without
+// effective access it says that the organisation is the only cause.
+func ownAppAccessSQL(user, client string) string {
+	return `EXISTS(SELECT 1 FROM (` + appFactsSQL("unixepoch()") + `) f JOIN app_registry r ON r.id=f.app_id WHERE f.user_id=` + user + ` AND r.client_id=` + client + ` AND ` + appAllowedSQL("f.access_mode", "f.enabled") + `)`
+}
+
 const (
 	liveIssuedTokenSQL = `revoked_at IS NULL`
 	liveDeviceCodeSQL  = `status='approved' AND redeemed_at IS NULL`
@@ -101,7 +108,12 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	// The sid mapping and its logout delivery must change in the same transaction.
 	scope, args = repairScopeSQL("cs.user_id", users)
 	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
-	if err := enqueueLogoutTx(tx, now, lostSession, args...); err != nil {
+	reason := `CASE WHEN ` + ownAppAccessSQL("cs.user_id", "cs.client_id") + ` THEN ` + orgLogout + ` ELSE '' END`
+	if err := enqueueLogoutForTx(tx, now, reason, lostSession, args...); err != nil {
+		return err
+	}
+	scope, dropArgs := repairScopeSQL("logout_deliveries.user_id", users)
+	if err := dropLogoutReasonTx(tx, now, `NOT `+ownAppAccessSQL("logout_deliveries.user_id", "logout_deliveries.client_id")+scope, dropArgs...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions AS cs WHERE `+lostSession, args...); err != nil {

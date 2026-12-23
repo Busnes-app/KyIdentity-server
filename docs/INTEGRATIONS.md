@@ -133,7 +133,8 @@ which restores the attempt budget; the retry is audited as `admin.logout_retry`.
 administrators see the transport error text, since it can name the receiver's host.
 Deliveries run on four workers with at most one in flight per client, so a receiver that
 never answers delays only its own queue. Delivered rows are pruned after seven days; a failed delivery stays until it succeeds
-or an administrator retries it, because its absence would read as success.
+or an administrator retries it, because its absence would read as success. One delivered with a
+`ky_reason` (below) is kept for 90 days.
 A session that reaches its idle or absolute limit is dropped without a logout token:
 expiry is not a sign-out action, and apps rely on their own session lifetimes for it.
 
@@ -150,6 +151,19 @@ no-store`. An acknowledgement means the receiver accepted the token, not that it
 ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-wide logout
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
 login.
+
+`ky_reason` says that the person is not the cause. It is present only with the value
+`org_not_active`: the organisation was suspended, its deletion was scheduled, or the app was
+turned off for the whole organisation. A sign-out, a disabled or removed account, one person
+losing the app, a reset and a deleted organisation carry no `ky_reason`, and neither does a
+token from a KyIdentity server older than schema version 61.
+
+- An app that doesn't know the claim ends the session, as before. That is always safe.
+- An app that knows it may keep the session, refuse its requests with `403 org_not_active` while
+  the organisation isn't active (`GET /api/suite/orgs`), and acknowledge the token. If it can't
+  read the organisation's status it answers 503, and the token is sent again.
+- If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
+  when the first token was acknowledged. End the session then.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

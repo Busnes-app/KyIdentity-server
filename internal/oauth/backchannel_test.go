@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,7 +45,7 @@ func TestLogoutTokenShapeAndSeparationFromLoginTokens(t *testing.T) {
 	u := testUser(t, db)
 	testClient(t, db, "app", "public", []string{"https://app/cb"}, []string{"openid"})
 
-	token, err := e.SignLogoutToken("app", u.ID, "sid-1", store.DefaultOrgID)
+	token, err := e.SignLogoutToken("app", u.ID, "sid-1", store.DefaultOrgID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +65,9 @@ func TestLogoutTokenShapeAndSeparationFromLoginTokens(t *testing.T) {
 	}
 	if _, ok := claims["nonce"]; ok {
 		t.Fatal("logout tokens must not carry a nonce")
+	}
+	if reason, ok := claims["ky_reason"]; ok {
+		t.Fatalf("a logout without a reason carries ky_reason %v", reason)
 	}
 	if exp, _ := claims["exp"].(float64); exp-float64(time.Now().Unix()) > 5*60 {
 		t.Fatalf("logout token lives too long: %v", exp)
@@ -151,6 +155,39 @@ func TestBackchannelDeliveryPostsASignedLogoutTokenAndRecordsTheOutcome(t *testi
 	}
 	if did, _ := e.DeliverPendingLogout(context.Background()); did {
 		t.Fatal("nothing should remain to deliver")
+	}
+}
+
+// The reason a logout was queued with is in the token the app gets.
+func TestBackchannelDeliveryCarriesTheReason(t *testing.T) {
+	netguard.AllowPrivate, netguard.AllowLoopback = true, true
+	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	db, err := store.NewTest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	e := NewEngine(db, loadTestRSAKey(t, filepath.Join(dir, "jwt.key")), "http://localhost:5867")
+	rcv := &receiver{status: http.StatusOK}
+	srv := httptest.NewServer(rcv.handler(t))
+	defer srv.Close()
+	queuedLogout(t, e, db, srv.URL+"/backchannel")
+	raw, err := store.OpenRawForTest(path + "?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE logout_deliveries SET reason=?`, store.LogoutOrgNotActive); err != nil {
+		t.Fatal(err)
+	}
+	if did, err := e.DeliverPendingLogout(context.Background()); err != nil || !did {
+		t.Fatalf("deliver: %v %v", did, err)
+	}
+	claims, err := logoutClaims(e, rcv.last.Load().(interface{ Get(string) string }).Get("logout_token"))
+	if err != nil || claims["ky_reason"] != "org_not_active" {
+		t.Fatalf("posted token: %v %v", claims, err)
 	}
 }
 

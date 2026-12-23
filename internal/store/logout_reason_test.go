@@ -1,0 +1,365 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// reasonFixture is an active customer org with two apps on, a holder and a member who is
+// signed in to both apps.
+type reasonFixture struct {
+	t        *testing.T
+	s        *Store
+	org      *PlatformOrg
+	o        *OrgStore
+	holder   *User
+	member   *User
+	session  string
+	revision int64
+}
+
+func newReasonFixture(t *testing.T) *reasonFixture {
+	t.Helper()
+	s, cleanup := setupTestStore(t)
+	t.Cleanup(cleanup)
+	platformTestTokenRow(t, s)
+	f := &reasonFixture{t: t, s: s, revision: 1}
+	for _, app := range []string{"app", "other"} {
+		seedLogoutClient(t, s, app, "https://"+app+".example/bc")
+	}
+	tenancyExec(t, s, `UPDATE app_registry SET access_mode='all_active_users' WHERE client_id IN ('app','other')`)
+	f.org, f.holder = platformOrg(t, s, "why")
+	f.o = s.Org(f.holder.Org())
+	f.setApps(map[string]bool{"app": true, "other": true})
+	f.member = testOrgUser(t, f.o, "user")
+	f.session = f.signIn(f.member.ID)
+	return f
+}
+
+func (f *reasonFixture) ok(err error) {
+	f.t.Helper()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *reasonFixture) signIn(user string) string {
+	f.t.Helper()
+	now := time.Now().UTC()
+	session := seedSession(f.t, f.s, user, now.Add(time.Hour), now)
+	for _, app := range []string{"app", "other"} {
+		_, err := f.s.EnsureClientSession(app, session, user)
+		f.ok(err)
+	}
+	return session
+}
+
+func (f *reasonFixture) platform(fn func(p *PlatformStore, tx *sql.Tx, now time.Time) (*PlatformOrg, error)) {
+	f.t.Helper()
+	f.revision++
+	_, err := lifecycle(f.s, uuid.NewString(), func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) { return fn(f.s.Platform(), tx, now) })
+	f.ok(err)
+}
+
+func (f *reasonFixture) setApps(on map[string]bool) {
+	f.t.Helper()
+	apps := map[string]OrgApp{}
+	for app, enabled := range on {
+		apps[app] = OrgApp{Enabled: &enabled}
+	}
+	f.platform(func(p *PlatformStore, tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		o, _, err := p.PatchOrg(tx, now, testCaller, f.org.ID, OrgPatch{Revision: f.revision, Apps: apps})
+		return o, err
+	})
+}
+
+func (f *reasonFixture) suspend() {
+	f.t.Helper()
+	f.platform(func(p *PlatformStore, tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.SuspendOrg(tx, now, testCaller, f.org.ID, "payment", f.revision)
+	})
+}
+
+func (f *reasonFixture) resume() {
+	f.t.Helper()
+	f.platform(func(p *PlatformStore, tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.ResumeOrg(tx, now, testCaller, f.org.ID, f.revision)
+	})
+}
+
+func (f *reasonFixture) scheduleDeletion() {
+	f.t.Helper()
+	f.platform(func(p *PlatformStore, tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.ScheduleDeletion(tx, now, testCaller, f.org.ID, 30, f.revision)
+	})
+}
+
+func (f *reasonFixture) deleteOrg() {
+	f.t.Helper()
+	tenancyExec(f.t, f.s, `UPDATE orgs SET delete_after=1 WHERE id='`+f.org.ID+`'`)
+	f.platform(func(p *PlatformStore, tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.DeleteOrg(tx, now, testCaller, f.org.ID)
+	})
+}
+
+func (f *reasonFixture) disable() {
+	f.t.Helper()
+	_, err := f.o.EditUser(f.member.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil })
+	f.ok(err)
+}
+
+func (f *reasonFixture) runExpiries() {
+	f.t.Helper()
+	_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
+	f.ok(err)
+}
+
+// want checks the member's logouts: per app the reasons and states, oldest first.
+func (f *reasonFixture) want(app string, want ...string) {
+	f.t.Helper()
+	rows, err := f.s.db.Query(`SELECT status||':'||reason FROM logout_deliveries WHERE user_id=? AND client_id=? ORDER BY created_at,id`, f.member.ID, app)
+	f.ok(err)
+	got, err := scanStrings(rows, err)
+	f.ok(err)
+	if len(got) != len(want) {
+		f.t.Fatalf("%s: logouts %q, want %q", app, got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			f.t.Fatalf("%s: logouts %q, want %q", app, got, want)
+		}
+	}
+}
+
+// deliver hands every due logout to the apps and returns the reasons they were given.
+func (f *reasonFixture) deliver() map[string]string {
+	f.t.Helper()
+	told := map[string]string{}
+	for {
+		d, err := f.s.Platform().ClaimLogoutDelivery(time.Minute)
+		f.ok(err)
+		if d == nil {
+			return told
+		}
+		f.ok(f.s.Platform().FinishLogoutDelivery(d, nil))
+		if d.UserID == f.member.ID {
+			told[d.ClientID] = d.Reason
+		}
+	}
+}
+
+// Only the organisation's own end gives a logout its reason.
+func TestLogoutReasonByCause(t *testing.T) {
+	t.Parallel()
+	const org, person = "queued:" + LogoutOrgNotActive, "queued:"
+	for _, tc := range []struct {
+		name       string
+		end        func(f *reasonFixture)
+		app, other string // "" when that app is not told
+	}{
+		{"suspended", func(f *reasonFixture) { f.suspend() }, org, org},
+		{"deletion scheduled", func(f *reasonFixture) { f.scheduleDeletion() }, org, org},
+		{"the holder schedules the deletion", func(f *reasonFixture) {
+			tenancyExec(f.t, f.s, `UPDATE users SET status='active',pending=FALSE WHERE id='`+f.holder.ID+`'`)
+			out, err := erase(f.t, f.s, f.org.ID, f.holder.ID, "totp")
+			f.ok(err)
+			if out.DeleteAfter.IsZero() {
+				f.t.Fatalf("not scheduled: %+v", out)
+			}
+		}, org, org},
+		{"app turned off for the organisation", func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}) }, org, ""},
+		{"app turned off for everyone", func(f *reasonFixture) {
+			tenancyExec(f.t, f.s, `UPDATE app_registry SET enabled=FALSE WHERE client_id='app'`)
+			f.runExpiries()
+		}, person, ""},
+		{"signed out", func(f *reasonFixture) { f.ok(f.o.RevokeSession(f.member.ID, f.session, nil)) }, person, person},
+		{"signed out everywhere", func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, person, person},
+		{"disabled", func(f *reasonFixture) { f.disable() }, person, person},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, person, person},
+		{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, person, person},
+		{"one person loses the app", func(f *reasonFixture) {
+			tenancyExec(f.t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
+			f.runExpiries()
+		}, person, ""},
+		{"one app's grants revoked", func(f *reasonFixture) { f.ok(f.o.RevokeUserClientAccess(f.member.ID, "app", nil)) }, person, ""},
+		{"organisation deleted", func(f *reasonFixture) { f.scheduleDeletion(); f.deleteOrg() }, person, person},
+		{"app off, and the person had lost it already", func(f *reasonFixture) {
+			tenancyExec(f.t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
+			f.setApps(map[string]bool{"app": false})
+		}, person, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			tc.end(f)
+			for app, want := range map[string]string{"app": tc.app, "other": tc.other} {
+				if want == "" {
+					f.want(app)
+				} else {
+					f.want(app, want)
+				}
+			}
+		})
+	}
+}
+
+// personEnds are the ways a person's own access ends after the organisation's has.
+var personEnds = []struct {
+	name  string
+	end   func(f *reasonFixture)
+	other string // what the untouched app still has
+}{
+	{"disabled", func(f *reasonFixture) { f.disable() }, ""},
+	{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ""},
+	{"signed out everywhere", func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, ""},
+	{"other sessions signed out", func(f *reasonFixture) { f.ok(f.o.RevokeOtherSessions(f.member.ID, uuid.NewString(), nil)) }, ""},
+	{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, ""},
+	{"account ends", func(f *reasonFixture) {
+		tenancyExec(f.t, f.s, `UPDATE users SET ends_at=1 WHERE id='`+f.member.ID+`'`)
+		f.runExpiries()
+	}, ""},
+	{"loses the app", func(f *reasonFixture) {
+		tenancyExec(f.t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
+		f.runExpiries()
+	}, LogoutOrgNotActive},
+	{"one app's grants revoked", func(f *reasonFixture) { f.ok(f.o.RevokeUserClientAccess(f.member.ID, "app", nil)) }, LogoutOrgNotActive},
+	{"organisation deleted", func(f *reasonFixture) { f.scheduleDeletion(); f.deleteOrg() }, ""},
+}
+
+// A logout still waiting loses its reason when the person's own access ends too.
+func TestLogoutReasonGoesWithThePersonsAccess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range personEnds {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.suspend()
+			f.want("app", "queued:"+LogoutOrgNotActive)
+			tc.end(f)
+			f.want("app", "queued:")
+			f.want("other", "queued:"+tc.other)
+		})
+	}
+}
+
+// An app that kept the login because of the reason is told again, once, without it.
+func TestLogoutReasonIsWithdrawnAfterDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range personEnds {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.suspend()
+			if told := f.deliver(); told["app"] != LogoutOrgNotActive || told["other"] != LogoutOrgNotActive {
+				t.Fatalf("told %q", told)
+			}
+			f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(time.Hour)))
+			tc.end(f)
+			f.want("app", "queued:")
+			told := f.deliver()
+			if reason, ok := told["app"]; !ok || reason != "" {
+				t.Fatalf("not told again: %q", told)
+			}
+			if _, ok := told["other"]; ok != (tc.other == "") {
+				t.Fatalf("other app told: %v (%q)", ok, told)
+			}
+			if again := f.deliver(); len(again) != 0 {
+				t.Fatalf("told a third time: %q", again)
+			}
+		})
+	}
+}
+
+// The organisation coming back changes nothing about a logout already queued, and the login
+// that replaces the old one is not touched by it.
+func TestLogoutReasonStaysWhileOnlyTheOrgChanges(t *testing.T) {
+	t.Parallel()
+	const org = LogoutOrgNotActive
+	f := newReasonFixture(t)
+	f.suspend()
+	f.suspend()
+	f.want("app", "queued:"+org)
+	f.scheduleDeletion()
+	f.want("app", "queued:"+org)
+	f.resume()
+	f.runExpiries()
+	f.want("app", "queued:"+org)
+	f.deliver()
+	// Signing out of a new login leaves the old one's row alone; the org is no longer the cause.
+	next := f.signIn(f.member.ID)
+	f.ok(f.o.RevokeSession(f.member.ID, next, nil))
+	f.want("app", "delivered:"+org, "queued:")
+	// Keeping the current login still ends the one an app may have kept.
+	keep := f.signIn(f.member.ID)
+	f.ok(f.o.RevokeOtherSessions(f.member.ID, keep, nil))
+	f.want("app", "queued:", "queued:")
+}
+
+// A login already told without a reason keeps none when the organisation ends afterwards.
+func TestLogoutWithoutAReasonNeverGetsOne(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.ok(f.o.RevokeUserClientAccess(f.member.ID, "app", nil))
+	f.suspend()
+	f.want("app", "queued:")
+	f.want("other", "queued:"+LogoutOrgNotActive)
+}
+
+// The same login queued twice: the first row has no reason, so neither gets one.
+func TestLogoutQueuedTwiceKeepsNoReason(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.ok(f.s.inTx(func(tx *sql.Tx) error {
+		return enqueueLogoutTx(tx, time.Now().UTC(), `cs.user_id=?`, f.member.ID)
+	}))
+	f.suspend()
+	f.want("app", "queued:", "queued:")
+}
+
+// The cause changes while a worker is telling the app: it goes out again without the reason,
+// whatever the attempt's outcome and however many attempts were spent.
+func TestLogoutReasonChangesInFlight(t *testing.T) {
+	t.Parallel()
+	for name, outcome := range map[string]error{"told": nil, "failed": errors.New("503")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			tenancyExec(t, f.s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id='other'`)
+			f.suspend()
+			tenancyExec(t, f.s, `UPDATE logout_deliveries SET attempts=4`)
+			d, err := f.s.Platform().ClaimLogoutDelivery(time.Minute)
+			if err != nil || d == nil || d.Reason != LogoutOrgNotActive {
+				t.Fatalf("claim: %+v %v", d, err)
+			}
+			f.disable()
+			f.ok(f.s.Platform().FinishLogoutDelivery(d, outcome))
+			f.want("app", "queued:")
+			if told := f.deliver(); len(told) != 1 || told["app"] != "" {
+				t.Fatalf("told %q", told)
+			}
+			f.want("app", "delivered:")
+		})
+	}
+}
+
+// Delivered rows with a reason outlive the usual week: they are what tells the app later that
+// the person's own access has ended.
+func TestLogoutReasonOutlivesPruning(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.suspend()
+	f.deliver()
+	now := time.Now().UTC()
+	f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(now.Add(logoutReasonKept - time.Hour)))
+	f.want("app", "delivered:"+LogoutOrgNotActive)
+	f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(now.Add(logoutReasonKept + time.Hour)))
+	f.want("app")
+}
+
+func TestPostgresLogoutReasonMigrationDoesNotHoldUpSignIns(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 61, "logout_deliveries")
+}

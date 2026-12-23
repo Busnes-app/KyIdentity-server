@@ -60,17 +60,19 @@ func (s *Store) repairExpiries(now time.Time) error {
 }
 
 // accessRepairSQL finds the users who hold a token, code, device code, sid or
-// workstation session for an app they can no longer use. Effective access is evaluated
+// workstation session for an app they can no longer use, or a logout whose reason no longer
+// holds (ownAppAccessSQL). Effective access is evaluated
 // once (x) for every branch, and live tokens are read through idx_issued_tokens_live_pairs.
 // An expired token grants nothing, so leaving it out finds no fewer users who still hold
 // access; the write rechecks every token of each user found, expired or not. Its one
 // argument is the current time.
-const accessRepairSQL = `WITH x AS MATERIALIZED (SELECT e.user_id,a.client_id FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id)
+var accessRepairSQL = `WITH x AS MATERIALIZED (SELECT e.user_id,a.client_id FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id)
  SELECT t.user_id FROM issued_tokens t WHERE ` + liveIssuedTokenSQL + ` AND t.expires_at>? AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT t.user_id FROM authorization_codes t WHERE NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT COALESCE(t.user_id,'') FROM device_codes t WHERE ` + liveDeviceCodeSQL + ` AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT t.user_id FROM oidc_client_sessions t WHERE NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
- UNION SELECT t.user_id FROM sessions t WHERE t.workstation_client_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.workstation_client_id) ORDER BY 1`
+ UNION SELECT t.user_id FROM sessions t WHERE t.workstation_client_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.workstation_client_id)
+ UNION SELECT d.user_id FROM logout_deliveries d WHERE d.reason<>'' AND NOT ` + ownAppAccessSQL("d.user_id", "d.client_id") + ` ORDER BY 1`
 
 // provisioningDriftSQL finds, in one pass over effective access and sync_resource_state,
 // the users provisioningGainsSQL and provisioningLossesSQL find: a user with access to a

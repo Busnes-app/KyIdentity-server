@@ -202,14 +202,8 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 	}
 	out.Notices = int(n)
 	// The org stops as a suspension does: every grant of every member ends now.
-	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=?`, o.org))
-	if err != nil {
+	if err := endOrgAccessTx(tx, o.org, now); err != nil {
 		return nil, err
-	}
-	for _, id := range ids {
-		if err := revokeUserAccessTx(tx, id, now); err != nil {
-			return nil, err
-		}
 	}
 	out.DeleteAfter = now.Add(erasureGrace).Truncate(time.Second)
 	if _, err := tx.Exec(`UPDATE orgs SET status='deletion_scheduled',status_reason='',delete_after=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,

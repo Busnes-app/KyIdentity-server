@@ -15,6 +15,7 @@ import (
 type LogoutDelivery struct {
 	ID, ClientID, ClientName, BackchannelLogoutURI, UserID, SID string
 	OrgID                                                       string // the user's org when queued; the logout token carries it in multi-tenant mode
+	Reason                                                      string // LogoutOrgNotActive, or empty; the logout token carries it
 	Status                                                      string // queued, delivered, failed
 	Attempts                                                    int
 	LastError, ClaimToken                                       string
@@ -22,6 +23,17 @@ type LogoutDelivery struct {
 }
 
 const logoutDeliveryAttempts = 5
+
+// LogoutOrgNotActive is the reason of a logout whose only cause is the organisation: it is
+// suspended, its deletion is scheduled, or it has the app turned off. The person did nothing
+// and lost nothing of their own, so an app may keep the login and answer it by the
+// organisation's status.
+const LogoutOrgNotActive = "org_not_active"
+
+const (
+	personLogout = `''`
+	orgLogout    = `'` + LogoutOrgNotActive + `'`
+)
 
 // logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
 // administrators retry them under their own locks; the row predicates keep both safe.
@@ -51,19 +63,46 @@ func (s *Store) migrateLogoutDeliveries() error {
 // over oidc_client_sessions (alias cs) and registered a back-channel receiver. It must run
 // before the session rows are deleted, because the sid mapping cascades with them.
 func enqueueLogoutTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
+	return enqueueLogoutForTx(tx, now, personLogout, where, args...)
+}
+
+// enqueueLogoutForTx is enqueueLogoutTx with a reason, an SQL expression over cs without
+// arguments. A login that was already told to an app without a reason keeps none.
+func enqueueLogoutForTx(tx *sql.Tx, now time.Time, reason, where string, args ...any) error {
+	session := personLogout
+	if reason != personLogout {
+		reason = `CASE WHEN EXISTS(SELECT 1 FROM logout_deliveries p WHERE p.user_id=cs.user_id AND p.client_id=cs.client_id AND p.sid=cs.sid AND p.reason='') THEN '' ELSE ` + reason + ` END`
+		session = `cs.session_id`
+	}
 	// A delivery is in its user's org; it outlives the user, so it keeps org_id itself.
-	_, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
- SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, 'queued', 0, ?, ?, ?
+	_, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, reason, session_id, status, attempts, next_attempt_at, created_at, updated_at)
+ SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, `+reason+`, `+session+`, 'queued', 0, ?, ?, ?
  FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
  WHERE c.enabled AND c.backchannel_logout_uri<>'' AND `+where, append([]any{now, now, now}, args...)...)
 	return err
 }
 
-const logoutDeliveryColumns = `d.id, d.client_id, COALESCE(c.client_name, d.client_id), COALESCE(c.backchannel_logout_uri, ''), d.user_id, d.sid, d.status, d.attempts, d.last_error, d.claim_token, d.next_attempt_at, d.created_at, d.updated_at, d.org_id`
+// dropLogoutReasonSQL takes the reason from the logouts matching where (over
+// logout_deliveries) because the person's own access has ended too. One already delivered
+// goes out again without it: the app may have kept that login. One in flight is sent again by
+// FinishLogoutDelivery. Arguments: now, now, then where's.
+func dropLogoutReasonSQL(where string) string {
+	const again = `status='delivered' AND EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=client_id AND c.enabled AND c.backchannel_logout_uri<>'')`
+	return `UPDATE logout_deliveries SET reason='', session_id='', status=CASE WHEN ` + again + ` THEN 'queued' ELSE status END,
+ attempts=CASE WHEN ` + again + ` THEN 0 ELSE attempts END, next_attempt_at=CASE WHEN ` + again + ` THEN ? ELSE next_attempt_at END, updated_at=?
+ WHERE reason<>'' AND ` + where
+}
+
+func dropLogoutReasonTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
+	_, err := tx.Exec(dropLogoutReasonSQL(where), append([]any{now, now}, args...)...)
+	return err
+}
+
+const logoutDeliveryColumns = `d.id, d.client_id, COALESCE(c.client_name, d.client_id), COALESCE(c.backchannel_logout_uri, ''), d.user_id, d.sid, d.status, d.attempts, d.last_error, d.claim_token, d.next_attempt_at, d.created_at, d.updated_at, d.org_id, d.reason`
 
 func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, error) {
 	d := &LogoutDelivery{}
-	err := row.Scan(&d.ID, &d.ClientID, &d.ClientName, &d.BackchannelLogoutURI, &d.UserID, &d.SID, &d.Status, &d.Attempts, &d.LastError, &d.ClaimToken, &d.NextAttemptAt, &d.CreatedAt, &d.UpdatedAt, &d.OrgID)
+	err := row.Scan(&d.ID, &d.ClientID, &d.ClientName, &d.BackchannelLogoutURI, &d.UserID, &d.SID, &d.Status, &d.Attempts, &d.LastError, &d.ClaimToken, &d.NextAttemptAt, &d.CreatedAt, &d.UpdatedAt, &d.OrgID, &d.Reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -116,7 +155,9 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 }
 
 // FinishLogoutDelivery records an attempt's outcome under the worker's claim token. A
-// failure schedules the next attempt with exponential backoff until the attempts run out.
+// failure schedules the next attempt with exponential backoff until the attempts run out. If
+// the delivery lost its reason while it was in flight, the app has been told the wrong cause:
+// it is due again at once.
 func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error) error {
 	s := p.s
 	now := time.Now().UTC()
@@ -132,8 +173,9 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 		}
 		next = now.Add(logoutRetryDelay(d.Attempts))
 	}
-	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=?, last_error=?, next_attempt_at=?, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
-		status, message, next, now, d.ID, d.ClaimToken)
+	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=CASE WHEN reason=? THEN ? ELSE 'queued' END, attempts=CASE WHEN reason=? THEN attempts ELSE 0 END,
+ last_error=?, next_attempt_at=CASE WHEN reason=? THEN ? ELSE ? END, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
+		d.Reason, status, d.Reason, message, d.Reason, next, now, now, d.ID, d.ClaimToken)
 	if err != nil {
 		return err
 	}
@@ -145,6 +187,9 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 	}
 	return nil
 }
+
+// logoutReasonKept is the longest grace of a scheduled deletion (ScheduleDeletion).
+const logoutReasonKept = 90 * 24 * time.Hour
 
 func logoutRetryDelay(attempts int) time.Duration {
 	delay := time.Duration(1<<attempts) * 30 * time.Second
@@ -179,10 +224,12 @@ func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) 
 
 // DeleteLogoutDeliveriesOlderThan prunes delivered rows last touched before cutoff. A
 // failed delivery is evidence that an app was never told, so it stays until it succeeds
-// or an administrator retries it; the completion view must never read absence as success.
+// or an administrator retries it; the completion view must never read absence as success. One
+// delivered with a reason stays for logoutReasonKept: the app may have kept that login, and
+// this row is what tells it when the person's own access ends.
 func (p *PlatformStore) DeleteLogoutDeliveriesOlderThan(cutoff time.Time) error {
 	s := p.s
-	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE status='delivered' AND updated_at<?`, cutoff)
+	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE status='delivered' AND updated_at<? AND (reason='' OR updated_at<?)`, cutoff, cutoff.Add(-logoutReasonKept))
 	return err
 }
 
