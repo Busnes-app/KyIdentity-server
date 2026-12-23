@@ -187,8 +187,11 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	now := time.Now().UTC()
 	waited, dayAgo := now.Add(-logoutUpdateWait), now.Add(-logoutBusyLimit)
 	// Expired leases count as work even with no claimable deliveries: the final attempt must settle.
-	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='queued'
- AND ((lease_until<=? AND attempts>=?) OR (next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND `+logoutClientOnSQL+` AND NOT `+logoutWaitsSQL+`)))`, now, logoutDeliveryAttempts, now, now, waited); err != nil || !ready {
+	// A client with a delivery in flight or a paused queue is no work: idle workers taking the write
+	// lock for it on every poll would keep the one that records the outcome waiting.
+	if ready, err := s.hasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='queued'
+ AND ((lease_until<=? AND attempts>=?) OR (next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND `+logoutClientOnSQL+` AND NOT `+logoutWaitsSQL+`
+ AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?))))`, now, logoutDeliveryAttempts, now, now, waited, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(logoutScope, nil)

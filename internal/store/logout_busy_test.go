@@ -296,3 +296,40 @@ func TestWaitingLogoutStartsItsDayWhenTheAppIsBack(t *testing.T) {
 		})
 	}
 }
+
+// While all that is due belongs to an app with a delivery under way or a paused queue, a poll
+// doesn't touch the write lock: idle workers would keep the one that records an outcome waiting.
+func TestNothingClaimableTakesNoWriteLock(t *testing.T) {
+	t.Parallel()
+	for name, hold := range map[string]func(f *reasonFixture, d *LogoutDelivery){
+		"under way": func(*reasonFixture, *LogoutDelivery) {},
+		"paused":    func(f *reasonFixture, d *LogoutDelivery) { f.finish(d, &LogoutBusy{Err: errBusy}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			second := f.signIn(f.member.ID)
+			tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+			f.ok(f.o.RevokeSession(f.member.ID, f.session, nil))
+			f.ok(f.o.RevokeSession(f.member.ID, second, nil))
+			hold(f, f.next())
+			tx, err := f.s.db.BeginTx(logoutScope, nil)
+			f.ok(err)
+			defer tx.Rollback()
+			done := make(chan error, 1)
+			go func() {
+				d, err := f.s.Platform().ClaimLogoutDelivery(time.Minute)
+				if err == nil && d != nil {
+					err = errors.New("claimed a second delivery of the app")
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				f.ok(err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("the poll waits for the write lock")
+			}
+		})
+	}
+}
