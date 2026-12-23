@@ -304,7 +304,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.ReplaceUpstreamGroup":                    "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"Store.ResumeSyncDeliveries":                    "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.ResumeSyncDelivery":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
-	"Store.ResyncSystem":                            "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"Store.resyncSystem":                            "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.RetryProvisioning":                       "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.SCIMGroupMembers":                        "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.SCIMLink":                                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

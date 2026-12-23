@@ -94,7 +94,7 @@ func TestRecoveryEvidenceValidationAndUnavailableAuthority(t *testing.T) {
 		ids[i] = "subject-" + strconv.Itoa(i)
 	}
 	b, _ := json.Marshal(map[string]any{"nonce": strings.Repeat("a", 64), "subjects": ids})
-	bodies = append(bodies, string(b))
+	bodies = append(bodies, string(b), strings.Replace(valid, `{`, `{"version":1,`, 1))
 	const text = `{"error":"invalid_request","error_description":"Use a 64-character lowercase hex challenge and 1–256 unique subject identifiers"}` + "\n"
 	for _, body := range bodies {
 		if res := adminRequest(t, srv, "POST", path, cookie, body); res.Code != 400 || res.Body.String() != text || res.Header().Get(syncauth.HeaderSignature) != "" {
@@ -177,7 +177,7 @@ func TestRecoveryPartsAndReleaseOverHTTP(t *testing.T) {
 	for _, c := range []struct{ path, body, kind, id, audit, details, field string }{
 		{base + "/recovery-evidence", recoveryPartBody(1, 2, 2, user.ID), "recovery.evidence.part", nonce + ".1", "admin.recovery_evidence_exported", `{"part":1,"parts":2,"subjectCount":1}`, `"part":1,"parts":2,"setCount":2,"setSha256":"` + recoverySetVector + `"|"subjects":[{"id":"` + user.ID + `","revision":`},
 		{base + "/recovery-evidence", recoveryPartBody(2, 2, 2, "zed_9"), "recovery.evidence.part", nonce + ".2", "", "", `"subjects":[{"id":"zed_9","revision":null,`},
-		{base + "/recovery-release", `{"version":2,"nonce":"` + nonce + `"}`, "recovery.release", nonce + ".release", "admin.recovery_release_exported", `{"openCount":1}`, `"openCount":1,"open":[{"id":"` + user.ID + `","state":"waiting"}]`},
+		{base + "/recovery-release", `{"version":2,"nonce":"` + nonce + `"}`, "recovery.release", nonce + ".release", "admin.recovery_release_exported", `{"openCount":1}`, `"resyncQueued":false,"openCount":1,"open":[{"id":"` + user.ID + `","state":"waiting"}]`},
 	} {
 		if res := adminRequestNoStepUp(t, srv, "POST", c.path, cookie, c.body); res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "step_up_required") {
 			t.Fatalf("%s without step-up: %d %s", c.kind, res.Code, res.Body.String())
@@ -206,6 +206,54 @@ func TestRecoveryPartsAndReleaseOverHTTP(t *testing.T) {
 		rows, _, err := db.DefaultOrg().SearchAuditEvents(store.AuditFilter{Action: c.audit, Limit: 10})
 		if err != nil || len(rows) != 1 || rows[0].DetailsJSON != c.details {
 			t.Fatalf("%s: audit %+v %v, want %s", c.kind, rows, err, c.details)
+		}
+	}
+}
+
+func TestRecoveryResyncOverHTTP(t *testing.T) {
+	t.Parallel()
+	srv, db, engine, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	var bases []string
+	for _, kind := range []string{"kypost", "suite_webhook"} {
+		sys, _, err := engine.CreateSystem(&sync.CreateSystemRequest{Name: kind, SystemType: kind, CallbackURL: "https://mail.example.test/" + kind}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bases = append(bases, "/api/admin/systems/"+sys.ID)
+	}
+	cookie := newSession(t, db, newUser(t, db, "admin"), time.Now().UTC().Add(time.Hour))
+	nonce := strings.Repeat("a", 64)
+	queued := func() bool {
+		t.Helper()
+		res := adminRequest(t, srv, "POST", bases[0]+"/recovery-release", cookie, `{"version":2,"nonce":"`+nonce+`"}`)
+		if res.Code != 200 {
+			t.Fatalf("statement: %d %s", res.Code, res.Body.String())
+		}
+		return strings.Contains(res.Body.String(), `"resyncQueued":true`)
+	}
+	run := `{"nonce":"` + nonce + `"}`
+	for _, c := range []struct {
+		name, path, body string
+		code             int
+		queued           bool
+	}{
+		{"no body, as before", bases[0], "", 200, false},
+		{"an empty object", bases[0], `{}`, 200, false},
+		{"an upper-case nonce", bases[0], strings.ToUpper(run), 400, false},
+		{"an empty nonce", bases[0], `{"nonce":""}`, 400, false},
+		{"an unknown field", bases[0], `{"nonse":"` + nonce + `"}`, 400, false},
+		{"another nonce", bases[0], `{"nonce":"` + strings.Repeat("b", 64) + `"}`, 200, false},
+		{"another app", bases[1], run, 409, false},
+		{"no system", "/api/admin/systems/missing", run, 404, false},
+		{"the nonce", bases[0], run, 200, true},
+		{"a resync without one leaves it", bases[0], "", 200, true},
+	} {
+		if res := adminRequest(t, srv, "POST", c.path+"/resync", cookie, c.body); res.Code != c.code {
+			t.Errorf("%s: %d, want %d, %s", c.name, res.Code, c.code, res.Body.String())
+		}
+		if got := queued(); got != c.queued {
+			t.Errorf("%s: queued %v", c.name, got)
 		}
 	}
 }

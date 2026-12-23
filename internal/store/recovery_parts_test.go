@@ -578,6 +578,52 @@ func TestRecoveryReleaseLeavesOtherConnectorsAlone(t *testing.T) {
 	if got := pendingFor(t, s, "other", u.ID); len(got) != 0 {
 		t.Fatal("queued for another connector", got)
 	}
+
+	// Another connector has work of every kind that a reconciliation finds.
+	o := s.DefaultOrg()
+	mustExec(t, s, `UPDATE paired_systems SET groups_enabled=TRUE WHERE id='other'`)
+	for _, id := range []string{"new", "lost"} {
+		if err := o.CreateGroup(&Group{ID: id, Name: id}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late := createTestUser(t, s)
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users' WHERE system_id='other'`)
+	mustExec(t, s, `INSERT INTO app_group_assignments(app_id,group_id) SELECT id,'new' FROM app_registry WHERE system_id='other'`)
+	mustExec(t, s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,'other','lost','group',TRUE,TRUE,1)`, DefaultOrgID)
+	for _, id := range []string{"stale", "retry"} {
+		mustExec(t, s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,'other',?,'user',FALSE,TRUE,1)`, DefaultOrgID, id)
+		mustExec(t, s, `INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,status,attempts,revision,created_at,updated_at) VALUES(?,?,?,'other','user.updated','{"active":false}','failed',9,?,?,?)`,
+			DefaultOrgID, id, id, map[string]int{"stale": 0, "retry": 1}[id], time.Now().UTC(), time.Now().UTC())
+	}
+	other := func() string {
+		return fmt.Sprint(count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE system_id='other' AND status='failed'`),
+			count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE system_id='other' AND status='pending'`), len(pendingFor(t, s, "other", late.ID)))
+	}
+	readRelease(t, s)
+	if got := other(); got != "2 0 0" {
+		t.Fatal("another connector's work was touched:", got)
+	}
+	// The worker does all of it: one stale event goes, one is tried again, two people and two
+	// groups are queued.
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if got := other(); got != "0 5 1" {
+		t.Fatal("the worker:", got)
+	}
+}
+
+func TestUpdateOrgID(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		multi      bool
+		kind, want string
+	}{{true, "kypost", "o1"}, {true, "suite_webhook", "o1"}, {false, "kypost", ""}, {true, "scim", ""}, {true, "active_directory", ""}} {
+		if got := UpdateOrgID(c.multi, c.kind, "o1"); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
 }
 
 // The statement's time is the one from before the queueing. An end date that passes while it
@@ -606,6 +652,100 @@ func TestRecoveryReleaseIsAsOldAsItsReading(t *testing.T) {
 	}
 	if r, open := readRelease(t, s); r.OpenCount != 1 || open[u.ID] != "waiting" || r.IssuedAt.Unix() < ends {
 		t.Fatalf("the next one: %+v", r)
+	}
+}
+
+// A recovery starts with a resync, because the receiver doesn't know who was added after its
+// backup and their updates were delivered long ago.
+func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app, nonce := recoveryFixture(t, s), strings.Repeat("a", 64)
+	u := createTestUser(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, s)
+	if r, _ := readRelease(t, s); r.OpenCount != 0 || r.ResyncQueued {
+		t.Fatalf("without a resync: %+v", r)
+	}
+	before := *readPart(t, s, u.ID).Subjects[0].Revision
+
+	// One that fails half-way leaves neither updates nor the nonce.
+	mustExec(t, s, `CREATE UNIQUE INDEX only_one_event ON account_sync_events(system_id) WHERE status='pending'`)
+	if _, err := s.db.Exec(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,'mail','gone','user',FALSE,TRUE,1)`, DefaultOrgID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResyncForRecovery("mail", nonce, nil); err == nil {
+		t.Fatal("the second update was queued")
+	}
+	if r, _ := readRelease(t, s); r.OpenCount != 0 || r.ResyncQueued {
+		t.Fatalf("after a failed resync: %+v", r)
+	}
+	mustExec(t, s, `DROP INDEX only_one_event`)
+
+	if err := s.ResyncForRecovery("mail", nonce, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, open := readRelease(t, s)
+	if !r.ResyncQueued || len(open) != 2 || open[u.ID] != "waiting" || open["gone"] != "waiting" {
+		t.Fatalf("after the resync: %+v", r)
+	}
+	// Evidence signed before or after the resync is older than its updates, as long as they
+	// were not tried yet.
+	after := *readPart(t, s, u.ID).Subjects[0].Revision
+	events, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(events) != 2 {
+		t.Fatal(events, err)
+	}
+	for _, ev := range events {
+		if ev.UserID == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
+			t.Fatalf("evidence %d and %d, update %d", before, after, ev.DeliveryRevision)
+		}
+		if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	// Named until confirmed, also when the receiver answers with an error.
+	for _, ev := range events {
+		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, open := readRelease(t, s); open[u.ID] != "failing" || open["gone"] != "failing" {
+		t.Fatalf("not confirmed: %+v", open)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET next_attempt_at=NULL`)
+	if again := deliverAll(t, s); len(again) != 2 {
+		t.Fatalf("again: %+v", again)
+	}
+	if r, _ := readRelease(t, s); r.OpenCount != 0 || !r.ResyncQueued {
+		t.Fatalf("confirmed: %+v", r)
+	}
+
+	// The last run's nonce counts; a restore of KyIdentity or a removed connector ends it.
+	if err := s.ResyncForRecovery("mail", strings.Repeat("b", 64), nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := readRelease(t, s); r.ResyncQueued {
+		t.Fatalf("another run's resync: %+v", r)
+	}
+	recorded := func() int {
+		return count(t, s, `SELECT COUNT(*) FROM system_settings WHERE key LIKE 'recovery_resync:%'`)
+	}
+	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil || recorded() != 0 {
+		t.Fatal("a restore keeps the nonce", err)
+	}
+	if err := s.ResyncForRecovery("mail", nonce, nil); err != ErrRecoveryEvidenceUnavailable || recorded() != 0 {
+		t.Fatal("a held connector", err)
+	}
+	mustExec(t, s, `UPDATE paired_systems SET provisioning_hold=FALSE`)
+	if err := s.ResyncForRecovery("mail", nonce, nil); err != nil || recorded() != 1 {
+		t.Fatal(err)
+	}
+	if ok, err := s.DeletePairedSystem("mail", nil); err != nil || !ok || recorded() != 0 {
+		t.Fatal("a removed connector keeps the nonce", ok, err)
 	}
 }
 

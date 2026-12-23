@@ -139,6 +139,8 @@ func (h *AdminHandler) ExportRecoveryRelease(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+const recoveryUnavailable = `{"error":"recovery_evidence_unavailable","error_description":"Review pairing, connection status and authority restore hold first"}`
+
 type recoverySigner = func(*store.PairedSystem, []byte, time.Time) error
 
 // exportRecovery runs one export with its audit row and answers with the signed bytes, or with
@@ -164,7 +166,7 @@ func (h *AdminHandler) exportRecovery(w http.ResponseWriter, r *http.Request, ac
 		http.NotFound(w, r)
 		return
 	case errors.Is(err, store.ErrRecoveryEvidenceUnavailable):
-		http.Error(w, `{"error":"recovery_evidence_unavailable","error_description":"Review pairing, connection status and authority restore hold first"}`, 409)
+		http.Error(w, recoveryUnavailable, 409)
 		return
 	case errors.As(err, &person):
 		writeAPIError(w, http.StatusRequestEntityTooLarge, "recovery_person_too_large", "The roles or the user name of "+person.ID+" are too long for the evidence. Shorten them and ask for this part again.")

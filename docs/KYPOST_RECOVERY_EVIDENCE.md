@@ -136,6 +136,22 @@ nor when the audit entry or the signature fails.
 
 The audit entry also has `part` and `parts`. Each part needs a step-up of its own.
 
+### A run starts with a resync
+
+A restored KyPost can't ask about somebody who was added after its backup: it doesn't know
+them, and their update counts as delivered here. So a run starts with
+`POST /api/admin/systems/{id}/resync` and the body `{"nonce":"the nonce of the run"}`, by a
+global administrator. It opens an update for everybody with a record again, and in the same
+transaction KyIdentity records the nonce. If the resync fails, neither is there. Only the last
+nonce counts. A restore of KyIdentity ends it, and a held or disabled connection is refused
+with 409. Without a body the route is the ordinary resync.
+
+The [statement for the release](#statement-for-the-release) says with `resyncQueued` whether
+that happened for its nonce, and names everybody whose update is still open. KyPost refuses the
+release when it is `false`, or when somebody is named whom it doesn't have. The updates of the
+resync have higher numbers than evidence signed before their first attempt, so they don't make
+the evidence invalid.
+
 ### Statement for the release
 
 Evidence says who has access when it is signed. A change after that travels as an ordinary
@@ -147,9 +163,10 @@ step-up, at most 1 KiB:
 {"version":2,"nonce":"the nonce of the run"}
 ```
 
-The answer has `version`, `issuer`, `systemId`, `nonce`, `issuedAt`, `openCount` and `open`.
-The event type is `recovery.release` and the event ID `<nonce>.release`. `open` names
-everybody whose update KyPost has not confirmed, with one `state` each:
+The answer has `version`, `issuer`, `systemId`, `nonce`, `issuedAt`, `resyncQueued`,
+`openCount` and `open`. The event type is `recovery.release` and the event ID
+`<nonce>.release`. `open` names everybody whose update KyPost has not confirmed, with one
+`state` each:
 
 | State | The person's update |
 |---|---|
@@ -162,12 +179,12 @@ everybody whose update KyPost has not confirmed, with one `state` each:
 statement in which the two differ. Updates of groups and of other connections don't count.
 
 `issuedAt` and the signature's timestamp are the database's time from **before** KyIdentity
-queues what is due and not queued yet for this connection: access that has ended, an app that
-was switched off, and a group membership that has ended and gave a role at KyPost, also when
-the person keeps access another way. KyIdentity ends such a membership here exactly as its
-worker would within the minute. It reads and signs after that. So whoever isn't named has every change from
-before `issuedAt`. A change during the signing is covered only by the time limit that the
-receiver sets from `issuedAt`: five minutes.
+queues what is due and not queued yet for this connection: access that has ended, an app
+that was switched off, and a group membership that has ended and gave a role at KyPost, also
+when the person keeps access another way. KyIdentity ends such a membership here exactly as
+its worker would within the minute. It reads and signs after that. So whoever isn't named
+has every change from before `issuedAt`. A change during the signing is covered only by the
+time limit that the receiver sets from `issuedAt`: five minutes.
 
 KyIdentity counts only a 2xx answer as confirmed. The audit entry
 `admin.recovery_release_exported` has the number of people. The statement changes no hold.

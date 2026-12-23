@@ -652,6 +652,11 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
 // whose attempt is under way gets a repeat behind it. The audit row commits with the queued
 // work.
 func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
+	return s.resyncSystem(systemID, audit, nil)
+}
+
+// resyncSystem calls queued once all the work is queued, in the same transaction.
+func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sql.Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -738,6 +743,11 @@ func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 			return err
 		}
 		if err := queueDesiredStateTx(tx, desiredState{systemID: g.systemID, resourceID: g.groupID, kind: "group", active: true, payload: scimGroupPayload(g.groupID), members: hash, force: true}, now); err != nil {
+			return err
+		}
+	}
+	if queued != nil {
+		if err := queued(tx); err != nil {
 			return err
 		}
 	}

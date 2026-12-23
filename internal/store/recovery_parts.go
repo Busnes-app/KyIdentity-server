@@ -247,15 +247,16 @@ type RecoveryOpen struct {
 }
 
 // RecoveryRelease states whose updates are open. OpenCount counts everybody, also those that
-// Open has no place for.
+// Open has no place for. ResyncQueued: a resync with this Nonce has queued all its updates.
 type RecoveryRelease struct {
-	Version   int            `json:"version"`
-	Issuer    string         `json:"issuer"`
-	SystemID  string         `json:"systemId"`
-	Nonce     string         `json:"nonce"`
-	IssuedAt  time.Time      `json:"issuedAt"`
-	OpenCount int            `json:"openCount"`
-	Open      []RecoveryOpen `json:"open"`
+	Version      int            `json:"version"`
+	Issuer       string         `json:"issuer"`
+	SystemID     string         `json:"systemId"`
+	Nonce        string         `json:"nonce"`
+	IssuedAt     time.Time      `json:"issuedAt"`
+	ResyncQueued bool           `json:"resyncQueued"`
+	OpenCount    int            `json:"openCount"`
+	Open         []RecoveryOpen `json:"open"`
 }
 
 // ExportRecoveryRelease signs whose updates are open right now. The order matters: first the
@@ -278,6 +279,9 @@ func (s *Store) ExportRecoveryRelease(systemID, issuer, nonce string, audit *Aud
 			return err
 		}
 		release := RecoveryRelease{Version: 2, Issuer: issuer, SystemID: systemID, Nonce: nonce, IssuedAt: clock.Truncate(time.Second), Open: []RecoveryOpen{}}
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value=?)`, recoveryResyncSetting+systemID, nonce).Scan(&release.ResyncQueued); err != nil {
+			return err
+		}
 		if err := eachPair(tx, recoveryOpenSQL, []any{clock, systemID, systemID}, func(id, state string) {
 			if release.OpenCount++; len(release.Open) < MaxRecoveryOpen {
 				release.Open = append(release.Open, RecoveryOpen{ID: id, State: state})
@@ -295,6 +299,24 @@ func (s *Store) ExportRecoveryRelease(systemID, issuer, nonce string, audit *Aud
 		return nil, err
 	}
 	return payload, nil
+}
+
+// recoveryResyncSetting and a connector's ID are the system_settings key of the last nonce that
+// a recovery's resync came with. The row's updated_at is when.
+const recoveryResyncSetting = "recovery_resync:"
+
+// ResyncForRecovery is ResyncSystem at the start of a recovery. The receiver doesn't know who
+// was added after its backup, and their updates count as delivered here. The resync opens an
+// update for everybody again, so the statement names whoever it hasn't reached. The nonce is
+// recorded with the queued updates or not at all.
+func (s *Store) ResyncForRecovery(systemID, nonce string, audit *AuditEvent) error {
+	return s.resyncSystem(systemID, audit, func(tx *sql.Tx) error {
+		if _, _, err := recoverySystemTx(tx, systemID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, recoveryResyncSetting+systemID, nonce)
+		return err
+	})
 }
 
 // endDueRoles ends the memberships that are due and gave a role at one connector, and returns

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -527,13 +528,29 @@ func (h *AdminHandler) ListPairedSystems(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(map[string]any{"systems": systems})
 }
 
-// ResyncSystem triggers manual full directory replication.
+// ResyncSystem triggers manual full directory replication. The body is optional: with the nonce
+// of a recovery run, the run's statement says that this resync was queued.
 func (h *AdminHandler) ResyncSystem(w http.ResponseWriter, r *http.Request) {
 	admin := GetUserFromContext(r.Context())
 	systemID := r.PathValue("id")
+	var req struct {
+		Nonce *string `json:"nonce"`
+	}
+	if _, err := readRecoveryRequest(w, r, 1<<10, &req); err != nil && err != io.EOF || req.Nonce != nil && !lowerHex32(*req.Nonce) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "Send no body, or the 64-character lowercase hex challenge of a recovery run as nonce")
+		return
+	}
 
 	resynced := h.audit.Prepare("admin.system_resynced", admin.ID, admin.Username, systemID, "system", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	if err := h.syncEngine.ResyncAllAccounts(systemID, resynced.Row); err != nil {
+	resync := h.syncEngine.ResyncAllAccounts
+	if req.Nonce != nil {
+		resync = func(id string, row *store.AuditEvent) error { return h.store.ResyncForRecovery(id, *req.Nonce, row) }
+	}
+	if err := resync(systemID, resynced.Row); err != nil {
+		if errors.Is(err, store.ErrRecoveryEvidenceUnavailable) {
+			http.Error(w, recoveryUnavailable, http.StatusConflict)
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "system_not_found", "")
 			return
