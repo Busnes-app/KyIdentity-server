@@ -369,6 +369,12 @@ func TestRecoveryCountryLimitHoldsForLaterAttempts(t *testing.T) {
 			if got := count(t, s, fmt.Sprintf(`SELECT COUNT(*) FROM recovery_sends WHERE country='GL' AND at>=%d`, midnight)); got != map[bool]int{true: 2, false: 1}[room] {
 				t.Fatalf("%d of the new day name the country", got)
 			}
+			// An attempt that is in the new day already doesn't stand in its own way.
+			if s.SetRecoveryCountryLimit(2); room {
+				if err := s.MoveVerifyAttempt(moved.ID, attempt); err != nil {
+					t.Fatalf("a full country refused its own attempt: %v", err)
+				}
+			}
 		})
 	}
 }

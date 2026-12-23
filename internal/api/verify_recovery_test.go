@@ -166,10 +166,14 @@ func TestVerifySendAfterMidnightNeedsAPlaceInTheNewDay(t *testing.T) {
 		name             string
 		midnight         bool
 		limit, wantCalls int
+		call             bool
+		voice            sms.Countries
 	}{
-		{"same day", false, 1, 1},
-		{"new day with room", true, 2, 1},
-		{"new day full", true, 1, 0},
+		{"same day", false, 1, 1, false, nil},
+		{"new day with room", true, 2, 1, false, nil},
+		{"new day full", true, 1, 0, false, nil},
+		{"a call", false, 1, 1, true, sms.Countries{"DE"}},
+		{"a call queued before its country lost calls", false, 1, 0, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -179,7 +183,7 @@ func TestVerifySendAfterMidnightNeedsAPlaceInTheNewDay(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				w.WriteHeader(201)
-				_ = json.NewEncoder(w).Encode(sms.Verification{SID: "VE11111111111111111111111111111111", Service: service, Status: "pending", Channel: "sms"})
+				_ = json.NewEncoder(w).Encode(sms.Verification{SID: "VE11111111111111111111111111111111", Service: service, Status: "pending", Channel: r.FormValue("Channel")})
 			}))
 			defer server.Close()
 			target, _ := url.Parse(server.URL)
@@ -188,7 +192,7 @@ func TestVerifySendAfterMidnightNeedsAPlaceInTheNewDay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ps.srv.cfg.Verify, ps.srv.sms, ps.srv.verify = &sms.Config{Countries: countries}, nil, client
+			ps.srv.cfg.Verify, ps.srv.sms, ps.srv.verify = &sms.Config{Countries: countries, VoiceCountries: tc.voice}, nil, client
 			holder := startGuided(t, ps, "midnight").holder()
 			env := recoveryEnvelope{To: "+4915123456789", Code: "123456", ProofID: "proof"}
 			m, err := ps.srv.sealRecoveryMessage("sms", env, time.Now().Add(5*time.Minute))
@@ -202,7 +206,7 @@ func TestVerifySendAfterMidnightNeedsAPlaceInTheNewDay(t *testing.T) {
 				args []any
 			}{
 				{`INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,sealed,proof,expires_at,created_at) VALUES('proof',?,?,'verify','sms','','x',?,?)`, []any{holder.Org().String(), holder.ID, m.Expires.Unix(), at}},
-				{`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,queued_at,proof_id) VALUES(?,'sms',?,?,FALSE,?,?,0,?,'proof')`, []any{m.ID, holder.ID, m.Dest, m.Sealed, m.Expires.Unix(), at}},
+				{`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,queued_at,proof_id,voice) VALUES(?,'sms',?,?,FALSE,?,?,0,?,'proof',?)`, []any{m.ID, holder.ID, m.Dest, m.Sealed, m.Expires.Unix(), at, tc.call}},
 				{`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,proof_id) VALUES(?,'sms',?,?,'','',FALSE,?,'proof')`, []any{m.ID, holder.ID, m.Dest, at}},
 				{`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at) VALUES('today','sms','someone','elsewhere','','',FALSE,?)`, []any{at}},
 			} {
@@ -236,10 +240,8 @@ func TestVerifySendAfterMidnightNeedsAPlaceInTheNewDay(t *testing.T) {
 func TestRecoveryCountriesAndCalls(t *testing.T) {
 	t.Parallel()
 	ps, _ := newGuidedSuite(t)
-	var calls atomic.Int32
 	service := "VA00000000000000000000000000000000"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(sms.Verification{SID: "VE11111111111111111111111111111111", Service: service, Status: "pending", Channel: r.FormValue("Channel")})
 	}))
@@ -277,22 +279,6 @@ func TestRecoveryCountriesAndCalls(t *testing.T) {
 	}
 	if n := count(t, ps, `SELECT COUNT(DISTINCT country) FROM recovery_sends WHERE country IN ('DE','GL')`); n != 2 {
 		t.Fatalf("the sends name %d countries", n)
-	}
-	// A call queued before its country lost calls isn't made; a text still is.
-	ps.srv.deliverRecovery(t.Context())
-	until := time.Now().Add(10 * time.Second)
-	for count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE NOT attempted`) != 0 {
-		if time.Now().After(until) {
-			t.Fatal("texts not sent")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	before := calls.Load()
-	env := recoveryEnvelope{To: "+299221234", Code: "123456", ProofID: "p"}
-	m := store.RecoveryMessage{ID: "none", Channel: "sms", ProofID: "p", Voice: true, Expires: time.Now().Add(time.Minute)}
-	ps.srv.sendVerify(t.Context(), m, env)
-	if calls.Load() != before || !ps.srv.recoveryCallAllowed("+4915123456789") {
-		t.Fatal("a call went to a country without calls")
 	}
 	ps.srv.cfg.Verify = nil
 	if ps.srv.recoveryCallAllowed("+4915123456789") {
