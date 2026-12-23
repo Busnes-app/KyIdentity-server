@@ -284,11 +284,13 @@ func TestExportOnlyAllowListNearMisses(t *testing.T) {
 func TestExportOnlyWithoutAppKeySkipsHandoff(t *testing.T) {
 	t.Parallel()
 	p := exportOnlyHandoff(t)
-	newClient(t, p.f.store, "kycal", []string{"https://cal.example/cb"}, []string{"openid"})
-	q, _ := testHandoffQuery("kycal", "https://cal.example/cb", testHandoffPoint(t))
-	w := p.do("GET", "/oauth/authorize?"+q.Encode(), nil)
-	if loc := w.Header().Get("Location"); w.Code != http.StatusFound || !strings.HasPrefix(loc, "https://cal.example/cb?") || !strings.Contains(loc, "code=") {
-		t.Fatalf("authorize: %d %s", w.Code, loc)
+	for _, client := range []string{"kycal", "kycalendar"} {
+		newClient(t, p.f.store, client, []string{"https://cal.example/cb"}, []string{"openid"})
+		q, _ := testHandoffQuery(client, "https://cal.example/cb", testHandoffPoint(t))
+		w := p.do("GET", "/oauth/authorize?"+q.Encode(), nil)
+		if loc := w.Header().Get("Location"); w.Code != http.StatusFound || !strings.HasPrefix(loc, "https://cal.example/cb?") || !strings.Contains(loc, "code=") {
+			t.Fatalf("authorize %s: %d %s", client, w.Code, loc)
+		}
 	}
 }
 
