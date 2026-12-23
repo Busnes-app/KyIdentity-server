@@ -712,7 +712,7 @@ func (h *PlatformHandler) addMember(w http.ResponseWriter, r *http.Request) {
 		if mailErr != nil {
 			return 0, nil, mailErr
 		}
-		status, res, inv, notice, err := h.store.Platform().AddMember(tx, now, h.caller(r), r.PathValue("id"), req.Email, req.Name, req.MailboxAddress)
+		status, res, inv, notice, err := h.store.Platform().AddMember(tx, now, h.caller(r), r.PathValue("id"), req.Email, req.Name, req.MailboxAddress, h.portalClient)
 		m.invite, m.notice = inv, notice
 		h.exposeLink(w, inv)
 		return status, res, err
