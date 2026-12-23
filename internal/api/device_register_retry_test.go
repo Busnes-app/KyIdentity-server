@@ -103,18 +103,19 @@ func TestRepeatedRegistrationGetsTheSameAnswer(t *testing.T) {
 				t.Fatalf("first answer\n%v\nrepeated\n%v", first, again)
 			}
 
-			// A push address the phone has sent since is not in the answer to its old request.
+			// Neither a push address the phone has sent since nor when is in the answer.
 			devices, err := db.ListUserNativeDevices(user.ID)
 			if err != nil || len(devices) != 1 {
 				t.Fatalf("devices %v, %v", devices, err)
 			}
 			now := time.Now().UTC()
-			if ok, err := db.UpdateNativeDevicePushToken(devices[0].ID, "fcm", "push-2", "", "", now.UnixMilli(), now, nil); err != nil || !ok {
+			if ok, err := db.UpdateNativeDevicePushToken(devices[0].ID, "fcm", "push-2", "", "", now.UnixMilli(), now.Add(time.Minute), nil); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			rec := code.register(t, server, key, "phone-1", "push-1", "198.51.100.1")
-			if dev := answer(t, rec)["device"].(map[string]any); dev["pushToken"] != nil || strings.Contains(rec.Body.String(), "push-2") {
-				t.Fatalf("answer names a later push address: %s", rec.Body)
+			delete(first["device"].(map[string]any), "pushToken")
+			if later := answer(t, rec); !reflect.DeepEqual(first, later) {
+				t.Fatalf("after a push refresh\n%v\nwant the first answer without its push address\n%v", later, first)
 			}
 			if got, _ := db.GetNativeDevice(devices[0].ID); got.PushToken != "push-2" {
 				t.Fatalf("the repeat replaced the push address with %q", got.PushToken)
