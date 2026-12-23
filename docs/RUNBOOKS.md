@@ -1,6 +1,6 @@
 # KyIdentity runbooks
 
-Six procedures an operator runs rarely and under pressure. Each says what to do, what
+Seven procedures an operator runs rarely and under pressure. Each says what to do, what
 it changes, and what it does not fix. Restoring from a capsule has its own document,
 [RESTORE.md](RESTORE.md); the reconciliation half of it is below.
 
@@ -167,6 +167,50 @@ Everyone's session ended. Users log in again with the passwords and factors they
 those are in the capsule too. Recovery codes issued before the snapshot still work, so
 rotate them for anyone whose account matters if the capsule's handling was not clean.
 Invitations and reset links sent before the snapshot are dead: reissue them.
+
+## Upgrading to schema version 62 with several replicas
+
+From version 62 on, a logout and an account update say when only the organisation is the cause
+(`ky_reason`; [INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). Two things go wrong if
+an organisation is suspended or an app is turned off while old and new replicas run together,
+and nothing repairs them later:
+
+- An old replica sends the logout without the reason. The app ends the logins as revoked, and
+  a phone app erases its copy of the person's data.
+- An old replica that ends one person's sign-ins doesn't take the reason from that person's
+  logout. The app may then keep a login it should end.
+
+A single server never has both releases running. Neither has an upgrade that stops every old
+replica before it starts the first new one, at the price of a short outage. Those need only
+step 1.
+
+Before:
+
+1. Every connected app runs a release that knows `ky_reason`.
+2. From now until step 5, nobody suspends an organisation, schedules its deletion or turns an
+   app off, for one organisation or for everyone. Hosted: pause whatever does this through the
+   platform API, billing included.
+3. No `logout_outage` alert is open. A logout that was given up is sent without a reason when
+   somebody retries it.
+4. Note the time, then upgrade.
+
+After:
+
+5. The last old replica has stopped (a new one being ready is not enough). Note the time. The
+   rule in step 2 ends.
+6. Resync every suite connector: an app may have refused the repeat of an update whose first
+   answer was lost.
+7. Search the audit log between the two times for `platform.suspended`,
+   `platform.deletion_scheduled`, `platform.hosted_expired`, `platform.org_updated` with an app
+   set to `false` in `apps`, `admin.staff_org_app_changed`, `admin.oauth_client_updated` with
+   `enabledChanged`, and `account.erased` with `"scope": "org"`. The last one is an account
+   holder's own *Delete everything*, which nobody can hold back.
+   - **None:** done.
+   - **Any:** the people concerned may have to sign in again, and their phones may have erased
+     their copy. Then look in the same period for `admin.sessions_revoked`,
+     `admin.session_revoked`, `admin.app_access_revoked` and `admin.user_mfa_reset`, and use
+     *Revoke sessions* on the Users page again for each person of those organisations or apps.
+     Doing it twice does no harm.
 
 ## Downstream product compatibility notes
 

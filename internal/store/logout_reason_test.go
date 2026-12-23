@@ -426,6 +426,25 @@ func TestLogoutQueuedTwiceKeepsNoReason(t *testing.T) {
 	f.want("app", "queued:", "queued:")
 }
 
+// Nor does one that waits for its app: the app is on again and the login is ended once more,
+// for the organisation, before the waiting logout went out.
+func TestWaitingLogoutGetsNoReasonAgain(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.ok(f.s.inTx(func(tx *sql.Tx) error {
+		return enqueueLogoutForTx(tx, time.Now().UTC(), orgLogout, `cs.user_id=? AND cs.client_id='app'`, f.member.ID)
+	}))
+	f.deliver()
+	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
+	f.ok(f.s.inTx(func(tx *sql.Tx) error {
+		return dropLogoutReasonTx(tx, time.Now().UTC(), `user_id=?`, f.member.ID)
+	}))
+	f.want("app", "queued:"+logoutWaiting)
+	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='app'`)
+	f.suspend()
+	f.want("app", "queued:"+logoutWaiting, "queued:")
+}
+
 // The cause changes while a worker is telling the app: it goes out again without the reason,
 // whatever the attempt's outcome and however many attempts were spent.
 func TestLogoutReasonChangesInFlight(t *testing.T) {
@@ -508,6 +527,75 @@ func TestLogoutReasonRowsGoWithAnErasedPerson(t *testing.T) {
 	if n := countDeliveries(t, f.s, `user_id=?`, f.member.ID); n != 0 {
 		t.Fatalf("%d rows outlive the erased person", n)
 	}
+}
+
+// An app that was off when the person's own access ended, and may have kept the login because
+// of the reason, is told once it is on again. Until then the logout waits and costs nothing.
+func TestLogoutReasonWithdrawnWhileTheAppIsOff(t *testing.T) {
+	t.Parallel()
+	for name, off := range map[string]string{"disabled": `enabled=FALSE`, "no receiver": `backchannel_logout_uri=''`} {
+		for _, before := range []string{"delivered", "failed"} {
+			t.Run(name+", "+before, func(t *testing.T) {
+				t.Parallel()
+				f := newReasonFixture(t)
+				f.suspend()
+				f.deliver()
+				tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='`+before+`',attempts=5`, `UPDATE oauth_clients SET `+off+` WHERE id='app'`)
+				f.disable()
+				f.want("app", "queued:"+logoutWaiting)
+				f.want("other", "queued:")
+				for range 2 { // neither a repair nor a second end of access changes it
+					if told := f.deliver(); len(told) > 1 || told["other"] != "" {
+						t.Fatalf("told %q", told)
+					}
+					f.runExpiries()
+					f.disable()
+				}
+				if n := countDeliveries(t, f.s, `client_id='app' AND status='queued' AND attempts=0 AND claim_token=''`); n != 1 {
+					t.Fatal("the waiting logout was tried")
+				}
+				f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(logoutReasonKept - time.Hour)))
+				tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE,backchannel_logout_uri='https://app.example/bc' WHERE id='app'`)
+				told := f.deliver()
+				if reason, ok := told["app"]; !ok || reason != "" || len(told) != 1 {
+					t.Fatalf("told %q", told)
+				}
+				f.want("app", "delivered:")
+			})
+		}
+	}
+}
+
+// A logout still on its way when the app is turned off is not held back, only its reason goes.
+func TestLogoutReasonWithdrawnOnTheWayToAnAppTurnedOff(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.suspend()
+	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
+	f.disable()
+	f.want("app", "queued:")
+	if reason, ok := f.deliver()["app"]; !ok || reason != "" {
+		t.Fatalf("told %v %q", ok, reason)
+	}
+}
+
+// Nobody waits for ever for an app that never comes back.
+func TestWaitingLogoutIsPruned(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.suspend()
+	f.deliver()
+	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
+	f.disable()
+	f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(logoutReasonKept - time.Hour)))
+	f.want("app", "queued:"+logoutWaiting)
+	// A repair in between doesn't start the time again.
+	old := time.Now().UTC().Add(-logoutReasonKept - time.Hour)
+	_, err := f.s.db.Exec(`UPDATE logout_deliveries SET updated_at=? WHERE client_id='app'`, old)
+	f.ok(err)
+	f.runExpiries()
+	f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC()))
+	f.want("app")
 }
 
 func TestPostgresLogoutReasonMigrationDoesNotHoldUpSignIns(t *testing.T) {

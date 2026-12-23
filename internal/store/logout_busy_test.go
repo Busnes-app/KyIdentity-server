@@ -242,3 +242,36 @@ func TestBusyAppRaisesTheOutageAlert(t *testing.T) {
 		t.Fatal("alert stays after the delivery")
 	}
 }
+
+// A logout that waited for its app starts its day when the app is on again, goes before an
+// organisation's logouts then, and is no outage while it waits.
+func TestWaitingLogoutStartsItsDayWhenTheAppIsBack(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+	f.suspend()
+	d := f.next()
+	f.finish(d, errBusy)
+	tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='failed',attempts=5`, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
+	f.disable()
+	f.want("app", "queued:"+logoutWaiting)
+	f.age(d.ID, 2*logoutBusyLimit)
+	f.ok(f.s.EvaluateAlerts(time.Now().UTC()))
+	var open int
+	f.ok(f.s.db.QueryRow(`SELECT count(*) FROM alerts WHERE rule='logout_outage' AND status<>'resolved'`).Scan(&open))
+	if open != 0 {
+		t.Fatal("a waiting logout raised the outage alert")
+	}
+	// An organisation's logout, older and due as well.
+	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='app'`,
+		`INSERT INTO logout_deliveries(org_id,id,client_id,user_id,sid,reason,session_id,status,attempts,next_attempt_at,created_at,updated_at)
+ SELECT org_id,'older',client_id,user_id,'older','org_not_active','','queued',0,next_attempt_at,'2020-01-01 00:00:00+00:00',updated_at FROM logout_deliveries WHERE client_id='app'`)
+	got := f.next()
+	if got.ID != d.ID || got.Reason != "" {
+		t.Fatalf("claimed %+v", got)
+	}
+	f.finish(got, &LogoutBusy{Err: errBusy})
+	if got, _ := f.row(d.ID); got.Status != "queued" {
+		t.Fatalf("%+v", got)
+	}
+}
