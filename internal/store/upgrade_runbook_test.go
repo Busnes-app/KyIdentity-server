@@ -27,7 +27,7 @@ admin.client_launcher_updated admin.client_regions_changed admin.group_created a
 admin.group_updated admin.hr_configured admin.icon_uploaded admin.logout_retry admin.mail_configured admin.mail_tested
 admin.mfa_enrollment_policy_changed admin.mfa_enrollment_policy_previewed admin.oauth_client_created admin.password
 admin.provisioning_resumed admin.provisioning_retried admin.proxy_app_* admin.rate_limit_networks_configured admin.reconcile_*
-admin.recovery_evidence_exported admin.replica_config_accepted admin.scim_connector_created admin.scim_connector_updated
+admin.recovery_evidence_exported admin.recovery_release_exported admin.replica_config_accepted admin.scim_connector_created admin.scim_connector_updated
 admin.scim_token_* admin.step_up_required admin.suite_* admin.sync_* admin.system_* admin.user_apps_assigned admin.user_created
 admin.user_mailbox_address_changed admin.user_mfa_reset_requested admin.workstation_app_created
 app.assignment_expiry_failed app.client_id
