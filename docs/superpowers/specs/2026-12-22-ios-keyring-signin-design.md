@@ -77,10 +77,14 @@ Same as W3 section 2.3, with these iOS rules.
 
     **Leaving: the revocation record.** Wipe, failed-unlock reset, unpair and account change must remove this phone at the server too, even if the network is down or the app dies. Otherwise a device secret copied earlier stays valid, and the phone can no longer cancel it. So for each device they leave behind (the paired one, and both in a journal):
 
-    1. On the main actor with no wait in between: write a revocation record, then delete the keys, pairing and journal. The record is one Keychain item per device: device ID, device secret, server origin and an end time, nothing else. It is `WhenUnlockedThisDeviceOnly` and has no Face ID check, so an erased app can still use it.
+    1. On the main actor with no wait in between: write the **leaving marker**, then a revocation record, then delete the keys, pairing and journal. Then delete cached mail and the rest, and remove the marker last, only when every deletion worked. The record is one Keychain item per device: device ID, device secret, server origin and an end time, nothing else. It is `WhenUnlockedThisDeviceOnly` and has no Face ID check, so an erased app can still use it.
     2. Send the unpair (`POST /api/notifications/native/deregister`). Delete the record only on success, on a verified `401` (`device_revoked`, `session_expired` or invalid credentials), or at its end time. Anything else keeps it.
     3. Try again at launch, when the app becomes active and when the network returns, waiting longer each time and honouring `Retry-After`.
 
+    - **An interrupted erase finishes first.** The leaving marker says local erasure is owed; the record says the server is owed. At launch, before a key, pairing or mail can be read, a push handled or a sign-in started, a marker makes the app run the whole deletion again. Every step is safe to repeat. Only then does it retry the server.
+      - Wipe and failed-unlock reset use the marker the app has today (`WipeStateStore`): written first, resumed at launch, and after three failed runs the app stays blocked and says what is left. Its sweep must keep revocation records.
+      - Unpair and account change have no marker today and get one with the same rules, naming which of the two it is. An account change finishes it before the new pairing is saved.
+      - A record for the device in the saved pairing or a journal counts as a marker too, in case the marker itself could not be written. A record for any other device never erases anything, so an old one cannot touch a new sign-in.
     - **End time:** the `hardExpiresAt` the exchange returned, saved with the pairing and in the journal state. The server refuses the device from then on. A pairing without a saved one gets 30 days from writing the record; the server's own limit comes no later, and its `401` ends the record.
     - **Nothing else uses it.** It is never read as a pairing, and it is sent only to the compiled-in origin it names. A new sign-in, a second wipe or a second account leaves it in place.
     - **A secret behind "Require unlock for notifications"** cannot be read without Face ID or the passcode, for example after a failed-unlock reset. Then that one gated item stays instead, marked for removal in an ungated item with its device ID, server and end time. The app asks "Finish removing this phone" and unpairs after the check. Until then it follows the same rules.
@@ -202,7 +206,9 @@ Save the results (iOS version, device, log or screenshot) with the pull request.
 **Revocation tests, required to merge.** For wipe, failed-unlock reset, unpair and account change, each with one paired device and with a journal holding two:
 
 - Fail the unpair with no network, a timeout, `429`, `500` and `503`; end the app; restart it; restore the network. Both devices must be revoked at the server and both records gone.
-- End the app after each write and each deletion. No device may be left without either a record or a confirmed removal, and no key may be left.
+- End the app after each write and each deletion, starting with the marker and the record, and start it again offline. The pairing, keys, journal and cached mail must be gone before mail can open, a push is handled or a sign-in starts. No device may be left without either a record or a confirmed removal.
+- With the marker write failing, the record alone must finish the erase. With a deletion failing every time, the app stays blocked and never says it is erased.
+- A record left from an old device erases nothing of a new sign-in.
 - Success, each `401` kind and the end time each delete the record. Nothing else does, including a second wipe and a new sign-in.
 - The record holds only its four fields, goes only to its own origin and never counts as a pairing.
 - With the gated secret unreadable, the item stays gated and the unpair runs after the next check. With the record write failing, the phone is still erased and says so.
@@ -246,7 +252,7 @@ The same reviewer then checked draft 2: **5/10, rework**, raising the two-save g
 
 A fresh Claude reviewer then checked draft 3's changed parts against the code: **6/10, build with edits**. It confirmed the no-wait save and the key confirmation gap, and found that draft 3's recovery and confirmation rules did not work as written. Draft 4 adds the journal, the kept account identity, the native sign-in flag, the exact confirmation, and the other readers of record kinds. It then scored draft 4 **7.5/10, build with edits**, called the server half sound, and gave six exact fixes for the journal and recovery. All six are applied here; this final text has not been scored again. Each build step gets its own review.
 
-The pull request's security review (`gpt-6-sol`, 23 Dec 2026) found that wipe, unpair and account change deleted the journal before the server knew, so a phone that failed to unpair could never try again. The revocation record in step 10 and its tests answer this. The unreadable gated secret was found while writing it.
+The pull request's security review (`gpt-6-sol`, 23 Dec 2026) found that wipe, unpair and account change deleted the journal before the server knew, so a phone that failed to unpair could never try again. The revocation record in step 10 and its tests answer this. Its second pass found that an erase cut off after the record was written would finish at the server but not on the phone; the leaving marker answers that. The unreadable gated secret was found while writing it.
 
 Not taken:
 
