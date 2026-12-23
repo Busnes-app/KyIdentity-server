@@ -295,7 +295,7 @@ func (h *OAuthHandler) checkCalendarKeyringAccess(sessionID, clientID string) er
 	if !h.multiTenant || clientID != "kycalendar" {
 		return nil
 	}
-	allowed, err := h.store.KeyringEligible(sessionID)
+	allowed, err := h.store.CalendarKeyringAllowed(sessionID)
 	if err != nil {
 		return err
 	}

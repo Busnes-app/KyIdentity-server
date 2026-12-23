@@ -762,11 +762,13 @@ func (s *Store) initializeMultiTenantPostgres() error {
 	if exists {
 		return nil
 	}
-	return s.inTx(func(tx *sql.Tx) error {
-		if err := createPostgresSchemaTx(tx); err != nil {
-			return err
-		}
-		return setSetting(tx, TenancySetting, "multi")
+	return s.retrySchemaChange(func() error {
+		return s.inTx(func(tx *sql.Tx) error {
+			if err := createPostgresSchemaTx(tx); err != nil {
+				return err
+			}
+			return setSetting(tx, TenancySetting, "multi")
+		})
 	})
 }
 
@@ -862,6 +864,13 @@ func createPostgresSchemaTx(tx *sql.Tx) error {
 }
 
 func (s *Store) applyMigration(m migration) error {
+	return s.retrySchemaChange(func() error { return s.applyMigrationOnce(m) })
+}
+
+// retrySchemaChange runs change, one whole transaction, again when Postgres refused it a lock
+// within the migrations' short timeout. A new schema needs this as well: on a busy server even
+// that waits too long for a lock now and then.
+func (s *Store) retrySchemaChange(change func() error) error {
 	maxAttempts := 1
 	if s.postgres {
 		maxAttempts = max(1, pgOnlineIndexMaxAttempts)
@@ -871,7 +880,7 @@ func (s *Store) applyMigration(m migration) error {
 		backoff = 100 * time.Millisecond
 	}
 	for attempt := 1; ; attempt++ {
-		err := s.applyMigrationOnce(m)
+		err := change()
 		if err == nil || !s.postgres || !isPostgresOnlineIndexRetryable(err) || attempt >= maxAttempts {
 			return err
 		}
