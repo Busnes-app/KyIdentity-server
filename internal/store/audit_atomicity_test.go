@@ -289,7 +289,7 @@ func TestDeleteNativeDeviceByKey(t *testing.T) {
 func TestGuidedApprovalEndsWithThePhone(t *testing.T) {
 	t.Parallel()
 	phones := []string{"removed", "paired again", "kept"}
-	for _, approver := range phones {
+	for _, approver := range append(phones, "unnamed") { // unnamed: by a replica before version 60
 		s, u := newStoreWithUser(t, "user")
 		pair := func(id, key string) {
 			if err := s.UpsertNativeDevice(&NativeDevice{ID: id, UserID: u.ID, DeviceName: id, DeviceIdentifier: id, PublicKey: key, PushToken: "token", IsMFAApprover: true}); err != nil {
@@ -303,7 +303,11 @@ func TestGuidedApprovalEndsWithThePhone(t *testing.T) {
 		if err := s.CreateMFAChallenge(&MFAChallenge{ID: "c", UserID: u.ID, MethodType: "push", MatchDigits: "1", DecoyDigitsJSON: "[]", Status: "pending", Purpose: "step_up", ExpiresAt: now.Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := s.ApproveMFAChallenge("c", approver, approver); err != nil || !ok {
+		approve := func() (bool, error) { return s.ApproveMFAChallenge("c", approver, approver) }
+		if approver == "unnamed" {
+			approve = func() (bool, error) { return s.TransitionMFAChallengeStatus("c", "pending", "approved") }
+		}
+		if ok, err := approve(); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if err := s.DeleteNativeDevice("removed", u.ID, nil); err != nil {
