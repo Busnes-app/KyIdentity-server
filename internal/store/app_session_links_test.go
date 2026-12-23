@@ -598,12 +598,14 @@ func TestAccessLostWhileAnAppIsOff(t *testing.T) {
 			}
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
 			mustExec(t, f.s, `INSERT INTO app_user_assignments(app_id,user_id) SELECT id,? FROM app_registry WHERE client_id='kydrive'`, f.other.ID)
+			// And somebody with only a kept link, by that.
+			mustExec(t, f.s, `INSERT INTO app_session_links(sid,client_id,user_id,ended_at) VALUES('link-only','kydrive',?,?)`, createTestUser(t, f.s).ID, now.Unix())
 			if err := setClientEnabled(f.s, "kydrive", false); err != nil {
 				t.Fatal(err)
 			}
 			repair(t, f.s)
 			lose(t, f.s)
-			want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:" + live}
+			want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:" + live, "kydrive:link-only"}
 			if name == appSwitch {
 				want = append(want, "kydrive:"+f.otherSID)
 			}
