@@ -136,7 +136,11 @@ func TestEmailedAccountTokensEndOnAddressOrBindingChanges(t *testing.T) {
 					if err := changeSuiteTestEmail(org, other); !errors.Is(err, ErrEmailInUse) {
 						t.Fatalf("an address its account left was given out: %v", err)
 					}
-					return
+					// One left before schema version 63 has no entry, so it can still move. The
+					// old link must not work for its new holder either.
+					if _, err := s.db.Exec(`DELETE FROM retired_mailbox_addresses`); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := changeSuiteTestEmail(org, other); err != nil {
 					t.Fatal(err)
