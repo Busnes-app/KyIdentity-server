@@ -317,6 +317,49 @@ func TestPairingCodesKeepTheirOrderAcrossClocks(t *testing.T) {
 	}
 }
 
+// With clocks apart a later code can expire first. Sweeping it must not let the earlier one in.
+func TestSweptPairingCodeStillRefusesAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	other := createTestUser(t, s)
+	livePairingTokens(t, s, u.ID, "earlier", "later")
+	livePairingTokens(t, s, other.ID, "spent")
+	for _, c := range []struct{ user, code string }{{u.ID, "later"}, {other.ID, "spent"}} {
+		dev, m := pairingDevice(c.user, c.code)
+		if ok, err := s.RegisterNativeDeviceWithPairingToken(c.user+c.code, dev, m, nil); err != nil || !ok {
+			t.Fatalf("%s code = %v, %v", c.code, ok, err)
+		}
+	}
+	sweep := func(expire string, left int) {
+		t.Helper()
+		mustExec(t, s, `UPDATE device_pairing_tokens SET expires_at=? WHERE pin_hash=?`, time.Now().UTC().Add(-time.Minute), expire)
+		if err := s.DeleteExpiredDevicePairingTokens(); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, s, `SELECT COUNT(*) FROM device_pairing_tokens`); n != left {
+			t.Fatalf("%d codes left after %s expired, want %d", n, expire, left)
+		}
+	}
+	sweep("spent", 2) // nothing earlier to refuse
+	sweep("later", 2)
+	dev, m := pairingDevice(u.ID, "earlier")
+	if ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+"earlier", dev, m, nil); err != nil || ok {
+		t.Fatalf("earlier code = %v, %v; want refused", ok, err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM native_devices WHERE user_id=? AND public_key='later'`, u.ID); n != 1 {
+		t.Fatal("the earlier code replaced the phone's key")
+	}
+	mustExec(t, s, `UPDATE device_pairing_tokens SET expires_at=? WHERE pin_hash='earlier'`, time.Now().UTC().Add(-time.Minute))
+	for range 2 { // the earlier code goes first, then the spent one
+		if err := s.DeleteExpiredDevicePairingTokens(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM device_pairing_tokens`); n != 0 {
+		t.Fatalf("%d codes never swept", n)
+	}
+}
+
 func TestProofAccountTokenIsRedeemedOnce(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)

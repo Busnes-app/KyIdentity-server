@@ -1991,10 +1991,15 @@ func (s *Store) ExpireDevicePairingTokens(userID string, at time.Time) error {
 	return err
 }
 
+// DeleteExpiredDevicePairingTokens keeps a spent code while the user still has an unspent one
+// issued before it: with replicas' clocks apart the earlier may expire last, and the spent
+// code's row is what refuses it (RegisterNativeDeviceWithPairingToken).
 func (s *Store) DeleteExpiredDevicePairingTokens() error {
+	const expired = `expires_at < ? AND NOT (used_at IS NOT NULL AND EXISTS (SELECT 1 FROM device_pairing_tokens earlier
+		WHERE earlier.user_id = device_pairing_tokens.user_id AND earlier.used_at IS NULL AND earlier.created_at < device_pairing_tokens.created_at))`
 	return s.deleteExpiredBatched(
-		`DELETE FROM device_pairing_tokens WHERE expires_at < ?`,
-		`DELETE FROM device_pairing_tokens WHERE ctid IN (SELECT ctid FROM device_pairing_tokens WHERE expires_at < ? LIMIT 1000)`,
+		`DELETE FROM device_pairing_tokens WHERE `+expired,
+		`DELETE FROM device_pairing_tokens WHERE ctid IN (SELECT ctid FROM device_pairing_tokens WHERE `+expired+` LIMIT 1000)`,
 		time.Now().UTC())
 }
 
