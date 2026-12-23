@@ -180,6 +180,9 @@ A release without its part answers 200, and:
   KyDrive replica can also stay linked after a later notice.
 - KyPost ends nothing.
 
+With several KyIdentity replicas, stop those on an older release before the first new one starts
+([upgrade notes](UPGRADES-AND-RECOVERY.md#sign-out-everywhere)).
+
 A worker POSTs
 `logout_token=<JWT>` as a form body with no redirects followed, a ten-second timeout and a
 fresh token per attempt; 200 or 204 acknowledges, anything else retries with exponential

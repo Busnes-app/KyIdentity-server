@@ -32,6 +32,11 @@ password change or reset also reach devices and tokens in other apps
 KyPost can be updated before or after KyIdentity. Until an app has its part, its devices or tokens
 stay. An older KyMessages also ends the account's sessions that carry no sign-in ID.
 
+**Several KyIdentity replicas:** do not roll them for this upgrade. Stop every replica on an older
+release, then start the first one on this release (on Kubernetes, scale to zero or use the
+`Recreate` strategy once). A replica on an older release keeps running on the new schema, but tells
+the apps only what it told them before when it handles one of these events.
+
 ## OPAQUE sign-in
 
 From schema version 32 KyIdentity never receives a password ([design](superpowers/specs/2026-12-01-opaque-design.md)):
