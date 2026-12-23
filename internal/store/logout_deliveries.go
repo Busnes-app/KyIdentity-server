@@ -24,8 +24,8 @@ type LogoutDelivery struct {
 
 const logoutDeliveryAttempts = 5
 
-// LogoutBusy is a delivery the app could not take now: it answered 429 or 503, or did not
-// answer at all. It costs none of the attempts and pauses the app's queue; the delivery is
+// LogoutBusy is a delivery the app could not take now: it answered 429, 502, 503 or
+// 504, or did not answer at all. It costs none of the attempts and pauses the app's queue; the delivery is
 // tried again until it is logoutBusyLimit old. RetryAfter is what the app asked for, or 0.
 type LogoutBusy struct {
 	Err        error
