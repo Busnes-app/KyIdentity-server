@@ -267,6 +267,56 @@ func TestProofPairingTokenEnrolsOneDevice(t *testing.T) {
 	}
 }
 
+// Whichever of two registrations of one phone commits first, the later code's key stays.
+func TestProofLaterPairingCodeWins(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	handles := replicasOf(t, s, proofHandles)
+	for round := range 8 {
+		codes := []string{fmt.Sprintf("earlier-%d", round), fmt.Sprintf("later-%d", round)}
+		livePairingTokens(t, s, u.ID, codes...)
+		got := race(handles, proofPerHandle, func(i int, s *Store) once {
+			dev, m := pairingDevice(u.ID, codes[i%2])
+			dev.ID = fmt.Sprintf("dev-%d-%d", round, i)
+			ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+codes[i%2], dev, m, nil)
+			return once{ok, err}
+		})
+		var later []once
+		for i, r := range got {
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			if i%2 == 1 {
+				later = append(later, r)
+			}
+		}
+		exactlyOne(t, "later code", later)
+		if n := count(t, s, `SELECT COUNT(*) FROM native_devices WHERE user_id=? AND public_key=?`, u.ID, codes[1]); n != 1 {
+			t.Fatalf("round %d: the phone does not have the later code's key", round)
+		}
+	}
+}
+
+// The order of a person's codes does not depend on the clock of the server that issued them.
+func TestPairingCodesKeepTheirOrderAcrossClocks(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	livePairingTokens(t, s, u.ID, "earlier")
+	if _, err := s.db.Exec(`UPDATE device_pairing_tokens SET created_at=? WHERE user_id=?`, time.Now().UTC().Add(30*time.Second), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	livePairingTokens(t, s, u.ID, "later", "last")
+	for _, tc := range []struct {
+		code string
+		want bool
+	}{{"later", true}, {"earlier", false}, {"last", true}} {
+		dev, m := pairingDevice(u.ID, tc.code)
+		if ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+tc.code, dev, m, nil); err != nil || ok != tc.want {
+			t.Fatalf("%s code = %v, %v; want %v", tc.code, ok, err, tc.want)
+		}
+	}
+}
+
 func TestProofAccountTokenIsRedeemedOnce(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)

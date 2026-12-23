@@ -241,6 +241,49 @@ func TestRepeatedRegistrationRefusals(t *testing.T) {
 	}
 }
 
+// A registration that arrives after a later code paired the same phone would bring back a key
+// the phone has dropped. It is refused like an unknown code, and the earlier code still pairs
+// another phone.
+func TestAnOvertakenRegistrationKeepsTheLaterPairing(t *testing.T) {
+	t.Parallel()
+	for _, mode := range pairingModes {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			server, db, _, engine, _, cleanup := setupTestServer(t)
+			defer cleanup()
+			user, other := newUser(t, db, "user"), newUser(t, db, "user")
+			register := func(c pairingCode, key, identifier string) *httptest.ResponseRecorder {
+				return c.register(t, server, key, identifier, "push-1", "198.51.100.1")
+			}
+			answer(t, register(newPairingCode(t, engine, mode, user.ID), testSPKI(t), "phone-2"))
+			othersEarlier := newPairingCode(t, engine, mode, other.ID)
+			earlier, later, key := newPairingCode(t, engine, mode, user.ID), newPairingCode(t, engine, mode, user.ID), testSPKI(t)
+			first := answer(t, register(later, key, "phone-1"))
+			before, err := db.ListUserNativeDevices(user.ID)
+			if err != nil || len(before) != 2 {
+				t.Fatalf("devices %v, %v", before, err)
+			}
+
+			got := register(earlier, testSPKI(t), "phone-1")
+			unknown := register(pairingCode{mode, "unknown", "no-pin", user.ID}, testSPKI(t), "phone-1")
+			if got.Code != http.StatusBadRequest || got.Body.String() != unknown.Body.String() || !reflect.DeepEqual(got.Header(), unknown.Header()) {
+				t.Errorf("%d %s, an unknown code gets %d %s", got.Code, got.Body, unknown.Code, unknown.Body)
+			}
+			if after, _ := db.ListUserNativeDevices(user.ID); !reflect.DeepEqual(before, after) {
+				t.Error("the overtaken registration changed the devices")
+			}
+			if n := registeredAudits(t, db); n != 2 {
+				t.Errorf("%d device.registered rows, want 2", n)
+			}
+			if again := answer(t, register(later, key, "phone-1")); !reflect.DeepEqual(first, again) {
+				t.Errorf("first answer\n%v\nrepeated\n%v", first, again)
+			}
+			answer(t, register(earlier, testSPKI(t), "phone-3"))
+			answer(t, register(othersEarlier, testSPKI(t), "phone-1")) // the same phone, another person
+		})
+	}
+}
+
 // Presenting a code still needs its own proof: knowing the paired key is not enough.
 func TestRepeatedRegistrationNeedsTheCode(t *testing.T) {
 	t.Parallel()

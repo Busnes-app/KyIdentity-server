@@ -1850,9 +1850,18 @@ func (s *Store) DeleteDeliveredSyncEvents(olderThan time.Time) error {
 // Native Device & MFA Methods
 func (s *Store) CreateDevicePairingToken(token *DevicePairingToken, audit *AuditEvent) error {
 	query := `INSERT INTO device_pairing_tokens (id, user_id, token_hash, pin_hash, proof_key, sign_on, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	token.CreatedAt = time.Now().UTC()
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
-		_, err := tx.Exec(query, token.ID, token.UserID, token.TokenHash, token.PINHash, token.ProofKey, token.SignOn, token.ExpiresAt, token.CreatedAt)
+		// Codes of one person are in the order they were issued, whichever replica's clock is ahead.
+		token.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
+		var last time.Time
+		err := tx.QueryRow(`SELECT created_at FROM device_pairing_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`, token.UserID).Scan(&last)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && !token.CreatedAt.After(last) {
+			token.CreatedAt = last.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		}
+		_, err = tx.Exec(query, token.ID, token.UserID, token.TokenHash, token.PINHash, token.ProofKey, token.SignOn, token.ExpiresAt, token.CreatedAt)
 		return err
 	})
 }
@@ -2008,7 +2017,9 @@ func (s *Store) ConsumeDevicePairingToken(tokenID string) (bool, error) {
 
 // RegisterNativeDeviceWithPairingToken atomically spends a live pairing token and
 // enrols the device as a push MFA approver. audit, when set, builds the audit row from the
-// stored device (a re-pair keeps the stored id) and commits it with the enrolment.
+// stored device (a re-pair keeps the stored id) and commits it with the enrolment. A code
+// issued before the one the phone is paired with now is not spent and reports false: that
+// request was overtaken, and the phone no longer has its key.
 func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *NativeDevice, method *MFAMethod, audit func(*NativeDevice) *AuditEvent) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -2018,8 +2029,11 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 
 	now := time.Now().UTC()
 	res, err := tx.Exec(
-		`UPDATE device_pairing_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
-		now, tokenID, now)
+		`UPDATE device_pairing_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?
+		AND NOT EXISTS (SELECT 1 FROM device_pairing_tokens later
+			JOIN native_devices d ON d.id = later.device_id AND d.user_id = later.user_id
+			WHERE later.user_id = device_pairing_tokens.user_id AND d.device_identifier = ? AND later.created_at > device_pairing_tokens.created_at)`,
+		now, tokenID, now, dev.DeviceIdentifier)
 	if err != nil {
 		return false, err
 	}
