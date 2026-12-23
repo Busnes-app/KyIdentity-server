@@ -136,13 +136,14 @@ func (s *Store) recoveryCountryLimit() (limit, alertAt int) {
 }
 
 // recoveryCountryFullTx reports whether a country has used up its texts and calls of the UTC
-// day, not counting the reservation except.
+// day, not counting the reservation except. One without a country is an older server's, which
+// doesn't say where it went: it counts for every country but the US.
 func (s *Store) recoveryCountryFullTx(tx *sql.Tx, now time.Time, country, except string) (bool, error) {
 	if country == "" || country == "US" {
 		return false, nil
 	}
 	var n int
-	err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=? AND country=? AND id<>?`, now.Truncate(recoveryDay).Unix(), country, except).Scan(&n)
+	err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=? AND country IN (?,'') AND id<>?`, now.Truncate(recoveryDay).Unix(), country, except).Scan(&n)
 	limit, _ := s.recoveryCountryLimit()
 	return n >= limit, err
 }

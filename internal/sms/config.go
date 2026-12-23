@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// DefaultCountryPerDay is Config.CountryPerDay when the file doesn't name it.
+const DefaultCountryPerDay = 100
+
 // Config is deployment-only; never return it from an HTTP settings view.
 type Config struct {
 	Service    string    `json:"serviceSid"`
@@ -18,8 +21,7 @@ type Config struct {
 	// VoiceCountries is the part of Countries that may get a call. Empty means no calls:
 	// Fraud Guard doesn't cover them.
 	VoiceCountries Countries `json:"voiceCountries"`
-	// CountryPerDay is how many texts and calls each country but the US gets a UTC day; 0 is
-	// config.DefaultRecoveryCountryPerDay.
+	// CountryPerDay is how many texts and calls each country but the US gets a UTC day.
 	CountryPerDay int `json:"countryPerDay"`
 	secret        string
 }
@@ -29,7 +31,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	var c Config
+	c := Config{CountryPerDay: DefaultCountryPerDay}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF {
@@ -42,7 +44,7 @@ func LoadConfig(path string) (*Config, error) {
 	if c.VoiceCountries, err = subset("voiceCountries", c.VoiceCountries, c.Countries); err != nil {
 		return nil, err
 	}
-	if c.CountryPerDay < 0 || c.CountryPerDay > 2000 {
+	if c.CountryPerDay < 1 || c.CountryPerDay > 2000 {
 		return nil, errors.New("verify: countryPerDay must be from 1 to 2000")
 	}
 	c.secret, err = protectedFile(c.SecretFile, 512)
@@ -69,12 +71,9 @@ func (c *Config) FingerprintValue() string {
 	if c == nil {
 		return ""
 	}
-	v := c.Service + "|" + c.Key + "|" + c.secret + "|" + strings.Join(c.Countries, ",")
-	// A file without these keeps the value recorded before they existed, so an upgrade starts.
-	if len(c.VoiceCountries) > 0 || c.CountryPerDay != 0 {
-		v += "|" + strings.Join(c.VoiceCountries, ",") + "|" + strconv.Itoa(c.CountryPerDay)
-	}
-	return v
+	// It differs from that of a release before the last two, also for an unchanged file: that
+	// release calls every country and counts none, so the two must not run side by side.
+	return strings.Join([]string{c.Service, c.Key, c.secret, strings.Join(c.Countries, ","), strings.Join(c.VoiceCountries, ","), strconv.Itoa(c.CountryPerDay)}, "|")
 }
 
 func protectedFile(path string, limit int64) (string, error) {

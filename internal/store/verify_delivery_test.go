@@ -148,7 +148,7 @@ func TestRecoveryDeliveryProblemsRaiseAnOperatorAlert(t *testing.T) {
 	fill := func(from, to int) bool {
 		t.Helper()
 		for i := from; i <= to; i++ {
-			mustExec(t, s, `INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,outcome) VALUES(?,'sms','u','d','s','',FALSE,?,'accepted')`, fmt.Sprint("day-", i), time.Now().Unix())
+			mustExec(t, s, `INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,outcome,country) VALUES(?,'sms','u','d','s','',FALSE,?,'accepted','US')`, fmt.Sprint("day-", i), time.Now().Unix())
 		}
 		evaluate(t, s)
 		_, open := openAlerts(t, s)["recovery_outage/install"]
@@ -336,6 +336,16 @@ func TestRecoveryCountryLimit(t *testing.T) {
 	fill("US", 1)
 	at = at.Add(24 * time.Hour)
 	fill("GL", 1)
+	// An older server's sends name no country. They count for each that has a limit.
+	at = at.Add(24 * time.Hour)
+	s.SetRecoveryCountryLimit(3)
+	fill("", 2)
+	fill("GL", 1)
+	if err := send("GL"); !errors.Is(err, ErrRecoveryBudget) {
+		t.Fatalf("two without a country and one of its own, of three: %v", err)
+	}
+	fill("DE", 1)
+	fill("US", 4)
 }
 
 func TestRecoveryCountryLimitHoldsForLaterAttempts(t *testing.T) {
@@ -394,10 +404,10 @@ func TestRecoveryCountryLimitAlerts(t *testing.T) {
 		_, ok := openAlerts(t, s)["recovery_outage/install"]
 		return ok
 	}
-	if open("US", 20) || open("GL", 8) || open("DE", 8) {
+	if open("US", 20) || open("GL", 7) || open("DE", 7) || open("", 1) {
 		t.Fatal("alerted below nine tenths of one country's share")
 	}
 	if !open("GL", 1) {
-		t.Fatal("nine of ten to one country were invisible")
+		t.Fatal("nine of ten to one country, one of them without its name, were invisible")
 	}
 }

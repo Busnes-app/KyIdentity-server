@@ -60,6 +60,10 @@ func migrateRecoverySendCountry(tx *sql.Tx) error {
 }
 
 func migrateRecoverySendCountryPostgres(tx *sql.Tx) error {
+	// Wait briefly for the lock: sends queue behind a waiting migration. applyMigration retries.
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`ALTER TABLE recovery_sends ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT ''`)
 	return err
 }

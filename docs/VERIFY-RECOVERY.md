@@ -32,7 +32,11 @@ Those SIDs are placeholders, not usable credentials. Files must be regular, read
 by their owner or group and writable only by their owner; `0400` or `0440` suits mounted
 Secrets. Settings are bounded to 8 KiB. The key secret is opaque, never a browser setting
 or log field. All replicas compare the loaded service, key, secret, both canonical country
-lists and the limit per country through the existing keyed configuration fingerprint. Reconfigure through
+lists and the limit per country through the existing keyed configuration fingerprint. The first
+release with `voiceCountries` changes that fingerprint also when the file stays as it was: an
+older server calls every country and doesn't record where it sent, so the two must not run side
+by side. Stop every older server, run `accept-replica-config` once, then start the new ones. A
+rollback needs the same. Reconfigure through
 [the shared configuration procedure](RUNNING.md#shared-configuration).
 
 `countries` may name Austria, Canada, Denmark, France, Germany, Greenland, Iceland, Ireland,
@@ -111,7 +115,9 @@ full. A request already on its way at midnight counts for the day it was reserve
 are never refunded.
 
 Each country but the US gets at most `countryPerDay` texts and calls together per UTC day, 100
-by default and at most 2,000, so that one expensive country can't use up the day for all. The
+by default and from 1 to 2,000, so that one expensive country can't use up the day for all.
+What an older server sent earlier on the day of the upgrade names no country and counts for each
+of them, so for the rest of that day people there may only get the recovery email. The
 US has only the limit for everyone together. The ledger stores the country's two letters next
 to the number's keyed digest, for the two days it keeps a row. With several cells, each counts
 for itself.

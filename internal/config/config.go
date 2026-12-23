@@ -1091,7 +1091,7 @@ const (
 	DefaultRecoveryTextsPerDay = 500
 	// DefaultRecoveryCountryPerDay is the part of them one country but the US gets, unless
 	// the Verify file names another.
-	DefaultRecoveryCountryPerDay = 100
+	DefaultRecoveryCountryPerDay = sms.DefaultCountryPerDay
 	MaxRecoveryTextsPerDay       = 2000
 )
 

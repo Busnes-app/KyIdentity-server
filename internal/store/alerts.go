@@ -560,7 +560,8 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	// five minutes after the reservation, so only older uncertain rows are stuck.
 	const recoveryOutageSQL = `EXISTS(SELECT 1 FROM recovery_sends WHERE at>=unixepoch()-86400 AND (outcome='refused' OR (outcome='uncertain' AND at<=unixepoch()-330)))
  OR (SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400)>=?
- OR EXISTS(SELECT 1 FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400 AND country NOT IN ('','US') GROUP BY country HAVING COUNT(*)>=?)
+ OR (SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400 AND country='')
+  +COALESCE((SELECT MAX(n) FROM (SELECT COUNT(*) AS n FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400 AND country NOT IN ('','US') GROUP BY country) c),0)>=?
  OR EXISTS(SELECT 1 FROM recovery_outbox WHERE (queued_at>0 AND queued_at<=unixepoch()-300 AND expires_at>unixepoch()) OR (notice AND expires_at<=unixepoch() AND expires_at>unixepoch()-604800))`
 	textLimit, textAlertAt := s.recoveryTextLimit()
 	countryLimit, countryAlertAt := s.recoveryCountryLimit()
