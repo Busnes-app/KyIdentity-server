@@ -212,6 +212,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO org_office_network_evidence (network_id,user_id,day) VALUES('copy-office',?,'2026-12-19')`, []any{userID}},
 		{`INSERT INTO org_office_network_requests (network_id,support_ref,requested_by,staff_actor,staff_approver,holder_confirmed_at) VALUES('copy-office','TICKET-1',?,'staff-1','staff-2',?)`, []any{userID, time.Unix(1700000001, 0).UTC()}},
 		{`INSERT INTO retired_mailbox_addresses (hash,retired_at,user_id) VALUES('copy-address',1700000000,?)`, []any{userID}},
+		{`INSERT INTO mail_users (user_id) VALUES(?)`, []any{userID}},
 		{`INSERT INTO office_denylist (source,prefix) VALUES('aws','52.95.110.0/24')`, nil},
 		{`INSERT INTO office_denylist_sources (source,fetched_at,digest) VALUES('aws',?,'copy-digest')`, []any{time.Unix(1700000000, 0).UTC()}},
 		{`INSERT INTO recovery_outbox (id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES('copy-message','email',?,'dest-digest',FALSE,'sealed-message',?,?)`, []any{userID, time.Now().Add(time.Hour).Unix(), time.Now().Unix()}},
