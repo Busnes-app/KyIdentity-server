@@ -44,6 +44,21 @@ func (f *reasonFixture) age(id string, old time.Duration) {
 
 func near(got, want time.Duration) bool { return got > want-5*time.Second && got <= want+time.Second }
 
+// A busy answer to a delivery that lost its reason meanwhile leaves it due with every attempt.
+func TestBusyAppWhileTheReasonGoes(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+	f.setApps(map[string]bool{"app": false})
+	d := f.next()
+	f.disable()
+	f.finish(d, &LogoutBusy{Err: errBusy})
+	got, _ := f.row(d.ID)
+	if got.Status != "queued" || got.Attempts != 0 || time.Until(got.NextAttemptAt) > 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 // A delivery to a busy app is tried until it is a day old, ever more slowly.
 func TestBusyAppIsRetriedForADay(t *testing.T) {
 	t.Parallel()
