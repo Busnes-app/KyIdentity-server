@@ -1,6 +1,6 @@
 # Krotri Account sign-in on iPhone and iPad
 
-**Status:** Approved by the owner on 22 Dec 2026, after the first security reviews (section 10). Added on 23 Dec 2026, after the pull request's security review: step 10's revocation record, leaving marker and crash table. The owner's approval of that addition is pending; the pull request records the answer. Nothing built yet. The real-iPhone checks in section 7 come first and can still stop it.
+**Status:** Approved by the owner on 22 Dec 2026, after the first security reviews (section 10). Added on 23 Dec 2026, after the pull request's security review: step 10's revocation record, leaving marker and crash table. The owner approved that addition on 23 Dec 2026 (01:26 UTC). The `proof` in section 4 was added later on 23 Dec 2026, after the review of KyPost-Server #1002. Built so far: the key confirmation in KyPost-Server #1002. The real-iPhone checks in section 7 come first and can still stop it.
 **Request (owner, 22 Dec 2026):** write the iPhone sign-in design; security review, then owner approval, before any code.
 **Builds on:** [Wave 3 Android](2026-12-10-keyring-wave3-native-design.md) ("W3"), [`docs/KEYRING.md`](../../KEYRING.md), [fast mobile re-sign-in](2026-12-11-fast-mobile-signin-design.md). Their wire formats, lifetimes and owner decisions stay unchanged. This spec lists only what differs on iOS.
 
@@ -163,12 +163,26 @@ KyIdentity keeps a trusted browser's key in that browser's IndexedDB. On the sim
 Android uses the same server routes and has the same gap. The new rule:
 
 - The exchange stores a **native sign-in flag** on the device, kept across later updates. SSO fields cannot be used for this, because QR-paired hosted phones carry them too. Only flagged devices follow this rule; all others keep today's.
-- After saving the keys, the app sends `POST /api/pgp/device/enrollment-state` with `encryptionEnrolled: true`, `envelopeVersion: 6`, the keyring's `materialGeneration`, the account's `fingerprint` (not `fingerprintV6`) and `openpgp: ["v4","v6","rfc9980"]`. It sends it again when the keys change, and retries on failure.
+- After saving the keys, the app sends `POST /api/pgp/device/enrollment-state` with `encryptionEnrolled: true`, `envelopeVersion: 6`, the keyring's `materialGeneration`, the account's `fingerprint` (not `fingerprintV6`), `openpgp: ["v4","v6","rfc9980"]` and `proof`. It sends it again when the keys change, and retries on failure.
+- **`proof` is required.** It is an armored detached signature by the account's v6 key over these UTF-8 bytes, with no newline at the end:
+
+  ```text
+  kypost-signin-keys/v1\n<deviceId>\n<materialGeneration>\n<fingerprint, upper case>
+  ```
+
+  `fingerprint` is the same v4 fingerprint as in the request. A missing or wrong proof gets the usual 409 and changes nothing. The app makes the proof while the keyring is open and stores it beside the record, so a repeated report needs no key and no prompt. The contract is KyPost-Server `docs/E2E_PGP.md`, "Phones that signed in natively".
+- **Fixed test vector:** KyPost-Server `testdata/signin-keys-proof.json`. The server and the app both test it, so neither can change the signed bytes alone. The signing key is the public test key `testdata/openpgp-v6/v6-pqc`; the signature is in that file.
+
+  | Field | Value |
+  |---|---|
+  | `deviceId` | `0f8c2b64-5d1e-4a37-9c02-7b6e3f41d8a5` |
+  | `materialGeneration` | `3` |
+  | `fingerprint` | `242C87753F8721FF347FC8903B3F77503BFA1B97` |
 - For a flagged device the server records and confirms in one update, only if the generation and fingerprint are current, the keyring is version 2 and the stored copy is `keyring/1:`. Bootstrap records nothing: recording a delivery clears the confirmation, so every app start would undo it.
 - `PGPV6Ready` skips a flagged device that is expired or has not confirmed (`EncryptionEnrolled` is false, which also covers "I hold no keys"). Otherwise a phone left on the locked screen would hold the account on the older key for up to 30 days. Such a phone still cannot send encrypted mail until it confirms.
 - A flagged device confirmed at an **older** generation still counts. After a key change, new mail uses the older key until that phone is next opened. That is today's rule for every phone.
 
-A false confirmation exposes nothing: that phone alone fails to read new mail. Before Android uses this, check that every released hosted version reads v6.
+A confirmation also opens that phone's encrypted sends (`/api/mail/send-pgp`). Every other phone first needs a delivery from the owner's browser. A phone signed in this way has none, so without `proof` a stolen device credential could open its sends. Before Android uses this, check that every released hosted version reads v6.
 
 **No key on the account yet.** The OpenPGP bridge in Mail for Apple cannot create the v4 and v6 keys. The first version says "Finish setting up Krotri Mail in your browser" with a link that opens in Safari. It never uploads or replaces a key. Creating keys on the iPhone is a separate change (owner decision 1).
 
@@ -180,7 +194,7 @@ A false confirmation exposes nothing: that phone alone fails to read new mail. B
 |---|---|
 | `platform` on start and exchange | Missing means Android. `ios` selects `/auth/ios/callback`. Any other value is refused with 400. The server picks the callback from `platform` before sealing or opening the flow, and never accepts an address from the app. The seal already binds that address, so a flow started for one platform fails on the other with `flow_not_found`. An older server refuses the unknown field with 400 |
 | Device record | Exchange hard-codes `Platform: "android"` and `Transport: "fcm"`. Without a change an iPhone would be listed as Android and get no notifications. Use `ios` and `apns` |
-| Key confirmation | A native sign-in flag, set by the exchange; one-step confirmation for flagged devices; `PGPV6Ready` skips flagged devices that are expired, unconfirmed or without keys (section 4). SQLite and PostgreSQL. Applies to Android too |
+| Key confirmation | A native sign-in flag, set by the exchange; one-step confirmation for flagged iPhones, with `proof`; `PGPV6Ready` skips flagged devices that are expired, unconfirmed or without keys (section 4). SQLite and PostgreSQL. Android phones get the flag too, but confirm only what a browser delivered |
 | `GET /.well-known/apple-app-site-association` | 200, `application/json`, no redirect: `{"webcredentials":{"apps":["TATYN4X57D.org.kysecurity.mail"]}}`. Built from an allow-list of our app IDs, with no `applinks` section. A staging host lists only the staging app ID |
 | `GET /auth/ios/callback` | The Android fallback page: strict CSP, `no-store`, clears the fragment, says to return to the app. Never reads the code |
 | Readiness | A separate Apple switch (`KY_APPLE_APP_IDS`). `nativeAppLinksReady()` guards six places today. Association files and callbacks check their own platform; start and exchange check the platform in the request. Setup-token sign-in (`withNativeSetupAuth`) and the encrypted address book (`contact_book.go`) serve both, so they need **either** platform ready. An iPhone-only server must work, and neither setting may switch the other's sign-in on |
@@ -209,7 +223,7 @@ Add the `webcredentials:mail.krotri.app` entitlement. Staging needs its own app 
 | Two Krotri apps on one phone | The sheet shares the trusted browser, not app keys. Each app receives only its own |
 | Screenshots or the app switcher | The Emergency Kit may be typed into the sheet. **Unverified** whether Mail's privacy cover hides the sheet; test it |
 | A phone is wiped or unpaired while offline | A revocation record stays until the server removes the device, refuses it, or its 30-day limit passes (step 10). An uninstalled app cannot retry; the 14-day idle and 30-day limits, or the website, end it |
-| A phone claims to hold keys it does not | Only that phone fails to read new mail; the user's other devices are unaffected and nobody else gains access |
+| A phone claims to hold keys it does not | Refused without `proof`, which only a holder of the account's v6 key can make (section 4) |
 | Jailbroken or unlocked-and-compromised phone | Not defended, as on Android |
 
 ## 7. Tests
