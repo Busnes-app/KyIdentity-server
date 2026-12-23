@@ -1902,8 +1902,11 @@ const PairingPINBudget = 5
 // MatchDevicePairingPIN resolves a PIN within a single user's live pairing tokens. A global
 // lookup would let any live PIN in the deployment match. Every miss counts against all of
 // the user's live tokens, and the miss that spends PairingPINBudget expires them. Lookup and
-// count share one immediate transaction, so concurrent guesses cannot overspend.
-func (s *Store) MatchDevicePairingPIN(userID, pinHash string) (*DevicePairingToken, error) {
+// count share one immediate transaction, so concurrent guesses cannot overspend. A PIN that
+// already paired exactly this key and identifier (PairedAgain) is no guess: it returns nil
+// uncounted. Any other spent PIN is a miss like an unknown one, and a miss counts against each
+// spent code that can still be repeated: PairingPINBudget of them end the repeat by PIN.
+func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifier string) (*DevicePairingToken, error) {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return nil, err
@@ -1918,7 +1921,19 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash string) (*DevicePairingTok
 	if err != nil || t != nil {
 		return t, err
 	}
+	var again bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 `+pairedAgainSQL+` AND t.user_id = ? AND t.pin_hash = ? AND t.pin_hash != '')`,
+		now, publicKey, deviceIdentifier, userID, pinHash).Scan(&again); err != nil || again {
+		return nil, err
+	}
 
+	// Spent codes that can be repeated have the budget for themselves: a code made after them
+	// doesn't pay for their misses. At its end only their PIN is gone.
+	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1,
+		pin_hash = CASE WHEN pin_failures + 1 >= ? THEN '' ELSE pin_hash END
+		WHERE user_id = ? AND used_at IS NOT NULL AND device_id != '' AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1
 		WHERE user_id = ? AND used_at IS NULL AND expires_at > ? RETURNING pin_failures`, userID, now)
 	if err != nil {
@@ -1943,6 +1958,46 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash string) (*DevicePairingTok
 		}
 	}
 	return nil, tx.Commit()
+}
+
+// pairedAgainSQL selects spent codes (t) that are still within their lifetime, with the device
+// (d) each one enrolled, while that device is still in the pairing the code made (with the
+// given key and identifier), still approves, and its account and organisation are active.
+// Arguments: now, key, identifier.
+var pairedAgainSQL = `FROM device_pairing_tokens t
+	JOIN native_devices d ON d.id = t.device_id AND d.user_id = t.user_id AND t.device_pairing = ` + devicePairingSQL + `
+	JOIN users u ON u.id = t.user_id
+	WHERE t.used_at IS NOT NULL AND t.expires_at > ? AND d.public_key = ? AND d.device_identifier = ? AND d.is_mfa_approver
+	  AND u.status = 'active' AND (u.ends_at IS NULL OR u.ends_at > unixepoch()) AND ` + orgActiveSQL("u")
+
+// PairedCode is a spent pairing code and the device it enrolled.
+type PairedCode struct {
+	Code   *DevicePairingToken
+	Device *NativeDevice
+}
+
+// PairedAgain returns the spent codes that enrolled exactly this key and identifier (see
+// pairedAgainSQL), of the user or with the token hash; the caller still has to match the
+// request's code against each. The device is read with the check, so it is one that passed it.
+// It changes nothing.
+func (s *Store) PairedAgain(userID, tokenHash, publicKey, deviceIdentifier string) ([]PairedCode, error) {
+	rows, err := s.rdb.Query(`SELECT `+nativeDeviceFieldsSQL+`, t.id, t.user_id, t.token_hash, t.pin_hash, t.proof_key, t.used_at `+pairedAgainSQL+`
+		AND (t.user_id = ? OR t.token_hash = ?)`,
+		time.Now().UTC(), publicKey, deviceIdentifier, userID, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PairedCode
+	for rows.Next() {
+		t := &DevicePairingToken{}
+		dev, err := s.scanNativeDevice(rows, &t.ID, &t.UserID, &t.TokenHash, &t.PINHash, &t.ProofKey, &t.UsedAt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, PairedCode{t, dev})
+	}
+	return out, rows.Err()
 }
 
 // ExpireDevicePairingTokens forces a user's outstanding pairing tokens to expire.
@@ -2029,6 +2084,10 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 		}
 	}
 	dev.ID = storedID
+	// The code remembers the pairing it made, so the same request can be answered again (PairedAgain).
+	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET device_id = ?, device_pairing = (SELECT `+devicePairingSQL+` FROM native_devices d WHERE d.id = ?) WHERE id = ?`, storedID, storedID, tokenID); err != nil {
+		return false, err
+	}
 
 	method.CreatedAt = now
 	if _, err := tx.Exec(`
@@ -2053,7 +2112,9 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 }
 
 // nativeDeviceUpsert enrols a device, or re-pairs it in place. The grade is the request's own,
-// written with the key it graded, so a re-pair never inherits the previous key's grade.
+// written with the key it graded, so a re-pair never inherits the previous key's grade. The
+// time of a pairing always rises, so that devicePairingSQL never names an earlier one, also
+// within one millisecond or after the clock was set back.
 const nativeDeviceUpsert = `
 	INSERT INTO native_devices (id, user_id, device_name, device_identifier, platform, public_key, push_token, push_transport, push_p256dh, push_auth, is_mfa_approver, can_sign_on, attested_level, attested_at, boot_state, attestation_serials, last_seen_at, created_at, paired_at_ms)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2072,7 +2133,7 @@ const nativeDeviceUpsert = `
 		boot_state = excluded.boot_state,
 		attestation_serials = excluded.attestation_serials,
 		last_seen_at = excluded.last_seen_at,
-		paired_at_ms = excluded.paired_at_ms`
+		paired_at_ms = CASE WHEN excluded.paired_at_ms > native_devices.paired_at_ms THEN excluded.paired_at_ms ELSE native_devices.paired_at_ms + 1 END`
 
 // prepareEnrollment stamps an enrolment at now and returns the attestation column values.
 // An ungraded device enrols as none/unknown.
@@ -2209,20 +2270,26 @@ func (s *Store) SetNativeDeviceAttestation(deviceID, publicKey, level, bootState
 
 // GetNativeDevice returns the exact enrolled device named by a device-authenticated request.
 func (s *Store) GetNativeDevice(deviceID string) (*NativeDevice, error) {
+	dev, err := s.scanNativeDevice(s.db.QueryRow(`SELECT `+nativeDeviceFieldsSQL+` FROM native_devices d WHERE d.id = ?`, deviceID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return dev, err
+}
+
+const nativeDeviceFieldsSQL = `d.id, d.user_id, d.device_name, d.device_identifier, d.platform, d.public_key, d.push_token,
+		d.push_token_updated_at_ms, d.push_transport, COALESCE(d.push_p256dh, ''), COALESCE(d.push_auth, ''), d.is_mfa_approver, d.can_sign_on, d.attested_level, d.attested_at, d.boot_state, d.attestation_serials,
+		d.last_seen_at, d.created_at`
+
+// scanNativeDevice reads nativeDeviceFieldsSQL and then the caller's own columns.
+func (s *Store) scanNativeDevice(row interface{ Scan(...any) error }, more ...any) (*NativeDevice, error) {
 	var dev NativeDevice
 	var pubKey, pushTok sql.NullString
 	var attestedAt sql.NullTime
 	var serials string
-	err := s.db.QueryRow(`
-		SELECT id, user_id, device_name, device_identifier, platform, public_key, push_token,
-		       push_token_updated_at_ms, push_transport, COALESCE(push_p256dh, ''), COALESCE(push_auth, ''), is_mfa_approver, can_sign_on, attested_level, attested_at, boot_state, attestation_serials,
-		       last_seen_at, created_at
-		FROM native_devices WHERE id = ?`, deviceID).Scan(
+	err := row.Scan(append([]any{
 		&dev.ID, &dev.UserID, &dev.DeviceName, &dev.DeviceIdentifier, &dev.Platform,
-		&pubKey, &pushTok, &dev.PushTokenUpdatedAtMS, &dev.PushTransport, &dev.PushP256dh, &dev.PushAuth, &dev.IsMFAApprover, &dev.CanSignOn, &dev.AttestedLevel, &attestedAt, &dev.BootState, &serials, &dev.LastSeenAt, &dev.CreatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
+		&pubKey, &pushTok, &dev.PushTokenUpdatedAtMS, &dev.PushTransport, &dev.PushP256dh, &dev.PushAuth, &dev.IsMFAApprover, &dev.CanSignOn, &dev.AttestedLevel, &attestedAt, &dev.BootState, &serials, &dev.LastSeenAt, &dev.CreatedAt}, more...)...)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,129 @@
+import { isValidElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api';
+
+const hooks = await vi.hoisted(async () => (await import('../hookHarness')).hookHarness());
+const apiJson = vi.hoisted(() => vi.fn());
+
+vi.mock('react', async () => ({
+  ...await vi.importActual<typeof import('react')>('react'),
+  useState: hooks.useState,
+  useRef: hooks.useRef,
+  useEffect: hooks.useEffect,
+}));
+vi.mock('./AuthFrame', () => ({ AuthFrame: ({ children }: { children?: ReactNode }) => children }));
+vi.mock('../api', async () => ({ ...await vi.importActual<typeof import('../api')>('../api'), apiJson }));
+vi.mock('../pow', () => ({ usePoW: () => ({ state: {}, take: async () => '', retry: () => {}, blocked: false }) }));
+vi.mock('./PoWCheck', () => ({ PoWCheck: () => null, heldButton: () => ({}) }));
+vi.mock('../opaque', async () => ({
+  ...await vi.importActual<typeof import('../opaque')>('../opaque'),
+  opaqueLogin: async (_password: string, start: (ke1: string) => Promise<unknown>) => { await start('ke1'); return 'ke3'; },
+}));
+
+import { LoginView } from './LoginView';
+
+type Element = ReactElement<Record<string, unknown>>;
+
+function find(node: ReactNode, match: (el: Element) => boolean): Element | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = find(child, match);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!isValidElement<Record<string, unknown>>(node)) return undefined;
+  return match(node) ? node : find(node.props.children as ReactNode, match);
+}
+
+let tree: ReactNode;
+const onLoginSuccess = vi.fn();
+const html = () => renderToStaticMarkup(tree);
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+function render() {
+  hooks.beginRender();
+  tree = LoginView({ onLoginSuccess }) as ReactNode;
+  hooks.commitEffects();
+}
+
+async function type(id: string, value: string) {
+  const input = find(tree, el => el.props.id === id);
+  (input!.props.onChange as (e: unknown) => void)({ target: { value } });
+  await settle();
+}
+
+async function signIn() {
+  const form = find(tree, el => el.type === 'form');
+  void (form!.props.onSubmit as (e: unknown) => unknown)({ preventDefault: () => {} });
+  await settle();
+}
+
+describe('the sign-in page after a phone approval that could not finish', () => {
+  let requests: { digits: string; challengeId: string; mfaToken: string }[];
+  let finish: () => unknown;
+  let polled: unknown[];
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { search: '', href: '/' } });
+    hooks.reset();
+    onLoginSuccess.mockReset();
+    requests = [{ digits: '42', challengeId: 'c1', mfaToken: 't1' }, { digits: '77', challengeId: 'c2', mfaToken: 't2' }];
+    polled = [];
+    apiJson.mockReset().mockImplementation(async (path: string, _parse: unknown, init?: { body?: string }) => {
+      switch (path) {
+        case '/api/auth/opaque/login/start': return { handle: 'h', ke2: 'ke2' };
+        case '/api/auth/opaque/login/finish': {
+          const { digits, ...push } = requests.shift()!;
+          return { success: false, mfaRequired: true, mfaMethods: ['push'], matchDigits: digits, ...push };
+        }
+        case '/api/auth/mfa/push/poll': polled.push(JSON.parse(init!.body!)); return 'approved';
+        case '/api/auth/mfa/push/finish': return finish();
+        default: throw new ApiError(404, { error: 'not_found' });
+      }
+    });
+    hooks.setRerender(render);
+    render();
+    await type('username', 'alice');
+    await type('password', 'a password');
+    await signIn();
+    expect(html()).toContain('Waiting for approval.');
+    expect(html()).toContain('<b>42</b>');
+  });
+
+  afterEach(() => {
+    hooks.reset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the sign-in form again when the approval no longer counts, and the next sign-in works', async () => {
+    finish = () => { throw new ApiError(401, { error: 'mfa_not_approved' }); };
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(html()).toContain('This approval no longer counts. Sign in again');
+    expect(html()).toContain('id="password"');
+    expect(html()).not.toContain('Waiting for approval.');
+    // Nothing asks about the old request any more.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(polled).toEqual([{ mfaToken: 't1', challengeId: 'c1' }]);
+
+    finish = () => ({ success: true, user: { id: 'u1', username: 'alice' } });
+    await signIn();
+    expect(html()).toContain('<b>77</b>');
+    expect(html()).not.toContain('no longer counts');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(polled.at(-1)).toEqual({ mfaToken: 't2', challengeId: 'c2' });
+    expect(onLoginSuccess).toHaveBeenCalledWith({ id: 'u1', username: 'alice' });
+  });
+
+  it('keeps the page and names the problem when the server failed', async () => {
+    finish = () => { throw new ApiError(500, { error: 'internal_error' }); };
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(html()).toContain('role="alert"');
+    expect(html()).not.toContain('no longer counts');
+    expect(html()).not.toContain('id="password"');
+  });
+});

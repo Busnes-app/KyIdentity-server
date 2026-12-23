@@ -25,11 +25,11 @@ func TestPairingPINWithinBudgetStillMatches(t *testing.T) {
 	livePairingTokens(t, s, u.ID, "right")
 
 	for range PairingPINBudget - 1 {
-		if got, err := s.MatchDevicePairingPIN(u.ID, "wrong"); err != nil || got != nil {
+		if got, err := s.MatchDevicePairingPIN(u.ID, "wrong", "", ""); err != nil || got != nil {
 			t.Fatalf("wrong PIN matched: %+v %v", got, err)
 		}
 	}
-	if got, err := s.MatchDevicePairingPIN(u.ID, "right"); err != nil || got == nil {
+	if got, err := s.MatchDevicePairingPIN(u.ID, "right", "", ""); err != nil || got == nil {
 		t.Fatalf("right PIN refused within budget: %v", err)
 	}
 }
@@ -44,19 +44,19 @@ func TestPairingPINLockoutBurnsEveryLiveToken(t *testing.T) {
 	livePairingTokens(t, s, other.ID, "others")
 
 	for range PairingPINBudget {
-		if _, err := s.MatchDevicePairingPIN(u.ID, "wrong"); err != nil {
+		if _, err := s.MatchDevicePairingPIN(u.ID, "wrong", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, pin := range []string{"first", "second"} {
-		if got, _ := s.MatchDevicePairingPIN(u.ID, pin); got != nil {
+		if got, _ := s.MatchDevicePairingPIN(u.ID, pin, "", ""); got != nil {
 			t.Errorf("PIN %q still redeemable after %d misses", pin, PairingPINBudget)
 		}
 		if got, _ := s.GetValidDevicePairingToken("tok-" + u.ID + pin); got != nil {
 			t.Errorf("QR token %q still live after PIN lockout", pin)
 		}
 	}
-	if got, _ := s.MatchDevicePairingPIN(other.ID, "others"); got == nil {
+	if got, _ := s.MatchDevicePairingPIN(other.ID, "others", "", ""); got == nil {
 		t.Error("another user's pairing token was burned")
 	}
 }
@@ -71,7 +71,7 @@ func TestConcurrentPairingPINMissesCannotOverspend(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 * PairingPINBudget {
 		wg.Go(func() {
-			if _, err := s.MatchDevicePairingPIN(u.ID, "wrong"); err != nil {
+			if _, err := s.MatchDevicePairingPIN(u.ID, "wrong", "", ""); err != nil {
 				t.Error(err)
 			}
 		})
@@ -85,7 +85,7 @@ func TestConcurrentPairingPINMissesCannotOverspend(t *testing.T) {
 	if failures != PairingPINBudget {
 		t.Errorf("%d misses were counted, want exactly %d", failures, PairingPINBudget)
 	}
-	if got, _ := s.MatchDevicePairingPIN(u.ID, "right"); got != nil {
+	if got, _ := s.MatchDevicePairingPIN(u.ID, "right", "", ""); got != nil {
 		t.Error("right PIN redeemable after the budget was spent")
 	}
 }

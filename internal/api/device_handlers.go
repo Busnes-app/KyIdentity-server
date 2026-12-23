@@ -133,7 +133,9 @@ func (h *DeviceHandler) RegisterNativeDevice(w http.ResponseWriter, r *http.Requ
 		writeInputError(w, "registration_failed", err)
 		return
 	}
-	registered.Committed()
+	if registered != nil { // nil: a repeated request, which changed nothing
+		registered.Committed()
+	}
 
 	var resp bytes.Buffer
 	_ = json.NewEncoder(&resp).Encode(map[string]any{
