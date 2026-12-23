@@ -1782,8 +1782,12 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	if len(events) == 0 {
 		return nil, tx.Commit()
 	}
+	dbNow, err := s.databaseClock(tx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range events {
-		if err := prepareSyncDeliveryTx(tx, &events[i]); err != nil {
+		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
 			return nil, err
 		}
 		if err := refreshSyncEventRolesTx(tx, &events[i]); err != nil {
