@@ -47,6 +47,17 @@ export function unsentPushNotice(resp: { mfaMethods: string[]; challengeId?: str
     : null;
 }
 
+/**
+ * Why finishing failed after the phone approved. `again` when the approval itself no longer
+ * counts (the phone was removed since, or an older server took it): only a new sign-in sends
+ * the phone a new request, so waiting on this page would never end.
+ */
+export function pushFinishProblem(err: unknown): { again: boolean; message: string } {
+  return err instanceof ApiError && err.code === 'mfa_not_approved'
+    ? { again: true, message: 'This approval no longer counts. Sign in again to get a new request on your phone.' }
+    : { again: false, message: errorMessage(err, 'Could not finish signing in. Please sign in again.') };
+}
+
 export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const interaction = new URLSearchParams(window.location.search).get('interaction');
   const [interactionDetails, setInteractionDetails] = useState<{ appName: string; username: string; requiresMFA: boolean; requiresPasskey: boolean } | null>(null);
@@ -279,7 +290,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
           setMfaMode('totp');
         } else if (finishing) {
           // Approved, but finishing failed: polling has stopped, so say so.
-          setError(errorMessage(err, 'Could not finish signing in. Please sign in again.'));
+          const problem = pushFinishProblem(err);
+          setError(problem.message);
+          if (problem.again) {
+            setChallengeId('');
+            setMatchDigits('');
+            setMfaToken('');
+            setMfaRequired(false);
+          }
         }
       }
     }, 2000);

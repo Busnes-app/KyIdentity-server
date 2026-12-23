@@ -126,6 +126,15 @@ func (s *Store) CompleteStepUpChallenge(c *StepUpChallenge, t *StepUpToken, audi
 	if err != nil || n != 1 {
 		return false, err
 	}
+	if c.Method == "push" {
+		res, err := tx.Exec(useApprovalSQL, c.Proof, t.UserID, time.Now().UTC())
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return false, err
+		}
+	}
 	if err := createStepUpTokenTx(tx, t, audit); err != nil {
 		return false, err
 	}

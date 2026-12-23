@@ -560,7 +560,7 @@ func (m *MiddlewareManager) CSRFValidate(next http.Handler) http.Handler {
 			strings.HasPrefix(path, "/api/v1/drive/") || // Bearer token plus device signature; cookies are never read there.
 			(path == "/api/suite/storage" || path == nameCheckPath || strings.HasPrefix(path, "/api/suite/v1/org-domains/")) || // HTTP Basic client credentials only; cookies are never read there.
 			path == "/api/notifications/native/register" ||
-			(strings.HasPrefix(path, "/api/notifications/native/devices/") && strings.HasSuffix(path, "/push-token")) ||
+			(strings.HasPrefix(path, "/api/notifications/native/devices/") && (strings.HasSuffix(path, "/push-token") || strings.HasSuffix(path, "/revoke"))) || // Signed by the device key; cookies are never read there.
 			path == "/api/mfa/push/respond" ||
 			strings.HasPrefix(path, "/api/onboarding/") || // guidedHandler.setup checks Origin and a token bound to the setup cookie.
 			path == "/oauth/token" ||

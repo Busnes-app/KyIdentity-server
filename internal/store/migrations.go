@@ -84,6 +84,7 @@ var migrations = []migration{
 	{version: 57, name: "org_office_networks", up: migrateOfficeNetworks, pgUp: migrateOfficeNetworksPostgres},
 	{version: 58, name: "live_token_pairs_index", up: migrateLiveTokenPairs, pgUp: migrateLiveTokenPairsPostgres},
 	{version: 59, name: "authority_version", up: migrateAuthorityVersion, pgUp: migrateAuthorityVersionPostgres},
+	{version: 60, name: "device_pairing_state", up: migrateDevicePairingState, pgUp: migrateDevicePairingStatePostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -652,6 +653,48 @@ func migratePairingProofKey(tx *sql.Tx) error {
 func migratePairingProofKeyPostgres(tx *sql.Tx) error {
 	_, err := tx.Exec(`ALTER TABLE device_pairing_tokens ADD COLUMN IF NOT EXISTS proof_key TEXT NOT NULL DEFAULT ''`)
 	return err
+}
+
+// devicePairingStateColumns: which device approved a push challenge (NULL: approved by a
+// replica from before this version, which no sign-in accepts; empty once the approval is used) and in which pairing
+// (devicePairingSQL), when a device last paired (0: before this version), and which device a
+// spent pairing code enrolled, in which pairing (empty: unknown).
+var devicePairingStateColumns = [][3]string{
+	{"mfa_challenges", "device_id", "TEXT"},
+	{"mfa_challenges", "device_pairing", "TEXT"},
+	{"native_devices", "paired_at_ms", "BIGINT NOT NULL DEFAULT 0"},
+	{"device_pairing_tokens", "device_id", "TEXT NOT NULL DEFAULT ''"},
+	{"device_pairing_tokens", "device_pairing", "TEXT NOT NULL DEFAULT ''"},
+}
+
+func migrateDevicePairingState(tx *sql.Tx) error {
+	for _, c := range devicePairingStateColumns {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&n); err != nil {
+			return err
+		} else if n == 1 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` ` + c[2]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateDevicePairingStatePostgres waits at most pgMigration52LockTimeout for each lock, as
+// migrateAuthorityVersionPostgres does: sign-ins queue behind a wait. A lock not free by then
+// rolls the migration back and applyMigration tries again.
+func migrateDevicePairingStatePostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	for _, c := range devicePairingStateColumns {
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN IF NOT EXISTS ` + c[1] + ` ` + c[2]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // legacyRuns counts migrateLegacy calls, so tests can prove a versioned start skips it.

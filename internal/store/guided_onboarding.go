@@ -413,7 +413,7 @@ func GuidedPasskeyProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, id string
 // GuidedKyAuthProvedTx spends a push challenge the holder's paired KyAuth approved with
 // number matching in the last five minutes, and makes that authenticator the factor.
 func GuidedKyAuthProvedTx(tx *sql.Tx, now time.Time, org OrgID, user, challengeID string) error {
-	res, err := tx.Exec(`UPDATE mfa_challenges SET status='expired' WHERE id=? AND user_id=? AND purpose='step_up' AND method_type='push' AND status='approved' AND verified_at>? AND expires_at>?`,
+	res, err := tx.Exec(`UPDATE mfa_challenges SET status='expired' WHERE id=? AND user_id=? AND purpose='step_up' AND method_type='push' AND verified_at>? AND `+approvalStandsSQL,
 		challengeID, user, now.Add(-5*time.Minute), now)
 	if err := keyringAffected(res, err, ErrProofRejected); err != nil {
 		return err
