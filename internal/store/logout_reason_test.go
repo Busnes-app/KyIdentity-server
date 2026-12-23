@@ -136,6 +136,20 @@ func (f *reasonFixture) want(app string, want ...string) {
 	}
 }
 
+// appLogout is the member's newest logout for "app".
+func (f *reasonFixture) appLogout() LogoutDelivery {
+	f.t.Helper()
+	all, err := f.o.ListLogoutDeliveries(f.member.ID, 0)
+	f.ok(err)
+	for _, d := range all {
+		if d.ClientID == "app" {
+			return d
+		}
+	}
+	f.t.Fatal("no logout for the app")
+	return LogoutDelivery{}
+}
+
 // deliver hands every due logout to the apps and returns the reasons they were given.
 func (f *reasonFixture) deliver() map[string]string {
 	f.t.Helper()
@@ -313,7 +327,9 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 		"history key reset": {func(f *reasonFixture, _ string) {
 			// The reset is KyDrive's; here "app" stands in for it.
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='`+seenHeadsClient+`' WHERE client_id='app'`)
-			tx(f, func(tx *sql.Tx) error { return revokeSeenHeadsClientTx(tx, f.member.ID, time.Now().UTC()) })
+			tx(f, func(tx *sql.Tx) error {
+				return endUserClientTx(tx, f.member.ID, seenHeadsClient, logoutAppReset, time.Now().UTC())
+			})
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='app' WHERE client_id='`+seenHeadsClient+`'`)
 		}, false},
 		"policy edit": {func(f *reasonFixture, _ string) {
@@ -420,29 +436,10 @@ func TestLogoutQueuedTwiceKeepsNoReason(t *testing.T) {
 	t.Parallel()
 	f := newReasonFixture(t)
 	f.ok(f.s.inTx(func(tx *sql.Tx) error {
-		return enqueueLogoutTx(tx, time.Now().UTC(), `cs.user_id=?`, f.member.ID)
+		return enqueueLogoutTx(tx, time.Now().UTC(), logoutSession, `cs.user_id=?`, f.member.ID)
 	}))
 	f.suspend()
 	f.want("app", "queued:", "queued:")
-}
-
-// Nor does one that waits for its app: the app is on again and the login is ended once more,
-// for the organisation, before the waiting logout went out.
-func TestWaitingLogoutGetsNoReasonAgain(t *testing.T) {
-	t.Parallel()
-	f := newReasonFixture(t)
-	f.ok(f.s.inTx(func(tx *sql.Tx) error {
-		return enqueueLogoutForTx(tx, time.Now().UTC(), orgLogout, `cs.user_id=? AND cs.client_id='app'`, f.member.ID)
-	}))
-	f.deliver()
-	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
-	f.ok(f.s.inTx(func(tx *sql.Tx) error {
-		return dropLogoutReasonTx(tx, time.Now().UTC(), `user_id=?`, f.member.ID)
-	}))
-	f.want("app", "queued:"+logoutWaiting)
-	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='app'`)
-	f.suspend()
-	f.want("app", "queued:"+logoutWaiting, "queued:")
 }
 
 // The cause changes while a worker is telling the app: it goes out again without the reason,
@@ -529,73 +526,89 @@ func TestLogoutReasonRowsGoWithAnErasedPerson(t *testing.T) {
 	}
 }
 
-// An app that was off when the person's own access ended, and may have kept the login because
+// An app that is off when the person's own access ends, and may have kept the login because
 // of the reason, is told once it is on again. Until then the logout waits and costs nothing.
 func TestLogoutReasonWithdrawnWhileTheAppIsOff(t *testing.T) {
 	t.Parallel()
 	for name, off := range map[string]string{"disabled": `enabled=FALSE`, "no receiver": `backchannel_logout_uri=''`} {
-		for _, before := range []string{"delivered", "failed"} {
+		for _, before := range []string{"queued", "delivered", "failed"} {
 			t.Run(name+", "+before, func(t *testing.T) {
 				t.Parallel()
 				f := newReasonFixture(t)
 				f.suspend()
-				f.deliver()
-				tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='`+before+`',attempts=5`, `UPDATE oauth_clients SET `+off+` WHERE id='app'`)
+				if before != "queued" {
+					f.deliver()
+				}
+				tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='`+before+`',attempts=4 WHERE client_id='app'`, `UPDATE oauth_clients SET `+off+` WHERE id='app'`)
 				f.disable()
-				f.want("app", "queued:"+logoutWaiting)
-				f.want("other", "queued:")
+				f.want("app", "queued:")
 				for range 2 { // neither a repair nor a second end of access changes it
-					if told := f.deliver(); len(told) > 1 || told["other"] != "" {
-						t.Fatalf("told %q", told)
+					if _, told := f.deliver()["app"]; told {
+						t.Fatal("told while it is off")
 					}
 					f.runExpiries()
 					f.disable()
 				}
-				if n := countDeliveries(t, f.s, `client_id='app' AND status='queued' AND attempts=0 AND claim_token=''`); n != 1 {
-					t.Fatal("the waiting logout was tried")
+				if d := f.appLogout(); !d.Waiting || d.Attempts != 0 {
+					t.Fatalf("waiting: %+v", d)
 				}
-				f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(logoutReasonKept - time.Hour)))
 				tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE,backchannel_logout_uri='https://app.example/bc' WHERE id='app'`)
+				if d := f.appLogout(); d.Waiting {
+					t.Fatalf("still waiting: %+v", d)
+				}
 				told := f.deliver()
 				if reason, ok := told["app"]; !ok || reason != "" || len(told) != 1 {
 					t.Fatalf("told %q", told)
 				}
 				f.want("app", "delivered:")
+				if f.appLogout().Waiting {
+					t.Fatal("a delivered logout waits")
+				}
 			})
 		}
 	}
 }
 
-// A logout still on its way when the app is turned off is not held back, only its reason goes.
-func TestLogoutReasonWithdrawnOnTheWayToAnAppTurnedOff(t *testing.T) {
+// A login whose browser session is gone already ends with the same reasons as any other.
+func TestLogoutReasonOfAKeptLink(t *testing.T) {
 	t.Parallel()
-	f := newReasonFixture(t)
-	f.suspend()
-	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
-	f.disable()
-	f.want("app", "queued:")
-	if reason, ok := f.deliver()["app"]; !ok || reason != "" {
-		t.Fatalf("told %v %q", ok, reason)
+	const org = "queued:" + LogoutOrgNotActive
+	for name, tc := range map[string]struct {
+		end        func(f *reasonFixture)
+		app, other string
+	}{
+		"organisation suspended": {(*reasonFixture).suspend, org, org},
+		"deletion scheduled":     {(*reasonFixture).scheduleDeletion, org, org},
+		"app turned off":         {func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}) }, org, ""},
+		"loses the app": {func(f *reasonFixture) {
+			tenancyExec(f.t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
+			f.runExpiries()
+		}, "queued:", ""},
+		"disabled":              {(*reasonFixture).disable, "queued:", "queued:"},
+		"signed out everywhere": {func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, "queued:", "queued:"},
+		"suspended, then others signed out": {func(f *reasonFixture) {
+			f.suspend()
+			f.deliver()
+			f.ok(f.o.RevokeOtherSessions(f.member.ID, uuid.NewString(), nil))
+		}, "queued:", "queued:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			tenancyExec(t, f.s, `DELETE FROM sessions WHERE id='`+f.session+`'`)
+			if n := count(t, f.s, `SELECT COUNT(*) FROM app_session_links`); n != 2 {
+				t.Fatalf("%d kept links, want 2", n)
+			}
+			tc.end(f)
+			for app, want := range map[string]string{"app": tc.app, "other": tc.other} {
+				if want == "" {
+					f.want(app)
+				} else {
+					f.want(app, want)
+				}
+			}
+		})
 	}
-}
-
-// Nobody waits for ever for an app that never comes back.
-func TestWaitingLogoutIsPruned(t *testing.T) {
-	t.Parallel()
-	f := newReasonFixture(t)
-	f.suspend()
-	f.deliver()
-	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
-	f.disable()
-	f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(logoutReasonKept - time.Hour)))
-	f.want("app", "queued:"+logoutWaiting)
-	// A repair in between doesn't start the time again.
-	old := time.Now().UTC().Add(-logoutReasonKept - time.Hour)
-	_, err := f.s.db.Exec(`UPDATE logout_deliveries SET updated_at=? WHERE client_id='app'`, old)
-	f.ok(err)
-	f.runExpiries()
-	f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC()))
-	f.want("app")
 }
 
 func TestPostgresLogoutReasonMigrationDoesNotHoldUpSignIns(t *testing.T) {

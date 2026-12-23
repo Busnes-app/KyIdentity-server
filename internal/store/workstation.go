@@ -289,7 +289,7 @@ func (s *Store) UpdateWorkstationApp(clientID string, set WorkstationSettings, a
 			}
 		}
 		if window == 0 {
-			_, err = revokeSessionsTx(tx, now, `workstation_client_id=?`, clientID)
+			_, err = revokeSessionsTx(tx, now, logoutAppPolicy, noKeptLinks, `workstation_client_id=?`, clientID)
 			return err
 		}
 		end := now.Add(time.Duration(window) * time.Second)
@@ -326,7 +326,7 @@ func invalidateAppGrantsTx(tx *sql.Tx, clientID string) error {
 	}
 	// Queued before the sid mapping goes, as every client-access revocation does; the
 	// workstation sessions below then find none of this client's left to queue twice.
-	if err := enqueueLogoutTx(tx, now, `cs.client_id=?`, clientID); err != nil {
+	if err := enqueueLogoutTx(tx, now, logoutAppPolicy, `cs.client_id=?`, clientID); err != nil {
 		return err
 	}
 	if err := dropLogoutReasonTx(tx, now, `client_id=?`, clientID); err != nil {
@@ -335,7 +335,7 @@ func invalidateAppGrantsTx(tx *sql.Tx, clientID string) error {
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE client_id=?`, clientID); err != nil {
 		return err
 	}
-	_, err := revokeSessionsTx(tx, now, `workstation_client_id=?`, clientID)
+	_, err := revokeSessionsTx(tx, now, logoutAppPolicy, noKeptLinks, `workstation_client_id=?`, clientID)
 	return err
 }
 
@@ -453,7 +453,7 @@ func (s *Store) PollDeviceCode(deviceCodeHash string) (*DeviceCode, bool, error)
 // its device code was presented again.
 func (s *Store) EndReplayedDeviceCode(d *DeviceCode, audit *AuditEvent) error {
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
-		_, err := revokeSessionsTx(tx, time.Now().UTC(), `id=? AND workstation_client_id=?`, d.SessionID, d.ClientID)
+		_, err := revokeSessionsTx(tx, time.Now().UTC(), logoutReplayedCode, noKeptLinks, `id=? AND workstation_client_id=?`, d.SessionID, d.ClientID)
 		return err
 	})
 }

@@ -360,7 +360,7 @@ func namesPerson(v any, names []string, person bool) bool {
 // every connector, then tombstones the subject. The provisioning and logout rows stay, as
 // for any deleted user, so delivery and its evidence outlive the account.
 func offboardErasedTx(tx *sql.Tx, org, userID string, now time.Time) error {
-	if err := revokeUserAccessTx(tx, userID, now); err != nil {
+	if err := revokeUserAccessTx(tx, userID, logoutAccountDeleted, now); err != nil {
 		return err
 	}
 	rows, err := tx.Query(`SELECT id,system_type FROM paired_systems WHERE status<>'disabled' ORDER BY id`)

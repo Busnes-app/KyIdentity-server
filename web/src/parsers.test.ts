@@ -575,6 +575,8 @@ describe('parseSessionInventory logouts', () => {
     const inv = parseSessionInventory({ sessions: [], apps: [], logouts: [logout] });
     expect(inv.logouts[0]?.status).toBe('queued');
     expect(inv.logouts[0]?.attempts).toBe(2);
+    expect(inv.logouts[0]?.waiting).toBe(false);
+    expect(parseSessionInventory({ logouts: [{ ...logout, waiting: true }] }).logouts[0]?.waiting).toBe(true);
   });
 
   it('defaults to no deliveries for an older server', () => {

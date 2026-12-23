@@ -173,7 +173,14 @@ func TestHostedTwoStepMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		takeBack := lendLogoutReason(t, s)
+		// Its access check reads app_session_links (version 61) too: lend and drop it likewise.
+		if _, err := s.db.Exec(`CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.Org(conflict).SetGroupMembershipForSession("keys-"+c, grouped.ID, true, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`DROP TABLE app_session_links`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {

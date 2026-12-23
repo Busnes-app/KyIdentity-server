@@ -649,7 +649,7 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 	if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
 		return err
 	}
-	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, logoutRightsChanged, keptLinksOf(userID), `user_id=?`, userID); err != nil {
 		return err
 	}
 	if err := revokeSessionGrantsTx(tx, `user_id=?`, now, userID); err != nil {
@@ -670,7 +670,7 @@ func endOrgAccessTx(tx *sql.Tx, org string, now time.Time) error {
 		return err
 	}
 	for _, uid := range ids {
-		if err := revokeUserAccessForTx(tx, uid, orgLogout, now); err != nil {
+		if err := revokeUserAccessTx(tx, uid, logoutOrgNotActive, now); err != nil {
 			return err
 		}
 	}

@@ -81,6 +81,10 @@ func ownAppAccessSQL(user, client string) string {
 	return `EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry r ON r.id=e.app_id WHERE e.user_id=` + user + ` AND r.client_id=` + client + `)`
 }
 
+func clientNotOffSQL(client string) string {
+	return `NOT EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=` + client + ` AND NOT c.enabled)`
+}
+
 const (
 	liveIssuedTokenSQL = `revoked_at IS NULL`
 	liveDeviceCodeSQL  = `status='approved' AND redeemed_at IS NULL`
@@ -109,21 +113,22 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	// The sid mapping and its logout delivery must change in the same transaction.
 	scope, args = repairScopeSQL("cs.user_id", users)
 	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
-	// The organisation is the cause where the person's own access stands; elsewhere the reason
-	// goes again at once, with that of earlier logouts.
-	if err := enqueueLogoutForTx(tx, now, orgLogout, lostSession, args...); err != nil {
-		return err
-	}
-	scope, dropArgs := repairScopeSQL("logout_deliveries.user_id", users)
-	if err := dropLogoutReasonTx(tx, now, `NOT `+ownAppAccessSQL("logout_deliveries.user_id", "logout_deliveries.client_id")+scope, dropArgs...); err != nil {
+	// Nobody can use an app that is off, but that ends no login: the links stay, and whoever
+	// has lost access is told once the app is on again. The organisation is the cause where the
+	// person's own access stands; elsewhere the reason goes again below.
+	if err := enqueueLogoutTx(tx, now, logoutAppAccessLost, clientNotOffSQL("cs.client_id")+` AND `+lostSession, args...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions AS cs WHERE `+lostSession, args...); err != nil {
 		return err
 	}
 	scope, args = repairScopeSQL("sessions.user_id", users)
-	_, err := revokeSessionsTx(tx, now, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...)
-	return err
+	if _, err := revokeSessionsTx(tx, now, logoutAppAccessLost, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
+		return err
+	}
+	// Whoever has no access of their own is the cause, also of a logout queued earlier.
+	scope, args = repairScopeSQL("logout_deliveries.user_id", users)
+	return dropLogoutReasonTx(tx, now, `NOT `+ownAppAccessSQL("logout_deliveries.user_id", "logout_deliveries.client_id")+scope, args...)
 }
 func (s *Store) ClientAccessAllowed(userID, clientID string) (bool, error) {
 	var allowed bool

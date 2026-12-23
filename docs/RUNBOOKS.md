@@ -170,6 +170,14 @@ Invitations and reset links sent before the snapshot are dead: reissue them.
 
 ## Upgrading to schema version 62 with several replicas
 
+**Stop every replica on an older release, then start the first one on this release** (on
+Kubernetes, scale to zero or use the `Recreate` strategy once). It costs a short outage, and
+[Sign out everywhere](UPGRADES-AND-RECOVERY.md#sign-out-everywhere) needs it too. Update every
+connected app to a release that knows `ky_reason` first. A single server only needs that, and
+nobody needs the rest of this section.
+
+### If you roll the replicas anyway
+
 From version 62 on, a logout and an account update say when only the organisation is the cause
 (`ky_reason`; [INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). Two things go wrong if
 an organisation is suspended or an app is turned off while old and new replicas run together,
@@ -179,10 +187,6 @@ and nothing repairs them later:
   a phone app erases its copy of the person's data.
 - An old replica that ends one person's sign-ins doesn't take the reason from that person's
   logout. The app may then keep a login it should end.
-
-A single server never has both releases running. Neither has an upgrade that stops every old
-replica before it starts the first new one, at the price of a short outage. Those need only
-step 1.
 
 Before:
 
@@ -200,17 +204,40 @@ After:
    rule in step 2 ends.
 6. Resync every suite connector: an app may have refused the repeat of an update whose first
    answer was lost.
-7. Search the audit log between the two times for `platform.suspended`,
-   `platform.deletion_scheduled`, `platform.hosted_expired`, `platform.org_updated` with an app
-   set to `false` in `apps`, `admin.staff_org_app_changed`, `admin.oauth_client_updated` with
-   `enabledChanged`, and `account.erased` with `"scope": "org"`. The last one is an account
-   holder's own *Delete everything*, which nobody can hold back.
-   - **None:** done.
-   - **Any:** the people concerned may have to sign in again, and their phones may have erased
-     their copy. Then look in the same period for `admin.sessions_revoked`,
-     `admin.session_revoked`, `admin.app_access_revoked` and `admin.user_mfa_reset`, and use
-     *Revoke sessions* on the Users page again for each person of those organisations or apps.
-     Doing it twice does no harm.
+7. Search the audit log between the two times for anything that turned an organisation or an
+   app off:
+   - an organisation: `platform.suspended`, `platform.deletion_scheduled`,
+     `platform.hosted_expired`, and `account.erased` with `"scope": "org"`. The last one is an
+     account holder's own *Delete everything*, which nobody can hold back.
+   - an app: `platform.org_updated` with the app set to `false` in `apps`,
+     `admin.staff_org_app_changed`, `admin.app_access_changed`, and
+     `admin.oauth_client_updated` with `enabledChanged`.
+
+   **None:** done.
+
+   **Any:** the people concerned may have to sign in again, and their phones may have erased
+   their copy. Go on with step 8.
+8. Search the same period for what ended the logins of one of those people:
+   - signed out: `auth.logout`, `user.session_revoked`, `user.other_sessions_revoked`,
+     `user.password_changed`, `auth.password_reset`, `admin.session_revoked`,
+     `admin.sessions_revoked`, `admin.user_mfa_reset`, `admin.session_limits_configured`,
+     `keyring.wrapper_revoked`, `keyring.seen_heads_key_reset`, `device_grant.replayed`,
+     `admin.workstation_app_updated`
+   - the account or its rights: `admin.user_updated`, `admin.user_deleted`,
+     `admin.delegations_updated`, `account.ended`, `account.erased`, `scim.user_updated`,
+     `scim.user_deactivated`, `admin.scim_connector_deleted`, `hr.employee_imported`,
+     `platform.member_*`, `platform.org_updated` with a new account holder,
+     `platform.org_deleted`, `platform.org_terminated`
+   - the app, or a role in it: `admin.app_access_revoked`, `admin.app_access_changed` to
+     assigned people only, `admin.app_assignment_removed`, `app.assignment_expired`,
+     `admin.app_role_*`, `admin.group_member_added`, `admin.group_member_removed`,
+     `admin.group_deleted`, `group.membership_expired`, `scim.group_updated`,
+     `scim.group_deleted`
+
+   For each person found, use *Revoke sessions* on the Users page again. Doing it twice does no
+   harm. Somebody who is still disabled, deleted or without the app needs nothing: the new
+   release corrects their logout by itself. An app that was deleted (`admin.oauth_client_deleted`)
+   can't be told any more.
 
 ## Downstream product compatibility notes
 

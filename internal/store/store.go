@@ -1144,7 +1144,7 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 		// (and a demoted administrator's signed ID tokens keep "role":"admin"). Ending the
 		// links also covers one a delegate issued while the account was ordinary:
 		// delegates never act on administrators.
-		if err := revokeUserAccessTx(tx, u.ID, now); err != nil {
+		if err := revokeUserAccessTx(tx, u.ID, logoutRightsChanged, now); err != nil {
 			return nil, err
 		}
 	}
@@ -3790,7 +3790,7 @@ func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx 
 	if _, err := tx.Exec(`UPDATE native_devices SET is_mfa_approver = FALSE, can_sign_on = FALSE WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
-	if err := revokeUserAccessTx(tx, userID, now); err != nil {
+	if err := revokeUserAccessTx(tx, userID, logoutMFAReset, now); err != nil {
 		return err
 	}
 	if u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, o.org, userID)); err != nil {
@@ -3815,22 +3815,18 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return revokeUserAccessTx(tx, userID, time.Now().UTC())
+		now := time.Now().UTC()
+		return revokeUserAccessTx(tx, userID, logoutAdminRevoke, now)
 	})
 }
 
-func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
-	if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
-		return err
+func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.Time) error {
+	if event.reason() == "" {
+		if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+			return err
+		}
 	}
-	return revokeUserAccessForTx(tx, userID, personLogout, now)
-}
-
-// revokeUserAccessForTx is revokeUserAccessTx with the reason of its logouts. Only
-// endOrgAccessTx passes another than personLogout, and only revokeUserAccessTx takes the
-// reason from the user's earlier logouts.
-func revokeUserAccessForTx(tx *sql.Tx, userID, reason string, now time.Time) error {
-	if _, err := revokeSessionsForTx(tx, false, reason, now, `user_id=?`, userID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, event, keptLinksOf(userID), `user_id=?`, userID); err != nil {
 		return err
 	}
 	// Revoked access also ends every reset link, code and ticket.

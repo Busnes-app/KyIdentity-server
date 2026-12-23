@@ -42,7 +42,7 @@ func migrateHostedSessionCeiling(tx *sql.Tx) error {
 			if _, err := tx.Exec(`UPDATE system_settings SET value=?, updated_at=CURRENT_TIMESTAMP WHERE key=?`, string(b), sessionLimitsKey); err != nil {
 				return err
 			}
-			if _, err := revokeSessionsTx(tx, now, `workstation_client_id IS NULL AND (last_active_at<=? OR created_at<=?)`, now.Add(-clamped.IdleTTL()), now.Add(-clamped.AbsoluteTTL())); err != nil {
+			if _, err := revokeSessionsTx(tx, now, logoutSessionLimits, noKeptLinks, `workstation_client_id IS NULL AND (last_active_at<=? OR created_at<=?)`, now.Add(-clamped.IdleTTL()), now.Add(-clamped.AbsoluteTTL())); err != nil {
 				return err
 			}
 		}

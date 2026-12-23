@@ -120,6 +120,16 @@ mails a 30-minute reset link when it can. Redeeming a reset link signs the accou
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
 
+**Signing out everywhere.** Settings → "Sign out other sessions" signs out every other browser
+and closes the sessions your apps opened from any earlier sign-in, also when that browser
+session has already expired. A password change or reset and an administrator's Revoke sessions
+do the same. All three also disconnect the computers and phones linked to KyDrive: syncing
+stops and each shows that it must be linked again. Files already on a computer stay there.
+Tokens made before that moment end too: for AI agents in KyPost, bots in KyMessages and
+services in KyDrive. Each needs a new one. Signing out of one browser ends only that sign-in:
+no device is disconnected and no token ends. This needs the app versions named in
+[Update order](UPGRADES-AND-RECOVERY.md#sign-out-everywhere).
+
 **Lockout.** Ten failures, with no 15-minute gap between them, lock an account for 15
 minutes. Wrong passwords (at sign-in and step-up) count per client address (an IPv6 /64),
 so a stranger's guesses lock out only the stranger's address, never the owner signing in

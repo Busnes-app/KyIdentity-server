@@ -20,6 +20,23 @@ Verify the resolved address through the existing `/api/installer/network` respon
 and sign-in audit, following [Security](../SECURITY.md#verification-confirm-your-setup).
 No client-IP parser or installer-network response change accompanies this check.
 
+## Sign out everywhere
+
+From schema version 61, "Sign out other sessions", an administrator's Revoke sessions and a
+password change or reset also reach devices and tokens in other apps
+([contract](INTEGRATIONS.md)). Update in this order, also when you host the apps yourself:
+
+1. KyMessages, and every KyDrive replica.
+2. KyIdentity.
+
+KyPost can be updated before or after KyIdentity. Until an app has its part, its devices or tokens
+stay. An older KyMessages also ends the account's sessions that carry no sign-in ID.
+
+**Several KyIdentity replicas:** do not roll them for this upgrade. Stop every replica on an older
+release, then start the first one on this release (on Kubernetes, scale to zero or use the
+`Recreate` strategy once). A replica on an older release keeps running on the new schema, but tells
+the apps only what it told them before when it handles one of these events.
+
 ## OPAQUE sign-in
 
 From schema version 32 KyIdentity never receives a password ([design](superpowers/specs/2026-12-01-opaque-design.md)):
@@ -148,7 +165,7 @@ restored server; they only ever refuse. The replica configuration record is remo
 the first start afterwards records the restored environment's. Back-channel logouts go the other way: a restore
 ends every login here, so before the sessions go it queues a logout for each one to the
 relying parties that saw it, and keeps the logouts it already owed rather than deleting
-them. Nothing else would re-derive that work, and a receiver told nothing keeps its own
+them. App logins whose browser session had already expired are kept as they were in the capsule. Nothing else would re-derive that work, and a receiver told nothing keeps its own
 session until its own timeout. Queued outbound
 deliveries are closed out with a reason rather than sent, except queued removals
 (disables and deletions), which keep waiting behind the hold, and outbound provisioning is

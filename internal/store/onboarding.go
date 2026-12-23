@@ -250,7 +250,11 @@ func (s *Store) RedeemAccountToken(raw, kind string, version int, next int64, re
 		if err := putOpaqueRecordTx(tx, org, userID, version, next, record, now); err != nil {
 			return err
 		}
-		if err := revokeUserAccessTx(tx, userID, now); err != nil {
+		event := logoutActivation
+		if kind == "reset" {
+			event = logoutPasswordReset
+		}
+		if err := revokeUserAccessTx(tx, userID, event, now); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM login_failures WHERE user_id=?`, userID); err != nil {
@@ -310,7 +314,7 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 		if err := putOpaqueRecordTx(tx, o.org, userID, version, next, record, now); err != nil {
 			return err
 		}
-		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutPasswordChange, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
 		if err := dropOtherLogoutReasonsTx(tx, userID, keepSessionID); err != nil {

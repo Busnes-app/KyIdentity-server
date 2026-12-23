@@ -170,6 +170,9 @@ var orgSQLAllowlist = map[string]string{
 	"migrateEmailVerificationSourcePostgres":  "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 	"migrateSuiteEmailVerificationPostgres":   "migration: installs a BEFORE trigger for every org; it changes only the triggering NEW row",
 
+	"appSessionLinksTableSQL":        "migration: the kept app session links of every org, keyed by their user",
+	"keepAppSessionLinkSQL":          "trigger: keeps only the deleted row's own link, in any org",
+	"logoutQueuedSQL":                "one login by its unique random sid, inside statements its caller scopes",
 	"Store.OpaqueRecord":             "pre-org sign-in: the record of the account being proven, by its unique id",
 	"scaleIndexesSQL":                "migration: adds scale index on opaque_records(user_id) across every org",
 	"pgOnlineIndexes":                "migration: adds online scale index on opaque_records(user_id) across every org",
@@ -221,7 +224,7 @@ var orgSQLAllowlist = map[string]string{
 	"PlatformStore.DeleteLogoutDeliveriesOlderThan": "platform: retention over every org",
 	"accessRepairSQL":                               "platform: the periodic repair, over every org; it returns user IDs only",
 	"dropLogoutReasonSQL":                           "keyed by the user, login or app its callers' own transactions end; it only takes a reason away",
-	"enqueueLogoutForTx":                            "keyed by the login being ended; the row it queues carries the user's org_id",
+	"enqueueLogoutFromTx":                           "keyed by the login being ended; the row it queues carries the user's org_id",
 	"logoutReasonIndex":                             "migration: index over every org",
 	"OrgStore.DecideAccessRequest":                  "the actor's own authority, read by the actor's ID; the request is found in the org first",
 	"OrgStore.ExplainAccess":                        "keyed by a user it first finds in the org",
