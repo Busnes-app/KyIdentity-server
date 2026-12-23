@@ -414,7 +414,14 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
 - `type: "mailbox"` names it. It is always `"primary": false`; the primary entry stays the sign-in
   email. Golden: `internal/sync/testdata/tenancy-golden/webhook_mailbox.txt`.
 - Lowercase, with the domain in punycode, always on a listed suite mail domain, and unique
-  across the install, including against every other account's sign-in email.
+  across the install, including against every other account's sign-in email. On a suite mail
+  domain `name+tag@` is the mailbox `name@` for this (KyPost delivers it there), in the
+  availability question and in every claim. Outside those domains each address stands for itself.
+- An address an account leaves (deleted, erased, removed with its organisation, or changed by
+  staff) stays unavailable for good, as KyPost keeps it. KyIdentity records a keyed hash and a
+  date, never the address, and answers a new claim exactly as for an address in use:
+  `available: false`, `email_in_use` or `mailbox_address_taken`. Only the account that left it
+  by a change may take it back. An account that was never activated leaves nothing behind.
 - Absent means the member has none yet. A change arrives as `user.updated` with the new value.
   It is never cleared while the account exists.
 - Never in single-tenant webhooks, generic SCIM or Active Directory bodies, tokens, UserInfo
