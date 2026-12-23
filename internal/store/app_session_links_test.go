@@ -570,6 +570,12 @@ func TestAReusedClientIDForgetsTheOldLogins(t *testing.T) {
 func TestAccessLostWhileAnAppIsOff(t *testing.T) {
 	t.Parallel()
 	f := newLinkFixture(t)
+	// Somebody with a live sign-in and no kept link is found by that alone.
+	now, third := time.Now().UTC(), createTestUser(t, f.s).ID
+	live, err := f.s.EnsureClientSession("kydrive", seedSession(t, f.s, third, now.Add(time.Hour), now), third)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
 	repair := func() {
 		t.Helper()
@@ -585,7 +591,7 @@ func TestAccessLostWhileAnAppIsOff(t *testing.T) {
 	}
 	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='kydrive'`)
 	repair()
-	want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:" + f.otherSID}
+	want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:" + f.otherSID, "kydrive:" + live}
 	slices.Sort(want)
 	if got := takeDue(t, f.s); !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
