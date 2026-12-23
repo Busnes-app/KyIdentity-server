@@ -50,10 +50,13 @@ before changing the list; a configuration edit does not migrate a contact.
 
 The worker submits a typed six-digit local `CustomCode` to the pinned Verify Service,
 using `Channel=sms` or `Channel=call`. Enable six-digit custom codes on that service before
-qualification. SMS explicitly supplies `RiskCheck=enable`; enable Fraud Guard **Max** and
-the same country policy in Twilio. Neither requests nor browser state can select a service,
-host, credential, Safe List or fraud bypass. Fraud Guard protects SMS, **not Voice**; its
-conditional credits are not a spending limit.
+qualification. In Twilio turn on Fraud Guard at **Max** (with custom codes it is supported at
+Standard and Max only) and set the same countries in Verify's Geo permissions, for SMS and
+Voice. KyIdentity sends no `RiskCheck`: the service's setting already applies without it, and
+Twilio doesn't hold a verification sent with it to Geo permissions. KyIdentity's own country
+check comes first and doesn't depend on Twilio's. Neither requests nor browser state can
+select a service, host, credential, Safe List or fraud bypass. Fraud Guard protects SMS,
+**not Voice**; its conditional credits are not a spending limit.
 
 Both channels use the same recovery mobile number. The guided code page offers a call
 fallback after explaining the minute cooldown and separate daily limit. The reset API
@@ -76,17 +79,25 @@ need an owner-authorized live qualification window.
 
 SMS and Voice share the existing replica-wide limits: one reservation per number per
 minute, three per number and account per rolling day, ten per trusted source and IPv6
-prefix per rolling day, and at most 90 request reservations per UTC day. The legacy
-100-message absolute ceiling is retained; the former ten-message SMS-notice reserve is
-not repurposed by this change. Voice additionally permits **one call request per number and
+prefix per rolling day, and a daily limit for all customers together. Voice additionally permits **one call request per number and
 one per account per rolling day**. Another proof's call counts even if it was incomplete or
 refused. The same proof may make another attempt only after an explicit refusal (no call
 placed) or when it is first picked up after UTC midnight, never after an uncertain outcome.
 
 Reservations happen before queueing and before every additional actual attempt. An initial
-reservation crossing a UTC day must reserve in the new day too. Reservations are never
-refunded. Separate cells must partition the launch-wide ceiling before enablement; these
-fixed limits are not a cross-database global quota service.
+reservation crossing a UTC day must reserve in the new day too. If midnight passes between that
+check and the send, the reservation moves to the new day, or nothing is sent when that day is
+full. A request already on its way at midnight counts for the day it was reserved. Reservations
+are never refunded.
+
+The daily limit counts texts and calls of one install per UTC day. It is 500 (owner decision,
+23 December 2026) unless `KYIDENTITY_RECOVERY_TEXTS_PER_DAY` sets another number from 1 to
+2,000; above that the server refuses to start. At nine tenths of it (450 of 500) operators
+get the `recovery_outage` alert; once it is spent, no code goes out by text or call until
+midnight UTC, and recovery by email goes on. The person isn't told that: every answer to a reset
+request is the same and says to use the recovery email or another method if no text arrives. It isn't shared between databases: with more
+than one cell, set each cell's number so that **their sum stays within the total**, since
+each starts at 500 otherwise. All replicas of a cell need the same number.
 
 Before network I/O a transaction binds and durably fences the exact message/proof attempt.
 Transport errors, HTTP 408, server errors, redirects, malformed replies and lost responses
@@ -97,7 +108,7 @@ result from releasing a newer attempt. Expired, retired and spent proofs are not
 
 The `recovery_outage` platform alert opens for recent refused sends, uncertain sends older than
 five and a half minutes (so a send still in flight never raises it), a delivery
-backlog older than five minutes, or 80 SMS/Voice reservations in the UTC day. It contains
+backlog older than five minutes, or nine tenths of the daily limit used. It contains
 no number or code. Inspect the provider's billing and delivery state; do not clear a fence
 or resubmit an uncertain delivery merely because no receipt arrived. There is no automatic
 operator fence-clear endpoint. Ledger retention is two days; code authority expires earlier.
@@ -198,6 +209,7 @@ Primary documentation:
 - [Verify Check](https://www.twilio.com/docs/verify/api/verification-check)
 - [Verify Service](https://www.twilio.com/docs/verify/api/service)
 - [Fraud Guard](https://www.twilio.com/docs/verify/preventing-toll-fraud/sms-fraud-guard)
+- [Verify Geo permissions](https://www.twilio.com/docs/verify/preventing-toll-fraud/verify-geo-permissions)
 - [Twilio Email](https://www.twilio.com/docs/email)
 - [Email API overview](https://www.twilio.com/docs/email/api/overview)
 - [Email resource](https://www.twilio.com/docs/email/api/reference/mail-send-resource)

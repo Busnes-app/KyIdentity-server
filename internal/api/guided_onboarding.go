@@ -267,7 +267,7 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 	p := store.RecoveryProof{ID: id, Kind: req.Kind, Sealed: sealed, Digest: m.Dest, Proof: g.s.recoveryCodeMAC(id, code), Expires: expires}
 	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
 		p.Org, p.User = org.String(), st.UserID
-		return store.StartGuidedRecoveryTx(tx, now, p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source}, m)
+		return g.s.store.StartGuidedRecoveryTx(tx, now, p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source}, m)
 	}, map[string]any{"sent": true})
 	g.s.deliverRecoverySoon(r)
 }

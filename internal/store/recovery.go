@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
@@ -63,14 +64,12 @@ const (
 	recoveryDay         = 24 * time.Hour
 )
 
-// Send caps per rolling day (owner decision 4, 30 Nov 2026). SMS requests stop at
-// smsRequestCap so post-reset notices keep their own share of the 100 a UTC day.
+// Send caps per rolling day (owner decision 4, 30 Nov 2026). Texts and calls of everyone
+// together stop at Store.recoveryTexts a UTC day.
 const (
 	sendsPerDest    = 3
 	sendsPerSource  = 10
 	sendsPerAccount = 3
-	smsDailyCap     = 100
-	smsRequestCap   = 90
 	// ponytail: email shares the destination, account and source caps; its global bound is
 	// a fixed daily count. Make it configurable when hosted mail volume needs it.
 	emailDailyCap = 2000
@@ -108,7 +107,20 @@ type RecoveryContact struct {
 	ID, Kind, Sealed string
 }
 
-func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
+// SetRecoveryTextLimit sets how many recovery texts and calls the install sends a UTC day,
+// all customers together. Call it before the store serves a request.
+func (s *Store) SetRecoveryTextLimit(n int) { s.recoveryTexts = n }
+
+// recoveryTextLimit is that limit, and the count at which operators are told: 90 % of it.
+func (s *Store) recoveryTextLimit() (limit, alertAt int) {
+	limit = s.recoveryTexts
+	if limit == 0 {
+		limit = config.DefaultRecoveryTextsPerDay
+	}
+	return limit, (limit*9 + 9) / 10
+}
+
+func (s *Store) reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 	day := now.Add(-recoveryDay).Unix()
 	utcDay := now.Truncate(recoveryDay).Unix()
 	count := func(where string, args ...any) (int, error) {
@@ -116,18 +128,15 @@ func reserveRecoverySendTx(tx *sql.Tx, now time.Time, send RecoverySend) error {
 		err := tx.QueryRow(`SELECT COUNT(*) FROM recovery_sends WHERE channel=? AND `+where, append([]any{send.Channel}, args...)...).Scan(&n)
 		return n, err
 	}
-	global, limit := emailDailyCap, emailDailyCap
+	limit := emailDailyCap
 	if send.Channel == "sms" {
-		global, limit = smsDailyCap, smsRequestCap
-		if send.Notice {
-			limit = smsDailyCap
-		}
+		limit, _ = s.recoveryTextLimit()
 	}
 	n, err := count(`at>=?`, utcDay)
 	if err != nil {
 		return err
 	}
-	if n >= min(global, limit) {
+	if n >= limit {
 		return ErrRecoveryBudget
 	}
 	if !send.Notice {
@@ -184,11 +193,11 @@ func queueRecoveryMessageTx(tx *sql.Tx, now time.Time, m RecoveryMessage) error 
 // putRecoveryProofTx reserves the send, replaces the holder's earlier proofs of the same
 // purpose and queues the message, in the caller's transaction. A resend is a new proof
 // with its own expiry; it never extends an earlier one.
-func putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
+func (s *Store) putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
 	send.User, m.User = p.User, p.User
 	send.ID, send.ProofID, m.ProofID = m.ID, p.ID, p.ID
 	send.Voice = m.Voice
-	if err := reserveRecoverySendTx(tx, now, send); err != nil {
+	if err := s.reserveRecoverySendTx(tx, now, send); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE user_id=? AND purpose=?`, p.User, p.Purpose); err != nil {
@@ -222,12 +231,12 @@ func insertRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof) error {
 
 // StartGuidedRecoveryTx issues a verification code for a pending contact. It runs inside
 // ApplyGuidedSetupStep, so the holder and setup credential are already checked.
-func StartGuidedRecoveryTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
+func (s *Store) StartGuidedRecoveryTx(tx *sql.Tx, now time.Time, p RecoveryProof, send RecoverySend, m RecoveryMessage) error {
 	if err := guidedOpenTx(tx, OrgID{id: p.Org}, p.User, "guided_recovery_verified_at"); err != nil {
 		return err
 	}
 	p.Purpose = "verify"
-	return putRecoveryProofTx(tx, now, p, send, m)
+	return s.putRecoveryProofTx(tx, now, p, send, m)
 }
 
 // liveProofTx is the holder's live proof of purpose that still has attempts left.
@@ -347,7 +356,7 @@ func (s *Store) StartRecoveryReset(address, digest string, p RecoveryProof, send
 			return err
 		}
 		p.Purpose, p.Digest = "reset", ""
-		if err := putRecoveryProofTx(tx, now, p, send, m); err != nil {
+		if err := s.putRecoveryProofTx(tx, now, p, send, m); err != nil {
 			if errors.Is(err, ErrRecoveryBudget) {
 				return nil
 			}
@@ -602,7 +611,7 @@ func (s *Store) ReserveRecoveryNotice(m RecoveryMessage) error {
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM recovery_sends WHERE id=?)`, m.ID).Scan(&held); err != nil || held {
 			return err
 		}
-		return reserveRecoverySendTx(tx, now, RecoverySend{ID: m.ID, Channel: m.Channel, User: m.User, Dest: m.Dest, Notice: true})
+		return s.reserveRecoverySendTx(tx, now, RecoverySend{ID: m.ID, Channel: m.Channel, User: m.User, Dest: m.Dest, Notice: true})
 	})
 }
 

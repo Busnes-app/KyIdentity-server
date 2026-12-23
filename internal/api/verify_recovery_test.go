@@ -157,3 +157,77 @@ func mustCountries(t *testing.T, codes ...string) sms.Countries {
 	}
 	return c
 }
+
+// A code fenced just before midnight UTC and sent just after it takes a place of the new day,
+// and isn't sent when that day has none.
+func TestVerifySendAfterMidnightNeedsAPlaceInTheNewDay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		midnight         bool
+		limit, wantCalls int
+	}{
+		{"same day", false, 1, 1},
+		{"new day with room", true, 2, 1},
+		{"new day full", true, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ps, _ := newGuidedSuite(t)
+			var calls atomic.Int32
+			service := "VA00000000000000000000000000000000"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(201)
+				_ = json.NewEncoder(w).Encode(sms.Verification{SID: "VE11111111111111111111111111111111", Service: service, Status: "pending", Channel: "sms"})
+			}))
+			defer server.Close()
+			target, _ := url.Parse(server.URL)
+			countries := mustCountries(t, "DE")
+			client, err := sms.NewVerify(service, "SK00000000000000000000000000000000", strings.Repeat("a", 32), countries.Allows, verifyTestTransport{target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ps.srv.cfg.Verify, ps.srv.sms, ps.srv.verify = &sms.Config{Countries: countries}, nil, client
+			holder := startGuided(t, ps, "midnight").holder()
+			env := recoveryEnvelope{To: "+4915123456789", Code: "123456", ProofID: "proof"}
+			m, err := ps.srv.sealRecoveryMessage("sms", env, time.Now().Add(5*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A code queued today, and somebody else's text of today.
+			at := time.Now().Unix()
+			for _, row := range []struct {
+				sql  string
+				args []any
+			}{
+				{`INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,sealed,proof,expires_at,created_at) VALUES('proof',?,?,'verify','sms','','x',?,?)`, []any{holder.Org().String(), holder.ID, m.Expires.Unix(), at}},
+				{`INSERT INTO recovery_outbox(id,channel,user_id,dest,notice,sealed,expires_at,next_at,queued_at,proof_id) VALUES(?,'sms',?,?,FALSE,?,?,0,?,'proof')`, []any{m.ID, holder.ID, m.Dest, m.Sealed, m.Expires.Unix(), at}},
+				{`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,proof_id) VALUES(?,'sms',?,?,'','',FALSE,?,'proof')`, []any{m.ID, holder.ID, m.Dest, at}},
+				{`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at) VALUES('today','sms','someone','elsewhere','','',FALSE,?)`, []any{at}},
+			} {
+				if _, err := rawDB(t, ps).Exec(row.sql, row.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ps.srv.store.SetRecoveryTextLimit(tc.limit)
+			if tc.midnight {
+				first := true
+				ps.srv.middleware.now = func() time.Time {
+					if first {
+						first = false
+						return time.Now().Add(-24 * time.Hour)
+					}
+					return time.Now()
+				}
+			}
+			ps.srv.deliverRecoveryChannel(t.Context(), "sms")
+			if int(calls.Load()) != tc.wantCalls {
+				t.Fatalf("%d provider calls, want %d", calls.Load(), tc.wantCalls)
+			}
+			if n := count(t, ps, `SELECT COUNT(*) FROM recovery_outbox WHERE channel='sms'`); n != 1-tc.wantCalls {
+				t.Fatalf("%d texts still queued", n)
+			}
+		})
+	}
+}

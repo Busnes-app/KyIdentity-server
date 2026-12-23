@@ -192,6 +192,7 @@ func main() {
 	}
 	// A crash mid-backup leaves a plaintext snapshot under the data directory.
 	backup.SweepScratch(cfg.DataDir)
+	dbStore.SetRecoveryTextLimit(cfg.RecoveryTextsPerDay)
 	// The environment seeds session limits until an administrator stores their own.
 	if err := dbStore.LoadSessionLimits(store.SessionLimits{Absolute: int64(cfg.SessionTTL / time.Second), Idle: int64(cfg.SessionIdleTTL / time.Second)}); err != nil {
 		log.Fatalf("Session limits: %v", err)

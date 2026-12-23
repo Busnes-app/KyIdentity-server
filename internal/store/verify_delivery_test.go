@@ -14,7 +14,7 @@ func queuedVerify(t *testing.T, s *Store, id string, voice bool) RecoveryMessage
 	m := RecoveryMessage{ID: id, Channel: "sms", User: u.ID, Dest: "dest-" + id, Sealed: "sealed", Expires: time.Now().Add(5 * time.Minute), Voice: voice}
 	p := RecoveryProof{ID: "proof-" + id, Org: u.Org().String(), User: u.ID, Purpose: "verify", Kind: "sms", Sealed: "sealed", Proof: "mac-" + id, Expires: m.Expires}
 	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
-		return putRecoveryProofTx(tx, now, p, RecoverySend{Channel: "sms", Dest: m.Dest, Source: "source-" + id}, m)
+		return s.putRecoveryProofTx(tx, now, p, RecoverySend{Channel: "sms", Dest: m.Dest, Source: "source-" + id}, m)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +141,36 @@ func TestRecoveryDeliveryProblemsRaiseAnOperatorAlert(t *testing.T) {
 	if _, ok := openAlerts(t, s)["recovery_outage/install"]; !ok {
 		t.Fatal("delivery backlog was invisible")
 	}
+	mustExec(t, s, `DELETE FROM recovery_outbox`)
+	evaluate(t, s)
+	// Nine tenths of the day's texts and calls are used, whatever the limit is.
+	s.SetRecoveryTextLimit(12)
+	fill := func(from, to int) bool {
+		t.Helper()
+		for i := from; i <= to; i++ {
+			mustExec(t, s, `INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,outcome) VALUES(?,'sms','u','d','s','',FALSE,?,'accepted')`, fmt.Sprint("day-", i), time.Now().Unix())
+		}
+		evaluate(t, s)
+		_, open := openAlerts(t, s)["recovery_outage/install"]
+		return open
+	}
+	mustExec(t, s, `DELETE FROM recovery_sends`)
+	if fill(1, 10) {
+		t.Fatal("10 of 12 raised the alert")
+	}
+	if !fill(11, 11) {
+		t.Fatal("11 of 12 were invisible")
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM alerts WHERE rule='recovery_outage' AND status<>'resolved' AND summary LIKE '%11 of today''s 12 SMS/Voice%'`); n != 1 {
+		t.Fatal("the alert doesn't name the numbers")
+	}
+	s.SetRecoveryTextLimit(500)
+	if fill(12, 449) {
+		t.Fatal("449 of 500 raised the alert")
+	}
+	if !fill(450, 450) {
+		t.Fatal("450 of 500 were invisible")
+	}
 }
 
 func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
@@ -150,7 +180,7 @@ func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
 	at := time.Now().UTC()
 	send := func(user, dest string, voice bool) error {
 		return s.recoveryWrite(func(tx *sql.Tx, _ time.Time) error {
-			return reserveRecoverySendTx(tx, at, RecoverySend{Channel: "sms", User: user, Dest: dest, Source: fmt.Sprintf("%s/%s", user, dest), Voice: voice})
+			return s.reserveRecoverySendTx(tx, at, RecoverySend{Channel: "sms", User: user, Dest: dest, Source: fmt.Sprintf("%s/%s", user, dest), Voice: voice})
 		})
 	}
 	if err := send("acct", "number", true); err != nil {
@@ -221,5 +251,51 @@ func TestHeldNoticeAlertsThenClears(t *testing.T) {
 	}
 	if _, ok := openAlerts(t, s)["recovery_outage/install"]; ok {
 		t.Fatal("the alert stayed open after the purge")
+	}
+}
+
+// An attempt fenced before midnight and sent after it counts for the new day. With that day
+// full, nothing is sent, the fence is released and no outage is reported for it.
+func TestVerifyAttemptMovesToTheNewUTCDay(t *testing.T) {
+	t.Parallel()
+	for _, room := range []bool{true, false} {
+		t.Run(fmt.Sprint("room ", room), func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			m := queuedVerify(t, s, "late", false)
+			attempt, err := s.BeginVerifyAttempt(m.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			midnight := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+			mustExec(t, s, `UPDATE recovery_sends SET at=?`, midnight-1)
+			queuedVerify(t, s, "today", false)
+			s.SetRecoveryTextLimit(1)
+			if room {
+				s.SetRecoveryTextLimit(2)
+			}
+			today := func() int {
+				return count(t, s, fmt.Sprintf(`SELECT COUNT(*) FROM recovery_sends WHERE at>=%d`, midnight))
+			}
+			err = s.MoveVerifyAttempt(m.ID, attempt)
+			held := count(t, s, `SELECT COUNT(*) FROM recovery_outbox WHERE id='late' AND attempted`)
+			uncertain := count(t, s, `SELECT COUNT(*) FROM recovery_sends WHERE outcome='uncertain'`)
+			if room && (err != nil || today() != 2 || held != 1 || uncertain != 1) {
+				t.Fatalf("moved: %v, today %d, held %d, uncertain %d", err, today(), held, uncertain)
+			}
+			if !room && (!errors.Is(err, ErrRecoveryBudget) || today() != 1 || held != 0 || uncertain != 0) {
+				t.Fatalf("a full day: %v, today %d, held %d, uncertain %d", err, today(), held, uncertain)
+			}
+			// Once the outcome is known, there is nothing left to move.
+			if room {
+				if err := s.FinishVerifyAttempt(m.ID, attempt, "VE1", false); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.MoveVerifyAttempt(m.ID, attempt); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("moved a finished attempt: %v", err)
+				}
+			}
+		})
 	}
 }
