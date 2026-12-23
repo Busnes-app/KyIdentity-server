@@ -360,6 +360,46 @@ func TestAppSessionLinkRetentionCoversPairedDevices(t *testing.T) {
 	}
 }
 
+// A paired phone opens sign-ins of its own (device sign-on). Once it is removed, by itself or
+// on the devices page, their links stay with the account: the next event that ends the
+// account's logins reaches the apps the phone had signed in to.
+func TestARemovedPhonesLinksStayReachable(t *testing.T) {
+	t.Parallel()
+	for name, remove := range map[string]func(s *Store, d *NativeDevice) error{
+		"by itself": func(s *Store, d *NativeDevice) error {
+			return s.DeleteNativeDeviceByKey(d.ID, d.UserID, d.PublicKey, time.Now().Add(time.Minute).UnixMilli(), nil)
+		},
+		"on the devices page": func(s *Store, d *NativeDevice) error { return s.DeleteNativeDevice(d.ID, d.UserID, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLinkFixture(t)
+			phone := &NativeDevice{ID: "phone", UserID: f.user.ID, DeviceName: "Phone", DeviceIdentifier: "phone", Platform: "android", PublicKey: "key", IsMFAApprover: true, CanSignOn: true}
+			if err := f.s.UpsertNativeDevice(phone); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			sess := seedSession(t, f.s, f.user.ID, now.Add(time.Hour), now)
+			sid, err := f.s.EnsureClientSession("kypost", sess, f.user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			purgeBrowserSessions(t, f.s, sess)
+			if err := remove(f.s, phone); err != nil {
+				t.Fatal(err)
+			}
+			if got := queuedSIDs(t, f.s); len(got) != 0 {
+				t.Fatalf("removing the phone queued %v", got)
+			}
+			if err := f.s.DefaultOrg().RevokeOtherSessions(f.user.ID, f.keep, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := queuedSIDs(t, f.s); !slices.Contains(got, "kypost:"+sid) {
+				t.Fatalf("queued %v, want kypost:%s among them", got, sid)
+			}
+		})
+	}
+}
+
 // Signing out one browser ends that login and nothing more: not the logins whose browser
 // session is gone, and no linked device.
 func TestOneBrowsersSignOutEndsOnlyItself(t *testing.T) {
