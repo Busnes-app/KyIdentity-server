@@ -272,9 +272,9 @@ func TestRepeatedPINCountsUnlessItIsTheSamePhone(t *testing.T) {
 			user := newUser(t, db, "user")
 			code, key := newPairingCode(t, engine, "pin", user.ID), testSPKI(t)
 			answer(t, code.register(t, server, key, "phone-1", "push-1", "198.51.100.1"))
-			live := newPairingCode(t, engine, "token", user.ID)
+			live := newPairingCode(t, engine, "pin", user.ID)
 			for live.pin == code.pin {
-				live = newPairingCode(t, engine, "token", user.ID)
+				live = newPairingCode(t, engine, "pin", user.ID)
 			}
 			if !tc.same {
 				key = testSPKI(t)
@@ -285,7 +285,11 @@ func TestRepeatedPINCountsUnlessItIsTheSamePhone(t *testing.T) {
 				}
 			}
 			if rec := live.register(t, server, testSPKI(t), "phone-3", "push-3", "198.51.100.2"); (rec.Code == http.StatusOK) != tc.wantAlive {
-				t.Fatalf("the live code answers %d after %d repeats", rec.Code, store.PairingPINBudget)
+				t.Fatalf("the live PIN answers %d after %d repeats", rec.Code, store.PairingPINBudget)
+			}
+			if !tc.wantAlive { // the QR code of the same pairing still works
+				live.mode = "proof"
+				answer(t, live.register(t, server, testSPKI(t), "phone-3", "push-3", "198.51.100.2"))
 			}
 		})
 	}

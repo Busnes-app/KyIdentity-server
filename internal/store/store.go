@@ -1881,16 +1881,16 @@ func (s *Store) ListValidDevicePairingTokens(userID string) ([]*DevicePairingTok
 	return out, rows.Err()
 }
 
-// PairingPINBudget is how many wrong PINs a user's live pairing tokens survive.
+// PairingPINBudget is how many wrong PINs end the PIN of a pairing token.
 const PairingPINBudget = 5
 
 // MatchDevicePairingPIN resolves a PIN within a single user's live pairing tokens. A global
-// lookup would let any live PIN in the deployment match. Every miss counts against all of
-// the user's live tokens, and the miss that spends PairingPINBudget expires them. Lookup and
-// count share one immediate transaction, so concurrent guesses cannot overspend. A PIN that
-// already paired exactly this key and identifier (PairedAgain) is no guess: it returns nil
-// uncounted. Any other spent PIN is a miss like an unknown one, and a miss counts against each
-// spent code that can still be repeated: PairingPINBudget of them end the repeat by PIN.
+// lookup would let any live PIN in the deployment match. Every miss counts against each of the
+// user's live tokens, unused or spent and still repeatable, and the miss that spends a token's
+// PairingPINBudget ends its PIN only: the QR code, which nobody can guess, keeps working.
+// Lookup and count share one immediate transaction, so concurrent guesses cannot overspend. A
+// PIN that already paired exactly this key and identifier (PairedAgain) is no guess: it returns
+// nil uncounted. Any other spent PIN is a miss like an unknown one.
 func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifier string) (*DevicePairingToken, error) {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
@@ -1912,35 +1912,11 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifi
 		return nil, err
 	}
 
-	// Spent codes that can be repeated have the budget for themselves: a code made after them
-	// doesn't pay for their misses. At its end only their PIN is gone.
+	// Each code has the budget for itself: a later code doesn't pay for earlier misses.
 	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1,
 		pin_hash = CASE WHEN pin_failures + 1 >= ? THEN '' ELSE pin_hash END
-		WHERE user_id = ? AND used_at IS NOT NULL AND device_id != '' AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
+		WHERE user_id = ? AND (used_at IS NULL OR device_id != '') AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
 		return nil, err
-	}
-	rows, err := tx.Query(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1
-		WHERE user_id = ? AND used_at IS NULL AND expires_at > ? RETURNING pin_failures`, userID, now)
-	if err != nil {
-		return nil, err
-	}
-	worst := 0
-	for rows.Next() {
-		var n int
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		worst = max(worst, n)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if worst >= PairingPINBudget {
-		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at = ? WHERE user_id = ? AND used_at IS NULL AND expires_at > ?`, now, userID, now); err != nil {
-			return nil, err
-		}
 	}
 	return nil, tx.Commit()
 }
