@@ -2586,9 +2586,10 @@ func (s *Store) ApproveMFAChallenge(challengeID, deviceID, publicKey string) (bo
 // approvalStandsSQL holds for an unused, unexpired approval whose device is still an approver
 // of its account, in the pairing that approved. The statement that uses an approval up checks
 // it, so a removal or a new pairing that has committed always wins, however late the approval
-// was written. Argument: now.
+// was written. An approval without a device, from a replica before version 60, never stands:
+// the person approves again. Argument: now.
 const approvalStandsSQL = `status = 'approved' AND verified_at IS NOT NULL AND expires_at > ?
-	AND (device_id IS NULL OR EXISTS (SELECT 1 FROM native_devices d WHERE d.id = mfa_challenges.device_id AND d.user_id = mfa_challenges.user_id AND d.is_mfa_approver AND mfa_challenges.device_pairing = ` + devicePairingSQL + `))`
+	AND EXISTS (SELECT 1 FROM native_devices d WHERE d.id = mfa_challenges.device_id AND d.user_id = mfa_challenges.user_id AND d.is_mfa_approver AND mfa_challenges.device_pairing = ` + devicePairingSQL + `)`
 
 const useApprovalSQL = `UPDATE mfa_challenges SET device_id = '' WHERE id = ? AND user_id = ? AND ` + approvalStandsSQL
 

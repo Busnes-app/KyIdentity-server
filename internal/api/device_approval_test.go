@@ -293,25 +293,47 @@ func atOnce(n int, fn func(int)) {
 	wg.Wait()
 }
 
-// During a rolling update a replica from before the column approves without naming the phone.
-func TestApprovalFromAnOlderReplicaFinishesOnce(t *testing.T) {
+// During a rolling update a replica from before version 60 approves without naming the phone.
+// That approval finishes nothing, whether or not the phone is still paired. The person is told
+// to start again, and that sends the phone a new request, which works.
+func TestApprovalFromAnOlderReplicaIsRefused(t *testing.T) {
 	t.Parallel()
+	refusal := map[string]string{"sign-in": "mfa_not_approved", "step-up": "push_denied"}
 	for what, start := range approvalFlows {
-		t.Run(what, func(t *testing.T) {
-			t.Parallel()
-			f, cleanup := newPushFixture(t)
-			defer cleanup()
-			flow := start(f, t, newSession(t, f.store, f.user, time.Now().UTC().Add(time.Hour)))
-			if ok, err := f.store.TransitionMFAChallengeStatus(flow.challenge.ID, "pending", "approved"); err != nil || !ok {
-				t.Fatal(ok, err)
-			}
-			if rec := flow.finish(); rec.Code != http.StatusOK {
-				t.Fatalf("finish = %d %s", rec.Code, rec.Body)
-			}
-			if ok, err := f.store.UseMFAApproval(flow.challenge.ID, f.user.ID); err != nil || ok {
-				t.Fatal("used twice", ok, err)
-			}
-		})
+		for _, paired := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, still paired %v", what, paired), func(t *testing.T) {
+				t.Parallel()
+				f, cleanup := newPushFixture(t)
+				defer cleanup()
+				otherID, otherKey := pairPhone(t, f.store, f.user.ID, "phone-2")
+				cookie := newSession(t, f.store, f.user, time.Now().UTC().Add(time.Hour))
+				flow := start(f, t, cookie)
+				if ok, err := f.store.TransitionMFAChallengeStatus(flow.challenge.ID, "pending", "approved"); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				id, key := f.deviceID, f.devKey
+				if !paired {
+					id, key = otherID, otherKey
+					if rec := removals["by itself"](t, f, cookie); !removed(rec) {
+						t.Fatalf("removal = %d %s", rec.Code, rec.Body)
+					}
+				}
+				rec := flow.finish()
+				if rec.Code == http.StatusOK || sessionCookie(rec) != nil || !strings.Contains(rec.Body.String(), `"error":"`+refusal[what]+`"`) {
+					t.Fatalf("finish = %d %s", rec.Code, rec.Body)
+				}
+				again := start(f, t, cookie)
+				if again.challenge.ID == flow.challenge.ID {
+					t.Fatal("no new request")
+				}
+				if rec := f.respondTo(t, again.challenge, id, signPush(t, key, id, again.challenge, testIssuerOrigin, true, again.challenge.MatchDigits)); rec.Code != http.StatusOK {
+					t.Fatalf("approval = %d %s", rec.Code, rec.Body)
+				}
+				if rec := again.finish(); rec.Code != http.StatusOK {
+					t.Fatalf("second finish = %d %s", rec.Code, rec.Body)
+				}
+			})
+		}
 	}
 }
 
