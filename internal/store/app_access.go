@@ -109,8 +109,9 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	// The sid mapping and its logout delivery must change in the same transaction.
 	scope, args = repairScopeSQL("cs.user_id", users)
 	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
-	reason := `CASE WHEN ` + ownAppAccessSQL("cs.user_id", "cs.client_id") + ` THEN ` + orgLogout + ` ELSE '' END`
-	if err := enqueueLogoutForTx(tx, now, reason, lostSession, args...); err != nil {
+	// The organisation is the cause where the person's own access stands; elsewhere the reason
+	// goes again at once, with that of earlier logouts.
+	if err := enqueueLogoutForTx(tx, now, orgLogout, lostSession, args...); err != nil {
 		return err
 	}
 	scope, dropArgs := repairScopeSQL("logout_deliveries.user_id", users)
