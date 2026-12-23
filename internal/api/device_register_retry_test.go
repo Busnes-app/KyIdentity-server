@@ -173,7 +173,6 @@ func TestRepeatedRegistrationRefusals(t *testing.T) {
 			answer(t, newPairingCode(t, e.engine, "token", e.user.ID).register(t, e.server, testSPKI(t), "phone-1", "push-1", "198.51.100.9"))
 		}},
 		"paired anew with the same key": {first: key, again: key, change: func(t *testing.T, e env) {
-			time.Sleep(2 * time.Millisecond) // the time of a pairing is kept in milliseconds
 			answer(t, newPairingCode(t, e.engine, "token", e.user.ID).register(t, e.server, key, "phone-1", "push-1", "198.51.100.9"))
 		}},
 		"factors reset": {first: key, again: key, change: func(t *testing.T, e env) {

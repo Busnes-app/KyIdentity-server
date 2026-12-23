@@ -2097,7 +2097,9 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 }
 
 // nativeDeviceUpsert enrols a device, or re-pairs it in place. The grade is the request's own,
-// written with the key it graded, so a re-pair never inherits the previous key's grade.
+// written with the key it graded, so a re-pair never inherits the previous key's grade. The
+// time of a pairing always rises, so that devicePairingSQL never names an earlier one, also
+// within one millisecond or after the clock was set back.
 const nativeDeviceUpsert = `
 	INSERT INTO native_devices (id, user_id, device_name, device_identifier, platform, public_key, push_token, push_transport, push_p256dh, push_auth, is_mfa_approver, can_sign_on, attested_level, attested_at, boot_state, attestation_serials, last_seen_at, created_at, paired_at_ms)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2116,7 +2118,7 @@ const nativeDeviceUpsert = `
 		boot_state = excluded.boot_state,
 		attestation_serials = excluded.attestation_serials,
 		last_seen_at = excluded.last_seen_at,
-		paired_at_ms = excluded.paired_at_ms`
+		paired_at_ms = CASE WHEN excluded.paired_at_ms > native_devices.paired_at_ms THEN excluded.paired_at_ms ELSE native_devices.paired_at_ms + 1 END`
 
 // prepareEnrollment stamps an enrolment at now and returns the attestation column values.
 // An ungraded device enrols as none/unknown.
