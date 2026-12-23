@@ -334,6 +334,7 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 	if _, err := s.db.Exec(userAuthorityTableSQL); err != nil {
 		t.Fatal(err)
 	}
+	takeBack := lendLogoutReason(t, s)
 	// Address checks read retired_mailbox_addresses (version 63), and users have email_unsettled and email_named (66).
 	if err := s.inTx(migrateRetiredAddresses); err != nil {
 		t.Fatal(err)
@@ -368,6 +369,7 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	takeBack()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -394,7 +394,9 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 		`ALTER TABLE native_devices ADD COLUMN paired_at_ms BIGINT NOT NULL DEFAULT 0`,
 		`CREATE VIEW enrolled_factors_v2 AS SELECT * FROM enrolled_factors`,
 		`CREATE VIEW mfa_session_access_v2 AS SELECT * FROM mfa_session_access`)
+	takeBack := lendLogoutReason(t, s)
 	copyFixture(t, s)
+	takeBack()
 	tenancyExec(t, s, `DROP TABLE app_session_links`, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`, `DROP VIEW mfa_session_access_v2`, `DROP VIEW enrolled_factors_v2`, `ALTER TABLE native_devices DROP COLUMN paired_at_ms`,
 		`ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE users DROP COLUMN email_unsettled`, `ALTER TABLE users DROP COLUMN email_named`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
 		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,

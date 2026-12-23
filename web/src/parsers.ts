@@ -228,6 +228,7 @@ function parseLogoutDelivery(value: unknown): LogoutDelivery {
     clientId: str(o, 'clientId'),
     clientName: optStr(o, 'clientName') ?? str(o, 'clientId'),
     status: oneOf(o, 'status', ['queued', 'delivered', 'failed'] as const),
+    waiting: o.waiting === true,
     attempts: typeof o.attempts === 'number' ? o.attempts : 0,
     lastError: optStr(o, 'lastError') ?? '',
     nextAttemptAt: optStr(o, 'nextAttemptAt') ?? '',

@@ -193,7 +193,7 @@ func TestAppAccessMigrationAndLinkSafety(t *testing.T) {
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	s, u, a := appAccessFixture(t)
 	// Reproduce the released PR04a registry, before access columns existed.
-	if _, err := s.db.Exec(`DROP VIEW effective_app_access;DROP VIEW app_access_facts;ALTER TABLE app_registry DROP COLUMN access_mode;ALTER TABLE app_registry DROP COLUMN enabled;`); err != nil {
+	if _, err := s.db.Exec(`DROP VIEW own_app_access;DROP VIEW effective_app_access;DROP VIEW app_access_facts;ALTER TABLE app_registry DROP COLUMN access_mode;ALTER TABLE app_registry DROP COLUMN enabled;`); err != nil {
 		t.Fatal(err)
 	}
 	forgetSchemaVersions(t, s)

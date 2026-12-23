@@ -118,7 +118,7 @@ func TestPerClientSigningAlgAndDiscovery(t *testing.T) {
 	if alg := decodeJWTHeader(t, rsResp.AccessToken)["alg"]; alg != crypto.AlgRS256 {
 		t.Fatalf("third-party access token alg = %v, want RS256", alg)
 	}
-	rsLogout, err := eng.SignLogoutToken(rsClient.ID, u.ID, "sid-rs", "")
+	rsLogout, err := eng.SignLogoutToken(rsClient.ID, u.ID, "sid-rs", "", "")
 	if err != nil {
 		t.Fatalf("SignLogoutToken(RS256): %v", err)
 	}
@@ -138,7 +138,7 @@ func TestPerClientSigningAlgAndDiscovery(t *testing.T) {
 	if alg := decodeJWTHeader(t, pqResp.AccessToken)["alg"]; alg != crypto.AlgMLDSA65 {
 		t.Fatalf("PQ access token alg = %v, want ML-DSA-65", alg)
 	}
-	pqLogout, err := eng.SignLogoutToken(pqClient.ID, u.ID, "sid-pq", "")
+	pqLogout, err := eng.SignLogoutToken(pqClient.ID, u.ID, "sid-pq", "", "")
 	if err != nil {
 		t.Fatalf("SignLogoutToken(ML-DSA-65): %v", err)
 	}

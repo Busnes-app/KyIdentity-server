@@ -86,6 +86,7 @@ var migrations = []migration{
 	{version: 59, name: "authority_version", up: migrateAuthorityVersion, pgUp: migrateAuthorityVersionPostgres},
 	{version: 60, name: "device_pairing_state", up: migrateDevicePairingState, pgUp: migrateDevicePairingStatePostgres},
 	{version: 61, name: "app_session_links", up: migrateAppSessionLinks, pgUp: migrateAppSessionLinksPostgres},
+	{version: 62, name: "logout_reason", up: migrateLogoutReason, pgUp: migrateLogoutReasonPostgres},
 	{version: 63, name: "retired_mailbox_addresses", up: migrateRetiredAddresses},
 	{version: 66, name: "mail_users", up: migrateMailUsers, pgUp: migrateMailUsersPostgres},
 	{version: 67, name: "recovery_send_country", up: migrateRecoverySendCountry, pgUp: migrateRecoverySendCountryPostgres},
@@ -161,6 +162,7 @@ var pgOnlineIndexes = []pgOnlineIndex{
 	{52, "idx_mfa_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_mfa_tokens_expires_at ON mfa_tokens(expires_at)`},
 	{52, "idx_device_pairing_tokens_expires_at", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_device_pairing_tokens_expires_at ON device_pairing_tokens(expires_at)`},
 	{58, "idx_issued_tokens_live_pairs", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + liveTokenPairsIndex},
+	{62, "idx_logout_deliveries_reason", `CREATE INDEX CONCURRENTLY IF NOT EXISTS ` + logoutReasonIndex},
 }
 
 var (
@@ -701,6 +703,51 @@ func migrateDevicePairingStatePostgres(tx *sql.Tx) error {
 	return nil
 }
 
+// logoutReasonIndex finds the few logouts that carry a reason by login.
+const logoutReasonIndex = `idx_logout_deliveries_reason ON logout_deliveries(session_id) WHERE reason<>''`
+
+// logoutReasonColumns: why a logout was queued (LogoutOrgNotActive, LogoutSignInAgain, else empty), and the
+// login it ended, kept only with a reason; and the reason last sent with an inactive account
+// update. A replica from before this version sets none of them.
+var logoutReasonColumns = [][2]string{{"logout_deliveries", "reason"}, {"logout_deliveries", "session_id"}, {"sync_resource_state", "reason"}}
+
+// ownAppAccessViewSQL is effective_app_access without the org gate and the app's own switch
+// (ownAppAccessSQL).
+func ownAppAccessViewSQL() string {
+	return `CREATE VIEW own_app_access AS SELECT f.app_id,f.user_id FROM (` + appFactsSQL("unixepoch()") + `) f WHERE f.active AND (f.access_mode='all_active_users' OR f.direct OR f.group_assigned)`
+}
+
+func migrateLogoutReason(tx *sql.Tx) error {
+	for _, c := range logoutReasonColumns {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&n); err != nil {
+			return err
+		} else if n == 1 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`DROP VIEW IF EXISTS own_app_access; ` + ownAppAccessViewSQL() + `; CREATE INDEX IF NOT EXISTS ` + logoutReasonIndex)
+	return err
+}
+
+// migrateLogoutReasonPostgres bounds its lock wait as migrateDevicePairingStatePostgres does:
+// every sign-out writes this table. The index is built online (pgOnlineIndexes).
+func migrateLogoutReasonPostgres(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	for _, c := range logoutReasonColumns {
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN IF NOT EXISTS ` + c[1] + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`DROP VIEW IF EXISTS own_app_access; ` + ownAppAccessViewSQL())
+	return err
+}
+
 // legacyRuns counts migrateLegacy calls, so tests can prove a versioned start skips it.
 var legacyRuns atomic.Int64
 
@@ -717,11 +764,13 @@ func (s *Store) initializeMultiTenantPostgres() error {
 	if exists {
 		return nil
 	}
-	return s.inTx(func(tx *sql.Tx) error {
-		if err := createPostgresSchemaTx(tx); err != nil {
-			return err
-		}
-		return setSetting(tx, TenancySetting, "multi")
+	return s.retrySchemaChange(func() error {
+		return s.inTx(func(tx *sql.Tx) error {
+			if err := createPostgresSchemaTx(tx); err != nil {
+				return err
+			}
+			return setSetting(tx, TenancySetting, "multi")
+		})
 	})
 }
 
@@ -817,6 +866,13 @@ func createPostgresSchemaTx(tx *sql.Tx) error {
 }
 
 func (s *Store) applyMigration(m migration) error {
+	return s.retrySchemaChange(func() error { return s.applyMigrationOnce(m) })
+}
+
+// retrySchemaChange runs change, one whole transaction, again when Postgres refused it a lock
+// within the migrations' short timeout. A new schema needs this as well: on a busy server even
+// that waits too long for a lock now and then.
+func (s *Store) retrySchemaChange(change func() error) error {
 	maxAttempts := 1
 	if s.postgres {
 		maxAttempts = max(1, pgOnlineIndexMaxAttempts)
@@ -826,7 +882,7 @@ func (s *Store) applyMigration(m migration) error {
 		backoff = 100 * time.Millisecond
 	}
 	for attempt := 1; ; attempt++ {
-		err := s.applyMigrationOnce(m)
+		err := change()
 		if err == nil || !s.postgres || !isPostgresOnlineIndexRetryable(err) || attempt >= maxAttempts {
 			return err
 		}

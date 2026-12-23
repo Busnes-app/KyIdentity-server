@@ -80,6 +80,17 @@ func (e logoutEvent) everywhere() bool {
 	return false
 }
 
+// reason is what the event's logout tokens say about the cause (ky_reason), or empty when the
+// person is the cause. Losing an app starts as the organisation's doing;
+// revokeUsersLostAppAccessTx takes the reason from everyone whose own access is gone.
+func (e logoutEvent) reason() string {
+	switch e {
+	case logoutOrgNotActive, logoutAppAccessLost:
+		return LogoutOrgNotActive
+	}
+	return ""
+}
+
 // logoutQueuedSQL holds while the logout of sid is owed and no attempt has begun.
 func logoutQueuedSQL(sid string) string {
 	return `EXISTS(SELECT 1 FROM logout_deliveries d WHERE d.sid=` + sid + ` AND d.status='queued' AND d.attempts=0)`

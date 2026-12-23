@@ -26,7 +26,8 @@ const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logo
 // one login. The `logout+jwt` type, the events claim and the absence of both `nonce` and
 // `token_use` keep it from ever passing as an ID or access token here or downstream.
 // org is the logged-out user's org, carried as org_id in multi-tenant mode only.
-func (e *Engine) SignLogoutToken(clientID, subject, sid, org string) (string, error) {
+// reason (store.LogoutOrgNotActive or LogoutSignInAgain) is carried as ky_reason; a logout without one has no such claim.
+func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string) (string, error) {
 	now := time.Now().UTC()
 	claims := map[string]any{
 		"iss":    e.issuerURL,
@@ -39,6 +40,9 @@ func (e *Engine) SignLogoutToken(clientID, subject, sid, org string) (string, er
 		"events": map[string]any{backchannelLogoutEvent: map[string]any{}},
 	}
 	e.addOrg(claims, org)
+	if reason != "" {
+		claims["ky_reason"] = reason
+	}
 	alg, err := e.clientSigningAlg(clientID)
 	if err != nil {
 		return "", err
@@ -57,18 +61,18 @@ func (e *Engine) DeliverPendingLogout(ctx context.Context) (bool, error) {
 	if err != nil || d == nil {
 		return false, err
 	}
-	attemptErr := e.postLogout(ctx, d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID)
+	attemptErr := e.postLogout(ctx, d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason)
 	if err := e.store.Platform().FinishLogoutDelivery(d, attemptErr); err != nil {
 		return true, err
 	}
 	return true, nil
 }
 
-func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid, org string) error {
+func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid, org, reason string) error {
 	if err := netguard.ValidateURL(target, "backchannel_logout_uri"); err != nil {
 		return err
 	}
-	token, err := e.SignLogoutToken(clientID, subject, sid, org)
+	token, err := e.SignLogoutToken(clientID, subject, sid, org, reason)
 	if err != nil {
 		return err
 	}

@@ -139,6 +139,8 @@ export interface LogoutDelivery {
   clientId: string;
   clientName: string;
   status: 'queued' | 'delivered' | 'failed';
+  /** Queued until the app is on again: no due time and nothing to retry. */
+  waiting: boolean;
   attempts: number;
   lastError: string;
   nextAttemptAt: string;

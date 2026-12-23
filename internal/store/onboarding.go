@@ -321,6 +321,9 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutPasswordChange, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
+		if err := dropOtherLogoutReasonsTx(tx, userID, keepSessionID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL`, now, userID); err != nil {
 			return err
 		}

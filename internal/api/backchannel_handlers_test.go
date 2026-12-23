@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 func TestAdminRegistersBackchannelLogoutURI(t *testing.T) {
@@ -159,5 +161,15 @@ func TestReplacingAFactorQueuesLogoutForSiblingSessions(t *testing.T) {
 	}
 	if left, _ := f.store.DefaultOrg().ListUserSessions(f.user.ID, time.Hour); len(left) != 1 {
 		t.Fatalf("sibling session survived: %d", len(left))
+	}
+}
+
+// A logout that waits for its app says so in a field of its own: an older page refuses a
+// status it does not know.
+func TestLogoutViewSaysWhatWaitsForItsApp(t *testing.T) {
+	t.Parallel()
+	views := logoutViews([]store.LogoutDelivery{{Status: "queued", Waiting: true}, {Status: "queued"}}, true)
+	if !views[0].Waiting || views[0].Status != "queued" || views[1].Waiting {
+		t.Fatalf("views = %+v", views)
 	}
 }

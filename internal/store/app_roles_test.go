@@ -508,6 +508,9 @@ func TestClaimRefreshesLegacyQueuedAppRoles(t *testing.T) {
 			}
 			delete(before, "roles")
 			delete(after, "roles")
+			if kind == "user.mfa_reset" { // a reset that finds the account inactive says why
+				before["ky_reason"] = json.RawMessage(`"` + UpdateAccessEnded + `"`)
+			}
 			b, _ := json.Marshal(before)
 			a, _ := json.Marshal(after)
 			if string(a) != string(b) {

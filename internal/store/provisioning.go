@@ -155,6 +155,30 @@ type desiredState struct {
 	erased bool
 }
 
+// UpdateAccessEnded is the reason of an inactive account update when the person's own access
+// ended: the account is disabled, or this person lost the app. It wins over
+// LogoutOrgNotActive when both hold.
+const UpdateAccessEnded = "access_ended"
+
+// inactiveReasonTx says why the connector's account is inactive now.
+func inactiveReasonTx(tx *sql.Tx, systemID, userID string) (string, error) {
+	var own bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&own)
+	if own {
+		return LogoutOrgNotActive, err
+	}
+	return UpdateAccessEnded, err
+}
+
+func withReason(payload []byte, reason string) ([]byte, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return nil, err
+	}
+	body["ky_reason"], _ = json.Marshal(reason)
+	return json.Marshal(body)
+}
+
 // queueDesiredStateTx records the new desired state and the outbox work that delivers it.
 // Unfenced desired-state work for the resource is superseded; a fenced attempt keeps its
 // place and the new event queues behind it.
@@ -199,10 +223,19 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	reason := ""
+	if d.kind == "user" && !d.active && !d.deleted {
+		if reason, err = inactiveReasonTx(tx, d.systemID, d.resourceID); err != nil {
+			return err
+		}
+		if d.payload, err = withReason(d.payload, reason); err != nil {
+			return err
+		}
+	}
 	var revision int
-	if err := tx.QueryRow(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,members) VALUES(?,?,?,?,?,1,?)
- ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,offboarded_at=NULL RETURNING revision`,
-		org, d.systemID, d.resourceID, d.kind, d.active, d.members).Scan(&revision); err != nil {
+	if err := tx.QueryRow(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,members,reason) VALUES(?,?,?,?,?,1,?,?)
+ ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,reason=excluded.reason,offboarded_at=NULL RETURNING revision`,
+		org, d.systemID, d.resourceID, d.kind, d.active, d.members, reason).Scan(&revision); err != nil {
 		return err
 	}
 	eventType := "user.updated"
@@ -386,6 +419,13 @@ const provisioningLossesSQL = `FROM sync_resource_state st JOIN paired_systems s
  WHERE st.kind='user' AND st.active AND s.status<>'disabled'
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
 
+// provisioningRecauseSQL finds inactive accounts whose last update named another cause than
+// the one that holds now. One without a reason (from before version 62) stays as it was told.
+const provisioningRecauseSQL = `FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id JOIN users u ON u.id=st.resource_id
+ WHERE st.kind='user' AND NOT st.active AND st.reason<>'' AND s.status<>'disabled' AND s.system_type NOT IN ('scim','active_directory')
+ AND (st.reason='` + LogoutOrgNotActive + `')<>EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)
+ AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
+
 const failedUnfencedSQL = `status='failed' AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.org_id=account_sync_events.org_id AND a.event_id=account_sync_events.id)`
 
 const retryableProvisioningSQL = failedUnfencedSQL + ` AND refused_at IS NULL`
@@ -408,6 +448,11 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org, system string, resourc
 	if err != nil {
 		return err
 	}
+	recaused, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningRecauseSQL+` AND (?='' OR st.org_id=?) AND (?='' OR s.id=?)`+scope+` ORDER BY st.system_id,st.resource_id`, append([]any{org, org, system, system}, args...)...))
+	if err != nil {
+		return err
+	}
+	losses = append(losses, recaused...)
 	for _, p := range gains {
 		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND (?='' OR org_id=?)`, p.resourceID, org, org))
 		if err != nil || u == nil {

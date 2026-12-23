@@ -329,6 +329,9 @@ func invalidateAppGrantsTx(tx *sql.Tx, clientID string) error {
 	if err := enqueueLogoutTx(tx, now, logoutAppPolicy, `cs.client_id=?`, clientID); err != nil {
 		return err
 	}
+	if err := dropLogoutReasonTx(tx, now, `client_id=?`, clientID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE client_id=?`, clientID); err != nil {
 		return err
 	}
