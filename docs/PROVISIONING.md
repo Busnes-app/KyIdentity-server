@@ -137,6 +137,7 @@ MFA reset that is still undelivered, also one the app refused, goes out again ah
 a new event with a new version.
 One that is being sent at that moment is left alone, and its repeat waits behind it: the
 repeat goes out if the app refuses the first, and is dropped if the app accepts it.
+A refusal stays in the connector's failing deliveries until a newer one is delivered.
 After upgrading from a release that numbered updates from 1, run one resync per suite
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
 is delivered at up to 50 accounts every three seconds per server, oldest first, and other

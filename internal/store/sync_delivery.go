@@ -218,51 +218,37 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 }
 
 // settleRepeatsTx keeps a deletion, erasure or MFA reset from being applied twice, or not at
-// all, when ResyncSystem queued a repeat behind its attempt. Delivered, its repeat is
-// dropped: a second reset would remove factors set up since. Refused, it gives way to the
-// one that waits, which has a newer version.
+// all, when another waits behind its attempt. Delivered, the repeat that ResyncSystem queued
+// is dropped: a second reset would remove factors set up since. Refused, it gives way to the
+// next of its kind, which takes the refusal over until it is delivered.
 func settleRepeatsTx(tx *sql.Tx, eventID, status string) error {
 	switch status {
 	case "delivered":
-		return dropRepeatsTx(tx, eventID)
+		return dropRepeatTx(tx, eventID)
 	case "failed":
-		_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=? AND `+statelessEventSQL+` AND `+sameWaitingSQL, eventID)
+		var next string
+		err := tx.QueryRow(`SELECT w.id FROM account_sync_events e JOIN account_sync_events w ON w.org_id=e.org_id AND w.system_id=e.system_id AND w.user_id=e.user_id
+ AND w.event_type=e.event_type AND w.id<>e.id AND w.status='pending' WHERE e.id=? AND e.`+statelessEventSQL+` ORDER BY w.rowid LIMIT 1`, eventID).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE account_sync_events SET (last_error,last_http_status,last_error_body,refused_at,updated_at)=
+ (SELECT e.last_error,e.last_http_status,e.last_error_body,COALESCE(account_sync_events.refused_at,e.refused_at),e.updated_at FROM account_sync_events e WHERE e.id=?) WHERE id=?`, eventID, next); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, eventID)
 		return err
 	}
 	return nil
 }
 
-// dropRepeatsTx deletes what ResyncSystem queued as a repeat of the event. A repeat keeps
-// its created_at; a request made since has its own.
-func dropRepeatsTx(tx *sql.Tx, eventID string) error {
-	rows, err := tx.Query(`SELECT w.id,w.created_at,account_sync_events.created_at FROM account_sync_events
- JOIN account_sync_events w ON w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id AND w.user_id=account_sync_events.user_id
- AND w.event_type=account_sync_events.event_type AND w.id<>account_sync_events.id AND w.status IN ('pending','failed')
- WHERE account_sync_events.id=? AND account_sync_events.`+statelessEventSQL, eventID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var repeats []string
-	for rows.Next() {
-		var id string
-		var created, original time.Time
-		if err := rows.Scan(&id, &created, &original); err != nil {
-			return err
-		}
-		if created.Equal(original) {
-			repeats = append(repeats, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, id := range repeats {
-		if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, id); err != nil {
-			return err
-		}
-	}
-	return nil
+// dropRepeatTx deletes the repeat that ResyncSystem queued behind the event, if there is one.
+func dropRepeatTx(tx *sql.Tx, eventID string) error {
+	_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, repeatID(eventID))
+	return err
 }
 
 type SyncDeliveryAttempt struct {
@@ -326,7 +312,7 @@ func releaseAttemptEventTx(tx *sql.Tx, eventID string) error {
 		return err
 	}
 	if reset {
-		if err := dropRepeatsTx(tx, eventID); err != nil {
+		if err := dropRepeatTx(tx, eventID); err != nil {
 			return err
 		}
 	}
