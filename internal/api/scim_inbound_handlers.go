@@ -480,6 +480,9 @@ func (h *SCIMHandler) save(w http.ResponseWriter, r *http.Request, action string
 	case errors.Is(err, store.ErrPrivilegedIdentity):
 		h.audit.Observe(action, c.ID, "connector:"+c.Name, id, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "privileged_identity"})
 		scimError(w, http.StatusConflict, "mutability", "userName and email of an administrator or delegated account are managed locally")
+	case errors.Is(err, store.ErrLastActiveAdmin):
+		h.audit.Observe(action, c.ID, "connector:"+c.Name, id, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "last_active_admin"})
+		scimError(w, http.StatusConflict, "mutability", "This is the last active administrator in KyIdentity. Make somebody else an administrator there first")
 	case errors.Is(err, store.ErrNotFound):
 		scimError(w, http.StatusNotFound, "", "Resource not found")
 	case err != nil:

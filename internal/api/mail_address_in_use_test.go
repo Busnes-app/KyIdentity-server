@@ -203,6 +203,140 @@ func TestUpstreamEnablesAnAccountWhoseEmailWasKept(t *testing.T) {
 	}
 }
 
+// A directory often sends the email as the user name. When both belong to somebody else, an
+// update that disables the account still does so and leaves out what is refused.
+func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
+	t.Parallel()
+	const taken = "taken@new.test"
+	for _, tc := range []struct {
+		name, userName, email         string
+		mail, admin                   bool
+		wantUser, wantEmail, wantKept string
+	}{
+		{"both taken", taken, taken, false, false, "upstream", "old@old.test", "email username"},
+		{"both taken, with Mail", taken, taken, true, false, "upstream", "old@old.test", "email username"},
+		{"user name taken", taken, "free@new.test", false, false, "upstream", "free@new.test", "username"},
+		{"email taken", "free", taken, false, false, "free", "old@old.test", "email"},
+		{"an administrator's", "free", "free@new.test", false, true, "upstream", "old@old.test", "email username"},
+		{"both free", "free", "free@new.test", false, false, "free", "free@new.test", ""},
+	} {
+		for _, method := range []string{"PUT", "PATCH"} {
+			t.Run(tc.name+" "+method, func(t *testing.T) {
+				t.Parallel()
+				srv, db, _, _, _, cleanup := setupTestServer(t)
+				defer cleanup()
+				cookie := newSession(t, db, newOrgUser(t, db, db.DefaultOrg().ID(), "admin"), time.Now().UTC().Add(time.Hour))
+				_, token := connectorWithToken(t, srv, db, cookie, "write")
+				other := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
+				execRaw(t, srv, `UPDATE users SET username='`+taken+`',email='`+taken+`' WHERE id='`+other.ID+`'`)
+				account := func(userName, email, active string) string {
+					return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"` + userName + `","displayName":"Alex","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+				}
+				made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("upstream", "old@old.test", "true"))
+				if made.Code != http.StatusCreated {
+					t.Fatalf("create: %d %s", made.Code, made.Body)
+				}
+				id := scimUser(t, made.Body.Bytes())["id"].(string)
+				execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+id+`'`)
+				if tc.mail {
+					execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','kypost','https://mail.test/cb','x','active')`)
+					execRaw(t, srv, `UPDATE app_registry SET access_mode='all_active_users' WHERE system_id='mail'`)
+					if err := db.ReconcileProvisioning(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.admin {
+					execRaw(t, srv, `UPDATE users SET role='admin' WHERE id='`+id+`'`)
+				}
+				send := func(active string) (int, string) {
+					body := account(tc.userName, tc.email, active)
+					if method == "PATCH" {
+						body = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"userName","value":"` + tc.userName + `"},{"op":"replace","path":"emails","value":[{"value":"` + tc.email + `","primary":true}]},{"op":"replace","path":"active","value":` + active + `}]}`
+					}
+					res := scimCall(t, srv, token, method, "/scim/v2/Users/"+id, body)
+					return res.Code, res.Body.String()
+				}
+				if tc.wantKept != "" {
+					if code, body := send("true"); code != http.StatusConflict {
+						t.Fatalf("still active: %d %s", code, body)
+					}
+				}
+				for _, what := range []string{"disabled", "the same again"} {
+					code, body := send("false")
+					u, err := db.DefaultOrg().GetUserByID(id)
+					if err != nil || code != http.StatusOK || u.Status != "disabled" || u.SourceActive || u.Username != tc.wantUser || u.Email != tc.wantEmail {
+						t.Fatalf("%s: %d %s, stored %+v %v", what, code, body, u, err)
+					}
+					if answer := scimUser(t, []byte(body)); answer["userName"] != tc.wantUser || answer["active"] != false || !strings.Contains(body, tc.wantEmail) || (tc.wantEmail != tc.email && strings.Contains(body, tc.email)) {
+						t.Errorf("%s: the answer isn't the stored account: %s", what, body)
+					}
+				}
+				rows, _, err := db.DefaultOrg().ListAuditEvents(100, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n := 0
+				for _, e := range rows {
+					if e.Action != "scim.user_updated" || e.Outcome != "success" {
+						continue
+					}
+					n++
+					for _, field := range []string{"email", "username"} {
+						if want := strings.Contains(tc.wantKept, field); strings.Contains(e.DetailsJSON, `"`+field+`Kept":true`) != want {
+							t.Errorf("audit %s, want %sKept %v", e.DetailsJSON, field, want)
+						}
+					}
+				}
+				if n != 2 {
+					t.Errorf("%d audit entries, want 2", n)
+				}
+				if tc.userName == taken || tc.email == taken {
+					if code, body := send("true"); code != http.StatusConflict {
+						t.Errorf("enabled with a taken name: %d %s", code, body)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The one account an upstream can't switch off, and it is told why.
+func TestUpstreamCannotDisableTheLastAdministrator(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	admin := newOrgUser(t, db, db.DefaultOrg().ID(), "admin")
+	_, token := connectorWithToken(t, srv, db, newSession(t, db, admin, time.Now().UTC().Add(time.Hour)), "write")
+	made := scimCall(t, srv, token, "POST", "/scim/v2/Users", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"upstream","externalId":"ext-1","active":true,"emails":[{"value":"upstream@old.test","primary":true}]}`)
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", made.Code, made.Body)
+	}
+	id := scimUser(t, made.Body.Bytes())["id"].(string)
+	execRaw(t, srv, `UPDATE users SET role='user'`)
+	execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active',role='admin' WHERE id='`+id+`'`)
+	const off = `{"op":"replace","path":"active","value":false}`
+	for what, ops := range map[string]string{"alone": off, "with a new name": off + `,{"op":"replace","path":"userName","value":"new"}`} {
+		res := scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[`+ops+`]}`)
+		u, err := db.DefaultOrg().GetUserByID(id)
+		if err != nil || res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "last active administrator") || u.Status != "active" || u.Username != "upstream" || !u.SourceActive {
+			t.Errorf("%s: %d %s, stored %+v %v", what, res.Code, res.Body, u, err)
+		}
+	}
+	rows, _, err := db.DefaultOrg().ListAuditEvents(100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := 0
+	for _, e := range rows {
+		if e.Action == "scim.user_updated" && e.Outcome == "denied" && strings.Contains(e.DetailsJSON, "last_active_admin") {
+			denied++
+		}
+	}
+	if denied != 2 {
+		t.Errorf("%d denied audit entries, want 2", denied)
+	}
+}
+
 // The confirmation speaks of Mail, so it changes an upstream directory's email only for an
 // account Mail has, and the audit log mentions it only for a change it allowed.
 func TestMailConfirmationCountsOnlyWithMail(t *testing.T) {

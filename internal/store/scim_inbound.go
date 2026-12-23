@@ -370,7 +370,52 @@ func (s *Store) ListUpstreamUsers(connectorID, attribute, value string, startInd
 // a stale If-Match. Only the profile fields and the active flag are the upstream's: role,
 // override, password and pending stay as the row has them, the external id never
 // changes, and status is re-derived.
+//
+// Switching an account off always applies. When its new email, username or display name is
+// refused, the update is made again with the stored one, and the audit entry says which was
+// kept.
 func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
+	details := ""
+	if audit != nil {
+		details = audit.DetailsJSON
+	}
+	var stored *User
+	var err error
+	for _, keep := range []struct{ email, username, displayName bool }{{}, {email: true}, {username: true}, {email: true, username: true}, {true, true, true}} {
+		if audit != nil {
+			audit.DetailsJSON = details
+		}
+		off := false
+		stored, err = s.updateUpstreamUser(connectorID, id, audit, func(u *User) error {
+			current := *u
+			if err := edit(u); err != nil {
+				return err
+			}
+			off = !u.SourceActive
+			for _, f := range []struct {
+				keep       bool
+				value      *string
+				was, audit string
+			}{{keep.email, &u.Email, current.Email, "emailKept"}, {keep.username, &u.Username, current.Username, "usernameKept"}, {keep.displayName, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
+				if f.keep && *f.value != f.was {
+					*f.value = f.was
+					if err := addAuditDetail(audit, f.audit); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		var input InputError
+		refused := errors.Is(err, ErrUserConflict) || errors.Is(err, ErrPrivilegedIdentity) || errors.Is(err, ErrEmailInUse) || errors.Is(err, ErrReservedName) || errors.Is(err, ErrNamePolicy) || errors.As(err, &input)
+		if !off || !refused {
+			break
+		}
+	}
+	return stored, err
+}
+
+func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	org, err := connectorOrgTx(s.db, connectorID)
 	if err != nil {
 		return nil, err
@@ -389,13 +434,6 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		if u.ExternalID != current.ExternalID {
 			return false, errors.New("external id is immutable")
 		}
-		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
-		// A disabled account keeps the email Mail has. That comes before the checks of the new
-		// one: whoever has it already must not hold up the offboarding.
-		u.ApplySourceState()
-		if err := checkMailEmailTx(tx, org, audit, &current, u); err != nil {
-			return false, err
-		}
 		if !strings.EqualFold(current.Username, u.Username) || !strings.EqualFold(current.Email, u.Email) {
 			privileged := current.Role == "admin"
 			if !privileged {
@@ -410,6 +448,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
 			return false, err
 		}
+		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
 		return false, nil
 	})
 	if errors.Is(err, sql.ErrNoRows) {

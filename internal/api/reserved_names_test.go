@@ -167,6 +167,18 @@ func TestReservedSCIMClaims(t *testing.T) {
 	if u := mustOrgUser(t, db, staff, id); u.Username != "alicia" {
 		t.Fatalf("denied rename persisted: %q", u.Username)
 	}
+	// A refused name never holds up switching the account off.
+	const op = `{"op":"replace","path":"%s","value":"%s"}`
+	for _, tc := range []struct{ path, value, kept string }{{"userName", "m1crosoft", "usernameKept"}, {"displayName", "Apple Support", "displayNameKept"}} {
+		body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[` + fmt.Sprintf(op, tc.path, tc.value) + `,{"op":"replace","path":"active","value":false}]}`
+		rr := scimCall(t, srv, token, "PATCH", path+"/"+id, body)
+		if u := mustOrgUser(t, db, staff, id); rr.Code != 200 || strings.Contains(rr.Body.String(), tc.value) || u.SourceActive || u.Username != "alicia" || u.DisplayName != "Alice Nguyen" {
+			t.Fatalf("%s: %d %s, stored %+v", tc.path, rr.Code, rr.Body, u)
+		}
+		if events := staffAudit(t, db, staff, "scim.user_updated"); len(events) == 0 || !strings.Contains(events[0].DetailsJSON, `"`+tc.kept+`":true`) {
+			t.Fatalf("%s: audit %+v", tc.path, events)
+		}
+	}
 }
 
 func reservedSuiteFixture(t *testing.T) (*platformSuite, string) {

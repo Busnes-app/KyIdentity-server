@@ -439,7 +439,10 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   KyPost hosts the mailbox or reads one at another provider. An inbound SCIM change gets
   `409` until an administrator has made it. A change that also disables the account disables it and
   keeps the present email, so the person can use Mail again if the account comes back; the answer
-  shows the account as stored, and the audit entry says `emailKept`. An upstream may repeat that,
+  shows the account as stored, and the audit entry says `emailKept`. The same holds for an
+  upstream that disables an account and sends a new email or `userName` that is refused, because
+  another account has it or an administrator's is managed here: the refused value stays as it was
+  (`emailKept`, `usernameKept`, `displayNameKept`). An upstream may repeat that,
   and its update that enables the account again is treated the same way. The next one that only
   changes the email gets the `409`.
   An administrator's confirmation changes an email that an upstream owns only if KyPost has the
