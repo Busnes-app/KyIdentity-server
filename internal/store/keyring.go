@@ -335,7 +335,7 @@ func (o *OrgStore) RevokeKeyringWrapper(p KeyringSession, id string, signOutOthe
 		if !signOutOthers || kind != "device" {
 			return nil
 		}
-		n, err := revokeSessionsTx(tx, now, `user_id=? AND id<>?`, p.UserID, p.SessionID)
+		n, err := revokeSessionsTx(tx, now, logoutBrowserRemoved, keptLinksOf(p.UserID), `user_id=? AND id<>?`, p.UserID, p.SessionID)
 		if err != nil {
 			return err
 		}

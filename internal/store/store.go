@@ -1159,7 +1159,7 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		// (and a demoted administrator's signed ID tokens keep "role":"admin"). Ending the
 		// links also covers one a delegate issued while the account was ordinary:
 		// delegates never act on administrators.
-		if err := revokeUserAccessTx(tx, u.ID, now); err != nil {
+		if err := revokeUserAccessTx(tx, u.ID, logoutRightsChanged, now); err != nil {
 			return nil, err
 		}
 	}
@@ -3133,6 +3133,9 @@ func (s *Store) EditOAuthClient(read, c *OAuthClient, revokeTokens bool, audit *
 		return err
 	}
 	scopesReduced := ScopesReduced(prevScopes, c.AllowedScopesJSON)
+	// Switching a client on needs no access repair here. Whoever lost access while it was off
+	// had the logout queued by that change (onlyClientOffSQL), and it goes out from this commit
+	// on. The logins that are left belong to people who may use the app again.
 	if _, err := tx.Exec(`UPDATE oauth_clients SET client_name = ?, client_type = ?, client_secret_hash = ?, redirect_uris_json = ?, allowed_scopes_json = ?, launch_url = ?, description = ?, icon_name = ?, enabled = ?, post_logout_redirect_uris_json = ?, backchannel_logout_uri = ?, launcher_name = ?, launcher_audience = ?, id_token_signed_response_alg = ? WHERE id = ?`,
 		c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg, c.ID); err != nil {
 		return err
@@ -3252,6 +3255,11 @@ func (s *Store) DeleteOAuthClient(id string, audit *AuditEvent) (bool, error) {
 	}
 	if n == 0 {
 		return false, nil
+	}
+	// After the client and the sign-ins that go with it: a new client with this id must not
+	// be told of the old one's logins.
+	if _, err := tx.Exec(`DELETE FROM app_session_links WHERE client_id = ?`, id); err != nil {
+		return false, err
 	}
 	if err := revokeClientTokensTx(tx, id, time.Now().UTC()); err != nil {
 		return false, err
@@ -3874,7 +3882,7 @@ func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx 
 	if _, err := tx.Exec(`UPDATE native_devices SET is_mfa_approver = FALSE, can_sign_on = FALSE WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
-	if err := revokeUserAccessTx(tx, userID, now); err != nil {
+	if err := revokeUserAccessTx(tx, userID, logoutMFAReset, now); err != nil {
 		return err
 	}
 	if u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, o.org, userID)); err != nil {
@@ -3899,12 +3907,13 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return revokeUserAccessTx(tx, userID, time.Now().UTC())
+		now := time.Now().UTC()
+		return revokeUserAccessTx(tx, userID, logoutAdminRevoke, now)
 	})
 }
 
-func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
-	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
+func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.Time) error {
+	if _, err := revokeSessionsTx(tx, now, event, keptLinksOf(userID), `user_id=?`, userID); err != nil {
 		return err
 	}
 	// Revoked access also ends every reset link, code and ticket.
