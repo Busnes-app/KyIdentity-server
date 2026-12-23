@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"path/filepath"
 	"slices"
@@ -78,6 +79,10 @@ func TestSuiteMailboxVerificationFollowsBindingAndPrimary(t *testing.T) {
 	// after the old primary also moves. No timestamp or domain match is inherited.
 	got.Email = "new@external.example"
 	if err := changeSuiteTestEmail(org, got); err != nil {
+		t.Fatal(err)
+	}
+	// An address left before schema version 63 has no entry, so it can still move.
+	if _, err := s.db.Exec(`DELETE FROM retired_mailbox_addresses`); err != nil {
 		t.Fatal(err)
 	}
 	other := testOrgUser(t, org, "user")
@@ -391,6 +396,7 @@ func TestEmailVerificationSourceUpgradeAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	defer s.Close()
 	check := func() {
 		t.Helper()
