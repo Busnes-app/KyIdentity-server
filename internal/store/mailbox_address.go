@@ -17,6 +17,16 @@ import (
 // MailboxEmailType is the SCIM emails[].type that carries it in signed suite webhooks.
 const MailboxEmailType = "mailbox"
 
+// UpdateOrgID is the org_id that what is signed for a connector says about somebody of org:
+// none in single-tenant mode and none for connectors that aren't suite apps. Where it is
+// empty, the mailbox address is left out as well (tenancy design D4).
+func UpdateOrgID(multiTenant bool, systemType, org string) string {
+	if !multiTenant || systemType == "scim" || systemType == "active_directory" {
+		return ""
+	}
+	return org
+}
+
 const msgMailboxCustomerOnly = "mailbox addresses belong to customer accounts only"
 
 var (
