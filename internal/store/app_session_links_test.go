@@ -624,6 +624,16 @@ func TestAccessLostWhileAnAppIsOff(t *testing.T) {
 			if got := takeDue(t, f.s); len(got) != 0 {
 				t.Fatalf("told again: %v", got)
 			}
+			// With access back, a new sign-in is a login of its own and stays.
+			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users', enabled=TRUE WHERE client_id='kydrive'`)
+			again, err := f.s.EnsureClientSession("kydrive", seedSession(t, f.s, third, now.Add(time.Hour), now), third)
+			if err != nil || again == "" || slices.Contains(want, "kydrive:"+again) {
+				t.Fatalf("signing in again got %q, %v", again, err)
+			}
+			repair(t, f.s)
+			if got := takeDue(t, f.s); len(got) != 0 {
+				t.Fatalf("the new login was ended: %v", got)
+			}
 		})
 	}
 }

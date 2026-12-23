@@ -3133,6 +3133,9 @@ func (s *Store) EditOAuthClient(read, c *OAuthClient, revokeTokens bool, audit *
 		return err
 	}
 	scopesReduced := ScopesReduced(prevScopes, c.AllowedScopesJSON)
+	// Switching a client on needs no access repair here. Whoever lost access while it was off
+	// had the logout queued by that change (onlyClientOffSQL), and it goes out from this commit
+	// on. The logins that are left belong to people who may use the app again.
 	if _, err := tx.Exec(`UPDATE oauth_clients SET client_name = ?, client_type = ?, client_secret_hash = ?, redirect_uris_json = ?, allowed_scopes_json = ?, launch_url = ?, description = ?, icon_name = ?, enabled = ?, post_logout_redirect_uris_json = ?, backchannel_logout_uri = ?, launcher_name = ?, launcher_audience = ?, id_token_signed_response_alg = ? WHERE id = ?`,
 		c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg, c.ID); err != nil {
 		return err
