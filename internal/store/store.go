@@ -993,7 +993,7 @@ func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstra
 			return c.Field == nameDisplay && c.Value == "Administrator" || c.Field == nameUsername && (c.Value == "admin" || c.Value == "root" || c.Value == "administrator")
 		})
 	}
-	if err := checkNamesTx(tx, o.org, provisionalName("admin-create", u.Username), audit, claims...); err != nil {
+	if err := o.s.checkNamesTx(tx, o.org, provisionalName("admin-create", u.Username), audit, claims...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(insertUserSQL, o.org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.CreatedAt, u.UpdatedAt, adminSince(u.Role, now)); err != nil {
@@ -1080,14 +1080,14 @@ func (o *OrgStore) updateUser(begin func() (*sql.Tx, error), id string, audit *A
 		return nil, err
 	}
 	defer tx.Rollback()
-	stored, err := updateUserTx(tx, o.org, id, audit, edit)
+	stored, err := o.s.updateUserTx(tx, o.org, id, audit, edit)
 	if err != nil {
 		return nil, err
 	}
 	return stored, tx.Commit()
 }
 
-func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.Tx, *User) (bool, error)) (*User, error) {
+func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.Tx, *User) (bool, error)) (*User, error) {
 	current, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id = ? AND id = ?`, org, id))
 	if err != nil {
 		return nil, err
@@ -1102,7 +1102,7 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 		return nil, err
 	}
 	u.ID = current.ID
-	if err := checkNamesTx(tx, org, id, audit, accountNameClaims(current, u)...); err != nil {
+	if err := s.checkNamesTx(tx, org, id, audit, accountNameClaims(current, u)...); err != nil {
 		return nil, err
 	}
 	u.ApplySourceState()
@@ -1204,7 +1204,7 @@ func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) er
 	if u == nil {
 		return sql.ErrNoRows
 	}
-	if err := deleteUserTx(tx, o.org, u, time.Now().UTC()); err != nil {
+	if err := o.s.deleteUserTx(tx, o.org, u, time.Now().UTC()); err != nil {
 		return err
 	}
 	if err := recordAuditInOrgTx(tx, o.org, audit); err != nil {
@@ -1214,7 +1214,7 @@ func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) er
 }
 
 // deleteUserTx is DeleteUserWithSyncEvents' deletion of u, read in tx.
-func deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
+func (s *Store) deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
 	userID := u.ID
 	if u.Role == "admin" && u.Status == "active" {
 		if err := requirePermanentAdminTx(tx, `id<>?`, userID); err != nil {
@@ -1238,6 +1238,9 @@ func deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
 		if err := insertResourceEventTx(tx, sys, userID, "user.deleted", scimInactivePayload(userID), 0, now); err != nil {
 			return err
 		}
+	}
+	if err := s.retireAccountAddressesTx(tx, org, userID, now); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID); err != nil {
 		return err
@@ -1779,8 +1782,12 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	if len(events) == 0 {
 		return nil, tx.Commit()
 	}
+	dbNow, err := s.databaseClock(tx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range events {
-		if err := prepareSyncDeliveryTx(tx, &events[i]); err != nil {
+		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
 			return nil, err
 		}
 		if err := refreshSyncEventRolesTx(tx, &events[i]); err != nil {
@@ -1850,9 +1857,18 @@ func (s *Store) DeleteDeliveredSyncEvents(olderThan time.Time) error {
 // Native Device & MFA Methods
 func (s *Store) CreateDevicePairingToken(token *DevicePairingToken, audit *AuditEvent) error {
 	query := `INSERT INTO device_pairing_tokens (id, user_id, token_hash, pin_hash, proof_key, sign_on, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	token.CreatedAt = time.Now().UTC()
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
-		_, err := tx.Exec(query, token.ID, token.UserID, token.TokenHash, token.PINHash, token.ProofKey, token.SignOn, token.ExpiresAt, token.CreatedAt)
+		// Codes of one person are in the order they were issued, whichever replica's clock is ahead.
+		token.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
+		var last time.Time
+		err := tx.QueryRow(`SELECT created_at FROM device_pairing_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`, token.UserID).Scan(&last)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && !token.CreatedAt.After(last) {
+			token.CreatedAt = last.UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+		}
+		_, err = tx.Exec(query, token.ID, token.UserID, token.TokenHash, token.PINHash, token.ProofKey, token.SignOn, token.ExpiresAt, token.CreatedAt)
 		return err
 	})
 }
@@ -1896,16 +1912,16 @@ func (s *Store) ListValidDevicePairingTokens(userID string) ([]*DevicePairingTok
 	return out, rows.Err()
 }
 
-// PairingPINBudget is how many wrong PINs a user's live pairing tokens survive.
+// PairingPINBudget is how many wrong PINs end the PIN of a pairing token.
 const PairingPINBudget = 5
 
 // MatchDevicePairingPIN resolves a PIN within a single user's live pairing tokens. A global
-// lookup would let any live PIN in the deployment match. Every miss counts against all of
-// the user's live tokens, and the miss that spends PairingPINBudget expires them. Lookup and
-// count share one immediate transaction, so concurrent guesses cannot overspend. A PIN that
-// already paired exactly this key and identifier (PairedAgain) is no guess: it returns nil
-// uncounted. Any other spent PIN is a miss like an unknown one, and a miss counts against each
-// spent code that can still be repeated: PairingPINBudget of them end the repeat by PIN.
+// lookup would let any live PIN in the deployment match. Every miss counts against each of the
+// user's live tokens, unused or spent and still repeatable, and the miss that spends a token's
+// PairingPINBudget ends its PIN only: the QR code, which nobody can guess, keeps working.
+// Lookup and count share one immediate transaction, so concurrent guesses cannot overspend. A
+// PIN that already paired exactly this key and identifier (PairedAgain) is no guess: it returns
+// nil uncounted. Any other spent PIN is a miss like an unknown one.
 func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifier string) (*DevicePairingToken, error) {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
@@ -1927,35 +1943,11 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifi
 		return nil, err
 	}
 
-	// Spent codes that can be repeated have the budget for themselves: a code made after them
-	// doesn't pay for their misses. At its end only their PIN is gone.
+	// Each code has the budget for itself: a later code doesn't pay for earlier misses.
 	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1,
 		pin_hash = CASE WHEN pin_failures + 1 >= ? THEN '' ELSE pin_hash END
-		WHERE user_id = ? AND used_at IS NOT NULL AND device_id != '' AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
+		WHERE user_id = ? AND (used_at IS NULL OR device_id != '') AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
 		return nil, err
-	}
-	rows, err := tx.Query(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1
-		WHERE user_id = ? AND used_at IS NULL AND expires_at > ? RETURNING pin_failures`, userID, now)
-	if err != nil {
-		return nil, err
-	}
-	worst := 0
-	for rows.Next() {
-		var n int
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		worst = max(worst, n)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if worst >= PairingPINBudget {
-		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at = ? WHERE user_id = ? AND used_at IS NULL AND expires_at > ?`, now, userID, now); err != nil {
-			return nil, err
-		}
 	}
 	return nil, tx.Commit()
 }
@@ -2006,10 +1998,15 @@ func (s *Store) ExpireDevicePairingTokens(userID string, at time.Time) error {
 	return err
 }
 
+// DeleteExpiredDevicePairingTokens keeps a spent code while the user still has an unspent one
+// issued before it: with replicas' clocks apart the earlier may expire last, and the spent
+// code's row is what refuses it (RegisterNativeDeviceWithPairingToken).
 func (s *Store) DeleteExpiredDevicePairingTokens() error {
+	const expired = `expires_at < ? AND NOT (used_at IS NOT NULL AND EXISTS (SELECT 1 FROM device_pairing_tokens earlier
+		WHERE earlier.user_id = device_pairing_tokens.user_id AND earlier.used_at IS NULL AND earlier.created_at < device_pairing_tokens.created_at))`
 	return s.deleteExpiredBatched(
-		`DELETE FROM device_pairing_tokens WHERE expires_at < ?`,
-		`DELETE FROM device_pairing_tokens WHERE ctid IN (SELECT ctid FROM device_pairing_tokens WHERE expires_at < ? LIMIT 1000)`,
+		`DELETE FROM device_pairing_tokens WHERE `+expired,
+		`DELETE FROM device_pairing_tokens WHERE ctid IN (SELECT ctid FROM device_pairing_tokens WHERE `+expired+` LIMIT 1000)`,
 		time.Now().UTC())
 }
 
@@ -2032,7 +2029,9 @@ func (s *Store) ConsumeDevicePairingToken(tokenID string) (bool, error) {
 
 // RegisterNativeDeviceWithPairingToken atomically spends a live pairing token and
 // enrols the device as a push MFA approver. audit, when set, builds the audit row from the
-// stored device (a re-pair keeps the stored id) and commits it with the enrolment.
+// stored device (a re-pair keeps the stored id) and commits it with the enrolment. A code
+// issued before the one the phone is paired with now is not spent and reports false: that
+// request was overtaken, and the phone no longer has its key.
 func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *NativeDevice, method *MFAMethod, audit func(*NativeDevice) *AuditEvent) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -2042,8 +2041,11 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 
 	now := time.Now().UTC()
 	res, err := tx.Exec(
-		`UPDATE device_pairing_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
-		now, tokenID, now)
+		`UPDATE device_pairing_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?
+		AND NOT EXISTS (SELECT 1 FROM device_pairing_tokens later
+			JOIN native_devices d ON d.id = later.device_id AND d.user_id = later.user_id
+			WHERE later.user_id = device_pairing_tokens.user_id AND d.device_identifier = ? AND later.created_at > device_pairing_tokens.created_at)`,
+		now, tokenID, now, dev.DeviceIdentifier)
 	if err != nil {
 		return false, err
 	}

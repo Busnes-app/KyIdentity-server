@@ -267,6 +267,100 @@ func TestProofPairingTokenEnrolsOneDevice(t *testing.T) {
 	}
 }
 
+// Whichever of two registrations of one phone commits first, the later code's key stays.
+func TestProofLaterPairingCodeWins(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	handles := replicasOf(t, s, proofHandles)
+	for round := range 8 {
+		codes := []string{fmt.Sprintf("earlier-%d", round), fmt.Sprintf("later-%d", round)}
+		livePairingTokens(t, s, u.ID, codes...)
+		got := race(handles, proofPerHandle, func(i int, s *Store) once {
+			dev, m := pairingDevice(u.ID, codes[i%2])
+			dev.ID = fmt.Sprintf("dev-%d-%d", round, i)
+			ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+codes[i%2], dev, m, nil)
+			return once{ok, err}
+		})
+		var later []once
+		for i, r := range got {
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			if i%2 == 1 {
+				later = append(later, r)
+			}
+		}
+		exactlyOne(t, "later code", later)
+		if n := count(t, s, `SELECT COUNT(*) FROM native_devices WHERE user_id=? AND public_key=?`, u.ID, codes[1]); n != 1 {
+			t.Fatalf("round %d: the phone does not have the later code's key", round)
+		}
+	}
+}
+
+// The order of a person's codes does not depend on the clock of the server that issued them.
+func TestPairingCodesKeepTheirOrderAcrossClocks(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	livePairingTokens(t, s, u.ID, "earlier")
+	if _, err := s.db.Exec(`UPDATE device_pairing_tokens SET created_at=? WHERE user_id=?`, time.Now().UTC().Add(30*time.Second), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	livePairingTokens(t, s, u.ID, "later", "last")
+	for _, tc := range []struct {
+		code string
+		want bool
+	}{{"later", true}, {"earlier", false}, {"last", true}} {
+		dev, m := pairingDevice(u.ID, tc.code)
+		if ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+tc.code, dev, m, nil); err != nil || ok != tc.want {
+			t.Fatalf("%s code = %v, %v; want %v", tc.code, ok, err, tc.want)
+		}
+	}
+}
+
+// With clocks apart a later code can expire first. Sweeping it must not let the earlier one in.
+func TestSweptPairingCodeStillRefusesAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	s, u := newStoreWithUser(t, "user")
+	other := createTestUser(t, s)
+	livePairingTokens(t, s, u.ID, "earlier", "later")
+	livePairingTokens(t, s, other.ID, "first", "spent")
+	for _, c := range []struct{ user, code string }{{u.ID, "later"}, {other.ID, "first"}, {other.ID, "spent"}} {
+		dev, m := pairingDevice(c.user, c.code)
+		if ok, err := s.RegisterNativeDeviceWithPairingToken(c.user+c.code, dev, m, nil); err != nil || !ok {
+			t.Fatalf("%s code = %v, %v", c.code, ok, err)
+		}
+	}
+	sweep := func(expire string, left int) {
+		t.Helper()
+		mustExec(t, s, `UPDATE device_pairing_tokens SET expires_at=? WHERE pin_hash=?`, time.Now().UTC().Add(-time.Minute), expire)
+		if err := s.DeleteExpiredDevicePairingTokens(); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, s, `SELECT COUNT(*) FROM device_pairing_tokens`); n != left {
+			t.Fatalf("%d codes left after %s expired, want %d", n, expire, left)
+		}
+	}
+	sweep("spent", 3) // the one before it is spent too: nothing to refuse
+	sweep("first", 2)
+	sweep("later", 2)
+	dev, m := pairingDevice(u.ID, "earlier")
+	if ok, err := s.RegisterNativeDeviceWithPairingToken(u.ID+"earlier", dev, m, nil); err != nil || ok {
+		t.Fatalf("earlier code = %v, %v; want refused", ok, err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM native_devices WHERE user_id=? AND public_key='later'`, u.ID); n != 1 {
+		t.Fatal("the earlier code replaced the phone's key")
+	}
+	mustExec(t, s, `UPDATE device_pairing_tokens SET expires_at=? WHERE pin_hash='earlier'`, time.Now().UTC().Add(-time.Minute))
+	for range 2 { // the earlier code goes first, then the spent one
+		if err := s.DeleteExpiredDevicePairingTokens(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM device_pairing_tokens`); n != 0 {
+		t.Fatalf("%d codes never swept", n)
+	}
+}
+
 func TestProofAccountTokenIsRedeemedOnce(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)

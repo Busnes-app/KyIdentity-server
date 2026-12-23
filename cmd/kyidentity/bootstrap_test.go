@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,6 +260,7 @@ func TestFreshMultiTenantPostgresBootstrapsStaffOrg(t *testing.T) {
 	if err := checkTenancy(multi, s); err != nil {
 		t.Fatalf("checkTenancy: %v", err)
 	}
+	s.SetSealKey(bytes.Repeat([]byte{7}, 32))
 	if err := bootstrapOnStart(s, "admin", "", t.TempDir(), "https://id.example.test", false); err != nil {
 		t.Fatalf("bootstrapOnStart: %v", err)
 	}

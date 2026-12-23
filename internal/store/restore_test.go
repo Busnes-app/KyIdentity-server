@@ -363,8 +363,8 @@ func TestRestoreKeepsQueuedRemovals(t *testing.T) {
 	if err := s.ReconcileProvisioning(); err != nil {
 		t.Fatal(err)
 	}
-	var status string
-	if err := s.db.QueryRow(`SELECT status FROM account_sync_events WHERE id=?`, removal).Scan(&status); err != nil || status != "pending" {
-		t.Fatalf("queued removal after restore: %q %v", status, err)
+	var id, status string
+	if err := s.db.QueryRow(`SELECT id,status FROM account_sync_events WHERE system_id='hr' AND user_id=? AND event_type='user.updated'`, userID).Scan(&id, &status); err != nil || status != "pending" || id == removal {
+		t.Fatalf("queued removal after restore: %q (event %q, before %q) %v", status, id, removal, err)
 	}
 }

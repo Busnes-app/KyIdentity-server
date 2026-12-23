@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +110,55 @@ func TestPlatformEmailAvailable(t *testing.T) {
 	}
 	if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE details_json LIKE '%free@%' OR details_json LIKE ? OR target_id LIKE ?`, "%"+good+"%", "%"+good+"%").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("audit rows naming the address or the sealed value: %d %v", n, err)
+	}
+}
+
+// An address somebody left is answered byte for byte like one in use, before checkout and
+// when an account asks for it, so nobody can tell the two apart.
+func TestLeftAddressReadsLikeOneInUse(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	secret := strings.Repeat("e", 40)
+	if err := ps.db.SetPlatformEventsSecret(secret, ps.srv.cfg.EncryptionKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	org := ps.create("left", "holder-left@example.test")["id"].(string)
+	ps.holderToken(org, ps.activate("holder-left@example.test"))
+	members := "/platform/v1/orgs/" + org + "/members"
+	for _, name := range []string{"stays", "leaves"} {
+		if code, _, raw := ps.call(ps.portal, "POST", members, "add-"+name, `{"email":"`+name+`@example.test","name":"M","mailbox_address":"`+name+`@mail.example.test"}`); code != 201 {
+			t.Fatalf("add %s: %d %s", name, code, raw)
+		}
+	}
+	ps.activate("stays@example.test")
+	left := ps.activate("leaves@example.test")
+	if code, _, raw := ps.call(ps.portal, "DELETE", members+"/"+left.ID, "remove", ""); code != 200 {
+		t.Fatalf("remove: %d %s", code, raw)
+	}
+	answers := func(name string) (out []string) {
+		add := func(code int, _ map[string]any, raw string) { out = append(out, fmt.Sprint(code, " ", raw)) }
+		address := name + "@mail.example.test"
+		add(ps.call(ps.billing, "GET", "/platform/v1/emails/"+sealEmail(t, secret, address)+"/available", "", ""))
+		add(ps.call(ps.billing, "POST", "/platform/v1/orgs", "org-"+name, orgBody("org-"+name, address, 1, "")))
+		add(ps.call(ps.portal, "POST", members, "mailbox-"+name, `{"email":"new@example.test","name":"N","mailbox_address":"`+address+`"}`))
+		add(ps.call(ps.portal, "POST", members, "signin-"+name, `{"email":"`+address+`","name":"N"}`))
+		return out
+	}
+	used, gone := answers("stays"), answers("leaves")
+	if !slices.Equal(used, gone) {
+		t.Errorf("in use %q\nleft   %q", used, gone)
+	}
+	if !strings.Contains(used[0], `"available":false`) || !strings.Contains(strings.Join(used[1:], ""), "409") {
+		t.Errorf("answers %q", used)
+	}
+	raw, err := store.OpenRawForTest(ps.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var n int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE details_json LIKE '%leaves@%' OR EXISTS(SELECT 1 FROM retired_mailbox_addresses r WHERE details_json LIKE '%'||r.hash||'%')`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d audit rows name the address or its hash: %v", n, err)
 	}
 }
 
