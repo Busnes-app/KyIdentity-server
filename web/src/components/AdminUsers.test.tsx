@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { AccountName, UserRowActions, filterUsers } from './AdminUsers';
+import { AccountName, MemberAppsField, UserRowActions, chosenApps, filterUsers } from './AdminUsers';
 import type { User } from '../types';
 
 const admin: User = { id: 'a1', username: 'admin', displayName: 'Administrator', email: 'admin@x.test', role: 'admin' };
@@ -74,5 +74,28 @@ describe('account name', () => {
   });
   it('falls back to the username and stays text for a delegate', () => {
     expect(renderToStaticMarkup(<AccountName u={{ ...member, displayName: '' }} busy={false} />)).toBe('member');
+  });
+});
+
+describe('apps for a new member', () => {
+  const apps = [{ id: 'd', name: 'Drive', everyone: false }, { id: 'n', name: 'Notes', everyone: false }, { id: 'm', name: 'Mail', everyone: true }];
+  const field = (withheld: string[], list = apps) => renderToStaticMarkup(<MemberAppsField apps={list} withheld={withheld} disabled={false} onChange={none} />);
+  const boxes = (html: string) => [...html.matchAll(/<input[^>]*>/g)].map(([tag]) => ({ checked: tag.includes('checked=""'), disabled: tag.includes('disabled=""') }));
+
+  it('starts with every app ticked and sends them all', () => {
+    expect(boxes(field([])).map(b => b.checked)).toEqual([true, true, true]);
+    expect(chosenApps(apps, [])).toEqual(['d', 'n', 'm']);
+  });
+  it('leaves out an app the administrator unticks', () => {
+    expect(boxes(field(['n'])).map(b => b.checked)).toEqual([true, false, true]);
+    expect(chosenApps(apps, ['n'])).toEqual(['d', 'm']);
+  });
+  it('fixes an app that is open to every member', () => {
+    expect(boxes(field(['m']))[2]).toEqual({ checked: true, disabled: true });
+    expect(field([])).toContain('Mail (open to every member)');
+    expect(chosenApps(apps, ['m'])).toContain('m');
+  });
+  it('says so when the organisation has no apps', () => {
+    expect(field([], [])).toContain('No apps are enabled for this organisation yet.');
   });
 });

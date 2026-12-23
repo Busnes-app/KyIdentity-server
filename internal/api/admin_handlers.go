@@ -10,10 +10,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/audit"
+	"github.com/Busnes-app/kyidentity-server/internal/config"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/netguard"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -30,6 +32,8 @@ type AdminHandler struct {
 	issuerURL  string
 	// multiTenant serves mailbox addresses (tenancy design).
 	multiTenant bool
+	// portalClient is the billing portal's client, never a member's app.
+	portalClient string
 }
 
 func NewAdminHandler(s *store.Store, syncEngine *sync.Engine, audit *audit.Logger, mm *MiddlewareManager, issuerURL string) *AdminHandler {
@@ -65,14 +69,18 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body := map[string]any{"users": users}
-	// A customer org's list tells the UI the domains its mailbox addresses may use.
+	// A customer org's list tells the UI the domains its mailbox addresses may use and
+	// the apps a new member gets.
 	if h.multiTenant {
 		ok, err := orgStore(r).MailboxEligible()
 		if err == nil && ok {
 			body["mailboxDomains"], err = h.store.SuiteEmailDomains()
 		}
+		if err == nil && ok {
+			body["memberApps"], err = h.memberApps(r)
+		}
 		if err != nil {
-			log.Printf("user list mailbox domains: %v", err)
+			log.Printf("user list organisation facts: %v", err)
 			writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
 			return
 		}
@@ -81,12 +89,37 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+// memberAppView is one app the create form offers for a new member of a customer org.
+type memberAppView struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Everyone bool   `json:"everyone"`
+}
+
+func (h *AdminHandler) memberApps(r *http.Request) ([]memberAppView, error) {
+	apps, err := orgStore(r).MemberApps(h.portalClient)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]memberAppView, 0, len(apps))
+	for _, a := range apps {
+		out = append(out, memberAppView{a.ID, clientDisplayName(config.HostedBuild, a.Client), a.Everyone})
+	}
+	slices.SortFunc(out, func(a, b memberAppView) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	return out, nil
+}
+
 type CreateUserRequest struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"displayName"`
 	Email       string `json:"email"`
 	Role        string `json:"role"`   // "user", "admin"
 	Status      string `json:"status"` // "active", "disabled"
+	// Apps are the app IDs a customer org's new member may open; absent is every app the
+	// org has enabled (memberApps in the user list).
+	Apps *[]string `json:"apps"`
 }
 
 // CreateUser creates a new user account and dispatches replication event.
@@ -133,7 +166,11 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		"role":    user.Role,
 		"pending": user.Pending,
 	})
-	if err := h.syncEngine.CreateUserAndQueueSyncEvents(orgStore(r), user, created.Row); err != nil {
+	if err := h.syncEngine.CreateUserAndQueueSyncEvents(orgStore(r), user, store.MemberApps{Portal: h.portalClient, Chosen: req.Apps}, created.Row); err != nil {
+		if errors.Is(err, store.ErrMemberApps) {
+			writeAPIError(w, http.StatusConflict, "apps_changed", "The apps of this organisation have changed. Check the list and try again.")
+			return
+		}
 		if errors.Is(err, store.ErrUserConflict) || errors.Is(err, store.ErrEmailInUse) {
 			message := "Username or email already exists"
 			if h.multiTenant {

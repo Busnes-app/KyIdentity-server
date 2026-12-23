@@ -7,7 +7,7 @@
  * server never sent.
  */
 import { isRecord } from './api';
-import type { AccountLink, AppRole, AppRolePrincipal, MailSettings, Offboarding, SCIMConnector, SCIMToken, Access, Delegations, AccessRequest, Alert, AlertSettings, AttestationSettings, SessionLimits, RateLimitNetworks, OwnAccessRequests, AccessExplanation, ProxyApp, SuiteGroupSettings, WorkstationApp, WorkstationApps, DeviceCodeView } from './types';
+import type { AccountLink, MemberApp, AppRole, AppRolePrincipal, MailSettings, Offboarding, SCIMConnector, SCIMToken, Access, Delegations, AccessRequest, Alert, AlertSettings, AttestationSettings, SessionLimits, RateLimitNetworks, OwnAccessRequests, AccessExplanation, ProxyApp, SuiteGroupSettings, WorkstationApp, WorkstationApps, DeviceCodeView } from './types';
 import type {
   AppRecord, AppAccessPage, AppAccessGroup, AppAuthenticationPolicy, EnrollmentStatus, EnrollmentPolicy, EnrollmentPreview,
   DirectoryGroup,
@@ -148,10 +148,18 @@ export function parseUsers(value: unknown): User[] {
   return list(o.users, parseUser);
 }
 
-/** The users list; a hosted customer org's also names the domains its mailbox addresses may use. */
-export function parseUserDirectory(value: unknown): { users: User[]; mailboxDomains?: string[] } {
+/** The users list; a hosted customer org's also names the domains its mailbox addresses may use
+ *  (mailboxDomains) and the apps a new member may open (memberApps). */
+export function parseUserDirectory(value: unknown): { users: User[]; mailboxDomains?: string[]; memberApps?: MemberApp[] } {
   const o = obj(value, 'a users response');
-  return { users: list(o.users, parseUser), mailboxDomains: o.mailboxDomains === undefined ? undefined : strArray(o.mailboxDomains) };
+  return {
+    users: list(o.users, parseUser),
+    mailboxDomains: o.mailboxDomains === undefined ? undefined : strArray(o.mailboxDomains),
+    memberApps: o.memberApps === undefined ? undefined : list(o.memberApps, (v) => {
+      const a = obj(v, 'an app');
+      return { id: str(a, 'id'), name: optStr(a, 'name') ?? '', everyone: bool(a, 'everyone') };
+    }),
+  };
 }
 
 /** /api/auth/me returns the user either bare or wrapped. */
