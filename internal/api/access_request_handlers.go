@@ -162,7 +162,7 @@ func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequ
 		return
 	}
 	u, err := org.GetUserByID(req.UserID)
-	if err != nil || u == nil || u.Email == "" {
+	if err != nil || u == nil || u.Email == "" || u.EmailUnsettled {
 		return
 	}
 	verdict := "denied"

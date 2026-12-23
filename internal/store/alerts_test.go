@@ -642,6 +642,9 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	s.SetIPHasher(sharedHasher)
 	// Today's store code reads users.mailbox_address (version 12) and writes admin_since
 	// (version 23); the upgrade keeps them.
+	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN mailbox_address TEXT`); err != nil {
 		t.Fatal(err)
 	}

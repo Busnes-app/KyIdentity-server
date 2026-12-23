@@ -334,10 +334,11 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 	if _, err := s.db.Exec(userAuthorityTableSQL); err != nil {
 		t.Fatal(err)
 	}
-	// Address checks read retired_mailbox_addresses (version 63).
+	// Address checks read retired_mailbox_addresses (version 63), and users have email_unsettled (66).
 	if err := s.inTx(migrateRetiredAddresses); err != nil {
 		t.Fatal(err)
 	}
+	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`)
 	u := createTestUser(t, s)
 	if _, err := s.db.Exec(`UPDATE users SET email='Mixed+Tag@Example.TEST' WHERE id=?`, u.ID); err != nil {
 		t.Fatal(err)

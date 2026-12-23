@@ -242,6 +242,10 @@ again need a new address each time, or should be kept and reset instead.
   than one address before (`mail_address_several`). Settle it by hand: look up their address in
   KyPost, set `users.mailbox_address` of that account to it in KyIdentity's database, and run
   **Resync directory** for KyPost.
+- **KyPost was set up again without its old mailboxes.** KyIdentity still keeps the addresses of
+  everybody the old one knew, because it can't tell. Stop KyIdentity, delete the rows of
+  `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no
+  record.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
   without recording their addresses.
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those

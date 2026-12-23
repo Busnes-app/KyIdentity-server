@@ -103,9 +103,9 @@ func accountTokenRecipientMatches(recipient, primary string) bool {
 func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent, accept func(string) bool, verifiedReset bool) (string, string, error) {
 	// An owned account the upstream marks inactive, or a local override holds down, gets
 	// no activation link: redeeming it could only produce a disabled account.
-	eligible := `SELECT email FROM users WHERE org_id=? AND id=? AND pending AND NOT hosted_passkey AND NOT hosted_guided AND (source_connector_id IS NULL OR (source_active AND NOT locally_disabled)) AND ` + orgActiveSQL("users")
+	eligible := `SELECT email,email_unsettled FROM users WHERE org_id=? AND id=? AND pending AND NOT hosted_passkey AND NOT hosted_guided AND (source_connector_id IS NULL OR (source_active AND NOT locally_disabled)) AND ` + orgActiveSQL("users")
 	if kind == "reset" {
-		eligible = `SELECT email FROM users WHERE org_id=? AND id=? AND status='active' AND NOT pending AND NOT hosted_passkey AND NOT hosted_guided AND ` + orgActiveSQL("users")
+		eligible = `SELECT email,email_unsettled FROM users WHERE org_id=? AND id=? AND status='active' AND NOT pending AND NOT hosted_passkey AND NOT hosted_guided AND ` + orgActiveSQL("users")
 	}
 	if verifiedReset {
 		eligible += ` AND email_verified_at IS NOT NULL`
@@ -115,8 +115,9 @@ func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Dur
 		return "", "", err
 	}
 	var email string
+	var unsettled bool
 	err = o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
-		err := tx.QueryRow(eligible, o.org, userID).Scan(&email)
+		err := tx.QueryRow(eligible, o.org, userID).Scan(&email, &unsettled)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -124,6 +125,9 @@ func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Dur
 			return err
 		}
 		if delivery == "email" {
+			if unsettled {
+				return ErrEmailUnsettled
+			}
 			email, err = canonicalAccountRecipient(email)
 			if err != nil {
 				return ErrAddressChanged

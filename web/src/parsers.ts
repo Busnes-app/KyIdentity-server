@@ -131,6 +131,7 @@ export function parseUser(value: unknown): User {
     status: oneOf(o, 'status', ['active', 'disabled'] as const),
     pending: o.pending === true,
     emailVerifiedAt: optStr(o, 'emailVerifiedAt'),
+    emailUnsettled: o.emailUnsettled === true,
     sourceConnectorId: optStr(o, 'sourceConnectorId'),
     externalId: optStr(o, 'externalId'),
     locallyDisabled: o.locallyDisabled === true,

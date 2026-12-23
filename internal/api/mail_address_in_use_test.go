@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kyidentity-server/internal/mail"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -264,7 +265,7 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 				for _, what := range []string{"disabled", "the same again"} {
 					code, body := send("false")
 					u, err := db.DefaultOrg().GetUserByID(id)
-					if err != nil || code != http.StatusOK || u.Status != "disabled" || u.SourceActive || u.Username != tc.wantUser || u.Email != tc.wantEmail {
+					if err != nil || code != http.StatusOK || u.Status != "disabled" || u.SourceActive || u.Username != tc.wantUser || u.Email != tc.wantEmail || u.EmailUnsettled != strings.Contains(tc.wantKept, "email") {
 						t.Fatalf("%s: %d %s, stored %+v %v", what, code, body, u, err)
 					}
 					if answer := scimUser(t, []byte(body)); answer["userName"] != tc.wantUser || answer["active"] != false || !strings.Contains(body, tc.wantEmail) || (tc.wantEmail != tc.email && strings.Contains(body, tc.email)) {
@@ -389,4 +390,123 @@ func TestMailConfirmationCountsOnlyWithMail(t *testing.T) {
 	noted(0)
 	edit(upstream, `{"email":"moved@new.test","mailAddressConfirmed":true}`, http.StatusOK, "moved@new.test")
 	noted(1)
+}
+
+// An upstream that names another email says that the one kept for Mail may be somebody else's
+// by now. The account can be used again, but nothing that opens it goes there until the
+// upstream or an administrator settles the email.
+func TestKeptEmailGetsNoLinks(t *testing.T) {
+	t.Parallel()
+	settled := map[string]func(srv *Server, token, id, cookie string) int{
+		"by the upstream": func(srv *Server, token, id, cookie string) int {
+			return scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"emails","value":[{"value":"old@old.test","primary":true}]}]}`).Code
+		},
+		"by the upstream's path": func(srv *Server, token, id, cookie string) int {
+			return scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"emails[type eq \"work\"].value","value":"old@old.test"}]}`).Code
+		},
+		"by the upstream's whole account": func(srv *Server, token, id, cookie string) int {
+			return scimCall(t, srv, token, "PUT", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"upstream","externalId":"ext-1","active":true,"emails":[{"value":"old@old.test","primary":true}]}`).Code
+		},
+		"by an administrator": func(srv *Server, token, id, cookie string) int {
+			return adminRequest(t, srv, "PUT", "/api/admin/users/"+id, cookie, `{"email":"old@old.test","mailAddressConfirmed":true}`).Code
+		},
+	}
+	for name, states := range map[string][]string{"disabled, then enabled": {"false", "true"}, "refused while enabled": {"true"}} {
+		for how, settle := range settled {
+			t.Run(name+", settled "+how, func(t *testing.T) {
+				t.Parallel()
+				srv, db, _, _, _, cleanup := setupTestServer(t)
+				defer cleanup()
+				cookie := newSession(t, db, newOrgUser(t, db, db.DefaultOrg().ID(), "admin"), time.Now().UTC().Add(time.Hour))
+				_, token := connectorWithToken(t, srv, db, cookie, "write")
+				account := func(email, active string) string {
+					return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"upstream","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+				}
+				made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("old@old.test", "true"))
+				if made.Code != http.StatusCreated {
+					t.Fatalf("create: %d %s", made.Code, made.Body)
+				}
+				id := scimUser(t, made.Body.Bytes())["id"].(string)
+				execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','kypost','https://mail.test/cb','x','active')`)
+				execRaw(t, srv, `UPDATE app_registry SET access_mode='all_active_users' WHERE system_id='mail'`)
+				execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP WHERE id='`+id+`'`)
+				if err := db.ReconcileProvisioning(); err != nil {
+					t.Fatal(err)
+				}
+				if err := mail.Save(db, srv.cfg.EncryptionKey, &mail.Settings{Host: "127.0.0.1", Port: 1, From: "id@example.test", Security: "starttls"}); err != nil {
+					t.Fatal(err)
+				}
+				o := db.DefaultOrg()
+				mailed, _, err := o.IssueAccountTokenToEmail(id, "reset", time.Hour, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				live := func() bool {
+					ok, err := db.AccountTokenLive(mailed, "reset")
+					if err != nil {
+						t.Fatal(err)
+					}
+					return ok
+				}
+				requested := func(outcome string) int {
+					rows, _, err := o.ListAuditEvents(200, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					n := 0
+					for _, e := range rows {
+						if e.Action == "auth.password_reset_requested" && e.Outcome == outcome {
+							n++
+						}
+					}
+					return n
+				}
+				forgot := func() {
+					t.Helper()
+					if rec := anonPost(t, srv, "/api/auth/password/forgot", map[string]string{"identifier": "old@old.test"}); rec.Code != http.StatusOK {
+						t.Fatalf("forgot: %d", rec.Code)
+					}
+					srv.onboarding.background.Wait()
+				}
+				forgot()
+				if requested("success") != 1 {
+					t.Fatal("no reset was issued before the change")
+				}
+				if mailed, _, err = o.IssueAccountTokenToEmail(id, "reset", time.Hour, nil); err != nil || !live() {
+					t.Fatalf("no live link before the change: %v", err)
+				}
+				for _, active := range states {
+					scimCall(t, srv, token, "PUT", "/scim/v2/Users/"+id, account("new@new.test", active))
+				}
+				// Switched on without naming an email, it stays unsettled.
+				scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":true}]}`)
+				u, err := o.GetUserByID(id)
+				if err != nil || u.Status != "active" || u.Email != "old@old.test" || u.EmailVerifiedAt != nil || !u.EmailUnsettled {
+					t.Fatalf("stored %+v %v", u, err)
+				}
+				if live() {
+					t.Fatal("the link mailed before still works")
+				}
+				forgot()
+				if requested("success") != 1 || requested("denied") != 1 {
+					t.Fatal("a reset went to the address kept")
+				}
+				if res := adminRequest(t, srv, "POST", "/api/admin/users/"+id+"/reset-link", cookie, `{"send":true}`); res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), `"email_unsettled"`) {
+					t.Fatalf("mailed by an administrator: %d %s", res.Code, res.Body)
+				}
+				if res := adminRequest(t, srv, "POST", "/api/admin/users/"+id+"/reset-link", cookie, `{}`); res.Code != http.StatusOK {
+					t.Fatalf("handed over by an administrator: %d %s", res.Code, res.Body)
+				}
+				if code := settle(srv, token, id, cookie); code != http.StatusOK {
+					t.Fatalf("settle: %d", code)
+				}
+				if u, err = o.GetUserByID(id); err != nil || u.EmailUnsettled || u.EmailVerifiedAt != nil {
+					t.Fatalf("settled: %+v %v", u, err)
+				}
+				if _, _, err := o.IssueAccountTokenToEmail(id, "reset", time.Hour, nil); err != nil {
+					t.Fatalf("mailed once settled: %v", err)
+				}
+			})
+		}
+	}
 }

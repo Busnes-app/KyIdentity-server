@@ -25,16 +25,69 @@ var (
 	// ErrMailAddressSeveral refuses it when the account left more than one address: which of
 	// them Mail has is not recorded here.
 	ErrMailAddressSeveral = errors.New("the account had several addresses before")
+	// ErrEmailUnsettled refuses mailing a link to an address the account may have left.
+	ErrEmailUnsettled = errors.New("the account's email is not settled")
 	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's email when
 	// Mail has no record of the account: the email then stays the upstream's.
 	ErrMailDoesNotUseEmail = errors.New("the email is the upstream directory's and Mail does not use it")
 )
 
+// mail_users keeps who Mail was told of once the connector that says so is deleted or no
+// longer belongs to Mail: the mailboxes stay, and a connector paired later knows nobody at
+// first. Triggers write it, so every path does, an older replica included. A row goes with its
+// account.
+const (
+	mailUsersTableSQL = `CREATE TABLE IF NOT EXISTS mail_users (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+`
+	mailUsersOfSQL = `INSERT INTO mail_users(user_id) SELECT u.id FROM sync_resource_state st JOIN users u ON u.org_id=st.org_id AND u.id=st.resource_id
+ WHERE st.kind='user' AND st.system_id=`
+	mailSystemSQL = `OLD.system_type='kypost' OR EXISTS(SELECT 1 FROM app_registry a WHERE a.system_id=OLD.id AND a.client_id='kypost')`
+	mailAppSQL    = `OLD.client_id='kypost' AND OLD.system_id IS NOT NULL`
+)
+
+// Schema version 66 also adds users.email_unsettled (User.EmailUnsettled).
+func migrateMailUsers(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('users') WHERE name='email_unsettled'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(mailUsersTableSQL + `CREATE TRIGGER IF NOT EXISTS mail_users_system BEFORE DELETE ON paired_systems FOR EACH ROW WHEN ` + mailSystemSQL + `
+ BEGIN ` + mailUsersOfSQL + `OLD.id ON CONFLICT DO NOTHING; END;
+CREATE TRIGGER IF NOT EXISTS mail_users_app AFTER UPDATE OF client_id, system_id ON app_registry FOR EACH ROW
+ WHEN ` + mailAppSQL + ` AND (NEW.client_id IS NOT OLD.client_id OR NEW.system_id IS NOT OLD.system_id)
+ BEGIN ` + mailUsersOfSQL + `OLD.system_id ON CONFLICT DO NOTHING; END;`)
+	return err
+}
+
+func migrateMailUsersPostgres(tx *sql.Tx) error {
+	// Wait briefly for each lock: sign-ins queue behind a waiting migration. applyMigration retries.
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(mailUsersTableSQL + `ALTER TABLE users ADD COLUMN IF NOT EXISTS email_unsettled BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE OR REPLACE FUNCTION mail_users_system() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF ` + mailSystemSQL + ` THEN ` + mailUsersOfSQL + `OLD.id ON CONFLICT DO NOTHING; END IF;
+ RETURN OLD; END $$;
+CREATE TRIGGER mail_users_system BEFORE DELETE ON paired_systems FOR EACH ROW EXECUTE FUNCTION mail_users_system();
+CREATE OR REPLACE FUNCTION mail_users_app() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF ` + mailAppSQL + ` AND (NEW.client_id IS DISTINCT FROM OLD.client_id OR NEW.system_id IS DISTINCT FROM OLD.system_id) THEN
+  ` + mailUsersOfSQL + `OLD.system_id ON CONFLICT DO NOTHING; END IF;
+ RETURN NULL; END $$;
+CREATE TRIGGER mail_users_app AFTER UPDATE OF client_id, system_id ON app_registry FOR EACH ROW EXECUTE FUNCTION mail_users_app();`)
+	return err
+}
+
 // mailHasUserTx reports whether Mail was ever told of the account: the connector keeps its
-// record when the account loses the app or is disabled, as Mail keeps the mailbox.
+// record when the account loses the app or is disabled, as Mail keeps the mailbox, and
+// mail_users keeps it when the connector goes.
 func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_resource_state st JOIN paired_systems p ON p.id=st.system_id
- WHERE st.org_id=? AND st.resource_id=? AND st.kind='user' AND (p.system_type='kypost' OR EXISTS(SELECT 1 FROM app_registry a WHERE a.system_id=p.id AND a.client_id='kypost')))`, org, userID).Scan(&has)
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mail_users WHERE user_id=?) OR EXISTS(SELECT 1 FROM sync_resource_state st JOIN paired_systems p ON p.id=st.system_id
+ WHERE st.org_id=? AND st.resource_id=? AND st.kind='user' AND (p.system_type='kypost' OR EXISTS(SELECT 1 FROM app_registry a WHERE a.system_id=p.id AND a.client_id='kypost')))`, userID, org, userID).Scan(&has)
 	return has, err
 }
 
@@ -82,7 +135,8 @@ func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack
 // Taking the account's access away is never held up: the email then stays as it is, or the
 // person would be locked out of Mail once the account is enabled again. An upstream sends the
 // whole account each time, so its update of a disabled one is not refused either, whether it
-// repeats that or enables the account again.
+// repeats that or enables the account again. An email left out this way leaves the one kept
+// unsettled (User.EmailUnsettled).
 func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *User) error {
 	if org != DefaultOrgID || mailCase(current.Email) == mailCase(next.Email) {
 		return nil
@@ -99,7 +153,7 @@ func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *
 	case !has || current.Email == "":
 		return nil
 	case current.Status == "active" && next.Status == "disabled", upstream && current.Status == "disabled":
-		next.Email = current.Email
+		next.Email, next.EmailUnsettled = current.Email, true
 		return addAuditDetail(audit, "emailKept")
 	}
 	return ErrMailAddressInUse

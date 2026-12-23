@@ -398,6 +398,9 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 				was, audit string
 			}{{keep.email, &u.Email, current.Email, "emailKept"}, {keep.username, &u.Username, current.Username, "usernameKept"}, {keep.displayName, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
 				if f.keep && *f.value != f.was {
+					if f.audit == "emailKept" && mailCase(*f.value) != mailCase(f.was) {
+						u.EmailUnsettled = true
+					}
 					*f.value = f.was
 					if err := addAuditDetail(audit, f.audit); err != nil {
 						return err
@@ -412,7 +415,35 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 			break
 		}
 	}
+	if errors.Is(err, ErrMailAddressInUse) {
+		if err := s.unsettleUpstreamEmail(connectorID, id, audit); err != nil {
+			return nil, err
+		}
+	}
 	return stored, err
+}
+
+// unsettleUpstreamEmail records that the upstream has another email for the account than the
+// one kept here, once: an upstream repeats a refused update.
+func (s *Store) unsettleUpstreamEmail(connectorID, id string, refused *AuditEvent) error {
+	var audit *AuditEvent
+	if refused != nil {
+		event := *refused
+		event.ID, event.DetailsJSON = uuid.NewString(), `{"emailUnsettled":true}`
+		audit = &event
+	}
+	settled := errors.New("already recorded")
+	_, err := s.updateUpstreamUser(connectorID, id, audit, func(u *User) error {
+		if u.EmailUnsettled {
+			return settled
+		}
+		u.EmailUnsettled = true
+		return nil
+	})
+	if errors.Is(err, settled) {
+		return nil
+	}
+	return err
 }
 
 func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {

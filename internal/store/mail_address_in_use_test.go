@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -261,4 +262,142 @@ func TestHostedSignInEmailIsFree(t *testing.T) {
 	if _, err := org.EditUser(u.ID, nil, func(u *User) (bool, error) { u.Email = "private@elsewhere.test"; return false, nil }); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Mail keeps its mailboxes when its connector here is deleted or no longer belongs to it, and
+// one paired later knows nobody at first. The address stays all the same, until the account goes.
+func TestMailAddressStaysWithoutTheConnector(t *testing.T) {
+	t.Parallel()
+	deleted := func(t *testing.T, s *Store) {
+		if ok, err := s.DeletePairedSystem("mail", nil); err != nil || !ok {
+			t.Fatalf("delete the connector: %v %v", ok, err)
+		}
+	}
+	linked := func(t *testing.T, s *Store, client string) {
+		seedLogoutClient(t, s, client, "https://app.example/bc")
+		tenancyExec(t, s, `DELETE FROM app_registry WHERE system_id='mail'`, `UPDATE app_registry SET system_id='mail' WHERE client_id='`+client+`'`)
+	}
+	for name, c := range map[string]struct {
+		systemType string
+		end        func(t *testing.T, s *Store)
+		stays      bool
+	}{
+		"connector deleted": {"kypost", deleted, true},
+		"general connector deleted": {"suite_webhook", func(t *testing.T, s *Store) {
+			linked(t, s, "kypost")
+			deleted(t, s)
+		}, true},
+		"unlinked": {"suite_webhook", func(t *testing.T, s *Store) {
+			linked(t, s, "kypost")
+			var id string
+			var revision int
+			if err := s.db.QueryRow(`SELECT id,revision FROM app_registry WHERE client_id='kypost'`).Scan(&id, &revision); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.UnlinkAppRecord(id, "system", revision, nil); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"client deleted": {"suite_webhook", func(t *testing.T, s *Store) {
+			linked(t, s, "kypost")
+			tenancyExec(t, s, `DELETE FROM oauth_clients WHERE id='kypost'`)
+		}, true},
+		"another app's connector deleted": {"suite_webhook", func(t *testing.T, s *Store) {
+			linked(t, s, "kydrive")
+			deleted(t, s)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, org, u := mailboxFixture(t, "example.com")
+			unknown := testOrgUser(t, org, "user")
+			for id, address := range map[string]string{u.ID: "first@example.com", unknown.ID: "other@example.com"} {
+				if _, _, err := org.SetMailboxAddress(id, address, true, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			giveMail(t, s, u, c.systemType)
+			c.end(t, s)
+			_, _, err := org.SetMailboxAddress(u.ID, "second@example.com", true, moveAudit(u))
+			if errors.Is(err, ErrMailAddressInUse) != c.stays || !c.stays && err != nil {
+				t.Fatalf("change: %v, want refused %v", err, c.stays)
+			}
+			if _, _, err := org.SetMailboxAddress(unknown.ID, "free@example.com", true, moveAudit(unknown)); err != nil {
+				t.Fatalf("somebody Mail does not know: %v", err)
+			}
+			if err := org.DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM mail_users`); n != 0 {
+				t.Fatalf("%d entries after the account was deleted", n)
+			}
+		})
+	}
+	t.Run("single-tenant", func(t *testing.T) {
+		t.Parallel()
+		s, cleanup := setupTestStore(t)
+		defer cleanup()
+		u := createTestUser(t, s)
+		giveMail(t, s, u, "kypost")
+		deleted(t, s)
+		edit := func(confirmed bool) error {
+			_, err := s.DefaultOrg().EditUser(u.ID, nil, func(u *User) (bool, error) {
+				u.Email, u.MailAddressConfirmed = "new@new.test", confirmed
+				return false, nil
+			})
+			return err
+		}
+		if err := edit(false); !errors.Is(err, ErrMailAddressInUse) {
+			t.Fatalf("change: %v", err)
+		}
+		if err := edit(true); err != nil {
+			t.Fatalf("confirmed: %v", err)
+		}
+	})
+}
+
+// Whatever keeps an email that somebody else may have by now also takes its proof away.
+func TestKeptEmailIsUnsettled(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	o, u := s.DefaultOrg(), createTestUser(t, s)
+	giveMail(t, s, u, "kypost")
+	tenancyExec(t, s, `UPDATE users SET email_verified_at=CURRENT_TIMESTAMP`)
+	edit := func(what, detail string, unsettled, verified bool, change func(u *User)) {
+		t.Helper()
+		audit := moveAudit(u)
+		got, err := o.EditUser(u.ID, audit, func(u *User) (bool, error) { change(u); return false, nil })
+		if err != nil || got.EmailUnsettled != unsettled || (got.EmailVerifiedAt != nil) != verified || audit.DetailsJSON != detail {
+			t.Fatalf("%s: %+v %v, audit %s", what, got, err, audit.DetailsJSON)
+		}
+	}
+	name := func(u *User) { u.DisplayName += "x" }
+	edit("disabled, same email", "", false, true, func(u *User) { u.Status = "disabled" })
+	edit("enabled", "", false, true, func(u *User) { u.Status = "active" })
+	edit("disabled, another email", `{"emailKept":true}`, true, false, func(u *User) { u.Status, u.Email = "disabled", "gone@new.test" })
+	edit("enabled again", "", true, false, func(u *User) { u.Status = "active" })
+	edit("disabled, another email again", `{"emailKept":true}`, true, false, func(u *User) { u.Status, u.Email = "disabled", "gone@new.test" })
+	manual, err := func() (string, error) {
+		if _, err := o.EditUser(u.ID, nil, func(u *User) (bool, error) { u.Status = "active"; return false, nil }); err != nil {
+			return "", err
+		}
+		return o.IssueAccountToken(u.ID, "reset", "manual", time.Hour, nil)
+	}()
+	if err != nil {
+		t.Fatalf("a link to hand over: %v", err)
+	}
+	if _, _, err := o.IssueAccountTokenToEmail(u.ID, "reset", time.Hour, nil); !errors.Is(err, ErrEmailUnsettled) {
+		t.Fatalf("mailed link: %v", err)
+	}
+	edit("another name", "", true, false, name)
+	if live, err := s.AccountTokenLive(manual, "reset"); err != nil || !live {
+		t.Fatalf("the link handed over ended with another edit: %v", err)
+	}
+	edit("confirmed", `{"emailSettled":true}`, false, false, func(u *User) { u.MailAddressConfirmed = true })
+	if _, _, err := o.IssueAccountTokenToEmail(u.ID, "reset", time.Hour, nil); err != nil {
+		t.Fatalf("mailed link, confirmed: %v", err)
+	}
+	edit("disabled, another email, a third time", `{"emailKept":true}`, true, false, func(u *User) { u.Status, u.Email = "disabled", "gone@new.test" })
+	edit("the right one, confirmed", `{"emailSettled":true,"mailAddressConfirmed":true}`, false, false, func(u *User) { u.Email, u.MailAddressConfirmed = "right@new.test", true })
 }

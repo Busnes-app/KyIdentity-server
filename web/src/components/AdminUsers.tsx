@@ -210,7 +210,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const openEditModal = (u: User) => {
     setSelectedUser(u);
     // The page can't change an upstream email otherwise; SCIM is refused with the same reason.
-    setMailOffered(Boolean(u.sourceConnectorId) && !mailboxDomains);
+    setMailOffered(Boolean(u.sourceConnectorId) && !mailboxDomains || Boolean(u.emailUnsettled));
     setMailConfirmed(false);
     setUsername(u.username);
     setDisplayName(u.displayName || u.username);
@@ -616,7 +616,9 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               />
               {mailOffered && <label>
                 <input type="checkbox" checked={mailConfirmed} onChange={(e) => setMailConfirmed(e.target.checked)} />
-                <span>Change the email of somebody who uses Mail: Mail doesn't host this mailbox, or it already has the new address.</span>
+                <span>{selectedUser.emailUnsettled
+                  ? 'Another email was given for this person, and this one was kept for Mail. No links are mailed to it until you tick this: the email above is theirs.'
+                  : "Change the email of somebody who uses Mail: Mail doesn't host this mailbox, or it already has the new address."}</span>
               </label>}
             </div>
 

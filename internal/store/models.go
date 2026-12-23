@@ -48,8 +48,12 @@ type User struct {
 	// MailboxAddress is a hosted member's mailbox (multi-tenant only), separate from the
 	// sign-in Email. Only SetMailboxAddress writes it.
 	MailboxAddress string `json:"mailboxAddress,omitempty"`
+	// EmailUnsettled: an upstream or an administrator named another email and Email was kept.
+	// Whoever has that address by now may be somebody else, so it is unverified and gets no
+	// link until the upstream names it again, or an administrator confirms it or another one.
+	EmailUnsettled bool `json:"emailUnsettled,omitempty"`
 	// MailAddressConfirmed is set by an administrator's edit to change Email although Mail has
-	// the account (checkMailEmailTx). Never stored.
+	// the account (checkMailEmailTx), or to say that an unsettled Email is right. Never stored.
 	MailAddressConfirmed bool `json:"-"`
 	// orgID is set only by the store, so Org cannot name an org a caller chose.
 	orgID string

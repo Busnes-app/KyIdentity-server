@@ -92,6 +92,14 @@ change is refused until an administrator makes the same change under Users › *
 This never holds up disabling the account: a new email in the same change is left out, and
 the account keeps the one Mail has. The same goes for an upstream's change that enables the
 account again.
+
+**An email kept this way is unsettled.** The other email says that the old address may be
+somebody else's by now. So it counts as unverified, links mailed to it before stop working, and
+no reset or activation link goes there, also when only the upstream's change was refused. The
+person can still sign in. It is settled when the upstream names the kept address again, or when
+an administrator ticks the box under the email in *Edit user* and saves it, or the right one.
+Until then an administrator can hand a link over personally. After that, "forgot password" works
+again once the person has used a link mailed to the address.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
 Recipient canonicalization preserves local-part bytes and normalizes the domain.
 Domain case-only edits, including external plus addresses, retain verification and links.

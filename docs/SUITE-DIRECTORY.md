@@ -426,7 +426,8 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   It is never cleared while the account exists.
 - **It stays while Mail has the member.** KyPost can't move a mailbox to another address yet:
   after a change the member gets no mail and can't open Mail. So once KyPost's connector has a
-  record of the member, also a disabled one or one who lost the app, KyIdentity answers a change
+  record of the member, also a disabled one or one who lost the app, and also after that connector
+  was deleted (kept until the account is deleted), KyIdentity answers a change
   with `409 mail_address_in_use`. Setting the first address and correcting one before that
   works. If the address was changed earlier, the answer is `409 mail_address_moved`, and staff
   can put back the address Mail has with `"putBack": true` (audited with the change). It must be
@@ -445,6 +446,10 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   (`emailKept`, `usernameKept`, `displayNameKept`). An upstream may repeat that,
   and its update that enables the account again is treated the same way. The next one that only
   changes the email gets the `409`.
+  Whenever another email was named and the present one stays, also after the `409`, the account
+  is `emailUnsettled`: `email_verified` turns false, mailed links end, and none is mailed until
+  the upstream names the present email again or an administrator confirms one
+  (`409 email_unsettled`, audited `emailSettled`).
   An administrator's confirmation changes an email that an upstream owns only if KyPost has the
   account (else `source_owned`), and the audit entry mentions it only then.
   The sign-in email of a hosted member is not their mailbox and stays free.
