@@ -696,9 +696,15 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	if err != nil || len(apps) != 1 {
 		t.Fatalf("app records: %v", err)
 	}
+	// Today's access check reads app_session_links and had_logout_receiver (version 61): lend
+	// them for this call.
+	mustExec(t, s51, `ALTER TABLE oauth_clients ADD COLUMN had_logout_receiver BOOLEAN NOT NULL DEFAULT FALSE`)
+	mustExec(t, s51, `CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`)
 	if err := s51.SetAppPolicy(apps[0].ID, "all_active_users", true, apps[0].Revision, nil); err != nil {
 		t.Fatal(err)
 	}
+	mustExec(t, s51, `DROP TABLE app_session_links`)
+	mustExec(t, s51, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`)
 	for i := range 60 {
 		sid := fmt.Sprintf("seed-sess-%d", i)
 		method := "totp"

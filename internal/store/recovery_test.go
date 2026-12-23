@@ -181,7 +181,9 @@ func TestEndingRecoveryDropsUnsentMessages(t *testing.T) {
 			}
 			return putOpaqueRecordTx(tx, DefaultOrgID, u.ID, 1, next, []byte("record"), time.Now().UTC())
 		},
-		"revoked access": func(tx *sql.Tx, u *User) error { return revokeUserAccessTx(tx, u.ID, time.Now().UTC()) },
+		"revoked access": func(tx *sql.Tx, u *User) error {
+			return revokeUserAccessTx(tx, u.ID, logoutAdminRevoke, time.Now().UTC())
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, cleanup := setupTestStore(t)

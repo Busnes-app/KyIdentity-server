@@ -518,7 +518,7 @@ func (s *Store) RedeemRecoveryTicket(raw string, version int, next int64, record
 		if err := putOpaqueRecordTx(tx, org, user, version, next, record, now); err != nil {
 			return err
 		}
-		if err := revokeUserAccessTx(tx, user, now); err != nil {
+		if err := revokeUserAccessTx(tx, user, logoutPasswordReset, now); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM login_failures WHERE user_id=?`, user); err != nil {
