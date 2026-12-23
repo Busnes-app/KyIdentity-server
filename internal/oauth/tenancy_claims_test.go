@@ -263,6 +263,13 @@ func TestExportOnlyTokensCarryTheClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only a route that asks for it gets the token, and is told what it is.
+	if _, _, _, _, ok := e.KeyringAccessToken(resp.AccessToken); ok {
+		t.Error("an export-only token passed as an ordinary one")
+	}
+	if sub, _, _, _, exportOnly, ok := e.ReadingAccessToken(resp.AccessToken); !ok || !exportOnly || sub != user.ID {
+		t.Errorf("reading with an export-only token: %q %v %v", sub, exportOnly, ok)
+	}
 	raw, _ := json.Marshal(info)
 	for name, text := range map[string]string{"code_access": goldenJWT(t, resp.AccessToken), "code_id": goldenJWT(t, resp.IDToken), "userinfo": string(raw) + "\n"} {
 		if n := len(exportClaim.FindAllString(text, -1)); n != 1 {
