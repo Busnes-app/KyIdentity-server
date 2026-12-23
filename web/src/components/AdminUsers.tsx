@@ -1,12 +1,12 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Access, SessionInventory, User } from '../types';
 import { DelegationEditor } from './DelegationEditor';
-import { apiJson, apiRequest, errorMessage } from '../api';
+import { ApiError, apiJson, apiRequest, errorMessage } from '../api';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { Modal } from './Modal';
 import { describeInstant, instantFromLocal, localInputValue, localZone } from '../instant';
 import { parseAccountLink, parseMailSettings, parseSessionInventory, parseUserDirectory, parseUsers } from '../parsers';
-import type { AccountLink } from '../types';
+import type { AccountLink, MemberApp } from '../types';
 import { SessionList } from './SessionList';
 import { OffboardingView } from './OffboardingView';
 import { PageHead } from './PageHead';
@@ -24,6 +24,27 @@ export function filterUsers(users: readonly User[], { query, role, status }: Use
     (role === 'all' || u.role === role) &&
     (status === 'all' || (u.pending ? 'pending' : u.status === 'active' ? 'active' : 'disabled') === status));
 }
+
+/** What the create request sends: every offered app the administrator left ticked. */
+export const chosenApps = (apps: readonly MemberApp[], withheld: readonly string[]): string[] =>
+  apps.filter(a => a.everyone || !withheld.includes(a.id)).map(a => a.id);
+
+/** The apps a new member of a hosted organisation can open, all ticked to begin with. */
+export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: readonly string[]; unavailable: boolean; disabled: boolean; onChange: (withheld: string[]) => void }> = ({ apps, withheld, unavailable, disabled, onChange }) => (
+  <fieldset className="form-group">
+    <legend className="form-label">Apps</legend>
+    {unavailable && <p className="text-muted">The new member gets no apps automatically, because this server’s billing portal client is not set up. Assign apps with Manage access under App connections.</p>}
+    {!unavailable && apps.length === 0 && <p className="text-muted">No apps are enabled for this organisation yet.</p>}
+    {apps.map(a => (
+      <div key={a.id}><label>
+        <input type="checkbox" checked={a.everyone || !withheld.includes(a.id)} disabled={disabled || a.everyone}
+          onChange={e => onChange(e.target.checked ? withheld.filter(id => id !== a.id) : [...withheld, a.id])} />{' '}
+        {a.name || a.id}{a.everyone && ' (open to every member)'}
+      </label></div>
+    ))}
+    {apps.length > 0 && <p className="text-muted">The new member can open the ticked apps. To change this later, use Manage access under App connections.</p>}
+  </fieldset>
+);
 
 export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User) => void }> = ({ access, onManageGroups }) => {
   // Buttons hide as a convenience only; the server refuses what the actor may not do.
@@ -48,6 +69,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [copiedLink, setCopiedLink] = useState(false);
   // Set only for a hosted customer org: the suite domains its mailbox addresses may use.
   const [mailboxDomains, setMailboxDomains] = useState<string[] | undefined>(undefined);
+  // Also only for a hosted customer org: what a new member gets, less what is unticked.
+  const [memberApps, setMemberApps] = useState<MemberApp[] | undefined>(undefined);
+  const [appsUnavailable, setAppsUnavailable] = useState(false);
+  const [withheld, setWithheld] = useState<string[]>([]);
   const [mailboxUser, setMailboxUser] = useState<User | null>(null);
   const [mailboxValue, setMailboxValue] = useState('');
   const [filter, setFilter] = useState<UserFilter>(NO_FILTER);
@@ -68,6 +93,8 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       const directory = await apiJson('/api/admin/users', parseUserDirectory);
       setUsers(directory.users);
       setMailboxDomains(directory.mailboxDomains);
+      setMemberApps(directory.memberApps);
+      setAppsUnavailable(directory.memberAppsUnavailable);
       setListError(null);
     } catch (err) {
       setListError(errorMessage(err, 'Could not load users'));
@@ -123,7 +150,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
           (role === 'admin' ? ', with administrator rights.' : '.') + ' It stays pending until its owner sets a password through the activation link.', 'POST /api/admin/users');
       const created = await apiJson('/api/admin/users', (v) => parseUsers({ users: [(v as { user: unknown }).user] })[0]!, {
         method: 'POST',
-        body: JSON.stringify({ username, displayName, email, role, status }),
+        body: JSON.stringify({ username, displayName, email, role, status, ...(memberApps && role === 'user' && { apps: chosenApps(memberApps, withheld) }) }),
         stepUpToken: grant,
       });
       setShowCreateModal(false);
@@ -132,6 +159,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       if (created.pending) await issueLink(created, false);
     } catch (err) {
       if (isCancelled(err)) return;
+      if (err instanceof ApiError && err.code === 'apps_changed') void fetchUsers();
       setFormError(errorMessage(err, 'Failed to create user'));
     } finally {
       setSubmitting(false);
@@ -169,6 +197,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
     setEmail('');
     setRole('user');
     setStatus('active');
+    setWithheld([]);
     setSelectedUser(null);
     setFormError(null);
   };
@@ -503,6 +532,8 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                 </select>
               </div>
             </div>
+
+            {memberApps && role === 'user' && <MemberAppsField apps={memberApps} withheld={withheld} unavailable={appsUnavailable} disabled={submitting} onChange={setWithheld} />}
 
             <div className="modal-footer">
               <button type="button" className="secondary-btn" onClick={() => setShowCreateModal(false)}>
