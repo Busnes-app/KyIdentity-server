@@ -993,7 +993,7 @@ func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstra
 			return c.Field == nameDisplay && c.Value == "Administrator" || c.Field == nameUsername && (c.Value == "admin" || c.Value == "root" || c.Value == "administrator")
 		})
 	}
-	if err := checkNamesTx(tx, o.org, provisionalName("admin-create", u.Username), audit, claims...); err != nil {
+	if err := o.s.checkNamesTx(tx, o.org, provisionalName("admin-create", u.Username), audit, claims...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(insertUserSQL, o.org, u.ID, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.CreatedAt, u.UpdatedAt, adminSince(u.Role, now)); err != nil {
@@ -1080,14 +1080,14 @@ func (o *OrgStore) updateUser(begin func() (*sql.Tx, error), id string, audit *A
 		return nil, err
 	}
 	defer tx.Rollback()
-	stored, err := updateUserTx(tx, o.org, id, audit, edit)
+	stored, err := o.s.updateUserTx(tx, o.org, id, audit, edit)
 	if err != nil {
 		return nil, err
 	}
 	return stored, tx.Commit()
 }
 
-func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.Tx, *User) (bool, error)) (*User, error) {
+func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.Tx, *User) (bool, error)) (*User, error) {
 	current, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id = ? AND id = ?`, org, id))
 	if err != nil {
 		return nil, err
@@ -1102,7 +1102,7 @@ func updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit func(*sql.
 		return nil, err
 	}
 	u.ID = current.ID
-	if err := checkNamesTx(tx, org, id, audit, accountNameClaims(current, u)...); err != nil {
+	if err := s.checkNamesTx(tx, org, id, audit, accountNameClaims(current, u)...); err != nil {
 		return nil, err
 	}
 	u.ApplySourceState()
@@ -1204,7 +1204,7 @@ func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) er
 	if u == nil {
 		return sql.ErrNoRows
 	}
-	if err := deleteUserTx(tx, o.org, u, time.Now().UTC()); err != nil {
+	if err := o.s.deleteUserTx(tx, o.org, u, time.Now().UTC()); err != nil {
 		return err
 	}
 	if err := recordAuditInOrgTx(tx, o.org, audit); err != nil {
@@ -1214,7 +1214,7 @@ func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) er
 }
 
 // deleteUserTx is DeleteUserWithSyncEvents' deletion of u, read in tx.
-func deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
+func (s *Store) deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
 	userID := u.ID
 	if u.Role == "admin" && u.Status == "active" {
 		if err := requirePermanentAdminTx(tx, `id<>?`, userID); err != nil {
@@ -1238,6 +1238,9 @@ func deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
 		if err := insertResourceEventTx(tx, sys, userID, "user.deleted", scimInactivePayload(userID), 0, now); err != nil {
 			return err
 		}
+	}
+	if err := s.retireAccountAddressesTx(tx, org, userID, now); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID); err != nil {
 		return err
@@ -1779,8 +1782,12 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	if len(events) == 0 {
 		return nil, tx.Commit()
 	}
+	dbNow, err := s.databaseClock(tx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range events {
-		if err := prepareSyncDeliveryTx(tx, &events[i]); err != nil {
+		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
 			return nil, err
 		}
 		if err := refreshSyncEventRolesTx(tx, &events[i]); err != nil {

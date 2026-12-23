@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,12 @@ func TestEmailedAccountTokensEndOnAddressOrBindingChanges(t *testing.T) {
 				}
 				other := testOrgUser(t, org, "user")
 				other.Email = "sam@suite.example"
+				if change == "mailbox API" { // recorded as left, so nobody else gets it
+					if err := changeSuiteTestEmail(org, other); !errors.Is(err, ErrEmailInUse) {
+						t.Fatalf("an address its account left was given out: %v", err)
+					}
+					return
+				}
 				if err := changeSuiteTestEmail(org, other); err != nil {
 					t.Fatal(err)
 				}
@@ -318,8 +325,13 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	// Today's user reads name user_authority (version 59); lend it to the older schema.
 	if _, err := s.db.Exec(userAuthorityTableSQL); err != nil {
+		t.Fatal(err)
+	}
+	// Address checks read retired_mailbox_addresses (version 63).
+	if err := s.inTx(migrateRetiredAddresses); err != nil {
 		t.Fatal(err)
 	}
 	u := createTestUser(t, s)
@@ -359,6 +371,7 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	defer s.Close()
 	assertEmailTokenRefused(t, s, emailed)
 	if live, err := s.AccountTokenLive(manual, "reset"); err != nil || !live {

@@ -761,7 +761,8 @@ question 7 (b)). Billing's worker asks before it mails a buyer, so a taken addre
   `orgs:read` token alone cannot form a question.
 - Taken means exactly what makes `POST /orgs` with that `holder_email` answer
   `409 email_in_use`: any account's sign-in email or username, or any mailbox address,
-  in any org. A pending account holds its address.
+  in any org, or a mailbox address an account left (Mailbox address, "Reuse"). A pending
+  account holds its address.
 - A value that does not open, or is not an address, is `400 invalid_request`. With no
   events secret set it is `503 email_check_not_configured`.
 - Rate limited per token (30 at once, then one every 5 seconds), on top of the token's
@@ -1048,9 +1049,10 @@ usually on someone else's domain, so it cannot be the mailbox.
   namespace stays unique. A sign-in email written with the Unicode
   form of an IDN suite domain is not matched against the punycode mailbox address. Residual,
   unverified risk.
-- **Reuse.** Deleting an account frees its mailbox address in KyIdentity. KyPost's ledger never
-  reuses an address (its tombstones), so it refuses the freed address for anyone else. That
-  shows up as KyPost's durable allocation failure, shown to staff (KyPost note).
+- **Reuse.** *Amended 23 Dec 2026 (schema version 63).* KyPost's ledger never reuses an address
+  (its tombstones), so KyIdentity does not free one either: `retired_mailbox_addresses` keeps a
+  keyed hash and a date for every address an activated account leaves, for good, and every
+  check answers it as an address in use. See `docs/SUITE-DIRECTORY.md`, "Mailbox address".
 - **Customer accounts only.** The same triggers refuse a mailbox address for any account
   outside a `customer` org. That includes staff (KyPost gives staff no
   mailbox) and the single-tenant `default` org, so a single-tenant install cannot hold one

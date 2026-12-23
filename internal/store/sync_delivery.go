@@ -441,8 +441,11 @@ func (s *Store) SyncBacklog(systemID string) (SyncBacklog, error) {
 // making an exhausted create/update appear obsolete. Persist once so retries/restarts
 // sign the same version. Explicit operator recovery re-prepares a reset after remote
 // quiescence, allowing current authority even if the uncertain version already landed.
-// Old queued resets get versions above pre-upgrade state.
-func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent) error {
+// Old queued resets get versions above pre-upgrade state. A version is at least now in
+// milliseconds (the database's clock), so a counter that starts again (a new pairing) or
+// goes back (a restore) still continues above what the receiver has seen; a clock that
+// goes back only adds one.
+func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) error {
 	if ev.DeliveryRevision != 0 || !strings.HasPrefix(ev.EventType, "user.") {
 		return nil
 	}
@@ -475,12 +478,12 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 		}
 		ev.PayloadJSON = string(payload)
 	}
-	// Some historical/manual outbox rows have no desired-state record. Their event
-	// revision still supplies the floor, without inventing active/provisioned state.
+	// Some historical/manual outbox rows have no desired-state record. Keep their version
+	// without inventing active/provisioned state.
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision) SELECT org_id,system_id,user_id,'user',FALSE,0 FROM account_sync_events WHERE id=?`, ev.ID); err != nil {
 		return err
 	}
-	if err := tx.QueryRow(`UPDATE sync_resource_state SET delivery_revision=CASE WHEN delivery_revision>=revision AND delivery_revision+1>=? THEN delivery_revision+1 WHEN revision+1>=? THEN revision+1 ELSE ? END WHERE system_id=? AND resource_id=? RETURNING delivery_revision`, ev.Revision, ev.Revision, ev.Revision, ev.SystemID, ev.UserID).Scan(&ev.DeliveryRevision); err != nil {
+	if err := tx.QueryRow(`UPDATE sync_resource_state SET delivery_revision=CASE WHEN delivery_revision>=? THEN delivery_revision+1 ELSE ? END WHERE system_id=? AND resource_id=? RETURNING delivery_revision`, now.UnixMilli(), now.UnixMilli(), ev.SystemID, ev.UserID).Scan(&ev.DeliveryRevision); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`UPDATE account_sync_events SET delivery_revision=?,payload_json=? WHERE id=?`, ev.DeliveryRevision, ev.PayloadJSON, ev.ID)

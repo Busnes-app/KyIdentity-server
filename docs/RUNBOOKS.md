@@ -149,8 +149,10 @@ deliberately: `POST /api/admin/systems/{id}/provisioning/resume`, administrators
 step-up, recorded as `admin.provisioning_resumed`. That is you accepting the capsule's
 view of that connector. The capsule's outbox still does not deliver: those rows are
 marked so the worker cannot re-pend them, and what reaches the connector is what this
-directory wants now. The exception is deletions and MFA resets, which carry no desired
-state and retry, and only ever remove access. A connector that was disabled when the
+directory wants now. The exception is removals and MFA resets, which retry and only ever
+remove access. Run **Resync** on the connector afterwards: it sends every account's state
+again, with versions above any the app has seen, so the app also takes back what changed
+there after the snapshot. A connector that was disabled when the
 snapshot was taken is held as well, so re-enabling it later does not quietly deliver
 work queued before it was disabled.
 
@@ -162,6 +164,62 @@ Everyone's session ended. Users log in again with the passwords and factors they
 those are in the capsule too. Recovery codes issued before the snapshot still work, so
 rotate them for anyone whose account matters if the capsule's handling was not clean.
 Invitations and reset links sent before the snapshot are dead: reissue them.
+
+## Keeping directory updates in order
+
+Every directory update to a suite app carries a version, and the app acts only on a higher
+one than it has seen. The version is the time in milliseconds on the database's clock, or the
+last one plus one if that is higher. Five things are yours to get right:
+
+- **Pairing an app again:** delete the old connector first, then pair. While both exist, both
+  send the app updates, and an old connector still sends what changes in its own scope.
+- **A clock that is far ahead:** check the database server's clock before you pair an app
+  again or restore. Versions given out under a clock that was ahead stay with the app. After a
+  new pairing or a restore, updates are too low for it until real time has caught up. Run
+  **Resync** on the connector then. Without a new pairing or a restore nothing is lost:
+  versions go on from the last one.
+- **A database put back without KyIdentity's own restore**, such as a PostgreSQL snapshot or
+  a copied SQLite file: updates still queued in it keep the version they had. Run **Resync**
+  on every connector, one at a time; it sends everybody's state again as new updates. Such a
+  copy also brings back its old sessions, so prefer the restore in [RESTORE.md](RESTORE.md).
+- **Upgrading from a release that numbered updates from 1:** stop every old server before the
+  first new one starts. The older release can give an update a version lower than the app
+  already has. If both ever ran at once, stop the old ones, then run **Resync** on every
+  connector, one at a time. It sends every account's state again, and every deletion and MFA
+  reset that is still undelivered. It cannot repeat an MFA reset the app has already answered:
+  do the resets made in that time again.
+- **Rolling back to such a release:** stop every new server first. The backup from before the
+  upgrade holds the old, low versions, and the older release counts on from them, so the apps
+  would ignore what it sends. After you put the backup back and before the first start, raise
+  them, then start the older release and run **Resync** on every connector:
+
+  ```sql
+  -- PostgreSQL
+  UPDATE sync_resource_state SET delivery_revision = (EXTRACT(EPOCH FROM now()) * 1000)::bigint;
+  -- SQLite
+  UPDATE sync_resource_state SET delivery_revision = CAST(strftime('%s','now') AS INTEGER) * 1000;
+  -- both
+  UPDATE account_sync_events SET delivery_revision = 0 WHERE status IN ('pending','failed');
+  ```
+
+## Mailbox addresses that stay unavailable
+
+Hosted platform only. An address an account leaves is never given to anyone else, here or in
+KyPost, and there is no switch for it: test and review accounts that are deleted and made
+again need a new address each time, or should be kept and reset instead.
+
+- **Aliases and extra mailboxes** that staff add in KyPost are not known here. Reserve the name
+  in KyIdentity when you add one, so that nobody can sign up with it.
+- **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
+  KyPost still refuses them.
+- **During an upgrade,** stop every older replica first. One that still runs deletes accounts
+  without recording their addresses.
+- **After a restore,** entries made since the capsule are gone. KyPost still refuses those
+  addresses, so nobody receives another person's mail, but a new account could be given one
+  and get no mailbox. Reapplying the deletions, as a restore asks for anyway, records them again.
+- **"retired mailbox addresses: the encryption key is missing or is not the one…"** in the log
+  means `encryption.key` was replaced. New hosted accounts and deletions are refused until the
+  original key is back. Do not delete the entries or the `retired_mailbox_address_key` setting.
 
 ## Downstream product compatibility notes
 

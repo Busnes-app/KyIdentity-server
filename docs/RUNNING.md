@@ -488,6 +488,11 @@ an old replica that restarts after the first new one has migrated therefore stay
 keep enough upgraded replicas available before old ones are stopped or rescheduled. To
 roll back, restore the backup taken before the upgrade.
 
+**The release that numbers directory updates by time is an exception: do not roll it out.**
+Stop every old server before the first new one starts, and for a rollback stop every new one
+before the first old one starts. If both ever ran at once, or after a rollback, follow
+[Keeping directory updates in order](RUNBOOKS.md#keeping-directory-updates-in-order).
+
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.
 

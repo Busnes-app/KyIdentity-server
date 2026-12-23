@@ -522,7 +522,9 @@ func (s *Store) ProvisioningRepairsForTest() int64 {
 
 // ResyncSystem re-sends the desired state of every account the connector holds or held,
 // removals included, and of every assigned group. It never provisions a user outside the
-// connector's effective access. The audit row commits with the queued work.
+// connector's effective access. Undelivered deletions and MFA resets, which that state does
+// not replace, go out again as new events with new versions, a refused one included. The
+// audit row commits with the queued work.
 func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -538,6 +540,11 @@ func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 	}
 	now := time.Now().UTC()
 	if err := reconcileProvisioningTx(tx, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE account_sync_events SET id=lower(hex(randomblob(16))),status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',last_http_status=NULL,last_error_body='',refused_at=NULL,delivery_revision=0,updated_at=?
+ WHERE system_id=? AND status IN ('pending','failed') AND event_type IN ('user.deleted','user.erased','user.mfa_reset')
+ AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, now, systemID); err != nil {
 		return err
 	}
 	rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID)
