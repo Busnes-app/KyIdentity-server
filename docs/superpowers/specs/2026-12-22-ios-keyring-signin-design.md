@@ -191,6 +191,9 @@ A confirmation also opens that phone's encrypted sends (`/api/mail/send-pgp`). E
 - Cached mail is always deleted before the pairing, not only when the marker could not be written.
 - Unpair and account change share one kind of owed erase.
 - There is no sign-in journal. The new phone's removal record means "started", the unpair marker means "saving", and the old phone's record means "saved". So if the app dies while it saves a **repeat** sign-in, the phone comes back signed out, with cached mail and the key gone and the contacts kept. The table above kept the old key. **Waits for the owner's answer.**
+  - Nothing the person wrote is lost by it. Unsent contact changes and deletes, the signature and the keys verified by QR exist only on the phone; they stay, and only the same person finds the last two again. Another account's sign-in, or a pairing by QR, erases those two first.
+  - Mail has no outbox and saves no drafts on the phone. A message still being written is lost whenever the app dies, with or without a sign-in. If saving fails while the app keeps running, an open message stays open and can be sent after signing in again.
+  - One exception: if the phone could not open its database and is running without it, unsent contact changes in that file are erased with it, as they are by an unpair.
 - Enrollment by QR code is kept apart from a sign-in in the vault: it refuses to write over sign-in keys, and stops when a key is erased meanwhile.
 - A key that is kept is stored again, because the proof names the phone.
 - A network failure while checking a kept key ends the attempt and leaves the old sign-in as it was.
