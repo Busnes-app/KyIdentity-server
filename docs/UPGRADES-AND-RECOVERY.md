@@ -35,7 +35,15 @@ stay. An older KyMessages also ends the account's sessions that carry no sign-in
 **Several KyIdentity replicas:** do not roll them for this upgrade. Stop every replica on an older
 release, then start the first one on this release (on Kubernetes, scale to zero or use the
 `Recreate` strategy once). A replica on an older release keeps running on the new schema, but tells
-the apps only what it told them before when it handles one of these events.
+the apps only what it told them before when it handles one of these events. Startup does not always
+stop such a replica from coming back: a build that has schema version 63 but not 61 (63 came out
+first) still starts on the new schema. So check that no older replica is left.
+
+**App sessions from before the upgrade.** This matters to an install that is already in use. An app
+session whose KyIdentity sign-in had already ended before this upgrade is not reached, because
+KyIdentity no longer knows it. It ends by itself, within about a month where the app sets an end. To
+end it at once, end it in the app. Disabling the account in KyIdentity also ends it in every app
+that gets its accounts from KyIdentity's directory, but not in an app connected for sign-in only.
 
 ## OPAQUE sign-in
 

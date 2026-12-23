@@ -173,7 +173,11 @@ func TestHostedTwoStepMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		takeBack := lendLogoutReason(t, s)
-		// Its access check reads app_session_links (version 61) too: lend and drop it likewise.
+		// Its access check reads app_session_links and had_logout_receiver (version 61) too:
+		// lend and drop them likewise.
+		if _, err := s.db.Exec(`ALTER TABLE oauth_clients ADD COLUMN had_logout_receiver BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := s.db.Exec(`CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`); err != nil {
 			t.Fatal(err)
 		}
@@ -181,6 +185,9 @@ func TestHostedTwoStepMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`DROP TABLE app_session_links`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {

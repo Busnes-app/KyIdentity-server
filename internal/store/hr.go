@@ -180,7 +180,7 @@ func (s *Store) ImportHR(connectorID string, in HRInput, audit *AuditEvent) (*HR
 			w = old
 			w.HRInput = in
 			if old.Email != "" {
-				if err := updateHRUserTx(tx, w); err != nil {
+				if err := s.updateHRUserTx(tx, w); err != nil {
 					return err
 				}
 			}
@@ -203,12 +203,12 @@ func (s *Store) ImportHR(connectorID string, in HRInput, audit *AuditEvent) (*HR
 	return w, err
 }
 
-func updateHRUserTx(tx *sql.Tx, w *HRWorker) error {
+func (s *Store) updateHRUserTx(tx *sql.Tx, w *HRWorker) error {
 	org, err := connectorOrgTx(tx, w.ConnectorID)
 	if err != nil {
 		return err
 	}
-	_, err = updateUserTx(tx, org, w.ID, nil, func(_ *sql.Tx, u *User) (bool, error) {
+	_, err = s.updateUserTx(tx, org, w.ID, nil, func(_ *sql.Tx, u *User) (bool, error) {
 		if u.SourceConnectorID != w.ConnectorID || u.ExternalID != w.SourceUID || u.Email != w.Email {
 			return false, ErrHRConflict
 		}
@@ -274,7 +274,7 @@ func (s *Store) FinishHR(w *HRWorker, email, safeError string) error {
 				return err
 			}
 			user := &User{Username: email, Email: email, DisplayName: w.DisplayName}
-			if err := checkNamesTx(tx, org, w.ID, &AuditEvent{ActorID: w.ConnectorID, ActorUsername: "hr"}, accountNameClaims(nil, user)...); err != nil {
+			if err := s.checkNamesTx(tx, org, w.ID, &AuditEvent{ActorID: w.ConnectorID, ActorUsername: "hr"}, accountNameClaims(nil, user)...); err != nil {
 				return err
 			}
 			_, err = tx.Exec(`INSERT INTO users(org_id,id,username,display_name,email,password_hash,role,status,pending,source_connector_id,external_id,source_active,locally_disabled,created_at,updated_at) VALUES(?,?,?,?,?,'','user','disabled',TRUE,?,?,?,FALSE,?,?)`, org, w.ID, email, w.DisplayName, email, w.ConnectorID, w.SourceUID, w.Active, now, now)

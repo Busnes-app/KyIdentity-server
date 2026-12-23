@@ -198,6 +198,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",
 
+	"pairedAgainSQL":                                "pre-org registration: the spent code names its own user; the text also requires that user's organisation to be active",
 	"Store.CreateWebAuthnCredential":                "pre-org: the caller's own passkey, flagged from the caller's own users row by id",
 	"migrateMFAResetRequests":                       "migration: adds the table and columns, admin_since for every org's administrators",
 	"migrateMFAResetRequestsPostgres":               "migration: adds the table and columns, admin_since for every org's administrators",
@@ -237,8 +238,9 @@ var orgSQLAllowlist = map[string]string{
 	"provisioningRecauseSQL":                        "fragment: shared by platform repair discovery and the org/resource-scoped writer",
 	"provisioningGroupsSQL":                         "fragment: shared by platform repair discovery and the org/resource-scoped writer",
 	"provisioningLostGroupsSQL":                     "fragment: shared by platform repair discovery and the org/resource-scoped writer",
-	"deleteUserTx":                                  "keyed by the user its caller found in the org; its provisioning rows are the worker's",
+	"Store.deleteUserTx":                            "keyed by the user its caller found in the org; its provisioning rows are the worker's",
 	"PlatformStore.EmailAvailable":                  "an email is unique across orgs (D5): availability is a question about every org",
+	"mailboxUsersSQL":                               "an address is unique across orgs (D5): another org's account can have its mailbox",
 	"PlatformStore.AddMember":                       "an email is unique across orgs (D5): the lookup finds it anywhere, so another org's is email_in_use",
 	"Store.DeleteExpiredAccountTokens":              "platform: retention over every org; the holder_invite_expired event names each org",
 	"PlatformStore.CountAdmins":                     "platform: the first-start bootstrap counts every org's administrators; only the default or staff org has any (D8)",

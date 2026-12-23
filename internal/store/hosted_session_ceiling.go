@@ -42,7 +42,7 @@ func migrateHostedSessionCeiling(tx *sql.Tx) error {
 			if _, err := tx.Exec(`UPDATE system_settings SET value=?, updated_at=CURRENT_TIMESTAMP WHERE key=?`, string(b), sessionLimitsKey); err != nil {
 				return err
 			}
-			if _, err := revokeSessionsTx(tx, now, logoutSessionLimits, noKeptLinks, `workstation_client_id IS NULL AND (last_active_at<=? OR created_at<=?)`, now.Add(-clamped.IdleTTL()), now.Add(-clamped.AbsoluteTTL())); err != nil {
+			if err := endSessionsAtVersion44Tx(tx, now, `workstation_client_id IS NULL AND (last_active_at<=? OR created_at<=?)`, now.Add(-clamped.IdleTTL()), now.Add(-clamped.AbsoluteTTL())); err != nil {
 				return err
 			}
 		}
@@ -112,6 +112,23 @@ func migrateHostedSessionCeiling(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// endSessionsAtVersion44Tx ends the sessions matching sessionWhere with the statements version
+// 44 shipped with. revokeSessionsTx reads columns that later versions add.
+func endSessionsAtVersion44Tx(tx *sql.Tx, now time.Time, sessionWhere string, args ...any) error {
+	sessions := `session_id IN (SELECT id FROM sessions WHERE ` + sessionWhere + `)`
+	if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
+ SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, 'queued', 0, ?, ?, ?
+ FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
+ WHERE c.enabled AND c.backchannel_logout_uri<>'' AND cs.`+sessions, append([]any{now, now, now}, args...)...); err != nil {
+		return err
+	}
+	if err := revokeSessionGrantsPipelineTx(tx, false, sessions, now, args...); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM sessions WHERE `+sessionWhere, args...)
+	return err
 }
 
 func clampHostedSessionLimits(l SessionLimits) SessionLimits {

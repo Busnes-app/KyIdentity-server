@@ -77,8 +77,8 @@ func (e *Engine) SigningSecret(sys *store.PairedSystem) (string, error) {
 
 // The store computes each connector's desired state from effective access inside the
 // mutation transaction; these wrappers exist so handlers keep one entry point.
-func (e *Engine) CreateUserAndQueueSyncEvents(org *store.OrgStore, user *store.User, audit *store.AuditEvent) error {
-	return org.CreateUserWithSyncEvents(user, audit)
+func (e *Engine) CreateUserAndQueueSyncEvents(org *store.OrgStore, user *store.User, apps store.MemberApps, audit *store.AuditEvent) error {
+	return org.CreateMemberWithSyncEvents(user, apps, audit)
 }
 
 // ResetUserMFAAndRevoke atomically strips every factor, revokes everything those factors

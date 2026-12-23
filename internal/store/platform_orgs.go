@@ -381,11 +381,11 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 		return 0, nil, nil, err
 	}
 	actor := c.audit("", id, "org", now)
-	if err := checkNamesTx(tx, id, provisionalName("org-create", req.BillingRef, email), actor, NameClaim{Field: nameOrg, Value: strings.TrimSpace(req.Name)}); err != nil {
+	if err := p.s.checkNamesTx(tx, id, provisionalName("org-create", req.BillingRef, email), actor, NameClaim{Field: nameOrg, Value: strings.TrimSpace(req.Name)}); err != nil {
 		return 0, nil, nil, err
 	}
 	claim := nameAdmission{provisionalName("holder-create", req.BillingRef, email), actor}
-	inv, err := addPendingMember(tx, id, email, strings.TrimSpace(req.HolderName), req.HolderMailboxAddress, req.PasskeyGrantHash, guided != nil, now, claim)
+	inv, err := p.s.addPendingMember(tx, id, email, strings.TrimSpace(req.HolderName), req.HolderMailboxAddress, req.PasskeyGrantHash, guided != nil, now, claim)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -433,8 +433,8 @@ func validMemberEmail(e string) bool {
 // addPendingMemberTx creates a pending everyday account (username = email, D5), with its
 // mailbox address when given, and its activation link. An email or mailbox address in use
 // anywhere is ErrEmailInUse; a full org is ErrSeatLimit.
-func addPendingMemberTx(tx *sql.Tx, org, email, name, mailbox string, now time.Time) (*Invite, error) {
-	return addPendingMember(tx, org, email, name, mailbox, "", false, now, nameAdmission{target: provisionalName("member-create", email)})
+func (s *Store) addPendingMemberTx(tx *sql.Tx, org, email, name, mailbox string, now time.Time) (*Invite, error) {
+	return s.addPendingMember(tx, org, email, name, mailbox, "", false, now, nameAdmission{target: provisionalName("member-create", email)})
 }
 
 type nameAdmission struct {
@@ -442,9 +442,9 @@ type nameAdmission struct {
 	actor  *AuditEvent
 }
 
-func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, guided bool, now time.Time, claim nameAdmission) (*Invite, error) {
+func (s *Store) addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, guided bool, now time.Time, claim nameAdmission) (*Invite, error) {
 	u := &User{ID: uuid.NewString(), Username: email, DisplayName: name, Email: email, Role: "user", Status: "disabled", Pending: true}
-	if err := checkNamesTx(tx, org, claim.target, claim.actor, accountNameClaims(nil, u)...); err != nil {
+	if err := s.checkNamesTx(tx, org, claim.target, claim.actor, accountNameClaims(nil, u)...); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(insertUserSQL, org, u.ID, u.Username, u.DisplayName, u.Email, "", u.Role, u.Status, u.Pending, false, now, now, adminSince(u.Role, now)); err != nil {
@@ -458,7 +458,7 @@ func addPendingMember(tx *sql.Tx, org, email, name, mailbox, grantHash string, g
 		if err != nil {
 			return nil, ErrMailboxDomain
 		}
-		if _, _, err := setMailboxAddressTx(tx, org, u.ID, addr, false, nil, claim); err != nil {
+		if _, _, err := s.setMailboxAddressTx(tx, org, u.ID, addr, false, nil, claim); err != nil {
 			if errors.Is(err, ErrMailboxAddressTaken) || errors.Is(err, ErrReservedName) {
 				return nil, ErrEmailInUse
 			}
@@ -568,7 +568,7 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 		return nil, ErrInvalidOrg
 	}
 	if name != o.Name {
-		if err := checkNamesTx(tx, id, id, c.audit("", id, "org", now), NameClaim{Field: nameOrg, Value: name}); err != nil {
+		if err := p.s.checkNamesTx(tx, id, id, c.audit("", id, "org", now), NameClaim{Field: nameOrg, Value: name}); err != nil {
 			return nil, err
 		}
 	}
@@ -767,7 +767,7 @@ func (p *PlatformStore) DeleteOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 	}
 	audit := c.audit("platform.org_deleted", id, "org", now)
 	setAuditDetails(audit, map[string]any{"org_id": id})
-	if err := deleteOrgTx(tx, id, audit, now); err != nil {
+	if err := p.s.deleteOrgTx(tx, id, audit, now); err != nil {
 		return nil, err
 	}
 	return platformOrgTx(tx, id)
@@ -800,8 +800,8 @@ func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller
 		return nil, ErrOrgState
 	}
 	// The other members stop being live first, so the holder-alone path applies; they are
-	// offboarded and deleted with the org below.
-	if _, err := tx.Exec(`UPDATE users SET status='disabled',pending=FALSE WHERE org_id=? AND id<>?`, id, o.AccountHolderUserID); err != nil {
+	// offboarded and deleted with the org below. One who never activated leaves no address.
+	if _, err := tx.Exec(`UPDATE users SET mailbox_address=CASE WHEN pending THEN NULL ELSE mailbox_address END,status='disabled',pending=FALSE WHERE org_id=? AND id<>?`, id, o.AccountHolderUserID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,TRUE,?)`, id, o.AccountHolderUserID, now); err != nil {
@@ -809,7 +809,7 @@ func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller
 	}
 	audit := c.audit("platform.org_terminated", id, "org", now)
 	setAuditDetails(audit, map[string]any{"org_id": id})
-	if err := deleteOrgTx(tx, id, audit, now); err != nil {
+	if err := p.s.deleteOrgTx(tx, id, audit, now); err != nil {
 		return nil, err
 	}
 	return platformOrgTx(tx, id)

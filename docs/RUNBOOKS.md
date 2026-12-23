@@ -176,6 +176,11 @@ Kubernetes, scale to zero or use the `Recreate` strategy once). It costs a short
 connected app to a release that knows `ky_reason` first. A single server only needs that, and
 nobody needs the rest of this section.
 
+Startup does not always stop an older replica from coming back: a build that has schema version
+63 but not 62 (63 came out first) still starts on the new schema. So check that none is left.
+The same goes for a rollback: stop every replica on this release first, and run *Resync
+Directory* for each connector afterwards.
+
 ### If you roll the replicas anyway
 
 From version 62 on, a logout and an account update say when only the organisation is the cause
@@ -238,6 +243,25 @@ After:
    harm. Somebody who is still disabled, deleted or without the app needs nothing: the new
    release corrects their logout by itself. An app that was deleted (`admin.oauth_client_deleted`)
    can't be told any more.
+
+## Mailbox addresses that stay unavailable
+
+Hosted platform only. An address an account leaves is never given to anyone else, here or in
+KyPost, and there is no switch for it: test and review accounts that are deleted and made
+again need a new address each time, or should be kept and reset instead.
+
+- **Aliases and extra mailboxes** that staff add in KyPost are not known here. Reserve the name
+  in KyIdentity when you add one, so that nobody can sign up with it.
+- **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
+  KyPost still refuses them.
+- **During an upgrade,** stop every older replica first. One that still runs deletes accounts
+  without recording their addresses.
+- **After a restore,** entries made since the capsule are gone. KyPost still refuses those
+  addresses, so nobody receives another person's mail, but a new account could be given one
+  and get no mailbox. Reapplying the deletions, as a restore asks for anyway, records them again.
+- **"retired mailbox addresses: the encryption key is missing or is not the one…"** in the log
+  means `encryption.key` was replaced. New hosted accounts and deletions are refused until the
+  original key is back. Do not delete the entries or the `retired_mailbox_address_key` setting.
 
 ## Downstream product compatibility notes
 

@@ -312,6 +312,7 @@ func main() {
 	oauthEngine := oauth.NewEngine(dbStore, keyManager, cfg.IssuerURL)
 	oauthEngine.SetUserCodeKey(cfg.SecretKey)
 	oauthEngine.SetMultiTenant(cfg.Tenancy == "multi")
+	warnPortalClient(dbStore, cfg, log.Printf)
 
 	if err := bootstrapOnStart(dbStore, cfg.BootstrapUser, cfg.BootstrapPass, cfg.DataDir, cfg.IssuerURL, cfg.Replicated); err != nil {
 		log.Fatalf("Bootstrap failed: %v", err)
@@ -665,6 +666,7 @@ func runBootstrap(args []string) {
 		log.Fatalf("Store error: %v", err)
 	}
 	defer dbStore.Close()
+	dbStore.SetSealKey(cfg.EncryptionKey)
 
 	raw, orgID, err := bootstrapAdmin(dbStore, req.username, req.email, "kyidentity-cli")
 	if err != nil {
