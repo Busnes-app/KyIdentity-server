@@ -171,7 +171,7 @@ func TestProofLogoutDeliveriesAreClaimedOnce(t *testing.T) {
 	now := time.Now().UTC()
 	for c := range 6 {
 		client := fmt.Sprintf("client-%d", c)
-		if err := s.CreateOAuthClient(&OAuthClient{ID: client, ClientName: client, ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: client, ClientName: client, ClientType: "public", RedirectURIsJSON: `["https://example.com/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true, BackchannelLogoutURI: "https://example.com/bc"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		for d := range 3 {

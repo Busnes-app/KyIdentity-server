@@ -23,8 +23,12 @@ type LogoutDelivery struct {
 
 const logoutDeliveryAttempts = 5
 
-// logoutClientOnSQL holds while a delivery's client is on.
-const logoutClientOnSQL = `client_id IN (SELECT id FROM oauth_clients WHERE enabled)`
+// logoutClientOnSQL holds while a delivery's client can be told: it is on and has a receiver.
+const logoutClientOnSQL = `client_id IN (SELECT id FROM oauth_clients WHERE enabled AND backchannel_logout_uri<>'')`
+
+// logoutWaitLimit is how long a delivery waits for such a client. No app session, linked
+// device or token from before the logout lasts longer: the longest is a 90-day token.
+const logoutWaitLimit = 90 * 24 * time.Hour
 
 // logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
 // administrators retry them under their own locks; the row predicates keep both safe.
@@ -94,7 +98,8 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 // The UPDATE's own WHERE repeats the subquery's test, so a row is only taken while it is
 // still claimable, whatever serialises the writers. Claims take turns on logoutScope, so
 // two replicas never lease two rows of one client; queueing and retries run beside them.
-// Nothing is sent to a client that is off: its rows wait, spending no attempt.
+// Nothing is sent to a client that is off or has no receiver: its rows wait, spending no
+// attempt, for logoutWaitLimit.
 func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDelivery, error) {
 	s := p.s
 	now := time.Now().UTC()
@@ -199,9 +204,11 @@ func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) 
 // DeleteLogoutDeliveriesOlderThan prunes delivered rows last touched before cutoff. A
 // failed delivery is evidence that an app was never told, so it stays until it succeeds
 // or an administrator retries it; the completion view must never read absence as success.
+// A delivery that waited logoutWaitLimit for its client to be on has nothing left to end.
 func (p *PlatformStore) DeleteLogoutDeliveriesOlderThan(cutoff time.Time) error {
 	s := p.s
-	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE status='delivered' AND updated_at<?`, cutoff)
+	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE (status='delivered' AND updated_at<?)
+ OR (status='queued' AND created_at<? AND NOT `+logoutClientOnSQL+`)`, cutoff, time.Now().UTC().Add(-logoutWaitLimit))
 	return err
 }
 

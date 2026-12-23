@@ -380,7 +380,9 @@ func TestLogoutsWaitForAnAppThatIsOff(t *testing.T) {
 	if err := f.s.DefaultOrg().RevokeOtherSessions(f.user.ID, f.keep, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := takeDue(t, f.s), []string{"kymessages:agents.", "kypost:" + f.post, "kypost:agents."}; !slices.Equal(got, want) {
+	others := []string{"kymessages:agents.", "kypost:" + f.post, "kypost:agents."}
+	slices.Sort(others)
+	if got, want := takeDue(t, f.s), others; !slices.Equal(got, want) {
 		t.Fatalf("while the app is off: %v, want %v", got, want)
 	}
 	switchDrive(true)
@@ -390,6 +392,40 @@ func TestLogoutsWaitForAnAppThatIsOff(t *testing.T) {
 	slices.Sort(want)
 	if got := takeDue(t, f.s); !slices.Equal(got, want) {
 		t.Fatalf("once the app is on: %v, want %v", got, want)
+	}
+}
+
+// A delivery also waits while the app has no receiver, and for 90 days at most.
+func TestLogoutsWaitNinetyDays(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t)
+	if err := f.s.DefaultOrg().RevokeUserClientAccess(f.user.ID, "kypost", nil); err != nil {
+		t.Fatal(err)
+	}
+	age := func(d time.Duration) int {
+		t.Helper()
+		mustExec(t, f.s, `UPDATE logout_deliveries SET created_at=?, updated_at=?`, time.Now().UTC().Add(-d), time.Now().UTC().Add(-d))
+		if err := f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(-7 * 24 * time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		return countDeliveries(t, f.s, `status='queued' AND attempts=0`)
+	}
+	for _, off := range []string{`enabled=FALSE`, `backchannel_logout_uri=''`} {
+		mustExec(t, f.s, `UPDATE oauth_clients SET `+off+` WHERE id='kypost'`)
+		if got := takeDue(t, f.s); len(got) != 0 {
+			t.Fatalf("%s: sent %v", off, got)
+		}
+		if n := age(logoutWaitLimit - time.Hour); n != 1 {
+			t.Fatalf("%s: %d left before the limit, want 1", off, n)
+		}
+		mustExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE, backchannel_logout_uri='https://post.example/bc' WHERE id='kypost'`)
+		if n := age(logoutWaitLimit + time.Hour); n != 1 {
+			t.Fatalf("%d left past the limit at an app that can be told, want 1", n)
+		}
+	}
+	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
+	if n := age(logoutWaitLimit + time.Hour); n != 0 {
+		t.Fatalf("%d left past the limit, want none", n)
 	}
 }
 
