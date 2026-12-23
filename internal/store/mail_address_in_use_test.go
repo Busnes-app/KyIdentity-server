@@ -529,6 +529,11 @@ func TestRefusedEmailIsRecordedWithItsAudit(t *testing.T) {
 	if err := update(moveAudit(u)); !errors.Is(err, ErrMailAddressInUse) || state(`email_unsettled AND email_named='new@new.test' AND email_verified_at IS NULL`) != 1 {
 		t.Fatalf("refused: %v", err)
 	}
+	// An upstream repeats a refused update for good. That is refused too and records nothing.
+	written := count(t, s, `SELECT COUNT(*) FROM audit_events`)
+	if err := update(moveAudit(u)); !errors.Is(err, ErrMailAddressInUse) || count(t, s, `SELECT COUNT(*) FROM audit_events`) != written {
+		t.Fatalf("repeated: %v, %d audit entries more", err, count(t, s, `SELECT COUNT(*) FROM audit_events`)-written)
+	}
 }
 
 func TestAlertsSkipAnUnsettledEmail(t *testing.T) {
