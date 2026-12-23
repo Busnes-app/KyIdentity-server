@@ -59,6 +59,8 @@ type Store struct {
 	// sealKey is the master key push_auth is sealed under (SetSealKey); nil refuses to
 	// store one.
 	sealKey []byte
+	// recoveryTexts is SetRecoveryTextLimit's daily limit; 0 is the default.
+	recoveryTexts int
 
 	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
 	bgMu     sync.Mutex

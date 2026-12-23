@@ -76,7 +76,7 @@ func (s *Store) BeginVerifyAttempt(id string) (string, error) {
 			if err != nil {
 				return err
 			}
-			if err = reserveRecoverySendTx(tx, now, send); err != nil {
+			if err = s.reserveRecoverySendTx(tx, now, send); err != nil {
 				return err
 			}
 			attempt = send.ID

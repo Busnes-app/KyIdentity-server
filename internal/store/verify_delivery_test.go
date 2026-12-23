@@ -14,7 +14,7 @@ func queuedVerify(t *testing.T, s *Store, id string, voice bool) RecoveryMessage
 	m := RecoveryMessage{ID: id, Channel: "sms", User: u.ID, Dest: "dest-" + id, Sealed: "sealed", Expires: time.Now().Add(5 * time.Minute), Voice: voice}
 	p := RecoveryProof{ID: "proof-" + id, Org: u.Org().String(), User: u.ID, Purpose: "verify", Kind: "sms", Sealed: "sealed", Proof: "mac-" + id, Expires: m.Expires}
 	err := s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
-		return putRecoveryProofTx(tx, now, p, RecoverySend{Channel: "sms", Dest: m.Dest, Source: "source-" + id}, m)
+		return s.putRecoveryProofTx(tx, now, p, RecoverySend{Channel: "sms", Dest: m.Dest, Source: "source-" + id}, m)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +141,36 @@ func TestRecoveryDeliveryProblemsRaiseAnOperatorAlert(t *testing.T) {
 	if _, ok := openAlerts(t, s)["recovery_outage/install"]; !ok {
 		t.Fatal("delivery backlog was invisible")
 	}
+	mustExec(t, s, `DELETE FROM recovery_outbox`)
+	evaluate(t, s)
+	// Nine tenths of the day's texts and calls are used, whatever the limit is.
+	s.SetRecoveryTextLimit(12)
+	fill := func(from, to int) bool {
+		t.Helper()
+		for i := from; i <= to; i++ {
+			mustExec(t, s, `INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at,outcome) VALUES(?,'sms','u','d','s','',FALSE,?,'accepted')`, fmt.Sprint("day-", i), time.Now().Unix())
+		}
+		evaluate(t, s)
+		_, open := openAlerts(t, s)["recovery_outage/install"]
+		return open
+	}
+	mustExec(t, s, `DELETE FROM recovery_sends`)
+	if fill(1, 10) {
+		t.Fatal("10 of 12 raised the alert")
+	}
+	if !fill(11, 11) {
+		t.Fatal("11 of 12 were invisible")
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM alerts WHERE rule='recovery_outage' AND status<>'resolved' AND summary LIKE '%11 of today''s 12 SMS/Voice%'`); n != 1 {
+		t.Fatal("the alert doesn't name the numbers")
+	}
+	s.SetRecoveryTextLimit(500)
+	if fill(12, 449) {
+		t.Fatal("449 of 500 raised the alert")
+	}
+	if !fill(450, 450) {
+		t.Fatal("450 of 500 were invisible")
+	}
 }
 
 func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
@@ -150,7 +180,7 @@ func TestVoiceHasOwnNumberAndAccountCeilings(t *testing.T) {
 	at := time.Now().UTC()
 	send := func(user, dest string, voice bool) error {
 		return s.recoveryWrite(func(tx *sql.Tx, _ time.Time) error {
-			return reserveRecoverySendTx(tx, at, RecoverySend{Channel: "sms", User: user, Dest: dest, Source: fmt.Sprintf("%s/%s", user, dest), Voice: voice})
+			return s.reserveRecoverySendTx(tx, at, RecoverySend{Channel: "sms", User: user, Dest: dest, Source: fmt.Sprintf("%s/%s", user, dest), Voice: voice})
 		})
 	}
 	if err := send("acct", "number", true); err != nil {

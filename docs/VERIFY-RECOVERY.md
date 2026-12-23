@@ -76,17 +76,22 @@ need an owner-authorized live qualification window.
 
 SMS and Voice share the existing replica-wide limits: one reservation per number per
 minute, three per number and account per rolling day, ten per trusted source and IPv6
-prefix per rolling day, and at most 90 request reservations per UTC day. The legacy
-100-message absolute ceiling is retained; the former ten-message SMS-notice reserve is
-not repurposed by this change. Voice additionally permits **one call request per number and
+prefix per rolling day, and a daily limit for all customers together. Voice additionally permits **one call request per number and
 one per account per rolling day**. Another proof's call counts even if it was incomplete or
 refused. The same proof may make another attempt only after an explicit refusal (no call
 placed) or when it is first picked up after UTC midnight, never after an uncertain outcome.
 
 Reservations happen before queueing and before every additional actual attempt. An initial
 reservation crossing a UTC day must reserve in the new day too. Reservations are never
-refunded. Separate cells must partition the launch-wide ceiling before enablement; these
-fixed limits are not a cross-database global quota service.
+refunded.
+
+The daily limit counts texts and calls of one install per UTC day. It is 500 (owner decision,
+23 December 2026) unless `KYIDENTITY_RECOVERY_TEXTS_PER_DAY` sets another number from 1 to
+2,000; above that the server refuses to start. At nine tenths of it (450 of 500) operators
+get the `recovery_outage` alert; once it is spent, no code goes out by text or call until
+midnight UTC, and recovery by email goes on. It isn't shared between databases: with more
+than one cell, set each cell's number so that **their sum stays within the total**, since
+each starts at 500 otherwise. All replicas of a cell need the same number.
 
 Before network I/O a transaction binds and durably fences the exact message/proof attempt.
 Transport errors, HTTP 408, server errors, redirects, malformed replies and lost responses
@@ -97,7 +102,7 @@ result from releasing a newer attempt. Expired, retired and spent proofs are not
 
 The `recovery_outage` platform alert opens for recent refused sends, uncertain sends older than
 five and a half minutes (so a send still in flight never raises it), a delivery
-backlog older than five minutes, or 80 SMS/Voice reservations in the UTC day. It contains
+backlog older than five minutes, or nine tenths of the daily limit used. It contains
 no number or code. Inspect the provider's billing and delivery state; do not clear a fence
 or resubmit an uncertain delivery merely because no receipt arrived. There is no automatic
 operator fence-clear endpoint. Ledger retention is two days; code authority expires earlier.
