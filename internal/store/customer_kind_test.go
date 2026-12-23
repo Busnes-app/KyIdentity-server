@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +43,7 @@ func TestUpgradeToCustomerKind(t *testing.T) {
 	if s, err = New(path); err != nil {
 		t.Fatal("upgrade:", err)
 	}
+	s.sealKey = bytes.Repeat([]byte{7}, 32)
 	defer s.Close()
 	var kind string
 	if err := s.db.QueryRow(`SELECT kind FROM orgs WHERE id='org-old'`).Scan(&kind); err != nil || kind != customerKind {

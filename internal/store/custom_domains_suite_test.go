@@ -92,13 +92,15 @@ func TestCustomDomainHostedAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = checkNamesTx(tx, b, provisionalName("member-create", "bob@acme.com"), nil, NameClaim{Field: nameLogin, Value: "bob@acme.com"})
+	err = f.s.checkNamesTx(tx, b, provisionalName("member-create", "bob@acme.com"), nil, NameClaim{Field: nameLogin, Value: "bob@acme.com"})
 	tx.Rollback()
 	if !errors.Is(err, ErrEmailInUse) {
 		t.Fatalf("sign-in email on a bound domain: %v", err)
 	}
-	if ok, err := f.s.Platform().EmailAvailable("bob@acme.com"); err != nil || ok {
-		t.Fatalf("preflight: %v %v", ok, err)
+	for _, a := range []string{"bob@acme.com", "bob+tag@acme.com"} {
+		if ok, err := f.s.Platform().EmailAvailable(a); err != nil || ok {
+			t.Fatalf("preflight of %s: %v %v", a, ok, err)
+		}
 	}
 	// Removal keeps the address out of reset and sign-in: whoever held the binding hosted it.
 	if err := f.s.RemoveOrgDomain(context.Background(), a, ah.ID, d.ID, nil); err != nil {
@@ -349,7 +351,7 @@ func TestCustomDomainFeedOmitsPendingProofsAndContestedClaims(t *testing.T) {
 		tx.Rollback()
 		t.Fatal(err)
 	}
-	if err := deleteOrgTx(tx, c, &AuditEvent{ID: "erase-c-audit", ActorID: ch.ID, Action: "org.erased", TargetID: c, TargetType: "org", Outcome: "success", CreatedAt: time.Now().UTC()}, time.Now().UTC()); err != nil {
+	if err := f.s.deleteOrgTx(tx, c, &AuditEvent{ID: "erase-c-audit", ActorID: ch.ID, Action: "org.erased", TargetID: c, TargetType: "org", Outcome: "success", CreatedAt: time.Now().UTC()}, time.Now().UTC()); err != nil {
 		tx.Rollback()
 		t.Fatal(err)
 	}

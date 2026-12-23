@@ -202,6 +202,25 @@ last one plus one if that is higher. Five things are yours to get right:
   UPDATE account_sync_events SET delivery_revision = 0 WHERE status IN ('pending','failed');
   ```
 
+## Mailbox addresses that stay unavailable
+
+Hosted platform only. An address an account leaves is never given to anyone else, here or in
+KyPost, and there is no switch for it: test and review accounts that are deleted and made
+again need a new address each time, or should be kept and reset instead.
+
+- **Aliases and extra mailboxes** that staff add in KyPost are not known here. Reserve the name
+  in KyIdentity when you add one, so that nobody can sign up with it.
+- **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
+  KyPost still refuses them.
+- **During an upgrade,** stop every older replica first. One that still runs deletes accounts
+  without recording their addresses.
+- **After a restore,** entries made since the capsule are gone. KyPost still refuses those
+  addresses, so nobody receives another person's mail, but a new account could be given one
+  and get no mailbox. Reapplying the deletions, as a restore asks for anyway, records them again.
+- **"retired mailbox addresses: the encryption key is missing or is not the one…"** in the log
+  means `encryption.key` was replaced. New hosted accounts and deletions are refused until the
+  original key is back. Do not delete the entries or the `retired_mailbox_address_key` setting.
+
 ## Downstream product compatibility notes
 
 KyIdentity can express more than every downstream product currently consumes. Adopters
