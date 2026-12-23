@@ -1134,7 +1134,7 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		}
 	}
 	now := rowTime()
-	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, email_unsettled = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), u.EmailUnsettled, now, org, u.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, email_unsettled = ?, email_named = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), u.EmailUnsettled, u.EmailNamed, now, org, u.ID); err != nil {
 		if org != DefaultOrgID && isUniqueViolation(err) {
 			return nil, ErrUserConflict
 		}

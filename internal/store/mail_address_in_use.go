@@ -45,15 +45,17 @@ const (
 	mailAppSQL    = `OLD.client_id='kypost' AND OLD.system_id IS NOT NULL`
 )
 
-// Schema version 66 also adds users.email_unsettled (User.EmailUnsettled).
+// Schema version 66 also adds users.email_unsettled and email_named (User.EmailUnsettled).
 func migrateMailUsers(tx *sql.Tx) error {
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('users') WHERE name='email_unsettled'`).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+	for _, column := range []struct{ name, kind string }{{"email_unsettled", "BOOLEAN NOT NULL DEFAULT FALSE"}, {"email_named", "TEXT NOT NULL DEFAULT ''"}} {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('users') WHERE name=?`, column.name).Scan(&n); err != nil {
 			return err
+		}
+		if n == 0 {
+			if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN ` + column.name + ` ` + column.kind); err != nil {
+				return err
+			}
 		}
 	}
 	_, err := tx.Exec(mailUsersTableSQL + `CREATE TRIGGER IF NOT EXISTS mail_users_system BEFORE DELETE ON paired_systems FOR EACH ROW WHEN ` + mailSystemSQL + `
@@ -69,7 +71,7 @@ func migrateMailUsersPostgres(tx *sql.Tx) error {
 	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
 		return err
 	}
-	_, err := tx.Exec(mailUsersTableSQL + `ALTER TABLE users ADD COLUMN IF NOT EXISTS email_unsettled BOOLEAN NOT NULL DEFAULT FALSE;
+	_, err := tx.Exec(mailUsersTableSQL + `ALTER TABLE users ADD COLUMN IF NOT EXISTS email_unsettled BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS email_named TEXT NOT NULL DEFAULT '';
 CREATE OR REPLACE FUNCTION mail_users_system() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
  IF ` + mailSystemSQL + ` THEN ` + mailUsersOfSQL + `OLD.id ON CONFLICT DO NOTHING; END IF;
  RETURN OLD; END $$;
@@ -153,10 +155,23 @@ func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *
 	case !has || current.Email == "":
 		return nil
 	case current.Status == "active" && next.Status == "disabled", upstream && current.Status == "disabled":
-		next.Email, next.EmailUnsettled = current.Email, true
+		next.keepEmail(current)
 		return addAuditDetail(audit, "emailKept")
 	}
 	return ErrMailAddressInUse
+}
+
+// NameEmail takes the email an upstream gives for the account, which settles it.
+func (u *User) NameEmail(email string) {
+	u.Email, u.EmailUnsettled, u.EmailNamed = email, false, ""
+}
+
+// keepEmail leaves the email u was given out and keeps current's. It is unsettled then, unless
+// an upstream only repeats the email an administrator has already decided against.
+func (u *User) keepEmail(current *User) {
+	named := mailCase(u.Email)
+	u.EmailUnsettled = current.EmailUnsettled || current.SourceConnectorID == "" || named != current.EmailNamed
+	u.Email, u.EmailNamed = current.Email, named
 }
 
 // mailCase is email with the one difference Mail does not see removed: the case of ASCII

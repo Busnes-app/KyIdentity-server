@@ -519,6 +519,83 @@ func TestKeptEmailGetsNoLinks(t *testing.T) {
 	}
 }
 
+// An upstream repeats its email with every full update. Once an administrator has decided, the
+// repeats change nothing any more; another email is news again.
+func TestAnAdministratorsDecisionOnAKeptEmailLasts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, first, confirm, email string }{
+		{"refused, the kept one", "true", `{"mailAddressConfirmed":true}`, "old@old.test"},
+		{"disabled, the kept one", "false", `{"mailAddressConfirmed":true}`, "old@old.test"},
+		{"refused, a third one", "true", `{"email":"right@new.test","mailAddressConfirmed":true}`, "right@new.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, db, _, _, _, cleanup := setupTestServer(t)
+			defer cleanup()
+			o := db.DefaultOrg()
+			cookie := newSession(t, db, newOrgUser(t, db, o.ID(), "admin"), time.Now().UTC().Add(time.Hour))
+			_, token := connectorWithToken(t, srv, db, cookie, "write")
+			account := func(email, active string) string {
+				return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"upstream","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+			}
+			other := newOrgUser(t, db, o.ID(), "user")
+			made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("old@old.test", "true"))
+			if made.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", made.Code, made.Body)
+			}
+			id := scimUser(t, made.Body.Bytes())["id"].(string)
+			execRaw(t, srv, `INSERT INTO mail_users(user_id) VALUES('`+id+`')`)
+			execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+id+`'`)
+			send := func(email, active string, code int, unsettled, verified bool) {
+				t.Helper()
+				res := scimCall(t, srv, token, "PUT", "/scim/v2/Users/"+id, account(email, active))
+				u, err := o.GetUserByID(id)
+				if err != nil || res.Code != code || u.EmailUnsettled != unsettled || (u.EmailVerifiedAt != nil) != verified {
+					t.Fatalf("%s, active %s: %d %s, stored %+v %v", email, active, res.Code, res.Body, u, err)
+				}
+			}
+			first := http.StatusConflict
+			if tc.first == "false" {
+				first = http.StatusOK
+			}
+			send("new@new.test", tc.first, first, true, false)
+			if res := adminRequest(t, srv, "PUT", "/api/admin/users/"+id, cookie, tc.confirm); res.Code != http.StatusOK {
+				t.Fatalf("confirm: %d %s", res.Code, res.Body)
+			}
+			execRaw(t, srv, `UPDATE users SET email_verified_at=CURRENT_TIMESTAMP WHERE id='`+id+`'`)
+			marks := auditsSaying(t, o, `"emailUnsettled":true`)
+			send("NEW@new.test", "false", http.StatusOK, false, true)
+			send("new@new.test", "true", http.StatusOK, false, true)
+			send("new@new.test", "true", http.StatusConflict, false, true)
+			send("new@new.test", "true", http.StatusConflict, false, true)
+			// Nor when the repeat also disables the account and the email is somebody else's by now.
+			execRaw(t, srv, `UPDATE users SET email='new@new.test' WHERE id='`+other.ID+`'`)
+			send("new@new.test", "false", http.StatusOK, false, true)
+			execRaw(t, srv, `UPDATE users SET email='free@new.test' WHERE id='`+other.ID+`'`)
+			send("new@new.test", "true", http.StatusOK, false, true)
+			if n := auditsSaying(t, o, `"emailUnsettled":true`); n != marks {
+				t.Fatalf("%d audit entries for repeats of a decided email", n-marks)
+			}
+			if u, _ := o.GetUserByID(id); u.Email != tc.email {
+				t.Fatalf("email %q", u.Email)
+			}
+			send("other@new.test", "true", http.StatusConflict, true, false)
+			if n := auditsSaying(t, o, `"emailUnsettled":true`); n != marks+1 {
+				t.Fatalf("another email: %d audit entries", n-marks)
+			}
+			// The upstream agrees with the email kept; what it says after that is news again.
+			send(tc.email, "true", http.StatusOK, false, false)
+			send("other@new.test", "true", http.StatusConflict, true, false)
+			// While it is unsettled, the last email named is the one the decision is about.
+			send("third@new.test", "true", http.StatusConflict, true, false)
+			if res := adminRequest(t, srv, "PUT", "/api/admin/users/"+id, cookie, `{"mailAddressConfirmed":true}`); res.Code != http.StatusOK {
+				t.Fatalf("confirm again: %d %s", res.Code, res.Body)
+			}
+			send("third@new.test", "true", http.StatusConflict, false, false)
+		})
+	}
+}
+
 func auditsSaying(t *testing.T, o *store.OrgStore, detail string) (n int) {
 	t.Helper()
 	rows, _, err := o.ListAuditEvents(200, 0)

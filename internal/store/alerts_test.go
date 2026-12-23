@@ -645,6 +645,9 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN email_named TEXT NOT NULL DEFAULT ''`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(`ALTER TABLE users ADD COLUMN mailbox_address TEXT`); err != nil {
 		t.Fatal(err)
 	}

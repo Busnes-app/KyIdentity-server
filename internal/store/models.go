@@ -52,6 +52,9 @@ type User struct {
 	// Whoever has that address by now may be somebody else, so it is unverified and gets no
 	// link until the upstream names it again, or an administrator confirms it or another one.
 	EmailUnsettled bool `json:"emailUnsettled,omitempty"`
+	// EmailNamed is the other email EmailUnsettled was last set for. An upstream sends it with
+	// every full update, so once an administrator has decided, only another one unsettles Email.
+	EmailNamed string `json:"-"`
 	// MailAddressConfirmed is set by an administrator's edit to change Email although Mail has
 	// the account (checkMailEmailTx), or to say that an unsettled Email is right. Never stored.
 	MailAddressConfirmed bool `json:"-"`

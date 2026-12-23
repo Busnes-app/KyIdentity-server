@@ -381,6 +381,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	}
 	var stored *User
 	var err error
+	named := ""
 	for _, keep := range []struct{ email, username, displayName bool }{{}, {email: true}, {username: true}, {email: true, username: true}, {true, true, true}} {
 		if audit != nil {
 			audit.DetailsJSON = details
@@ -391,7 +392,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 			if err := edit(u); err != nil {
 				return err
 			}
-			off = !u.SourceActive
+			off, named = !u.SourceActive, u.Email
 			for _, f := range []struct {
 				keep       bool
 				value      *string
@@ -399,7 +400,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 			}{{keep.email, &u.Email, current.Email, "emailKept"}, {keep.username, &u.Username, current.Username, "usernameKept"}, {keep.displayName, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
 				if f.keep && *f.value != f.was {
 					if f.audit == "emailKept" && mailCase(*f.value) != mailCase(f.was) {
-						u.EmailUnsettled = true
+						u.keepEmail(&current)
 					}
 					*f.value = f.was
 					if err := addAuditDetail(audit, f.audit); err != nil {
@@ -416,7 +417,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		}
 	}
 	if errors.Is(err, ErrMailAddressInUse) {
-		if err := s.unsettleUpstreamEmail(connectorID, id, audit); err != nil {
+		if err := s.unsettleUpstreamEmail(connectorID, id, named, audit); err != nil {
 			return nil, err
 		}
 	}
@@ -424,8 +425,8 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 }
 
 // unsettleUpstreamEmail records that the upstream has another email for the account than the
-// one kept here, once: an upstream repeats a refused update.
-func (s *Store) unsettleUpstreamEmail(connectorID, id string, refused *AuditEvent) error {
+// one kept here, once for each: an upstream repeats a refused update.
+func (s *Store) unsettleUpstreamEmail(connectorID, id, named string, refused *AuditEvent) error {
 	var audit *AuditEvent
 	if refused != nil {
 		event := *refused
@@ -434,10 +435,11 @@ func (s *Store) unsettleUpstreamEmail(connectorID, id string, refused *AuditEven
 	}
 	settled := errors.New("already recorded")
 	_, err := s.updateUpstreamUser(connectorID, id, audit, func(u *User) error {
-		if u.EmailUnsettled {
+		current := *u
+		u.Email = named
+		if u.keepEmail(&current); u.EmailUnsettled == current.EmailUnsettled && u.EmailNamed == current.EmailNamed {
 			return settled
 		}
-		u.EmailUnsettled = true
 		return nil
 	})
 	if errors.Is(err, settled) {

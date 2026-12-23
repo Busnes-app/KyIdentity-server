@@ -431,7 +431,7 @@ func (h *SCIMHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		}
 		u.Username, u.DisplayName = in.UserName, displayName(in)
 		if email := primaryEmail(in); email != "" {
-			u.Email, u.EmailUnsettled = email, false
+			u.NameEmail(email)
 		}
 		if hasActive {
 			u.SourceActive = in.Active
@@ -610,13 +610,13 @@ func setAttribute(u *store.User, path string, value any) string {
 		if chosen == "" {
 			return "emails needs at least one value"
 		}
-		u.Email, u.EmailUnsettled = chosen, false
+		u.NameEmail(chosen)
 	case `emails[type eq "work"].value`, `emails[primary eq true].value`, "emails.value":
 		s, ok := str()
 		if !ok || s == "" {
 			return "email value must be a non-empty string"
 		}
-		u.Email, u.EmailUnsettled = s, false
+		u.NameEmail(s)
 	case "externalId":
 		return "externalId is immutable"
 	default:
