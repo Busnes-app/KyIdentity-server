@@ -134,7 +134,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
   };
 
   const handleRevokeOthers = async () => {
-    if (!confirm('Sign out every other browser session? This one stays signed in.')) return;
+    if (!confirm(`Sign out everywhere else? This browser stays signed in. Apps you opened from another sign-in close. Computers and phones linked to ${names.drive} must be linked again. Tokens for AI agents, bots and services stop working.`)) return;
     try {
       await apiRequest('/api/user/sessions/revoke-others', { method: 'POST' });
       loadSessions();
@@ -643,7 +643,8 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
           <div className="section-title-wrap">
             <h2>Where you are signed in</h2>
           </div>
-          <button className="secondary-btn sm" disabled={inventory.sessions.length < 2} onClick={handleRevokeOthers}>
+          {/* Offered with one session listed too: apps can outlast the browser session that opened them. */}
+          <button className="secondary-btn sm" onClick={handleRevokeOthers}>
             <span>Sign out other sessions</span>
           </button>
         </div>

@@ -212,7 +212,7 @@ func roleChangeTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) erro
 		// the role came directly, through a group or lapsed. The KyIdentity session stays,
 		// unless the role is one KyIdentity evaluates itself (above).
 		if app.ClientID != "" {
-			if err := endUserClientTx(tx, uid, app.ClientID, now); err != nil {
+			if err := endUserClientTx(tx, uid, app.ClientID, logoutAppRole, now); err != nil {
 				return err
 			}
 		}

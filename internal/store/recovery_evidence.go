@@ -50,8 +50,9 @@ func (s *Store) ExportRecoveryEvidence(systemID, issuer, nonce string, subjects 
 		profileBytes := 0
 		for _, id := range subjects {
 			entry := RecoverySubject{ID: id}
+			// The version of the last update sent is what the receiver holds and compares.
 			var revision int
-			err := tx.QueryRow(`SELECT revision FROM sync_resource_state WHERE system_id=? AND resource_id=? AND kind='user'`, systemID, id).Scan(&revision)
+			err := tx.QueryRow(`SELECT CASE WHEN delivery_revision>revision THEN delivery_revision ELSE revision END FROM sync_resource_state WHERE system_id=? AND resource_id=? AND kind='user'`, systemID, id).Scan(&revision)
 			if err == nil {
 				entry.Revision = &revision
 			} else if !errors.Is(err, sql.ErrNoRows) {

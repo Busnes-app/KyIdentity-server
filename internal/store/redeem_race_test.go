@@ -36,7 +36,7 @@ func TestRedemptionQueuedBehindRevocationFails(t *testing.T) {
 	// Let the redemption start and queue on the lock (busy_timeout is 5s). A slow
 	// scheduler can only make this pass vacuously, never fail correct code.
 	time.Sleep(200 * time.Millisecond)
-	if err := revokeUserAccessTx(tx, u.ID, time.Now().UTC()); err != nil {
+	if err := revokeUserAccessTx(tx, u.ID, logoutAdminRevoke, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -11,8 +11,8 @@ import (
 // Directory delivery visibility (audit F-2-05, F-2-09). Each attempt that got an HTTP
 // answer records the receiver's status and, for a signed webhook, a bounded sanitised
 // start of its body. A permanent refusal (explicit permanent status or machine-readable
-// permanent error code) stamps refused_at once; it stays until the receiver answers
-// something else or the work is superseded.
+// permanent error code) stamps refused_at once; it stays until the event, or the one that
+// took it over, is delivered or superseded, or an administrator retries it.
 
 var deliveryStatusColumns = [][3]string{
 	{"account_sync_events", "last_http_status", "INTEGER"},
@@ -207,6 +207,10 @@ func recordAnswerTx(tx *sql.Tx, eventID string, ans DeliveryAnswer, delivered bo
 		return nil
 	}
 	refused := !delivered && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
+	if !delivered && !refused { // a refusal taken over from an earlier event stays on record
+		_, err := tx.Exec(`UPDATE account_sync_events SET last_http_status=?, last_error_body=? WHERE id=? AND refused_at IS NULL`, ans.HTTPStatus, ans.Body, eventID)
+		return err
+	}
 	_, err := tx.Exec(`UPDATE account_sync_events SET last_http_status=?, last_error_body=?,
  refused_at=CASE WHEN ? THEN COALESCE(refused_at, ?) ELSE NULL END WHERE id=?`, ans.HTTPStatus, ans.Body, refused, now, eventID)
 	return err
