@@ -28,8 +28,7 @@ func execRaw(t *testing.T, srv *Server, sql string) {
 	}
 }
 
-// Staff are told that the address stays, and are offered the way back only after an earlier
-// change.
+// Staff are told that the address stays, also after an earlier change.
 func TestMailboxAddressRouteKeepsMailsAddress(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, cookie, cleanup := multiMailboxServer(t)
@@ -63,10 +62,8 @@ func TestMailboxAddressRouteKeepsMailsAddress(t *testing.T) {
 		want string
 	}{
 		{stays, `{"mailboxAddress":"new@example.com"}`, http.StatusConflict, `"mail_address_in_use"`},
-		{stays, `{"mailboxAddress":"new@example.com","putBack":true}`, http.StatusConflict, `"mail_address_not_previous"`},
-		{moved, `{"mailboxAddress":"first@example.com"}`, http.StatusConflict, `"mail_address_moved"`},
-		{moved, `{"mailboxAddress":"frist@example.com","putBack":true}`, http.StatusConflict, `"mail_address_not_previous"`},
-		{moved, `{"mailboxAddress":"first@example.com","putBack":true}`, http.StatusOK, `"first@example.com"`},
+		{moved, `{"mailboxAddress":"first@example.com"}`, http.StatusConflict, `"mail_address_in_use"`},
+		{moved, `{"mailboxAddress":"second@example.com"}`, http.StatusOK, `"second@example.com"`},
 	} {
 		if code, body := put(tc.u, tc.body); code != tc.code || !strings.Contains(body, tc.want) {
 			t.Errorf("%s: %d %s, want %d %s", tc.body, code, body, tc.code, tc.want)
@@ -283,9 +280,13 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				n := 0
+				n, unsettled := 0, 0
 				for _, e := range rows {
 					if e.Action != "scim.user_updated" || e.Outcome != "success" {
+						continue
+					}
+					if e.DetailsJSON == `{"emailUnsettled":true}` {
+						unsettled++ // the refusal while still active
 						continue
 					}
 					n++
@@ -297,6 +298,9 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 				}
 				if n != 2 {
 					t.Errorf("%d audit entries, want 2", n)
+				}
+				if (unsettled == 1) != tc.mail || unsettled > 1 {
+					t.Errorf("%d entries for the email refused while active, with Mail: %v", unsettled, tc.mail)
 				}
 				if tc.userName == taken || tc.email == taken {
 					if code, body := send("true"); code != http.StatusConflict {
@@ -521,6 +525,146 @@ func TestKeptEmailGetsNoLinks(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Whatever an update is refused for, the upstream has named another email:
+// the one kept is unsettled, nothing else of the update applies and the answer is what it always
+// was. A repeat says nothing new.
+func TestEveryRefusedEmailLeavesTheKeptOneUnsettled(t *testing.T) {
+	t.Parallel()
+	const (
+		put   = `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"displayName":"Sam",`
+		patch = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[`
+		free  = `{"op":"replace","path":"emails","value":[{"value":"free@new.test","primary":true}]}`
+		bad   = `{"op":"replace","path":"title","value":"Boss"}`
+	)
+	email := func(address string) string { return `"emails":[{"value":"` + address + `","primary":true}]` }
+	admin := `UPDATE users SET role='admin' WHERE id='ID'`
+	off := `UPDATE users SET status='disabled',source_active=FALSE WHERE id='ID'`
+	for _, tc := range []struct {
+		name, method, body, before, ifMatch string
+		code                                int
+		problem                             string
+		unsettled                           bool
+	}{
+		{"Mail has the account", "PUT", put + `"userName":"upstream",` + email("free@new.test") + `}`, "", "", 409, "Mail already uses", true},
+		{"somebody else's email", "PUT", put + `"userName":"upstream",` + email("taken@new.test") + `}`, "", "", 409, "already in use", true},
+		{"somebody else's email in other letters", "PUT", put + `"userName":"upstream",` + email("Taken@New.test") + `}`, "", "", 409, "already in use", true},
+		{"somebody else's user name, switched on", "PUT", put + `"active":true,"userName":"taken",` + email("free@new.test") + `}`, off, "", 409, "already in use", true},
+		// A clash that no check before it sees fails the write, and on PostgreSQL the transaction.
+		{"a clash that shows at the write, switched on", "PUT", put + `"active":true,"userName":"upstream",` + email("free@new.test") + `}`, off + `;CREATE UNIQUE INDEX one_sam ON users(display_name) WHERE display_name='Sam'`, "", 409, "already in use", true},
+		{"somebody else's user name", "PUT", put + `"userName":"taken",` + email("free@new.test") + `}`, "", "", 409, "already in use", true},
+		{"an administrator's", "PUT", put + `"userName":"upstream",` + email("free@new.test") + `}`, admin, "", 409, "managed locally", true},
+		{"a delegated account's", "PUT", put + `"userName":"upstream",` + email("free@new.test") + `}`, `INSERT INTO admin_delegations(user_id,kind,created_at) VALUES('ID','helpdesk',CURRENT_TIMESTAMP)`, "", 409, "managed locally", true},
+		{"the last administrator's, switched off", "PUT", put + `"active":false,"userName":"upstream",` + email("free@new.test") + `}`, `UPDATE users SET role=CASE WHEN id='ID' THEN 'admin' ELSE 'user' END`, "", 409, "last active administrator", true},
+		{"no user name", "PUT", put + email("free@new.test") + `}`, "", "", 400, "userName is required", true},
+		{"another external ID", "PUT", put + `"userName":"upstream","externalId":"ext-2",` + email("free@new.test") + `}`, "", "", 400, "externalId is immutable", true},
+		{"an attribute it can't set, before the email", "PATCH", patch + bad + `,` + free + `]}`, "", "", 400, "title", true},
+		{"an attribute it can't set, after the email", "PATCH", patch + free + `,` + bad + `]}`, "", "", 400, "title", true},
+		{"an attribute it can't set, beside the email", "PATCH", patch + `{"op":"replace","value":{"title":"Boss",` + email("free@new.test") + `}}]}`, "", "", 400, "title", true},
+		{"two attributes it can't set", "PATCH", patch + bad + `,` + free + `,{"op":"replace","path":"locale","value":"en"}]}`, "", "", 400, "title", true},
+		{"an attribute it can't set, switched off", "PATCH", patch + `{"op":"replace","path":"active","value":false},` + free + `,` + bad + `]}`, "", "", 400, "title", true},
+
+		{"an old version", "PUT", put + `"userName":"upstream",` + email("free@new.test") + `}`, "", `W/"old"`, 412, "", false},
+		{"the same email", "PUT", put + `"userName":"taken",` + email("old@old.test") + `}`, "", "", 409, "already in use", false},
+		{"the same email in other letters", "PUT", put + `"userName":"taken",` + email("Old@Old.test") + `}`, "", "", 409, "already in use", false},
+		{"no email", "PUT", put + `"userName":"taken"}`, "", "", 409, "already in use", false},
+		{"no Mail", "PUT", put + `"userName":"taken",` + email("free@new.test") + `}`, `DELETE FROM mail_users`, "", 409, "already in use", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, db, _, _, _, cleanup := setupTestServer(t)
+			defer cleanup()
+			o := db.DefaultOrg()
+			cookie := newSession(t, db, newOrgUser(t, db, o.ID(), "admin"), time.Now().UTC().Add(time.Hour))
+			_, token := connectorWithToken(t, srv, db, cookie, "write")
+			other := newOrgUser(t, db, o.ID(), "user")
+			made := scimCall(t, srv, token, "POST", "/scim/v2/Users", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"upstream","displayName":"Alex","externalId":"ext-1","active":true,`+email("old@old.test")+`}`)
+			if made.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", made.Code, made.Body)
+			}
+			id := scimUser(t, made.Body.Bytes())["id"].(string)
+			execRaw(t, srv, `UPDATE users SET username='taken',email='taken@new.test',display_name='Sam' WHERE id='`+other.ID+`'`)
+			execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP WHERE id='`+id+`'`)
+			execRaw(t, srv, `INSERT INTO mail_users(user_id) VALUES('`+id+`')`)
+			mailed, _, err := o.IssueAccountTokenToEmail(id, "reset", time.Hour, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, sql := range strings.Split(tc.before, ";") {
+				if sql != "" {
+					execRaw(t, srv, strings.ReplaceAll(sql, "ID'", id+"'"))
+				}
+			}
+			was, err := o.GetUserByID(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, round := range []string{"first", "repeated"} {
+				headers := []string{}
+				if tc.ifMatch != "" {
+					headers = []string{"If-Match", tc.ifMatch}
+				}
+				res := scimCall(t, srv, token, tc.method, "/scim/v2/Users/"+id, tc.body, headers...)
+				if res.Code != tc.code || !strings.Contains(res.Body.String(), tc.problem) {
+					t.Fatalf("%s: %d %s", round, res.Code, res.Body)
+				}
+				u, err := o.GetUserByID(id)
+				if err != nil || u.Status != was.Status || u.SourceActive != was.SourceActive || u.Role != was.Role || u.Username != "upstream" || u.DisplayName != "Alex" || u.Email != "old@old.test" {
+					t.Fatalf("%s: stored %+v %v", round, u, err)
+				}
+				if u.EmailUnsettled != tc.unsettled || (u.EmailVerifiedAt == nil) != tc.unsettled {
+					t.Fatalf("%s: unsettled %v, verified at %v", round, u.EmailUnsettled, u.EmailVerifiedAt)
+				}
+				if live, err := db.AccountTokenLive(mailed, "reset"); err != nil || live == tc.unsettled {
+					t.Fatalf("%s: the link mailed before is live: %v %v", round, live, err)
+				}
+				if n := auditsSaying(t, o, `"emailUnsettled":true`); (n == 1) != tc.unsettled || n > 1 {
+					t.Fatalf("%s: %d audit entries", round, n)
+				}
+			}
+		})
+	}
+}
+
+// An update that disables the account applies without the refused email, so it is one update with
+// one audit entry, which also says that the email kept is unsettled.
+func TestDisablingWithARefusedEmailIsOneUpdate(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	o := db.DefaultOrg()
+	cookie := newSession(t, db, newOrgUser(t, db, o.ID(), "admin"), time.Now().UTC().Add(time.Hour))
+	_, token := connectorWithToken(t, srv, db, cookie, "write")
+	taken := newOrgUser(t, db, o.ID(), "user").Email
+	account := func(email, active string) string {
+		return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"upstream","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+	}
+	made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("old@old.test", "true"))
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", made.Code, made.Body)
+	}
+	id := scimUser(t, made.Body.Bytes())["id"].(string)
+	execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP WHERE id='`+id+`'`)
+	execRaw(t, srv, `INSERT INTO mail_users(user_id) VALUES('`+id+`')`)
+	res := scimCall(t, srv, token, "PUT", "/scim/v2/Users/"+id, account(taken, "false"))
+	u, err := o.GetUserByID(id)
+	if err != nil || res.Code != http.StatusOK || u.Status != "disabled" || u.Email != "old@old.test" || !u.EmailUnsettled || u.EmailVerifiedAt != nil {
+		t.Fatalf("%d %s, stored %+v %v", res.Code, res.Body, u, err)
+	}
+	rows, _, err := o.ListAuditEvents(100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details := []string{}
+	for _, e := range rows {
+		if e.Action == "scim.user_updated" {
+			details = append(details, e.DetailsJSON)
+		}
+	}
+	if len(details) != 1 || !strings.Contains(details[0], `"emailKept":true`) {
+		t.Fatalf("audit %q", details)
 	}
 }
 

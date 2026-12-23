@@ -171,16 +171,6 @@ func mailboxDomain(addr string) string { return addr[strings.LastIndexByte(addr,
 // It reports whether the value changed; an unchanged call writes no audit row.
 // The audit details name the old and new domains only.
 func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *AuditEvent) (*User, bool, error) {
-	return o.setMailboxAddress(userID, raw, overwrite, false, audit)
-}
-
-// PutBackMailboxAddress is a staff change to the address Mail already has, for a person whose
-// mail stopped after an earlier change (checkMailboxMoveTx).
-func (o *OrgStore) PutBackMailboxAddress(userID, raw string, audit *AuditEvent) (*User, bool, error) {
-	return o.setMailboxAddress(userID, raw, true, true, audit)
-}
-
-func (o *OrgStore) setMailboxAddress(userID, raw string, overwrite, putBack bool, audit *AuditEvent) (*User, bool, error) {
 	addr, err := NormalizeMailboxAddress(raw)
 	if err != nil {
 		return nil, false, err
@@ -190,7 +180,7 @@ func (o *OrgStore) setMailboxAddress(userID, raw string, overwrite, putBack bool
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	u, changed, err := o.s.setMailboxAddressTx(tx, o.org, userID, addr, overwrite, putBack, audit, nameAdmission{userID, audit})
+	u, changed, err := o.s.setMailboxAddressTx(tx, o.org, userID, addr, overwrite, audit, nameAdmission{userID, audit})
 	if err != nil || !changed {
 		return u, false, err
 	}
@@ -198,7 +188,7 @@ func (o *OrgStore) setMailboxAddress(userID, raw string, overwrite, putBack bool
 }
 
 // setMailboxAddressTx is SetMailboxAddress inside the caller's transaction, addr normalised.
-func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite, putBack bool, audit *AuditEvent, claim nameAdmission) (*User, bool, error) {
+func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, audit *AuditEvent, claim nameAdmission) (*User, bool, error) {
 	// Read under the writer lock, so a domain removal cannot race this write.
 	domains, err := suiteEmailDomains(settingsTx{tx})
 	if err != nil {
@@ -225,7 +215,7 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 		return nil, false, ErrMailboxAddressSet
 	}
 	if old != "" && old != addr {
-		if err := s.checkMailboxMoveTx(tx, org, userID, addr, putBack); err != nil {
+		if err := checkMailboxMoveTx(tx, org, userID); err != nil {
 			return nil, false, err
 		}
 	}
@@ -279,11 +269,7 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 		if old != "" {
 			oldDomain = mailboxDomain(old)
 		}
-		details := map[string]any{"oldDomain": oldDomain, "domain": mailboxDomain(addr)}
-		if putBack {
-			details["putBack"] = true
-		}
-		b, _ := json.Marshal(details)
+		b, _ := json.Marshal(map[string]string{"oldDomain": oldDomain, "domain": mailboxDomain(addr)})
 		audit.DetailsJSON = string(b)
 	}
 	if err := recordAuditInOrgTx(tx, org, audit); err != nil {

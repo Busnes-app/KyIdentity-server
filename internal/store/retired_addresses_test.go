@@ -71,7 +71,7 @@ func wantAddress(t *testing.T, s *Store, address string, free bool) {
 	}
 	now := time.Now().UTC()
 	try("mailbox change", ErrMailboxAddressTaken, func(tx *sql.Tx) error {
-		_, _, err := s.setMailboxAddressTx(tx, "away", "away-kid", address, true, false, nil, nameAdmission{target: "away-kid"})
+		_, _, err := s.setMailboxAddressTx(tx, "away", "away-kid", address, true, nil, nameAdmission{target: "away-kid"})
 		return err
 	})
 	try("member with this mailbox", ErrEmailInUse, func(tx *sql.Tx) error {
@@ -445,7 +445,7 @@ func TestTaggedClaimWaitsForItsMailbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, _, err := s.setMailboxAddressTx(tx, "away", "away-kid", "both@example.com", true, false, nil, nameAdmission{target: "away-kid"}); err != nil {
+	if _, _, err := s.setMailboxAddressTx(tx, "away", "away-kid", "both@example.com", true, nil, nameAdmission{target: "away-kid"}); err != nil {
 		t.Fatal(err)
 	}
 	claimed := make(chan error, 1)

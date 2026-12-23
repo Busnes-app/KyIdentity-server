@@ -37,31 +37,26 @@ func TestMailboxAddressStaysWhileMailHasIt(t *testing.T) {
 				_, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u))
 				return err
 			}
-			if err := set("first@example.com"); err != nil {
-				t.Fatalf("first address: %v", err)
-			}
-			// Another person's earlier change offers this one nothing.
-			other := testOrgUser(t, org, "user").ID
-			for _, address := range []string{"theirs@example.com", "now@example.com"} {
-				if _, _, err := org.SetMailboxAddress(other, address, true, nil); err != nil {
-					t.Fatal(err)
+			for _, address := range []string{"frist@example.com", "first@example.com"} {
+				if err := set(address); err != nil {
+					t.Fatalf("%s: %v", address, err)
 				}
 			}
 			giveMail(t, s, u, "kypost")
 			if later != "" {
 				tenancyExec(t, s, later)
 			}
-			if err := set("second@example.com"); !errors.Is(err, ErrMailAddressInUse) {
-				t.Fatalf("change: %v", err)
-			}
-			if _, _, err := org.PutBackMailboxAddress(u.ID, "second@example.com", moveAudit(u)); !errors.Is(err, ErrMailAddressNotPrevious) {
-				t.Fatalf("put back, though it never changed: %v", err)
+			// The one they left before Mail knew them is no better: Mail never had it.
+			for _, address := range []string{"second@example.com", "frist@example.com"} {
+				if err := set(address); !errors.Is(err, ErrMailAddressInUse) {
+					t.Fatalf("change to %s: %v", address, err)
+				}
 			}
 			if v := mailboxOf(t, s, u.ID); v != "first@example.com" {
 				t.Fatalf("stored %q after the refusal", v)
 			}
-			if n := count(t, s, `SELECT COUNT(*) FROM audit_events`); n != 1 {
-				t.Fatalf("%d audit rows, want the first set only", n)
+			if n := count(t, s, `SELECT COUNT(*) FROM audit_events`); n != 2 {
+				t.Fatalf("%d audit rows, want the two before Mail had it", n)
 			}
 			if err := set("first@example.com"); err != nil {
 				t.Fatalf("the same address again: %v", err)
@@ -97,81 +92,6 @@ func TestMailIsFoundByItsConnector(t *testing.T) {
 				t.Fatalf("change: %v, want refused %v", err, want)
 			}
 		})
-	}
-}
-
-// Somebody locked out by an earlier change gets the first address back, and only an address
-// they are known to have left: not a mistyped one, not another person's.
-func TestMailboxAddressCanBePutBack(t *testing.T) {
-	t.Parallel()
-	s, org, u := mailboxFixture(t, "example.com")
-	other := testOrgUser(t, org, "user").ID
-	for _, c := range []struct{ id, address string }{{u.ID, "first@example.com"}, {u.ID, "second@example.com"}, {other, "theirs@example.com"}, {other, "now@example.com"}} {
-		if _, _, err := org.SetMailboxAddress(c.id, c.address, true, moveAudit(&User{ID: c.id})); err != nil {
-			t.Fatal(err)
-		}
-	}
-	giveMail(t, s, u, "kypost")
-	if _, _, err := org.SetMailboxAddress(u.ID, "first@example.com", true, moveAudit(u)); !errors.Is(err, ErrMailAddressMoved) {
-		t.Fatalf("without saying so: %v", err)
-	}
-	for _, address := range []string{"frist@example.com", "theirs@example.com", "now@example.com"} {
-		if _, _, err := org.PutBackMailboxAddress(u.ID, address, moveAudit(u)); !errors.Is(err, ErrMailAddressNotPrevious) {
-			t.Fatalf("%s: %v", address, err)
-		}
-	}
-	audit := moveAudit(u)
-	if _, changed, err := org.PutBackMailboxAddress(u.ID, "first@example.com", audit); err != nil || !changed {
-		t.Fatalf("put back: %v %v", changed, err)
-	}
-	if v := mailboxOf(t, s, u.ID); v != "first@example.com" || audit.DetailsJSON != `{"domain":"example.com","oldDomain":"example.com","putBack":true}` {
-		t.Fatalf("stored %q, audit %s", v, audit.DetailsJSON)
-	}
-}
-
-// After two changes nothing here says which of the earlier addresses Mail was told.
-func TestPutBackRefusesToChooseAnAddress(t *testing.T) {
-	t.Parallel()
-	s, org, u := mailboxFixture(t, "example.com")
-	for _, address := range []string{"first@example.com", "second@example.com", "third@example.com"} {
-		if _, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	giveMail(t, s, u, "kypost")
-	for _, address := range []string{"first@example.com", "second@example.com", "never@example.com"} {
-		if _, _, err := org.PutBackMailboxAddress(u.ID, address, moveAudit(u)); !errors.Is(err, ErrMailAddressSeveral) {
-			t.Fatalf("%s: %v", address, err)
-		}
-	}
-	if v := mailboxOf(t, s, u.ID); v != "third@example.com" {
-		t.Fatalf("stored %q after the refusals", v)
-	}
-}
-
-// A change from before schema version 63 left no record of the address, only its audit row.
-// Then nobody's old address can be put back here.
-func TestPutBackNeedsARecord(t *testing.T) {
-	t.Parallel()
-	s, org, u := mailboxFixture(t, "example.com")
-	other := testOrgUser(t, org, "user").ID
-	for _, c := range []struct{ id, address string }{{u.ID, "first@example.com"}, {u.ID, "second@example.com"}, {other, "theirs@example.com"}, {other, "now@example.com"}} {
-		if _, _, err := org.SetMailboxAddress(c.id, c.address, true, moveAudit(&User{ID: c.id})); err != nil {
-			t.Fatal(err)
-		}
-	}
-	giveMail(t, s, u, "kypost")
-	tenancyExec(t, s, `DELETE FROM retired_mailbox_addresses`, `UPDATE schema_migrations SET applied_at='2999-01-01 00:00:00+00:00' WHERE version=63`)
-	if _, _, err := org.SetMailboxAddress(u.ID, "first@example.com", true, moveAudit(u)); !errors.Is(err, ErrMailAddressInUse) {
-		t.Fatalf("change: %v", err)
-	}
-	for _, address := range []string{"first@example.com", "theirs@example.com"} {
-		if _, _, err := org.PutBackMailboxAddress(u.ID, address, moveAudit(u)); !errors.Is(err, ErrMailAddressNotPrevious) {
-			t.Fatalf("%s: %v", address, err)
-		}
-	}
-	if v := mailboxOf(t, s, u.ID); v != "second@example.com" {
-		t.Fatalf("stored %q after the refusals", v)
 	}
 }
 

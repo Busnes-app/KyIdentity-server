@@ -16,15 +16,6 @@ import (
 var (
 	// ErrMailAddressInUse refuses the change.
 	ErrMailAddressInUse = errors.New("Mail already uses the account's address")
-	// ErrMailAddressMoved refuses it too, but the address was changed before: staff may put
-	// back the one Mail has (PutBackMailboxAddress).
-	ErrMailAddressMoved = errors.New("Mail already uses an address of this account")
-	// ErrMailAddressNotPrevious refuses putting back an address without a record that the
-	// account left it.
-	ErrMailAddressNotPrevious = errors.New("the account did not have this address before")
-	// ErrMailAddressSeveral refuses it when the account left more than one address: which of
-	// them Mail has is not recorded here.
-	ErrMailAddressSeveral = errors.New("the account had several addresses before")
 	// ErrEmailUnsettled refuses mailing a link to an address the account may have left.
 	ErrEmailUnsettled = errors.New("the account's email is not settled")
 	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's email when
@@ -108,40 +99,14 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 	return has, err
 }
 
-// checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail has them.
-// With putBack staff say that addr is the one Mail already has: it must then be one this
-// account left, which is kept as a hash since schema version 63, and the only one: nothing
-// here says which of several Mail was told. Those, and a change from before that version, are
-// settled by hand (docs/RUNBOOKS.md, "Mailbox addresses that stay unavailable").
-func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack bool) error {
+// checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail has them. An
+// address changed before this rule is settled by hand (docs/RUNBOOKS.md, "Mailbox addresses
+// that stay unavailable"): nothing here says which one Mail was told first.
+func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
 	if has, err := mailHasUserTx(tx, org, userID); err != nil || !has {
 		return err
 	}
-	if !putBack {
-		var left bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE user_id=?)`, userID).Scan(&left); err != nil {
-			return err
-		}
-		if left {
-			return ErrMailAddressMoved
-		}
-		return ErrMailAddressInUse
-	}
-	hash, err := s.retiredAddressHash(tx, addr, false)
-	if err != nil {
-		return err
-	}
-	var left, theirs int
-	if err := tx.QueryRow(`SELECT COUNT(*),COALESCE(SUM(CASE WHEN hash=? THEN 1 ELSE 0 END),0) FROM retired_mailbox_addresses WHERE user_id=?`, hash, userID).Scan(&left, &theirs); err != nil {
-		return err
-	}
-	switch {
-	case left > 1:
-		return ErrMailAddressSeveral
-	case theirs == 0:
-		return ErrMailAddressNotPrevious
-	}
-	return nil
+	return ErrMailAddressInUse
 }
 
 // checkMailEmailTx refuses changing the sign-in email of a single-tenant account Mail has. An
@@ -195,6 +160,33 @@ func (u *User) keepEmail(current *User, named string) {
 	u.emailRefused = ""
 	u.EmailUnsettled = current.EmailUnsettled || current.SourceConnectorID == "" || named != current.EmailNamed
 	u.Email, u.EmailNamed = current.Email, named
+}
+
+// unsettleRefusedEmailTx records what a refused update says about the email kept, and reports
+// whether it had to: an upstream repeats a refused update, and that says nothing new.
+func (s *Store) unsettleRefusedEmailTx(tx *sql.Tx, org, id, named string, audit *AuditEvent) (bool, error) {
+	if org != DefaultOrgID || named == "" {
+		return false, nil
+	}
+	if has, err := mailHasUserTx(tx, org, id); err != nil || !has {
+		return false, err
+	}
+	nothing := errors.New("nothing to record")
+	_, err := s.updateUserTx(tx, org, id, audit, func(_ *sql.Tx, u *User) (bool, error) {
+		current := *u
+		if current.Email == "" || mailCase(current.Email) == mailCase(named) {
+			return false, nothing
+		}
+		if u.keepEmail(&current, named); u.EmailUnsettled == current.EmailUnsettled && u.EmailNamed == current.EmailNamed {
+			return false, nothing
+		}
+		setAuditDetails(audit, map[string]any{"emailUnsettled": true})
+		return false, nil
+	})
+	if errors.Is(err, nothing) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // mailCase is email with the one difference Mail does not see removed: the case of ASCII

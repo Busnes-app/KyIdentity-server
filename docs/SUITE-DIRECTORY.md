@@ -429,11 +429,7 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   record of the member, also a disabled one or one who lost the app, and also after that connector
   was deleted or changed to another type (kept until the account is deleted), KyIdentity answers a change
   with `409 mail_address_in_use`. Setting the first address and correcting one before that
-  works. If the address was changed earlier, the answer is `409 mail_address_moved`, and staff
-  can put back the address Mail has with `"putBack": true` (audited with the change). It must be
-  one KyIdentity recorded for this member (`409 mail_address_not_previous`). After more than one
-  earlier address it can't tell which one Mail has (`409 mail_address_several`), and changes from
-  before schema version 63 were not recorded; the runbook says how to settle both.
+  works. The runbook says how to settle a change from before schema version 66.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
@@ -446,7 +442,9 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   (`emailKept`, `usernameKept`, `displayNameKept`). An upstream may repeat that,
   and its update that enables the account again is treated the same way. The next one that only
   changes the email gets the `409`.
-  Whenever another email was named and the present one stays, also after the `409`, the account
+  Whenever another email was named and the present one stays, for whatever reason the change was
+  refused (another account has the email, the account is an administrator's, or something else in
+  the same request can't be applied), the account
   is `emailUnsettled`: `email_verified` turns false, mailed links end, and nothing is mailed until
   the upstream names the present email again or an administrator confirms one
   (`409 email_unsettled`, audited `emailSettled`). An upstream that goes on sending the email

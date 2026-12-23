@@ -237,11 +237,11 @@ again need a new address each time, or should be kept and reset instead.
   in KyIdentity when you add one, so that nobody can sign up with it.
 - **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
   KyPost still refuses them.
-- **Mail stopped after an address change,** and putting the address back is refused, because the
-  change was made before schema version 63 (`mail_address_not_previous`) or the person had more
-  than one address before (`mail_address_several`). Settle it by hand: look up their address in
-  KyPost, set `users.mailbox_address` of that account to it in KyIdentity's database, and run
-  **Resync directory** for KyPost.
+- **Mail stopped after an address change** made before schema version 66. KyIdentity doesn't know
+  which address KyPost has and refuses every change (`mail_address_in_use`). Settle it by hand:
+  first look up the person's address in KyPost, and never take one from memory or from the
+  person. Then set `users.mailbox_address` of that account to exactly that address in
+  KyIdentity's database, and run **Resync directory** for KyPost.
 - **KyPost was set up again without its old mailboxes.** KyIdentity still keeps the addresses of
   everybody the old one knew, because it can't tell. Stop KyIdentity, delete the rows of
   `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no

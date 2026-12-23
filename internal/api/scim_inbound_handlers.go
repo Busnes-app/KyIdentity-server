@@ -421,18 +421,18 @@ func (h *SCIMHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		scimError(w, http.StatusBadRequest, "invalidValue", problem)
 		return
 	}
-	if in.UserName == "" {
-		scimError(w, http.StatusBadRequest, "invalidValue", "userName is required")
-		return
-	}
 	if stored := h.save(w, r, "scim.user_updated", func(u *store.User) error {
+		// Read first: a refused update still says which email the upstream has (UpdateUpstreamUser).
+		if email := primaryEmail(in); email != "" {
+			u.NameEmail(email)
+		}
+		if in.UserName == "" {
+			return &scimProblem{http.StatusBadRequest, "invalidValue", "userName is required"}
+		}
 		if in.ExternalID != "" && in.ExternalID != u.ExternalID {
 			return &scimProblem{http.StatusBadRequest, "mutability", "externalId is immutable"}
 		}
 		u.Username, u.DisplayName = in.UserName, displayName(in)
-		if email := primaryEmail(in); email != "" {
-			u.NameEmail(email)
-		}
 		if hasActive {
 			u.SourceActive = in.Active
 		}
@@ -509,12 +509,15 @@ func (h *SCIMHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	// The operations apply to the current row, so a concurrent PATCH of another attribute
 	// (say active=false) is never overwritten from a stale copy.
 	if stored := h.save(w, r, "scim.user_updated", func(u *store.User) error {
+		// One bad operation refuses the request. The others are still read, so that the store
+		// sees every email the upstream names (UpdateUpstreamUser).
+		var refused error
 		for _, op := range body.Operations {
-			if problem := applyPatch(u, op); problem != "" {
-				return &scimProblem{http.StatusBadRequest, "invalidPath", problem}
+			if problem := applyPatch(u, op); problem != "" && refused == nil {
+				refused = &scimProblem{http.StatusBadRequest, "invalidPath", problem}
 			}
 		}
-		return nil
+		return refused
 	}); stored != nil {
 		h.writeResource(w, http.StatusOK, stored)
 	}
@@ -540,12 +543,13 @@ func applyPatch(u *store.User, op scim.PatchOperation) string {
 		if !ok {
 			return "a path-less operation needs an object value"
 		}
+		refused := ""
 		for k, v := range values {
 			if problem := setAttribute(u, k, v); problem != "" {
-				return problem
+				refused = problem
 			}
 		}
-		return ""
+		return refused
 	}
 	return setAttribute(u, path, op.Value)
 }
