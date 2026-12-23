@@ -28,7 +28,7 @@ var (
 		"enrollment_deadlines": "users", "alert_queue": "audit_events", "alert_deliveries": "alerts",
 		"launcher_prefs": "users", "refresh_families": "issued_tokens", "refresh_tokens": "refresh_families",
 		"forward_codes": "users", "forward_sessions": "users", "hr_connections": "scim_connectors",
-		"hr_workers": "hr_connections", "suite_group_apps": "suite_groups",
+		"hr_workers": "hr_connections", "suite_group_apps": "suite_groups", "user_authority": "users", "session_authority": "sessions",
 		// A code is bound to a user on approval and cascades with them; a pending one is flow
 		// state, like authorization_interactions.
 		"device_codes": "users",
@@ -385,7 +385,7 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 	}
 	tenancyExec(t, s, `CREATE TABLE mfa_reset_requests (user_id TEXT PRIMARY KEY, requested_by TEXT NOT NULL, created_at `+stamp+` NOT NULL)`,
 		`ALTER TABLE users ADD COLUMN admin_since `+stamp, `ALTER TABLE webauthn_credentials ADD COLUMN self_enrolled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE webauthn_credentials ADD COLUMN signed_in_at `+stamp,
-		`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`, `CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`,
+		`ALTER TABLE users ADD COLUMN credential_version BIGINT NOT NULL DEFAULT 0`, `CREATE TABLE user_authority (user_id TEXT, version BIGINT, ended BIGINT NOT NULL DEFAULT 0)`, `CREATE TABLE session_authority (session_id TEXT, version BIGINT)`, `CREATE TABLE opaque_records (org_id TEXT, user_id TEXT, version INTEGER, record TEXT, created_at BIGINT)`,
 		`CREATE TABLE recovery_proofs (org_id TEXT, user_id TEXT)`, `CREATE TABLE recovery_outbox (user_id TEXT, notice BOOLEAN)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at `+stamp,
 		`ALTER TABLE account_tokens ADD COLUMN recipient TEXT NOT NULL DEFAULT ''`,
@@ -396,7 +396,7 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 	tenancyExec(t, s, `DROP TABLE app_session_links`, `DROP VIEW mfa_session_access_v2`, `DROP VIEW enrolled_factors_v2`,
 		`ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
 		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,
-		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`, `DROP TABLE recovery_outbox`,
+		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE user_authority`, `DROP TABLE session_authority`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`, `DROP TABLE recovery_outbox`,
 		`ALTER TABLE account_sync_events DROP COLUMN refused_at`, `ALTER TABLE account_tokens DROP COLUMN recipient`)
 	for _, table := range orgColumnTables {
 		tenancyExec(t, s, `ALTER TABLE `+table+` DROP COLUMN org_id`)

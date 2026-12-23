@@ -198,7 +198,10 @@ func TestSessionSubjectMatchesTheSingleReads(t *testing.T) {
 	set(`UPDATE users SET status='disabled' WHERE id=?`, u.ID)
 	check("disabled user", "h1", true)
 	set(`UPDATE users SET status='active' WHERE id=?`, u.ID)
-	set(`UPDATE orgs SET status='deletion_scheduled', account_holder_user_id=? WHERE id=?`, u.ID, u.Org().id)
+	set(`UPDATE orgs SET status='deletion_scheduled' WHERE id=?`, u.Org().id)
+	if err := SetAccountHolderForTest(s, u.Org(), u.ID); err != nil {
+		t.Fatal(err)
+	}
 	check("export-only in a deletion-scheduled org", "h1", true)
 	if _, _, st, _ := s.SessionSubject("h1", idle); st == nil || !st.ExportOnly {
 		t.Fatal("the holder's session is not export-only", st)

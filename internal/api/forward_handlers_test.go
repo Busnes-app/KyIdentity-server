@@ -486,6 +486,19 @@ func TestForwardLogoutReachesEveryReplica(t *testing.T) {
 			}
 		}},
 	}
+	raw, err := store.OpenRawForTest(f.srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	cases = append(cases, struct {
+		name string
+		end  func(cookie string, u *store.User)
+	}{"rights changed by an older replica", func(_ string, u *store.User) {
+		if _, err := raw.Exec(`INSERT INTO admin_delegations(user_id,kind,created_at) VALUES(?,'auditor',?)`, u.ID, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}})
 	for _, c := range cases {
 		u := newUser(t, f.db, "user")
 		if err := f.db.DefaultOrg().SetAppAssignment(f.apps[appHost].appID, "users", u.ID, true, nil); err != nil {

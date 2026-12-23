@@ -812,6 +812,7 @@ func (e *Engine) alertWorker(ctx context.Context) {
 // provisioning repair, even when one of its steps fails, and each erasure reconciles in
 // its own transaction, so the tick runs no second provisioning pass.
 func (e *Engine) reconcileTick(ctx context.Context) {
+	e.endRaisedAuthority(ctx)
 	if _, err := e.store.Platform().RunDueExpiries(time.Now().UTC()); err != nil && ctx.Err() == nil {
 		log.Printf("expiry follow-up failed: %v", err)
 	}
@@ -825,6 +826,14 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 	}
 	if _, err := e.store.ExpireADPasswords(time.Now().UTC()); err != nil && ctx.Err() == nil {
 		log.Printf("directory password expiry failed: %v", err)
+	}
+}
+
+// endRaisedAuthority ends the sign-ins of accounts whose rights an older replica changed
+// during a rolling update (store.EndRaisedAuthority), at start and every minute.
+func (e *Engine) endRaisedAuthority(ctx context.Context) {
+	if _, err := e.store.Platform().EndRaisedAuthority(time.Now().UTC()); err != nil && ctx.Err() == nil {
+		log.Printf("ending sign-ins after a change of rights failed: %v", err)
 	}
 }
 
@@ -846,6 +855,7 @@ func (e *Engine) StartWorker(ctx context.Context) {
 	// inside a write transaction, and writes are serialised across replicas, so passes that
 	// overlap apply each change once (TestProofConcurrentWorkerPassesDoNotDuplicate).
 	// Overdue expiries are applied at start, so a restart drains them before anything else.
+	e.endRaisedAuthority(ctx)
 	if _, err := e.store.Platform().RunDueExpiries(time.Now().UTC()); err != nil && ctx.Err() == nil {
 		log.Printf("expiry follow-up failed: %v", err)
 	}

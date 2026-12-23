@@ -696,7 +696,7 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	if err != nil || len(apps) != 1 {
 		t.Fatalf("app records: %v", err)
 	}
-	// Today's access check reads app_session_links (version 59): lend it for this call.
+	// Today's access check reads app_session_links (version 60): lend it for this call.
 	mustExec(t, s51, `CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`)
 	if err := s51.SetAppPolicy(apps[0].ID, "all_active_users", true, apps[0].Revision, nil); err != nil {
 		t.Fatal(err)
@@ -726,12 +726,8 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 			fmt.Sprintf("seed-tok-%d", i), u.ID, client.ID, now.Add(time.Hour), now, sid); err != nil {
 			t.Fatalf("seed token %d: %v", i, err)
 		}
-		if err := s51.CreateMFAToken(&MFAToken{
-			ID:        fmt.Sprintf("seed-mfa-%d", i),
-			UserID:    u.ID,
-			TokenHash: fmt.Sprintf("seed-mfa-hash-%d", i),
-			ExpiresAt: now.Add(5 * time.Minute),
-		}); err != nil {
+		if _, err := s51.db.Exec(`INSERT INTO mfa_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
+			fmt.Sprintf("seed-mfa-%d", i), u.ID, fmt.Sprintf("seed-mfa-hash-%d", i), now.Add(5*time.Minute)); err != nil {
 			t.Fatalf("seed mfa token %d: %v", i, err)
 		}
 	}

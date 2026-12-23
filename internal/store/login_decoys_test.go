@@ -75,7 +75,7 @@ func deferredRow(t *testing.T, s *Store, reason string) string {
 
 func putRefusedStart(t *testing.T, s *Store, reason string, expires time.Time) {
 	t.Helper()
-	if err := s.PutOpaqueLogin(uuid.NewString(), "", "nobody", "login", 0, "sealed", expires, OpaquePressure{}, deferredRow(t, s, reason)); err != nil {
+	if err := s.PutOpaqueLogin(uuid.NewString(), "", "nobody", "login", 0, "sealed", expires, OpaquePressure{}, deferredRow(t, s, reason), ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -286,14 +286,14 @@ func TestRefusedStartAuditSurvivesAnOlderReplicasDelete(t *testing.T) {
 	now := time.Now()
 	put := func(handle, reason string, expires time.Time) {
 		t.Helper()
-		if err := s.PutOpaqueLogin(handle, "", "nobody", "login", 0, "sealed", expires, OpaquePressure{NameHash: "pending-" + handle, Domain: "old.test"}, deferredRow(t, s, reason)); err != nil {
+		if err := s.PutOpaqueLogin(handle, "", "nobody", "login", 0, "sealed", expires, OpaquePressure{NameHash: "pending-" + handle, Domain: "old.test"}, deferredRow(t, s, reason), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	put("taken-handle", "old_take_reason", now.Add(time.Minute))
 	put("expired-handle", "old_sweep_reason", now.Add(-time.Second))
 	put("new-handle", "new_sweep_reason", now.Add(-time.Second))
-	if err := s.PutOpaqueLogin("plain-handle", "", "nobody", "login", 0, "sealed", now.Add(-time.Second), OpaquePressure{}, ""); err != nil {
+	if err := s.PutOpaqueLogin("plain-handle", "", "nobody", "login", 0, "sealed", now.Add(-time.Second), OpaquePressure{}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -349,7 +349,7 @@ func TestRefusedStartAuditIsWrittenOnceByThisBinary(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	now := time.Now()
-	if err := s.PutOpaqueLogin("spent-handle", "", "nobody", "login", 0, "sealed", now.Add(time.Minute), OpaquePressure{}, deferredRow(t, s, "spent_reason")); err != nil {
+	if err := s.PutOpaqueLogin("spent-handle", "", "nobody", "login", 0, "sealed", now.Add(time.Minute), OpaquePressure{}, deferredRow(t, s, "spent_reason"), ""); err != nil {
 		t.Fatal(err)
 	}
 	putRefusedStart(t, s, "expired_reason", now.Add(time.Minute))

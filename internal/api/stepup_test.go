@@ -61,6 +61,24 @@ func newStepUpFixture(t *testing.T) (*stepUpFixture, func()) {
 	}, cleanup
 }
 
+// signInAgain replaces the fixture's session with a new one, as after a role change.
+func (f *stepUpFixture) signInAgain(t *testing.T) {
+	t.Helper()
+	token, _ := crypto.GenerateRandomHex(32)
+	f.session = &store.Session{
+		ID: uuid.New().String(), UserID: f.user.ID,
+		SessionTokenHash: crypto.HashSHA256(token),
+		IPAddress:        "127.0.0.1", UserAgent: "Go-Test",
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+	}
+	if err := f.store.CreateSession(f.session); err != nil {
+		t.Fatal(err)
+	}
+	f.csrf = f.srv.middleware.IssueCSRFToken(token)
+	f.cookie = &http.Cookie{Name: "kyidentity_session", Value: token}
+	f.csrfCk = &http.Cookie{Name: "kyidentity_csrf", Value: f.csrf}
+}
+
 func (f *stepUpFixture) post(t *testing.T, path string, body any, stepUp string) *httptest.ResponseRecorder {
 	t.Helper()
 	if w, ok := legacyPassword(t, f.srv, path, body, func(p string, b any) *httptest.ResponseRecorder { return f.post(t, p, b, stepUp) }); ok {

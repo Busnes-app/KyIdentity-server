@@ -172,7 +172,7 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		if _, err := s.db.Exec(`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + refusedType); err != nil {
 			t.Fatal(err)
 		}
-		// Its access check reads app_session_links (version 59) too: lend and drop it likewise.
+		// Its access check reads app_session_links (version 60) too: lend and drop it likewise.
 		if _, err := s.db.Exec(`CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`); err != nil {
 			t.Fatal(err)
 		}

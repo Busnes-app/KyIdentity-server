@@ -137,3 +137,77 @@ func TestDelegatesFallUnderTheAdministratorPolicy(t *testing.T) {
 		t.Fatal("refused delegation persisted")
 	}
 }
+
+// Setting the delegations a user already has, in another order and with a repeat, changes
+// nothing: no row, no revocation, no audit row and no new authority.
+func TestSameDelegationsInAnotherOrderKeepEverything(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	var apps []string
+	for _, id := range []string{"zeta", "alpha"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "public", RedirectURIsJSON: `["https://b/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		rows, _, _ := s.ListAppRecords(id, 25, 0)
+		if err := s.SetAppPolicy(rows[0].ID, "all_active_users", true, rows[0].Revision, nil); err != nil {
+			t.Fatal(err)
+		}
+		apps = append(apps, rows[0].ID)
+	}
+	if err := s.DefaultOrg().SetDelegations(u.ID, Delegations{Auditor: true, AppOwner: []string{apps[0], apps[1]}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession(&Session{ID: "kept", UserID: u.ID, SessionTokenHash: "kept", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIssuedToken(&IssuedToken{JTI: "kept-token", UserID: u.ID, ClientID: "alpha", SessionID: "kept", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DefaultOrg().IssueAccountToken(u.ID, "reset", "manual", time.Hour, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.DefaultOrg().GetUserByID(u.ID)
+	var audits int
+	count := func() int {
+		t.Helper()
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action='admin.delegations_updated'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	audits = count()
+	audit := &AuditEvent{ID: "same-set", Action: "admin.delegations_updated", ActorID: "admin", TargetID: u.ID, TargetType: "user", Outcome: "success", CreatedAt: time.Now().UTC()}
+	if err := s.DefaultOrg().SetDelegations(u.ID, Delegations{AppOwner: []string{apps[1], apps[0], apps[1]}, Auditor: true}, audit); err != nil {
+		t.Fatal(err)
+	}
+	if sess, err := s.GetSessionByTokenHash("kept", time.Hour); err != nil || sess == nil {
+		t.Fatalf("the same set ended the session: %v", err)
+	}
+	if revoked, err := s.IsTokenRevoked("kept-token"); err != nil || revoked {
+		t.Fatalf("the same set revoked a token: %v %v", revoked, err)
+	}
+	var live int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM account_tokens WHERE user_id=? AND expires_at>?`, u.ID, time.Now().UTC()).Scan(&live); err != nil || live != 1 {
+		t.Fatalf("the same set expired the link: %d %v", live, err)
+	}
+	if after, _ := s.DefaultOrg().GetUserByID(u.ID); after.AuthorityVersion != before.AuthorityVersion {
+		t.Fatalf("authority %d -> %d for the same set", before.AuthorityVersion, after.AuthorityVersion)
+	}
+	if n := count(); n != audits {
+		t.Fatalf("an unchanged set wrote %d audit rows", n-audits)
+	}
+
+	// A real change moves the authority and ends the session.
+	if err := s.DefaultOrg().SetDelegations(u.ID, Delegations{AppOwner: []string{apps[1]}, Auditor: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := s.DefaultOrg().GetUserByID(u.ID); after.AuthorityVersion == before.AuthorityVersion {
+		t.Fatal("a changed set kept the authority")
+	}
+	if sess, _ := s.GetSessionByTokenHash("kept", time.Hour); sess != nil {
+		t.Fatal("a changed set kept the session")
+	}
+}

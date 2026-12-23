@@ -43,6 +43,13 @@ func calendarAdminFixture(t *testing.T, tenancy, kind string, mfa bool) (*provis
 		t.Fatal(err)
 	}
 	u := newOrgUser(t, db, org, "admin")
+	p := calendarBrowserFixture(t, srv, db, u, calendarAdminSession(t, db, u, mfa))
+	p.mfa = mfa
+	return p, org, role
+}
+
+func calendarAdminSession(t *testing.T, db *store.Store, u *store.User, mfa bool) string {
+	t.Helper()
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	sess := &store.Session{ID: uuid.NewString(), UserID: u.ID, SessionTokenHash: crypto.HashSHA256(token), ExpiresAt: now.Add(time.Hour)}
@@ -54,7 +61,20 @@ func calendarAdminFixture(t *testing.T, tenancy, kind string, mfa bool) (*provis
 	if err := db.CreateSession(sess); err != nil {
 		t.Fatal(err)
 	}
-	return calendarBrowserFixture(t, srv, db, u, token), org, role
+	return token
+}
+
+// signInAgain checks that a change to who holds kycalendar.admin, a right KyIdentity
+// evaluates, ended the administrator's session (ended false: it did not), and signs in again.
+func (p *provisionFixture) signInAgain(ended bool) {
+	p.t.Helper()
+	if w := p.do("GET", "/api/auth/me", nil); (w.Code == http.StatusUnauthorized) != ended {
+		p.t.Fatalf("the session from before the role change: %d", w.Code)
+	}
+	token := calendarAdminSession(p.t, p.f.store, p.f.user, p.mfa)
+	p.f.cookie = &http.Cookie{Name: "kyidentity_session", Value: token}
+	p.f.csrf = p.f.srv.middleware.IssueCSRFToken(token)
+	p.f.csrfCk = &http.Cookie{Name: "kyidentity_csrf", Value: p.f.csrf}
 }
 
 func assertKeyringEligible(t *testing.T, p *provisionFixture, want bool) {
@@ -111,6 +131,7 @@ func TestHostedCalendarAdminKeyring(t *testing.T) {
 	}
 	assertKeyringEligible(t, p, false)
 	assign(true)
+	p.signInAgain(true)
 	assertKeyringEligible(t, p, true)
 	id, verifier := adminInteraction(t, p)
 	path := "/api/user/keyring/handoff/" + id
@@ -203,19 +224,24 @@ func TestHostedCalendarAdminKeyring(t *testing.T) {
 	}
 	id, _ = adminInteraction(t, p)
 	assign(false)
-	assertKeyringEligible(t, p, false)
+	// The removal ended the session the interaction belongs to.
 	path = "/api/user/keyring/handoff/" + id
-	if w := p.do("GET", keyringPath, nil); w.Code != 403 {
+	if w := p.do("GET", keyringPath, nil); w.Code != 401 {
 		t.Fatalf("status after revocation: %d", w.Code)
 	}
-	if w := p.do("GET", path, nil); w.Code != 403 {
+	if w := p.do("GET", path, nil); w.Code != 401 {
 		t.Fatalf("details after revocation: %d", w.Code)
 	}
-	if w := p.do("POST", path+"/complete", nil, device); w.Code != 403 {
+	if w := p.do("POST", path+"/complete", nil, device); w.Code != 401 {
 		t.Fatalf("complete after revocation: %d", w.Code)
 	}
-	if w := p.provision(id, 1, device); w.Code != 403 {
+	if w := p.provision(id, 1, device); w.Code != 401 {
 		t.Fatalf("provision after revocation: %d", w.Code)
+	}
+	p.signInAgain(true)
+	assertKeyringEligible(t, p, false)
+	if w := p.do("GET", keyringPath, nil); w.Code != 403 {
+		t.Fatalf("status after signing in again: %d", w.Code)
 	}
 }
 
@@ -255,15 +281,18 @@ func TestCalendarAdminAdmission(t *testing.T) {
 				if err := db.Org(org).SetAppRoleAssignment(app, role.ID, "groups", group.ID, true, nil); err != nil {
 					t.Fatal(err)
 				}
+				p.signInAgain(true)
 				assertKeyringEligible(t, p, true)
 				adminInteraction(t, p)
 				if err := db.Org(org).SetGroupMembership(group.ID, u.ID, false, nil); err != nil {
 					t.Fatal(err)
 				}
+				p.signInAgain(true)
 			} else {
 				if err := db.Org(org).SetAppRoleAssignment(app, role.ID, "users", u.ID, true, nil); err != nil {
 					t.Fatal(err)
 				}
+				p.signInAgain(tc.name != "other-role")
 			}
 			if tc.name == "no-access" {
 				a, err := db.GetAppRecord(app)
@@ -306,6 +335,7 @@ func TestCalendarAdminPendingOtherApp(t *testing.T) {
 	if err := db.Org(org).SetAppRoleAssignment(suiteAppRecord(t, db, "kycalendar"), role.ID, "users", p.f.user.ID, true, nil); err != nil {
 		t.Fatal(err)
 	}
+	p.signInAgain(true)
 	adminInteraction(t, p)
 	newClient(t, db, "kydrive", []string{calendarTestCallback}, []string{"openid"})
 	browser := httptest.NewRequest("GET", "/", nil)

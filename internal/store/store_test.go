@@ -856,3 +856,50 @@ func TestNativeDeviceCHECKsWidenForLinux(t *testing.T) {
 		}
 	}
 }
+
+// Any role change through updateUserTx ends the account's sessions, whatever the caller
+// asks for; a change of name alone keeps them.
+func TestRoleChangeEndsSessionsForEveryCaller(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	other := createTestUser(t, s)
+	if _, err := s.DefaultOrg().EditUser(other.ID, nil, func(row *User) (bool, error) { row.Role = "admin"; return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	u := createTestUser(t, s)
+	session := func(id string) {
+		t.Helper()
+		if err := s.CreateSession(&Session{ID: id, UserID: u.ID, SessionTokenHash: "h-" + id, IPAddress: "", UserAgent: "", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := func(id string) bool {
+		t.Helper()
+		sess, err := s.GetSessionByTokenHash("h-"+id, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess != nil
+	}
+	edit := func(f func(*User)) {
+		t.Helper()
+		if _, err := s.DefaultOrg().EditUser(u.ID, nil, func(row *User) (bool, error) { f(row); return false, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session("a")
+	edit(func(row *User) { row.DisplayName = "Renamed" })
+	if !live("a") {
+		t.Fatal("a rename ended the session")
+	}
+	edit(func(row *User) { row.Role = "admin" })
+	if live("a") {
+		t.Fatal("a promotion kept the session opened before it")
+	}
+	session("b")
+	edit(func(row *User) { row.Role = "user" })
+	if live("b") {
+		t.Fatal("a demotion kept the session opened before it")
+	}
+}

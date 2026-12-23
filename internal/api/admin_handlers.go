@@ -233,11 +233,13 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		if user.Pending && user.Status == "active" {
 			return false, errAccountPending
 		}
-		// Demotion is a revocation. An issued ID token carries "role":"admin" as a signed
-		// claim, so a relying party keeps granting administrator access for the life of
-		// that token unless the tokens behind it are revoked along with the row.
+		// A role change is a revocation (the store applies it to every caller). An issued
+		// ID token carries "role":"admin" as a signed claim, so a relying party keeps
+		// granting administrator access for the life of that token unless the tokens
+		// behind it are revoked along with the row; and the role is read live on every
+		// request, so a session opened before a promotion would carry it.
 		demoted := wasAdmin && user.Role != "admin"
-		revokeAccess := (wasActive && user.Status == "disabled") || demoted
+		revokeAccess := (wasActive && user.Status == "disabled") || user.Role != wasRole
 		details, _ := json.Marshal(map[string]any{
 			"userId":        user.ID,
 			"role":          user.Role,

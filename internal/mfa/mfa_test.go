@@ -459,9 +459,9 @@ func TestMFATokenIsSingleUseAndBound(t *testing.T) {
 	engine, _, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
 
-	raw, err := engine.IssueMFAToken(user.ID, "challenge-abc", time.Now().UTC())
+	raw, err := engine.IssueUpgradeMFAToken(user.ID, "challenge-abc", time.Now().UTC(), "", "", store.AuthorityStamp(0), "")
 	if err != nil {
-		t.Fatalf("IssueMFAToken failed: %v", err)
+		t.Fatalf("IssueUpgradeMFAToken failed: %v", err)
 	}
 
 	token, err := engine.ValidateMFAToken(raw)

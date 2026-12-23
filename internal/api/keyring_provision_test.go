@@ -28,6 +28,7 @@ type provisionFixture struct {
 	capability string
 	sealed     string
 	verifier   string
+	mfa        bool // the calendar administrator's sessions carry a second factor
 }
 
 func kb64(v byte, n int) string {
