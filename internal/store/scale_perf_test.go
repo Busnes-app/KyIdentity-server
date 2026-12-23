@@ -819,8 +819,9 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	// Connection A STILL holds AccessShareLock on mfa_session_access and enrolled_factors.
 	// Because migration 52 only adds enrolled_factors_v2 and mfa_session_access_v2 (never
 	// replacing or locking the existing views), it must complete well under 500ms with
-	// zero blocking on Connection A or Connection C.
-	migrations = saved
+	// zero blocking on Connection A or Connection C. Later versions follow in phase 2: they
+	// may alter a table Connection A reads and have their own lock-wait tests.
+	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version > 52 })
 	viewStart := time.Now()
 	if err := s51.withMigrationLease(s51.migrate); err != nil {
 		close(stopWorkers)
@@ -864,6 +865,7 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 		wg.Wait()
 		t.Fatalf("connA rollback: %v", err)
 	}
+	migrations = saved
 	s52, err := New(dbPath)
 	if err != nil {
 		close(stopWorkers)

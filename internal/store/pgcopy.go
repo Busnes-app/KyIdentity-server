@@ -640,15 +640,15 @@ func openImportSource(path string) (*sql.DB, func() error, func(), error) {
 func openCheckedSource(path string) (*sql.DB, func(), error) {
 	// immutable: read the file alone and create nothing beside it (mode=ro alone leaves a
 	// -wal and -shm next to a WAL-mode file). A log beside it is refused above.
-	open := func(p string) (*sql.DB, error) {
-		db, err := sql.Open("sqlite", "file:"+strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(p)+"?mode=ro&immutable=1")
+	open := func(p, options string) (*sql.DB, error) {
+		db, err := sql.Open("sqlite", "file:"+strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(p)+"?mode=ro&"+options)
 		if err != nil {
 			return nil, err
 		}
 		db.SetMaxOpenConns(1)
 		return db, nil
 	}
-	db, err := open(path)
+	db, err := open(path, "immutable=1")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -683,7 +683,9 @@ func openCheckedSource(path string) (*sql.DB, func(), error) {
 		err = legacy.Close()
 	}
 	if err == nil {
-		db, err = open(copyPath)
+		// Not immutable: Close does not wait for a connection still in use, and until the last
+		// one is gone the newest changes are only in the copy's log.
+		db, err = open(copyPath, "_pragma=busy_timeout(5000)")
 	}
 	if err != nil {
 		cleanup()
