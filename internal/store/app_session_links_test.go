@@ -493,6 +493,32 @@ func TestLogoutsWaitForARemovedAddress(t *testing.T) {
 	}
 }
 
+// A new app with a deleted app's id is told of its own sign-ins only, neither of the old one's
+// live logins nor of its kept links.
+func TestAReusedClientIDForgetsTheOldLogins(t *testing.T) {
+	t.Parallel()
+	f := newLinkFixture(t) // a live login and a kept link at kydrive, a kept link at kypost
+	for _, id := range []string{"kydrive", "kypost"} {
+		if gone, err := f.s.DeleteOAuthClient(id, nil); err != nil || !gone {
+			t.Fatalf("delete %s: %v, %v", id, gone, err)
+		}
+		if n := count(t, f.s, `SELECT COUNT(*) FROM app_session_links WHERE client_id=?`, id); n != 0 {
+			t.Fatalf("%d links left of %s", n, id)
+		}
+		seedLogoutClient(t, f.s, id, "https://new-"+id+".example/bc")
+	}
+	sid, err := f.s.EnsureClientSession("kydrive", f.keep, f.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.DefaultOrg().RevokeUserAccess(f.user.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := queuedSIDs(t, f.s), []string{"kydrive:" + sid}; !slices.Equal(got, want) {
+		t.Fatalf("queued %v, want only the new app's own login %v", got, want)
+	}
+}
+
 // Access lost while the app is off is told once it is on.
 func TestAccessLostWhileAnAppIsOff(t *testing.T) {
 	t.Parallel()
@@ -717,6 +743,7 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		// noKeptLinks
 		"RevokeSession":              "one named session",
 		"SetSessionLimits":           "browser sessions past a new limit: an expiry",
+		"DeleteOAuthClient":          "the client is gone, and what it was owed with it",
 		"clampHostedSessionsTx":      "browser sessions past the hosted limit: an expiry",
 		"revokeUsersLostAppAccessTx": "workstation sessions; enqueueLogoutTx covers the apps' links",
 		"endUserClientTx":            "workstation sessions; enqueueLogoutTx covers the app's links",

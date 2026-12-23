@@ -3169,6 +3169,11 @@ func (s *Store) DeleteOAuthClient(id string, audit *AuditEvent) (bool, error) {
 	if n == 0 {
 		return false, nil
 	}
+	// After the client and the sign-ins that go with it: a new client with this id must not
+	// be told of the old one's logins.
+	if _, err := tx.Exec(`DELETE FROM app_session_links WHERE client_id = ?`, id); err != nil {
+		return false, err
+	}
 	if err := revokeClientTokensTx(tx, id, time.Now().UTC()); err != nil {
 		return false, err
 	}

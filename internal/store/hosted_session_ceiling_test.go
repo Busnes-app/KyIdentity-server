@@ -372,7 +372,7 @@ func TestHostedSessionCeilingBeforeLogoutReceivers(t *testing.T) {
 	}
 	drop := []string{`DROP TRIGGER oidc_client_sessions_keep_link`, `DROP TRIGGER oauth_clients_receiver_insert`, `DROP TRIGGER oauth_clients_receiver_update`}
 	if s.postgres {
-		drop = []string{`DROP TRIGGER oidc_client_sessions_keep_link ON oidc_client_sessions`, `DROP TRIGGER oauth_clients_receiver ON oauth_clients`}
+		drop = []string{`DROP TRIGGER oidc_client_sessions_keep_link ON oidc_client_sessions`, `DROP TRIGGER oauth_clients_receiver_insert ON oauth_clients`, `DROP TRIGGER oauth_clients_receiver_update ON oauth_clients`}
 	}
 	for _, q := range append(drop, `DROP TABLE app_session_links`, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`) {
 		mustExec(t, s, q)

@@ -153,7 +153,8 @@ func migrateAppSessionLinksPostgres(tx *sql.Tx) error {
 	_, err := tx.Exec(appSessionLinksTableSQL + `CREATE OR REPLACE FUNCTION oauth_clients_receiver() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
  IF NEW.backchannel_logout_uri<>'' THEN NEW.had_logout_receiver := TRUE; END IF;
  RETURN NEW; END $$;
-CREATE TRIGGER oauth_clients_receiver BEFORE INSERT OR UPDATE OF backchannel_logout_uri ON oauth_clients FOR EACH ROW EXECUTE FUNCTION oauth_clients_receiver();
+CREATE TRIGGER oauth_clients_receiver_insert BEFORE INSERT ON oauth_clients FOR EACH ROW EXECUTE FUNCTION oauth_clients_receiver();
+CREATE TRIGGER oauth_clients_receiver_update BEFORE UPDATE OF backchannel_logout_uri ON oauth_clients FOR EACH ROW EXECUTE FUNCTION oauth_clients_receiver();
 CREATE OR REPLACE FUNCTION oidc_client_sessions_keep_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
  IF NOT ` + logoutQueuedSQL("OLD.sid") + ` THEN
   INSERT INTO app_session_links(sid, client_id, user_id, ended_at) SELECT OLD.sid, OLD.client_id, OLD.user_id, floor(extract(epoch from statement_timestamp()))::bigint` + keepAppSessionLinkSQL + ` ON CONFLICT DO NOTHING;
