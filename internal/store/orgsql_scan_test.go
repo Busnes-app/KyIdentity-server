@@ -317,6 +317,7 @@ var orgSQLAllowlist = map[string]string{
 	"Store.SyncBacklog":                             "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.UpdateSyncEventStatus":                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.applyRestoredStateTx":                    "platform: a restore is the whole install",
+	"endKeptLoginsTx":                               "platform: a restore is the whole install",
 	"Store.changeEnrollmentDeviceTx":                "platform: enrollment policies are platform-wide (D10)",
 	"Store.evaluateSpray":                           "platform: spraying is install-wide; its alert is the platform's (NULL org)",
 	"Store.evaluateOutages":                         "platform: the alert worker over every org; each alert carries its org_id",

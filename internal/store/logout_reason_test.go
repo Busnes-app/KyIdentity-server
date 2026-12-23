@@ -506,6 +506,96 @@ func TestLogoutReasonOfARestore(t *testing.T) {
 	}
 }
 
+// An app may have kept a login it was told of because of the organisation. A restore ends that
+// one too, or it would go on when the organisation is active again. Doing it twice changes nothing.
+func TestRestoreEndsTheLoginsAnAppKept(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]func(f *reasonFixture){
+		"waiting":   func(f *reasonFixture) {},
+		"delivered": func(f *reasonFixture) { f.deliver() },
+		"given up": func(f *reasonFixture) {
+			tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='failed',attempts=5,last_error='x'`)
+		},
+		"in flight": func(f *reasonFixture) {
+			for range 2 { // one for each app
+				d, err := f.s.Platform().ClaimLogoutDelivery(time.Hour)
+				f.ok(err)
+				if d == nil {
+					t.Fatal("nothing to claim")
+				}
+			}
+		},
+		"queued twice": func(f *reasonFixture) {
+			tenancyExec(t, f.s, `INSERT INTO logout_deliveries (org_id,id,client_id,user_id,sid,reason,session_id,status,attempts,next_attempt_at,created_at,updated_at)
+ SELECT org_id,'z'||id,client_id,user_id,sid,reason,session_id,status,attempts,next_attempt_at,created_at,updated_at FROM logout_deliveries`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.suspend()
+			before(f)
+			f.resume()
+			again := f.signIn(f.member.ID) // a login that is still there
+			report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			if report.LogoutsQueued != 4 {
+				t.Fatalf("%d logouts queued, want 2 logins at 2 apps", report.LogoutsQueued)
+			}
+			for pass := range 2 {
+				for _, app := range []string{"app", "other"} {
+					f.want(app, "queued:"+LogoutSignInAgain, "queued:"+LogoutSignInAgain)
+				}
+				if n := countDeliveries(t, f.s, `attempts=0 AND last_error='' AND claim_token='' AND lease_until IS NULL`); n != 4 {
+					t.Fatalf("pass %d: %d of 4 start afresh", pass, n)
+				}
+				if n := count(t, f.s, `SELECT COUNT(DISTINCT client_id||sid) FROM logout_deliveries`); n != 4 {
+					t.Fatalf("pass %d: %d different logouts", pass, n)
+				}
+				if n := countDeliveries(t, f.s, `session_id='`+again+`'`); n != 2 {
+					t.Fatalf("pass %d: %d logouts of the login that was still there", pass, n)
+				}
+				report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+				f.ok(err)
+				if report.LogoutsQueued != 0 {
+					t.Fatalf("a repeat queued %d logouts more", report.LogoutsQueued)
+				}
+			}
+			if told := f.deliver(); told["app"] != LogoutSignInAgain || told["other"] != LogoutSignInAgain {
+				t.Fatalf("told %q", told)
+			}
+			_, err = f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			f.want("app", "delivered:"+LogoutSignInAgain, "delivered:"+LogoutSignInAgain)
+		})
+	}
+}
+
+// A logout for good stays one: a restore neither repeats it nor gives it a reason.
+func TestRestoreKeepsALogoutForGood(t *testing.T) {
+	t.Parallel()
+	for name, told := range map[string]bool{"waiting": false, "delivered": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.suspend()
+			f.disable()
+			state := "queued:"
+			if told {
+				f.deliver()
+				state = "delivered:"
+			}
+			report, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			f.want("app", state)
+			f.want("other", state)
+			if report.LogoutsQueued != 0 {
+				t.Fatalf("%d logouts queued", report.LogoutsQueued)
+			}
+		})
+	}
+}
+
 // Rows kept because of a reason hold opaque IDs only, and go with an erased person: told once
 // more without the reason, they are pruned after a week like any other.
 func TestLogoutReasonRowsGoWithAnErasedPerson(t *testing.T) {
