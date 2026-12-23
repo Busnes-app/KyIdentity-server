@@ -233,9 +233,13 @@ clears or moves a hold, so devices that follow the protocol fail closed.
 | Device rows, including unlinked counters | 256 |
 | Cancellation reserve, past the retained bytes | 4 MiB (`evidence`), then 4 MiB + 16 KiB more (`hold`) |
 
-Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. The live-pin and device-row limits apply to the pin route only, never to an append. Rate limits apply per account
-and, much higher, per app. Calls from KyDrive's own servers are not limited by their address;
-any other request, one without a valid token included, is.
+Hitting any of these limits returns `409 seen_heads_full` with `"scope": "account"`. The stored-bytes quota counts what is retained after an append and its compaction, so the first append of a new log (after a reset, say) can release a full old log. Re-pinning an unlinked device needs a free live slot, just as pinning a new one does. The live-pin and device-row limits apply to the pin route only, never to an append. A call with a
+token KyIdentity signed for KyDrive counts against its account, also when that token has been
+revoked or the device proof is wrong, and once it is proven against KyDrive as a whole, a much
+higher limit. Every other call counts against its address: one with no token, a forged or
+expired one, or another app's. In front of both, each address has a limit for a flood of calls,
+high enough for one KyDrive server to carry 5,000 people. A refused call gets `429`; nothing
+was stored, so it can be sent again a little later.
 
 **The cancellation reserve.** When KyDrive cancels a write but its evidence append is
 refused as full, another device could accept the cancelled write once space is freed. So

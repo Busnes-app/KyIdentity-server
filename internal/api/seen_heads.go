@@ -27,6 +27,7 @@ import (
 // is limited by the record key instead: every write is signed by the account's record key
 // (see seenOpMessage). Nothing about a body (its size included) is logged or audited.
 const (
+	seenHeadsClient        = "kydrive"
 	seenHeadsPath          = "/api/v1/drive/seen-heads"
 	seenHeadsPinsPath      = seenHeadsPath + "/pins/{device}"
 	seenHeadsKeyPath       = seenHeadsPath + "/record-key"
@@ -62,32 +63,37 @@ func seenHeadsPublisher(encryptionKey []byte) *hybridsig.PrivateKey {
 
 func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey)}
-	read := h.rateLimit("seen_heads_read", 120, 4, seenPersonRead)
-	write := h.rateLimit("seen_heads_write", 60, 2, seenPersonWrite)
-	mux.Handle("GET "+seenHeadsPath, h.cors(read(h.authenticated(h.get))))
-	mux.Handle("PUT "+seenHeadsPath, h.cors(write(h.authenticated(h.put))))
-	mux.Handle("PUT "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.pin))))
-	mux.Handle("DELETE "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.unlink))))
-	mux.Handle("POST "+seenHeadsKeyPath, h.cors(write(h.authenticated(h.rotate))))
+	read := h.rateLimit("seen_heads_read", 120, 4)
+	write := h.rateLimit("seen_heads_write", 60, 2)
+	handle := func(pattern string, next http.Handler) { mux.Handle(pattern, h.flood(next)) }
+	handle("GET "+seenHeadsPath, h.cors(read(h.authenticated(h.get))))
+	handle("PUT "+seenHeadsPath, h.cors(write(h.authenticated(h.put))))
+	handle("PUT "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.pin))))
+	handle("DELETE "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.unlink))))
+	handle("POST "+seenHeadsKeyPath, h.cors(write(h.authenticated(h.rotate))))
 	for _, p := range []string{seenHeadsPath, seenHeadsPinsPath, seenHeadsKeyPath} {
-		mux.Handle("OPTIONS "+p, h.cors(http.HandlerFunc(preflightDone)))
+		handle("OPTIONS "+p, h.cors(http.HandlerFunc(preflightDone)))
 	}
-	mux.Handle("GET "+seenHeadsPublisherPath, read(http.HandlerFunc(h.publisherKey)))
+	handle("GET "+seenHeadsPublisherPath, read(http.HandlerFunc(h.publisherKey)))
 }
 
 // KyDrive's servers send every web user's calls from a few addresses, so such a call counts
-// against the person and then against the app, never against the address.
+// against the person and then against the app; the address has only the flood limit.
 //
-// What the KyDrive page sends (its web/src/vault/client.ts and seen.ts, December 2026):
+// What the KyDrive page sends (its web/src/vault/client.ts and seen.ts, and the publish step in
+// pkg/vaultclient/vaulttest/device.go, December 2026). A check reads the record once and reports
+// a pin; one that appends reads the record again after it:
 //
-//	a new file (its version, then its place)   3 reads  2 appends + 3 pins = 5 writes
-//	a new version, a rename or a move          2 reads  1 append  + 2 pins = 3 writes
+//	a new file (its version, then its place)   5 reads  2 appends + 3 pins = 5 writes
+//	a new version, a rename or a move          3 reads  1 append  + 2 pins = 3 writes
 //	opening or refreshing a workspace          1 read                1 pin = 1 write
 //
-// A person may add 200 files at once (1,000 writes) in about two minutes. The app's cap is
-// sized for 5,000 people who each add one file a minute, 250 reads and 417 writes a second, and
-// at least half as much again; its burst is all of them opening a workspace at once. It is apart
-// from allowApp, so saving files never uses up KyDrive's sign-ins and refreshes.
+// Reads and writes have the same limits, counted apart. A person may add 200 files at once
+// (1,000 reads and 1,000 writes) in about two minutes. The app's cap is sized for 5,000 people
+// who each add one file and open one workspace a minute, 500 reads and 500 writes a second, and
+// half as much again; its burst is all of them opening a workspace at once. It is apart from
+// allowApp, so saving files never uses up KyDrive's sign-ins and refreshes. The flood limit is
+// the app's reads and writes together and half as much again, so one node can carry everybody.
 //
 // The app's cap is a guard against a runaway client, not a promise of what the database can do.
 // Each replica counts on its own and the database carries the sum: a shared count would make
@@ -95,22 +101,36 @@ func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 type seenLimit struct{ burst, refill float64 }
 
 var (
-	seenPersonRead, seenPersonWrite = seenLimit{120, 6}, seenLimit{120, 8}
-	seenAppRead, seenAppWrite       = seenLimit{5000, 500}, seenLimit{5000, 650}
+	seenPerson = seenLimit{120, 8}
+	seenApp    = seenLimit{5000, 750}
+	seenFlood  = seenLimit{15000, 2250}
 )
 
-// rateLimit counts a request whose token is validly signed for a confidential client against
-// that token's account (person), and any other request against its address (burst, refill). It
-// runs before the device's signature is checked, so requests that fail it use up only the
-// account's own budget. The token authorizes nothing here.
-func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64, person seenLimit) func(http.Handler) http.Handler {
+// flood bounds what one address may send at all, in memory only and before any lookup or token
+// check, so a flood is refused at next to no cost.
+func (h *seenHeadsHandler) flood(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := h.s.middleware
+		if !m.allowLocal("seen_heads_flood:"+m.rateLimitIP(r), seenFlood.burst, seenFlood.refill, m.now()) {
+			rateLimited(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// rateLimit counts a request whose token is validly signed for KyDrive against that token's
+// account, and any other request against its address (burst, refill). It runs before the token's
+// revocation and the device's signature are checked, so requests that fail either use up only
+// the account's own budget. The token authorizes nothing here.
+func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := h.s.middleware
 			key, limit := m.rateLimitIP(r), seenLimit{burst, refill}
 			if raw, ok := seenBearer(r); ok {
-				if sub, client, _, _, ok := h.s.oauthEngine.KeyringAccessToken(raw); ok && m.confidentialApp(client) {
-					key, limit = sub, person
+				if sub, client, _, _, ok := h.s.oauthEngine.KeyringAccessToken(raw); ok && client == seenHeadsClient {
+					key, limit = sub, seenPerson
 				}
 			}
 			if !m.allowRateLimit(bucket+":"+key, limit.burst, limit.refill) {
@@ -125,12 +145,12 @@ func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64, perso
 // allowPerson spends from the account's budget, whatever the address, then from the app's.
 func (h *seenHeadsHandler) allowPerson(method, userID, client string) bool {
 	m := h.s.middleware
-	bucket, person, app := "write:", seenPersonWrite, seenAppWrite
+	bucket := "write:"
 	if method == http.MethodGet {
-		bucket, person, app = "read:", seenPersonRead, seenAppRead
+		bucket = "read:"
 	}
-	return m.allowRateLimit("seen_heads_user_"+bucket+userID, person.burst, person.refill) &&
-		m.allowLocal("seen_heads_app_"+bucket+client, app.burst, app.refill, m.now())
+	return m.allowRateLimit("seen_heads_user_"+bucket+userID, seenPerson.burst, seenPerson.refill) &&
+		m.allowLocal("seen_heads_app_"+bucket+client, seenApp.burst, seenApp.refill, m.now())
 }
 
 // seenBearer is the request's bearer token.
@@ -152,7 +172,7 @@ func (h *seenHeadsHandler) cors(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Add("Vary", "Origin")
 		if origin := r.Header.Get("Origin"); origin != "" {
-			client, err := h.s.store.GetOAuthClientByID("kydrive")
+			client, err := h.s.store.GetOAuthClientByID(seenHeadsClient)
 			if err == nil && client != nil && client.Enabled && isRedirectOrigin(*client, strings.ToLower(origin)) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE")
