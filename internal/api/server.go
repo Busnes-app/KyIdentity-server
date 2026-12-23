@@ -324,6 +324,7 @@ func (s *Server) routes() *http.ServeMux {
 	// Native device routes authenticate with a short-lived pairing token or enrolled device key.
 	mux.Handle("POST /api/notifications/native/register", s.middleware.RateLimit("device_reg", 10, 0.2)(http.HandlerFunc(devH.RegisterNativeDevice)))
 	mux.Handle("PUT /api/notifications/native/devices/{id}/push-token", s.middleware.RateLimit("push_token", 10, 0.2)(http.HandlerFunc(devH.RefreshNativeDevicePushToken)))
+	mux.Handle("POST /api/notifications/native/devices/{id}/revoke", s.middleware.RateLimit("device_revoke", 10, 0.2)(http.HandlerFunc(devH.RevokeNativeDevice)))
 
 	// Authenticated User Routes
 	authM := s.middleware.RequireAuth

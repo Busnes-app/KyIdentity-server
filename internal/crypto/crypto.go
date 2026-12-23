@@ -269,6 +269,7 @@ func VerifyECDSAP256(publicKey string, message []byte, signature string) bool {
 const (
 	DevicePushResponseLabel = "kyidentity/1/push-response"
 	DevicePushTokenLabel    = "kyidentity/1/push-token-refresh"
+	DeviceRevokeLabel       = "kyidentity/1/device-revoke"
 	DeviceAssertionLabel    = "kyidentity/1/device-assertion"
 )
 

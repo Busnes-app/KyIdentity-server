@@ -84,7 +84,7 @@ var migrations = []migration{
 	{version: 57, name: "org_office_networks", up: migrateOfficeNetworks, pgUp: migrateOfficeNetworksPostgres},
 	{version: 58, name: "live_token_pairs_index", up: migrateLiveTokenPairs, pgUp: migrateLiveTokenPairsPostgres},
 	{version: 59, name: "authority_version", up: migrateAuthorityVersion, pgUp: migrateAuthorityVersionPostgres},
-	{version: 60, name: "pairing_device", up: migratePairingDevice, pgUp: migratePairingDevicePostgres},
+	{version: 60, name: "device_pairing_state", up: migrateDevicePairingState, pgUp: migrateDevicePairingStatePostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -655,20 +655,38 @@ func migratePairingProofKeyPostgres(tx *sql.Tx) error {
 	return err
 }
 
-// migratePairingDevice adds the device a spent pairing code enrolled; codes spent before it,
-// or by an older replica, have none and are never answered again.
-func migratePairingDevice(tx *sql.Tx) error {
-	var n int
-	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('device_pairing_tokens') WHERE name = 'device_id'`).Scan(&n); err != nil || n == 1 {
-		return err
-	}
-	_, err := tx.Exec(`ALTER TABLE device_pairing_tokens ADD COLUMN device_id TEXT NOT NULL DEFAULT ''`)
-	return err
+// devicePairingStateColumns: which device approved a push challenge (NULL: approved by a
+// replica from before this version; empty once the approval is used), when a device last
+// paired (0: before this version), and which device a spent pairing code enrolled (empty:
+// unknown).
+var devicePairingStateColumns = [][3]string{
+	{"mfa_challenges", "device_id", "TEXT"},
+	{"native_devices", "paired_at_ms", "BIGINT NOT NULL DEFAULT 0"},
+	{"device_pairing_tokens", "device_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
-func migratePairingDevicePostgres(tx *sql.Tx) error {
-	_, err := tx.Exec(`ALTER TABLE device_pairing_tokens ADD COLUMN IF NOT EXISTS device_id TEXT NOT NULL DEFAULT ''`)
-	return err
+func migrateDevicePairingState(tx *sql.Tx) error {
+	for _, c := range devicePairingStateColumns {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&n); err != nil {
+			return err
+		} else if n == 1 {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` ` + c[2]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateDevicePairingStatePostgres(tx *sql.Tx) error {
+	for _, c := range devicePairingStateColumns {
+		if _, err := tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN IF NOT EXISTS ` + c[1] + ` ` + c[2]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // legacyRuns counts migrateLegacy calls, so tests can prove a versioned start skips it.

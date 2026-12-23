@@ -967,6 +967,14 @@ func (h *AuthHandler) FinishPushLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Before the token is spent, so another factor can still finish this sign-in.
+	if used, err := h.store.UseMFAApproval(challenge.ID, user.ID); err != nil {
+		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
+		return
+	} else if !used { // the phone was removed since, or another request was faster
+		http.Error(w, `{"error":"mfa_not_approved","error_description":"Push challenge is not approved"}`, http.StatusUnauthorized)
+		return
+	}
 	if !h.spendMFAToken(w, token) {
 		return
 	}
