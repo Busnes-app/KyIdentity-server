@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ExportLinks, confirmsAddress, eraseAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
+import { ExportLinks, ExportOnly, confirmsAddress, eraseAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
 import { parseEnrollmentStatus } from '../parsers';
 
 describe('Delete everything', () => {
@@ -34,6 +34,18 @@ describe('Delete everything', () => {
     expect(parseEnrollmentStatus(base)).toEqual(base);
     expect(parseEnrollmentStatus({ ...base, exportOnly: true })).toEqual({ ...base, exportOnly: true });
     expect(parseEnrollmentStatus({ ...base, exportOnly: 'yes' })).toEqual(base);
+    expect(parseEnrollmentStatus({ ...base, exportOnly: true, paymentPaused: true })).toEqual({ ...base, exportOnly: true, paymentPaused: true });
+    expect(parseEnrollmentStatus({ ...base, paymentPaused: 1 })).toEqual(base);
+  });
+
+  it('says on the export page whether a payment is open or the organisation goes', () => {
+    const page = (paused: boolean) => renderToStaticMarkup(createElement(ExportOnly, { paused, onLogout: () => {} }));
+    expect(page(true)).toContain('Your plan is paused because of an open payment. You can export your data or settle the payment.');
+    expect(page(true)).not.toContain('being deleted');
+    expect(page(true)).not.toContain('organisation export');
+    expect(page(false)).toContain('Your organisation is being deleted');
+    expect(page(false)).toContain('Checking organisation export');
+    expect(page(false)).not.toContain('open payment');
   });
 
   it('never shows a failed or loading app list as nothing to export', () => {

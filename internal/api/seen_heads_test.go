@@ -399,6 +399,58 @@ func TestSeenHeadsHTTPDeviceProofAndAccount(t *testing.T) {
 	other.want(other.do(dev, "GET", get, "", nil), 401)
 }
 
+// An export-only sign-in reads the record, which the export of encrypted folders needs, and
+// changes nothing in it, whether its token names the exception or not.
+func TestSeenHeadsExportOnlyReads(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	c := newSeenHTTP(t, srv, db, "kydrive")
+	dev := p256Device(t)
+	get := seenHeadsPath + "?log=0&after=0"
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	set := func(q string) {
+		t.Helper()
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`UPDATE orgs SET status='suspended',status_reason='payment'`)
+	c.want(c.do(dev, "GET", get, "", nil), 401) // a full session's token died with the pause
+	set(`UPDATE sessions SET export_only=TRUE`)
+	export := *c
+	if export.token, err = srv.keyManager.SignJWT(map[string]any{"iss": srv.cfg.IssuerURL, "sub": c.sub, "aud": "kydrive", "export_only": true,
+		"exp": time.Now().Add(time.Hour).Unix(), "jti": c.jti, "token_use": "access_token"}); err != nil {
+		t.Fatal(err)
+	}
+	export.want(export.do(dev, "GET", get, "", nil), 200)
+	c.want(c.do(dev, "GET", get, "", nil), 200)
+	key, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := bytes.Repeat([]byte{1}, 4096)
+	body := c.appendBody(key, 0, true, 0, seenLink(1, "", sealed), sealed)
+	for _, w := range []struct{ method, target, ifMatch string }{
+		{"PUT", seenHeadsPath, store.SeenHeadsZero}, {"PUT", seenHeadsPinsPath, ""}, {"DELETE", seenHeadsPinsPath, ""}, {"POST", seenHeadsKeyPath, ""},
+	} {
+		export.want(export.do(dev, w.method, w.target, w.ifMatch, body), 401)
+	}
+	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body), 403)
+	export.want(export.do(dev, "GET", get, "", nil), 200)
+	set(`UPDATE orgs SET status_reason='abuse'`)
+	export.want(export.do(dev, "GET", get, "", nil), 401)
+	// The refused append was a good one: an ordinary session of the active plan makes it.
+	set(`UPDATE orgs SET status='active',status_reason=''`)
+	set(`UPDATE sessions SET export_only=FALSE`)
+	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body), 200)
+}
+
 func TestSeenHeadsCORSOnlyForKyDrive(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)

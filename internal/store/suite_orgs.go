@@ -28,9 +28,11 @@ type SuiteOrg struct {
 	Status   string `json:"status"`
 	Revision int64  `json:"revision"`
 	// HomeRegion is where every multi-region app keeps the org (tenancy design, "Home region").
-	HomeRegion string          `json:"home_region"`
-	Enabled    bool            `json:"enabled"`
-	Quotas     json.RawMessage `json:"quotas"`
+	HomeRegion string `json:"home_region"`
+	Enabled    bool   `json:"enabled"`
+	// Export: the org's members may sign in to export although it is not active.
+	Export bool            `json:"export,omitempty"`
+	Quotas json.RawMessage `json:"quotas"`
 	// Storage is a customer org's pool (Org storage pool); absent for the staff org.
 	Storage *SuiteStorage `json:"storage,omitempty"`
 	// Only KyPost receives these. Billing, never editable Quotas, owns their authority.
@@ -71,7 +73,7 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		return []SuiteOrg{}, err
 	}
 	rows, err := p.s.rdb.Query(`SELECT o.id,o.status,o.revision,o.home_region,
- (o.status<>'deleted' AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),
+ (o.status<>'deleted' AND (o.all_apps OR COALESCE(oa.enabled,FALSE))),COALESCE(oa.quotas_json,'{}'),`+orgExportSQL("o")+`,
  o.kind,o.storage_bytes,o.storage_per_seat_bytes,o.max_seats,o.storage_over_since,o.plan,o.first_payment_completed_at
  FROM orgs o LEFT JOIN org_apps oa ON oa.org_id=o.id AND oa.app_id=?
  WHERE o.kind<>'default' AND (o.all_apps OR o.status='deleted' OR oa.app_id IS NOT NULL)
@@ -87,7 +89,7 @@ func (p *PlatformStore) suiteOrgsAt(clientID string, afterRevision int64, afterI
 		var quotas, kind, plan string
 		var storage, perSeat, seats int64
 		var over, paid sql.NullInt64
-		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &kind, &storage, &perSeat, &seats, &over, &plan, &paid); err != nil {
+		if err := rows.Scan(&o.ID, &o.Status, &o.Revision, &o.HomeRegion, &o.Enabled, &quotas, &o.Export, &kind, &storage, &perSeat, &seats, &over, &plan, &paid); err != nil {
 			return nil, err
 		}
 		o.Quotas = json.RawMessage(quotas)

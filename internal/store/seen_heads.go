@@ -239,6 +239,10 @@ const seenHeadsClient = "kydrive"
 // unrestricted session of an active ordinary user, the issued token unrevoked and
 // unexpired, current access to the app) and requires the token to be KyDrive's.
 func (o *OrgStore) seenHeadsTx(c SeenCaller, now time.Time, run func(*sql.Tx) error) error {
+	return o.seenHeadsTxAs(keyringPrincipalSQL, c, now, run)
+}
+
+func (o *OrgStore) seenHeadsTxAs(principal string, c SeenCaller, now time.Time, run func(*sql.Tx) error) error {
 	if c.Client != seenHeadsClient {
 		return ErrSeenHeadsDenied
 	}
@@ -248,7 +252,7 @@ func (o *OrgStore) seenHeadsTx(c SeenCaller, now time.Time, run func(*sql.Tx) er
 	}
 	defer tx.Rollback()
 	var allowed bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1`+keyringPrincipalSQL+`
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1`+principal+`
  AND EXISTS(SELECT 1 FROM issued_tokens t WHERE t.user_id=u.id AND t.client_id=? AND t.session_id=s.id AND t.jti=? AND t.revoked_at IS NULL AND t.expires_at>?))
  AND `+keyringAppAccessSQL, o.org, c.UserID, now, c.Client, c.JTI, now, c.UserID, c.Client).Scan(&allowed)
 	if err != nil {
@@ -322,7 +326,7 @@ func (o *OrgStore) SeenHeadsRead(c SeenCaller, logIndex, after int64, now time.T
 	if logIndex < 0 || after < 0 {
 		return page, ErrSeenHeadsInvalid
 	}
-	err := o.seenHeadsTx(c, now, func(tx *sql.Tx) error {
+	err := o.seenHeadsTxAs(exportPrincipalSQL, c, now, func(tx *sql.Tx) error {
 		account, err := seenAccountTx(tx, c.UserID)
 		if err != nil {
 			return err

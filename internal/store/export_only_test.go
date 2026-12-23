@@ -1,7 +1,9 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,51 +24,138 @@ func exportOnly(t *testing.T, s *Store, sess *Session) bool {
 	return on
 }
 
-// Who may sign in while an org is not active: only the export-only exception, and only
-// as an export-only session.
+// Who may sign in while an org is not active, and what goes with it: only as an export-only
+// session, the same answer for a password reset, the recovery of a guided holder and the
+// apps' organisation list. Every reason that isn't known to allow it is closed.
 func TestExportOnlySessions(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	// Billing scheduled this one: the holder exports, nobody else signs in.
-	erasureOrg(t, s, "billed", map[string]string{"kid": "active", "invited": "pending"})
-	tenancyExec(t, s, `UPDATE orgs SET status='deletion_scheduled', delete_after=4102444800 WHERE id='billed'`)
+	const later, past = "4102444800", "1000000000"
+	if err := s.CreateOAuthClient(&OAuthClient{ID: "kydrive", ClientName: "d", ClientType: "confidential", RedirectURIsJSON: `["https://drive.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	members := map[string]string{"kid": "active", "invited": "pending", "left": "disabled"}
+	open := map[string]bool{}
+	for _, c := range []struct {
+		org, state string
+		open       bool
+	}{
+		{"cancelled", `status='deletion_scheduled',delete_after=` + later, true},
+		{"unpaid", `status='deletion_scheduled',status_reason='payment',delete_after=` + later, true},
+		{"restored", `status='deletion_scheduled',status_reason='restore_reconciliation',delete_after=` + later, true},
+		{"paused", `status='suspended',status_reason='payment'`, true},
+		{"blocked", `status='suspended',status_reason='abuse'`, false},
+		{"blockedthengoing", `status='deletion_scheduled',status_reason='abuse',delete_after=` + later, false},
+		{"unknown", `status='suspended'`, false},
+		{"operator", `status='suspended',status_reason='operator'`, false},
+		{"operatorgoing", `status='deletion_scheduled',status_reason='operator',delete_after=` + later, false},
+		{"held", `status='suspended',status_reason='restore_reconciliation'`, false},
+		{"due", `status='deletion_scheduled',delete_after=` + past, false},
+	} {
+		erasureOrg(t, s, c.org, members)
+		tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE,onboarding_deadline=2,onboarding_completed_at=1 WHERE id='`+c.org+`'`,
+			`UPDATE users SET hosted_guided=TRUE WHERE id='`+c.org+`-holder'`,
+			`UPDATE orgs SET `+c.state+` WHERE id='`+c.org+`'`)
+		open[c.org] = c.open
+		for user, may := range map[string]bool{"holder": c.open, "kid": c.open, "invited": false, "left": false} {
+			user = c.org + "-" + user
+			sess, err := newSessionFor(s, user)
+			if (err == nil) != may || may && !exportOnly(t, s, sess) {
+				t.Errorf("%s: %v, may export %v", user, err, may)
+			}
+			if err != nil && strings.HasSuffix(user, "-kid") && !errors.Is(err, ErrOrgSuspended) {
+				t.Errorf("%s: %v, want ErrOrgSuspended", user, err)
+			}
+			if n := rowCount(t, s, `SELECT COUNT(*) FROM sessions WHERE user_id='`+user+`'`); (n == 1) != may {
+				t.Errorf("%s: %d sessions written", user, n)
+			}
+			if err != nil {
+				continue
+			}
+			status, err := s.SessionEnrollmentStatus(user, sess.ID)
+			if err != nil || !status.ExportOnly || status.PaymentPaused != (c.org == "paused") {
+				t.Errorf("%s: status %+v %v", user, status, err)
+			}
+			if _, _, read, err := s.SessionSubject(sess.SessionTokenHash, time.Hour); err != nil || read == nil || read.PaymentPaused != status.PaymentPaused {
+				t.Errorf("%s: session read %+v %v", user, read, err)
+			}
+		}
+		// A password reset goes with the sign-in; an activation never does.
+		o := s.Org(OrgID{c.org})
+		raw, err := o.IssueAccountToken(c.org+"-kid", "reset", "manual", time.Hour, nil)
+		if (err == nil) != c.open {
+			t.Errorf("%s: reset link: %v, open %v", c.org, err, c.open)
+		}
+		if err == nil {
+			if _, err := s.RedeemAccountToken(raw, "reset", 1, 0, []byte("fixture-record"), nil); err != nil {
+				t.Errorf("%s: reset: %v", c.org, err)
+			}
+			// The org is blocked for abuse while a link is out.
+			if raw, err = o.IssueAccountToken(c.org+"-kid", "reset", "manual", time.Hour, nil); err != nil {
+				t.Fatal(err)
+			}
+			tenancyExec(t, s, `UPDATE orgs SET status_reason='abuse' WHERE id='`+c.org+`'`)
+			if _, err := s.RedeemAccountToken(raw, "reset", 1, 1, []byte("fixture-record"), nil); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: reset after the block: %v", c.org, err)
+			}
+			tenancyExec(t, s, `UPDATE orgs SET `+c.state+` WHERE id='`+c.org+`'`)
+			if !strings.Contains(c.state, "status_reason") {
+				tenancyExec(t, s, `UPDATE orgs SET status_reason='' WHERE id='`+c.org+`'`)
+			}
+		}
+		if _, err := o.IssueAccountToken(c.org+"-invited", "activation", "manual", time.Hour, nil); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: activation link: %v", c.org, err)
+		}
+		if u, err := s.RecoveryPasskeyHolder(c.org + "-holder"); err != nil || (u != nil) != c.open {
+			t.Errorf("%s: guided holder's recovery %v %v, open %v", c.org, u != nil, err, c.open)
+		}
+	}
+	// An invitation that was never taken up doesn't count as a member, whatever its status says.
+	tenancyExec(t, s, `UPDATE users SET status='active' WHERE id='paused-invited'`)
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM users u JOIN orgs o ON o.id=u.org_id WHERE o.id='paused' AND u.status='active' AND `+exportOnlySQL("u", "o")); n != 2 {
+		t.Errorf("%d people of the paused org may export, want the holder and the member", n)
+	}
 	// The holder asked for this one: every other activated member exports, the holder never.
-	erasureOrg(t, s, "asked", map[string]string{"kid": "active"})
+	erasureOrg(t, s, "asked", members)
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id='asked'`)
 	if _, err := erase(t, s, "asked", "asked-holder", "totp"); err != nil {
 		t.Fatal(err)
 	}
-	erasureOrg(t, s, "paused", map[string]string{"kid": "active"})
-	tenancyExec(t, s, `UPDATE orgs SET status='suspended' WHERE id='paused'`)
+	open["asked"] = true
+	if _, err := newSessionFor(s, "asked-holder"); !errors.Is(err, ErrOrgSuspended) {
+		t.Errorf("the holder who asked: %v", err)
+	}
+	if sess, err := newSessionFor(s, "asked-kid"); err != nil || !exportOnly(t, s, sess) {
+		t.Errorf("the other member: %v", err)
+	}
 	erasureOrg(t, s, "open", map[string]string{"kid": "active"})
-
-	for user, want := range map[string]error{
-		"billed-kid": ErrOrgSuspended, "asked-holder": ErrOrgSuspended,
-		"paused-holder": ErrOrgSuspended, "paused-kid": ErrOrgSuspended,
-	} {
-		if _, err := newSessionFor(s, user); !errors.Is(err, want) {
-			t.Errorf("%s: %v, want %v", user, err, want)
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id='open'`)
+	open["open"] = false
+	for _, user := range []string{"open-holder", "open-kid"} {
+		if sess, err := newSessionFor(s, user); err != nil || exportOnly(t, s, sess) {
+			t.Errorf("%s: %v", user, err)
 		}
 	}
-	if n := rowCount(t, s, `SELECT COUNT(*) FROM sessions WHERE user_id IN ('billed-kid','asked-holder','paused-holder','paused-kid')`); n != 0 {
-		t.Fatalf("%d refused sessions were written", n)
+	// The apps are told the same.
+	orgs, err := s.Platform().SuiteOrgs("kydrive", 0, "", 100)
+	if err != nil || len(orgs) != len(open) {
+		t.Fatalf("%d orgs listed, want %d (%v)", len(orgs), len(open), err)
 	}
-	for user, want := range map[string]bool{"billed-holder": true, "asked-kid": true, "open-holder": false, "open-kid": false} {
-		sess, err := newSessionFor(s, user)
-		if err != nil {
-			t.Fatalf("%s: %v", user, err)
+	for _, o := range orgs {
+		if o.Export != open[o.ID] {
+			t.Errorf("%s listed with export %v, want %v", o.ID, o.Export, open[o.ID])
 		}
-		if got := exportOnly(t, s, sess); got != want {
-			t.Errorf("%s: export_only %v, want %v", user, got, want)
-		}
-		status, err := s.SessionEnrollmentStatus(user, sess.ID)
-		if err != nil || status.ExportOnly != want {
-			t.Errorf("%s: status %+v %v", user, status, err)
-		}
+	}
+	if b, _ := json.Marshal(SuiteOrg{Export: true}); !strings.Contains(string(b), `"export":true`) {
+		t.Errorf("wire form %s", b)
+	}
+	if b, _ := json.Marshal(SuiteOrg{}); strings.Contains(string(b), "export") {
+		t.Errorf("wire form without it %s", b)
 	}
 	// An admitted user refused for another reason (the password changed after the sign-in
 	// read it) gets that reason, not org_suspended.
-	stale := &Session{ID: uuid.NewString(), UserID: "billed-holder", SessionTokenHash: uuid.NewString(), ExpiresAt: time.Now().UTC().Add(time.Hour), ProvenCredential: "an-older-hash"}
+	stale := &Session{ID: uuid.NewString(), UserID: "paused-holder", SessionTokenHash: uuid.NewString(), ExpiresAt: time.Now().UTC().Add(time.Hour), ProvenCredential: "an-older-hash"}
 	if err := s.CreateSession(stale); !errors.Is(err, ErrAppAccessDenied) {
 		t.Errorf("export-eligible user with a changed password: %v, want ErrAppAccessDenied", err)
 	}
@@ -128,6 +217,38 @@ func TestGrantsNeedAnActiveOrgOrExportOnly(t *testing.T) {
 	tenancyExec(t, s, `UPDATE orgs SET status='active', delete_after=NULL WHERE id='home'`)
 	if got, err := s.GetSessionByTokenHash(full.SessionTokenHash, time.Hour); err != nil || got == nil {
 		t.Fatalf("browser session after the resume: %+v %v", got, err)
+	}
+}
+
+// An export-only session and its tokens end with the exception itself: at a block for
+// abuse, at the deletion date and when the holder asks for the deletion.
+func TestExportOnlySessionEndsWithItsReason(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	for org, end := range map[string]string{
+		"blocked": `UPDATE orgs SET status_reason='abuse' WHERE id='blocked'`,
+		"due":     `UPDATE orgs SET delete_after=1000000000 WHERE id='due'`,
+	} {
+		erasureOrg(t, s, org, map[string]string{"kid": "active"})
+		tenancyExec(t, s, `UPDATE orgs SET status='deletion_scheduled',status_reason='payment',delete_after=4102444800 WHERE id='`+org+`'`)
+		sess, err := newSessionFor(s, org+"-kid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		jti := uuid.NewString()
+		tenancyExec(t, s, `INSERT INTO issued_tokens(jti,user_id,client_id,expires_at,created_at,session_id) VALUES('`+jti+`','`+org+`-kid','c','2100-01-01 00:00:00','2026-01-01 00:00:00','`+sess.ID+`')`)
+		for _, live := range []bool{true, false} {
+			if got, err := s.GetSessionByTokenHash(sess.SessionTokenHash, time.Hour); err != nil || (got != nil) != live {
+				t.Errorf("%s: session live %v %v, want %v", org, got != nil, err, live)
+			}
+			if revoked, err := s.IsTokenRevoked(jti); err != nil || revoked == live {
+				t.Errorf("%s: token revoked %v %v, want %v", org, revoked, err, !live)
+			}
+			if live {
+				tenancyExec(t, s, end)
+			}
+		}
 	}
 }
 

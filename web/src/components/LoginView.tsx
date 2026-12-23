@@ -30,6 +30,7 @@ function parseLegacyStep(value: unknown) {
   if (isRecord(value) && value.codeRequired === true && typeof value.upgrade === 'string') return { codeRequired: true as const, upgrade: value.upgrade };
   return { codeRequired: false as const, step: parseAuthStep(value) };
 }
+import { EXPORT_DELETION, EXPORT_PAUSED } from './EraseAccount';
 import { PoWCheck, heldButton } from './PoWCheck';
 import { names, suite } from '../brand';
 
@@ -76,6 +77,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [authorizationRestarted, setAuthorizationRestarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // An export-only sign-in is told why before it goes on to the app.
+  const [exportNotice, setExportNotice] = useState<{ text: string; next: string } | null>(null);
   const [hostedPasskey, setHostedPasskey] = useState(false);
   useEffect(() => {
     let active = true;
@@ -231,13 +234,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       setAuthorizationRestarted(true);
       return;
     }
-    if (interaction) {
-      window.location.href = '/oauth/authorize?interaction=' + encodeURIComponent(interaction);
-    } else if (returnTo) {
-      window.location.href = returnTo;
-    } else {
-      onLoginSuccess(user);
-    }
+    const next = interaction ? '/oauth/authorize?interaction=' + encodeURIComponent(interaction) : returnTo;
+    if (!next) onLoginSuccess(user);
+    else if (user.enrollment?.exportOnly) setExportNotice({ text: user.enrollment.paymentPaused ? EXPORT_PAUSED : EXPORT_DELETION, next });
+    else window.location.href = next;
   };
 
   // Push Challenge Poller
@@ -414,6 +414,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       <h2>You’re signed in</h2>
       <p role="status" className="ky-auth-note">The application’s sign-in request expired or was cancelled. Return to the application and start sign-in again.</p>
       <a className="ky-auth-submit" href="/">Go to your dashboard</a>
+    </AuthFrame>
+  );
+
+  if (exportNotice) return (
+    <AuthFrame>
+      <h2>You can export your data</h2>
+      <p role="status" className="ky-auth-note">{exportNotice.text}</p>
+      <a className="ky-auth-submit" href={exportNotice.next}>Continue</a>
     </AuthFrame>
   );
 

@@ -205,8 +205,8 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			seenHeadsUnauthorized(w)
 			return
 		}
-		sub, client, jti, org, valid := h.s.oauthEngine.KeyringAccessToken(auth[1])
-		if !valid {
+		sub, client, jti, org, exportOnly, valid := h.s.oauthEngine.ReadingAccessToken(auth[1])
+		if !valid || exportOnly && r.Method != http.MethodGet {
 			seenHeadsUnauthorized(w)
 			return
 		}

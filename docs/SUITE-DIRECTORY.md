@@ -328,9 +328,9 @@ always comes from KyIdentity's data, never from the calling app:
 - `/api/suite/groups` requires `org_id`, or `since`/`cursor` for every organisation (above).
 - Tokens and UserInfo carry `org_id`, and so does the body of every signed suite webhook,
   inside the `ky-primitives/syncauth` signature.
-- While an organisation is `deletion_scheduled`, the people allowed to export sign in with
-  tokens and UserInfo that carry `"export_only": true` (scope `openid email profile`, no
-  refresh token). Admit only your export routes for such a sign-in, and refuse everything
+- While an organisation's entry in `/api/suite/orgs` has `"export": true`, its members sign
+  in with tokens and UserInfo that carry `"export_only": true` (scope `openid email profile`,
+  no refresh token). Admit only your export routes for such a sign-in, and refuse everything
   else. A token without the claim from an organisation that is not `active` is never issued.
 
 ### KyPost org sender-block grant
@@ -537,6 +537,14 @@ serving Identity replica before a fresh KyPost snapshot and before billing sends
 new field; an old replica can otherwise return a new revision with the old shape or
 refuse the new write field. Existing paid orgs stay locked until billing supplies
 verified payment evidence. No live backfill or rollout is performed by this migration.
+
+`export` is `true` while the organisation is not active but its members may sign in to
+export: its plan is paused for an open payment, or its deletion is scheduled and the date
+has not come. It is absent otherwise, and always for an organisation blocked for abuse,
+also when its deletion is scheduled afterwards. Decide by `export`, never by `status`
+alone. The date passes without a new `revision`, and KyIdentity then issues no export
+sign-in, so the last value you hold is safe to keep. An app that doesn't know the field
+stays closed for a paused plan.
 
 `status` is `active`, `suspended`, `deletion_scheduled` or `deleted`. Apps poll about every
 60 s. Remember the highest `revision` seen once a pass ends without `next`, and start the
@@ -768,7 +776,8 @@ Downstream contract, for every app run as a shared multi-tenant install: refuse 
 without `org_id`; key every row by `org_id`; bind a local account to `(sub, org_id)` and
 refuse a known `sub` arriving with another `org_id`; take the org only from a verified token,
 a signed webhook or a suite answer, never a URL, form or header; stop serving an
-organisation whose status is not `active`, and drop its data only at `deleted`; enforce
+organisation whose status is not `active`, except your export routes to an `export_only`
+sign-in while `export` is `true`, and drop its data only at `deleted`; enforce
 your own quotas from this list. Client: `ky-primitives/suitedir` `Orgs`.
 
 ### Conditional incremental polls

@@ -917,15 +917,25 @@ func (e *Engine) verifyAccessToken(tokenString string) (map[string]any, error) {
 // registered token, exact audience, user and session together with current app access;
 // the platform API's member writes check the holder's the same way (CheckHolderToken).
 func (e *Engine) KeyringAccessToken(raw string) (sub, client, jti, org string, valid bool) {
-	claims, err := e.keyManager.VerifyJWT(raw, e.issuerURL, "access_token")
-	if err != nil || claims["export_only"] == true {
+	sub, client, jti, org, exportOnly, valid := e.ReadingAccessToken(raw)
+	if exportOnly {
 		return "", "", "", "", false
+	}
+	return sub, client, jti, org, valid
+}
+
+// ReadingAccessToken is KeyringAccessToken for a route that also serves an export-only
+// token: the caller must answer one with reads only.
+func (e *Engine) ReadingAccessToken(raw string) (sub, client, jti, org string, exportOnly, valid bool) {
+	claims, err := e.keyManager.VerifyJWT(raw, e.issuerURL, "access_token")
+	if err != nil {
+		return "", "", "", "", false, false
 	}
 	sub, _ = claims["sub"].(string)
 	client, _ = claims["aud"].(string)
 	jti, _ = claims["jti"].(string)
 	org, _ = claims["org_id"].(string)
-	return sub, client, jti, org, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
+	return sub, client, jti, org, claims["export_only"] == true, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
 }
 
 // AccessTokenClient is the audience of a validly signed access token of this issuer,
