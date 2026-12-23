@@ -119,6 +119,7 @@ targets don't get it.
   That includes every update queued before schema version 62. **Don't turn an app off during
   the upgrade, or before the apps know the field:** they would treat everyone who had it as
   having lost it.
+- **Update the apps first and KyIdentity last,** on a self-hosted install too.
 - Some receivers accept only one body per `meta.version`. If an older replica sends an update
   without the field during the upgrade and gets no answer, they refuse the repeat with the field.
   The person was already switched off by the first one. Resync the connector after the upgrade.
