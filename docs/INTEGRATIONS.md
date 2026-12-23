@@ -188,8 +188,8 @@ A worker POSTs
 fresh token per attempt; 200 or 204 acknowledges, anything else retries with exponential
 backoff (30 s doubling, 30 min cap) up to five attempts, then the delivery is marked failed.
 An app that is busy or away (429, 502, 503, 504 or no answer) costs none of the five: the
-delivery is tried again after a minute, then ever more slowly up to every 30 minutes, until it
-is 24 hours old. Such an answer also pauses that app's queue for its `Retry-After` (at most five
+delivery is tried again after a minute, then ever more slowly up to every 30 minutes, for
+24 hours from the first attempt. Such an answer also pauses that app's queue for its `Retry-After` (at most five
 minutes; 30 seconds without one), and then another delivery goes first. Logouts without a
 `ky_reason` go before those with one, so a sign-out doesn't wait behind a suspended
 organisation. Administrators get the logout alert once a delivery has been refused for 30
