@@ -63,7 +63,7 @@ Same as W3 section 2.3, with these iOS rules.
 
     **The journal** is two Keychain items, written as soon as the exchange answers and before any other wait. An old sign-in may already be on the phone, so the journal covers both devices.
     - *Secrets*, written first and never changed: the new and old device secrets, protected exactly as the pairing secret is, including behind "Require unlock for notifications".
-    - *State*, readable while locked and updated in place: the state, both device IDs, whether that unlock setting was on, and the new account once the binding is checked. A state that cannot be read counts as `committing`.
+    - *State*, readable while locked and updated in place: the state, both device IDs and their end times, whether that unlock setting was on, and the new account once the binding is checked. A state that cannot be read counts as `committing`.
 
     | State | Meaning | If the attempt fails or the app dies |
     |---|---|---|
@@ -75,7 +75,21 @@ Same as W3 section 2.3, with these iOS rules.
 
     **Recovery** runs after unlock, and before any sign-in or enrollment. For each device to unpair, success or any verified `401` finishes it; only network errors, `429` and `5xx` are tried again. Then delete the journal. If the unlock setting was on, turn it on again before the next pairing's secret is saved.
 
-    Wipe, unpair and account change copy the journal's credentials to memory, delete the journal, then try to unpair those devices. They report a journal they cannot delete. If the app dies before the journal is written, the server keeps an unused device until it expires after 14 idle days. It holds no keys and does not affect mail (section 4).
+    **Leaving: the revocation record.** Wipe, failed-unlock reset, unpair and account change must remove this phone at the server too, even if the network is down or the app dies. Otherwise a device secret copied earlier stays valid, and the phone can no longer cancel it. So for each device they leave behind (the paired one, and both in a journal):
+
+    1. On the main actor with no wait in between: write a revocation record, then delete the keys, pairing and journal. The record is one Keychain item per device: device ID, device secret, server origin and an end time, nothing else. It is `WhenUnlockedThisDeviceOnly` and has no Face ID check, so an erased app can still use it.
+    2. Send the unpair (`POST /api/notifications/native/deregister`). Delete the record only on success, on a verified `401` (`device_revoked`, `session_expired` or invalid credentials), or at its end time. Anything else keeps it.
+    3. Try again at launch, when the app becomes active and when the network returns, waiting longer each time and honouring `Retry-After`.
+
+    - **End time:** the `hardExpiresAt` the exchange returned, saved with the pairing and in the journal state. The server refuses the device from then on. A pairing without a saved one gets 30 days from writing the record; the server's own limit comes no later, and its `401` ends the record.
+    - **Nothing else uses it.** It is never read as a pairing, and it is sent only to the compiled-in origin it names. A new sign-in, a second wipe or a second account leaves it in place.
+    - **A secret behind "Require unlock for notifications"** cannot be read without Face ID or the passcode, for example after a failed-unlock reset. Then that one gated item stays instead, marked for removal in an ungated item with its device ID, server and end time. The app asks "Finish removing this phone" and unpairs after the check. Until then it follows the same rules.
+    - **If the record cannot be written,** erasing goes ahead anyway: local erasure never waits for the server. The app tries once with the secret in memory, and on failure says to remove the phone on the website.
+    - The app says "Erased. Still telling the server to remove this phone." until the record is gone, never plain success.
+
+    **What an erased phone still holds:** only those records, which also show that it was signed in to Krotri Mail. Someone who gets into the unlocked phone's Keychain could act as that device until the server removes it. They could fetch mail as the server stores it, but not open encrypted mail, because the keys are gone. Without the record the same secret would be valid for just as long, with no way for the phone to cancel it. Removing the phone on the website ends it at once.
+
+    A journal that cannot be deleted is reported. If the app dies before the journal is written, the server keeps an unused device until it expires after 14 idle days. It holds no keys and does not affect mail (section 4).
 
     **Remember whose data is here.** Whenever the pairing goes but mail or keys stay (recovery, or the "other verified `401`" case), keep the account identity, copied from the saved pairing and never from an unfinished attempt. If it is missing, treat the next account as different. Today a missing pairing means "no previous account", so a second person signing in could see the first person's cached mail. A different account must finish `AccountTeardown` first.
 
@@ -165,6 +179,7 @@ Add the `webcredentials:mail.krotri.app` entitlement. Staging needs its own app 
 | Forged callback into Mail | No `applinks`, plus the `state` check |
 | Two Krotri apps on one phone | The sheet shares the trusted browser, not app keys. Each app receives only its own |
 | Screenshots or the app switcher | The Emergency Kit may be typed into the sheet. **Unverified** whether Mail's privacy cover hides the sheet; test it |
+| A phone is wiped or unpaired while offline | A revocation record stays until the server removes the device, refuses it, or its 30-day limit passes (step 10). An uninstalled app cannot retry; the 14-day idle and 30-day limits, or the website, end it |
 | A phone claims to hold keys it does not | Only that phone fails to read new mail; the user's other devices are unaffected and nobody else gains access |
 | Jailbroken or unlocked-and-compromised phone | Not defended, as on Android |
 
@@ -182,7 +197,15 @@ Save the results (iOS version, device, log or screenshot) with the pull request.
 
 **Automated:** the shared key vectors, including the awkward-character and lone-surrogate cases, in Swift. A wrong AAD, one changed byte, or a changed binding field must each fail. Every `authorize_url` and callback check has its own refusal test. Server tests cover key confirmation (flagged, QR-paired, expired, unconfirmed, older generation, half-finished keys, repeated app starts), crossed platforms, each readiness switch alone, the Apple device record, single-tenant 404 and the exact association file. App tests cover callback while locked, wipe during sign-in, second account, sign-in without a key both with and without a stored key, and each `401` kind.
 
-**Interruption tests, required to merge:** make each network call and each write able to fail or pause. At every one, inject a wipe, unpair, account change, lock and second attempt, and restart the app after each write. Repeat for signing in again on the same account, and for a different person signing in after a crash. Then check that no key, pairing, journal, device or other person's mail is left that should not be. Test that every deletion route above removes record kind 3, and that an older-format record still opens.
+**Interruption tests, required to merge:** make each network call and each write able to fail or pause. At every one, inject a wipe, unpair, account change, lock and second attempt, and restart the app after each write. Repeat for signing in again on the same account, and for a different person signing in after a crash. Then check that no key, pairing, journal, device or other person's mail is left that should not be; a revocation record may be. Test that every deletion route above removes record kind 3, and that an older-format record still opens.
+
+**Revocation tests, required to merge.** For wipe, failed-unlock reset, unpair and account change, each with one paired device and with a journal holding two:
+
+- Fail the unpair with no network, a timeout, `429`, `500` and `503`; end the app; restart it; restore the network. Both devices must be revoked at the server and both records gone.
+- End the app after each write and each deletion. No device may be left without either a record or a confirmed removal, and no key may be left.
+- Success, each `401` kind and the end time each delete the record. Nothing else does, including a second wipe and a new sign-in.
+- The record holds only its four fields, goes only to its own origin and never counts as a pairing.
+- With the gated secret unreadable, the item stays gated and the unpair runs after the next check. With the record write failing, the phone is still erased and says so.
 
 Each guard needs a revert proof, as in W3 section 10.2.
 
@@ -222,6 +245,8 @@ Two parts of draft 1 were reviewed by `gpt-6-luna` (Daybreak security) on 22 Dec
 The same reviewer then checked draft 2: **5/10, rework**, raising the two-save gap, the undefined record format and the spent claim. Two more attempts with that reviewer stopped before giving a verdict.
 
 A fresh Claude reviewer then checked draft 3's changed parts against the code: **6/10, build with edits**. It confirmed the no-wait save and the key confirmation gap, and found that draft 3's recovery and confirmation rules did not work as written. Draft 4 adds the journal, the kept account identity, the native sign-in flag, the exact confirmation, and the other readers of record kinds. It then scored draft 4 **7.5/10, build with edits**, called the server half sound, and gave six exact fixes for the journal and recovery. All six are applied here; this final text has not been scored again. Each build step gets its own review.
+
+The pull request's security review (`gpt-6-sol`, 23 Dec 2026) found that wipe, unpair and account change deleted the journal before the server knew, so a phone that failed to unpair could never try again. The revocation record in step 10 and its tests answer this. The unreadable gated secret was found while writing it.
 
 Not taken:
 
