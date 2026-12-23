@@ -274,6 +274,32 @@ func TestLogoutReasonIsWithdrawnAfterDelivery(t *testing.T) {
 	}
 }
 
+// A logout that was given up, waits for a later attempt, or was on its last attempt when its
+// worker stopped gets all its attempts again, at once, when the person's own access ends.
+func TestLogoutReasonWithdrawnStartsTheAttemptsAgain(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]string{
+		"given up": `status='failed',attempts=5`,
+		"waiting":  `attempts=4,next_attempt_at='2999-01-01 00:00:00+00:00'`,
+		"stopped":  `attempts=5,claim_token='gone',lease_until='2020-01-01 00:00:00+00:00'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.suspend()
+			tenancyExec(t, f.s, `UPDATE logout_deliveries SET `+set+` WHERE client_id='app'`)
+			f.disable()
+			f.want("app", "queued:")
+			d, err := f.s.Platform().ClaimLogoutDelivery(time.Minute)
+			for ; err == nil && d != nil && d.ClientID != "app"; d, err = f.s.Platform().ClaimLogoutDelivery(time.Minute) {
+			}
+			if err != nil || d == nil || d.Reason != "" || d.Attempts != 1 {
+				t.Fatalf("claim: %+v %v", d, err)
+			}
+		})
+	}
+}
+
 // The organisation coming back changes nothing about a logout already queued, and the login
 // that replaces the old one is not touched by it.
 func TestLogoutReasonStaysWhileOnlyTheOrgChanges(t *testing.T) {

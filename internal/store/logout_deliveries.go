@@ -87,11 +87,12 @@ func enqueueLogoutForTx(tx *sql.Tx, now time.Time, reason, where string, args ..
 }
 
 // dropLogoutReasonSQL takes the reason from the logouts matching where (over
-// logout_deliveries) because the person's own access has ended too. One already delivered
-// goes out again without it: the app may have kept that login. One in flight is sent again by
-// FinishLogoutDelivery. Arguments: now, now, then where's.
+// logout_deliveries) because the person's own access has ended too. Each is due at once with
+// all its attempts, also one already delivered (the app may have kept that login) or given up
+// (the app was never told). One in flight is sent again by FinishLogoutDelivery, or once its
+// lease lapses. Arguments: now, now, then where's.
 func dropLogoutReasonSQL(where string) string {
-	const again = `status='delivered' AND EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=client_id AND c.enabled AND c.backchannel_logout_uri<>'')`
+	const again = `EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=client_id AND c.enabled AND c.backchannel_logout_uri<>'')`
 	return `UPDATE logout_deliveries SET reason='', session_id='', status=CASE WHEN ` + again + ` THEN 'queued' ELSE status END,
  attempts=CASE WHEN ` + again + ` THEN 0 ELSE attempts END, next_attempt_at=CASE WHEN ` + again + ` THEN ? ELSE next_attempt_at END, updated_at=?
  WHERE reason<>'' AND ` + where
