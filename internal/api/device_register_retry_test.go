@@ -172,6 +172,10 @@ func TestRepeatedRegistrationRefusals(t *testing.T) {
 		"paired anew with another key": {first: key, again: key, change: func(t *testing.T, e env) {
 			answer(t, newPairingCode(t, e.engine, "token", e.user.ID).register(t, e.server, testSPKI(t), "phone-1", "push-1", "198.51.100.9"))
 		}},
+		"paired anew with the same key": {first: key, again: key, change: func(t *testing.T, e env) {
+			time.Sleep(2 * time.Millisecond) // the time of a pairing is kept in milliseconds
+			answer(t, newPairingCode(t, e.engine, "token", e.user.ID).register(t, e.server, key, "phone-1", "push-1", "198.51.100.9"))
+		}},
 		"factors reset": {first: key, again: key, change: func(t *testing.T, e env) {
 			if err := e.db.DefaultOrg().ResetUserMFA(e.user.ID, nil); err != nil {
 				t.Fatal(err)
@@ -283,6 +287,76 @@ func TestRepeatedPINCountsUnlessItIsTheSamePhone(t *testing.T) {
 			}
 			if rec := live.register(t, server, testSPKI(t), "phone-3", "push-3", "198.51.100.2"); (rec.Code == http.StatusOK) != tc.wantAlive {
 				t.Fatalf("the live code answers %d after %d repeats", rec.Code, store.PairingPINBudget)
+			}
+		})
+	}
+}
+
+// Knowing the paired key and identifier leaves PairingPINBudget guesses at a spent PIN, from
+// however many addresses. The code's other forms and later codes don't pay for them.
+func TestRepeatedPINHasABudget(t *testing.T) {
+	t.Parallel()
+	server, db, _, engine, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	user := newUser(t, db, "user")
+	key := testSPKI(t)
+	calls := 0
+	register := func(c pairingCode, key, identifier string) *httptest.ResponseRecorder {
+		calls++
+		return c.register(t, server, key, identifier, "push-1", fmt.Sprintf("198.51.%d.1", calls))
+	}
+	code := newPairingCode(t, engine, "pin", user.ID)
+	answer(t, register(code, key, "phone-1"))
+	wrong := pairingCode{"pin", "", "no-pin", user.ID}
+	guess := func() *httptest.ResponseRecorder {
+		t.Helper()
+		rec := register(wrong, key, "phone-1")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("a wrong PIN got %d %s", rec.Code, rec.Body)
+		}
+		return rec
+	}
+	for range store.PairingPINBudget - 1 {
+		guess()
+	}
+	for range 2 * store.PairingPINBudget { // the right one stays free
+		answer(t, register(code, key, "phone-1"))
+	}
+	later := newPairingCode(t, engine, "pin", user.ID)
+	refusal := guess()
+	if rec := register(code, key, "phone-1"); rec.Code != refusal.Code || rec.Body.String() != refusal.Body.String() {
+		t.Fatalf("after %d wrong PINs the right one got %d %s", store.PairingPINBudget, rec.Code, rec.Body)
+	}
+	for _, mode := range []string{"proof", "token"} {
+		same := code
+		same.mode = mode
+		answer(t, register(same, key, "phone-1"))
+	}
+	answer(t, register(later, testSPKI(t), "phone-2"))
+}
+
+// An answer always shows a device that still may approve: what it says was read with the check.
+func TestRepeatedRegistrationWhileFactorsAreReset(t *testing.T) {
+	t.Parallel()
+	server, db, _, engine, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	for round := range 5 {
+		user := newUser(t, db, "user")
+		code, key := newPairingCode(t, engine, "token", user.ID), testSPKI(t)
+		answer(t, code.register(t, server, key, "phone-1", "push-1", fmt.Sprintf("198.51.%d.1", round)))
+		atOnce(5, func(i int) {
+			if i == 0 {
+				if err := db.DefaultOrg().ResetUserMFA(user.ID, nil); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			rec := code.register(t, server, key, "phone-1", "push-1", fmt.Sprintf("198.51.%d.%d", round, 10+i))
+			var out struct {
+				Device struct{ IsMFAApprover, CanSignOn bool }
+			}
+			if _ = json.Unmarshal(rec.Body.Bytes(), &out); rec.Code == http.StatusOK && !(out.Device.IsMFAApprover && out.Device.CanSignOn) {
+				t.Errorf("answered with a device that may not approve: %s", rec.Body)
 			}
 		})
 	}

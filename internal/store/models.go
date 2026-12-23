@@ -189,7 +189,6 @@ type DevicePairingToken struct {
 	ExpiresAt time.Time  `json:"expiresAt"`
 	UsedAt    *time.Time `json:"usedAt,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
-	DeviceID  string     `json:"-"` // the device a spent code enrolled; set by PairedAgain
 }
 
 type MFAMethod struct {

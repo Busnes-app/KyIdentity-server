@@ -403,7 +403,8 @@ func (e *Engine) pairedAgain(req *NativeDeviceRegisterRequest) (*store.NativeDev
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range spent {
+	for _, pair := range spent {
+		t, dev := pair.Code, pair.Device
 		switch {
 		case req.Proof != nil:
 			if !e.proofMatches(req.Proof, t) {
@@ -415,13 +416,6 @@ func (e *Engine) pairedAgain(req *NativeDeviceRegisterRequest) (*store.NativeDev
 			}
 		case t.PINHash != crypto.HashSHA256(req.PINCode):
 			continue
-		}
-		dev, err := e.store.GetNativeDevice(t.DeviceID)
-		if err != nil {
-			return nil, err
-		}
-		if dev == nil || dev.PublicKey != req.PublicKey {
-			break // removed or paired anew since the lookup
 		}
 		// The first answer held the caller's own push address and the enrolment time.
 		if dev.PushToken != strings.TrimSpace(req.PushToken) {
@@ -870,12 +864,12 @@ func (e *Engine) RespondPushChallenge(challengeID, namedDeviceID, selectedDigits
 		return false, device.ID, nil
 	}
 
-	ok, err := e.store.ApproveMFAChallenge(ch.ID, device.ID)
+	ok, err := e.store.ApproveMFAChallenge(ch.ID, device.ID, device.PublicKey)
 	if err != nil {
 		return false, device.ID, err
 	}
 	if !ok {
-		return false, device.ID, errors.New("challenge is no longer pending")
+		return false, device.ID, errors.New("challenge is no longer pending, or the device was removed or paired again")
 	}
 	return true, device.ID, nil
 }

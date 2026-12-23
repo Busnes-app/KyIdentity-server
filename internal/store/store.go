@@ -1889,7 +1889,8 @@ const PairingPINBudget = 5
 // the user's live tokens, and the miss that spends PairingPINBudget expires them. Lookup and
 // count share one immediate transaction, so concurrent guesses cannot overspend. A PIN that
 // already paired exactly this key and identifier (PairedAgain) is no guess: it returns nil
-// uncounted. Any other spent PIN is a miss like an unknown one.
+// uncounted. Any other spent PIN is a miss like an unknown one, and a miss counts against each
+// spent code that can still be repeated: PairingPINBudget of them end the repeat by PIN.
 func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifier string) (*DevicePairingToken, error) {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
@@ -1911,6 +1912,13 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifi
 		return nil, err
 	}
 
+	// Spent codes that can be repeated have the budget for themselves: a code made after them
+	// doesn't pay for their misses. At its end only their PIN is gone.
+	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1,
+		pin_hash = CASE WHEN pin_failures + 1 >= ? THEN '' ELSE pin_hash END
+		WHERE user_id = ? AND used_at IS NOT NULL AND device_id != '' AND pin_hash != '' AND expires_at > ?`, PairingPINBudget, userID, now); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1
 		WHERE user_id = ? AND used_at IS NULL AND expires_at > ? RETURNING pin_failures`, userID, now)
 	if err != nil {
@@ -1938,32 +1946,41 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifi
 }
 
 // pairedAgainSQL selects spent codes (t) that are still within their lifetime, with the device
-// (d) each one enrolled, while that device still holds the given key and identifier, still
-// approves, and its account and organisation are active. Arguments: now, key, identifier.
+// (d) each one enrolled, while that device is still in the pairing the code made (with the
+// given key and identifier), still approves, and its account and organisation are active.
+// Arguments: now, key, identifier.
 var pairedAgainSQL = `FROM device_pairing_tokens t
-	JOIN native_devices d ON d.id = t.device_id AND d.user_id = t.user_id
+	JOIN native_devices d ON d.id = t.device_id AND d.user_id = t.user_id AND t.device_pairing = ` + devicePairingSQL + `
 	JOIN users u ON u.id = t.user_id
 	WHERE t.used_at IS NOT NULL AND t.expires_at > ? AND d.public_key = ? AND d.device_identifier = ? AND d.is_mfa_approver
 	  AND u.status = 'active' AND (u.ends_at IS NULL OR u.ends_at > unixepoch()) AND ` + orgActiveSQL("u")
 
+// PairedCode is a spent pairing code and the device it enrolled.
+type PairedCode struct {
+	Code   *DevicePairingToken
+	Device *NativeDevice
+}
+
 // PairedAgain returns the spent codes that enrolled exactly this key and identifier (see
 // pairedAgainSQL), of the user or with the token hash; the caller still has to match the
-// request's code against each. It changes nothing.
-func (s *Store) PairedAgain(userID, tokenHash, publicKey, deviceIdentifier string) ([]*DevicePairingToken, error) {
-	rows, err := s.rdb.Query(`SELECT t.id, t.user_id, t.token_hash, t.pin_hash, t.proof_key, t.sign_on, t.expires_at, t.used_at, t.created_at, t.device_id `+pairedAgainSQL+`
+// request's code against each. The device is read with the check, so it is one that passed it.
+// It changes nothing.
+func (s *Store) PairedAgain(userID, tokenHash, publicKey, deviceIdentifier string) ([]PairedCode, error) {
+	rows, err := s.rdb.Query(`SELECT `+nativeDeviceFieldsSQL+`, t.id, t.user_id, t.token_hash, t.pin_hash, t.proof_key, t.used_at `+pairedAgainSQL+`
 		AND (t.user_id = ? OR t.token_hash = ?)`,
 		time.Now().UTC(), publicKey, deviceIdentifier, userID, tokenHash)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*DevicePairingToken
+	var out []PairedCode
 	for rows.Next() {
 		t := &DevicePairingToken{}
-		if err := rows.Scan(&t.ID, &t.UserID, &t.TokenHash, &t.PINHash, &t.ProofKey, &t.SignOn, &t.ExpiresAt, &t.UsedAt, &t.CreatedAt, &t.DeviceID); err != nil {
+		dev, err := s.scanNativeDevice(rows, &t.ID, &t.UserID, &t.TokenHash, &t.PINHash, &t.ProofKey, &t.UsedAt)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, t)
+		out = append(out, PairedCode{t, dev})
 	}
 	return out, rows.Err()
 }
@@ -2052,8 +2069,8 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 		}
 	}
 	dev.ID = storedID
-	// The code remembers whom it enrolled, so the same request can be answered again (PairedAgain).
-	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET device_id = ? WHERE id = ?`, storedID, tokenID); err != nil {
+	// The code remembers the pairing it made, so the same request can be answered again (PairedAgain).
+	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET device_id = ?, device_pairing = (SELECT `+devicePairingSQL+` FROM native_devices d WHERE d.id = ?) WHERE id = ?`, storedID, storedID, tokenID); err != nil {
 		return false, err
 	}
 
@@ -2236,20 +2253,26 @@ func (s *Store) SetNativeDeviceAttestation(deviceID, publicKey, level, bootState
 
 // GetNativeDevice returns the exact enrolled device named by a device-authenticated request.
 func (s *Store) GetNativeDevice(deviceID string) (*NativeDevice, error) {
+	dev, err := s.scanNativeDevice(s.db.QueryRow(`SELECT `+nativeDeviceFieldsSQL+` FROM native_devices d WHERE d.id = ?`, deviceID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return dev, err
+}
+
+const nativeDeviceFieldsSQL = `d.id, d.user_id, d.device_name, d.device_identifier, d.platform, d.public_key, d.push_token,
+		d.push_token_updated_at_ms, d.push_transport, COALESCE(d.push_p256dh, ''), COALESCE(d.push_auth, ''), d.is_mfa_approver, d.can_sign_on, d.attested_level, d.attested_at, d.boot_state, d.attestation_serials,
+		d.last_seen_at, d.created_at`
+
+// scanNativeDevice reads nativeDeviceFieldsSQL and then the caller's own columns.
+func (s *Store) scanNativeDevice(row interface{ Scan(...any) error }, more ...any) (*NativeDevice, error) {
 	var dev NativeDevice
 	var pubKey, pushTok sql.NullString
 	var attestedAt sql.NullTime
 	var serials string
-	err := s.db.QueryRow(`
-		SELECT id, user_id, device_name, device_identifier, platform, public_key, push_token,
-		       push_token_updated_at_ms, push_transport, COALESCE(push_p256dh, ''), COALESCE(push_auth, ''), is_mfa_approver, can_sign_on, attested_level, attested_at, boot_state, attestation_serials,
-		       last_seen_at, created_at
-		FROM native_devices WHERE id = ?`, deviceID).Scan(
+	err := row.Scan(append([]any{
 		&dev.ID, &dev.UserID, &dev.DeviceName, &dev.DeviceIdentifier, &dev.Platform,
-		&pubKey, &pushTok, &dev.PushTokenUpdatedAtMS, &dev.PushTransport, &dev.PushP256dh, &dev.PushAuth, &dev.IsMFAApprover, &dev.CanSignOn, &dev.AttestedLevel, &attestedAt, &dev.BootState, &serials, &dev.LastSeenAt, &dev.CreatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
+		&pubKey, &pushTok, &dev.PushTokenUpdatedAtMS, &dev.PushTransport, &dev.PushP256dh, &dev.PushAuth, &dev.IsMFAApprover, &dev.CanSignOn, &dev.AttestedLevel, &attestedAt, &dev.BootState, &serials, &dev.LastSeenAt, &dev.CreatedAt}, more...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -2538,11 +2561,21 @@ func (s *Store) TransitionMFAChallengeStatus(challengeID, from, to string) (bool
 	return n == 1, nil
 }
 
-// ApproveMFAChallenge records deviceID's approval of a pending challenge, so that the approval
-// ends with the device (approvalStandsSQL). It reports false when the challenge is not pending.
-func (s *Store) ApproveMFAChallenge(challengeID, deviceID string) (bool, error) {
-	res, err := s.atomicDB().Exec(`UPDATE mfa_challenges SET status = 'approved', verified_at = ?, device_id = ? WHERE id = ? AND status = 'pending'`,
-		time.Now().UTC(), deviceID, challengeID)
+// devicePairingSQL names the current pairing of a device (d): it changes when the device pairs
+// again, with another key or the same one. The key is part of it because a replica from before
+// version 60 pairs without setting the time.
+const devicePairingSQL = `CAST(d.paired_at_ms AS TEXT) || ':' || d.public_key`
+
+// ApproveMFAChallenge records an approval of a pending challenge that deviceID signed with
+// publicKey, and the pairing it came from, so that the approval ends with that pairing
+// (approvalStandsSQL). It reports false when the challenge is not pending, or the device is no
+// longer paired with that key as an approver of the account.
+func (s *Store) ApproveMFAChallenge(challengeID, deviceID, publicKey string) (bool, error) {
+	res, err := s.atomicDB().Exec(`UPDATE mfa_challenges SET status = 'approved', verified_at = ?, device_id = ?,
+		device_pairing = (SELECT `+devicePairingSQL+` FROM native_devices d WHERE d.id = ?)
+	WHERE id = ? AND status = 'pending'
+	  AND EXISTS (SELECT 1 FROM native_devices d WHERE d.id = ? AND d.user_id = mfa_challenges.user_id AND d.public_key = ? AND d.is_mfa_approver)`,
+		time.Now().UTC(), deviceID, deviceID, challengeID, deviceID, publicKey)
 	if err != nil {
 		return false, err
 	}
@@ -2551,10 +2584,11 @@ func (s *Store) ApproveMFAChallenge(challengeID, deviceID string) (bool, error) 
 }
 
 // approvalStandsSQL holds for an unused, unexpired approval whose device is still an approver
-// of its account. The statement that uses an approval up checks it, so a removal that has
-// committed always wins, however late the approval was written. Argument: now.
+// of its account, in the pairing that approved. The statement that uses an approval up checks
+// it, so a removal or a new pairing that has committed always wins, however late the approval
+// was written. Argument: now.
 const approvalStandsSQL = `status = 'approved' AND verified_at IS NOT NULL AND expires_at > ?
-	AND (device_id IS NULL OR EXISTS (SELECT 1 FROM native_devices d WHERE d.id = mfa_challenges.device_id AND d.user_id = mfa_challenges.user_id AND d.is_mfa_approver))`
+	AND (device_id IS NULL OR EXISTS (SELECT 1 FROM native_devices d WHERE d.id = mfa_challenges.device_id AND d.user_id = mfa_challenges.user_id AND d.is_mfa_approver AND mfa_challenges.device_pairing = ` + devicePairingSQL + `))`
 
 const useApprovalSQL = `UPDATE mfa_challenges SET device_id = '' WHERE id = ? AND user_id = ? AND ` + approvalStandsSQL
 

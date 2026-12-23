@@ -287,7 +287,7 @@ func (h *DeviceHandler) RevokeNativeDevice(w http.ResponseWriter, r *http.Reques
 			w.WriteHeader(http.StatusNoContent)
 			return
 		} else if err == nil {
-			http.Error(w, `{"error":"stale_request","error_description":"the device has paired since this request was signed"}`, http.StatusBadRequest)
+			http.Error(w, `{"error":"stale_request","error_description":"issuedAt is before the device's current pairing: the request is an old one, or the device's clock is slow"}`, http.StatusBadRequest)
 			return
 		}
 	}
