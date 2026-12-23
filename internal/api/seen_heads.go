@@ -83,8 +83,8 @@ func (s *Server) registerSeenHeads(mux *http.ServeMux) {
 // and 2 writes, so 5,000*4/60 = 333 reads and 5,000*2/60 = 167 writes a second, and half as
 // much again. The burst is 5,000 people opening a workspace at once, one read each. It is apart
 // from allowApp, so saving files never uses up KyDrive's sign-ins and refreshes. Each replica
-// counts on its own: a shared count would make every call of every person wait for one row,
-// and allowPerson is already shared.
+// counts on its own, so the real total is these numbers times the replicas: a shared count
+// would make every call of every person wait for one row, and allowPerson is already shared.
 const (
 	seenAppReadBurst, seenAppReadRate   = 5000, 500
 	seenAppWriteBurst, seenAppWriteRate = 2500, 250
