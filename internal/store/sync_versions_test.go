@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -829,6 +830,89 @@ func TestRefusalStaysUntilSomethingNewerIsDelivered(t *testing.T) {
 				t.Fatal("connector still failing", sys, err)
 			}
 		}
+	}
+}
+
+// Taking the app away moves an undelivered reset behind the removal. What the app answered to
+// the reset stays with it: a refusal until the reset is delivered, also when it was given up.
+func TestResetKeepsItsAnswerWhenAccessEnds(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]int{"refused": 422, "busy": 503} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := provisioningFixture(t, s, "target")
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			deliverAll(t, s)
+			if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			events, err := s.ClaimDueSyncEvents(50, time.Minute)
+			if err != nil || len(events) != 1 {
+				t.Fatal(events, err)
+			}
+			if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			next := time.Now().UTC().Add(time.Hour)
+			if err := s.FinishSyncDeliveryAnswer(events[0], "pending", "answer", 5, &next, DeliveryAnswer{HTTPStatus: status, Body: name}); err != nil {
+				t.Fatal(err)
+			}
+			listed := func() FailingSyncEvent {
+				t.Helper()
+				got, err := s.ListFailingSyncEvents("target")
+				if err != nil || len(got) != 1 {
+					t.Fatalf("listed %+v, %v", got, err)
+				}
+				return got[0]
+			}
+			before := listed()
+			if (before.RefusedAt != nil) != (status == 422) || (before.Status == "failed") != (status == 422) || before.HTTPStatus != status {
+				t.Fatalf("before: %+v", before)
+			}
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []string{"removal queued", "removal delivered"} {
+				if after := listed(); !reflect.DeepEqual(after, before) {
+					t.Fatalf("%s: %+v, want %+v", step, after, before)
+				}
+				if status == 422 {
+					if sys, err := s.GetPairedSystemByID("target"); err != nil || sys.Status != "failing" {
+						t.Fatalf("%s: connector %+v, %v", step, sys, err)
+					}
+				}
+				if step == "removal queued" {
+					if got := deliverAll(t, s); len(got) != 1 || !got[0].Removal() || got[0].EventType == "user.mfa_reset" {
+						t.Fatalf("want the removal only, got %+v", got)
+					}
+				}
+			}
+			if err := s.ResyncSystem("target", nil); err != nil {
+				t.Fatal(err)
+			}
+			resets := 0
+			for range 2 { // one event per person at a time
+				for _, ev := range deliverAll(t, s) {
+					if ev.EventType == "user.mfa_reset" {
+						resets++
+					}
+				}
+			}
+			if resets != 1 {
+				t.Fatalf("%d resets sent, want 1", resets)
+			}
+			if got, err := s.ListFailingSyncEvents("target"); err != nil || len(got) != 0 {
+				t.Fatalf("left after delivery: %+v, %v", got, err)
+			}
+			if sys, err := s.GetPairedSystemByID("target"); err != nil || sys.Status != "active" {
+				t.Fatalf("connector %+v, %v", sys, err)
+			}
+		})
 	}
 }
 

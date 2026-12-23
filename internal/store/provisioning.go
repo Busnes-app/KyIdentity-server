@@ -229,17 +229,19 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 	return nil
 }
 
-// refusal is what a receiver answered to an event that is sent again.
+// refusal is what a receiver last answered to an event that is sent again; at is set only
+// if it refused the event for good.
 type refusal struct {
 	id, body string
-	status   int
-	at       time.Time
+	status   sql.NullInt64
+	at       sql.NullTime
 }
 
-// resetRefusalsTx returns the refusals on record for a user's waiting MFA resets.
+// resetRefusalsTx returns the answers on record for a user's undelivered MFA resets, also
+// the ones given up.
 func resetRefusalsTx(tx *sql.Tx, systemID, userID string) ([]refusal, error) {
-	rows, err := tx.Query(`SELECT id,last_error_body,COALESCE(last_http_status,0),refused_at FROM account_sync_events
- WHERE system_id=? AND user_id=? AND event_type='user.mfa_reset' AND status='pending' AND refused_at IS NOT NULL
+	rows, err := tx.Query(`SELECT id,last_error_body,last_http_status,refused_at FROM account_sync_events
+ WHERE system_id=? AND user_id=? AND event_type='user.mfa_reset' AND status IN ('pending','failed')
  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, systemID, userID)
 	if err != nil {
 		return nil, err
