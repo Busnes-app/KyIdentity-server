@@ -22,6 +22,9 @@ var (
 	// ErrMailAddressNotPrevious refuses putting back an address without a record that the
 	// account left it.
 	ErrMailAddressNotPrevious = errors.New("the account did not have this address before")
+	// ErrMailAddressSeveral refuses it when the account left more than one address: which of
+	// them Mail has is not recorded here.
+	ErrMailAddressSeveral = errors.New("the account had several addresses before")
 	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's email when
 	// Mail has no record of the account: the email then stays the upstream's.
 	ErrMailDoesNotUseEmail = errors.New("the email is the upstream directory's and Mail does not use it")
@@ -37,8 +40,9 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 
 // checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail has them.
 // With putBack staff say that addr is the one Mail already has: it must then be one this
-// account left, which is kept as a hash since schema version 63. A change from before that
-// is settled by hand (docs/RUNBOOKS.md, "Mailbox addresses that stay unavailable").
+// account left, which is kept as a hash since schema version 63, and the only one: nothing
+// here says which of several Mail was told. Those, and a change from before that version, are
+// settled by hand (docs/RUNBOOKS.md, "Mailbox addresses that stay unavailable").
 func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack bool) error {
 	if has, err := mailHasUserTx(tx, org, userID); err != nil || !has {
 		return err
@@ -57,11 +61,14 @@ func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack
 	if err != nil {
 		return err
 	}
-	var theirs bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE hash=? AND user_id=?)`, hash, userID).Scan(&theirs); err != nil {
+	var left, theirs int
+	if err := tx.QueryRow(`SELECT COUNT(*),COALESCE(SUM(CASE WHEN hash=? THEN 1 ELSE 0 END),0) FROM retired_mailbox_addresses WHERE user_id=?`, hash, userID).Scan(&left, &theirs); err != nil {
 		return err
 	}
-	if !theirs {
+	switch {
+	case left > 1:
+		return ErrMailAddressSeveral
+	case theirs == 0:
 		return ErrMailAddressNotPrevious
 	}
 	return nil
@@ -77,7 +84,7 @@ func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack
 // whole account each time, so its update of a disabled one is not refused either, whether it
 // repeats that or enables the account again.
 func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *User) error {
-	if org != DefaultOrgID || strings.EqualFold(current.Email, next.Email) {
+	if org != DefaultOrgID || mailCase(current.Email) == mailCase(next.Email) {
 		return nil
 	}
 	upstream := current.SourceConnectorID != ""
@@ -96,6 +103,17 @@ func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *
 		return addAuditDetail(audit, "emailKept")
 	}
 	return ErrMailAddressInUse
+}
+
+// mailCase is email with the one difference Mail does not see removed: the case of ASCII
+// letters. Unicode folding would also take "ſam" for "sam".
+func mailCase(email string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, email)
 }
 
 // addAuditDetail sets one flag beside the details the caller wrote.

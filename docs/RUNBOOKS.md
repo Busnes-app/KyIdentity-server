@@ -172,10 +172,12 @@ again need a new address each time, or should be kept and reset instead.
 - **Aliases and extra mailboxes** that staff add in KyPost are not known here. Reserve the name
   in KyIdentity when you add one, so that nobody can sign up with it.
 - **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
-  KyPost still refuses them. If somebody's mail stopped after such a change, putting the
-  address back is refused too (`mail_address_not_previous`). Only a staging server can have
-  this case. Settle it by hand: look up their address in KyPost, set `users.mailbox_address`
-  of that account to it in KyIdentity's database, and run **Resync directory** for KyPost.
+  KyPost still refuses them.
+- **Mail stopped after an address change,** and putting the address back is refused, because the
+  change was made before schema version 63 (`mail_address_not_previous`) or the person had more
+  than one address before (`mail_address_several`). Settle it by hand: look up their address in
+  KyPost, set `users.mailbox_address` of that account to it in KyIdentity's database, and run
+  **Resync directory** for KyPost.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
   without recording their addresses.
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those

@@ -430,8 +430,9 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   with `409 mail_address_in_use`. Setting the first address and correcting one before that
   works. If the address was changed earlier, the answer is `409 mail_address_moved`, and staff
   can put back the address Mail has with `"putBack": true` (audited with the change). It must be
-  one KyIdentity recorded for this member (`409 mail_address_not_previous`). Changes from before
-  schema version 63 were not recorded; the runbook says how to settle one.
+  one KyIdentity recorded for this member (`409 mail_address_not_previous`). After more than one
+  earlier address it can't tell which one Mail has (`409 mail_address_several`), and changes from
+  before schema version 63 were not recorded; the runbook says how to settle both.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether

@@ -389,6 +389,13 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		if u.ExternalID != current.ExternalID {
 			return false, errors.New("external id is immutable")
 		}
+		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
+		// A disabled account keeps the email Mail has. That comes before the checks of the new
+		// one: whoever has it already must not hold up the offboarding.
+		u.ApplySourceState()
+		if err := checkMailEmailTx(tx, org, audit, &current, u); err != nil {
+			return false, err
+		}
 		if !strings.EqualFold(current.Username, u.Username) || !strings.EqualFold(current.Email, u.Email) {
 			privileged := current.Role == "admin"
 			if !privileged {
@@ -403,7 +410,6 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
 			return false, err
 		}
-		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
 		return false, nil
 	})
 	if errors.Is(err, sql.ErrNoRows) {

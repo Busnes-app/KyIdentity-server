@@ -128,6 +128,59 @@ func TestMailboxAddressCanBePutBack(t *testing.T) {
 	}
 }
 
+// After two changes nothing here says which of the earlier addresses Mail was told.
+func TestPutBackRefusesToChooseAnAddress(t *testing.T) {
+	t.Parallel()
+	s, org, u := mailboxFixture(t, "example.com")
+	for _, address := range []string{"first@example.com", "second@example.com", "third@example.com"} {
+		if _, _, err := org.SetMailboxAddress(u.ID, address, true, moveAudit(u)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	giveMail(t, s, u, "kypost")
+	for _, address := range []string{"first@example.com", "second@example.com", "never@example.com"} {
+		if _, _, err := org.PutBackMailboxAddress(u.ID, address, moveAudit(u)); !errors.Is(err, ErrMailAddressSeveral) {
+			t.Fatalf("%s: %v", address, err)
+		}
+	}
+	if v := mailboxOf(t, s, u.ID); v != "third@example.com" {
+		t.Fatalf("stored %q after the refusals", v)
+	}
+}
+
+// An upstream's offboarding goes through although somebody else has the email it sends.
+func TestOffboardingIgnoresAnEmailSomebodyHas(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	taken, otherAdmin := createTestUser(t, s), createTestUser(t, s)
+	tenancyExec(t, s, `UPDATE users SET role='admin' WHERE id='`+otherAdmin.ID+`'`)
+	for name, role := range map[string]string{"user": "user", "administrator": "admin"} {
+		u := createTestUser(t, s)
+		connector := "hr-" + role
+		tenancyExec(t, s, `INSERT INTO scim_connectors(id,name,status,created_at,updated_at) VALUES('`+connector+`','`+connector+`','active',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+			`UPDATE users SET source_connector_id='`+connector+`',external_id='x',source_active=TRUE,role='`+role+`' WHERE id='`+u.ID+`'`)
+		if role == "user" {
+			giveMail(t, s, u, "kypost")
+		} else {
+			tenancyExec(t, s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES('`+u.Org().String()+`','mail','`+u.ID+`','user',TRUE,TRUE,1)`)
+		}
+		update := func(active bool) (*User, error) {
+			return s.UpdateUpstreamUser(connector, u.ID, moveAudit(u), func(u *User) error { u.Email, u.SourceActive = taken.Email, active; return nil })
+		}
+		if _, err := update(true); err == nil {
+			t.Fatalf("%s: an active account took somebody's email", name)
+		}
+		// The upstream repeats its offboarding.
+		for range 2 {
+			got, err := update(false)
+			if err != nil || got.Status != "disabled" || got.Email != u.Email {
+				t.Fatalf("%s: %+v %v", name, got, err)
+			}
+		}
+	}
+}
+
 // A change from before schema version 63 left no record of the address, only its audit row.
 // Then nobody's old address can be put back here.
 func TestPutBackNeedsARecord(t *testing.T) {
@@ -175,7 +228,7 @@ func TestSignInEmailStaysWhileMailHasIt(t *testing.T) {
 	if err := s.ReconcileProvisioning(); err != nil {
 		t.Fatal(err)
 	}
-	for name, v := range map[string]string{"another address": "new@new.test", "no address": ""} {
+	for name, v := range map[string]string{"another address": "new@new.test", "no address": "", "a letter that only folds to the same": strings.Replace(u.Email, "s", "ſ", 1)} {
 		if err := edit(u, email(v)); !errors.Is(err, ErrMailAddressInUse) {
 			t.Fatalf("%s: %v", name, err)
 		}
