@@ -264,6 +264,8 @@ var orgSQLAllowlist = map[string]string{
 	"Store.DeleteWebAuthnCredential":                "principal: the signed-in user's own passkey",
 	"Store.DeliverAlerts":                           "platform: the alert worker over every org; each alert carries its org_id",
 	"Store.ExportRecoveryEvidence":                  "platform: a paired system's recovery export (platform route)",
+	"recoveryPeopleTx":                              "platform: a paired system's recovery export (platform route)",
+	"recoveryOpenSQL":                               "platform: a paired system's recovery export (platform route)",
 	"Store.FinishADPassword":                        "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
 	"Store.FinishHR":                                "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"Store.FinishSyncDeliveryAnswer":                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

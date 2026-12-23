@@ -154,7 +154,9 @@ Installers run the same resync from inside the container with
 For native KyPost recovery, `POST /api/admin/systems/{id}/recovery-evidence`
 (global admin, operation-bound step-up) returns a nonce-bound complete signed
 snapshot for 1–256 requested restored subjects, including explicit inactive
-entries and known sync revisions. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
+entries and known sync revisions. Version 2 of the same request signs up to 10,000 people in
+parts, each with a new number, and `POST /api/admin/systems/{id}/recovery-release` states whose
+updates KyPost has not confirmed. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
 This does not release either restore hold; a held identity connection refuses export.
 
 ### Reconciliation

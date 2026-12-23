@@ -83,12 +83,7 @@ func scimUserPayloadWithRoles(u *User, active bool, roles []scim.MultiValue) ([]
 		DisplayName: u.DisplayName, Name: &scim.Name{Formatted: u.DisplayName}, Active: active,
 		Meta: &scim.Meta{ResourceType: "User", Created: &u.CreatedAt, LastModified: &u.UpdatedAt},
 	}
-	if u.Email != "" {
-		res.Emails = []scim.MultiValue{{Value: u.Email, Type: "work", Primary: true}}
-	}
-	if u.MailboxAddress != "" {
-		res.Emails = append(res.Emails, scim.MultiValue{Value: u.MailboxAddress, Type: MailboxEmailType})
-	}
+	res.Emails = scimEmails(u)
 	if roles == nil {
 		roles = []scim.MultiValue{}
 	}
@@ -96,6 +91,17 @@ func scimUserPayloadWithRoles(u *User, active bool, roles []scim.MultiValue) ([]
 		scim.User
 		Roles []scim.MultiValue `json:"roles"`
 	}{res, roles})
+}
+
+// scimEmails is the sign-in email, then the hosted mailbox.
+func scimEmails(u *User) (emails []scim.MultiValue) {
+	if u.Email != "" {
+		emails = append(emails, scim.MultiValue{Value: u.Email, Type: "work", Primary: true})
+	}
+	if u.MailboxAddress != "" {
+		emails = append(emails, scim.MultiValue{Value: u.MailboxAddress, Type: MailboxEmailType})
+	}
+	return emails
 }
 
 // A deleted or unknown user still needs a body the receiver can act on.
