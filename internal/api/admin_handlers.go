@@ -534,9 +534,10 @@ func (h *AdminHandler) ResyncSystem(w http.ResponseWriter, r *http.Request) {
 	admin := GetUserFromContext(r.Context())
 	systemID := r.PathValue("id")
 	var req struct {
-		Nonce *string `json:"nonce"`
+		Nonce json.RawMessage `json:"nonce"` // a null is refused, not taken for an ordinary resync
 	}
-	if _, err := readRecoveryRequest(w, r, 1<<10, &req); err != nil && err != io.EOF || req.Nonce != nil && !lowerHex32(*req.Nonce) {
+	var nonce string
+	if _, err := readRecoveryRequest(w, r, 1<<10, &req); err != nil && err != io.EOF || req.Nonce != nil && (json.Unmarshal(req.Nonce, &nonce) != nil || !lowerHex32(nonce)) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "Send no body, or the 64-character lowercase hex challenge of a recovery run as nonce")
 		return
 	}
@@ -544,7 +545,7 @@ func (h *AdminHandler) ResyncSystem(w http.ResponseWriter, r *http.Request) {
 	resynced := h.audit.Prepare("admin.system_resynced", admin.ID, admin.Username, systemID, "system", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	resync := h.syncEngine.ResyncAllAccounts
 	if req.Nonce != nil {
-		resync = func(id string, row *store.AuditEvent) error { return h.store.ResyncForRecovery(id, *req.Nonce, row) }
+		resync = func(id string, row *store.AuditEvent) error { return h.store.ResyncForRecovery(id, nonce, row) }
 	}
 	if err := resync(systemID, resynced.Row); err != nil {
 		if errors.Is(err, store.ErrRecoveryEvidenceUnavailable) {

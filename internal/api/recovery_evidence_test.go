@@ -242,6 +242,8 @@ func TestRecoveryResyncOverHTTP(t *testing.T) {
 		{"an empty object", bases[0], `{}`, 200, false},
 		{"an upper-case nonce", bases[0], strings.ToUpper(run), 400, false},
 		{"an empty nonce", bases[0], `{"nonce":""}`, 400, false},
+		{"no value", bases[0], `{"nonce":null}`, 400, false},
+		{"a number", bases[0], `{"nonce":1}`, 400, false},
 		{"an unknown field", bases[0], `{"nonse":"` + nonce + `"}`, 400, false},
 		{"another nonce", bases[0], `{"nonce":"` + strings.Repeat("b", 64) + `"}`, 200, false},
 		{"another app", bases[1], run, 409, false},

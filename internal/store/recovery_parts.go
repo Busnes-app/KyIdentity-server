@@ -265,17 +265,22 @@ type RecoveryRelease struct {
 // has every change from before IssuedAt, and a change during the signing is at most as old as
 // the statement.
 func (s *Store) ExportRecoveryRelease(systemID, issuer, nonce string, audit *AuditEvent, sign func(*PairedSystem, []byte, time.Time) error) ([]byte, error) {
-	clock, err := s.endDueRoles(systemID)
-	if err != nil {
+	if err := s.endDueRoles(systemID); err != nil {
 		return nil, err
 	}
 	var payload []byte
-	err = s.auditedTx(audit, func(tx *sql.Tx) error {
-		sys, _, err := recoverySystemTx(tx, systemID)
+	err := s.auditedTx(audit, func(tx *sql.Tx) error {
+		// This transaction holds the writer lock of the primary, on both databases. So whatever
+		// was committed before the clock is visible below, and nothing else commits until it ends.
+		sys, appID, err := recoverySystemTx(tx, systemID)
 		if err != nil {
 			return err
 		}
-		if err := reconcileResourcesTx(tx, clock, "", systemID, nil); err != nil {
+		clock, err := s.databaseClock(tx)
+		if err != nil {
+			return err
+		}
+		if err := queueDueUpdatesTx(tx, clock, systemID, appID); err != nil {
 			return err
 		}
 		release := RecoveryRelease{Version: 2, Issuer: issuer, SystemID: systemID, Nonce: nonce, IssuedAt: clock.Truncate(time.Second), Open: []RecoveryOpen{}}
@@ -319,41 +324,53 @@ func (s *Store) ResyncForRecovery(systemID, nonce string, audit *AuditEvent) err
 	})
 }
 
-// endDueRoles ends the memberships that are due and gave a role at one connector, and returns
-// the time from before that. Whoever keeps access may still lose a role with them, which a
-// comparison of access alone doesn't show. Each has its own transaction, as in the worker:
-// ending many of them takes seconds, and the statement's transaction must not wait for that.
-func (s *Store) endDueRoles(systemID string) (time.Time, error) {
-	clock, due, err := s.dueRoles(systemID)
+// endDueRoles ends the memberships that are due and gave a role at one connector, each in its
+// own transaction, as the worker does. It only shortens the statement's transaction, which
+// must not wait for many of them: that one ends whatever is left or was missed here.
+func (s *Store) endDueRoles(systemID string) error {
+	tx, err := s.rdb.Begin()
 	if err != nil {
-		return time.Time{}, err
+		return err
 	}
+	defer tx.Rollback()
+	_, appID, err := recoverySystemTx(tx, systemID)
+	if err != nil {
+		return err
+	}
+	clock, err := s.databaseClock(tx)
+	if err != nil {
+		return err
+	}
+	due, err := scanIDPairs(tx.Query(recoveryDueRolesSQL, clock.Unix(), appID))
+	if err != nil {
+		return err
+	}
+	_ = tx.Rollback()
 	for _, m := range due {
 		if err := s.auditedTx(nil, func(tx *sql.Tx) error {
 			_, err := expireMembershipTx(tx, clock, m.a, m.b)
 			return err
 		}); err != nil {
-			return time.Time{}, err
+			return err
 		}
 	}
-	return clock, nil
+	return nil
 }
 
-func (s *Store) dueRoles(systemID string) (clock time.Time, due []idPair, err error) {
-	tx, err := s.rdb.Begin()
+// queueDueUpdatesTx queues what time has changed for the people of one connector. Memberships
+// go first: whoever keeps access may still lose a role with them, which a comparison of access
+// alone doesn't show.
+func queueDueUpdatesTx(tx *sql.Tx, clock time.Time, systemID, appID string) error {
+	due, err := scanIDPairs(tx.Query(recoveryDueRolesSQL, clock.Unix(), appID))
 	if err != nil {
-		return clock, nil, err
+		return err
 	}
-	defer tx.Rollback()
-	_, appID, err := recoverySystemTx(tx, systemID)
-	if err != nil {
-		return clock, nil, err
+	for _, m := range due {
+		if _, err := expireMembershipTx(tx, clock, m.a, m.b); err != nil {
+			return err
+		}
 	}
-	if clock, err = s.databaseClock(tx); err != nil {
-		return clock, nil, err
-	}
-	due, err = scanIDPairs(tx.Query(recoveryDueRolesSQL, clock.Unix(), appID))
-	return clock, due, err
+	return reconcileResourcesTx(tx, clock, "", systemID, nil)
 }
 
 const recoveryDueRolesSQL = `SELECT m.group_id,m.user_id FROM group_memberships m WHERE m.expires_at IS NOT NULL AND m.expires_at<=?

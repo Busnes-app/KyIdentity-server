@@ -560,6 +560,62 @@ func TestRecoveryReleaseNamesWhoLosesOnlyARole(t *testing.T) {
 
 // The statement queues for its own connector. The others keep to the worker, which doesn't
 // hold up everybody's writes for them.
+// An administrator shortens a membership, and the new end passes before the change is
+// committed. Whatever was read before that commit doesn't show it.
+func TestRecoveryReleaseSeesAMembershipShortenedMeanwhile(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app, o := recoveryFixture(t, s), s.DefaultOrg()
+	u := createTestUser(t, s)
+	if err := o.SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	role, err := s.CreateAppRole(app, "admin", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.CreateGroup(&Group{ID: "admins", Name: "admins"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SetAppRoleAssignment(app, role.ID, "groups", "admins", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SetGroupMembership("admins", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE group_memberships SET expires_at=unixepoch()+3600`)
+	deliverAll(t, s)
+
+	change, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer change.Rollback()
+	ends := time.Now().Unix() + 1
+	if _, err := change.Exec(`UPDATE group_memberships SET expires_at=?`, ends); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		b   []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		b, err := s.ExportRecoveryRelease("mail", "https://identity.test", strings.Repeat("a", 64), nil, unsigned)
+		done <- result{b, err}
+	}()
+	time.Sleep(time.Until(time.Unix(ends+1, 0)))
+	if err := change.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	var r RecoveryRelease
+	if got.err != nil || json.Unmarshal(got.b, &r) != nil || r.IssuedAt.Unix() < ends || len(r.Open) != 1 || r.Open[0] != (RecoveryOpen{ID: u.ID, State: "waiting"}) {
+		t.Fatalf("%s %v, the role ended at %d", got.b, got.err, ends)
+	}
+}
+
 func TestRecoveryReleaseLeavesOtherConnectorsAlone(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
