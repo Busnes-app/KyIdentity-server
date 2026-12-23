@@ -159,3 +159,34 @@ func TestShippedMigrationsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// Version 63 shipped before 61. A database that has it still gets 61, and ends as a new one
+// does. A build that knows 63 but not 61 compares only the highest version, so it starts on
+// the result: docs/UPGRADES-AND-RECOVERY.md says to stop every older replica first.
+func TestVersion61FollowsVersion63(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	between := slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version == 61 })
+	open := func(path string, known []migration) (schema string, links int) {
+		t.Helper()
+		migrations = known
+		s, err := New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		return schemaText(t, s), count(t, s, `SELECT COUNT(*) FROM schema_migrations WHERE version=61`)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "between.db")
+	if _, links := open(path, between); links != 0 {
+		t.Fatal("version 61 is there already")
+	}
+	upgraded, links := open(path, saved)
+	if fresh, _ := open(filepath.Join(dir, "fresh.db"), saved); links != 1 || upgraded != fresh {
+		t.Fatalf("version 61 after 63: applied %d times, same schema as a new database: %v", links, upgraded == fresh)
+	}
+	if after, _ := open(path, between); after != upgraded {
+		t.Fatal("the build between the two changed the schema")
+	}
+}

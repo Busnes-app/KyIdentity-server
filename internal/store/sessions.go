@@ -89,7 +89,7 @@ func (o *OrgStore) RevokeSession(userID, sessionID string, audit *AuditEvent) er
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `id=? AND user_id=?`, sessionID, userID)
+		n, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), logoutSession, noKeptLinks, `id=? AND user_id=?`, sessionID, userID)
 		if err != nil {
 			return err
 		}
@@ -112,7 +112,8 @@ func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *Audi
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, time.Now().UTC(), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
+		now := time.Now().UTC()
+		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutOtherSessions, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
 		// Forward sessions outlive their login row; end those whose login is already gone.
@@ -128,7 +129,7 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return endUserClientTx(tx, userID, clientID, time.Now().UTC())
+		return endUserClientTx(tx, userID, clientID, logoutAppRevoked, time.Now().UTC())
 	})
 }
 
@@ -136,8 +137,8 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 // logout of each login the app saw and drops those sid mappings (a later sign-in gets a
 // new sid), revokes the app's tokens, ends its workstation sessions, withdraws approved
 // device codes and deletes pending codes. Browser sessions and other apps stay.
-func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
-	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
+func endUserClientTx(tx *sql.Tx, userID, clientID string, event logoutEvent, now time.Time) error {
+	if err := enqueueLogoutTx(tx, now, event, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE user_id=? AND client_id=?`, userID, clientID); err != nil {
@@ -146,7 +147,7 @@ func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, userID, clientID); err != nil {
 		return err
 	}
-	if _, err := revokeSessionsTx(tx, now, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, event, noKeptLinks, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
 		return err
 	}
 	if err := denyApprovedDeviceCodesTx(tx, userID, clientID); err != nil {
@@ -158,16 +159,26 @@ func endUserClientTx(tx *sql.Tx, userID, clientID string, now time.Time) error {
 
 // revokeSessionsTx ends every session matching sessionWhere: it queues back-channel
 // logout for the clients that saw those logins, invalidates everything the sessions
-// minted, then deletes the rows. It reports how many sessions were removed.
-func revokeSessionsTx(tx *sql.Tx, now time.Time, sessionWhere string, args ...any) (int64, error) {
-	return revokeSessionsPipelineTx(tx, false, now, sessionWhere, args...)
+// minted, then deletes the rows. event says why; one that means "everywhere" also sends the
+// markers (endEverywhereTx). kept says whose logins without a browser session end too.
+// It reports how many sessions were removed.
+func revokeSessionsTx(tx *sql.Tx, now time.Time, event logoutEvent, kept keptLinks, sessionWhere string, args ...any) (int64, error) {
+	return revokeSessionsPipelineTx(tx, false, now, event, kept, sessionWhere, args...)
 }
 
 // revokeSessionsPipelineTx is revokeSessionsTx; with pipeline (Postgres only) the grant
 // statements go as one script, one round trip under the writer lock.
-func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, sessionWhere string, args ...any) (int64, error) {
-	if err := enqueueLogoutTx(tx, now, `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
+func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, event logoutEvent, kept keptLinks, sessionWhere string, args ...any) (int64, error) {
+	if err := enqueueLogoutFromTx(tx, now, event, "oidc_client_sessions", `cs.session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, args...); err != nil {
 		return 0, err
+	}
+	if kept.userID != "" {
+		if err := endKeptLinksTx(tx, now, event, `cs.user_id=?`, kept.userID); err != nil {
+			return 0, err
+		}
+		if err := endEverywhereTx(tx, now, event, kept.userID); err != nil {
+			return 0, err
+		}
 	}
 	if err := revokeSessionGrantsPipelineTx(tx, pipeline, `session_id IN (SELECT id FROM sessions WHERE `+sessionWhere+`)`, now, args...); err != nil {
 		return 0, err
