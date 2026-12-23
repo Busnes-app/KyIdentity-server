@@ -123,6 +123,8 @@ targets don't get it.
 - Some receivers accept only one body per `meta.version`. If an older replica sends an update
   without the field during the upgrade and gets no answer, they refuse the repeat with the field.
   The person was already switched off by the first one. Resync the connector after the upgrade.
+- With several replicas, follow
+  [Upgrading to schema version 62](RUNBOOKS.md#upgrading-to-schema-version-62-with-several-replicas).
 
 The access policy preview reports how many users would gain or lose access, which is
 the number of downstream account changes a linked connector will receive. Mutation,

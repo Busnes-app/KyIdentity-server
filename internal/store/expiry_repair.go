@@ -72,7 +72,7 @@ var accessRepairSQL = `WITH x AS MATERIALIZED (SELECT e.user_id,a.client_id FROM
  UNION SELECT COALESCE(t.user_id,'') FROM device_codes t WHERE ` + liveDeviceCodeSQL + ` AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT t.user_id FROM oidc_client_sessions t WHERE NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.client_id)
  UNION SELECT t.user_id FROM sessions t WHERE t.workstation_client_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM x WHERE x.user_id=t.user_id AND x.client_id=t.workstation_client_id)
- UNION SELECT d.user_id FROM logout_deliveries d WHERE d.reason<>'' AND NOT ` + ownAppAccessSQL("d.user_id", "d.client_id") + ` ORDER BY 1`
+ UNION SELECT d.user_id FROM logout_deliveries d WHERE d.reason<>'' AND d.reason<>'` + logoutWaiting + `' AND NOT ` + ownAppAccessSQL("d.user_id", "d.client_id") + ` ORDER BY 1`
 
 // provisioningDriftSQL finds, in one pass over effective access and sync_resource_state,
 // the users provisioningGainsSQL and provisioningLossesSQL find: a user with access to a

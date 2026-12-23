@@ -15,7 +15,7 @@ import (
 type LogoutDelivery struct {
 	ID, ClientID, ClientName, BackchannelLogoutURI, UserID, SID string
 	OrgID                                                       string // the user's org when queued; the logout token carries it in multi-tenant mode
-	Reason                                                      string // LogoutOrgNotActive, LogoutSignInAgain or empty; the logout token carries it
+	Reason                                                      string // LogoutOrgNotActive, LogoutSignInAgain or empty, and the logout token carries it; or logoutWaiting
 	Status                                                      string // queued, delivered, failed
 	Attempts                                                    int
 	LastError, ClaimToken                                       string
@@ -34,6 +34,11 @@ const LogoutOrgNotActive = "org_not_active"
 // LogoutSignInAgain is the reason of a logout a restore queued: the login is over, but
 // nobody's access was taken away, so an app ends its session as expired, not as revoked.
 const LogoutSignInAgain = "sign_in_again"
+
+// logoutWaiting stands in the reason column of a queued logout that lost its reason while its
+// app was off (disabled, or without a receiver). It is claimed, without a reason, once the app
+// is on again.
+const logoutWaiting = "waiting"
 
 const (
 	personLogout = `''`
@@ -76,7 +81,7 @@ func enqueueLogoutTx(tx *sql.Tx, now time.Time, where string, args ...any) error
 func enqueueLogoutForTx(tx *sql.Tx, now time.Time, reason, where string, args ...any) error {
 	session := personLogout
 	if reason != personLogout {
-		reason = `CASE WHEN EXISTS(SELECT 1 FROM logout_deliveries p WHERE p.user_id=cs.user_id AND p.client_id=cs.client_id AND p.sid=cs.sid AND p.reason='') THEN '' ELSE ` + reason + ` END`
+		reason = `CASE WHEN EXISTS(SELECT 1 FROM logout_deliveries p WHERE p.user_id=cs.user_id AND p.client_id=cs.client_id AND p.sid=cs.sid AND p.reason IN ('','` + logoutWaiting + `')) THEN '' ELSE ` + reason + ` END`
 		session = `cs.session_id`
 	}
 	// A delivery is in its user's org; it outlives the user, so it keeps org_id itself.
@@ -91,13 +96,18 @@ func enqueueLogoutForTx(tx *sql.Tx, now time.Time, reason, where string, args ..
 // logout_deliveries) because the person's own access has ended too. Each is due at once with
 // all its attempts, also one already delivered (the app may have kept that login) or given up
 // (the app was never told). One in flight is sent again by FinishLogoutDelivery, or once its
-// lease lapses. Arguments: now, now, then where's.
+// lease lapses. While the app is off, one delivered or given up waits for it (logoutWaiting);
+// one still queued is on its way to an app that was just turned off, and goes on.
+// Arguments: now, now, then where's.
 func dropLogoutReasonSQL(where string) string {
-	const again = `EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=client_id AND c.enabled AND c.backchannel_logout_uri<>'')`
-	return `UPDATE logout_deliveries SET reason='', session_id='', status=CASE WHEN ` + again + ` THEN 'queued' ELSE status END,
- attempts=CASE WHEN ` + again + ` THEN 0 ELSE attempts END, next_attempt_at=CASE WHEN ` + again + ` THEN ? ELSE next_attempt_at END, updated_at=?
- WHERE reason<>'' AND ` + where
+	const reachable = `EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=logout_deliveries.client_id AND c.backchannel_logout_uri<>'' AND (c.enabled OR logout_deliveries.status='queued'))`
+	return `UPDATE logout_deliveries SET reason=CASE WHEN ` + reachable + ` THEN '' ELSE '` + logoutWaiting + `' END, session_id='',
+ status='queued', attempts=0, next_attempt_at=?, updated_at=?
+ WHERE reason<>'' AND reason<>'` + logoutWaiting + `' AND ` + where
 }
+
+// logoutClaimableSQL holds for every delivery but one that waits for its app to be on again.
+const logoutClaimableSQL = `(reason<>'` + logoutWaiting + `' OR EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=logout_deliveries.client_id AND c.enabled AND c.backchannel_logout_uri<>''))`
 
 func dropLogoutReasonTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
 	_, err := tx.Exec(dropLogoutReasonSQL(where), append([]any{now, now}, args...)...)
@@ -126,7 +136,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	now := time.Now().UTC()
 	// Expired leases count as work even with no claimable deliveries: the final attempt must settle.
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='queued'
- AND (lease_until<=? OR (lease_until IS NULL AND next_attempt_at<=?)))`, now, now); err != nil || !ready {
+ AND (lease_until<=? OR (lease_until IS NULL AND next_attempt_at<=? AND `+logoutClaimableSQL+`)))`, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(logoutScope, nil)
@@ -139,10 +149,10 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 		return nil, err
 	}
 	token := uuid.NewString()
-	res, err := tx.Exec(`UPDATE logout_deliveries SET claim_token=?, lease_until=?, attempts=attempts+1, updated_at=?
- WHERE id=(SELECT id FROM logout_deliveries WHERE status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
+	res, err := tx.Exec(`UPDATE logout_deliveries SET claim_token=?, lease_until=?, attempts=attempts+1, reason=CASE WHEN reason='`+logoutWaiting+`' THEN '' ELSE reason END, updated_at=?
+ WHERE id=(SELECT id FROM logout_deliveries WHERE status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<? AND `+logoutClaimableSQL+`
    AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?) ORDER BY created_at LIMIT 1)
- AND status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
+ AND status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<? AND `+logoutClaimableSQL+`
  AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`,
 		token, now.Add(lease), now, now, now, logoutDeliveryAttempts, now, now, now, logoutDeliveryAttempts, now)
 	if err != nil {
@@ -232,10 +242,11 @@ func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) 
 // failed delivery is evidence that an app was never told, so it stays until it succeeds
 // or an administrator retries it; the completion view must never read absence as success. One
 // delivered with a reason stays for logoutReasonKept: the app may have kept that login, and
-// this row is what tells it when the person's own access ends.
+// this row is what tells it when the person's own access ends. One that waits for its app
+// (logoutWaiting) goes after the same time: no app keeps a login that long.
 func (p *PlatformStore) DeleteLogoutDeliveriesOlderThan(cutoff time.Time) error {
 	s := p.s
-	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE status='delivered' AND updated_at<? AND (reason='' OR updated_at<?)`, cutoff, cutoff.Add(-logoutReasonKept))
+	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE (status='delivered' AND updated_at<? AND (reason='' OR updated_at<?)) OR (reason='`+logoutWaiting+`' AND updated_at<?)`, cutoff, cutoff.Add(-logoutReasonKept), cutoff.Add(-logoutReasonKept))
 	return err
 }
 

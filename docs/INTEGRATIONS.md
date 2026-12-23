@@ -171,7 +171,9 @@ schema version 62.
   acknowledges the token. If it can't read the organisation's status it answers 503, and the
   token is sent again.
 - If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
-  when the first token was acknowledged. End the session then.
+  when the first token was acknowledged. End the session then. If the app is turned off or has no
+  logout URL at that moment, the token waits and goes out once the app is on again, for up to 90
+  days.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),
