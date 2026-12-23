@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -73,8 +74,12 @@ func lostAppAccessSQL(user, client string) string {
 	return `NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE e.user_id=` + user + ` AND a.client_id=` + client + `)`
 }
 
-func clientNotOffSQL(client string) string {
-	return `NOT EXISTS(SELECT 1 FROM oauth_clients c WHERE c.id=` + client + ` AND NOT c.enabled)`
+// onlyClientOffSQL holds when user has lost client only because it is off: appAllowedSQL, but
+// with the client off. That ends no login. Losing access in any other way does, whether the
+// client is on or off.
+func onlyClientOffSQL(user, client string) string {
+	allowed := strings.Replace(appAllowedSQL("f.access_mode", "f.enabled"), "f.client_enabled", "NOT f.client_enabled", 1)
+	return `EXISTS(SELECT 1 FROM app_access_facts f JOIN app_registry a ON a.id=f.app_id WHERE f.user_id=` + user + ` AND a.client_id=` + client + ` AND ` + allowed + `)`
 }
 
 const (
@@ -104,10 +109,10 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 	}
 	// The sid mapping and its logout delivery must change in the same transaction.
 	scope, args = repairScopeSQL("cs.user_id", users)
-	// Nobody can use an app that is off, but that ends no login. Its mappings and links stay, so
-	// that signing out one browser still finds its login there, and whoever has lost access is
-	// told once the app is on again.
-	lostSession := clientNotOffSQL("cs.client_id") + ` AND ` + lostAppAccessSQL("cs.user_id", "cs.client_id") + scope
+	// Nobody can use an app that is off, but that ends no login: the mappings and links stay, so
+	// that signing out one browser still finds its login there. Whoever loses access meanwhile
+	// is owed the logout now; it waits for the app to be on again.
+	lostSession := lostAppAccessSQL("cs.user_id", "cs.client_id") + ` AND NOT ` + onlyClientOffSQL("cs.user_id", "cs.client_id") + scope
 	if err := enqueueLogoutTx(tx, now, logoutAppAccessLost, lostSession, args...); err != nil {
 		return err
 	}

@@ -401,47 +401,27 @@ func TestLogoutsWaitForAnAppThatIsOff(t *testing.T) {
 }
 
 // Signing out one browser while the app is off ends its login there, once the app is on.
-// Whether the person may still use the app then makes no difference to that login.
 func TestOneBrowsersSignOutWhileAnAppIsOff(t *testing.T) {
 	t.Parallel()
-	for name, mode := range map[string]string{"access kept": "all_active_users", "access lost": "assigned_only"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := newLinkFixture(t)
-			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
-			repair := func() {
-				t.Helper()
-				if _, err := f.s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := setClientEnabled(f.s, "kydrive", false); err != nil {
-				t.Fatal(err)
-			}
-			mustExec(t, f.s, `UPDATE app_registry SET access_mode=? WHERE client_id='kydrive'`, mode)
-			repair()
-			if err := f.s.DefaultOrg().RevokeSession(f.user.ID, f.keep, nil); err != nil {
-				t.Fatal(err)
-			}
-			if got, want := queuedSIDs(t, f.s), []string{"kydrive:" + f.now}; !slices.Equal(got, want) {
-				t.Fatalf("queued %v, want %v", got, want)
-			}
-			if got := takeDue(t, f.s); len(got) != 0 {
-				t.Fatalf("sent %v while the app is off", got)
-			}
-			if err := setClientEnabled(f.s, "kydrive", true); err != nil {
-				t.Fatal(err)
-			}
-			repair()
-			want := []string{"kydrive:" + f.now}
-			if mode == "assigned_only" {
-				want = append(want, "kydrive:"+f.drive, "kydrive:"+f.otherSID)
-				slices.Sort(want)
-			}
-			if got := takeDue(t, f.s); !slices.Equal(got, want) {
-				t.Fatalf("once the app is on: %v, want %v", got, want)
-			}
-		})
+	f := newLinkFixture(t)
+	mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+	if err := setClientEnabled(f.s, "kydrive", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.DefaultOrg().RevokeSession(f.user.ID, f.keep, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := takeDue(t, f.s); len(got) != 0 {
+		t.Fatalf("sent %v while the app is off", got)
+	}
+	if err := setClientEnabled(f.s, "kydrive", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := takeDue(t, f.s), []string{"kydrive:" + f.now}; !slices.Equal(got, want) {
+		t.Fatalf("once the app is on: %v, want %v", got, want)
 	}
 }
 
@@ -566,39 +546,85 @@ func TestAReusedClientIDForgetsTheOldLogins(t *testing.T) {
 	}
 }
 
-// Access lost while the app is off is told once it is on.
+// Access lost while the app is off ends the login at that moment, as it does while the app is
+// on. The app is told as soon as it is on again, also when the person has access again by then.
+// Whoever keeps access is not signed out.
 func TestAccessLostWhileAnAppIsOff(t *testing.T) {
 	t.Parallel()
-	f := newLinkFixture(t)
-	// Somebody with a live sign-in and no kept link is found by that alone.
-	now, third := time.Now().UTC(), createTestUser(t, f.s).ID
-	live, err := f.s.EnsureClientSession("kydrive", seedSession(t, f.s, third, now.Add(time.Hour), now), third)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
-	repair := func() {
+	policy := func(t *testing.T, s *Store, mode string, enabled bool) {
 		t.Helper()
-		if _, err := f.s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
+		var id string
+		var revision int
+		if err := s.db.QueryRow(`SELECT id,revision FROM app_registry WHERE client_id='kydrive'`).Scan(&id, &revision); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetAppPolicy(id, mode, enabled, revision, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kydrive'`)
-	mustExec(t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='kydrive'`)
-	repair()
-	if got := queuedSIDs(t, f.s); len(got) != 0 {
-		t.Fatalf("queued %v while the app is off", got)
+	repair := func(t *testing.T, s *Store) {
+		t.Helper()
+		if _, err := s.Platform().RunDueExpiries(time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='kydrive'`)
-	repair()
-	want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:" + f.otherSID, "kydrive:" + live}
-	slices.Sort(want)
-	if got := takeDue(t, f.s); !slices.Equal(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-	repair()
-	if got := takeDue(t, f.s); len(got) != 0 {
-		t.Fatalf("told again: %v", got)
+	const appSwitch = "the app itself is switched off too"
+	for name, lose := range map[string]func(t *testing.T, s *Store){
+		"removed": func(t *testing.T, s *Store) { policy(t, s, "assigned_only", true) },
+		"removed and given back": func(t *testing.T, s *Store) {
+			policy(t, s, "assigned_only", true)
+			policy(t, s, "all_active_users", true)
+		},
+		appSwitch: func(t *testing.T, s *Store) { policy(t, s, "all_active_users", false) },
+		"an assignment ends": func(t *testing.T, s *Store) {
+			mustExec(t, s, `INSERT INTO app_user_assignments(app_id,user_id,expires_at) SELECT a.id,u.id,? FROM app_registry a CROSS JOIN users u
+ WHERE a.client_id='kydrive' AND NOT EXISTS(SELECT 1 FROM app_user_assignments d WHERE d.app_id=a.id AND d.user_id=u.id)`, time.Now().Add(-time.Second).Unix())
+			mustExec(t, s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='kydrive'`)
+			repair(t, s)
+		},
+		"found by the repair": func(t *testing.T, s *Store) {
+			mustExec(t, s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='kydrive'`)
+			repair(t, s)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newLinkFixture(t)
+			// Somebody with a live sign-in and no kept link is found by that alone.
+			now, third := time.Now().UTC(), createTestUser(t, f.s).ID
+			live, err := f.s.EnsureClientSession("kydrive", seedSession(t, f.s, third, now.Add(time.Hour), now), third)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+			mustExec(t, f.s, `INSERT INTO app_user_assignments(app_id,user_id) SELECT id,? FROM app_registry WHERE client_id='kydrive'`, f.other.ID)
+			if err := setClientEnabled(f.s, "kydrive", false); err != nil {
+				t.Fatal(err)
+			}
+			repair(t, f.s)
+			lose(t, f.s)
+			want := []string{"kydrive:" + f.drive, "kydrive:" + f.now, "kydrive:" + live}
+			if name == appSwitch {
+				want = append(want, "kydrive:"+f.otherSID)
+			}
+			slices.Sort(want)
+			if got := queuedSIDs(t, f.s); !slices.Equal(got, want) {
+				t.Fatalf("queued %v while the app is off, want %v", got, want)
+			}
+			if got := takeDue(t, f.s); len(got) != 0 {
+				t.Fatalf("sent %v while the app is off", got)
+			}
+			if err := setClientEnabled(f.s, "kydrive", true); err != nil {
+				t.Fatal(err)
+			}
+			if got := takeDue(t, f.s); !slices.Equal(got, want) {
+				t.Fatalf("once the app is on: %v, want %v", got, want)
+			}
+			repair(t, f.s)
+			if got := takeDue(t, f.s); len(got) != 0 {
+				t.Fatalf("told again: %v", got)
+			}
+		})
 	}
 }
 
