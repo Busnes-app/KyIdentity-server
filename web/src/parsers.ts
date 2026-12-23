@@ -149,8 +149,8 @@ export function parseUsers(value: unknown): User[] {
 }
 
 /** The users list; a hosted customer org's also names the domains its mailbox addresses may use
- *  (mailboxDomains) and the apps a new member may open (memberApps). */
-export function parseUserDirectory(value: unknown): { users: User[]; mailboxDomains?: string[]; memberApps?: MemberApp[] } {
+ *  (mailboxDomains) and the apps a new member may open (memberApps; memberAppsUnavailable when the server cannot tell). */
+export function parseUserDirectory(value: unknown): { users: User[]; mailboxDomains?: string[]; memberApps?: MemberApp[]; memberAppsUnavailable: boolean } {
   const o = obj(value, 'a users response');
   return {
     users: list(o.users, parseUser),
@@ -159,6 +159,7 @@ export function parseUserDirectory(value: unknown): { users: User[]; mailboxDoma
       const a = obj(v, 'an app');
       return { id: str(a, 'id'), name: optStr(a, 'name') ?? '', everyone: bool(a, 'everyone') };
     }),
+    memberAppsUnavailable: o.memberAppsUnavailable === true,
   };
 }
 

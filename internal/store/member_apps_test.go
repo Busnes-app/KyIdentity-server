@@ -328,3 +328,48 @@ func TestOnlyCustomerMembersGetApps(t *testing.T) {
 	}
 	wantGrants(t, s, u.ID, "SCIM member")
 }
+
+// While the server does not know the billing portal's client it cannot leave the portal
+// out, so members are added without apps, through either path, and staff assign by hand.
+func TestUnknownPortalClientGivesNoApps(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	apps := memberAppsFixture(t, s)
+	org := memberAppsOrg(t, s, apps, "a")
+	for name, portal := range map[string]string{"empty": "", "unregistered": "gone"} {
+		if offered, err := s.Org(org).MemberApps(portal); !errors.Is(err, ErrPortalClient) || offered != nil {
+			t.Fatalf("%s: offered %+v %v", name, offered, err)
+		}
+		u := newMember("staff-" + name)
+		if err := s.Org(org).CreateMemberWithSyncEvents(u, MemberApps{Portal: portal}, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantGrants(t, s, u.ID, name+" by staff")
+		for _, chosen := range []string{"included", "portal"} {
+			err := s.Org(org).CreateMemberWithSyncEvents(newMember("chosen"), MemberApps{Portal: portal, Chosen: &[]string{apps[chosen]}}, nil)
+			if !errors.Is(err, ErrMemberApps) {
+				t.Fatalf("%s: choosing %s: %v", name, chosen, err)
+			}
+		}
+		email := name + "@example.test"
+		if _, _, err := s.Platform().PlatformWrite(context.Background(), scopedMemberToken(t, s), name, name, func(tx *sql.Tx, now time.Time) (int, any, error) {
+			status, res, inv, _, err := s.Platform().AddMember(tx, now, testCaller, org.id, email, "Member", "", portal)
+			if err == nil && (status != 201 || res.Status != "pending" || inv == nil) {
+				t.Errorf("%s: AddMember without apps: %d %+v", name, status, res)
+			}
+			return status, res, err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		member, err := s.GetUserByEmail(email)
+		if err != nil || member == nil {
+			t.Fatal(member, err)
+		}
+		wantGrants(t, s, member.ID, name+" by the portal")
+		if err := s.Org(org).SetAppAssignment(apps["included"], "users", member.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		wantGrants(t, s, member.ID, "assigned by hand", "included")
+	}
+}

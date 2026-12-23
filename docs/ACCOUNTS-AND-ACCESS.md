@@ -36,7 +36,10 @@ direct assignment for every app the organisation has enabled at that moment, in 
 transaction that creates the account, whether the account holder adds them in the billing
 portal or staff add them under Users. The assignments open nothing until the member
 activates. The billing portal's own client (`KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`) is left
-out: billing belongs to the account holder. *Create user* lists the apps, all ticked; untick
+out: billing belongs to the account holder. While that setting is empty or names no
+registered client, the server cannot tell the portal from the other apps, so new members get
+no apps at all: the server logs a warning at start, *Create user* says so, and staff assign
+apps by hand. *Create user* lists the apps, all ticked; untick
 one to withhold it. To take an app away later, use App connections › Manage access › Remove
 direct assignment. Nothing but creation adds these assignments, so a removed one stays
 removed: activation, disabling and enabling, adding the same member again, and turning the

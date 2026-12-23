@@ -79,7 +79,7 @@ describe('account name', () => {
 
 describe('apps for a new member', () => {
   const apps = [{ id: 'd', name: 'Drive', everyone: false }, { id: 'n', name: 'Notes', everyone: false }, { id: 'm', name: 'Mail', everyone: true }];
-  const field = (withheld: string[], list = apps) => renderToStaticMarkup(<MemberAppsField apps={list} withheld={withheld} disabled={false} onChange={none} />);
+  const field = (withheld: string[], list = apps, unavailable = false) => renderToStaticMarkup(<MemberAppsField apps={list} withheld={withheld} unavailable={unavailable} disabled={false} onChange={none} />);
   const boxes = (html: string) => [...html.matchAll(/<input[^>]*>/g)].map(([tag]) => ({ checked: tag.includes('checked=""'), disabled: tag.includes('disabled=""') }));
 
   it('starts with every app ticked and sends them all', () => {
@@ -97,5 +97,11 @@ describe('apps for a new member', () => {
   });
   it('says so when the organisation has no apps', () => {
     expect(field([], [])).toContain('No apps are enabled for this organisation yet.');
+  });
+  it('says so when the server cannot hand out apps', () => {
+    const html = field([], [], true);
+    expect(html).toContain('gets no apps automatically');
+    expect(html).not.toContain('No apps are enabled');
+    expect(boxes(html)).toEqual([]);
   });
 });

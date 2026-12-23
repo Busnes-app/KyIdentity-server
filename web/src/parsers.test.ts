@@ -119,6 +119,8 @@ describe('parseUser', () => {
     expect(parseUserDirectory({ users: [user] }).memberApps).toBeUndefined();
     expect(parseUserDirectory({ users: [], memberApps: [{ id: 'd', name: 'Drive', everyone: false }] }).memberApps).toEqual([{ id: 'd', name: 'Drive', everyone: false }]);
     expect(() => parseUserDirectory({ users: [], memberApps: [{ name: 'Drive' }] })).toThrow(/id/);
+    expect(parseUserDirectory({ users: [] }).memberAppsUnavailable).toBe(false);
+    expect(parseUserDirectory({ users: [], memberApps: [], memberAppsUnavailable: true }).memberAppsUnavailable).toBe(true);
   });
 });
 

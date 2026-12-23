@@ -76,8 +76,13 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		if err == nil && ok {
 			body["mailboxDomains"], err = h.store.SuiteEmailDomains()
 		}
-		if err == nil && ok {
+		// Only for who may create a user (POST /api/admin/users): it lists every enabled app,
+		// which a helpdesk, auditor or app owner is not shown.
+		if err == nil && ok && accessFromContext(r.Context()).allows(permAdmin, r) {
 			body["memberApps"], err = h.memberApps(r)
+			if errors.Is(err, store.ErrPortalClient) {
+				body["memberApps"], body["memberAppsUnavailable"], err = []memberAppView{}, true, nil
+			}
 		}
 		if err != nil {
 			log.Printf("user list organisation facts: %v", err)

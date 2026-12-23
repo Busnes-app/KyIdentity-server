@@ -29,10 +29,11 @@ export const chosenApps = (apps: readonly MemberApp[], withheld: readonly string
   apps.filter(a => a.everyone || !withheld.includes(a.id)).map(a => a.id);
 
 /** The apps a new member of a hosted organisation can open, all ticked to begin with. */
-export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: readonly string[]; disabled: boolean; onChange: (withheld: string[]) => void }> = ({ apps, withheld, disabled, onChange }) => (
+export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: readonly string[]; unavailable: boolean; disabled: boolean; onChange: (withheld: string[]) => void }> = ({ apps, withheld, unavailable, disabled, onChange }) => (
   <fieldset className="form-group">
     <legend className="form-label">Apps</legend>
-    {apps.length === 0 && <p className="text-muted">No apps are enabled for this organisation yet.</p>}
+    {unavailable && <p className="text-muted">The new member gets no apps automatically, because this server’s billing portal client is not set up. Assign apps with Manage access under App connections.</p>}
+    {!unavailable && apps.length === 0 && <p className="text-muted">No apps are enabled for this organisation yet.</p>}
     {apps.map(a => (
       <div key={a.id}><label>
         <input type="checkbox" checked={a.everyone || !withheld.includes(a.id)} disabled={disabled || a.everyone}
@@ -69,6 +70,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [mailboxDomains, setMailboxDomains] = useState<string[] | undefined>(undefined);
   // Also only for a hosted customer org: what a new member gets, less what is unticked.
   const [memberApps, setMemberApps] = useState<MemberApp[] | undefined>(undefined);
+  const [appsUnavailable, setAppsUnavailable] = useState(false);
   const [withheld, setWithheld] = useState<string[]>([]);
   const [mailboxUser, setMailboxUser] = useState<User | null>(null);
   const [mailboxValue, setMailboxValue] = useState('');
@@ -91,6 +93,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       setUsers(directory.users);
       setMailboxDomains(directory.mailboxDomains);
       setMemberApps(directory.memberApps);
+      setAppsUnavailable(directory.memberAppsUnavailable);
       setListError(null);
     } catch (err) {
       setListError(errorMessage(err, 'Could not load users'));
@@ -529,7 +532,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               </div>
             </div>
 
-            {memberApps && role === 'user' && <MemberAppsField apps={memberApps} withheld={withheld} disabled={submitting} onChange={setWithheld} />}
+            {memberApps && role === 'user' && <MemberAppsField apps={memberApps} withheld={withheld} unavailable={appsUnavailable} disabled={submitting} onChange={setWithheld} />}
 
             <div className="modal-footer">
               <button type="button" className="secondary-btn" onClick={() => setShowCreateModal(false)}>
