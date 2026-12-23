@@ -283,6 +283,16 @@ func TestMailAddressStaysWithoutTheConnector(t *testing.T) {
 		stays      bool
 	}{
 		"connector deleted": {"kypost", deleted, true},
+		"connector of another type": {"kypost", func(t *testing.T, s *Store) {
+			if err := s.ConfigureSystem("mail", "kypost", "scim", "y", false, 0, nil); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"another app's connector of another type": {"suite_webhook", func(t *testing.T, s *Store) {
+			if err := s.ConfigureSystem("mail", "suite_webhook", "scim", "y", false, 0, nil); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
 		"general connector deleted": {"suite_webhook", func(t *testing.T, s *Store) {
 			linked(t, s, "kypost")
 			deleted(t, s)
@@ -400,4 +410,146 @@ func TestKeptEmailIsUnsettled(t *testing.T) {
 	}
 	edit("disabled, another email, a third time", `{"emailKept":true}`, true, false, func(u *User) { u.Status, u.Email = "disabled", "gone@new.test" })
 	edit("the right one, confirmed", `{"emailSettled":true,"mailAddressConfirmed":true}`, false, false, func(u *User) { u.Email, u.MailAddressConfirmed = "right@new.test", true })
+}
+
+// The database holds it too: a server from before the mark can't make an unsettled email count.
+func TestUnsettledEmailIsNeverVerified(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u, other := createTestUser(t, s), createTestUser(t, s)
+	verified := func(id string) int {
+		return count(t, s, `SELECT COUNT(*) FROM users WHERE id='`+id+`' AND email_verified_at IS NOT NULL AND email_verified_source='email'`)
+	}
+	tenancyExec(t, s, `UPDATE users SET email_verified_at=CURRENT_TIMESTAMP`, `UPDATE users SET email_unsettled=TRUE WHERE id='`+u.ID+`'`)
+	if verified(u.ID) != 0 || verified(other.ID) != 1 {
+		t.Fatal("marked: verification stays, or another account lost it")
+	}
+	tenancyExec(t, s, `UPDATE users SET email_verified_at=CURRENT_TIMESTAMP,email_verified_source='installer' WHERE id='`+u.ID+`'`)
+	if n := count(t, s, `SELECT COUNT(*) FROM users WHERE id='`+u.ID+`' AND email_verified_at IS NULL AND email_verified_source=''`); n != 1 {
+		t.Fatal("verified while unsettled")
+	}
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=FALSE WHERE id='`+u.ID+`'`, `UPDATE users SET email_verified_at=CURRENT_TIMESTAMP WHERE id='`+u.ID+`'`)
+	if verified(u.ID) != 1 {
+		t.Fatal("a settled email can't be verified")
+	}
+}
+
+func TestInstallerRerunLeavesAnUnsettledEmail(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	p := installerFixture()
+	if _, err := s.ApplyInstallerSetup(p, false); err != nil {
+		t.Fatal(err)
+	}
+	tenancyExec(t, s, `UPDATE users SET email_verified_at=NULL`, `UPDATE users SET email_unsettled=TRUE WHERE username='`+p.Everyday.Username+`'`)
+	if _, err := s.ApplyInstallerSetup(p, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM users WHERE email_verified_at IS NOT NULL AND username<>'`+p.Everyday.Username+`'`); n != 1 {
+		t.Fatalf("%d verified, want the administrator only", n)
+	}
+	if n := auditActions(t, s, "installer.email_verified"); n != 1 {
+		t.Fatalf("%d audit entries, want 1", n)
+	}
+}
+
+// The mark belongs to the rule for Mail in a single-tenant install. Elsewhere an upstream's
+// refused email changes nothing about the one the account has.
+func TestRefusedEmailWithoutTheMailRuleChangesNothing(t *testing.T) {
+	t.Parallel()
+	for name, hosted := range map[string]bool{"hosted, with Mail": true, "single-tenant, without Mail": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			o := s.DefaultOrg()
+			if hosted {
+				o = testOrg(t, s, "customer")
+			}
+			c, err := o.CreateSCIMConnector("upstream", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := &User{ID: uuid.NewString(), Username: "upstream", DisplayName: "Alex", Email: "old@old.test", SourceConnectorID: c.ID, ExternalID: "ext-1", SourceActive: true}
+			if err := s.CreateUpstreamUser(u, nil); err != nil {
+				t.Fatal(err)
+			}
+			taken := testOrgUser(t, o, "user").Email
+			tenancyExec(t, s, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP WHERE id='`+u.ID+`'`)
+			if hosted {
+				stored, err := o.GetUserByID(u.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				giveMail(t, s, stored, "kypost")
+			}
+			got, err := s.UpdateUpstreamUser(c.ID, u.ID, moveAudit(u), func(u *User) error {
+				u.NameEmail(taken)
+				u.SourceActive = false
+				return nil
+			})
+			if err != nil || got.Status != "disabled" || got.Email != "old@old.test" || got.EmailUnsettled || got.EmailNamed != "" || got.EmailVerifiedAt == nil {
+				t.Fatalf("%+v %v", got, err)
+			}
+		})
+	}
+}
+
+// The refusal and what it says about the kept email are one transaction: without its audit
+// entry nothing is recorded, and the caller hears of the fault and not of a refusal.
+func TestRefusedEmailIsRecordedWithItsAudit(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	c, err := s.DefaultOrg().CreateSCIMConnector("upstream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &User{ID: uuid.NewString(), Username: "upstream", DisplayName: "Alex", Email: "old@old.test", SourceConnectorID: c.ID, ExternalID: "ext-1", SourceActive: true}
+	if err := s.CreateUpstreamUser(u, nil); err != nil {
+		t.Fatal(err)
+	}
+	tenancyExec(t, s, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP`, `INSERT INTO mail_users(user_id) SELECT id FROM users`)
+	update := func(audit *AuditEvent) error {
+		_, err := s.UpdateUpstreamUser(c.ID, u.ID, audit, func(u *User) error {
+			u.NameEmail("new@new.test")
+			u.DisplayName, u.Username = "Sam", "renamed"
+			return nil
+		})
+		return err
+	}
+	state := func(where string) int {
+		return count(t, s, `SELECT COUNT(*) FROM users WHERE username='upstream' AND display_name='Alex' AND email='old@old.test' AND `+where)
+	}
+	if err := update(poisonedAudit(t, s, "scim.user_updated", u.ID)); err == nil || errors.Is(err, ErrMailAddressInUse) || state(`NOT email_unsettled AND email_verified_at IS NOT NULL`) != 1 {
+		t.Fatalf("without the audit entry: %v", err)
+	}
+	if err := update(moveAudit(u)); !errors.Is(err, ErrMailAddressInUse) || state(`email_unsettled AND email_named='new@new.test' AND email_verified_at IS NULL`) != 1 {
+		t.Fatalf("refused: %v", err)
+	}
+}
+
+func TestAlertsSkipAnUnsettledEmail(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	settled, unsettled := alertAdmin(t, s, "settled"), alertAdmin(t, s, "unsettled")
+	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, Recipients: []string{settled.ID, unsettled.ID}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	audited(t, s, "admin.scim_token_issued", "settled", "c1", "scim_connector", "success", "")
+	evaluate(t, s)
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=TRUE WHERE id='`+unsettled.ID+`'`)
+	var to []string
+	if _, err := s.DeliverAlerts(t.Context(), time.Now().UTC(), func(address, _, _ string) error { to = append(to, address); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(to) != 1 || to[0] != settled.Email {
+		t.Fatalf("mailed %v", to)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM alert_deliveries WHERE user_id='`+unsettled.ID+`' AND status='skipped'`); n != 1 {
+		t.Fatalf("%d skipped", n)
+	}
 }

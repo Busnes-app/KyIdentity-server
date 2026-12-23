@@ -3,6 +3,10 @@ package api
 import (
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -220,6 +224,7 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 		{"both taken, with Mail", taken, taken, true, false, "upstream", "old@old.test", "email username"},
 		{"user name taken", taken, "free@new.test", false, false, "upstream", "free@new.test", "username"},
 		{"email taken", "free", taken, false, false, "free", "old@old.test", "email"},
+		{"an administrator's, with Mail", "free", "free@new.test", true, true, "upstream", "old@old.test", "email username"},
 		{"an administrator's", "free", "free@new.test", false, true, "upstream", "old@old.test", "email username"},
 		{"both free", "free", "free@new.test", false, false, "free", "free@new.test", ""},
 	} {
@@ -267,7 +272,7 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 				for _, what := range []string{"disabled", "the same again"} {
 					code, body := send("false")
 					u, err := db.DefaultOrg().GetUserByID(id)
-					if err != nil || code != http.StatusOK || u.Status != "disabled" || u.SourceActive || u.Username != tc.wantUser || u.Email != tc.wantEmail || u.EmailUnsettled != strings.Contains(tc.wantKept, "email") {
+					if err != nil || code != http.StatusOK || u.Status != "disabled" || u.SourceActive || u.Username != tc.wantUser || u.Email != tc.wantEmail || u.EmailUnsettled != (tc.mail && strings.Contains(tc.wantKept, "email")) {
 						t.Fatalf("%s: %d %s, stored %+v %v", what, code, body, u, err)
 					}
 					if answer := scimUser(t, []byte(body)); answer["userName"] != tc.wantUser || answer["active"] != false || !strings.Contains(body, tc.wantEmail) || (tc.wantEmail != tc.email && strings.Contains(body, tc.email)) {
@@ -645,5 +650,67 @@ func TestUnsettledEmailGetsNoAccessRequestNotice(t *testing.T) {
 	execRaw(t, srv, `UPDATE users SET email_unsettled=TRUE`)
 	if n := notify(); n != 1 {
 		t.Fatalf("%d connections to the relay with an unsettled email", n)
+	}
+}
+
+// The notice after a sign-in upgrade and the mail test stay away from it too.
+func TestUnsettledEmailGetsNoOtherMail(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	admin := newOrgUser(t, db, db.DefaultOrg().ID(), "admin")
+	cookie := newSession(t, db, admin, time.Now().UTC().Add(time.Hour))
+	if err := mail.Save(db, srv.cfg.EncryptionKey, &mail.Settings{Host: "127.0.0.1", Port: 1, From: "id@example.test", Security: "starttls"}); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	h := &AuthHandler{audit: srv.audit, middleware: srv.middleware, legacy: &legacyUpgrades{mailer: func() (func(to, subject, body string) error, error) {
+		asked++
+		return nil, nil
+	}}}
+	check := func(what string, notices, code int) {
+		t.Helper()
+		u, err := db.DefaultOrg().GetUserByID(admin.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked = 0
+		h.legacyUpgraded(httptest.NewRequest("POST", "/", nil), u)
+		if asked != notices {
+			t.Errorf("%s: %d notices, want %d", what, asked, notices)
+		}
+		if res := adminRequest(t, srv, "POST", "/api/admin/mail/test", cookie, "{}"); res.Code != code {
+			t.Errorf("%s: mail test %d %s, want %d", what, res.Code, res.Body, code)
+		}
+	}
+	check("settled", 1, http.StatusBadGateway) // no relay listens
+	execRaw(t, srv, `UPDATE users SET email_unsettled=TRUE`)
+	check("unsettled", 0, http.StatusConflict)
+}
+
+// Mail to an account goes to User.MailTo, so that a new sender can't forget the mark. The
+// others below mail a notice whose address the store chose, and only a hosted service has them.
+func TestMailToAnAccountAsksForItsAddress(t *testing.T) {
+	t.Parallel()
+	send := regexp.MustCompile(`(?i)\bsend\((\w+)\.Email\b`)
+	for _, dir := range []string{".", "../sync", "../store", "../../cmd/kyidentity"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatal(dir, err)
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			source, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range send.FindAllStringSubmatch(string(source), -1) {
+				if m[1] != "n" && m[1] != "inv" && m[1] != "grant" {
+					t.Errorf("%s: %s: use MailTo()", file, m[0])
+				}
+			}
+		}
 	}
 }

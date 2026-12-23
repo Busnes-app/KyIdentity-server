@@ -162,7 +162,7 @@ func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequ
 		return
 	}
 	u, err := org.GetUserByID(req.UserID)
-	if err != nil || u == nil || u.Email == "" || u.EmailUnsettled {
+	if err != nil || u == nil || u.MailTo() == "" {
 		return
 	}
 	verdict := "denied"
@@ -173,7 +173,7 @@ func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequ
 	if req.DecisionNote != "" {
 		body += "\r\n\r\nNote from the approver: " + req.DecisionNote
 	}
-	if err := settings.Send(u.Email, "KySignOn access request "+verdict, body+"\r\n"); err != nil {
+	if err := settings.Send(u.MailTo(), "KySignOn access request "+verdict, body+"\r\n"); err != nil {
 		log.Printf("access request notice to %s failed: %s", u.ID, mail.SafeError(err))
 	}
 }

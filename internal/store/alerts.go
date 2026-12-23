@@ -140,8 +140,10 @@ func (s *Store) AlertSettings() (AlertSettings, error) {
 // unended administrator or auditor.
 const alertReaderSQL = `status='active' AND (ends_at IS NULL OR ends_at>unixepoch()) AND (role='admin' OR EXISTS (SELECT 1 FROM admin_delegations d WHERE d.user_id=users.id AND d.kind='auditor'))`
 
+// alertReaderTx returns the address of an alert reader; one whose email is unsettled is mailed
+// nothing, as in User.MailTo.
 func alertReaderTx(tx *sql.Tx, userID string) (email string, ok bool, err error) {
-	err = tx.QueryRow(`SELECT email, `+alertReaderSQL+` FROM users WHERE id=?`, userID).Scan(&email, &ok)
+	err = tx.QueryRow(`SELECT CASE WHEN email_unsettled THEN '' ELSE email END, `+alertReaderSQL+` FROM users WHERE id=?`, userID).Scan(&email, &ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -818,7 +820,7 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 			return sent, err
 		}
 		if !ok {
-			_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error='recipient may no longer read alerts', updated_at=? WHERE id=?`, now, d.id)
+			_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error='recipient may no longer read alerts, or has no settled email', updated_at=? WHERE id=?`, now, d.id)
 			if err == nil {
 				err = tx.Commit()
 			}

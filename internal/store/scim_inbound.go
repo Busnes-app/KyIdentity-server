@@ -381,7 +381,6 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	}
 	var stored *User
 	var err error
-	named := ""
 	for _, keep := range []struct{ email, username, displayName bool }{{}, {email: true}, {username: true}, {email: true, username: true}, {true, true, true}} {
 		if audit != nil {
 			audit.DetailsJSON = details
@@ -392,15 +391,15 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 			if err := edit(u); err != nil {
 				return err
 			}
-			off, named = !u.SourceActive, u.Email
+			off = !u.SourceActive
 			for _, f := range []struct {
 				keep       bool
 				value      *string
 				was, audit string
 			}{{keep.email, &u.Email, current.Email, "emailKept"}, {keep.username, &u.Username, current.Username, "usernameKept"}, {keep.displayName, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
 				if f.keep && *f.value != f.was {
-					if f.audit == "emailKept" && mailCase(*f.value) != mailCase(f.was) {
-						u.keepEmail(&current)
+					if f.audit == "emailKept" {
+						u.emailRefused = u.Email
 					}
 					*f.value = f.was
 					if err := addAuditDetail(audit, f.audit); err != nil {
@@ -416,43 +415,17 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 			break
 		}
 	}
-	if errors.Is(err, ErrMailAddressInUse) {
-		if err := s.unsettleUpstreamEmail(connectorID, id, named, audit); err != nil {
-			return nil, err
-		}
-	}
 	return stored, err
 }
 
-// unsettleUpstreamEmail records that the upstream has another email for the account than the
-// one kept here, once for each: an upstream repeats a refused update.
-func (s *Store) unsettleUpstreamEmail(connectorID, id, named string, refused *AuditEvent) error {
-	var audit *AuditEvent
-	if refused != nil {
-		event := *refused
-		event.ID, event.DetailsJSON = uuid.NewString(), `{"emailUnsettled":true}`
-		audit = &event
-	}
-	settled := errors.New("already recorded")
-	_, err := s.updateUpstreamUser(connectorID, id, audit, func(u *User) error {
-		current := *u
-		u.Email = named
-		if u.keepEmail(&current); u.EmailUnsettled == current.EmailUnsettled && u.EmailNamed == current.EmailNamed {
-			return settled
-		}
-		return nil
-	})
-	if errors.Is(err, settled) {
-		return nil
-	}
-	return err
-}
-
+// updateUpstreamUser makes one attempt. An email refused for Mail's sake is recorded in the same
+// transaction (User.EmailUnsettled), and the refusal is returned after the commit.
 func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	org, err := connectorOrgTx(s.db, connectorID)
 	if err != nil {
 		return nil, err
 	}
+	var refused error
 	stored, err := s.Org(OrgID{org}).updateUser(s.db.Begin, id, audit, func(tx *sql.Tx, u *User) (bool, error) {
 		if err := requireSCIMSourceTx(tx, connectorID); err != nil {
 			return false, err
@@ -481,6 +454,21 @@ func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 		if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
 			return false, err
 		}
+		u.ApplySourceState()
+		if err := checkMailEmailTx(tx, org, audit, &current, u); errors.Is(err, ErrMailAddressInUse) {
+			// Nothing of the update applies but what it says about the email kept, once for
+			// each email it names: an upstream repeats a refused update.
+			refused = err
+			named := u.Email
+			*u = current
+			if u.keepEmail(&current, named); u.EmailUnsettled == current.EmailUnsettled && u.EmailNamed == current.EmailNamed {
+				return false, err
+			}
+			setAuditDetails(audit, map[string]any{"emailUnsettled": true})
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
 		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
 		return false, nil
 	})
@@ -489,6 +477,9 @@ func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	}
 	if isUniqueViolation(err) {
 		return nil, ErrUserConflict
+	}
+	if err == nil && refused != nil {
+		return nil, refused
 	}
 	return stored, err
 }

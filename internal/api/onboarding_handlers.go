@@ -472,7 +472,11 @@ func (h *OnboardingHandler) TestMail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"mail_not_configured"}`, http.StatusBadRequest)
 		return
 	}
-	err = settings.Send(admin.Email, "KySignOn mail test", "This message confirms that KySignOn can send mail.\r\n")
+	if admin.EmailUnsettled {
+		writeAPIError(w, http.StatusConflict, "email_unsettled", "Your own email may not be yours any more, so nothing was sent to it. Confirm it or enter the right one in Edit user.")
+		return
+	}
+	err = settings.Send(admin.MailTo(), "KySignOn mail test", "This message confirms that KySignOn can send mail.\r\n")
 	outcome, details := "success", map[string]any{"recipientUserId": admin.ID}
 	if err != nil {
 		outcome, details["reason"] = "failure", mail.SafeError(err)

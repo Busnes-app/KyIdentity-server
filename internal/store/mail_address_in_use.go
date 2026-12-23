@@ -42,10 +42,12 @@ const (
 	mailUsersOfSQL = `INSERT INTO mail_users(user_id) SELECT u.id FROM sync_resource_state st JOIN users u ON u.org_id=st.org_id AND u.id=st.resource_id
  WHERE st.kind='user' AND st.system_id=`
 	mailSystemSQL = `OLD.system_type='kypost' OR EXISTS(SELECT 1 FROM app_registry a WHERE a.system_id=OLD.id AND a.client_id='kypost')`
+	mailTypeSQL   = `OLD.system_type='kypost' AND NEW.system_type<>'kypost'`
 	mailAppSQL    = `OLD.client_id='kypost' AND OLD.system_id IS NOT NULL`
 )
 
-// Schema version 66 also adds users.email_unsettled and email_named (User.EmailUnsettled).
+// Schema version 66 also adds users.email_unsettled and email_named (User.EmailUnsettled). An
+// unsettled email is never verified, whoever writes the row.
 func migrateMailUsers(tx *sql.Tx) error {
 	for _, column := range []struct{ name, kind string }{{"email_unsettled", "BOOLEAN NOT NULL DEFAULT FALSE"}, {"email_named", "TEXT NOT NULL DEFAULT ''"}} {
 		var n int
@@ -60,6 +62,11 @@ func migrateMailUsers(tx *sql.Tx) error {
 	}
 	_, err := tx.Exec(mailUsersTableSQL + `CREATE TRIGGER IF NOT EXISTS mail_users_system BEFORE DELETE ON paired_systems FOR EACH ROW WHEN ` + mailSystemSQL + `
  BEGIN ` + mailUsersOfSQL + `OLD.id ON CONFLICT DO NOTHING; END;
+CREATE TRIGGER IF NOT EXISTS mail_users_type BEFORE UPDATE OF system_type ON paired_systems FOR EACH ROW WHEN ` + mailTypeSQL + `
+ BEGIN ` + mailUsersOfSQL + `OLD.id ON CONFLICT DO NOTHING; END;
+CREATE TRIGGER IF NOT EXISTS users_unsettled_email AFTER UPDATE OF email_unsettled, email_verified_at ON users FOR EACH ROW
+ WHEN NEW.email_unsettled AND NEW.email_verified_at IS NOT NULL
+ BEGIN UPDATE users SET email_verified_at=NULL, email_verified_source='' WHERE org_id=NEW.org_id AND id=NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS mail_users_app AFTER UPDATE OF client_id, system_id ON app_registry FOR EACH ROW
  WHEN ` + mailAppSQL + ` AND (NEW.client_id IS NOT OLD.client_id OR NEW.system_id IS NOT OLD.system_id)
  BEGIN ` + mailUsersOfSQL + `OLD.system_id ON CONFLICT DO NOTHING; END;`)
@@ -76,6 +83,14 @@ CREATE OR REPLACE FUNCTION mail_users_system() RETURNS trigger LANGUAGE plpgsql 
  IF ` + mailSystemSQL + ` THEN ` + mailUsersOfSQL + `OLD.id ON CONFLICT DO NOTHING; END IF;
  RETURN OLD; END $$;
 CREATE TRIGGER mail_users_system BEFORE DELETE ON paired_systems FOR EACH ROW EXECUTE FUNCTION mail_users_system();
+CREATE OR REPLACE FUNCTION mail_users_type() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF ` + mailTypeSQL + ` THEN ` + mailUsersOfSQL + `OLD.id ON CONFLICT DO NOTHING; END IF;
+ RETURN NEW; END $$;
+CREATE TRIGGER mail_users_type BEFORE UPDATE OF system_type ON paired_systems FOR EACH ROW EXECUTE FUNCTION mail_users_type();
+CREATE OR REPLACE FUNCTION users_unsettled_email() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF NEW.email_unsettled THEN NEW.email_verified_at := NULL; NEW.email_verified_source := ''; END IF;
+ RETURN NEW; END $$;
+CREATE TRIGGER users_unsettled_email BEFORE UPDATE OF email_unsettled, email_verified_at ON users FOR EACH ROW EXECUTE FUNCTION users_unsettled_email();
 CREATE OR REPLACE FUNCTION mail_users_app() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
  IF ` + mailAppSQL + ` AND (NEW.client_id IS DISTINCT FROM OLD.client_id OR NEW.system_id IS DISTINCT FROM OLD.system_id) THEN
   ` + mailUsersOfSQL + `OLD.system_id ON CONFLICT DO NOTHING; END IF;
@@ -140,7 +155,11 @@ func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack
 // repeats that or enables the account again. An email left out this way leaves the one kept
 // unsettled (User.EmailUnsettled).
 func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *User) error {
-	if org != DefaultOrgID || mailCase(current.Email) == mailCase(next.Email) {
+	named, refused := next.Email, next.emailRefused != ""
+	if refused {
+		named = next.emailRefused
+	}
+	if org != DefaultOrgID || mailCase(current.Email) == mailCase(named) {
 		return nil
 	}
 	upstream := current.SourceConnectorID != ""
@@ -154,8 +173,11 @@ func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *
 		return ErrMailDoesNotUseEmail
 	case !has || current.Email == "":
 		return nil
+	case refused:
+		next.keepEmail(current, named)
+		return nil
 	case current.Status == "active" && next.Status == "disabled", upstream && current.Status == "disabled":
-		next.keepEmail(current)
+		next.keepEmail(current, named)
 		return addAuditDetail(audit, "emailKept")
 	}
 	return ErrMailAddressInUse
@@ -166,10 +188,11 @@ func (u *User) NameEmail(email string) {
 	u.Email, u.EmailUnsettled, u.EmailNamed = email, false, ""
 }
 
-// keepEmail leaves the email u was given out and keeps current's. It is unsettled then, unless
-// an upstream only repeats the email an administrator has already decided against.
-func (u *User) keepEmail(current *User) {
-	named := mailCase(u.Email)
+// keepEmail keeps current's email although named was given. It is unsettled then, unless an
+// upstream only repeats the email an administrator has already decided against.
+func (u *User) keepEmail(current *User, named string) {
+	named = mailCase(named)
+	u.emailRefused = ""
 	u.EmailUnsettled = current.EmailUnsettled || current.SourceConnectorID == "" || named != current.EmailNamed
 	u.Email, u.EmailNamed = current.Email, named
 }
