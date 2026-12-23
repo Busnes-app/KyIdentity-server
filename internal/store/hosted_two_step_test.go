@@ -163,8 +163,8 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		if err := s.Org(conflict).CreateGroup(&Group{ID: "keys-" + c, Name: "keys-" + c}, nil); err != nil {
 			t.Fatal(err)
 		}
-		// Today's reconcileResourcesTx reads refused_at (version 41); lend it for the
-		// pre-40 fixture and drop it before the real upgrade runs version 41.
+		// Today's reconcileResourcesTx reads refused_at (version 41) and logouts have a reason
+		// (version 61); lend both for the pre-40 fixture and drop them before the real upgrade.
 		refusedType := "DATETIME"
 		if s.postgres {
 			refusedType = "TIMESTAMPTZ"
@@ -172,12 +172,15 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		if _, err := s.db.Exec(`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + refusedType); err != nil {
 			t.Fatal(err)
 		}
+		tenancyExec(t, s, `ALTER TABLE logout_deliveries ADD COLUMN reason TEXT NOT NULL DEFAULT ''`, `ALTER TABLE logout_deliveries ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE VIEW own_app_access AS SELECT * FROM effective_app_access`)
 		if err := s.Org(conflict).SetGroupMembershipForSession("keys-"+c, grouped.ID, true, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
 			t.Fatal(err)
 		}
+		tenancyExec(t, s, `DROP VIEW own_app_access`, `ALTER TABLE logout_deliveries DROP COLUMN reason`, `ALTER TABLE logout_deliveries DROP COLUMN session_id`)
 		if _, err := s.db.Exec(`UPDATE enrollment_policies SET allowed_mask=1 WHERE scope=?`, "org:"+conflict.String()); err != nil {
 			t.Fatal(err)
 		}

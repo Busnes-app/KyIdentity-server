@@ -77,7 +77,7 @@ func lostAppAccessSQL(user, client string) string {
 // the account is live and the app is on, open to all or granted to them. For a user without
 // effective access it says that the organisation is the only cause.
 func ownAppAccessSQL(user, client string) string {
-	return `EXISTS(SELECT 1 FROM (` + appFactsSQL("unixepoch()") + `) f JOIN app_registry r ON r.id=f.app_id WHERE f.user_id=` + user + ` AND r.client_id=` + client + ` AND ` + appAllowedSQL("f.access_mode", "f.enabled") + `)`
+	return `EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry r ON r.id=e.app_id WHERE e.user_id=` + user + ` AND r.client_id=` + client + `)`
 }
 
 const (

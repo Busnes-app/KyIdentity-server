@@ -360,6 +360,50 @@ func TestLogoutReasonOutlivesPruning(t *testing.T) {
 	f.want("app")
 }
 
+// A restore's logouts carry their own reason, and lose it like any other when the person's
+// own access ends.
+func TestLogoutReasonOfARestore(t *testing.T) {
+	t.Parallel()
+	for name, delivered := range map[string]bool{"waiting": false, "delivered": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			_, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
+			f.ok(err)
+			f.runExpiries()
+			f.want("app", "queued:"+LogoutSignInAgain)
+			if delivered {
+				if told := f.deliver(); told["app"] != LogoutSignInAgain {
+					t.Fatalf("told %q", told)
+				}
+			}
+			f.disable()
+			f.want("app", "queued:")
+			f.want("other", "queued:")
+		})
+	}
+}
+
+// Rows kept because of a reason hold opaque IDs only, and go with an erased person: told once
+// more without the reason, they are pruned after a week like any other.
+func TestLogoutReasonRowsGoWithAnErasedPerson(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.suspend()
+	f.deliver()
+	f.resume()
+	_, err := erase(t, f.s, f.org.ID, f.member.ID, "totp")
+	f.ok(err)
+	if n := countDeliveries(t, f.s, `user_id=? AND (reason<>'' OR session_id<>'')`, f.member.ID); n != 0 {
+		t.Fatalf("%d rows still name the login", n)
+	}
+	f.deliver()
+	f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(time.Hour)))
+	if n := countDeliveries(t, f.s, `user_id=?`, f.member.ID); n != 0 {
+		t.Fatalf("%d rows outlive the erased person", n)
+	}
+}
+
 func TestPostgresLogoutReasonMigrationDoesNotHoldUpSignIns(t *testing.T) {
 	migrationDoesNotHoldUpSignIns(t, 61, "logout_deliveries")
 }

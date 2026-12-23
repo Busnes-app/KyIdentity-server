@@ -45,6 +45,14 @@ server still picks up those legacy filenames through the fallback in `internal/c
 
 ## Before you start
 
+> **A restore can erase people's phones.** It signs everyone out and tells every app so. An app
+> that doesn't know the reason `sign_in_again` yet
+> ([Integration requirements](INTEGRATIONS.md#integration-requirements)) takes that for a
+> revoked session, and its phone app erases its copy of the person's data. What is on the app's
+> server stays, and the phone loads it again after the next sign-in; what the phone had not sent
+> yet is lost. Before you start the restored server, ask people to open their apps and let them
+> finish sending, or accept the loss. A drill that never starts the server tells no app.
+
 - **Pick the capsule and its digest.** In the KyRecovery dashboard, open Capsules, find the
   newest one for service `KySignOn` that is not flagged corrupt, and note its `capsule_id`,
   `created_at` and `digest`. Download it with an operator session
@@ -354,7 +362,8 @@ OAuth clients, paired systems, sessions, and `secret.key`. Anything you revoked 
 after that moment is undone, and a session cookie minted before the capsule still validates
 against the restored server.
 
-1. Revoke sessions. The admin UI's control is per account: the row action on each user in
+1. Revoke sessions. This is a sign-out like any other, so phone apps erase their copy of the
+   data. The admin UI's control is per account: the row action on each user in
    Users, repeated for every user in the list. After hardware loss that is enough. After a
    suspected compromise it is not; rotating `secret.key` (step 3) is what invalidates every
    session and CSRF token at once, including any the list does not show you.

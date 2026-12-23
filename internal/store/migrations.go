@@ -699,12 +699,17 @@ func migrateDevicePairingStatePostgres(tx *sql.Tx) error {
 	return nil
 }
 
-// logoutReasonIndex finds the few logouts that carry a reason (LogoutOrgNotActive) by login.
+// logoutReasonIndex finds the few logouts that carry a reason by login.
 const logoutReasonIndex = `idx_logout_deliveries_reason ON logout_deliveries(session_id) WHERE reason<>''`
 
-// logoutReasonColumns: why a logout was queued (LogoutOrgNotActive, else empty), and the
+// logoutReasonColumns: why a logout was queued (LogoutOrgNotActive, LogoutSignInAgain, else empty), and the
 // login it ended, kept only with a reason. A replica from before this version sets neither.
 var logoutReasonColumns = []string{"reason", "session_id"}
+
+// ownAppAccessViewSQL is effective_app_access without the org gate (ownAppAccessSQL).
+func ownAppAccessViewSQL() string {
+	return `CREATE VIEW own_app_access AS SELECT f.app_id,f.user_id FROM (` + appFactsSQL("unixepoch()") + `) f WHERE ` + appAllowedSQL("f.access_mode", "f.enabled")
+}
 
 func migrateLogoutReason(tx *sql.Tx) error {
 	for _, c := range logoutReasonColumns {
@@ -718,7 +723,7 @@ func migrateLogoutReason(tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS ` + logoutReasonIndex)
+	_, err := tx.Exec(`DROP VIEW IF EXISTS own_app_access; ` + ownAppAccessViewSQL() + `; CREATE INDEX IF NOT EXISTS ` + logoutReasonIndex)
 	return err
 }
 
@@ -733,7 +738,8 @@ func migrateLogoutReasonPostgres(tx *sql.Tx) error {
 			return err
 		}
 	}
-	return nil
+	_, err := tx.Exec(`DROP VIEW IF EXISTS own_app_access; ` + ownAppAccessViewSQL())
+	return err
 }
 
 // legacyRuns counts migrateLegacy calls, so tests can prove a versioned start skips it.

@@ -126,6 +126,11 @@ queues a back-channel logout for each login it ends, to the clients that registe
 receiver, and keeps any logout it already owed. Expect those deliveries to go out
 shortly after the start; a client that is down raises the usual failed-delivery alert.
 
+**These logouts erase phones.** They carry `ky_reason: "sign_in_again"`, which tells an app to
+end the session as expired. An app that doesn't know that value yet ends it as revoked, and its
+phone app then erases its copy of the person's data. See *Before you start* in
+[RESTORE.md](RESTORE.md).
+
 Two things the capsule brings back that are not credentials of the operator's: an
 inbound SCIM token revoked after the snapshot is live again, and so is any connector
 credential rotated after it. Clearing the inbound tokens would break every upstream

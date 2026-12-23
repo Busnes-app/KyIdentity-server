@@ -26,7 +26,7 @@ const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logo
 // one login. The `logout+jwt` type, the events claim and the absence of both `nonce` and
 // `token_use` keep it from ever passing as an ID or access token here or downstream.
 // org is the logged-out user's org, carried as org_id in multi-tenant mode only.
-// reason (store.LogoutOrgNotActive) is carried as ky_reason; a logout without one has no such claim.
+// reason (store.LogoutOrgNotActive or LogoutSignInAgain) is carried as ky_reason; a logout without one has no such claim.
 func (e *Engine) SignLogoutToken(clientID, subject, sid, org, reason string) (string, error) {
 	now := time.Now().UTC()
 	claims := map[string]any{

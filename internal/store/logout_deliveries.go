@@ -15,7 +15,7 @@ import (
 type LogoutDelivery struct {
 	ID, ClientID, ClientName, BackchannelLogoutURI, UserID, SID string
 	OrgID                                                       string // the user's org when queued; the logout token carries it in multi-tenant mode
-	Reason                                                      string // LogoutOrgNotActive, or empty; the logout token carries it
+	Reason                                                      string // LogoutOrgNotActive, LogoutSignInAgain or empty; the logout token carries it
 	Status                                                      string // queued, delivered, failed
 	Attempts                                                    int
 	LastError, ClaimToken                                       string
@@ -29,6 +29,10 @@ const logoutDeliveryAttempts = 5
 // and lost nothing of their own, so an app may keep the login and answer it by the
 // organisation's status.
 const LogoutOrgNotActive = "org_not_active"
+
+// LogoutSignInAgain is the reason of a logout a restore queued: the login is over, but
+// nobody's access was taken away, so an app ends its session as expired, not as revoked.
+const LogoutSignInAgain = "sign_in_again"
 
 const (
 	personLogout = `''`
@@ -157,7 +161,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 // FinishLogoutDelivery records an attempt's outcome under the worker's claim token. A
 // failure schedules the next attempt with exponential backoff until the attempts run out. If
 // the delivery lost its reason while it was in flight, the app has been told the wrong cause:
-// it is due again at once.
+// it is due again at once. (The last ELSE only gives the times their type on Postgres.)
 func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error) error {
 	s := p.s
 	now := time.Now().UTC()
@@ -174,7 +178,7 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 		next = now.Add(logoutRetryDelay(d.Attempts))
 	}
 	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=CASE WHEN reason=? THEN ? ELSE 'queued' END, attempts=CASE WHEN reason=? THEN attempts ELSE 0 END,
- last_error=?, next_attempt_at=CASE WHEN reason=? THEN ? ELSE ? END, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
+ last_error=?, next_attempt_at=CASE WHEN reason=? THEN ? WHEN TRUE THEN ? ELSE next_attempt_at END, claim_token='', lease_until=NULL, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
 		d.Reason, status, d.Reason, message, d.Reason, next, now, now, d.ID, d.ClaimToken)
 	if err != nil {
 		return err

@@ -152,16 +152,22 @@ ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
 login.
 
-`ky_reason` says that the person is not the cause. It is present only with the value
-`org_not_active`: the organisation was suspended, its deletion was scheduled, or the app was
-turned off for the whole organisation. A sign-out, a disabled or removed account, one person
-losing the app, a reset and a deleted organisation carry no `ky_reason`, and neither does a
-token from a KyIdentity server older than schema version 61.
+`ky_reason` says that the person is not the cause:
 
-- An app that doesn't know the claim ends the session, as before. That is always safe.
-- An app that knows it may keep the session, refuse its requests with `403 org_not_active` while
-  the organisation isn't active (`GET /api/suite/orgs`), and acknowledge the token. If it can't
-  read the organisation's status it answers 503, and the token is sent again.
+| Value | Cause | An app that knows it |
+|---|---|---|
+| `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the whole organisation | may keep the session |
+| `sign_in_again` | KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+
+A sign-out, a disabled or removed account, one person losing the app, a reset and a deleted
+organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
+schema version 61.
+
+- An app that doesn't know the claim or its value ends the session, as before.
+- An app that keeps a session because of `org_not_active` refuses its requests with
+  `403 org_not_active` while the organisation isn't active (`GET /api/suite/orgs`), and
+  acknowledges the token. If it can't read the organisation's status it answers 503, and the
+  token is sent again.
 - If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
   when the first token was acknowledged. End the session then.
 

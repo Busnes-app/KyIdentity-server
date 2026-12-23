@@ -693,11 +693,7 @@ func TestPostgresOnlineMigration52ConcurrentWritesAndInvalidIndexRecovery(t *tes
 	if err := s51.CreateOAuthClient(client, nil); err != nil {
 		t.Fatal(err)
 	}
-	apps, _, err := s51.ListAppRecords(client.ID, 10, 0)
-	if err != nil || len(apps) != 1 {
-		t.Fatalf("app records: %v", err)
-	}
-	if err := s51.SetAppPolicy(apps[0].ID, "all_active_users", true, apps[0].Revision, nil); err != nil {
+	if _, err := s51.db.Exec(`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id=?`, client.ID); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 60 {
