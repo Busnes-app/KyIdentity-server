@@ -92,8 +92,10 @@ all-active-users policy keep their whole-directory scope until an administrator
 changes it. A user who gains access is created, or reactivated with `user.updated`
 and `active=true`, and a user who loses it is deactivated with `user.updated` and
 `active=false`; this is the same event a local disablement sends. Accounts are never
-deleted downstream. Generic SCIM never creates an account for an inactive state, and
-suite receivers may answer an inactive update for an unknown account with 404.
+deleted downstream. Generic SCIM never creates an account for an inactive state. A suite
+app confirms every update with 200, 201 or 204, also for an account it doesn't know. Any other
+answer is no confirmation. A 404 is tried again like an outage, unless the body names a
+permanent error code. Generic SCIM targets may still answer 404 for an account that is gone.
 
 The access policy preview reports how many users would gain or lose access, which is
 the number of downstream account changes a linked connector will receive. Mutation,

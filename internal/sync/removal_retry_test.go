@@ -241,6 +241,100 @@ func TestRemovalRetriesUntilReceiverReturns(t *testing.T) {
 	}
 }
 
+// A suite app answers 2xx for an account it does not know as well, so a bare 404 confirms
+// nothing: a removal answered with it is retried past the budget and shown, is no refusal,
+// is never followed by a create, and arrives once the app answers.
+func TestSuiteNotFoundIsRetried(t *testing.T) {
+	for name, tc := range map[string]struct {
+		event  string
+		remove func(*testing.T, *store.Store, *store.PairedSystem, *store.User)
+	}{
+		"app access ended": {"user.updated", func(t *testing.T, s *store.Store, sys *store.PairedSystem, u *store.User) {
+			if err := s.DefaultOrg().SetAppAssignment(appRecordFor(t, s, sys.ID).ID, "users", u.ID, false, nil); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"account disabled": {"user.updated", func(t *testing.T, s *store.Store, _ *store.PairedSystem, u *store.User) {
+			setStatus(t, s, u, "disabled")
+		}},
+		"account deleted": {"user.deleted", func(t *testing.T, s *store.Store, _ *store.PairedSystem, u *store.User) {
+			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"account erased": {"user.erased", func(t *testing.T, s *store.Store, sys *store.PairedSystem, u *store.User) {
+			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			// Same queue row and payload; only the kind differs (eraseUserTx).
+			execRaw(t, s, `UPDATE account_sync_events SET event_type='user.erased' WHERE system_id=? AND user_id=? AND status='pending'`, sys.ID, u.ID)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, s, u, sys, recv := suiteFixture(t)
+			dispatch(t, e)
+			tc.remove(t, s, sys, u)
+			tries := store.SyncAttemptBudget + 2
+			for i := 0; i < tries; i++ {
+				recv.script = append(recv.script, http.StatusNotFound)
+			}
+			for i := 1; i <= tries; i++ {
+				dispatch(t, e)
+				got := outbox(t, s, sys.ID, u.ID)
+				if len(got) != 1 || got[0].status != "pending" || got[0].attempts != i || got[0].eventType != tc.event {
+					t.Fatalf("attempt %d: %+v", i, got)
+				}
+				elapse(t, s)
+			}
+			if !outageOpen(t, s, sys.ID) {
+				t.Fatal("a removal nobody confirmed raised no alert")
+			}
+			failing, err := s.ListFailingSyncEvents(sys.ID)
+			if err != nil || len(failing) != 1 || failing[0].HTTPStatus != http.StatusNotFound || failing[0].RefusedAt != nil {
+				t.Fatalf("deliveries view %+v %v", failing, err)
+			}
+			dispatch(t, e)
+			if got := outbox(t, s, sys.ID, u.ID); len(got) != 0 {
+				t.Fatalf("not delivered once the app answered: %+v", got)
+			}
+			if outageOpen(t, s, sys.ID) {
+				t.Fatal("alert still open after delivery")
+			}
+			seen := recv.seen()
+			if len(seen) != tries+2 {
+				t.Fatalf("requests %+v", seen)
+			}
+			for _, h := range seen[1:] {
+				if h != (hit{tc.event, false}) {
+					t.Fatalf("a removal was followed by %+v", h)
+				}
+			}
+		})
+	}
+}
+
+// An active update or create answered with a bare 404 is an outage too, not a refusal; the
+// app's own permanent code on a 404 still is one.
+func TestSuiteNotFoundOfAnActiveAccount(t *testing.T) {
+	none := scriptedAnswer{code: http.StatusNotFound}
+	s, sys, u, recv := resyncAfter(t, map[string]scriptedAnswer{"user.updated": none, "user.created": none})
+	if got := recv.seen(); len(got) != 2 {
+		t.Fatalf("events %v, want update then create", got)
+	}
+	if got := outbox(t, s, sys.ID, u.ID); len(got) != 1 || got[0].status != "pending" {
+		t.Fatalf("not queued again: %+v", got)
+	}
+	// Below the attempt budget only a refusal is listed.
+	if f, err := s.ListFailingSyncEvents(sys.ID); err != nil || len(f) != 0 {
+		t.Fatalf("read as a refusal: %+v %v", f, err)
+	}
+	coded := scriptedAnswer{code: http.StatusNotFound, body: `{"error":"org_mismatch"}`}
+	s, sys, _, _ = createRefused(t, map[string]scriptedAnswer{"user.created": coded})
+	if f, err := s.ListFailingSyncEvents(sys.ID); err != nil || len(f) != 1 || f[0].RefusedAt == nil {
+		t.Fatalf("the app's own code was not read: %+v %v", f, err)
+	}
+}
+
 // A non-removal still gives up at the budget (unchanged), alerts, and the reconcile pass
 // re-sends it from current desired state for a suite webhook, as for SCIM.
 func TestExhaustedWebhookCreateIsRevived(t *testing.T) {

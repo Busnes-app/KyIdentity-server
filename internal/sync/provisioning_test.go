@@ -503,7 +503,8 @@ type suiteHit struct {
 }
 
 // newSuiteReceiver records every signed suite event per user with its meta.version, and
-// answers 404 for users it has never seen so inactive updates can prove their acceptance.
+// answers for users it has never seen as the suite apps do: 204 to an inactive update.
+// An active update gets 404, which the engine follows with a create.
 func newSuiteReceiver(t *testing.T, delay time.Duration) (*httptest.Server, func() map[string][]suiteHit) {
 	var mu stdsync.Mutex
 	hits := map[string][]suiteHit{}
@@ -524,7 +525,11 @@ func newSuiteReceiver(t *testing.T, delay time.Duration) (*httptest.Server, func
 		mu.Unlock()
 		time.Sleep(delay)
 		if !known && r.Header.Get("X-KySignOn-Event-Type") != "user.created" {
-			w.WriteHeader(404)
+			if body.Active {
+				w.WriteHeader(404)
+			} else {
+				w.WriteHeader(204)
+			}
 			return
 		}
 		w.WriteHeader(200)
@@ -540,7 +545,7 @@ func newSuiteReceiver(t *testing.T, delay time.Duration) (*httptest.Server, func
 	}
 }
 
-func TestSuiteReceiverRevisionsAndInactiveNotFound(t *testing.T) {
+func TestSuiteReceiverRevisionsAndInactiveUnknown(t *testing.T) {
 	e, s, u, cleanup := setupTestSyncEngine(t)
 	defer cleanup()
 	srv, hits := newSuiteReceiver(t, 0)
@@ -563,7 +568,7 @@ func TestSuiteReceiverRevisionsAndInactiveNotFound(t *testing.T) {
 	if len(got) != 2 || got[0] != (suiteHit{2, true, "user.created"}) || got[1] != (suiteHit{3, false, "user.updated"}) {
 		t.Fatalf("suite sequence %+v", got)
 	}
-	// A receiver that never held a disabled account answers 404; that completes the disable.
+	// A receiver that never held a disabled account confirms the disable all the same.
 	stranger := &store.User{ID: uuid.NewString(), Username: "stranger", DisplayName: "S", Email: "s@example.com", PasswordHash: "x", Role: "user", Status: "active"}
 	if err := s.DefaultOrg().CreateUser(stranger); err != nil {
 		t.Fatal(err)
@@ -588,7 +593,7 @@ func TestSuiteReceiverRevisionsAndInactiveNotFound(t *testing.T) {
 	}
 	drain(t, e)
 	if got := hits()[stranger.ID]; len(got) != 1 || got[0] != (suiteHit{3, false, "user.updated"}) {
-		t.Fatalf("inactive update after 404: %+v", got)
+		t.Fatalf("inactive update for an unknown account: %+v", got)
 	}
 	pending, err := s.GetPendingSyncEvents(10)
 	if err != nil || len(pending) != 0 {
