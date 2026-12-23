@@ -929,12 +929,19 @@ func (e *Engine) KeyringAccessToken(raw string) (sub, client, jti, org string, v
 	return sub, client, jti, org, sub != "" && client != "" && jti != "" && (!e.multiTenant || org != "")
 }
 
-// AccessTokenExpired reports whether a token's own words put its end in the past. Nothing is
-// verified: true is enough to refuse it without a signature check, false says nothing.
-func (e *Engine) AccessTokenExpired(raw string) bool {
-	var claims jwt.RegisteredClaims
-	_, _, err := jwt.NewParser().ParseUnverified(raw, &claims)
-	return err == nil && claims.ExpiresAt != nil && !time.Now().Before(claims.ExpiresAt.Time)
+// ExpiredAccessTokenClient is the audience of a validly signed access token of this issuer whose
+// time is over, and "" for any other token: enough to not count it as a failure, never to admit it.
+func (e *Engine) ExpiredAccessTokenClient(raw string) string {
+	claims, err := e.keyManager.VerifyExpiredJWT(raw, e.issuerURL, "access_token")
+	if err != nil {
+		return ""
+	}
+	exp, err := jwt.MapClaims(claims).GetExpirationTime()
+	if err != nil || exp == nil || time.Now().Before(exp.Time) {
+		return ""
+	}
+	aud, _ := claims["aud"].(string)
+	return aud
 }
 
 // AccessTokenClient is the audience of a validly signed access token of this issuer,

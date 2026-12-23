@@ -167,12 +167,9 @@ type seenTokenKey struct{}
 // checkToken verifies a bearer token. An address has a budget of checks that did not end in a
 // KyDrive token (authenticateApp's numbers), looked at before the check and spent after a failed
 // one, so KyDrive's own calls never use it up. While it is spent only tokens that passed here
-// before are checked; for any other, checked is false. An expired token is refused unchecked and
-// costs nothing: browsers that wake up send those, and they must not hold up the renewed ones.
+// before are checked; for any other, checked is false. An expired KyDrive token costs nothing:
+// browsers that wake up send those, and they must not hold up the renewed ones.
 func (h *seenHeadsHandler) checkToken(address, raw string) (token seenToken, valid, checked bool) {
-	if h.s.oauthEngine.AccessTokenExpired(raw) {
-		return seenToken{}, false, true
-	}
 	m, key, hash := h.s.middleware, "seen_heads_token_fail:"+address, sha256.Sum256([]byte(raw))
 	if !h.known.has(hash) && !m.peekLocal(key, appAuthFailBurst, appAuthFailRate) {
 		return seenToken{}, false, false
@@ -184,7 +181,9 @@ func (h *seenHeadsHandler) checkToken(address, raw string) (token seenToken, val
 		return token, true, true
 	}
 	h.known.drop(hash)
-	m.allowLocal(key, appAuthFailBurst, appAuthFailRate, m.now())
+	if h.s.oauthEngine.ExpiredAccessTokenClient(raw) != seenHeadsClient {
+		m.allowLocal(key, appAuthFailBurst, appAuthFailRate, m.now())
+	}
 	return token, valid, true
 }
 

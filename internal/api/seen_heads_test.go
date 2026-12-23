@@ -1030,20 +1030,29 @@ func TestSeenHeadsTokenChecksAreBounded(t *testing.T) {
 	for range 2 * appAuthFailBurst {
 		get(worker, office, http.StatusOK, 1)
 	}
-	// Nor does an expired token, which is refused without a check.
-	expired := *late
-	var err error
-	expired.token, err = srv.keyManager.SignJWT(map[string]any{"iss": srv.cfg.IssuerURL, "sub": late.sub, "aud": "kydrive",
-		"exp": time.Now().Add(-time.Minute).Unix(), "jti": late.jti, "token_use": "access_token"})
-	if err != nil {
-		t.Fatal(err)
+	// Nor does KyDrive's expired token.
+	signed := func(c *seenHTTP, client string, left time.Duration) *seenHTTP {
+		t.Helper()
+		other := *c
+		var err error
+		other.token, err = srv.keyManager.SignJWT(map[string]any{"iss": srv.cfg.IssuerURL, "sub": c.sub, "aud": client,
+			"exp": time.Now().Add(left).Unix(), "token_use": "access_token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &other
 	}
+	expired := signed(late, "kydrive", -time.Minute)
 	for range 2 * appAuthFailBurst {
-		get(&expired, office, http.StatusUnauthorized, 0)
+		get(expired, office, http.StatusUnauthorized, 1)
 	}
-	// Forged tokens and another app's share one budget, whatever the token.
-	forged := *late
-	for i := range appAuthFailBurst - 1 {
+	// Forged tokens and another app's share one budget, expired ones included.
+	get(signed(notes, "kynotes", -time.Minute), office, http.StatusUnauthorized, 1)
+	get(signed(late, "kydrive", time.Minute), office, http.StatusUnauthorized, 1) // has no jti
+	forged := *expired
+	forged.token = expired.token[:len(expired.token)-6] + "999999"
+	get(&forged, office, http.StatusUnauthorized, 1)
+	for i := range appAuthFailBurst - 4 {
 		forged.token = late.token[:len(late.token)-6] + fmt.Sprintf("%06d", i)
 		get(&forged, office, http.StatusUnauthorized, 1)
 	}
@@ -1052,6 +1061,7 @@ func TestSeenHeadsTokenChecksAreBounded(t *testing.T) {
 	for range 50 {
 		get(&forged, office, http.StatusTooManyRequests, 0)
 		get(notes, office, http.StatusTooManyRequests, 0)
+		get(expired, office, http.StatusTooManyRequests, 0)
 	}
 	// Whoever was working goes on; a token not seen before waits, but only at that address.
 	get(worker, office, http.StatusOK, 1)
