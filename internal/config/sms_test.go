@@ -29,11 +29,16 @@ func TestSMSSenderGate(t *testing.T) {
 
 // The daily limit of recovery texts: 500 unless set, never above the hard limit.
 func TestRecoveryTextsPerDay(t *testing.T) {
+	attestEnv(t)
 	for raw, want := range map[string]int{"": 500, "1": 1, " 250 ": 250, "2000": 2000, "2001": 0, "0": 0, "-1": 0, "many": 0, "1e3": 0} {
 		t.Setenv(RecoveryTextsEnv, raw)
-		n, err := loadRecoveryTexts()
-		if n != want || (err == nil) != (want > 0) {
-			t.Errorf("%q: %d %v, want %d", raw, n, err, want)
+		cfg, err := Load()
+		if want == 0 {
+			if err == nil || !strings.Contains(err.Error(), RecoveryTextsEnv) {
+				t.Errorf("%q: %v, want a refusal", raw, err)
+			}
+		} else if err != nil || cfg.RecoveryTextsPerDay != want {
+			t.Errorf("%q: %v, want %d", raw, err, want)
 		}
 	}
 }

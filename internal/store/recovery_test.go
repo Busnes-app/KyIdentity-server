@@ -70,8 +70,9 @@ func TestRecoverySendBudgets(t *testing.T) {
 	s.SetRecoveryTextLimit(501)
 	ok("501st of 501", send(late))
 	refused("502nd of 501", send(RecoverySend{User: "later", Dest: "later", Source: "later"}))
-	s.SetRecoveryTextLimit(100)
+	s.SetRecoveryTextLimit(1)
 	refused("a lowered limit", send(RecoverySend{User: "later", Dest: "later", Source: "later"}))
+	ok("email beside a spent text limit", send(RecoverySend{Channel: "email", User: "later", Dest: "later", Source: "later"}))
 	at = at.Add(24 * time.Hour)
 	ok("next UTC day", send(RecoverySend{User: "late", Dest: "late", Source: "late"}))
 }
