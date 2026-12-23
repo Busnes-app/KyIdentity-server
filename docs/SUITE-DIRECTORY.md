@@ -545,6 +545,10 @@ also when its deletion is scheduled afterwards. Decide by `export`, never by `st
 alone: only a JSON `true` opens the export. An app that doesn't know the field stays closed
 for a paused plan.
 
+A pause, a block or a scheduled deletion turns no app off for a person: the directory
+updates stay `active: true`, and only the organisation's entry tells of it. An `active: false`
+update has another cause: the app was turned off, or the person's account or access ended.
+
 Every change of `export` comes with a new `revision`, whatever the cause: a payment
 suspension, a resume, a scheduled deletion, a block for abuse, and also the deletion date
 itself, within about a minute of it. From the date on KyIdentity issues no export sign-in,

@@ -407,3 +407,134 @@ func TestExportOnlyEndsWhenTheOrgResumes(t *testing.T) {
 		t.Errorf("status after the resume: %+v %v", status, err)
 	}
 }
+
+// A pause for payment, a block and a scheduled deletion are the organisation's own state:
+// no app hears that a person may no longer use it, not even when the background pass runs,
+// a profile changes or an administrator resyncs the app. An app that shuts a person out on
+// such an update would otherwise refuse the export.
+func TestAnOrgsStateTurnsNoAppOffForAPerson(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	const client = "kymessage-chat"
+	if err := s.CreateOAuthClient(&OAuthClient{ID: client, ClientName: "c", ClientType: "confidential", RedirectURIsJSON: `["https://chat.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreatePairedSystem(&PairedSystem{ID: "chat", Name: "Chat", SystemType: "kymessage", CallbackURL: "https://chat.test/api/sync/events", Status: "active"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// One app: its sign-in and its directory updates.
+	tenancyExec(t, s, `DELETE FROM app_registry WHERE system_id='chat'`,
+		`UPDATE app_registry SET system_id='chat',access_mode='all_active_users' WHERE client_id='`+client+`'`)
+	p := s.Platform()
+	org, holder := platformOrg(t, s, "calm")
+	billing := int64(1)
+	write := func(fn func(tx *sql.Tx, now time.Time) (*PlatformOrg, error)) {
+		t.Helper()
+		billing++
+		if _, err := lifecycle(s, uuid.NewString(), fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		enabled := true
+		o, _, err := p.PatchOrg(tx, now, testCaller, org.ID, OrgPatch{Revision: billing, Apps: map[string]OrgApp{client: {Enabled: &enabled}}})
+		return o, err
+	})
+	member := testOrgUser(t, s.Org(holder.Org()), "user")
+	// The holder's deletion: the others still export.
+	erasureOrg(t, s, "asked", map[string]string{"kid": "active"})
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=TRUE WHERE id='asked'`)
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, s)
+	on := func(step, user string) {
+		t.Helper()
+		if n := rowCount(t, s, `SELECT COUNT(*) FROM sync_resource_state WHERE system_id='chat' AND resource_id=? AND active`, user); n != 1 {
+			t.Errorf("%s: Chat isn't on for %s", step, user)
+		}
+		for _, e := range pendingFor(t, s, "chat", user) {
+			if !e.Active {
+				t.Errorf("%s: Chat is told that %s is off: %+v", step, user, e)
+			}
+		}
+		if apps, err := s.LauncherAppAccess(user); err != nil || !apps["client:"+client] {
+			t.Errorf("%s: the launcher of %s: %v %v", step, user, apps, err)
+		}
+	}
+	on("active", member.ID)
+	on("active", "asked-kid")
+	suspend := func(reason string) func() {
+		return func() {
+			write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+				return p.SuspendOrg(tx, now, testCaller, org.ID, reason, billing)
+			})
+		}
+	}
+	resume := func() {
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ResumeOrg(tx, now, testCaller, org.ID, billing)
+		})
+	}
+	schedule := func() {
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ScheduleDeletion(tx, now, testCaller, org.ID, 30, billing)
+		})
+	}
+	for _, c := range []struct {
+		name, user string
+		act        func()
+	}{
+		{"paused for an open payment", member.ID, suspend("payment")},
+		{"deletion scheduled while paused", member.ID, schedule},
+		{"active again", member.ID, resume},
+		{"deletion scheduled", member.ID, schedule},
+		{"the date comes", member.ID, func() {
+			tenancyExec(t, s, `UPDATE orgs SET delete_after=1000000000 WHERE id='`+org.ID+`'`)
+			if _, err := p.EndDueExports(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the holder asks for the deletion", "asked-kid", func() {
+			if _, err := erase(t, s, "asked", "asked-holder", "totp"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		c.act()
+		on(c.name, c.user)
+		if _, err := p.RunDueExpiries(time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReconcileProvisioning(); err != nil {
+			t.Fatal(err)
+		}
+		on(c.name+", background pass", c.user)
+		org := s.Org(OrgID{org.ID})
+		if c.user == "asked-kid" {
+			org = s.Org(OrgID{"asked"})
+		}
+		if _, err := org.EditUser(c.user, nil, func(u *User) (bool, error) { u.DisplayName = c.name; return false, nil }); err != nil {
+			t.Fatal(err)
+		}
+		if got := pendingFor(t, s, "chat", c.user); len(got) == 0 {
+			t.Errorf("%s: no update for a new name", c.name)
+		}
+		on(c.name+", new name", c.user)
+		if err := s.ResyncSystem("chat", nil); err != nil {
+			t.Fatal(err)
+		}
+		on(c.name+", resync", c.user)
+		deliverAll(t, s)
+	}
+	// The same check sees an app that is turned off.
+	tenancyExec(t, s, `UPDATE orgs SET all_apps=FALSE WHERE id='asked'`)
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingFor(t, s, "chat", "asked-kid"); len(got) != 1 || got[0].Active {
+		t.Errorf("an app turned off: %+v", got)
+	}
+}

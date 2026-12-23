@@ -22,6 +22,12 @@ import (
 // /oauth/userinfo, which consults the revocation list on every request.
 const AccessTokenTTL = 15 * time.Minute
 
+// longExportClient is the app whose export needs KyIdentity for as long as it runs: KyDrive
+// reads the seen-heads record whenever it opens a workspace. An export-only session gets no
+// refresh token, so this app's access token lives as long as the session, an hour at most.
+// It opens reads only (ReadingAccessToken), and every one rechecks the session and the org.
+const longExportClient = "kydrive"
+
 // AuthorizationCodeTTL bounds the window between the authorize redirect and the exchange.
 const AuthorizationCodeTTL = 60 * time.Second
 
@@ -478,6 +484,29 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 
 	now := time.Now().UTC()
 	exp := now.Add(AccessTokenTTL)
+	exportOnly, err := e.exportOnly(authCode.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	policy, _, err := e.store.ClientAuthenticationPolicyBinding(clientID)
+	if err != nil {
+		return nil, err
+	}
+	if exportOnly && clientID == longExportClient {
+		end, err := e.store.ExportOnlySessionEnd(authCode.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		// A sign-in the app or this request wants renewed sooner keeps its shorter end.
+		for _, at := range []*time.Time{authCode.AuthenticationExpiresAt, policy.Deadline(authCode.AuthenticationEvidence)} {
+			if at != nil && at.Before(end) {
+				end = *at
+			}
+		}
+		if end.After(exp) {
+			exp = end
+		}
+	}
 	// A token never outlives the access it carries: the union's end or the account's.
 	if end, err := e.store.AccessEndsAt(user.ID, clientID); err != nil {
 		return nil, err
@@ -485,15 +514,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 		exp = *end
 	}
 	accessJTI := uuid.New().String()
-	policy, _, err := e.store.ClientAuthenticationPolicyBinding(clientID)
-	if err != nil {
-		return nil, err
-	}
 	ws, err := e.store.GetWorkstationApp(clientID)
-	if err != nil {
-		return nil, err
-	}
-	exportOnly, err := e.exportOnly(authCode.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -836,7 +857,7 @@ func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope stri
 		claims["sid"] = sid
 		claims["iss"] = e.issuerURL
 		claims["aud"] = clientID
-		claims["exp"] = exp.Unix()
+		claims["exp"] = min(exp.Unix(), now.Add(AccessTokenTTL).Unix())
 		claims["iat"] = now.Unix()
 		claims["jti"] = uuid.New().String()
 		claims["token_use"] = "id_token"

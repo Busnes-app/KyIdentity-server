@@ -429,6 +429,10 @@ func TestSeenHeadsExportOnlyReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	export.want(export.do(dev, "GET", get, "", nil), 200)
+	// KyDrive sends the device's generation floor along with a read.
+	export.want(export.do(dev, "GET", get, "", nil, func(r *http.Request, _, _ *string, _ bool) {
+		r.Header.Set("KyDrive-Seen-Generation-Floor", "17")
+	}), 200)
 	c.want(c.do(dev, "GET", get, "", nil), 200)
 	key, err := hybridsig.Generate()
 	if err != nil {

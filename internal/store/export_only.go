@@ -95,6 +95,18 @@ func orgRefusedTx(tx *sql.Tx, userID string) (bool, error) {
 	return refused, err
 }
 
+// ExportOnlySessionEnd is when an export-only session ends at the latest.
+func (s *Store) ExportOnlySessionEnd(sessionID string) (time.Time, error) {
+	var expires, created time.Time
+	if err := s.rdb.QueryRow(`SELECT expires_at,created_at FROM sessions WHERE id=?`, sessionID).Scan(&expires, &created); err != nil {
+		return time.Time{}, err
+	}
+	if end := created.Add(ExportOnlySessionTTL); end.Before(expires) {
+		return end, nil
+	}
+	return expires, nil
+}
+
 // SessionExportOnly reports whether the session is export-only now.
 func (s *Store) SessionExportOnly(sessionID string) (bool, error) {
 	var on bool

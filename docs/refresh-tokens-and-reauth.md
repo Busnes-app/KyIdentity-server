@@ -12,6 +12,7 @@ Refresh tokens are opt-in per confidential client and enforce three invariants:
    policy and role changes all revoke tokens in the mutation transaction. A long-lived
    credential that one of those paths forgets is a standing bypass.
 2. **Offline consumers cannot see revocation**, so access tokens are kept at 15 minutes.
+   One exception: KyDrive's token from an export-only sign-in, which gets no refresh token, lasts as long as that session (one hour at most). It opens only reads that ask KyIdentity each time.
    A refresh token is the opposite: long-lived, and only useful if it is checked online.
 3. **Authentication evidence must never be invented.** Re-issuing tokens must not make a
    login look younger or stronger than it was.
