@@ -62,7 +62,7 @@ var removals = map[string]func(*testing.T, *pushFixture, string) *httptest.Respo
 		return adminRequest(t, f.server, "DELETE", "/api/user/devices/"+f.deviceID, cookie, "")
 	},
 	"as an approver": func(t *testing.T, f *pushFixture, cookie string) *httptest.ResponseRecorder {
-		return adminRequest(t, f.server, "PUT", "/api/user/devices/"+f.deviceID+"/mfa", cookie, `{"isMfaApprover":false}`)
+		return adminRequest(t, f.server, "PUT", "/api/notifications/native/devices/"+f.deviceID+"/mfa", cookie, `{"isMfaApprover":false}`)
 	},
 }
 
