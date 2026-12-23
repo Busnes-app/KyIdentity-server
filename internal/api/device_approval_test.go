@@ -58,7 +58,6 @@ func (f *pushFixture) stepUpFlow(t *testing.T, cookie string) approvalFlow {
 // pairAgain pairs the fixture's phone again in place, with another key or the one it has.
 func (f *pushFixture) pairAgain(t *testing.T, sameKey bool) *httptest.ResponseRecorder {
 	t.Helper()
-	time.Sleep(2 * time.Millisecond) // the time of a pairing is kept in milliseconds
 	if !sameKey {
 		if id, _ := pairPhone(t, f.store, f.user.ID, "phone-1"); id != f.deviceID {
 			t.Fatal("pairing again changed the id")
@@ -342,7 +341,7 @@ func TestDeviceRevokeFromBeforeThePairing(t *testing.T) {
 	t.Parallel()
 	f, cleanup := newPushFixture(t)
 	defer cleanup()
-	at := time.Now().UnixMilli()
+	at := time.Now().UnixMilli() - 1 // surely before the pairing below
 	captured := revokeBody(at, signRevoke(t, f.devKey, testIssuerOrigin, f.deviceID, at))
 	f.pairAgain(t, true)
 	covRefused(t, sendRevoke(f.server, f.deviceID, captured), http.StatusBadRequest, "stale_request")

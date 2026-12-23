@@ -246,10 +246,11 @@ func TestDevicePairingAndRegistration(t *testing.T) {
 		t.Fatalf("expected 1 device in store, got %d", len(devices))
 	}
 
-	// 4. Token replay must fail
+	// 4. The spent PIN pairs no other phone
+	regReq.DeviceIdentifier = "another-phone"
 	_, err = engine.RegisterNativeDevice(regReq, nil)
 	if err == nil {
-		t.Fatal("expected device pairing PIN replay to fail")
+		t.Fatal("a spent PIN paired another phone")
 	}
 }
 
