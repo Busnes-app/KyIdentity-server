@@ -307,6 +307,8 @@ func TestRepeatedPINHasABudget(t *testing.T) {
 	}
 	code := newPairingCode(t, engine, "pin", user.ID)
 	answer(t, register(code, key, "phone-1"))
+	others, othersKey := newPairingCode(t, engine, "pin", newUser(t, db, "user").ID), testSPKI(t)
+	answer(t, register(others, othersKey, "phone-1"))
 	wrong := pairingCode{"pin", "", "no-pin", user.ID}
 	guess := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -333,6 +335,7 @@ func TestRepeatedPINHasABudget(t *testing.T) {
 		answer(t, register(same, key, "phone-1"))
 	}
 	answer(t, register(later, testSPKI(t), "phone-2"))
+	answer(t, register(others, othersKey, "phone-1")) // one person's misses cost nobody else
 }
 
 // An answer always shows a device that still may approve: what it says was read with the check.
