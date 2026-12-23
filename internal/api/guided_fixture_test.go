@@ -199,7 +199,7 @@ func TestGuidedBrowserFixture(t *testing.T) {
 		}))
 		defer provider.Close()
 		target, _ := url.Parse(provider.URL)
-		ps.srv.cfg.Verify = &sms.Config{Countries: countries}
+		ps.srv.cfg.Verify = &sms.Config{Countries: countries, VoiceCountries: countries}
 		ps.srv.verify, err = sms.NewVerify(service, "SK00000000000000000000000000000000", strings.Repeat("a", 32), countries.Allows, verifyTestTransport{target})
 		if err != nil {
 			t.Fatal(err)

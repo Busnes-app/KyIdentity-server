@@ -45,11 +45,8 @@ func TestVerifyWireAndRefusals(t *testing.T) {
 			if r.URL.Path != "/v2/Services/"+testService+"/Verifications" || r.Form.Get("CustomCode") != "123456" || r.Form.Get("To") != "+12125550123" {
 				t.Error("wrong custom-code request")
 			}
-			if channel == "sms" && r.Form.Get("RiskCheck") != "enable" {
-				t.Error("Fraud Guard bypass")
-			}
-			if channel == "call" && r.Form.Has("RiskCheck") {
-				t.Error("Voice pretends to have SMS Fraud Guard")
+			if r.Form.Has("RiskCheck") {
+				t.Error("the request overrides the service's own protection")
 			}
 		}
 		w.WriteHeader(status)

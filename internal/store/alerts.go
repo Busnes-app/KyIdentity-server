@@ -561,12 +561,16 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	// A send is uncertain while it is in flight. Its deadline is the proof's expiry, at most
 	// five minutes after the reservation, so only older uncertain rows are stuck.
 	const recoveryOutageSQL = `EXISTS(SELECT 1 FROM recovery_sends WHERE at>=unixepoch()-86400 AND (outcome='refused' OR (outcome='uncertain' AND at<=unixepoch()-330)))
- OR (SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400)>=80
+ OR (SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400)>=?
+ OR (SELECT COUNT(*) FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400 AND country='')
+  +COALESCE((SELECT MAX(n) FROM (SELECT COUNT(*) AS n FROM recovery_sends WHERE channel='sms' AND at>=(unixepoch()/86400)*86400 AND country NOT IN ('','US') GROUP BY country) c),0)>=?
  OR EXISTS(SELECT 1 FROM recovery_outbox WHERE (queued_at>0 AND queued_at<=unixepoch()-300 AND expires_at>unixepoch()) OR (notice AND expires_at<=unixepoch() AND expires_at>unixepoch()-604800))`
+	textLimit, textAlertAt := s.recoveryTextLimit()
+	countryLimit, countryAlertAt := s.recoveryCountryLimit()
 	// No outage and none open: nothing to write. The transaction below decides.
 	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved')
  OR EXISTS(SELECT 1 FROM logout_deliveries WHERE status='failed')
- OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, SyncAttemptBudget, now); err != nil || !work {
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
 		return err
 	}
 	tx, err := s.db.BeginTx(alertScope, nil)
@@ -613,11 +617,11 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		return err
 	}
 	var recoveryProblem bool
-	if err := tx.QueryRow(`SELECT (` + recoveryOutageSQL + `)`).Scan(&recoveryProblem); err != nil {
+	if err := tx.QueryRow(`SELECT (`+recoveryOutageSQL+`)`, textAlertAt, countryAlertAt).Scan(&recoveryProblem); err != nil {
 		return err
 	}
 	if recoveryProblem {
-		live = append(live, outage{"recovery_outage", "install", "Recovery delivery needs attention", "Recovery delivery failed, has an unknown outcome, has a backlog, or has used 80 SMS/Voice reservations today. Check provider billing and delivery; do not resend unknown outcomes."})
+		live = append(live, outage{"recovery_outage", "install", "Recovery delivery needs attention", fmt.Sprintf("Recovery delivery failed, has an unknown outcome, has a backlog, or has used %d of today's %d SMS/Voice reservations, or %d of the %d one country gets. Check provider billing and delivery; do not resend unknown outcomes.", textAlertAt, textLimit, countryAlertAt, countryLimit)})
 	}
 	keep := map[string]bool{}
 	for _, o := range live {

@@ -8,9 +8,11 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/sms"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/Busnes-app/kyidentity-server/internal/webauthn"
 	"github.com/google/uuid"
@@ -86,9 +88,17 @@ func (g guidedHandler) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writePlatformJSON(w, http.StatusOK, map[string]any{
-		"state": "setting_up", "csrfToken": g.csrf(cookie.Value), "steps": st, "sms": g.s.recoverySMSAvailable(), "voice": g.s.verify != nil,
+		"state": "setting_up", "csrfToken": g.csrf(cookie.Value), "steps": st, "sms": g.s.recoverySMSAvailable(), "voice": g.s.verify != nil, "countries": g.countries(),
 		"issuer": g.s.cfg.IssuerURL,
 	})
+}
+
+// countries is where a recovery number may be from, for the page to name them.
+func (g guidedHandler) countries() []string {
+	if g.s.cfg.Verify == nil {
+		return []string{"US"}
+	}
+	return g.s.cfg.Verify.Countries
 }
 
 // setup admits a step: same origin, a live setup credential and its bound CSRF token.
@@ -234,7 +244,15 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 		}
 	case "sms":
 		to, ok = g.s.recoveryPhone(req.Contact)
+		if country := sms.Country(req.Contact); !ok && country != "" && g.s.verify != nil && !slices.Contains(g.s.cfg.Verify.Countries, country) {
+			writeAPIError(w, http.StatusBadRequest, "country_unsupported", "We can't send codes to numbers from this country. Use a recovery email instead.")
+			return
+		}
 		ok = ok && g.s.recoverySMSAvailable() && validRecoveryDelivery(req.Delivery)
+		if ok && req.Delivery == "call" && !g.s.recoveryCallAllowed(to) {
+			writeAPIError(w, http.StatusBadRequest, "call_unsupported", "We can't call numbers in this country. Use the text message or a recovery email.")
+			return
+		}
 	}
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "invalid_contact", "Use an email address you hold elsewhere, or a mobile number in an enabled country.")
@@ -267,8 +285,8 @@ func (g guidedHandler) recoveryStart(w http.ResponseWriter, r *http.Request, set
 	p := store.RecoveryProof{ID: id, Kind: req.Kind, Sealed: sealed, Digest: m.Dest, Proof: g.s.recoveryCodeMAC(id, code), Expires: expires}
 	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
 		p.Org, p.User = org.String(), st.UserID
-		return store.StartGuidedRecoveryTx(tx, now, p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source}, m)
-	}, map[string]any{"sent": true})
+		return g.s.store.StartGuidedRecoveryTx(tx, now, p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source, Country: sms.Country(to)}, m)
+	}, map[string]any{"sent": true, "call": req.Kind == "sms" && g.s.recoveryCallAllowed(to)})
 	g.s.deliverRecoverySoon(r)
 }
 

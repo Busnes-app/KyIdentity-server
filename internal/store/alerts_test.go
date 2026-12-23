@@ -667,7 +667,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 	}
 	// And the recovery delivery tables (versions 37 and 39) and refused_at (version 41).
 	for _, q := range []string{
-		`CREATE TABLE recovery_sends (channel TEXT, at BIGINT, outcome TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE recovery_sends (channel TEXT, at BIGINT, outcome TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE recovery_outbox (notice BOOLEAN, expires_at BIGINT, queued_at BIGINT NOT NULL DEFAULT 0)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + colType,
 	} {
