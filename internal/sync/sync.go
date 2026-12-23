@@ -77,8 +77,8 @@ func (e *Engine) SigningSecret(sys *store.PairedSystem) (string, error) {
 
 // The store computes each connector's desired state from effective access inside the
 // mutation transaction; these wrappers exist so handlers keep one entry point.
-func (e *Engine) CreateUserAndQueueSyncEvents(org *store.OrgStore, user *store.User, audit *store.AuditEvent) error {
-	return org.CreateUserWithSyncEvents(user, audit)
+func (e *Engine) CreateUserAndQueueSyncEvents(org *store.OrgStore, user *store.User, apps store.MemberApps, audit *store.AuditEvent) error {
+	return org.CreateMemberWithSyncEvents(user, apps, audit)
 }
 
 // ResetUserMFAAndRevoke atomically strips every factor, revokes everything those factors
@@ -612,7 +612,7 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	if !supportedSystemType(sys.SystemType) {
 		return errors.New("connector protocol requires administrator review")
 	}
-	err := e.postWebhook(ctx, sys, secret, eventID, eventType, userID, payload, false)
+	err := e.postWebhook(ctx, sys, secret, eventID, eventType, userID, payload)
 	var refusal *receiverError
 	if !errors.As(err, &refusal) {
 		return err
@@ -624,12 +624,13 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 	switch {
 	case eventType == "user.created" && refusal.status == http.StatusConflict:
 		kind, key = "user.updated", eventID+":update"
-	case eventType == "user.updated" && refusal.status == http.StatusNotFound:
+	case eventType == "user.updated" && refusal.status == http.StatusNotFound && !inactiveUser(payload) &&
+		!store.PermanentRefusal(refusal.status, refusal.code, refusal.body):
 		kind, key = "user.created", eventID+":create"
 	default:
 		return err
 	}
-	fallback := e.postWebhook(ctx, sys, secret, key, kind, userID, payload, true)
+	fallback := e.postWebhook(ctx, sys, secret, key, kind, userID, payload)
 	var fr *receiverError
 	// A create's 409 stays the refusal (permanent) when the update finds no user: the username is held by another account.
 	if refusal.status == http.StatusConflict && errors.As(fallback, &fr) && fr.status == http.StatusNotFound {
@@ -639,8 +640,9 @@ func (e *Engine) deliver(ctx context.Context, sys *store.PairedSystem, secret, e
 }
 
 // postWebhook sends one signed suite webhook and returns nil only when the receiver
-// applied it. strict turns off the acknowledgment of an already-gone user on an update.
-func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secret, eventID, eventType, userID string, payload []byte, strict bool) error {
+// confirmed it with 200, 201 or 204. Every suite app answers that for a person it does not
+// know too, so nothing else is a confirmation, whatever the event.
+func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secret, eventID, eventType, userID string, payload []byte) error {
 	method, targetURL, isBodyRequired := resolveSCIMURL(sys, eventType, userID)
 
 	var bodyReader *bytes.Reader
@@ -677,25 +679,31 @@ func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secre
 	}
 	defer resp.Body.Close()
 
-	// Preserve the suite webhook acknowledgment of an already-gone deletion or deactivation.
-	// A 409 is never proof of delivery: receivers use it for a username or org conflict
-	// they did not apply.
-	var body struct{ Active *bool }
-	_ = json.Unmarshal(payload, &body)
-	inactive := body.Active != nil && !*body.Active
-	if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent) ||
-		(!strict && (eventType == "user.deleted" || eventType == "user.erased" || (eventType == "user.updated" && inactive)) && resp.StatusCode == http.StatusNotFound) {
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 		return nil
 	}
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	code := store.ExtractErrorCode(raw)
+	if resp.StatusCode == http.StatusNotFound && code == "" {
+		// The address leads to no app, or to one that is not set up. That passes, so it is
+		// tried again like an outage and is no refusal.
+		code = "temporarily_unavailable"
+	}
 	return &receiverError{
 		system:     sys.Name,
 		status:     resp.StatusCode,
-		code:       store.ExtractErrorCode(raw),
+		code:       code,
 		body:       sanitizeAnswerBody(raw),
 		retryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After")),
 	}
+}
+
+// inactiveUser reports a user payload that ends access.
+func inactiveUser(payload []byte) bool {
+	var body struct{ Active *bool }
+	return json.Unmarshal(payload, &body) == nil && body.Active != nil && !*body.Active
 }
 
 // receiverError is a signed webhook's refusal. The request carries no credential (only

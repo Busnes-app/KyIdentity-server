@@ -225,6 +225,7 @@ func (s *Server) routes() *http.ServeMux {
 	adminH := NewAdminHandler(s.store, s.syncEngine, s.audit, s.middleware, s.cfg.IssuerURL)
 	adminH.keyManager = s.keyManager
 	adminH.multiTenant = s.cfg.Tenancy == "multi"
+	adminH.portalClient = s.cfg.PlatformPortalClientID
 	onboardH := NewOnboardingHandler(s.store, s.audit, s.middleware, s.cfg.IssuerURL, s.cfg.EncryptionKey)
 	onboardH.mailSource, onboardH.multiTenant = s.mailSource, s.cfg.Tenancy == "multi"
 	onboardH.terminationGrantsEnabled = s.cfg.TerminationGrantsEnabled

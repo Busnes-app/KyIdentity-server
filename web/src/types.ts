@@ -137,6 +137,8 @@ export interface LogoutDelivery {
   clientId: string;
   clientName: string;
   status: 'queued' | 'delivered' | 'failed';
+  /** Queued until the app is on again: no due time and nothing to retry. */
+  waiting: boolean;
   attempts: number;
   lastError: string;
   nextAttemptAt: string;
@@ -412,6 +414,8 @@ export interface Offboarding {
   userId: string; active: boolean; deleted: boolean; targets: OffboardingTarget[]; logouts: LogoutDelivery[]; acknowledged: boolean; verified: boolean;
 }
 
+/** An app a new member of a hosted organisation can open; `everyone` marks one no grant or removal affects. */
+export interface MemberApp { id: string; name: string; everyone: boolean }
 export interface AccountLink { kind: 'activation' | 'reset'; delivery: 'manual' | 'email'; link?: string; expiresAt: string }
 export interface MailSettings { host: string; port: number; username: string; from: string; security: 'tls' | 'starttls'; hasPassword: boolean; configured: boolean }
 

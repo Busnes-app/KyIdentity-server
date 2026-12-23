@@ -151,7 +151,7 @@ func TestMailboxAddressIsUniqueAcrossTheInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	dup := &User{ID: uuid.NewString(), Username: "squatter", DisplayName: "s", Email: "Bob@Example.com", Role: "user", Status: "active"}
-	if err := a.CreateUserWithSyncEvents(dup, nil); !errors.Is(err, ErrUserConflict) {
+	if err := a.CreateUserWithSyncEvents(dup, nil); !errors.Is(err, ErrEmailInUse) {
 		t.Errorf("a new sign-in email equal to a mailbox address: %v", err)
 	}
 	if err := a.CreateUser(dup); err == nil {
@@ -194,7 +194,7 @@ func TestMailboxAddressRace(t *testing.T) {
 		switch {
 		case err == nil:
 			won++
-		case errors.Is(err, ErrMailboxAddressTaken), errors.Is(err, ErrUserConflict):
+		case errors.Is(err, ErrMailboxAddressTaken), errors.Is(err, ErrUserConflict), errors.Is(err, ErrEmailInUse):
 		default:
 			t.Errorf("unexpected: %v", err)
 		}

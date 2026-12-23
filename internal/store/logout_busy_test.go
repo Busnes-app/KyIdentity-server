@@ -34,8 +34,8 @@ func (f *reasonFixture) row(id string) (d LogoutDelivery, paused time.Duration) 
 	return d, paused
 }
 
-// age makes a delivery due now and that old.
-func (f *reasonFixture) age(id string, old time.Duration) {
+// refused makes a delivery due now and says it was first refused that long ago.
+func (f *reasonFixture) refused(id string, old time.Duration) {
 	f.t.Helper()
 	now := time.Now().UTC()
 	_, err := f.s.db.Exec(`UPDATE logout_deliveries SET created_at=?, next_attempt_at=?, lease_until=NULL WHERE id=?`, now.Add(-old), now.Add(-time.Second), id)
@@ -50,12 +50,20 @@ func TestBusyAppWhileTheReasonGoes(t *testing.T) {
 	f := newReasonFixture(t)
 	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
 	f.setApps(map[string]bool{"app": false})
+	f.finish(f.next(), &LogoutBusy{Err: errBusy})
+	f.refused(f.appLogout().ID, logoutBusyLimit)
 	d := f.next()
 	f.disable()
 	f.finish(d, &LogoutBusy{Err: errBusy})
 	got, _ := f.row(d.ID)
 	if got.Status != "queued" || got.Attempts != 0 || time.Until(got.NextAttemptAt) > 0 {
 		t.Fatalf("%+v", got)
+	}
+	// Its day starts again.
+	tenancyExec(t, f.s, `UPDATE logout_deliveries SET lease_until=NULL`)
+	f.finish(f.next(), &LogoutBusy{Err: errBusy})
+	if got, _ := f.row(d.ID); got.Status != "queued" {
+		t.Fatalf("sent again: %+v", got)
 	}
 }
 
@@ -80,18 +88,18 @@ func TestBusyAppIsRetriedForADay(t *testing.T) {
 	} {
 		d := f.next()
 		f.finish(d, &LogoutBusy{Err: errBusy, RetryAfter: tc.retryAfter})
-		f.age(d.ID, tc.old)
+		f.refused(d.ID, tc.old)
 		d = f.next()
 		f.finish(d, &LogoutBusy{Err: errBusy, RetryAfter: tc.retryAfter})
 		got, paused := f.row(d.ID)
 		if got.Status != "queued" || got.Attempts != 0 || !near(time.Until(got.NextAttemptAt), tc.wait) || !near(paused, tc.pause) {
 			t.Fatalf("%s old, asked for %s: %+v, next in %s, queue paused %s", tc.old, tc.retryAfter, got, time.Until(got.NextAttemptAt), paused)
 		}
-		f.age(d.ID, 0)
+		f.refused(d.ID, 0)
 	}
 	d := f.next()
 	f.finish(d, &LogoutBusy{Err: errBusy})
-	f.age(d.ID, logoutBusyLimit)
+	f.refused(d.ID, logoutBusyLimit)
 	f.finish(f.next(), &LogoutBusy{Err: errBusy})
 	if got, _ := f.row(d.ID); got.Status != "failed" {
 		t.Fatalf("a day old: %+v", got)
@@ -109,13 +117,13 @@ func TestBusyAppKeepsTheAttemptsForOtherFailures(t *testing.T) {
 		d := f.next()
 		id = d.ID
 		f.finish(d, &LogoutBusy{Err: errBusy})
-		f.age(id, 0)
+		f.refused(id, 0)
 		if got, _ := f.row(id); got.Status != "queued" || got.Attempts != i-1 {
 			t.Fatalf("busy, after %d failures: %+v", i-1, got)
 		}
 		f.finish(f.next(), errors.New("receiver answered 500"))
 		if i < logoutDeliveryAttempts {
-			f.age(id, 0)
+			f.refused(id, 0)
 		}
 	}
 	if got, _ := f.row(id); got.Status != "failed" || got.Attempts != logoutDeliveryAttempts {
@@ -206,7 +214,7 @@ func TestLogoutSentAgainStartsItsDayAgain(t *testing.T) {
 			f.suspend()
 			d := f.next()
 			f.finish(d, &LogoutBusy{Err: errBusy})
-			f.age(d.ID, 2*logoutBusyLimit)
+			f.refused(d.ID, 2*logoutBusyLimit)
 			again(f, d.ID)
 			f.finish(f.next(), &LogoutBusy{Err: errBusy})
 			if got, _ := f.row(d.ID); got.Status != "queued" {
@@ -229,11 +237,11 @@ func TestBusyAppRaisesTheOutageAlert(t *testing.T) {
 		f.ok(f.s.db.QueryRow(`SELECT count(*) FROM alerts WHERE rule='logout_outage' AND key=? AND status<>'resolved'`, d.ClientID).Scan(&n))
 		return n
 	}
-	f.age(d.ID, logoutOutageAfter-time.Minute)
+	f.refused(d.ID, logoutOutageAfter-time.Minute)
 	if open() != 0 {
 		t.Fatal("alert for a short refusal")
 	}
-	f.age(d.ID, logoutOutageAfter+time.Minute)
+	f.refused(d.ID, logoutOutageAfter+time.Minute)
 	if open() != 1 {
 		t.Fatal("no alert")
 	}
@@ -243,35 +251,48 @@ func TestBusyAppRaisesTheOutageAlert(t *testing.T) {
 	}
 }
 
-// A logout that waited for its app starts its day when the app is on again, goes before an
-// organisation's logouts then, and is no outage while it waits.
+// A logout that waited for its app starts its day when the app is on again, whether it was
+// tried before or not, and is no outage while it waits. After a shorter time off, its day goes on.
 func TestWaitingLogoutStartsItsDayWhenTheAppIsBack(t *testing.T) {
 	t.Parallel()
-	f := newReasonFixture(t)
-	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
-	f.suspend()
-	d := f.next()
-	f.finish(d, errBusy)
-	tenancyExec(t, f.s, `UPDATE logout_deliveries SET status='failed',attempts=5`, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
-	f.disable()
-	f.want("app", "queued:"+logoutWaiting)
-	f.age(d.ID, 2*logoutBusyLimit)
-	f.ok(f.s.EvaluateAlerts(time.Now().UTC()))
-	var open int
-	f.ok(f.s.db.QueryRow(`SELECT count(*) FROM alerts WHERE rule='logout_outage' AND status<>'resolved'`).Scan(&open))
-	if open != 0 {
-		t.Fatal("a waiting logout raised the outage alert")
-	}
-	// An organisation's logout, older and due as well.
-	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='app'`,
-		`INSERT INTO logout_deliveries(org_id,id,client_id,user_id,sid,reason,session_id,status,attempts,next_attempt_at,created_at,updated_at)
- SELECT org_id,'older',client_id,user_id,'older','org_not_active','','queued',0,next_attempt_at,'2020-01-01 00:00:00+00:00',updated_at FROM logout_deliveries WHERE client_id='app'`)
-	got := f.next()
-	if got.ID != d.ID || got.Reason != "" {
-		t.Fatalf("claimed %+v", got)
-	}
-	f.finish(got, &LogoutBusy{Err: errBusy})
-	if got, _ := f.row(d.ID); got.Status != "queued" {
-		t.Fatalf("%+v", got)
+	for name, tc := range map[string]struct {
+		off    time.Duration
+		tried  bool
+		status string
+	}{
+		"never tried":              {3 * logoutBusyLimit, false, "queued"},
+		"refused before":           {3 * logoutBusyLimit, true, "queued"},
+		"refused, off for an hour": {time.Hour, true, "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+			f.ok(f.o.RevokeSession(f.member.ID, f.session, nil))
+			if tc.tried {
+				f.finish(f.next(), &LogoutBusy{Err: errBusy})
+			}
+			now := time.Now().UTC()
+			_, err := f.s.db.Exec(`UPDATE logout_deliveries SET created_at=?, next_attempt_at=?, lease_until=NULL`, now.Add(-tc.off-logoutBusyLimit), now.Add(-tc.off))
+			f.ok(err)
+			outages := func() (n int) {
+				f.ok(f.s.EvaluateAlerts(time.Now().UTC()))
+				f.ok(f.s.db.QueryRow(`SELECT count(*) FROM alerts WHERE rule='logout_outage' AND status<>'resolved'`).Scan(&n))
+				return n
+			}
+			tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='app'`)
+			if d := f.next(); d != nil || outages() != 0 {
+				t.Fatalf("while the app is off: claimed %+v, or an alert", d)
+			}
+			tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE WHERE id='app'`)
+			if tc.status == "queued" && outages() != 0 {
+				t.Fatal("an alert before the first attempt")
+			}
+			d := f.next()
+			f.finish(d, &LogoutBusy{Err: errBusy})
+			if got, _ := f.row(d.ID); got.Status != tc.status {
+				t.Fatalf("%+v", got)
+			}
+		})
 	}
 }

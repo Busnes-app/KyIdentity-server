@@ -94,6 +94,53 @@ func NormalizeMailboxAddress(raw string) (string, error) {
 	return strings.ToLower(local) + "@" + domain, nil
 }
 
+// deliveryMailbox is the mailbox KyPost would deliver address to, "" when no mailbox can
+// have it. A plus tag is not part of it (KyPost reads it as routing).
+func deliveryMailbox(address string) string {
+	if at := strings.LastIndexByte(address, '@'); at > 0 {
+		local, _, _ := strings.Cut(address[:at], "+")
+		address = local + address[at:]
+	}
+	mailbox, err := NormalizeMailboxAddress(address)
+	if err != nil {
+		return ""
+	}
+	return mailbox
+}
+
+// mailboxUsersSQL reads the addresses mailboxInUseTx compares, from the unique indexes on
+// all three columns. A prefix is a range there: both columns compare without case (NOCASE,
+// citext), and by bytes otherwise, as PostgreSQL's locale must be C (checkPostgresCollation).
+const mailboxUsersSQL = `SELECT mailbox_address FROM users WHERE mailbox_address=? AND id<>?
+ UNION ALL SELECT CAST(email AS TEXT) FROM users WHERE (email>=? AND email<? OR email>=? AND email<?) AND id<>?
+ UNION ALL SELECT CAST(username AS TEXT) FROM users WHERE (username>=? AND username<? OR username>=? AND username<?) AND id<>?`
+
+// maxRune sorts after everything that can follow a prefix.
+const maxRune = "\U0010FFFF"
+
+// mailboxInUseTx reports whether another account than userID has address's mailbox, or
+// signs in with an address delivered to it. Only on a suite mail domain: anywhere else
+// each address stands for itself. A claim asks after addressRetiredTx, under its lock.
+func mailboxInUseTx(tx *sql.Tx, address, userID string) (bool, error) {
+	mailbox := deliveryMailbox(address)
+	if mailbox == "" {
+		return false, nil
+	}
+	domains, err := suiteEmailDomains(settingsTx{tx})
+	if err != nil || !slices.Contains(domains, mailboxDomain(mailbox)) {
+		return false, err
+	}
+	// The ranges only narrow the search: a domain may be stored in another spelling.
+	local, _, _ := strings.Cut(mailbox, "@")
+	plain, tagged := local+"@", local+"+"
+	others, err := scanStrings(tx.Query(mailboxUsersSQL,
+		mailbox, userID, plain, plain+maxRune, tagged, tagged+maxRune, userID, plain, plain+maxRune, tagged, tagged+maxRune, userID))
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(others, func(a string) bool { return deliveryMailbox(a) == mailbox }), nil
+}
+
 // sameMailboxAddress admits only suite mailbox grammar, then compares recipients
 // without folding local-part case. Allocation cannot prove a different recipient.
 func sameMailboxAddress(a, b string) bool {
@@ -123,7 +170,7 @@ func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	u, changed, err := setMailboxAddressTx(tx, o.org, userID, addr, overwrite, audit, nameAdmission{userID, audit})
+	u, changed, err := o.s.setMailboxAddressTx(tx, o.org, userID, addr, overwrite, audit, nameAdmission{userID, audit})
 	if err != nil || !changed {
 		return u, false, err
 	}
@@ -131,7 +178,7 @@ func (o *OrgStore) SetMailboxAddress(userID, raw string, overwrite bool, audit *
 }
 
 // setMailboxAddressTx is SetMailboxAddress inside the caller's transaction, addr normalised.
-func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, audit *AuditEvent, claim nameAdmission) (*User, bool, error) {
+func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, audit *AuditEvent, claim nameAdmission) (*User, bool, error) {
 	// Read under the writer lock, so a domain removal cannot race this write.
 	domains, err := suiteEmailDomains(settingsTx{tx})
 	if err != nil {
@@ -157,8 +204,13 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 	if old != "" && old != addr && !overwrite {
 		return nil, false, ErrMailboxAddressSet
 	}
-	if err := checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
+	if err := s.checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
 		return nil, false, err
+	}
+	if inUse, err := mailboxInUseTx(tx, addr, userID); err != nil {
+		return nil, false, err
+	} else if inUse {
+		return nil, false, ErrMailboxAddressTaken
 	}
 	now := rowTime()
 	verified := u.EmailVerifiedAt
@@ -182,6 +234,9 @@ func setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwrite bool, a
 		case isUniqueViolation(err):
 			return nil, false, ErrMailboxAddressTaken
 		}
+		return nil, false, err
+	}
+	if err := s.moveAddressTx(tx, u, old, addr, now); err != nil {
 		return nil, false, err
 	}
 	// Read the database-enforced result: SQL deliberately revokes conservatively

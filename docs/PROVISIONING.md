@@ -92,8 +92,13 @@ all-active-users policy keep their whole-directory scope until an administrator
 changes it. A user who gains access is created, or reactivated with `user.updated`
 and `active=true`, and a user who loses it is deactivated with `user.updated` and
 `active=false`; this is the same event a local disablement sends. Accounts are never
-deleted downstream. Generic SCIM never creates an account for an inactive state, and
-suite receivers may answer an inactive update for an unknown account with 404.
+deleted downstream. Generic SCIM never creates an account for an inactive state. A suite
+app confirms every update with 200, 201 or 204, also for an account it doesn't know. Any other
+answer is no confirmation. A 404 is tried again like an outage, unless the body names a
+permanent error code. The same holds for other software behind a `suite_webhook` connector: it
+has to answer a removal of an account it doesn't have with 200, 201 or 204, or the removal is
+tried again without end and the connector shows as failing. Generic SCIM targets may still
+answer 404 for an account that is gone.
 
 #### Why an account is inactive
 
@@ -112,6 +117,8 @@ targets don't get it.
   `org_not_active` (the person is back, the app is still off), what was revoked stays revoked;
   the person signs in again once the app is on.
 - `active: true` lifts either one.
+- The update normally arrives before the logout with the same `ky_reason`, which waits for it up
+  to 10 seconds ([Back-channel logout](INTEGRATIONS.md)).
 - `user.deleted` and `user.erased` carry no `ky_reason`: they always end access.
 - A suspended organisation, or one whose deletion is scheduled, sends no update per person.
   Read its status from `GET /api/suite/orgs`.
@@ -137,8 +144,11 @@ queues behind it, so an old create can never undo a later disable. An account re
 before its create was acknowledged (pending, retrying or failed) still receives the
 inactive update in the create's place: the app may know the person another way, such as
 its own setup or a sign-in. Only a never-acknowledged group is forgotten. The outbox desired-state revision controls supersession and retry revival. User delivery
-versions are separate monotonic per-resource counters, persisted on the first safe claim
-and retained for ordinary retries/restarts. Explicit operator recovery re-prepares an
+versions are separate per-resource numbers that only rise, persisted on the first safe claim
+and retained for ordinary retries/restarts. Each is the larger of the last version plus one
+and the time in Unix milliseconds on the database's clock, so versions keep rising when the
+connector is paired again or KyIdentity is restored, and when the clock is set back. Receivers
+need a 64-bit number and must not expect the next version to be the last plus one. Explicit operator recovery re-prepares an
 MFA reset at a new version after remote quiescence, allowing it to revoke credentials
 with current authority even if its uncertain version already landed. Suite receivers receive the delivery version as
 `meta.version` (`W/"<n>"`) and should refuse older versions and different events at the
@@ -160,7 +170,16 @@ user outside scope. It also replays every removal: each account the connector ev
 or was meant to hold (a state row, delivered or not, or a remote ID mapping) that is now
 disabled, unassigned or deleted gets
 an inactive update again, so a target restored from an older backup cannot readmit it.
-Replays deactivate and never delete; repeating a resync queues nothing extra.
+Replays deactivate and never delete; repeating a resync queues nothing extra. A deletion or
+MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
+a new event with a new version.
+One that is being sent at that moment is left alone, and its repeat waits behind it: the
+repeat goes out if the app refuses the first, and is dropped if the app accepts it.
+A refusal stays in the connector's failing deliveries until a newer one is delivered.
+After upgrading from a release that numbered updates from 1, run one resync per suite
+connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
+is delivered at up to 50 accounts every three seconds per server, oldest first, and other
+updates queue behind it: resync one connector at a time, at a quiet hour.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).

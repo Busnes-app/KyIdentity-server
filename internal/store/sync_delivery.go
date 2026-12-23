@@ -128,6 +128,8 @@ func (s *Store) removalSQL() string {
 
 // BeginSyncDelivery turns a valid unsent claim into a durable resource fence.
 // Expiration is a diagnostic/recovery threshold, never permission to send again.
+// On Postgres it takes the exclusive writer lock, so whatever renews or removes unsent
+// events under a writer lock (a resync, a retry, a restore) sees every attempt that began.
 func (s *Store) BeginSyncDelivery(ev AccountSyncEvent, duration time.Duration) (bool, error) {
 	now := time.Now().UTC()
 	r, err := s.db.Exec(`INSERT INTO sync_delivery_attempts(org_id,system_id,user_id,token,event_id,event_type,started_at,recover_after)
@@ -160,8 +162,8 @@ func (ev AccountSyncEvent) Removal() bool {
 	return false
 }
 
-// FinishSyncDelivery only releases the exact attempt whose HTTP outcome is known.
-// The event may have been removed by account deletion while the request ran.
+// FinishSyncDelivery only releases the exact attempt whose HTTP outcome is known, together
+// with its event. Without that event it fails and keeps the attempt, for an operator.
 func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, attempts int, next *time.Time) error {
 	return s.FinishSyncDeliveryAnswer(ev, status, message, attempts, next, DeliveryAnswer{})
 }
@@ -193,11 +195,20 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 		return errors.New("delivery attempt changed")
 	}
 	now := time.Now().UTC()
-	_, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=? AND claim_token=?`, status, message, attempts, next, now, ev.ID, ev.ClaimToken)
+	r, err = tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=? AND claim_token=?`, status, message, attempts, next, now, ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err
 	}
+	if n, err = r.RowsAffected(); err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("the event of the delivery attempt changed")
+	}
 	if err = recordAnswerTx(tx, ev.ID, ans, status == "delivered", now); err != nil {
+		return err
+	}
+	if err = settleRepeatsTx(tx, ev.ID, status); err != nil {
 		return err
 	}
 	if status == "delivered" {
@@ -212,6 +223,40 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 		return err
 	}
 	return tx.Commit()
+}
+
+// settleRepeatsTx keeps a deletion, erasure or MFA reset from being applied twice, or not at
+// all, when another waits behind its attempt. Delivered, the repeat that ResyncSystem queued
+// is dropped: a second reset would remove factors set up since. Refused, it gives way to the
+// next of its kind, which takes the refusal over until it is delivered.
+func settleRepeatsTx(tx *sql.Tx, eventID, status string) error {
+	switch status {
+	case "delivered":
+		return dropRepeatTx(tx, eventID)
+	case "failed":
+		var next string
+		err := tx.QueryRow(`SELECT w.id FROM account_sync_events e JOIN account_sync_events w ON w.org_id=e.org_id AND w.system_id=e.system_id AND w.user_id=e.user_id
+ AND w.event_type=e.event_type AND w.id<>e.id AND w.status='pending' WHERE e.id=? AND e.`+statelessEventSQL+` ORDER BY w.rowid LIMIT 1`, eventID).Scan(&next)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE account_sync_events SET (last_error,last_http_status,last_error_body,refused_at,updated_at)=
+ (SELECT e.last_error,e.last_http_status,e.last_error_body,COALESCE(account_sync_events.refused_at,e.refused_at),e.updated_at FROM account_sync_events e WHERE e.id=?) WHERE id=?`, eventID, next); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, eventID)
+		return err
+	}
+	return nil
+}
+
+// dropRepeatTx deletes the repeat that ResyncSystem queued behind the event, if there is one.
+func dropRepeatTx(tx *sql.Tx, eventID string) error {
+	_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, repeatID(eventID))
+	return err
 }
 
 type SyncDeliveryAttempt struct {
@@ -267,7 +312,18 @@ func (s *Store) ResumeSyncDelivery(systemID, token string, allowCreateRetry bool
 	return tx.Commit()
 }
 
+// releaseAttemptEventTx sends the attempt's event again. A reset gets a new version for it, so
+// it is its own repeat; a deletion keeps its version, and its repeat still waits behind it.
 func releaseAttemptEventTx(tx *sql.Tx, eventID string) error {
+	var reset bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE id=? AND event_type='user.mfa_reset')`, eventID).Scan(&reset); err != nil {
+		return err
+	}
+	if reset {
+		if err := dropRepeatTx(tx, eventID); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',delivery_revision=CASE WHEN event_type='user.mfa_reset' THEN 0 ELSE delivery_revision END,updated_at=? WHERE id=?`, time.Now().UTC(), eventID)
 	return err
 }
@@ -441,8 +497,11 @@ func (s *Store) SyncBacklog(systemID string) (SyncBacklog, error) {
 // making an exhausted create/update appear obsolete. Persist once so retries/restarts
 // sign the same version. Explicit operator recovery re-prepares a reset after remote
 // quiescence, allowing current authority even if the uncertain version already landed.
-// Old queued resets get versions above pre-upgrade state.
-func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent) error {
+// Old queued resets get versions above pre-upgrade state. A version is at least now in
+// milliseconds (the database's clock), so a counter that starts again (a new pairing) or
+// goes back (a restore) still continues above what the receiver has seen; a clock that
+// goes back only adds one.
+func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) error {
 	if ev.DeliveryRevision != 0 || !strings.HasPrefix(ev.EventType, "user.") {
 		return nil
 	}
@@ -480,12 +539,12 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 		}
 		ev.PayloadJSON = string(payload)
 	}
-	// Some historical/manual outbox rows have no desired-state record. Their event
-	// revision still supplies the floor, without inventing active/provisioned state.
+	// Some historical/manual outbox rows have no desired-state record. Keep their version
+	// without inventing active/provisioned state.
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision) SELECT org_id,system_id,user_id,'user',FALSE,0 FROM account_sync_events WHERE id=?`, ev.ID); err != nil {
 		return err
 	}
-	if err := tx.QueryRow(`UPDATE sync_resource_state SET delivery_revision=CASE WHEN delivery_revision>=revision AND delivery_revision+1>=? THEN delivery_revision+1 WHEN revision+1>=? THEN revision+1 ELSE ? END WHERE system_id=? AND resource_id=? RETURNING delivery_revision`, ev.Revision, ev.Revision, ev.Revision, ev.SystemID, ev.UserID).Scan(&ev.DeliveryRevision); err != nil {
+	if err := tx.QueryRow(`UPDATE sync_resource_state SET delivery_revision=CASE WHEN delivery_revision>=? THEN delivery_revision+1 ELSE ? END WHERE system_id=? AND resource_id=? RETURNING delivery_revision`, now.UnixMilli(), now.UnixMilli(), ev.SystemID, ev.UserID).Scan(&ev.DeliveryRevision); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`UPDATE account_sync_events SET delivery_revision=?,payload_json=? WHERE id=?`, ev.DeliveryRevision, ev.PayloadJSON, ev.ID)

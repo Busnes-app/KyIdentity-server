@@ -31,6 +31,25 @@ or active provisioning before activation. Guided signup activates only after all
 requirements complete. App modes, app roles and other members' assignments are unchanged.
 Later entitlement changes do not automatically assign existing members.
 
+**Apps for a new member (hosted customer organisations).** A new member gets an ordinary
+direct assignment for every app the organisation has enabled at that moment, in the
+transaction that creates the account, whether the account holder adds them in the billing
+portal or staff add them under Users. The assignments open nothing until the member
+activates. The billing portal's own client (`KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`) is left
+out: billing belongs to the account holder. While that setting is empty or names no
+registered client, the server cannot tell the portal from the other apps, so new members get
+no apps at all: the server logs a warning at start, *Create user* says so, and staff assign
+apps by hand. *Create user* lists the apps, all ticked; untick
+one to withhold it. To take an app away later, use App connections › Manage access › Remove
+direct assignment. Nothing but creation adds these assignments, so a removed one stays
+removed: activation, disabling and enabling, adding the same member again, and turning the
+app off and on for the organisation do not bring it back. An app enabled for the
+organisation later goes to members added from then on; existing members keep what they have,
+and staff assign it to them or to a group. The audit rows are
+`platform.member_apps_assigned` and `admin.user_apps_assigned` (opaque IDs only). Members
+owned by a SCIM or HR source get none: assign the apps to the groups that source manages.
+Staff accounts, administrators and self-hosted installs are unchanged.
+
 To repair a holder created before this behavior, run inside the hosted container with
 its normal server environment (including database and mounted keys):
 
@@ -120,6 +139,16 @@ mails a 30-minute reset link when it can. Redeeming a reset link signs the accou
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
 
+**Signing out everywhere.** Settings → "Sign out other sessions" signs out every other browser
+and closes the sessions your apps opened from any earlier sign-in, also when that browser
+session has already expired. A password change or reset and an administrator's Revoke sessions
+do the same. All three also disconnect the computers and phones linked to KyDrive: syncing
+stops and each shows that it must be linked again. Files already on a computer stay there.
+Tokens made before that moment end too: for AI agents in KyPost, bots in KyMessages and
+services in KyDrive. Each needs a new one. Signing out of one browser ends only that sign-in:
+no device is disconnected and no token ends. This needs the app versions named in
+[Update order](UPGRADES-AND-RECOVERY.md#sign-out-everywhere).
+
 **Lockout.** Ten failures, with no 15-minute gap between them, lock an account for 15
 minutes. Wrong passwords (at sign-in and step-up) count per client address (an IPv6 /64),
 so a stranger's guesses lock out only the stranger's address, never the owner signing in
@@ -193,7 +222,8 @@ sign-in email, which still receives activation and reset mail. It must be on a s
 domain and unique across the platform, including against every other account's sign-in
 email. It is set once when the member is added; afterwards only staff change it, under
 Users › ⋯ › *Mailbox address*, with step-up, audited as `admin.user_mailbox_address_changed`
-(old and new domains only). It cannot be cleared. A single-tenant install never shows or
+(old and new domains only). It cannot be cleared. An address a member leaves, by deletion or
+by a change, is not given out again; the page says it is in use. A single-tenant install never shows or
 stores one. Contract: `docs/SUITE-DIRECTORY.md`, "Mailbox address". *Default theme* picks the theme every app applies
 until a user picks their own; the user's choice always wins. It is display only, so no
 step-up is asked; it is audited as `admin.suite_default_theme_changed` and public at

@@ -114,6 +114,14 @@ describe('parseUser', () => {
     expect(parseUserDirectory({ users: [], mailboxDomains: [] }).mailboxDomains).toEqual([]);
     expect(parseUserDirectory({ users: [], mailboxDomains: null }).mailboxDomains).toEqual([]);
   });
+
+  it('reads the apps for a new member only when a hosted customer org sends them', () => {
+    expect(parseUserDirectory({ users: [user] }).memberApps).toBeUndefined();
+    expect(parseUserDirectory({ users: [], memberApps: [{ id: 'd', name: 'Drive', everyone: false }] }).memberApps).toEqual([{ id: 'd', name: 'Drive', everyone: false }]);
+    expect(() => parseUserDirectory({ users: [], memberApps: [{ name: 'Drive' }] })).toThrow(/id/);
+    expect(parseUserDirectory({ users: [] }).memberAppsUnavailable).toBe(false);
+    expect(parseUserDirectory({ users: [], memberApps: [], memberAppsUnavailable: true }).memberAppsUnavailable).toBe(true);
+  });
 });
 
 describe('parseOAuthClients', () => {
@@ -575,6 +583,8 @@ describe('parseSessionInventory logouts', () => {
     const inv = parseSessionInventory({ sessions: [], apps: [], logouts: [logout] });
     expect(inv.logouts[0]?.status).toBe('queued');
     expect(inv.logouts[0]?.attempts).toBe(2);
+    expect(inv.logouts[0]?.waiting).toBe(false);
+    expect(parseSessionInventory({ logouts: [{ ...logout, waiting: true }] }).logouts[0]?.waiting).toBe(true);
   });
 
   it('defaults to no deliveries for an older server', () => {

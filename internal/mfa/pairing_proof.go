@@ -70,15 +70,20 @@ func (e *Engine) matchPairingProof(userID string, p *PairingProof) (*store.Devic
 		return nil, err
 	}
 	for _, t := range tokens {
-		key, err := crypto.Open(e.encryptionKey, store.SealPairingProof, t.ID, t.ProofKey)
-		if err != nil || len(key) != sha256.Size {
-			continue
-		}
-		if p.matches(key, e.issuerOrigin) {
+		if e.proofMatches(p, t) {
 			return t, nil
 		}
 	}
 	return nil, nil
+}
+
+// proofMatches reports whether the proof was made with t's code.
+func (e *Engine) proofMatches(p *PairingProof, t *store.DevicePairingToken) bool {
+	if e.issuerOrigin == "" || t.ProofKey == "" {
+		return false
+	}
+	key, err := crypto.Open(e.encryptionKey, store.SealPairingProof, t.ID, t.ProofKey)
+	return err == nil && len(key) == sha256.Size && p.matches(key, e.issuerOrigin)
 }
 
 // attestCred is the credential string attestation binds to: the token itself for a legacy

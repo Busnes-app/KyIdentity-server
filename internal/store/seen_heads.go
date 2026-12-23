@@ -650,9 +650,9 @@ func (o *OrgStore) SeenHeadsRotate(c SeenCaller, newKey []byte, verify, newVerif
 //     signed before applies;
 //   - deletes every device pin and counter, whoever made them, and compacts every log,
 //     keeping its row, so the next append starts the next log index;
-//   - revokes every KyDrive access and refresh token of the account, deletes its pending
-//     KyDrive codes and denies approved device codes, and queues KyDrive back-channel
-//     logout, so a stolen token dies with the reset. The owner signs in to KyDrive again.
+//   - ends everything KyDrive holds for the account (endUserClientTx), so a stolen token
+//     dies with the reset. The browser session that is resetting stays, and the owner signs
+//     in to KyDrive again, with a new sid.
 //
 // keep is the record reset the owner's KyDrive browser signed (the account-cap recovery, through
 // the reset page): newKey must then be the key already pinned, so a reset handed over by a link
@@ -694,7 +694,7 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKe
 		if _, err := tx.Exec(`DELETE FROM seen_head_devices WHERE user_id=?`, p.UserID); err != nil {
 			return err
 		}
-		if err := revokeSeenHeadsClientTx(tx, p.UserID, now); err != nil {
+		if err := endUserClientTx(tx, p.UserID, seenHeadsClient, logoutAppReset, now); err != nil {
 			return err
 		}
 		// Every log is compacted and its row kept (backup-stream spec §7.3, as a discard): no
@@ -706,25 +706,6 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKe
 		_, err = tx.Exec(`UPDATE seen_head_logs SET compacted=TRUE,stored_bytes=0 WHERE user_id=?`, p.UserID)
 		return err
 	})
-}
-
-// revokeSeenHeadsClientTx ends the account's KyDrive grants, as RevokeUserClientAccess
-// does for one app, but leaves the KyIdentity browser session that is resetting.
-func revokeSeenHeadsClientTx(tx *sql.Tx, user string, now time.Time) error {
-	if err := enqueueLogoutTx(tx, now, `cs.user_id=? AND cs.client_id=?`, user, seenHeadsClient); err != nil {
-		return err
-	}
-	if err := dropLogoutReasonTx(tx, now, `user_id=? AND client_id=?`, user, seenHeadsClient); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, user, seenHeadsClient); err != nil {
-		return err
-	}
-	if err := denyApprovedDeviceCodesTx(tx, user, seenHeadsClient); err != nil {
-		return err
-	}
-	_, err := tx.Exec(`DELETE FROM authorization_codes WHERE user_id=? AND client_id=?`, user, seenHeadsClient)
-	return err
 }
 
 // seenHeadsResetGrantAge is api.StepUpTTL: a reset grant is at most this old.

@@ -246,10 +246,11 @@ func TestDevicePairingAndRegistration(t *testing.T) {
 		t.Fatalf("expected 1 device in store, got %d", len(devices))
 	}
 
-	// 4. Token replay must fail
+	// 4. The spent PIN pairs no other phone
+	regReq.DeviceIdentifier = "another-phone"
 	_, err = engine.RegisterNativeDevice(regReq, nil)
 	if err == nil {
-		t.Fatal("expected device pairing PIN replay to fail")
+		t.Fatal("a spent PIN paired another phone")
 	}
 }
 
@@ -704,19 +705,20 @@ func (a *interleavingAttestor) Verify([][]byte, attest.Expectation) attest.Resul
 func TestRegisterNativeDeviceGradeStaysWithItsKey(t *testing.T) {
 	engine, dbStore, user, cleanup := setupTestMFAEngine(t)
 	defer cleanup()
-	first, _, _, _ := engine.GenerateDevicePairingToken(user.ID, true, nil)
-	second, _, _, _ := engine.GenerateDevicePairingToken(user.ID, true, nil)
+	// The registration under way has the later code: with the earlier one it would be refused.
+	earlier, _, _, _ := engine.GenerateDevicePairingToken(user.ID, true, nil)
+	later, _, _, _ := engine.GenerateDevicePairingToken(user.ID, true, nil)
 	_, pub1 := signingKey(t)
 	_, pub2 := signingKey(t)
 	engine.SetAttestor(&interleavingAttestor{
 		result: attest.Result{Level: "strongbox", BootState: "locked-verified", Serials: []string{"1"}},
 		during: func() {
-			if _, err := engine.RegisterNativeDevice(&NativeDeviceRegisterRequest{PairingToken: second, DeviceName: "p", DeviceIdentifier: "i", PublicKey: pub2, PushToken: "fcm"}, nil); err != nil {
+			if _, err := engine.RegisterNativeDevice(&NativeDeviceRegisterRequest{PairingToken: earlier, DeviceName: "p", DeviceIdentifier: "i", PublicKey: pub2, PushToken: "fcm"}, nil); err != nil {
 				t.Fatal(err)
 			}
 		},
 	})
-	dev, err := engine.RegisterNativeDevice(&NativeDeviceRegisterRequest{PairingToken: first, DeviceName: "p", DeviceIdentifier: "i", PublicKey: pub1, PushToken: "fcm", Attestation: []string{base64.StdEncoding.EncodeToString([]byte("cert"))}}, nil)
+	dev, err := engine.RegisterNativeDevice(&NativeDeviceRegisterRequest{PairingToken: later, DeviceName: "p", DeviceIdentifier: "i", PublicKey: pub1, PushToken: "fcm", Attestation: []string{base64.StdEncoding.EncodeToString([]byte("cert"))}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

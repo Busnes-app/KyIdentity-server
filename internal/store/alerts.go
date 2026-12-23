@@ -563,8 +563,8 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
  OR EXISTS(SELECT 1 FROM recovery_outbox WHERE (queued_at>0 AND queued_at<=unixepoch()-300 AND expires_at>unixepoch()) OR (notice AND expires_at<=unixepoch() AND expires_at>unixepoch()-604800))`
 	// No outage and none open: nothing to write. The transaction below decides.
 	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved')
- OR EXISTS(SELECT 1 FROM logout_deliveries d WHERE `+logoutOutageSQL+`)
- OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, now.Add(-logoutOutageAfter), SyncAttemptBudget, now); err != nil || !work {
+ OR EXISTS(SELECT 1 FROM logout_deliveries WHERE `+logoutOutageSQL+`)
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, now.Add(-logoutBusyLimit), now.Add(-logoutOutageAfter), SyncAttemptBudget, now); err != nil || !work {
 		return err
 	}
 	tx, err := s.db.BeginTx(alertScope, nil)
@@ -593,7 +593,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT DISTINCT c.id, c.client_name FROM logout_deliveries d JOIN oauth_clients c ON c.id=d.client_id WHERE `+logoutOutageSQL, now.Add(-logoutOutageAfter))
+	rows, err = tx.Query(`SELECT id, client_name FROM oauth_clients WHERE id IN (SELECT client_id FROM logout_deliveries WHERE `+logoutOutageSQL+`)`, now.Add(-logoutBusyLimit), now.Add(-logoutOutageAfter))
 	if err != nil {
 		return err
 	}

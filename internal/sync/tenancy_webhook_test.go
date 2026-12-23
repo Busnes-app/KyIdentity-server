@@ -20,6 +20,24 @@ var updateGolden = flag.Bool("update-golden", false, "rewrite testdata/tenancy-g
 // Timestamps a delivery stamps when it is queued or sent.
 var webhookVolatile = regexp.MustCompile(`"(created|lastModified|timestamp)":"[^"]*"`)
 
+// A delivery's version, which is the time in milliseconds: 13 digits.
+var webhookVersion = regexp.MustCompile(`"version":"W/\\"(\d{13})\\""`)
+
+// goldenBody replaces what differs from one run to the next.
+func goldenBody(raw []byte) string {
+	return webhookVersion.ReplaceAllString(webhookVolatile.ReplaceAllString(string(raw), `"$1":"*"`), `"version":"W/\"*\""`)
+}
+
+// webhookVersionOf is the version a signed body carries.
+func webhookVersionOf(t *testing.T, raw []byte) string {
+	t.Helper()
+	m := webhookVersion.FindSubmatch(raw)
+	if m == nil {
+		t.Fatalf("no version in milliseconds: %s", raw)
+	}
+	return string(m[1])
+}
+
 // webhookBodies delivers a create and then a removal of one user of org to a signed suite
 // webhook, and returns each verified body with its event type.
 func webhookBodies(t *testing.T, e *Engine, s *store.Store, org *store.OrgStore) []string {
@@ -36,7 +54,7 @@ func webhookBodies(t *testing.T, e *Engine, s *store.Store, org *store.OrgStore)
 			w.WriteHeader(401)
 			return
 		}
-		bodies = append(bodies, r.Header.Get(syncauth.HeaderEventType)+" "+webhookVolatile.ReplaceAllString(string(raw), `"$1":"*"`))
+		bodies = append(bodies, r.Header.Get(syncauth.HeaderEventType)+" "+goldenBody(raw))
 	}))
 	defer srv.Close()
 	e.httpClient = srv.Client()
@@ -135,7 +153,7 @@ func mailboxBodies(t *testing.T, e *Engine, s *store.Store) []string {
 			w.WriteHeader(401)
 			return
 		}
-		bodies = append(bodies, r.Header.Get(syncauth.HeaderEventType)+" "+webhookVolatile.ReplaceAllString(string(raw), `"$1":"*"`))
+		bodies = append(bodies, r.Header.Get(syncauth.HeaderEventType)+" "+goldenBody(raw))
 	}))
 	defer srv.Close()
 	e.httpClient = srv.Client()

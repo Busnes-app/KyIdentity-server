@@ -62,9 +62,9 @@ Access was removed here but the far end still has the account.
 1. Read the alert. A connector whose deliveries are failing, given up, a removal still
    retrying after five attempts, or blocked past recovery raises one, and the alert names
    the connector rather than the account. During a transient failure (408, 423, 425, 429,
-   bare 401/403, unlisted 4xx, 5xx, or a transport error) a removal keeps retrying at
-   most 30 minutes apart, honouring `Retry-After`, so once the far end is back it arrives
-   without a step from you, unless it is queued behind an uncertain attempt (step 4).
+   bare 401/403, a suite app's bare 404, unlisted 4xx, 5xx, or a transport error) a removal keeps
+   retrying at most 30 minutes apart, honouring `Retry-After`, so once the far end is back it
+   arrives without a step from you, unless it is queued behind an uncertain attempt (step 4).
 2. `GET /api/admin/systems/{id}/provisioning` shows what this connector still believes.
    `GET /api/admin/systems/{id}/deliveries` shows the attempts whose outcome is unknown;
    `GET /api/admin/systems/{id}/deliveries/failing` shows given-up work, refused work and
@@ -72,7 +72,7 @@ Access was removed here but the far end still has the account.
    first 200 printable characters of a signed webhook's error body (`errorBody`; SCIM
    bodies are never stored, a bearer-token target may echo its token) and `refusedAt`.
    A connector shows `failing` while it holds stuck work: an undelivered event the receiver
-   permanently refused (explicit permanent statuses 400, 404, 409, 410, 422, or 401/403 with
+   permanently refused (explicit permanent statuses 400, 404 from a SCIM target, 409, 410, 422, or 401/403 with
    a permanent machine-readable code such as `revoked_token`, unless a transient error code
    overrides it; a 409 is never read as delivery), a removal undelivered for an hour, or an attempt
    held past its recovery time. A later, unrelated delivery no longer sets it `active`;
@@ -154,8 +154,10 @@ deliberately: `POST /api/admin/systems/{id}/provisioning/resume`, administrators
 step-up, recorded as `admin.provisioning_resumed`. That is you accepting the capsule's
 view of that connector. The capsule's outbox still does not deliver: those rows are
 marked so the worker cannot re-pend them, and what reaches the connector is what this
-directory wants now. The exception is deletions and MFA resets, which carry no desired
-state and retry, and only ever remove access. A connector that was disabled when the
+directory wants now. The exception is removals and MFA resets, which retry and only ever
+remove access. Run **Resync** on the connector afterwards: it sends every account's state
+again, with versions above any the app has seen, so the app also takes back what changed
+there after the snapshot. A connector that was disabled when the
 snapshot was taken is held as well, so re-enabling it later does not quietly deliver
 work queued before it was disabled.
 
@@ -170,6 +172,19 @@ Invitations and reset links sent before the snapshot are dead: reissue them.
 
 ## Upgrading to schema version 62 with several replicas
 
+**Stop every replica on an older release, then start the first one on this release** (on
+Kubernetes, scale to zero or use the `Recreate` strategy once). It costs a short outage, and
+[Sign out everywhere](UPGRADES-AND-RECOVERY.md#sign-out-everywhere) needs it too. Update every
+connected app to a release that knows `ky_reason` first. A single server only needs that, and
+nobody needs the rest of this section.
+
+Startup does not always stop an older replica from coming back: a build that has schema version
+63 but not 62 (63 came out first) still starts on the new schema. So check that none is left.
+The same goes for a rollback: stop every replica on this release first, and run *Resync
+directory* for each connector afterwards.
+
+### If you roll the replicas anyway
+
 From version 62 on, a logout and an account update say when only the organisation is the cause
 (`ky_reason`; [INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout). Two things go wrong if
 an organisation is suspended or an app is turned off while old and new replicas run together,
@@ -179,10 +194,6 @@ and nothing repairs them later:
   a phone app erases its copy of the person's data.
 - An old replica that ends one person's sign-ins doesn't take the reason from that person's
   logout. The app may then keep a login it should end.
-
-A single server never has both releases running. Neither has an upgrade that stops every old
-replica before it starts the first new one, at the price of a short outage. Those need only
-step 1.
 
 Before:
 
@@ -200,17 +211,121 @@ After:
    rule in step 2 ends.
 6. Resync every suite connector: an app may have refused the repeat of an update whose first
    answer was lost.
-7. Search the audit log between the two times for `platform.suspended`,
-   `platform.deletion_scheduled`, `platform.hosted_expired`, `platform.org_updated` with an app
-   set to `false` in `apps`, `admin.staff_org_app_changed`, `admin.oauth_client_updated` with
-   `enabledChanged`, and `account.erased` with `"scope": "org"`. The last one is an account
-   holder's own *Delete everything*, which nobody can hold back.
-   - **None:** done.
-   - **Any:** the people concerned may have to sign in again, and their phones may have erased
-     their copy. Then look in the same period for `admin.sessions_revoked`,
-     `admin.session_revoked`, `admin.app_access_revoked` and `admin.user_mfa_reset`, and use
-     *Revoke sessions* on the Users page again for each person of those organisations or apps.
-     Doing it twice does no harm.
+7. Search the audit log between the two times for anything that turned an organisation or an
+   app off:
+   - an organisation: `platform.suspended`, `platform.deletion_scheduled`,
+     `platform.hosted_expired`, and `account.erased` with `"scope": "org"`. The last one is an
+     account holder's own *Delete everything*, which nobody can hold back.
+   - an app: `platform.org_updated` with the app set to `false` in `apps`,
+     `admin.staff_org_app_changed`, `admin.app_access_changed`, and
+     `admin.oauth_client_updated` with `enabledChanged`.
+
+   **None:** done.
+
+   **Any:** the people concerned may have to sign in again, and their phones may have erased
+   their copy. Go on with step 8.
+8. Search the same period for what ended the logins of one of those people:
+   - signed out: `auth.logout`, `user.session_revoked`, `user.other_sessions_revoked`,
+     `user.password_changed`, `auth.password_reset`, `admin.session_revoked`,
+     `admin.sessions_revoked`, `admin.user_mfa_reset`, `admin.session_limits_configured`,
+     `keyring.wrapper_revoked`, `keyring.seen_heads_key_reset`, `device_grant.replayed`,
+     `admin.workstation_app_updated`
+   - the account or its rights: `admin.user_updated`, `admin.user_deleted`,
+     `admin.delegations_updated`, `account.ended`, `account.erased`, `scim.user_updated`,
+     `scim.user_deactivated`, `admin.scim_connector_deleted`, `hr.employee_imported`,
+     `platform.member_*`, `platform.org_updated` with a new account holder,
+     `platform.org_deleted`, `platform.org_terminated`
+   - the app, or a role in it: `admin.app_access_revoked`, `admin.app_access_changed` to
+     assigned people only, `admin.app_assignment_removed`, `app.assignment_expired`,
+     `admin.app_role_*`, `admin.group_member_added`, `admin.group_member_removed`,
+     `admin.group_deleted`, `group.membership_expired`, `scim.group_updated`,
+     `scim.group_deleted`
+
+   For each person found, use *Revoke sessions* on the Users page again. Doing it twice does no
+   harm. Somebody who is still disabled, deleted or without the app needs nothing: the new
+   release corrects their logout by itself. An app that was deleted (`admin.oauth_client_deleted`)
+   can't be told any more.
+
+## Keeping directory updates in order
+
+Every directory update to a suite app carries a version, and the app acts only on a higher
+one than it has seen. The version is the time in milliseconds on the database's clock, or the
+last one plus one if that is higher. Five things are yours to get right:
+
+- **Pairing an app again:** delete the old connector first, then pair. While both exist, both
+  send the app updates, and an old connector still sends what changes in its own scope.
+- **A clock that is far ahead:** check the database server's clock before you pair an app
+  again or restore. Versions given out under a clock that was ahead stay with the app. After a
+  new pairing or a restore, updates are too low for it until real time has caught up. Run
+  **Resync** on the connector then. Without a new pairing or a restore nothing is lost:
+  versions go on from the last one.
+- **A database put back without KyIdentity's own restore**, such as a PostgreSQL snapshot or
+  a copied SQLite file: updates still queued in it keep the version they had. Run **Resync**
+  on every connector, one at a time; it sends everybody's state again as new updates. Such a
+  copy also brings back its old sessions, so prefer the restore in [RESTORE.md](RESTORE.md).
+- **Upgrading from a release that numbered updates from 1:** stop every old server before the
+  first new one starts. The older release can give an update a version lower than the app
+  already has. If both ever ran at once, stop the old ones, then run **Resync** on every
+  connector, one at a time. It sends every account's state again, and every deletion and MFA
+  reset that is still undelivered. It cannot repeat an MFA reset the app has already answered:
+  do the resets made in that time again.
+- **Rolling back to such a release:** stop every new server first. The backup from before the
+  upgrade holds the old, low versions, and the older release counts on from them, so the apps
+  would ignore what it sends. Raise them above everything an app may have seen:
+
+  1. In the database you are leaving, note the highest version it gave out. If that database
+     is lost, use 0:
+
+     ```sql
+     SELECT MAX(delivery_revision) FROM sync_resource_state;
+     ```
+
+  2. Put the backup back. Before the first start, run this on it, with your number in place of
+     the 0:
+
+     ```sql
+     -- PostgreSQL
+     UPDATE sync_resource_state SET delivery_revision = 3600000 + GREATEST(0,
+       (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint,
+       (SELECT MAX(delivery_revision) FROM sync_resource_state));
+     -- SQLite
+     UPDATE sync_resource_state SET delivery_revision = 3600000 + MAX(0,
+       CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER),
+       (SELECT MAX(delivery_revision) FROM sync_resource_state));
+     -- both
+     UPDATE account_sync_events SET delivery_revision = 0 WHERE status IN ('pending','failed');
+     ```
+
+  3. Start the older release and run **Resync** on every connector, one at a time.
+
+  The 3600000 is one hour in milliseconds. It covers versions that the database you are
+  leaving no longer shows, those of a deleted connector for example, given out while its clock
+  was up to an hour ahead.
+
+  The older release starts from 1 for what the backup does not know: a person who was given an
+  app after it was made, or an app that you pair again. The app ignores that. Once the person
+  has the app again, or the app is paired, run the first `UPDATE` and **Resync** once more.
+  Each run adds another hour. After you upgrade again, do not pair an app again until the
+  clock has passed that point: a new connector starts from the clock and would be too low.
+
+## Mailbox addresses that stay unavailable
+
+Hosted platform only. An address an account leaves is never given to anyone else, here or in
+KyPost, and there is no switch for it: test and review accounts that are deleted and made
+again need a new address each time, or should be kept and reset instead.
+
+- **Aliases and extra mailboxes** that staff add in KyPost are not known here. Reserve the name
+  in KyIdentity when you add one, so that nobody can sign up with it.
+- **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
+  KyPost still refuses them.
+- **During an upgrade,** stop every older replica first. One that still runs deletes accounts
+  without recording their addresses.
+- **After a restore,** entries made since the capsule are gone. KyPost still refuses those
+  addresses, so nobody receives another person's mail, but a new account could be given one
+  and get no mailbox. Reapplying the deletions, as a restore asks for anyway, records them again.
+- **"retired mailbox addresses: the encryption key is missing or is not the one…"** in the log
+  means `encryption.key` was replaced. New hosted accounts and deletions are refused until the
+  original key is back. Do not delete the entries or the `retired_mailbox_address_key` setting.
 
 ## Downstream product compatibility notes
 

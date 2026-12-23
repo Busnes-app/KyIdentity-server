@@ -301,7 +301,7 @@ func TestPostgresMemberWritesShareSeatAndEmailGuards(t *testing.T) {
 	add := func(h *Store, org OrgID, key, email string) error {
 		p := h.Platform()
 		_, _, err := p.PlatformMemberWrite(context.Background(), org.id, token, key, key, func(tx *sql.Tx, now time.Time) (int, any, error) {
-			status, res, _, _, err := p.AddMember(tx, now, PlatformCaller{}, org.id, email, "Member", "")
+			status, res, _, _, err := p.AddMember(tx, now, PlatformCaller{}, org.id, email, "Member", "", "")
 			return status, res, err
 		})
 		return err

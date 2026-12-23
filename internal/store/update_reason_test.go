@@ -141,7 +141,7 @@ func TestUpdateReasonChanges(t *testing.T) {
 		{"app on", func() { f.setApps(map[string]bool{"app": true}) }, []string{activeAgain}, nil},
 	} {
 		step.do()
-		f.ok(f.s.ReconcileProvisioning()) // an organisation's app switch is picked up by the worker
+		f.ok(f.s.ReconcileProvisioning())
 		f.wantSent(step.name, step.app, step.other)
 		if v := version(); v <= last {
 			t.Fatalf("%s: version %d after %d", step.name, v, last)

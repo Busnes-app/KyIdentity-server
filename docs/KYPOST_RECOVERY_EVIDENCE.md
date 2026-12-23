@@ -63,12 +63,13 @@ ID, with `id`, `revision`, and `profile`:
 - Deleted, disabled, expired, unknown or unassigned subjects produce only
   `{"id":"…","externalId":"…","active":false,"roles":[]}`. Their identity,
   address, global role and other app roles are not disclosed.
-- `revision` is the existing user resource ledger revision for this connection,
-  including retained acknowledged offboarding/deletion. An absent ledger is
-  explicitly `null`; it is not revision zero or proof that no older event exists.
-  This is an observed ledger revision, not a newly allocated recovery fence or proof
-  that the profile was queued at that revision. Live expiry can change access
-  without advancing the ledger. Completeness covers the requested set only.
+- `revision` is the version of the last user update numbered for this connection
+  (`meta.version`), including retained acknowledged offboarding/deletion; for a
+  subject with no numbered update yet, it is the ledger's desired-state revision.
+  An absent ledger is explicitly `null`; it is not revision zero or proof that no
+  older event exists. This is an observed version, not a newly allocated recovery
+  fence or proof that the profile was queued at that version. Live expiry can change
+  access without advancing it. Completeness covers the requested set only.
 
 System state, encrypted credential, app linkage, database access/role state and
 ledger revisions are read in one immediate SQLite transaction. Local signing
