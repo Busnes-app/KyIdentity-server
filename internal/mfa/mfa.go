@@ -300,7 +300,8 @@ type NativeDeviceRegisterRequest struct {
 }
 
 // RegisterNativeDevice registers a device presented with a valid 90s pairing token, or a
-// PIN scoped to the user who generated it.
+// PIN scoped to the user who generated it. Repeating the request that spent the code returns
+// the device it enrolled and leaves audit uncalled (pairedAgain).
 //
 // A device must present a usable P-256 public key. Pairing one without a key enrols push
 // MFA that no response can ever satisfy, which locks the user out of every later login.
@@ -338,7 +339,7 @@ func (e *Engine) RegisterNativeDevice(req *NativeDeviceRegisterRequest, audit fu
 	case req.PairingToken != "":
 		validToken, err = e.store.GetValidDevicePairingToken(crypto.HashSHA256(req.PairingToken))
 	case req.PINCode != "" && req.UserID != "":
-		validToken, err = e.store.MatchDevicePairingPIN(req.UserID, crypto.HashSHA256(req.PINCode))
+		validToken, err = e.store.MatchDevicePairingPIN(req.UserID, crypto.HashSHA256(req.PINCode), req.PublicKey, req.DeviceIdentifier)
 	case req.PINCode != "":
 		return nil, store.InputError("a userId is required when pairing with a PIN")
 	default:
@@ -349,7 +350,7 @@ func (e *Engine) RegisterNativeDevice(req *NativeDeviceRegisterRequest, audit fu
 		return nil, err
 	}
 	if validToken == nil {
-		return nil, store.InputError("invalid or expired pairing token")
+		return e.pairedAgain(req)
 	}
 
 	name := req.DeviceName
@@ -383,9 +384,53 @@ func (e *Engine) RegisterNativeDevice(req *NativeDeviceRegisterRequest, audit fu
 		return nil, err
 	}
 	if !enrolled {
-		return nil, store.InputError("pairing token has already been redeemed or expired")
+		// Another request spent the code meanwhile; it may have been this same one.
+		return e.pairedAgain(req)
 	}
 	return device, nil
+}
+
+// pairedAgain answers a repeated registration whose first answer was lost: the same code,
+// still within its lifetime, with the whole public key and identifier of the device it
+// enrolled. It changes nothing and calls no audit. Anything else is refused in the words an
+// unknown code gets, so the refusal never says that a code was right.
+func (e *Engine) pairedAgain(req *NativeDeviceRegisterRequest) (*store.NativeDevice, error) {
+	tokenHash := ""
+	if req.PairingToken != "" {
+		tokenHash = crypto.HashSHA256(req.PairingToken)
+	}
+	spent, err := e.store.PairedAgain(req.UserID, tokenHash, req.PublicKey, req.DeviceIdentifier)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range spent {
+		switch {
+		case req.Proof != nil:
+			if !e.proofMatches(req.Proof, t) {
+				continue
+			}
+		case req.PairingToken != "":
+			if t.TokenHash != tokenHash {
+				continue
+			}
+		case t.PINHash != crypto.HashSHA256(req.PINCode):
+			continue
+		}
+		dev, err := e.store.GetNativeDevice(t.DeviceID)
+		if err != nil {
+			return nil, err
+		}
+		if dev == nil || dev.PublicKey != req.PublicKey {
+			break // removed or paired anew since the lookup
+		}
+		// The first answer held the caller's own push address and the enrolment time.
+		if dev.PushToken != strings.TrimSpace(req.PushToken) {
+			dev.PushToken = ""
+		}
+		dev.LastSeenAt = t.UsedAt
+		return dev, nil
+	}
+	return nil, store.InputError("invalid or expired pairing token")
 }
 
 // gradeAttestation grades the request's attestation onto device: App Attest for iOS, the

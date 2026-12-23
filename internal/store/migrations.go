@@ -84,6 +84,7 @@ var migrations = []migration{
 	{version: 57, name: "org_office_networks", up: migrateOfficeNetworks, pgUp: migrateOfficeNetworksPostgres},
 	{version: 58, name: "live_token_pairs_index", up: migrateLiveTokenPairs, pgUp: migrateLiveTokenPairsPostgres},
 	{version: 59, name: "authority_version", up: migrateAuthorityVersion, pgUp: migrateAuthorityVersionPostgres},
+	{version: 60, name: "pairing_device", up: migratePairingDevice, pgUp: migratePairingDevicePostgres},
 }
 
 // liveTokenPairsIndex lets the periodic expiry repair read the (user, app) pairs of live
@@ -651,6 +652,22 @@ func migratePairingProofKey(tx *sql.Tx) error {
 
 func migratePairingProofKeyPostgres(tx *sql.Tx) error {
 	_, err := tx.Exec(`ALTER TABLE device_pairing_tokens ADD COLUMN IF NOT EXISTS proof_key TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+// migratePairingDevice adds the device a spent pairing code enrolled; codes spent before it,
+// or by an older replica, have none and are never answered again.
+func migratePairingDevice(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('device_pairing_tokens') WHERE name = 'device_id'`).Scan(&n); err != nil || n == 1 {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE device_pairing_tokens ADD COLUMN device_id TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+func migratePairingDevicePostgres(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE device_pairing_tokens ADD COLUMN IF NOT EXISTS device_id TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 

@@ -1887,8 +1887,10 @@ const PairingPINBudget = 5
 // MatchDevicePairingPIN resolves a PIN within a single user's live pairing tokens. A global
 // lookup would let any live PIN in the deployment match. Every miss counts against all of
 // the user's live tokens, and the miss that spends PairingPINBudget expires them. Lookup and
-// count share one immediate transaction, so concurrent guesses cannot overspend.
-func (s *Store) MatchDevicePairingPIN(userID, pinHash string) (*DevicePairingToken, error) {
+// count share one immediate transaction, so concurrent guesses cannot overspend. A PIN that
+// already paired exactly this key and identifier (PairedAgain) is no guess: it returns nil
+// uncounted. Any other spent PIN is a miss like an unknown one.
+func (s *Store) MatchDevicePairingPIN(userID, pinHash, publicKey, deviceIdentifier string) (*DevicePairingToken, error) {
 	tx, err := s.beginUserWrite(userID)
 	if err != nil {
 		return nil, err
@@ -1902,6 +1904,11 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash string) (*DevicePairingTok
 		userID, pinHash, now))
 	if err != nil || t != nil {
 		return t, err
+	}
+	var again bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 `+pairedAgainSQL+` AND t.user_id = ? AND t.pin_hash = ? AND t.pin_hash != '')`,
+		now, publicKey, deviceIdentifier, userID, pinHash).Scan(&again); err != nil || again {
+		return nil, err
 	}
 
 	rows, err := tx.Query(`UPDATE device_pairing_tokens SET pin_failures = pin_failures + 1
@@ -1928,6 +1935,37 @@ func (s *Store) MatchDevicePairingPIN(userID, pinHash string) (*DevicePairingTok
 		}
 	}
 	return nil, tx.Commit()
+}
+
+// pairedAgainSQL selects spent codes (t) that are still within their lifetime, with the device
+// (d) each one enrolled, while that device still holds the given key and identifier, still
+// approves, and its account and organisation are active. Arguments: now, key, identifier.
+var pairedAgainSQL = `FROM device_pairing_tokens t
+	JOIN native_devices d ON d.id = t.device_id AND d.user_id = t.user_id
+	JOIN users u ON u.id = t.user_id
+	WHERE t.used_at IS NOT NULL AND t.expires_at > ? AND d.public_key = ? AND d.device_identifier = ? AND d.is_mfa_approver
+	  AND u.status = 'active' AND (u.ends_at IS NULL OR u.ends_at > unixepoch()) AND ` + orgActiveSQL("u")
+
+// PairedAgain returns the spent codes that enrolled exactly this key and identifier (see
+// pairedAgainSQL), of the user or with the token hash; the caller still has to match the
+// request's code against each. It changes nothing.
+func (s *Store) PairedAgain(userID, tokenHash, publicKey, deviceIdentifier string) ([]*DevicePairingToken, error) {
+	rows, err := s.rdb.Query(`SELECT t.id, t.user_id, t.token_hash, t.pin_hash, t.proof_key, t.sign_on, t.expires_at, t.used_at, t.created_at, t.device_id `+pairedAgainSQL+`
+		AND (t.user_id = ? OR t.token_hash = ?)`,
+		time.Now().UTC(), publicKey, deviceIdentifier, userID, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*DevicePairingToken
+	for rows.Next() {
+		t := &DevicePairingToken{}
+		if err := rows.Scan(&t.ID, &t.UserID, &t.TokenHash, &t.PINHash, &t.ProofKey, &t.SignOn, &t.ExpiresAt, &t.UsedAt, &t.CreatedAt, &t.DeviceID); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // ExpireDevicePairingTokens forces a user's outstanding pairing tokens to expire.
@@ -2014,6 +2052,10 @@ func (s *Store) RegisterNativeDeviceWithPairingToken(tokenID string, dev *Native
 		}
 	}
 	dev.ID = storedID
+	// The code remembers whom it enrolled, so the same request can be answered again (PairedAgain).
+	if _, err := tx.Exec(`UPDATE device_pairing_tokens SET device_id = ? WHERE id = ?`, storedID, tokenID); err != nil {
+		return false, err
+	}
 
 	method.CreatedAt = now
 	if _, err := tx.Exec(`
