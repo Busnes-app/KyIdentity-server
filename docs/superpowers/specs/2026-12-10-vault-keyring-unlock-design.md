@@ -5,6 +5,8 @@
 **Builds on:** `2026-12-07-app-keyring-integration-design.md` ("the keyring spec"). Its contract (§1), lifecycle (§1.5), threat model (§5) and tests (§7) apply unless this spec says otherwise. Its §3.2, §5.2 and §6.2 used to keep Vault outside the boundary; this spec's PR updates them to point here. Android follows `2026-12-10-keyring-wave3-native-design.md` ("the Android spec", KyIdentity #422) and changes only what §7 names.
 **Audited baselines (`origin/<default>`, re-read 2026-12-10):** `KyVault-backend@74d74a2a` (Rust Vaultwarden fork), `KyVault-web@f4f11ca` (Angular Bitwarden web fork), `KyIdentity-server@6dd8fc45`, `KyNotes-server@55e88c2`, `KyMessages-Native@942004c`, `ky-ui` and `ky-primitives` at their default heads; the Android spec at #422 head `980739d7`; `ky-kubernetes@f7d6890`; upstream `bitwarden/android` at `b620cf47` and as read in the fork research (`2026-12-10-vault-android-fork-vs-scratch.md`, sea-holly-r). Anything not checked against code is marked **unverified**. Revision 4's findings were re-read at `KyVault-backend@74d74a2a` and `KyIdentity-server@919d47b6`.
 
+**Revision 6 (owner, 23 Dec 2026): V2 account keys from the first account.** "As we are starting fresh, and we generate keys from the KyIdentity Keyring, we should build V2 keys from go." New decision D11 and new §1.5. Where §1.5 differs from §§1.1, 1.3, 2.1, 2.3, 5.4, 7.3 or 7.4, §1.5 wins. **Status of §1.5:** approved by the Daybreak council on 23 Dec (round 3, 9/10). Spec only; the build follows its build order.
+
 **Revision 5.1 (security review, P2 at `dbe15c48`, plus the earlier fail-safe gap).** §5.4 gains a fourth KyIdentity change, a read-only store scope that lets an eligible export-only session read the keyring metadata, wrappers, app-key ciphertext and handoff claim while every mutation stays on the active-session policy (work item 3, tests 16(a) and 16(f)). It also says how an export-only `KYR1` or passkey unlock counts as delivered: Vault keys off the claim's versions and `#kh=`, never `delivered`. Spec only.
 
 **What revision 5 changes** (Daybreak Blue's fourth review: three Lows, no High or Medium):
@@ -48,6 +50,7 @@
 | D8 | **User-key rotation while a keyring wrap exists.** | **Decided (owner, 10 Dec):** Refused (`409`) at launch, like suite rotation (keyring spec §1.5). A later spec adds re-wrapping. |
 | D9 | **Phone unlock details** (§7.4–7.5). | **Decided (owner, 10 Dec):** The cached user key needs fingerprint or device PIN **on every use** (a per-use Keystore key opened through a `CryptoObject`, `setUserAuthenticationParameters`, API 30, inside D10's `minSdk = 31`). For accounts with a keyring wrap the Krotri build hides Bitwarden's app PIN and the *Never* timeout. A phone with no secure lock screen caches nothing, and each unlock there is a fresh sign-in. |
 | — | *Superseded by D10.* The earlier owner decision of 10 Dec ("drop Android 10 from the Vault fork", `minSdk = 30`) is replaced by D10's `minSdk = 31`. | — |
+| D11 | **Account key version** (§1.5). | **Decided (owner, 23 Dec):** Every hosted account is created with Bitwarden **V2** keys. No hosted V1 account is created, so none ever needs upgrading. This comes before launch. |
 | D10 | **Decided (owner, 10 Dec): "Android 12, like others".** Vault Android sets **`minSdk = 31`**, the same rule as the other four Krotri Android apps. The App Link pre-flight (Android spec §2.3 step 1, test 4) uses `DomainVerificationManager`, which is API 31, so every supported phone can start a handoff. There is no API-30 path. | Android 10 and 11 users can't install Krotri Vault; they use the web vault (§7.4). |
 | — | **Decided (owner, 10 Dec):** Vault Android is a fork and rebrand of `bitwarden/android`, started after the other Android apps' keyring work. On phones the user unlocks with the keyring once, then with fingerprint or PIN; the user key is cached behind biometric or device credential and loaded through `InitUserCryptoMethod::DecryptedKey`. There is no fresh Krotri sign-in on every phone unlock. | Built as §7. |
 
@@ -79,7 +82,7 @@ The Vault subkey arrives through the keyring spec's §1.1–1.2 handoff (on Andr
 
 `HKDF-SHA-256(subkey, salt = 32 zero bytes, info = "vault/keyring-wrap/v1\0" || org_id || "\0" || user_id || "\0user-key\0" || key_version)`
 
-The envelope is `keyring/1`: `0x01 || key_version[4, BE] || nonce[12] || AES-256-GCM(user key[64]) || tag[16]`, exactly **97 bytes**, with the info as AAD. The server checks the length and the version byte, as Notes does (`KyNotes-server internal/httpapi/keyring_handoff.go:30-40`). If Bitwarden v2 (COSE) user keys are ever enabled, a new envelope length is added with a test. Today the forks make v1 keys only (above).
+The envelope is `keyring/1`: `0x01 || key_version[4, BE] || nonce[12] || AES-256-GCM(user key[64]) || tag[16]`, exactly **97 bytes**, with the info as AAD. The server checks the length and the version byte, as Notes does (`KyNotes-server internal/httpapi/keyring_handoff.go:30-40`). V2 (COSE) user keys use a longer envelope and replace this length in hosted mode (D11, §1.5).
 
 ### 1.4 What the server stores, and what it must never hold
 
@@ -101,6 +104,86 @@ New, all hosted-only. Migrations go to all four backends (`migrations/{sqlite,my
   - Android PR: `POST /identity/connect/native/start`, `POST /identity/connect/native/exchange`, `GET /auth/android/callback`, `GET /.well-known/assetlinks.json`. Back-channel logout keeps its existing receiver in the worker (§7.6).
 
 **Must never:** the server never receives, logs or stores the subkey, a KEK, the seed, the `#kh=` fragment or an unwrapped user key. Nothing it stores opens the vault: the envelope needs the subkey, which exists only in the client after an X-Wing open (keyring spec §5.2). The access log never sees `keyring_pk`, because flows start by POST only.
+
+### 1.5 V2 account keys from the first account (D11)
+
+Read 2026-12-23 at `bitwarden/sdk-internal@e5d44db`, `dani-garcia/vaultwarden` tag `1.38.0`, and `origin/main` of the Vault repositories. Nothing here was run.
+
+**What V2 changes.** `WrappedAccountCryptographicState::make` (`crates/bitwarden-core/src/key_management/account_cryptographic_state.rs:332`) creates all of it in one call:
+
+| Part | V1 (today) | V2 |
+|---|---|---|
+| User key | 64 raw bytes, AES-256-CBC-HMAC | COSE-encoded XAES-256-GCM key, padded; 69 bytes in the SDK's test vector |
+| Key pair | RSA-2048 | RSA-2048, or ML-KEM-1024 with ECDH P-384 when the SDK's post-quantum flag is on |
+| Identity | none | ML-DSA-44 signing key, a signed public key and a signed security state |
+
+The algorithms are the SDK's own names at that commit: `SymmetricKeyAlgorithm::XAes256Gcm` (line 342) and `SignatureAlgorithm::MlDsa44` (line 344). Older descriptions of V2 name XChaCha20-Poly1305 and Ed25519 instead, so the build checks both again at the commit it pins.
+
+**ML-KEM stays off for now.** No released client can read an ML-KEM key pair, so turning it on would lock out stock clients and our own older builds. V2 does not by itself make key sharing post-quantum. The rule is enforced, not assumed: the SDK's own creation calls read the `post-quantum-e2e-crypto-m1` flag, so our creation call passes `false` to `make` whatever the flag says, and the server refuses a public key that is not RSA-2048.
+
+**No RSA transfer of the user key in hosted mode.** No organisation route is mounted and emergency access is always off (§5.1). Login with device is the one path left: hosted mode refuses its sign-in grant, but a signed-in device can still approve a request, which wraps the user key to the requester's RSA key (`put_auth_request`, `src/api/core/accounts.rs`). So in hosted mode `POST /api/auth-requests` and `PUT /api/auth-requests/<id>` answer `403` and store nothing, `GET /api/auth-requests/<id>` and its `/response` answer as for an unknown request, and the two list routes return an empty list, because clients poll them. Hosted users lose nothing: the sign-in this feature serves is already refused.
+
+**The envelope.** Format, KDF, AAD, `purpose` and `key_version = 1` stay as in §1.3. `key_version` names the Vault subkey, not the account version. Only the plaintext grows:
+
+- A V2 envelope is `17 + n + 16` bytes, where `n` is the SDK's encoded user key: **102 bytes** for `n = 69`. The build pins `n` from a key made by the pinned SDK. The server accepts exactly that length.
+- The server refuses a 97-byte envelope on `initialize` and `PUT /wrap`.
+- Clients pass the opened bytes to the SDK unchanged. They never split them into encryption and MAC halves, and never strip the padding.
+
+**The initializer (§2.3).** It keeps its proof, its single transaction and its `409`. The payload becomes `{keyringUserKey, keyVersion, userKeyId, accountKeys}`, where `accountKeys` is upstream's V2 object: key pair with signed public key, signature key pair, security state.
+
+- V2 is all or nothing. A payload that is missing any part, including `userKeyId`, or is V1, gets `400` and changes no row.
+- `userKeyId` is the ID the SDK gave the new user key. The guarded `users` update stores it in `users.key_id` with the other keys. Upstream's rotation refuses a stale key only when an ID is stored, so without it two first rotations after a D5 opt-out could mix two user keys.
+- The `user_signature_key_pairs` row is written in the **same transaction** as the `users` row and the wrap. Upstream saves it separately, before the user. Copying that would let the loser of a race replace the winner's signing key.
+- "Uninitialised" also requires no signature key pair, signed public key or security state.
+- The order inside the transaction is: consume the proof, run the guarded `users` update, and only if it changed one row, insert the wrap and the signature key pair. SQLite keeps its `BEGIN IMMEDIATE`. The checks on the wrap and signature tables run after the `users` row is locked, as `user_has_wrap` does today, so MySQL takes no shared gap lock.
+- Stock first-key routes stay refused, including upstream's new V2 set-password path.
+
+**Every response carries the whole V2 state.** One function builds the account keys, and each of these uses it: the token response (`src/api/identity.rs`, which builds its own V1 object today), the profile inside `/api/sync`, `GET`, `PUT` and `POST /api/accounts/profile`, `PUT /api/accounts/avatar`, `GET /api/accounts/keys` and the restricted export. A V1-shaped answer from any of them would lock a V2 account. The web client that loses a first-open race installs the winner's full V2 state from `GET /api/accounts/keys`; today it installs a V1 state built from `privateKey` alone (`vault-keyring.service.ts`, `initialize`).
+
+**No downgrade.** On a hosted account a client refuses to unlock if the opened key is 64 bytes or is not an XAES-256-GCM key, or if the server returns V1 account keys or only part of the V2 state. Length alone does not prove the algorithm. The SDK's V2 initialisation then checks that the key opens both private keys and that the signatures match, so the envelope needs no extra signature. The check applies to every way in: keyring, master password, cached phone key and restricted export. It never falls back to V1. The user sees the existing locked state, not a new-account flow.
+
+**Creating the keys needs a small SDK addition.** The SDK has Rust functions that create V2 keys without sending them (`make_user_password_registration` and its siblings, `crypto_client.rs`), but it does not export them to web or Android. What those apps can call is `post_keys_for_*`, which also sends the keys to a stock route. The internal functions also create password, device or connector data we would throw away, and follow the post-quantum flag. So we export one function that returns the user key and the account keys. It calls `make` with the flag fixed to `false` and adds no cryptography of its own. KyVault for Android already builds its own SDK. KyVault-web uses Bitwarden's npm package, so it would need our build of the same commit, pinned by hash like the X-Wing WASM. Offer the function upstream, so the patch can be dropped.
+
+**Everything else that assumes V1:**
+
+- Restricted export (§5.4): `apps/web/src/app/tenancy/restricted-export.ts` hard-codes `V1`. The export route must return the V2 account keys, or a member of a closing organisation cannot open their export.
+- The optional master password (§3.2) wraps the same V2 user key. Stock clients then need a version that supports V2 accounts; the build records the minimum versions and tests them.
+- The Personal Recovery Kit (§5.3) and the "add a keyring wrap" route carry the longer key.
+- User-key rotation stays refused while a keyring wrap exists (D8). Upstream's V2 rotation route needs the same `409`.
+- Android's cached record (§7.4) holds the encoded key at its real length and gets a new record version. An old record is deleted, not converted.
+- V2 clients may store whole-item encrypted ciphers. Item history, storage accounting and the overwrite rules must be checked against that format.
+- Self-hosted installs keep upstream's behaviour.
+
+**Existing accounts.** Hosted Vault has no customers. Staging and test accounts with V1 keys are erased through KyIdentity before the change goes live there. There is no migration code.
+
+**Build order.** Each step needs the one before it.
+
+| # | Repo | Work |
+|---|---|---|
+| 1 | KyVault-backend | Finish the open PRs #46 to #49, which touch the same files. |
+| 2 | KyVault-backend | Merge Vaultwarden 1.38.0. A trial merge on 2026-12-23: 70 commits, 32 conflicting files, including `accounts.rs`, `ciphers.rs`, `identity.rs`, `auth.rs` and `schema.rs`. No behaviour change of ours in this PR. |
+| 3 | SDK build | The one function above, pinned and reproducible for web and Android from one commit. |
+| 4 | KyVault-backend | V2-only initializer, envelope length, RSA-only public key, the V2 state in every response listed above, and the hosted auth-request refusals. |
+| 5 | KyVault-web | V2 creation, unlock and export; the race loser's full V2 state; no-downgrade checks. |
+| 6 | KyVault-for-Android | The same, before its first release. It does not hold up the web launch. |
+
+Steps 4 and 5 go live together: an old web build cannot initialise against the new server.
+
+**Tests.**
+
+1. A first open creates a V2 account. After a sign-out, a fresh browser opens it and reads an item.
+2. `initialize` with V1 keys, a 97-byte envelope, or any one V2 part missing: `400`, and no row in any table changes.
+3. Two initializers at once, on PostgreSQL, the only database hosted mode accepts (`src/config.rs`), and on the SQLite and MySQL that CI already runs: one `200`, one `409`. The stored wrap, key pair and signature key pair all come from the winner, and the loser unlocks with them.
+4. A server that returns V1 keys, or drops the signed state, for a V2 account: web and Android both refuse to unlock.
+5. An envelope sealed on the web opens on Android, and the reverse, using shared vectors made by the pinned SDK.
+6. Restricted export of a V2 account decrypts in the browser.
+7. A V2 account with a master password opens in each supported stock client.
+8. Each response listed above returns the same complete V2 state for one account, checked by route.
+9. In hosted mode a signed-in device cannot create or approve an auth request, with the row unchanged. The list routes return an empty list. Self-hosted keeps today's behaviour.
+10. With `post-quantum-e2e-crypto-m1` on, our creation call still makes an RSA-2048 key pair, and `initialize` refuses an ML-KEM one with `400`.
+11. A master-password wrap, a Personal Recovery Kit, item history and storage accounting each work on a V2 account.
+12. `initialize` stores the new key's ID. After a D5 opt-out, a rotation that names an older key ID is refused and changes no row.
+13. Existing tests 1, 6, 13 and 15 pass with V2 keys.
 
 ---
 

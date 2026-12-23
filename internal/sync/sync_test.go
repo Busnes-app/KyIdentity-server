@@ -496,8 +496,9 @@ func TestLegacyQueuedWebhookRoles(t *testing.T) {
 					t.Fatal(err)
 				}
 				drain(t, e)
+				var first receipt
 				select {
-				case <-received:
+				case first = <-received:
 				default:
 					t.Fatal("initial profile was not delivered")
 				}
@@ -515,7 +516,7 @@ func TestLegacyQueuedWebhookRoles(t *testing.T) {
 					if err := json.Unmarshal(got.body, &profile); err != nil {
 						t.Fatal(err)
 					}
-					if got.id != eventID || profile.Meta == nil || profile.Meta.Version != `W/"13"` || !profile.Active || profile.ID != admin.ID || profile.UserName != admin.Username {
+					if got.id != eventID || profile.Meta == nil || webhookVersionOf(t, got.body) <= webhookVersionOf(t, first.body) || !profile.Active || profile.ID != admin.ID || profile.UserName != admin.Username {
 						t.Fatalf("event identity/revision/profile changed: %s %+v", got.body, got)
 					}
 					if assigned {

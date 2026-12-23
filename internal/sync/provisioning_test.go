@@ -503,7 +503,8 @@ type suiteHit struct {
 }
 
 // newSuiteReceiver records every signed suite event per user with its meta.version, and
-// answers 404 for users it has never seen so inactive updates can prove their acceptance.
+// answers for users it has never seen as the suite apps do: 204 to an inactive update.
+// An active update gets 404, which the engine follows with a create.
 func newSuiteReceiver(t *testing.T, delay time.Duration) (*httptest.Server, func() map[string][]suiteHit) {
 	var mu stdsync.Mutex
 	hits := map[string][]suiteHit{}
@@ -524,7 +525,11 @@ func newSuiteReceiver(t *testing.T, delay time.Duration) (*httptest.Server, func
 		mu.Unlock()
 		time.Sleep(delay)
 		if !known && r.Header.Get("X-KySignOn-Event-Type") != "user.created" {
-			w.WriteHeader(404)
+			if body.Active {
+				w.WriteHeader(404)
+			} else {
+				w.WriteHeader(204)
+			}
 			return
 		}
 		w.WriteHeader(200)
@@ -540,7 +545,7 @@ func newSuiteReceiver(t *testing.T, delay time.Duration) (*httptest.Server, func
 	}
 }
 
-func TestSuiteReceiverRevisionsAndInactiveNotFound(t *testing.T) {
+func TestSuiteReceiverRevisionsAndInactiveUnknown(t *testing.T) {
 	e, s, u, cleanup := setupTestSyncEngine(t)
 	defer cleanup()
 	srv, hits := newSuiteReceiver(t, 0)
@@ -559,11 +564,8 @@ func TestSuiteReceiverRevisionsAndInactiveNotFound(t *testing.T) {
 	}
 	drain(t, e)
 	got := hits()[u.ID]
-	// Wire versions are allocated above desired-state revisions, not copied from them.
-	if len(got) != 2 || got[0] != (suiteHit{2, true, "user.created"}) || got[1] != (suiteHit{3, false, "user.updated"}) {
-		t.Fatalf("suite sequence %+v", got)
-	}
-	// A receiver that never held a disabled account answers 404; that completes the disable.
+	checkSuiteSequence(t, got, suiteHit{0, true, "user.created"}, suiteHit{0, false, "user.updated"})
+	// A receiver that never held a disabled account confirms the disable all the same.
 	stranger := &store.User{ID: uuid.NewString(), Username: "stranger", DisplayName: "S", Email: "s@example.com", PasswordHash: "x", Role: "user", Status: "active"}
 	if err := s.DefaultOrg().CreateUser(stranger); err != nil {
 		t.Fatal(err)
@@ -587,9 +589,7 @@ func TestSuiteReceiverRevisionsAndInactiveNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	drain(t, e)
-	if got := hits()[stranger.ID]; len(got) != 1 || got[0] != (suiteHit{3, false, "user.updated"}) {
-		t.Fatalf("inactive update after 404: %+v", got)
-	}
+	checkSuiteSequence(t, hits()[stranger.ID], suiteHit{0, false, "user.updated"})
 	pending, err := s.GetPendingSyncEvents(10)
 	if err != nil || len(pending) != 0 {
 		t.Fatal("undelivered work remains", pending, err)
@@ -914,16 +914,25 @@ func TestSuiteRemovalWhileCreateRetries(t *testing.T) {
 	drain(t, e)
 	mu.Lock()
 	defer mu.Unlock()
-	// Delivery versions start above desired revision 1 and stay distinct through
-	// the refused create, removal, replay and fresh creation.
-	want := []suiteHit{{2, true, "user.created"}, {3, false, "user.updated"}, {4, false, "user.updated"}, {5, true, "user.created"}}
-	if len(seen) != len(want) {
-		t.Fatalf("suite sequence %+v", seen)
-	}
-	for i := range want {
-		if seen[i] != want[i] {
-			t.Fatalf("suite sequence %+v", seen)
+	// Delivery versions stay distinct through the refused create, removal, replay and
+	// fresh creation.
+	checkSuiteSequence(t, seen, suiteHit{0, true, "user.created"}, suiteHit{0, false, "user.updated"}, suiteHit{0, false, "user.updated"}, suiteHit{0, true, "user.created"})
+}
+
+// checkSuiteSequence compares events and activity with want, whose versions are unset:
+// each version must be higher than the one before, and the first a recent time in
+// milliseconds rather than a desired-state revision.
+func checkSuiteSequence(t *testing.T, got []suiteHit, want ...suiteHit) {
+	t.Helper()
+	last := int(time.Now().Add(-time.Hour).UnixMilli())
+	for i, hit := range got {
+		if i >= len(want) || hit.revision <= last || hit.active != want[i].active || hit.event != want[i].event {
+			t.Fatalf("suite sequence %+v", got)
 		}
+		last = hit.revision
+	}
+	if len(got) != len(want) {
+		t.Fatalf("suite sequence %+v", got)
 	}
 }
 

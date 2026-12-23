@@ -23,6 +23,13 @@ type LogoutDelivery struct {
 
 const logoutDeliveryAttempts = 5
 
+// logoutClientOnSQL holds while a delivery's client can be told: it is on and has a receiver.
+const logoutClientOnSQL = `client_id IN (SELECT id FROM oauth_clients WHERE enabled AND backchannel_logout_uri<>'')`
+
+// logoutWaitLimit is how long a delivery waits for such a client. No app session, linked
+// device or token from before the logout lasts longer: the longest is a 90-day token.
+const logoutWaitLimit = 90 * 24 * time.Hour
+
 // logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
 // administrators retry them under their own locks; the row predicates keep both safe.
 var logoutScope = workerScope(pgdialect.LockLogoutDelivery, "logout-delivery")
@@ -48,14 +55,29 @@ func (s *Store) migrateLogoutDeliveries() error {
 }
 
 // enqueueLogoutTx queues one delivery per client that saw a login matching the predicate
-// over oidc_client_sessions (alias cs) and registered a back-channel receiver. It must run
-// before the session rows are deleted, because the sid mapping cascades with them.
-func enqueueLogoutTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
+// over oidc_client_sessions (alias cs) and ever registered a back-channel receiver. It must run
+// before the session rows are deleted, because the sid mapping cascades with them. It
+// covers logins whose browser session is already gone too (app_session_links), so where may
+// use only cs.sid, cs.client_id and cs.user_id. An app that is off, or whose address was removed, is owed
+// its logout too; ClaimLogoutDelivery holds it until the app can be told.
+func enqueueLogoutTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, args ...any) error {
+	if err := enqueueLogoutFromTx(tx, now, event, "oidc_client_sessions", where, args...); err != nil {
+		return err
+	}
+	return endKeptLinksTx(tx, now, event, where, args...)
+}
+
+// enqueueLogoutFromTx queues the logouts of the rows of one link table matching where, for a
+// named event.
+func enqueueLogoutFromTx(tx *sql.Tx, now time.Time, event logoutEvent, table, where string, args ...any) error {
+	if event == 0 {
+		return errors.New("a logout must name its event")
+	}
 	// A delivery is in its user's org; it outlives the user, so it keeps org_id itself.
 	_, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, 'queued', 0, ?, ?, ?
- FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
- WHERE c.enabled AND c.backchannel_logout_uri<>'' AND `+where, append([]any{now, now, now}, args...)...)
+ FROM `+table+` cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
+ WHERE c.had_logout_receiver AND `+where, append([]any{now, now, now}, args...)...)
 	return err
 }
 
@@ -76,12 +98,14 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 // The UPDATE's own WHERE repeats the subquery's test, so a row is only taken while it is
 // still claimable, whatever serialises the writers. Claims take turns on logoutScope, so
 // two replicas never lease two rows of one client; queueing and retries run beside them.
+// Nothing is sent to a client that is off or has no receiver: its rows wait, spending no
+// attempt, for logoutWaitLimit.
 func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDelivery, error) {
 	s := p.s
 	now := time.Now().UTC()
 	// Expired leases count as work even with no claimable deliveries: the final attempt must settle.
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='queued'
- AND (lease_until<=? OR (lease_until IS NULL AND next_attempt_at<=?)))`, now, now); err != nil || !ready {
+ AND ((lease_until<=? AND attempts>=?) OR (COALESCE(lease_until,next_attempt_at)<=? AND `+logoutClientOnSQL+`)))`, now, logoutDeliveryAttempts, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(logoutScope, nil)
@@ -96,9 +120,9 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	token := uuid.NewString()
 	res, err := tx.Exec(`UPDATE logout_deliveries SET claim_token=?, lease_until=?, attempts=attempts+1, updated_at=?
  WHERE id=(SELECT id FROM logout_deliveries WHERE status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
-   AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?) ORDER BY created_at LIMIT 1)
+   AND `+logoutClientOnSQL+` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?) ORDER BY created_at LIMIT 1)
  AND status='queued' AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) AND attempts<?
- AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`,
+ AND `+logoutClientOnSQL+` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`,
 		token, now.Add(lease), now, now, now, logoutDeliveryAttempts, now, now, now, logoutDeliveryAttempts, now)
 	if err != nil {
 		return nil, err
@@ -180,9 +204,11 @@ func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) 
 // DeleteLogoutDeliveriesOlderThan prunes delivered rows last touched before cutoff. A
 // failed delivery is evidence that an app was never told, so it stays until it succeeds
 // or an administrator retries it; the completion view must never read absence as success.
+// A delivery that waited logoutWaitLimit for its client to be on has nothing left to end.
 func (p *PlatformStore) DeleteLogoutDeliveriesOlderThan(cutoff time.Time) error {
 	s := p.s
-	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE status='delivered' AND updated_at<?`, cutoff)
+	_, err := s.db.Exec(`DELETE FROM logout_deliveries WHERE (status='delivered' AND updated_at<?)
+ OR (status='queued' AND created_at<? AND NOT `+logoutClientOnSQL+`)`, cutoff, time.Now().UTC().Add(-logoutWaitLimit))
 	return err
 }
 

@@ -129,7 +129,7 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		res, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
  SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, 'queued', 0, ?, ?, ?
  FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
- WHERE c.enabled AND c.backchannel_logout_uri<>''
+ WHERE c.had_logout_receiver
  AND NOT EXISTS (SELECT 1 FROM logout_deliveries d WHERE d.client_id=cs.client_id AND d.sid=cs.sid AND d.status<>'delivered')`, now, now, now)
 		if err != nil {
 			return err
@@ -187,7 +187,24 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		// A removal (an inactive update, a deletion) keeps its revision: reconciliation
 		// re-derives only what is still active, so a closed-out removal would never be sent
 		// again. It still waits behind the hold, and the safety net re-pends it.
-		res, err = tx.Exec(`UPDATE account_sync_events SET status='failed', revision=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN revision ELSE ? END, last_error=?, updated_at=?, lease_until=NULL, claim_token='',delivery_revision=CASE WHEN event_type='user.mfa_reset' THEN 0 ELSE delivery_revision END WHERE status IN ('pending','failed') AND revision<>? AND COALESCE(last_error,'')<>?`,
+		// Whatever is kept goes out as a new event with a new version: the server that made
+		// the capsule may have sent it since, and newer updates after it.
+		// It also starts afresh: a refusal it met before the snapshot would keep it from
+		// being tried again.
+		// So one with a repeat behind it doesn't need that any more.
+		stateless, err := undeliveredStatelessTx(tx, "")
+		if err != nil {
+			return err
+		}
+		for id := range stateless {
+			if err := dropRepeatTx(tx, id); err != nil {
+				return err
+			}
+		}
+		kept := `CASE WHEN event_type='user.mfa_reset' OR ` + s.removalSQL() + ` THEN `
+		res, err = tx.Exec(`UPDATE account_sync_events SET status='failed', id=`+kept+`lower(hex(randomblob(16))) ELSE id END, revision=`+kept+`revision ELSE ? END, last_error=?, updated_at=?, lease_until=NULL, claim_token='',delivery_revision=`+kept+`0 ELSE delivery_revision END,
+ attempts=`+kept+`0 ELSE attempts END, next_attempt_at=`+kept+`NULL ELSE next_attempt_at END, refused_at=`+kept+`NULL ELSE refused_at END, last_http_status=`+kept+`NULL ELSE last_http_status END, last_error_body=`+kept+`'' ELSE last_error_body END
+ WHERE status IN ('pending','failed') AND revision<>? AND COALESCE(last_error,'')<>?`,
 			restoredRevision, restoredReason, now, restoredRevision, restoredReason)
 		if err != nil {
 			return err

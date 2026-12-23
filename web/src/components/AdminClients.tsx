@@ -165,7 +165,7 @@ export const AdminClients: React.FC = () => {
     if (!confirm('Are you sure you want to delete this OAuth/OIDC client?')) return;
     try {
       const grant = await requestGrant(
-        `Deleting '${id}' immediately breaks every sign-in that goes through it.`, `DELETE /api/admin/clients/${id}`);
+        `Deleting '${id}' immediately breaks every sign-in that goes through it. Sign-outs it has not received yet are lost: end its sessions first and wait until they are delivered.`, `DELETE /api/admin/clients/${id}`);
       await apiRequest(`/api/admin/clients/${id}`, { method: 'DELETE', stepUpToken: grant });
       fetchClients();
     } catch (err) {

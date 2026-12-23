@@ -13,7 +13,11 @@ import (
 func offboardUserTx(tx *sql.Tx, u *User, deleted bool, now time.Time) error {
 	// Revoking sessions cascades into pending keyring transfers. Durable envelopes
 	// cascade only on deletion of the user, so re-enabling an account retains them.
-	if err := revokeUserAccessTx(tx, u.ID, now); err != nil {
+	event := logoutAccountDisabled
+	if deleted {
+		event = logoutAccountDeleted
+	}
+	if err := revokeUserAccessTx(tx, u.ID, event, now); err != nil {
 		return err
 	}
 	systems, err := scanStrings(tx.Query(`SELECT s.id FROM paired_systems s WHERE s.status<>'disabled'
