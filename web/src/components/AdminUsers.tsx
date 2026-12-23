@@ -10,6 +10,7 @@ import type { AccountLink, MemberApp } from '../types';
 import { SessionList } from './SessionList';
 import { OffboardingView } from './OffboardingView';
 import { PageHead } from './PageHead';
+import { names } from '../brand';
 import { Users, Search, Plus, RefreshCw, KeyRound, LogOut, Trash2, Edit, CheckCircle, Monitor, UserX, Link, Clock, UserCog, MoreHorizontal, Mail } from 'lucide-react';
 
 export interface UserFilter { query: string; role: 'all' | 'admin' | 'user'; status: 'all' | 'active' | 'pending' | 'disabled' }
@@ -289,7 +290,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleRevokeSessions = async (u: User) => {
-    if (!confirm(`Revoke all active sessions for '${u.username}'?`)) return;
+    if (!confirm(`Revoke all active sessions for '${u.username}'? Their apps close too. Computers and phones they linked to ${names.drive} must be linked again. Their tokens for AI agents, bots and services stop working.`)) return;
 
     await rowAction(u.id, 'Failed to revoke sessions', async () => {
       await apiRequest(`/api/admin/users/${u.id}/revoke-sessions`, { method: 'POST' });
