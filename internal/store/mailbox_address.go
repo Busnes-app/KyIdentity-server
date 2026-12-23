@@ -108,6 +108,16 @@ func deliveryMailbox(address string) string {
 	return mailbox
 }
 
+// mailboxUsersSQL reads the addresses mailboxInUseTx compares, from the unique indexes on
+// all three columns. A prefix is a range there: both columns compare without case (NOCASE,
+// citext), and by bytes otherwise, as PostgreSQL's locale must be C (checkPostgresCollation).
+const mailboxUsersSQL = `SELECT mailbox_address FROM users WHERE mailbox_address=? AND id<>?
+ UNION ALL SELECT CAST(email AS TEXT) FROM users WHERE (email>=? AND email<? OR email>=? AND email<?) AND id<>?
+ UNION ALL SELECT CAST(username AS TEXT) FROM users WHERE (username>=? AND username<? OR username>=? AND username<?) AND id<>?`
+
+// maxRune sorts after everything that can follow a prefix.
+const maxRune = "\U0010FFFF"
+
 // mailboxInUseTx reports whether another account than userID has address's mailbox, or
 // signs in with an address delivered to it. Only on a suite mail domain: anywhere else
 // each address stands for itself. A claim asks after addressRetiredTx, under its lock.
@@ -120,14 +130,11 @@ func mailboxInUseTx(tx *sql.Tx, address, userID string) (bool, error) {
 	if err != nil || !slices.Contains(domains, mailboxDomain(mailbox)) {
 		return false, err
 	}
-	// The patterns only narrow the search: a domain may be stored in another spelling, and
-	// '_' matches any character.
+	// The ranges only narrow the search: a domain may be stored in another spelling.
 	local, _, _ := strings.Cut(mailbox, "@")
-	plain, tagged := local+"@%", local+"+%"
-	others, err := scanStrings(tx.Query(`SELECT mailbox_address FROM users WHERE mailbox_address=? AND id<>?
- UNION ALL SELECT CAST(email AS TEXT) FROM users WHERE (email LIKE ? OR email LIKE ?) AND id<>?
- UNION ALL SELECT CAST(username AS TEXT) FROM users WHERE (username LIKE ? OR username LIKE ?) AND id<>?`,
-		mailbox, userID, plain, tagged, userID, plain, tagged, userID))
+	plain, tagged := local+"@", local+"+"
+	others, err := scanStrings(tx.Query(mailboxUsersSQL,
+		mailbox, userID, plain, plain+maxRune, tagged, tagged+maxRune, userID, plain, plain+maxRune, tagged, tagged+maxRune, userID))
 	if err != nil {
 		return false, err
 	}
