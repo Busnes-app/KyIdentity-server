@@ -117,6 +117,8 @@ Read 2026-12-23 at `bitwarden/sdk-internal@e5d44db`, `dani-garcia/vaultwarden` t
 | Key pair | RSA-2048 | RSA-2048, or ML-KEM-1024 with ECDH P-384 when the SDK's post-quantum flag is on |
 | Identity | none | ML-DSA-44 signing key, a signed public key and a signed security state |
 
+The algorithms are the SDK's own names at that commit: `SymmetricKeyAlgorithm::XAes256Gcm` (line 342) and `SignatureAlgorithm::MlDsa44` (line 344). Older descriptions of V2 name XChaCha20-Poly1305 and Ed25519 instead, so the build checks both again at the commit it pins.
+
 **ML-KEM stays off for now.** No released client can read an ML-KEM key pair, so turning it on would lock out stock clients and our own older builds. V2 does not by itself make key sharing post-quantum. The rule is enforced, not assumed: the SDK's own creation calls read the `post-quantum-e2e-crypto-m1` flag, so our creation call passes `false` to `make` whatever the flag says, and the server refuses a public key that is not RSA-2048.
 
 **No RSA transfer of the user key in hosted mode.** No organisation route is mounted and emergency access is always off (§5.1). Login with device is the one path left: hosted mode refuses its sign-in grant, but a signed-in device can still approve a request, which wraps the user key to the requester's RSA key (`put_auth_request`, `src/api/core/accounts.rs`). So in hosted mode `POST /api/auth-requests` and `PUT /api/auth-requests/<id>` answer `403` and store nothing, `GET /api/auth-requests/<id>` and its `/response` answer as for an unknown request, and the two list routes return an empty list, because clients poll them. Hosted users lose nothing: the sign-in this feature serves is already refused.
