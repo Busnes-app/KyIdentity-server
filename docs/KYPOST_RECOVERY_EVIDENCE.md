@@ -152,9 +152,9 @@ sign-ins and token refreshes wait, for every organisation of the install. See
 
 The [statement for the release](#statement-for-the-release) says with `resyncQueued` whether
 that happened for its nonce, and names everybody whose update is still open. KyPost refuses the
-release when it is `false`, or when somebody is named whom it doesn't have. The updates of the
-resync have higher numbers than evidence signed before their first attempt, so they don't make
-the evidence invalid.
+release when it is `false`, or when somebody is named who isn't in the set of the run. The
+updates of the resync have higher numbers than evidence signed before their first attempt, so
+they don't make the evidence invalid.
 
 ### Statement for the release
 
