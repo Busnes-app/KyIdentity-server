@@ -84,6 +84,18 @@ func queueLogout(t *testing.T, s *Store, client string, n int) {
 	}
 }
 
+// onceUnlocked runs fn again while SQLite answers that another writer kept the file past the
+// busy timeout. The server's workers do the same on their next pass, and on a loaded machine
+// the wait can end that way without anything being wrong.
+func onceUnlocked[T any](fn func() (T, error)) (T, error) {
+	for deadline := time.Now().Add(time.Minute); ; {
+		v, err := fn()
+		if !sqliteBusy(err) || time.Now().After(deadline) {
+			return v, err
+		}
+	}
+}
+
 // Alert passes on every replica at once still classify each audit event exactly once:
 // counts are exact and the opening is mailed once.
 func TestAlertPassesAcrossReplicas(t *testing.T) {
@@ -102,7 +114,10 @@ func TestAlertPassesAcrossReplicas(t *testing.T) {
 			at := start.Add(time.Duration(round*failures+i) * time.Millisecond)
 			auditedAt(t, s, at, "198.51.100.9", "auth.login", victim.Username, victim.ID, "user", "failure", `{"reason":"invalid_password"}`)
 		}
-		for _, err := range race(replicasOf(t, s, 3), 2, func(_ int, h *Store) error { return h.EvaluateAlerts(time.Now().UTC()) }) {
+		for _, err := range race(replicasOf(t, s, 3), 2, func(_ int, h *Store) error {
+			_, err := onceUnlocked(func() (struct{}, error) { return struct{}{}, h.EvaluateAlerts(time.Now().UTC()) })
+			return err
+		}) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,7 +149,7 @@ func TestLogoutClaimsAcrossReplicas(t *testing.T) {
 	replicas := replicasOf(t, s, 3)
 	for range clients * each {
 		claims := race(replicas, 4, func(_ int, h *Store) *LogoutDelivery {
-			d, err := h.Platform().ClaimLogoutDelivery(time.Minute)
+			d, err := onceUnlocked(func() (*LogoutDelivery, error) { return h.Platform().ClaimLogoutDelivery(time.Minute) })
 			if err != nil {
 				t.Error(err)
 			}
