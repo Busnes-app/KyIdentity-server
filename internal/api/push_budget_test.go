@@ -3,14 +3,25 @@ package api
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
+// stoppedReplicas is replicaLimiters with the clock stopped, so that no budget refills
+// however long the test takes.
+func stoppedReplicas(t *testing.T, n int) []*MiddlewareManager {
+	limiters, now := replicaLimiters(t, n), time.Now()
+	for _, m := range limiters {
+		m.now = func() time.Time { return now }
+	}
+	return limiters
+}
+
 // Direct FCM pushes are capped at 300 an hour per org and 20,000 a day per install, however
 // many replicas share the work; one org at its cap leaves the others theirs.
 func TestPushBudgetPerOrgAndInstall(t *testing.T) {
-	limiters := replicaLimiters(t, 2)
+	limiters := stoppedReplicas(t, 2)
 	s := limiters[0].store
 	a := s.DefaultOrg().ID()
 	b, err := store.CreateOrgForTest(s, "customer")
@@ -46,7 +57,7 @@ func TestPushBudgetPerOrgAndInstall(t *testing.T) {
 // One account cannot spend its org's hour: past its own cap its pushes stop, the org is
 // charged for none of them, and another user in the same org still gets theirs.
 func TestPushBudgetPerUser(t *testing.T) {
-	limiters := replicaLimiters(t, 2)
+	limiters := stoppedReplicas(t, 2)
 	org := limiters[0].store.DefaultOrg().ID()
 	sent := 0
 	for i := range pushesPerUserHour + 50 {
@@ -67,8 +78,7 @@ func TestPushBudgetPerUser(t *testing.T) {
 			left++
 		}
 	}
-	// Refill adds one every 12 s, so a slow run may find one or two more, never fewer.
-	if want := pushesPerOrgHour - pushesPerUserHour - 1; left < want || left > want+2 {
+	if want := pushesPerOrgHour - pushesPerUserHour - 1; left != want {
 		t.Fatalf("org has %d pushes left, want %d: refused pushes were charged to it", left, want)
 	}
 }

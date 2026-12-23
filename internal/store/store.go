@@ -960,7 +960,13 @@ const insertUserSQL = `INSERT INTO users (org_id, id, username, display_name, em
 
 // CreateUserWithSyncEvents is the transactional outbox path for directory creation.
 func (o *OrgStore) CreateUserWithSyncEvents(u *User, audit *AuditEvent) error {
-	return o.createUserWithSyncEvents(u, audit, false)
+	return o.createUserWithSyncEvents(u, audit, false, nil)
+}
+
+// CreateMemberWithSyncEvents is CreateUserWithSyncEvents plus a customer org member's app
+// grants (admin.user_apps_assigned), in the same transaction.
+func (o *OrgStore) CreateMemberWithSyncEvents(u *User, apps MemberApps, audit *AuditEvent) error {
+	return o.createUserWithSyncEvents(u, audit, false, &apps)
 }
 
 // CreateBootstrapAdmin is for the local startup/CLI only. Its fixed operator labels
@@ -970,10 +976,10 @@ func (o *OrgStore) CreateBootstrapAdmin(u *User, audit *AuditEvent) error {
 	if u.Role != "admin" || u.Status != "disabled" || !u.Pending || u.PasswordHash != "" {
 		return ErrStaffOnly
 	}
-	return o.createUserWithSyncEvents(u, audit, true)
+	return o.createUserWithSyncEvents(u, audit, true, nil)
 }
 
-func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstrap bool) error {
+func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstrap bool, apps *MemberApps) error {
 	tx, err := o.beginCustomerWrite()
 	if err != nil {
 		return err
@@ -995,6 +1001,15 @@ func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstra
 			return ErrUserConflict
 		}
 		return staffOrgError(err)
+	}
+	if apps != nil && u.Role == "user" {
+		granted := &AuditEvent{Action: "admin.user_apps_assigned", TargetID: u.ID, TargetType: "user"}
+		if audit != nil {
+			granted.ActorID = audit.ActorID
+		}
+		if err := grantMemberAppsTx(tx, o.org, u.ID, *apps, granted, now); err != nil {
+			return err
+		}
 	}
 	if err := reconcileOrgProvisioningTx(tx, now, o.org); err != nil {
 		return err

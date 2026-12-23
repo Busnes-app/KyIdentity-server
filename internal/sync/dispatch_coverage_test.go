@@ -439,7 +439,7 @@ func TestUserMutationWrappersQueueEvents(t *testing.T) {
 	}
 	grantAllUsers(t, s, sys.ID)
 	u := &store.User{ID: uuid.NewString(), Username: "newbie", DisplayName: "New", Email: "n@example.test", PasswordHash: "x", Role: "user", Status: "active"}
-	if err := e.CreateUserAndQueueSyncEvents(s.DefaultOrg(), u, nil); err != nil {
+	if err := e.CreateUserAndQueueSyncEvents(s.DefaultOrg(), u, store.MemberApps{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := outbox(t, s, sys.ID, u.ID); len(got) != 1 || got[0].eventType != "user.created" {
