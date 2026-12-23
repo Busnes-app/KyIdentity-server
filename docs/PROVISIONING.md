@@ -132,7 +132,9 @@ user outside scope. It also replays every removal: each account the connector ev
 or was meant to hold (a state row, delivered or not, or a remote ID mapping) that is now
 disabled, unassigned or deleted gets
 an inactive update again, so a target restored from an older backup cannot readmit it.
-Replays deactivate and never delete; repeating a resync queues nothing extra.
+Replays deactivate and never delete; repeating a resync queues nothing extra. A deletion or
+MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
+a new event with a new version.
 After upgrading from a release that numbered updates from 1, run one resync per suite
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
 is delivered at up to 50 accounts every three seconds per server, oldest first, and other

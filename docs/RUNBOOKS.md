@@ -169,7 +169,7 @@ Invitations and reset links sent before the snapshot are dead: reissue them.
 
 Every directory update to a suite app carries a version, and the app acts only on a higher
 one than it has seen. The version is the time in milliseconds on the database's clock, or the
-last one plus one if that is higher. Three things are yours to get right:
+last one plus one if that is higher. Five things are yours to get right:
 
 - **Pairing an app again:** delete the old connector first, then pair. While both exist, both
   send the app updates, and an old connector still sends what changes in its own scope.
@@ -182,6 +182,25 @@ last one plus one if that is higher. Three things are yours to get right:
   a copied SQLite file: updates still queued in it keep the version they had. Run **Resync**
   on every connector, one at a time; it sends everybody's state again as new updates. Such a
   copy also brings back its old sessions, so prefer the restore in [RESTORE.md](RESTORE.md).
+- **Upgrading from a release that numbered updates from 1:** stop every old server before the
+  first new one starts. The older release can give an update a version lower than the app
+  already has. If both ever ran at once, stop the old ones, then run **Resync** on every
+  connector, one at a time. It sends every account's state again, and every deletion and MFA
+  reset that is still undelivered. It cannot repeat an MFA reset the app has already answered:
+  do the resets made in that time again.
+- **Rolling back to such a release:** stop every new server first. The backup from before the
+  upgrade holds the old, low versions, and the older release counts on from them, so the apps
+  would ignore what it sends. After you put the backup back and before the first start, raise
+  them, then start the older release and run **Resync** on every connector:
+
+  ```sql
+  -- PostgreSQL
+  UPDATE sync_resource_state SET delivery_revision = (EXTRACT(EPOCH FROM now()) * 1000)::bigint;
+  -- SQLite
+  UPDATE sync_resource_state SET delivery_revision = CAST(strftime('%s','now') AS INTEGER) * 1000;
+  -- both
+  UPDATE account_sync_events SET delivery_revision = 0 WHERE status IN ('pending','failed');
+  ```
 
 ## Downstream product compatibility notes
 

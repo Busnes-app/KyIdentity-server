@@ -246,3 +246,138 @@ func TestDeliveryVersionsRiseWhenTheClockGoesBack(t *testing.T) {
 		}
 	}
 }
+
+// refuse has the app refuse whatever is due, for good.
+func refuse(t *testing.T, s *Store, want int) {
+	t.Helper()
+	events, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(events) != want {
+		t.Fatal(events, err)
+	}
+	for _, ev := range events {
+		if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if err := s.FinishSyncDeliveryAnswer(ev, "failed", "receiver answered HTTP 422", 1, nil, DeliveryAnswer{HTTPStatus: 422, Body: "refused"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What the app refused before the backup is tried again after the restore.
+func TestRestoreRetriesRefusedRemovalsAndResets(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	removed, reset := createTestUser(t, s), createTestUser(t, s)
+	for _, u := range []*User{removed, reset} {
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliverAll(t, s)
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", removed.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DefaultOrg().ResetUserMFA(reset.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, s, 2)
+	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status='failed' AND (attempts<>0 OR last_http_status IS NOT NULL OR last_error_body<>'' OR refused_at IS NOT NULL)`); n != 0 {
+		t.Fatalf("%d restored events still carry the old answer", n)
+	}
+	if err := s.ResumeProvisioning("target", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE account_sync_events SET next_attempt_at=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]AccountSyncEvent{}
+	for _, ev := range deliverAll(t, s) {
+		got[ev.UserID] = ev
+	}
+	if ev := got[removed.ID]; !ev.Removal() {
+		t.Fatal("removal not sent", got)
+	}
+	if ev := got[reset.ID]; ev.EventType != "user.mfa_reset" {
+		t.Fatal("reset not sent", got)
+	}
+}
+
+// A server that still counts from 1 can number an update below what the app has. A resync
+// sends it again above that, whether the app ignored it or refused it.
+func TestResyncRepairsLowDeliveryVersions(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	app := provisioningFixture(t, s, "target")
+	ignored, erased, reset := createTestUser(t, s), createTestUser(t, s), createTestUser(t, s)
+	for _, u := range []*User{ignored, erased, reset} {
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applied := 0
+	for _, ev := range deliverAll(t, s) {
+		applied = max(applied, ev.DeliveryRevision)
+	}
+	low := func() {
+		t.Helper()
+		mustExec(t, s, `UPDATE sync_resource_state SET delivery_revision=2`)
+		mustExec(t, s, `UPDATE account_sync_events SET delivery_revision=2`)
+	}
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", ignored.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := deliverAll(t, s); len(got) != 1 || !got[0].Removal() {
+		t.Fatal(got)
+	}
+	if err := s.DefaultOrg().SetAppAssignment(app, "users", erased.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET event_type='user.erased' WHERE status='pending'`)
+	if err := s.DefaultOrg().ResetUserMFA(reset.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, s, 2)
+	low()
+	old := map[string]bool{}
+	ids, err := scanStrings(s.db.Query(`SELECT id FROM account_sync_events`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		old[id] = true
+	}
+	if err := s.ResyncSystem("target", nil); err != nil {
+		t.Fatal(err)
+	}
+	sent := map[string][]AccountSyncEvent{}
+	for range 2 {
+		for _, ev := range deliverAll(t, s) {
+			if old[ev.ID] || ev.DeliveryRevision <= applied {
+				t.Fatalf("want a new event above %d, got %+v", applied, ev)
+			}
+			sent[ev.UserID] = append(sent[ev.UserID], ev)
+		}
+	}
+	if got := sent[ignored.ID]; len(got) != 1 || !got[0].Removal() {
+		t.Fatal("ignored removal not repeated", got)
+	}
+	if got := sent[erased.ID]; len(got) != 2 || got[0].EventType != "user.erased" || !got[1].Removal() {
+		t.Fatal("refused erasure not repeated first", got)
+	}
+	if got := sent[reset.ID]; len(got) != 2 || got[0].EventType != "user.mfa_reset" || got[1].Removal() {
+		t.Fatal("refused reset not repeated first", got)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); n != 0 {
+		t.Fatalf("%d updates left", n)
+	}
+}

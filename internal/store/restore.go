@@ -189,7 +189,12 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		// again. It still waits behind the hold, and the safety net re-pends it.
 		// Whatever is kept goes out as a new event with a new version: the server that made
 		// the capsule may have sent it since, and newer updates after it.
-		res, err = tx.Exec(`UPDATE account_sync_events SET status='failed', id=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN lower(hex(randomblob(16))) ELSE id END, revision=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN revision ELSE ? END, last_error=?, updated_at=?, lease_until=NULL, claim_token='',delivery_revision=CASE WHEN event_type='user.mfa_reset' OR `+s.removalSQL()+` THEN 0 ELSE delivery_revision END WHERE status IN ('pending','failed') AND revision<>? AND COALESCE(last_error,'')<>?`,
+		// It also starts afresh: a refusal it met before the snapshot would keep it from
+		// being tried again.
+		kept := `CASE WHEN event_type='user.mfa_reset' OR ` + s.removalSQL() + ` THEN `
+		res, err = tx.Exec(`UPDATE account_sync_events SET status='failed', id=`+kept+`lower(hex(randomblob(16))) ELSE id END, revision=`+kept+`revision ELSE ? END, last_error=?, updated_at=?, lease_until=NULL, claim_token='',delivery_revision=`+kept+`0 ELSE delivery_revision END,
+ attempts=`+kept+`0 ELSE attempts END, next_attempt_at=`+kept+`NULL ELSE next_attempt_at END, refused_at=`+kept+`NULL ELSE refused_at END, last_http_status=`+kept+`NULL ELSE last_http_status END, last_error_body=`+kept+`'' ELSE last_error_body END
+ WHERE status IN ('pending','failed') AND revision<>? AND COALESCE(last_error,'')<>?`,
 			restoredRevision, restoredReason, now, restoredRevision, restoredReason)
 		if err != nil {
 			return err
