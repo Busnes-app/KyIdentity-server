@@ -704,14 +704,17 @@ func TestRecoveryReleaseIsAsOldAsItsReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliverAll(t, s)
-	ends := time.Now().Add(2 * time.Second).Unix()
-	mustExec(t, s, `UPDATE users SET ends_at=?`, ends)
+	mustExec(t, s, `UPDATE users SET ends_at=?`, time.Now().Add(time.Hour).Unix())
 	var signedAt time.Time
 	b, err := s.ExportRecoveryRelease("mail", "https://identity.test", strings.Repeat("a", 64), nil, func(_ *PairedSystem, _ []byte, at time.Time) error {
 		signedAt = at
-		time.Sleep(time.Until(time.Unix(ends+1, 0)))
+		time.Sleep(time.Until(at.Add(2 * time.Second))) // the signing goes on past the next full second
 		return nil
 	})
+	// The signing holds the writer lock, so the end date moves into that second only now. No
+	// step depends on how fast the machine is.
+	ends := signedAt.Unix() + 1
+	mustExec(t, s, `UPDATE users SET ends_at=?`, ends)
 	var r RecoveryRelease
 	if err != nil || json.Unmarshal(b, &r) != nil || r.OpenCount != 0 || !r.IssuedAt.Equal(signedAt) || r.IssuedAt.Unix() >= ends {
 		t.Fatalf("%s %v, the access ended at %d", b, err, ends)
