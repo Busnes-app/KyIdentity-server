@@ -19,7 +19,8 @@ var (
 	// ErrMailAddressMoved refuses it too, but the address was changed before: staff may put
 	// back the one Mail has (PutBackMailboxAddress).
 	ErrMailAddressMoved = errors.New("Mail already uses an address of this account")
-	// ErrMailAddressNotPrevious refuses putting back an address the account never had.
+	// ErrMailAddressNotPrevious refuses putting back an address without a record that the
+	// account left it.
 	ErrMailAddressNotPrevious = errors.New("the account did not have this address before")
 	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's email when
 	// Mail has no record of the account: the email then stays the upstream's.
@@ -35,35 +36,22 @@ func mailHasUserTx(tx *sql.Tx, org, userID string) (has bool, err error) {
 }
 
 // checkMailboxMoveTx refuses moving a hosted member's mailbox address while Mail has them.
-// With putBack staff say that addr is the one Mail already has; that needs an earlier change.
-//
-// Since schema version 63 every address an account leaves is kept as a hash, so addr must be
-// one of theirs. A change from before that left only its audit row, with the domains. Then
-// staff are taken at their word, because the address Mail has may be the one without a hash:
-// Mail has A, staff changed A to B before version 63, and B to C after it. Mail still needs A,
-// but only B has a hash. Always asking for a hash would refuse A and accept B, and keep out the
-// very person this is for.
-//
-// The audit log keeps 180 days (auditRetention in cmd/kyidentity): once that row is gone, only
-// the addresses with a hash can be put back, and without any the change is refused.
+// With putBack staff say that addr is the one Mail already has: it must then be one this
+// account left, which is kept as a hash since schema version 63. A change from before that
+// is settled by hand (docs/RUNBOOKS.md, "Mailbox addresses that stay unavailable").
 func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack bool) error {
 	if has, err := mailHasUserTx(tx, org, userID); err != nil || !has {
 		return err
 	}
-	var left, unrecorded bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE user_id=?),
- EXISTS(SELECT 1 FROM audit_events WHERE org_id=? AND target_id=? AND action='admin.user_mailbox_address_changed' AND outcome='success' AND details_json NOT LIKE '%"oldDomain":""%'
-  AND created_at<(SELECT applied_at FROM schema_migrations WHERE version=63))`,
-		userID, org, userID).Scan(&left, &unrecorded); err != nil {
-		return err
-	}
-	switch {
-	case !left && !unrecorded:
+	if !putBack {
+		var left bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE user_id=?)`, userID).Scan(&left); err != nil {
+			return err
+		}
+		if left {
+			return ErrMailAddressMoved
+		}
 		return ErrMailAddressInUse
-	case !putBack:
-		return ErrMailAddressMoved
-	case unrecorded:
-		return nil
 	}
 	hash, err := s.retiredAddressHash(tx, addr, false)
 	if err != nil {
@@ -86,7 +74,8 @@ func (s *Store) checkMailboxMoveTx(tx *sql.Tx, org, userID, addr string, putBack
 //
 // Taking the account's access away is never held up: the email then stays as it is, or the
 // person would be locked out of Mail once the account is enabled again. An upstream sends the
-// whole account each time, so for a disabled one it is not refused either.
+// whole account each time, so its update of a disabled one is not refused either, whether it
+// repeats that or enables the account again.
 func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *User) error {
 	if org != DefaultOrgID || strings.EqualFold(current.Email, next.Email) {
 		return nil
@@ -102,7 +91,7 @@ func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *
 		return ErrMailDoesNotUseEmail
 	case !has || current.Email == "":
 		return nil
-	case next.Status == "disabled" && (current.Status == "active" || upstream):
+	case current.Status == "active" && next.Status == "disabled", upstream && current.Status == "disabled":
 		next.Email = current.Email
 		return addAuditDetail(audit, "emailKept")
 	}

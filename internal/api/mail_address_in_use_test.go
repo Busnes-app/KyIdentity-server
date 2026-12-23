@@ -56,7 +56,7 @@ func TestMailboxAddressRouteKeepsMailsAddress(t *testing.T) {
 		want string
 	}{
 		{stays, `{"mailboxAddress":"new@example.com"}`, http.StatusConflict, `"mail_address_in_use"`},
-		{stays, `{"mailboxAddress":"new@example.com","putBack":true}`, http.StatusConflict, `"mail_address_in_use"`},
+		{stays, `{"mailboxAddress":"new@example.com","putBack":true}`, http.StatusConflict, `"mail_address_not_previous"`},
 		{moved, `{"mailboxAddress":"first@example.com"}`, http.StatusConflict, `"mail_address_moved"`},
 		{moved, `{"mailboxAddress":"frist@example.com","putBack":true}`, http.StatusConflict, `"mail_address_not_previous"`},
 		{moved, `{"mailboxAddress":"first@example.com","putBack":true}`, http.StatusOK, `"first@example.com"`},
@@ -137,6 +137,69 @@ func TestSignInEmailRoutesKeepMailsAddress(t *testing.T) {
 	}
 	if code, body := edit(local.ID, `{"email":"left@new.test","status":"disabled"}`); code != http.StatusOK || !strings.Contains(body, "local@new.test") || strings.Contains(body, "left@new.test") || !strings.Contains(body, `"status":"disabled"`) {
 		t.Errorf("administrator's offboarding: %d %s", code, body)
+	}
+}
+
+// An upstream sends the whole account each time. The update that enables a person again still
+// has the email that was left out when it disabled them, and it must not keep them out.
+func TestUpstreamEnablesAnAccountWhoseEmailWasKept(t *testing.T) {
+	t.Parallel()
+	for name, userName := range map[string]string{"own user name": "upstream", "the email as user name": "new@new.test"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, db, _, _, _, cleanup := setupTestServer(t)
+			defer cleanup()
+			cookie := newSession(t, db, newOrgUser(t, db, db.DefaultOrg().ID(), "admin"), time.Now().UTC().Add(time.Hour))
+			_, token := connectorWithToken(t, srv, db, cookie, "write")
+			account := func(userName, email, active string) string {
+				return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"` + userName + `","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+			}
+			made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("upstream", "old@old.test", "true"))
+			if made.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", made.Code, made.Body)
+			}
+			id := scimUser(t, made.Body.Bytes())["id"].(string)
+			execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','kypost','https://mail.test/cb','x','active')`)
+			execRaw(t, srv, `UPDATE app_registry SET access_mode='all_active_users' WHERE system_id='mail'`)
+			execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+id+`'`)
+			if err := db.ReconcileProvisioning(); err != nil {
+				t.Fatal(err)
+			}
+			kept := 0
+			for _, step := range []struct {
+				what, active string
+				code         int
+				status       string
+			}{
+				{"only the email", "true", http.StatusConflict, "active"},
+				{"disabled", "false", http.StatusOK, "disabled"},
+				{"disabled, repeated", "false", http.StatusOK, "disabled"},
+				{"enabled again", "true", http.StatusOK, "active"},
+				{"only the email, enabled again", "true", http.StatusConflict, "active"},
+			} {
+				res := scimCall(t, srv, token, "PUT", "/scim/v2/Users/"+id, account(userName, "new@new.test", step.active))
+				if step.code == http.StatusOK {
+					kept++
+				}
+				u, err := db.DefaultOrg().GetUserByID(id)
+				if err != nil || res.Code != step.code || u.Status != step.status || u.Email != "old@old.test" {
+					t.Fatalf("%s: %d %s, stored %+v %v", step.what, res.Code, res.Body, u, err)
+				}
+				rows, _, err := db.DefaultOrg().ListAuditEvents(100, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n := 0
+				for _, e := range rows {
+					if strings.Contains(e.DetailsJSON, `"emailKept":true`) {
+						n++
+					}
+				}
+				if n != kept {
+					t.Fatalf("%s: %d audit entries say that the email was kept, want %d", step.what, n, kept)
+				}
+			}
+		})
 	}
 }
 

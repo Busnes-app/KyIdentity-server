@@ -430,15 +430,17 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   with `409 mail_address_in_use`. Setting the first address and correcting one before that
   works. If the address was changed earlier, the answer is `409 mail_address_moved`, and staff
   can put back the address Mail has with `"putBack": true` (audited with the change). It must be
-  one they had (`409 mail_address_not_previous`). Only if the log shows a change from before
-  schema version 63, which kept no trace of the old address, KyIdentity takes any address.
+  one KyIdentity recorded for this member (`409 mail_address_not_previous`). Changes from before
+  schema version 63 were not recorded; the runbook says how to settle one.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
   KyPost hosts the mailbox or reads one at another provider. An inbound SCIM change gets
   `409` until an administrator has made it. A change that also disables the account disables it and
   keeps the present email, so the person can use Mail again if the account comes back; the answer
-  shows the account as stored, and the audit entry says `emailKept`. An upstream may repeat that.
+  shows the account as stored, and the audit entry says `emailKept`. An upstream may repeat that,
+  and its update that enables the account again is treated the same way. The next one that only
+  changes the email gets the `409`.
   An administrator's confirmation changes an email that an upstream owns only if KyPost has the
   account (else `source_owned`), and the audit entry mentions it only then.
   The sign-in email of a hosted member is not their mailbox and stays free.

@@ -90,7 +90,8 @@ if Mail hosts their mailbox at that address, it can't move it yet, and they are 
 their mail until the old email is back. An upstream directory (SCIM) can't confirm, so its
 change is refused until an administrator makes the same change under Users › *Edit user*.
 This never holds up disabling the account: a new email in the same change is left out, and
-the account keeps the one Mail has.
+the account keeps the one Mail has. The same goes for an upstream's change that enables the
+account again.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
 Recipient canonicalization preserves local-part bytes and normalizes the domain.
 Domain case-only edits, including external plus addresses, retain verification and links.
@@ -221,8 +222,9 @@ Users › ⋯ › *Mailbox address*, with step-up, audited as `admin.user_mailbo
 (old and new domains only). It cannot be cleared. **Once the member uses Mail, the address
 stays:** Mail can't move a mailbox to another address yet, so a change would lock them out of
 their mail, and KyIdentity refuses it. If an earlier change did that, save the previous address
-and tick that they had it before. A mistyped address is refused, unless a change was made before
-schema version 63: KyIdentity doesn't know the old address then, so check it twice. An address a member leaves, by deletion or
+and tick that they had it before. An address KyIdentity has no record of for this person is
+refused ([the runbook](RUNBOOKS.md#mailbox-addresses-that-stay-unavailable) covers changes from
+before schema version 63). An address a member leaves, by deletion or
 by a change, is not given out again; the page says it is in use. A single-tenant install never shows or
 stores one. Contract: `docs/SUITE-DIRECTORY.md`, "Mailbox address". *Default theme* picks the theme every app applies
 until a user picks their own; the user's choice always wins. It is display only, so no
