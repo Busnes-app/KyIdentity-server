@@ -50,10 +50,13 @@ before changing the list; a configuration edit does not migrate a contact.
 
 The worker submits a typed six-digit local `CustomCode` to the pinned Verify Service,
 using `Channel=sms` or `Channel=call`. Enable six-digit custom codes on that service before
-qualification. SMS explicitly supplies `RiskCheck=enable`; enable Fraud Guard **Max** and
-the same country policy in Twilio. Neither requests nor browser state can select a service,
-host, credential, Safe List or fraud bypass. Fraud Guard protects SMS, **not Voice**; its
-conditional credits are not a spending limit.
+qualification. In Twilio turn on Fraud Guard at **Max** (with custom codes it is supported at
+Standard and Max only) and set the same countries in Verify's Geo permissions, for SMS and
+Voice. KyIdentity sends no `RiskCheck`: the service's setting already applies without it, and
+Twilio doesn't hold a verification sent with it to Geo permissions. KyIdentity's own country
+check comes first and doesn't depend on Twilio's. Neither requests nor browser state can
+select a service, host, credential, Safe List or fraud bypass. Fraud Guard protects SMS,
+**not Voice**; its conditional credits are not a spending limit.
 
 Both channels use the same recovery mobile number. The guided code page offers a call
 fallback after explaining the minute cooldown and separate daily limit. The reset API
@@ -203,6 +206,7 @@ Primary documentation:
 - [Verify Check](https://www.twilio.com/docs/verify/api/verification-check)
 - [Verify Service](https://www.twilio.com/docs/verify/api/service)
 - [Fraud Guard](https://www.twilio.com/docs/verify/preventing-toll-fraud/sms-fraud-guard)
+- [Verify Geo permissions](https://www.twilio.com/docs/verify/preventing-toll-fraud/verify-geo-permissions)
 - [Twilio Email](https://www.twilio.com/docs/email)
 - [Email API overview](https://www.twilio.com/docs/email/api/overview)
 - [Email resource](https://www.twilio.com/docs/email/api/reference/mail-send-resource)
