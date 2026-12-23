@@ -744,7 +744,7 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		"RevokeSession":              "one named session",
 		"SetSessionLimits":           "browser sessions past a new limit: an expiry",
 		"DeleteOAuthClient":          "the client is gone, and what it was owed with it",
-		"clampHostedSessionsTx":      "browser sessions past the hosted limit: an expiry",
+		"endSessionsAtVersion44Tx":   "browser sessions past the hosted limit: an expiry",
 		"revokeUsersLostAppAccessTx": "workstation sessions; enqueueLogoutTx covers the apps' links",
 		"endUserClientTx":            "workstation sessions; enqueueLogoutTx covers the app's links",
 		"UpdateWorkstationApp":       "one workstation app's sessions",

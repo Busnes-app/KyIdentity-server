@@ -1,7 +1,6 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -343,13 +342,6 @@ func TestHostedWorkstationAbsoluteCap(t *testing.T) {
 	}
 }
 
-func hostedSessionCeilingUp(s *Store) func(*sql.Tx) error {
-	if s.postgres {
-		return migrateHostedSessionCeilingPostgres
-	}
-	return migrateHostedSessionCeiling
-}
-
 // Version 44 ends sessions on a database that version 61 has not touched yet: the logout of
 // each is queued all the same.
 func TestHostedSessionCeilingBeforeLogoutReceivers(t *testing.T) {
@@ -377,7 +369,7 @@ func TestHostedSessionCeilingBeforeLogoutReceivers(t *testing.T) {
 	for _, q := range append(drop, `DROP TABLE app_session_links`, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`) {
 		mustExec(t, s, q)
 	}
-	if err := s.inTx(hostedSessionCeilingUp(s)); err != nil {
+	if err := s.inTx(migrateHostedSessionCeiling); err != nil {
 		t.Fatal(err)
 	}
 	if n := countDeliveries(t, s, `sid=? AND status='queued'`, sid); n != 1 {
@@ -450,7 +442,7 @@ func TestMigrateHostedSessionCeiling(t *testing.T) {
 		}
 		// Run migration 44 twice to prove idempotency.
 		for range 2 {
-			if err := s.inTx(hostedSessionCeilingUp(s)); err != nil {
+			if err := s.inTx(migrateHostedSessionCeiling); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -525,7 +517,7 @@ func TestMigrateHostedSessionCeiling(t *testing.T) {
 		if err := s.SetSetting(sessionLimitsKey, `{"absolute":172800,"idle":43200}`); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.inTx(hostedSessionCeilingUp(s)); err != nil {
+		if err := s.inTx(migrateHostedSessionCeiling); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.LoadSessionLimits(SessionLimits{Absolute: 24 * 3600, Idle: 8 * 3600}); err != nil || s.SessionLimits() != (SessionLimits{Absolute: 172800, Idle: 43200}) {
