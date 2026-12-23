@@ -37,7 +37,7 @@ func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request, caller
 		Database string `json:"database"`
 		List     []byte `json:"list"`
 	}
-	details := map[string]any{"client": caller.ID, "scope": "org"}
+	details := map[string]any{"scope": "org"}
 	record := func(outcome string) error {
 		target := req.OrgID
 		if !opaqueID.MatchString(target) {
@@ -56,6 +56,7 @@ func (h *SuiteHandler) PurgeOrder(w http.ResponseWriter, r *http.Request, caller
 		}
 		suiteJSON(w, status, map[string]string{"error": reason})
 	}
+	// An administrator chooses another app's client ID, so no audit detail names it.
 	if caller.ID != "kypost" {
 		refuse(http.StatusNotFound, "not_found", "")
 		return

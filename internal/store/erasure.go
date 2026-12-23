@@ -103,6 +103,15 @@ func migrateErasurePostgres(tx *sql.Tx) error {
 	return err
 }
 
+// migrateDeletedAccounts adds the record of whose account an org deleted, for CheckPurge.
+// deleteUserTx writes it; erased accounts are in erased_subjects instead. It is never taken
+// back and outlives the org's rows, as erased_subjects does. The ID is random and names nobody.
+func migrateDeletedAccounts(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS deleted_accounts (user_id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id));
+CREATE INDEX IF NOT EXISTS idx_deleted_accounts_org ON deleted_accounts(org_id);`)
+	return err
+}
+
 // erasureError maps the triggers' refusals to the store's errors.
 func erasureError(err error) error {
 	switch {
@@ -674,7 +683,7 @@ type PurgeFacts struct {
 // with an erasure that covers these subjects. Only what this directory recorded as erased
 // itself may be: the org is deleted, or the member is in erased_subjects. Nobody listed may
 // have an account now, and every listed one must be known here as the org's: erased, or
-// deleted before (sync_resource_state outlives the account). Neither record is ever taken
+// deleted before (deleted_accounts). Neither record is ever taken
 // back, so an order signed after this answer still holds.
 func (p *PlatformStore) CheckPurge(ctx context.Context, clientID, org, subject string, listed []string) (*PurgeFacts, error) {
 	app, err := p.s.suiteAppID(clientID)
@@ -727,7 +736,7 @@ func (p *PlatformStore) CheckPurge(ctx context.Context, clientID, org, subject s
 	if status != "deleted" {
 		return nil, &PurgeRefusal{Reason: "not_erased"}
 	}
-	left, err := scanStrings(tx.QueryContext(ctx, `SELECT DISTINCT resource_id FROM sync_resource_state WHERE org_id=? AND kind='user'`, org))
+	left, err := scanStrings(tx.QueryContext(ctx, `SELECT user_id FROM deleted_accounts WHERE org_id=?`, org))
 	if err != nil {
 		return nil, err
 	}

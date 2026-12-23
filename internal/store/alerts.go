@@ -39,9 +39,9 @@ const (
 	// loginAlertCeiling bounds live login-failure alerts: past it, further sources
 	// fold into one alert rather than each minting an alert and its mail.
 	loginAlertCeiling = 10
-	// loginAlertCooldown bounds login-failure mail: once a login alert has been
-	// mailed, further login alerts within this long open without mail, so neither
-	// quiet-then-burst cycles nor rotating addresses can re-mail recipients.
+	// loginAlertCooldown bounds the mail of login-failure and refused-erasure alerts: once
+	// one has been mailed, further alerts of its rule within this long open without mail, so
+	// neither quiet-then-burst cycles nor rotating addresses or orgs can re-mail recipients.
 	loginAlertCooldown = 4 * time.Hour
 )
 
@@ -428,9 +428,12 @@ func (s *Store) classifyTx(tx *sql.Tx, e queuedEvent, settings AlertSettings, no
 	case "suite.purge_order":
 		// An erasure that is owed does not go on, or an app lists what it may not erase.
 		if !success {
+			// The app names the org, so one that this directory has not confirmed is no key:
+			// requests with made-up IDs share one alert.
 			org := alertText(e.target)
-			if org == "" {
-				org = "unknown-org"
+			if slices.Contains([]string{"not_found", "invalid_request", "other_issuer", "unknown_org"}, e.detail("reason")) {
+				return alertSpec{"purge_refused", "invalid-requests", "critical", "Invalid erasure orders refused",
+					"KyIdentity refused a request for an erasure order: " + alertText(e.detail("reason")) + ". The audit log has every request.", 1}, nil
 			}
 			return alertSpec{"purge_refused", org, "critical", "Erasure order refused for " + org,
 				"KyIdentity did not sign the erasure of mail in organisation " + org + ": " + alertText(e.detail("reason")) + ". Nothing of it is erased until this is resolved.", 1}, nil
@@ -523,10 +526,10 @@ func raiseAlertTx(tx *sql.Tx, now time.Time, spec alertSpec, recipients []string
 			org, id, spec.rule, spec.key, spec.severity, spec.title, spec.summary, spec.count, now, now); err != nil {
 			return err
 		}
-		// Login failures are the one rule an unauthenticated client drives, so their
-		// mail is capped per rule, not per key: one mailing per cooldown, the rest of
-		// the alerts open on the page only.
-		if spec.rule == "login_failures" || spec.rule == "login_spray" {
+		// Outside requests drive these rules (login failures without any credential, refused
+		// erasure orders with an app's), so their mail is capped per rule, not per key: one
+		// mailing per cooldown, the rest of the alerts open on the page only.
+		if spec.rule == "login_failures" || spec.rule == "login_spray" || spec.rule == "purge_refused" {
 			var recent int
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id WHERE a.rule=? AND d.created_at>?`, spec.rule, now.Add(-loginAlertCooldown)).Scan(&recent); err != nil {
 				return err

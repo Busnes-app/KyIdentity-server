@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"sync/atomic"
@@ -13,6 +14,7 @@ const dbAdmissionWait = time.Second
 // in front of them. Both listeners share it because they share the pools.
 type dbAdmission struct {
 	active, waiting chan struct{}
+	wait            time.Duration // how long a waiting request waits; 0: dbAdmissionWait
 	rejected        atomic.Uint64
 }
 
@@ -46,8 +48,17 @@ func powAdmissionLimits(atomicOpen, maxInflight int) (active, waiting int) {
 	return active, waiting
 }
 
-func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {
-	if a == nil && pow == nil {
+// newPurgeAdmission is the queue of the purge order route: one request signs, which takes
+// about a second, two wait, and a further one is told to come back before it takes one of the
+// slots that every other request needs.
+func newPurgeAdmission() *dbAdmission {
+	a := newDBAdmissionWithQueue(1, 2)
+	a.wait = 10 * time.Second // below requestDeadline
+	return a
+}
+
+func (a *dbAdmission) wrapPublic(pow, purge *dbAdmission, mux *http.ServeMux, next http.Handler) http.Handler {
+	if a == nil && pow == nil && purge == nil {
 		return next
 	}
 	limited := next
@@ -58,6 +69,7 @@ func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http
 	if pow != nil {
 		powLimited = pow.wrap(next)
 	}
+	purgeLimited := purge.wrap(limited)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Match the registered route, not a path prefix: a more specific handler can use the DB.
 		_, pattern := mux.Handler(r)
@@ -68,6 +80,8 @@ func (a *dbAdmission) wrapPublic(pow *dbAdmission, mux *http.ServeMux, next http
 			next.ServeHTTP(w, r)
 		case "GET /api/auth/pow":
 			powLimited.ServeHTTP(w, r)
+		case "POST " + purgeOrderPath:
+			purgeLimited.ServeHTTP(w, r)
 		default:
 			limited.ServeHTTP(w, r)
 		}
@@ -111,7 +125,7 @@ func (a *dbAdmission) acquire(r *http.Request) bool {
 	default:
 		return false
 	}
-	deadline := time.Now().Add(dbAdmissionWait)
+	deadline := time.Now().Add(cmp.Or(a.wait, dbAdmissionWait))
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {

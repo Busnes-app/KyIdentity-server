@@ -780,6 +780,8 @@ seconds). Ed25519 signs these bytes, and so does SLH-DSA-SHA2-192s (FIPS 205, pu
 context); both signatures are required. The receiver accepts an order for five minutes and
 each nonce once. `internal/purgeorder/testdata/order.json` is a signed example that both
 products test against. Signing takes about a second, one order at a time in each replica.
+Two more requests wait there for up to ten seconds; any other gets `503` with `Retry-After` at
+once, and `503` never means a refusal.
 
 A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
 
@@ -796,7 +798,8 @@ A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
 A malformed request is `400 invalid_request`. Erased people KyPost does not list are no
 refusal: it never had them. Every order and every refusal is audited as `suite.purge_order`
 with opaque IDs, the hash of the list and of the order, and counts; an order whose audit row
-cannot be stored is not sent. Each refusal also raises the `purge_refused` alert.
+cannot be stored is not sent. Each refusal also raises the `purge_refused` alert
+([one per organisation](AUDIT-AND-ALERTS.md)).
 
 ### `user.erased`
 

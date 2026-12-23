@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -77,6 +78,11 @@ func TestPurgeOrders(t *testing.T) {
 	kid, kidCookie := eraseMember(t, srv, db, orgB, "b-kid")
 	gone, _ := eraseMember(t, srv, db, orgB, "b-gone")
 	other, _ := eraseMember(t, srv, db, orgA, "a-kid")
+	// Deleted while no connector exists, so no delivery record keeps the ID.
+	early, _ := eraseMember(t, srv, db, orgB, "b-early")
+	if err := db.Org(orgB).DeleteUserWithSyncEvents(early.ID, nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.CreatePairedSystem(&store.PairedSystem{ID: "mail", Name: "Mail", SystemType: "kypost", CallbackURL: "https://mail.example.test/hook", Status: "active"}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +155,7 @@ func TestPurgeOrders(t *testing.T) {
 	}
 	refused("an unknown member", request(orgB, "", list(holder.ID, "nobody")), 409, "unknown_member")
 	refused("a current account of another org", request(orgB, "", list(holder.ID, other.ID)), 409, "current_account")
-	big := list(holder.ID, gone.ID)
+	big := list(holder.ID, gone.ID, early.ID)
 	for i := range 4000 { // more than the body limit of every other route
 		big = append(big, fmt.Sprintf("user\t\tv%060d\n", i)...)
 	}
@@ -176,8 +182,8 @@ func TestPurgeOrders(t *testing.T) {
 		}
 		outcomes[outcome]++
 		last = outcome + target + details
-		if strings.Contains(last, "@") || !platform {
-			t.Errorf("an audit row with an address, or that goes with its org: %s", last)
+		if strings.Contains(last, "@") || strings.Contains(last, "kycalendar") || !platform {
+			t.Errorf("an audit row with an address or another app's client ID, or that goes with its org: %s", last)
 		}
 	}
 	if err := rows.Err(); err != nil || outcomes["success"] != 2 || outcomes["denied"] != 19 {
@@ -190,7 +196,57 @@ func TestPurgeOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	var alerts, count int
-	if err := raw.QueryRow(`SELECT COUNT(*),COALESCE(SUM(count),0) FROM alerts WHERE rule='purge_refused' AND key=? AND org_id IS NULL AND severity='critical'`, orgB.String()).Scan(&alerts, &count); err != nil || alerts != 1 || count < 10 {
+	if err := raw.QueryRow(`SELECT COUNT(*),COALESCE(SUM(count),0) FROM alerts WHERE rule='purge_refused' AND key=? AND org_id IS NULL AND severity='critical'`, orgB.String()).Scan(&alerts, &count); err != nil || alerts != 1 || count != 7 {
 		t.Errorf("%d alerts for %d refusals, %v", alerts, count, err)
+	}
+	// Whatever org a request names, the ones nothing confirms share an alert.
+	if err := raw.QueryRow(`SELECT COUNT(*),COALESCE(SUM(count),0) FROM alerts WHERE rule='purge_refused' AND key='invalid-requests'`).Scan(&alerts, &count); err != nil || alerts != 1 || count != 11 {
+		t.Errorf("%d alerts for %d invalid requests, %v", alerts, count, err)
+	}
+}
+
+// The route has its own queue: a burst of requests takes one of the general slots.
+func TestPurgeOrdersQueueApart(t *testing.T) {
+	general, purge := newDBAdmissionWithQueue(3, 0), newPurgeAdmission()
+	entered, finish := make(chan struct{}), make(chan struct{})
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /other", ok)
+	mux.HandleFunc("POST "+purgeOrderPath, func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-finish
+		ok(w, r)
+	})
+	handler := general.wrapPublic(nil, purge, mux, mux)
+	serve := func(method, path string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, httptest.NewRequest(method, path, nil))
+		return rr
+	}
+	codes := make(chan int)
+	for range 3 {
+		go func() { codes <- serve("POST", purgeOrderPath).Code }()
+	}
+	<-entered
+	for len(purge.waiting) < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	if rr := serve("POST", purgeOrderPath); rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
+		t.Errorf("a fourth order: %d", rr.Code)
+	}
+	if len(general.active) != 1 {
+		t.Errorf("%d general slots taken, want 1", len(general.active))
+	}
+	if rr := serve("GET", "/other"); rr.Code != http.StatusNoContent {
+		t.Errorf("another request: %d", rr.Code)
+	}
+	for i := range 3 { // the two that waited are served in turn
+		if i > 0 {
+			<-entered
+		}
+		finish <- struct{}{}
+		if code := <-codes; code != http.StatusNoContent {
+			t.Errorf("order %d: %d", i, code)
+		}
 	}
 }
