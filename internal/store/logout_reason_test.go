@@ -722,3 +722,76 @@ func lendLogoutReason(t *testing.T, s *Store) (takeBack func()) {
 		}
 	}
 }
+
+// While all that is due belongs to an app with a delivery under way, a poll doesn't touch the
+// write lock: idle workers would keep the one that records the outcome waiting.
+func TestNothingClaimableTakesNoWriteLock(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	second := f.signIn(f.member.ID)
+	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+	f.ok(f.o.RevokeSession(f.member.ID, f.session, nil))
+	f.ok(f.o.RevokeSession(f.member.ID, second, nil))
+	claim := func() (*LogoutDelivery, error) { return f.s.Platform().ClaimLogoutDelivery(time.Minute) }
+	first, err := claim()
+	f.ok(err)
+	if first == nil {
+		t.Fatal("nothing to claim")
+	}
+	tx, err := f.s.db.BeginTx(logoutScope, nil)
+	f.ok(err)
+	defer tx.Rollback()
+	done := make(chan error, 1)
+	go func() {
+		d, err := claim()
+		if err == nil && d != nil {
+			err = errors.New("claimed a second delivery of the app")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		f.ok(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the poll waits for the write lock")
+	}
+	f.ok(tx.Rollback())
+	f.ok(f.s.Platform().FinishLogoutDelivery(first, nil))
+	if next, err := claim(); err != nil || next == nil || next.ID == first.ID {
+		t.Fatalf("after the first, the second is due: %+v, %v", next, err)
+	}
+}
+
+// A lease that ran out is work again for the look before the write lock, also when nothing else
+// is due: the delivery is claimed again, and after its last attempt it fails, app on or off.
+func TestExpiredLeaseIsFoundWithoutTheWriteLock(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+	f.ok(f.o.RevokeSession(f.member.ID, f.session, nil))
+	claim := func() *LogoutDelivery {
+		d, err := f.s.Platform().ClaimLogoutDelivery(time.Minute)
+		f.ok(err)
+		return d
+	}
+	for attempt := 1; attempt <= logoutDeliveryAttempts; attempt++ {
+		if d := claim(); d == nil || d.Attempts != attempt {
+			t.Fatalf("attempt %d: %+v", attempt, d)
+		}
+		if d := claim(); d != nil {
+			t.Fatalf("claimed again while attempt %d is under way: %+v", attempt, d)
+		}
+		_, err := f.s.db.Exec(`UPDATE logout_deliveries SET lease_until=?`, time.Now().UTC().Add(-time.Second))
+		f.ok(err)
+	}
+	// The last one settles also while its app is off, when nothing can be claimed for it.
+	tenancyExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE`)
+	if d := claim(); d != nil {
+		t.Fatalf("claimed after the last attempt: %+v", d)
+	}
+	var status string
+	f.ok(f.s.db.QueryRow(`SELECT status FROM logout_deliveries`).Scan(&status))
+	if status != "failed" {
+		t.Fatalf("a delivery whose last lease ran out is %q, want failed", status)
+	}
+}
