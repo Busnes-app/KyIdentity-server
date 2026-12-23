@@ -218,8 +218,10 @@ func (p *PlatformStore) EmailAvailable(email string) (bool, error) {
 }
 
 // AddMember creates a pending member with its activation link. An existing member of this
-// org with that email is the same answer (200), its mailbox address set if it has none.
-func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, email, name, mailbox string) (int, *MemberResult, *Invite, *HolderNotice, error) {
+// org with that email is the same answer (200), its mailbox address set if it has none and
+// its app grants untouched. A new member is granted the org's enabled apps, never portal
+// (the billing portal's client).
+func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, org, email, name, mailbox, portal string) (int, *MemberResult, *Invite, *HolderNotice, error) {
 	status, holder, err := customerOrgTx(tx, org)
 	if err != nil {
 		return 0, nil, nil, nil, err
@@ -259,6 +261,9 @@ func (p *PlatformStore) AddMember(tx *sql.Tx, now time.Time, c PlatformCaller, o
 	claim := nameAdmission{provisionalName("member-create", email), c.audit("", org, "org", now)}
 	inv, err := addPendingMember(tx, org, email, name, mailbox, "", false, now, claim)
 	if err != nil {
+		return 0, nil, nil, nil, err
+	}
+	if err := grantMemberAppsTx(tx, org, inv.UserID, MemberApps{Portal: portal}, c.audit("platform.member_apps_assigned", inv.UserID, "user", now), now); err != nil {
 		return 0, nil, nil, nil, err
 	}
 	u := &User{ID: inv.UserID, Email: email}

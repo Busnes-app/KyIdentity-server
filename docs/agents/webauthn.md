@@ -36,7 +36,8 @@ Hosted holder application bootstrap (`internal/store/holder_apps.go`): platform 
 org creation assigns the pending holder ordinary access to requested, enabled entitlements
 through `applyAppAssignmentTx`, with `platform.holder_apps_assigned` in the same transaction.
 The disabled pending holder has no effective access before activation. Do not alter global
-or org access modes, grant roles, or auto-assign other members. The explicit operator command
+or org access modes or grant roles. New members have their own path,
+`grantMemberAppsTx` (see [database backends](../../internal/store/AGENTS.md)). The explicit operator command
 `backfill-holder-apps --org UUID` loads the hosted configuration and repairs one active
 customer org's active ordinary holder. Backend selection follows `openStore`: a configured
 PostgreSQL URL needs no local SQLite file; SQLite requires an existing database file.

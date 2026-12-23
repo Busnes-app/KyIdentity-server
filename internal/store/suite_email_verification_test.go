@@ -178,7 +178,7 @@ func TestSuiteMailboxPlatformReAddDoesNotRepairVerification(t *testing.T) {
 	}
 	// No audit and no overwrite, as with a members:write idempotent re-add.
 	if err := s.inTx(func(tx *sql.Tx) error {
-		status, _, inv, notice, err := s.Platform().AddMember(tx, rowTime(), testCaller, org.org, u.Email, "Sam", u.Email)
+		status, _, inv, notice, err := s.Platform().AddMember(tx, rowTime(), testCaller, org.org, u.Email, "Sam", u.Email, "")
 		if err == nil && (status != 200 || inv != nil || notice != nil) {
 			t.Fatalf("re-add changed the member: %d", status)
 		}

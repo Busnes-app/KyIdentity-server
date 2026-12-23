@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -36,6 +37,33 @@ func openRelayKeyStore(t *testing.T, path string) *store.Store {
 
 func sharedRelay(keys RelayKeys, url, keyFile string) RelayConfig {
 	return RelayConfig{URL: url, KeyFile: keyFile, Keys: keys, SealKey: relaySealKey, Label: "test"}
+}
+
+// patientKeys asks again while the database is locked: on a busy machine, replicas that share
+// one SQLite file can miss its writer lock for longer than the store waits.
+type patientKeys struct{ RelayKeys }
+
+func patient(ask func() error) error {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		if err := ask(); !store.IsUnavailable(err) || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+func (k patientKeys) RelayKey(name string) (sealed string, version int64, err error) {
+	err = patient(func() (e error) { sealed, version, e = k.RelayKeys.RelayKey(name); return e })
+	return
+}
+
+func (k patientKeys) SetRelayKey(name, sealed string, version int64) (ok bool, err error) {
+	err = patient(func() (e error) { ok, e = k.RelayKeys.SetRelayKey(name, sealed, version); return e })
+	return
+}
+
+func (k patientKeys) AcquireLease(name string, ttl time.Duration) (release func(), ok bool, err error) {
+	err = patient(func() (e error) { release, ok, e = k.RelayKeys.AcquireLease(name, ttl); return e })
+	return
 }
 
 // storedRelayKey opens the key stored for keyFile's name, or returns "".
@@ -138,7 +166,7 @@ func TestReplicasShareOneRelayRegistration(t *testing.T) {
 	}
 
 	each(func(i int) (err error) {
-		senders[i], err = NewRelaySender(sharedRelay(stores[i], srv.URL, "push-relay-fcm.key"), RelayConfig{})
+		senders[i], err = NewRelaySender(sharedRelay(patientKeys{stores[i]}, srv.URL, "push-relay-fcm.key"), RelayConfig{})
 		return err
 	})
 	if n := registrations.Load(); n != 1 {

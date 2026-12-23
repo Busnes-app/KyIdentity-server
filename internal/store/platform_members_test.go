@@ -100,7 +100,7 @@ func TestAddMemberMatchesByEmailOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err := s.Platform().PlatformWrite(context.Background(), "tok", "add", "h", func(tx *sql.Tx, now time.Time) (int, any, error) {
-		status, res, _, _, err := s.Platform().AddMember(tx, now, testCaller, org.ID, holder.Username, "Other", "")
+		status, res, _, _, err := s.Platform().AddMember(tx, now, testCaller, org.ID, holder.Username, "Other", "", "")
 		return status, res, err
 	})
 	if !errors.Is(err, ErrEmailInUse) {
