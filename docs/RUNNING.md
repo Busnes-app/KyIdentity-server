@@ -492,7 +492,8 @@ roll back, restore the backup taken before the upgrade.
 
 **The release that numbers directory updates by time is an exception: do not roll it out.**
 Stop every old server before the first new one starts, and for a rollback stop every new one
-before the first old one starts. If both ever ran at once, or after a rollback, follow
+before the first old one starts. An old server beside a new one also gives up logouts to a busy
+app after five attempts; the new one tries them again. If both ever ran at once, or after a rollback, follow
 [Keeping directory updates in order](RUNBOOKS.md#keeping-directory-updates-in-order).
 
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,

@@ -69,9 +69,11 @@ An app decides from the logout it is sent whether a phone keeps its copy of the 
   new account holder and tighter session limits.
 - **"Reset MFA" doesn't do it either.** The person signs in again and sets up a second factor, and
   phones keep their data. After a lost phone you need both.
+- **Nor does a new password,** whether the person changes it, uses a reset link or recovers the
+  account. Every other sign-in, linked device and agent token ends, and phones ask to sign in again.
 - If the phones have to be erased too, use "Revoke sessions" as well. The order does not matter,
   and it also works after the apps were told.
-- An app that doesn't know `sign_in_again` erases in both cases.
+- An app that doesn't know `sign_in_again` erases in all these cases.
 
 ## An offboarding that did not reach a connector
 

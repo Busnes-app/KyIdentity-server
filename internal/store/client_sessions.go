@@ -27,15 +27,25 @@ func (s *Store) migrateClientSessions() error {
 // use. The session must still exist: a sid for a dead login would advertise a logout
 // nothing can act on.
 func (s *Store) EnsureClientSession(clientID, sessionID, userID string) (string, error) {
-	sid, err := generateSID()
-	if err != nil {
-		return "", err
-	}
 	tx, err := s.beginSignInWrite(userID)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	sid, err := ensureClientSessionTx(tx, clientID, sessionID, userID)
+	if err != nil {
+		return "", err
+	}
+	return sid, tx.Commit()
+}
+
+// ensureClientSessionTx is EnsureClientSession inside the caller's transaction, which must
+// exclude the user's other sign-in writes and every change of their rights.
+func ensureClientSessionTx(tx *sql.Tx, clientID, sessionID, userID string) (string, error) {
+	sid, err := generateSID()
+	if err != nil {
+		return "", err
+	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO oidc_client_sessions (sid, client_id, session_id, user_id, created_at)
  SELECT ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=?)`, sid, clientID, sessionID, userID, time.Now().UTC(), sessionID, userID); err != nil {
 		return "", err
@@ -47,7 +57,7 @@ func (s *Store) EnsureClientSession(clientID, sessionID, userID string) (string,
 		}
 		return "", err
 	}
-	return stored, tx.Commit()
+	return stored, nil
 }
 
 // GetClientSession resolves a sid, or nil when it is unknown or its session is gone.

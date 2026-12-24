@@ -750,6 +750,7 @@ func TestRecoveryResetSendsMarkers(t *testing.T) {
 	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
 	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
 	seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users'`)
 	now := time.Now().UTC()
 	user, raw := guidedHolder(t, s, now).AccountHolderUserID, strings.Repeat("b", 64)
 	if err := s.IssuePasskeyTicket(user, RecoveryProof{ID: "ticket", Proof: crypto.HashSHA256(raw), Expires: now.Add(time.Hour)}); err != nil {
@@ -760,6 +761,9 @@ func TestRecoveryResetSendsMarkers(t *testing.T) {
 	}
 	if got := markers(t, s, user); !slices.Equal(got, everywhereMarkers) {
 		t.Fatalf("markers %v", got)
+	}
+	if n := countDeliveries(t, s, `user_id=? AND reason=?`, user, LogoutSignInAgain); n != len(everywhereMarkers) {
+		t.Fatalf("%d markers ask to sign in again", n)
 	}
 }
 

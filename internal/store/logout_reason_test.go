@@ -311,7 +311,7 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 		"password change": {func(f *reasonFixture, keep string) {
 			tenancyExec(f.t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+f.member.ID+`'`)
 			f.ok(f.o.ChangePassword(f.member.ID, keep, 1, 0, []byte("record"), nil))
-		}, false, ""},
+		}, false, LogoutSignInAgain},
 		"lost browser removed": {func(f *reasonFixture, keep string) {
 			p, device := KeyringSession{UserID: f.member.ID, SessionID: keep}, keyringTestWrapper("device")
 			grant := func(op string) KeyringGrant {

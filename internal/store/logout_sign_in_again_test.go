@@ -39,6 +39,25 @@ func (f *reasonFixture) setRole(s *Store, role string) error {
 	return err
 }
 
+// resetPassword uses a reset link that an administrator hands out, or one the person has mailed.
+func (f *reasonFixture) resetPassword(mailed bool) error {
+	raw, err := f.o.IssueAccountToken(f.member.ID, "reset", "manual", time.Hour, nil)
+	if mailed {
+		raw, _, err = f.o.IssueAccountTokenToEmail(f.member.ID, "reset", time.Hour, nil)
+	}
+	if err == nil {
+		_, err = f.s.RedeemAccountToken(raw, "reset", 1, 0, []byte("record"), nil)
+	}
+	return err
+}
+
+// changePassword is by the person, in a browser that is signed in to no app and stays.
+func (f *reasonFixture) changePassword() error {
+	now := time.Now().UTC()
+	tenancyExec(f.t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+f.member.ID+`'`)
+	return f.o.ChangePassword(f.member.ID, seedSession(f.t, f.s, f.member.ID, now.Add(time.Hour), now), 1, 0, []byte("record"), nil)
+}
+
 // offForEveryone ends every login at "app" for the installation's sake, and turns it on again.
 func (f *reasonFixture) offForEveryone() {
 	f.t.Helper()
@@ -65,6 +84,8 @@ var rightsChanges = []struct {
 		f.ok(f.o.SetAppRoleAssignment(id, role.ID, "users", f.member.ID, true, nil))
 	}, false},
 	{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, true},
+	{"password reset by link", func(f *reasonFixture) { f.ok(f.resetPassword(false)) }, true},
+	{"password changed", func(f *reasonFixture) { f.ok(f.changePassword()) }, true},
 	{"tighter session limits", func(f *reasonFixture) {
 		_, err := f.s.db.Exec(`UPDATE sessions SET created_at=? WHERE id=?`, time.Now().UTC().Add(-2*time.Hour), f.session)
 		f.ok(err)
@@ -281,11 +302,11 @@ func TestLogoutsGoOutByHowMuchTheyEnd(t *testing.T) {
 	}
 }
 
-// The full list of what asks to sign in again. A browser somebody removed and a reset of the
-// password are not on it.
+// The full list of what asks to sign in again. A browser somebody removed is not on it.
 func TestOnlyTheseEventsAskToSignInAgain(t *testing.T) {
 	t.Parallel()
 	want := map[logoutEvent]string{
+		logoutPasswordChange: LogoutSignInAgain, logoutPasswordReset: LogoutSignInAgain,
 		logoutRightsChanged: LogoutSignInAgain, logoutAppRole: LogoutSignInAgain,
 		logoutMFAReset: LogoutSignInAgain, logoutSessionLimits: LogoutSignInAgain, logoutLinkLimit: LogoutSignInAgain,
 		logoutOrgNotActive: LogoutOrgNotActive, logoutAppAccessLost: LogoutOrgNotActive,

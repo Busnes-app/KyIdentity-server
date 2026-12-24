@@ -285,6 +285,10 @@ func endRaisedAuthorityTx(tx *sql.Tx, now time.Time) ([]string, error) {
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
+		// An app may have kept a login for the organisation's sake whose session is gone.
+		if err := settleLogoutReasonTx(tx, now, logoutRightsChanged, `user_id=? AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=logout_deliveries.session_id)`, id); err != nil {
+			return nil, err
+		}
 		if _, err := revokeSessionsTx(tx, now, logoutRightsChanged, keptLinksOf(id), `user_id=? AND COALESCE((SELECT sa.version FROM session_authority sa WHERE sa.session_id=sessions.id),0)<>?`, id, raised[id]); err != nil {
 			return nil, err
 		}
