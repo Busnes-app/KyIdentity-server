@@ -768,8 +768,9 @@ func TestUpdateOrgID(t *testing.T) {
 	}
 }
 
-// The statement's time is the one from before the queueing. An end date that passes while it
-// is being signed is later than that, so the five minutes the receiver counts cover it.
+// The export waits for the writer lock and only then reads the clock and who is open. An end date
+// that passes while it waits is part of the statement: the person is named, and the statement's
+// time is after the end date. Either one from before the wait would contradict the other.
 func TestRecoveryReleaseIsAsOldAsItsReading(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -780,23 +781,51 @@ func TestRecoveryReleaseIsAsOldAsItsReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliverAll(t, s)
-	mustExec(t, s, `UPDATE users SET ends_at=?`, time.Now().Add(time.Hour).Unix())
-	var signedAt time.Time
-	b, err := s.ExportRecoveryRelease("mail", "https://identity.test", strings.Repeat("a", 64), nil, func(_ *PairedSystem, _ []byte, at time.Time) error {
-		signedAt = at
-		time.Sleep(time.Until(at.Add(2 * time.Second))) // the signing goes on past the next full second
-		return nil
-	})
-	// The signing holds the writer lock, so the end date moves into that second only now. No
-	// step depends on how fast the machine is.
-	ends := signedAt.Unix() + 1
-	mustExec(t, s, `UPDATE users SET ends_at=?`, ends)
-	var r RecoveryRelease
-	if err != nil || json.Unmarshal(b, &r) != nil || r.OpenCount != 0 || !r.IssuedAt.Equal(signedAt) || r.IssuedAt.Unix() >= ends {
-		t.Fatalf("%s %v, the access ended at %d", b, err, ends)
+	holder, err := s.db.Begin() // takes the writer lock
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r, open := readRelease(t, s); r.OpenCount != 1 || open[u.ID] != "waiting" || r.IssuedAt.Unix() < ends {
-		t.Fatalf("the next one: %+v", r)
+	defer holder.Rollback()
+	clock := func() int64 {
+		t.Helper()
+		at, err := s.databaseClock(holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at.Unix()
+	}
+	type answer struct {
+		b   []byte
+		err error
+	}
+	started, done := make(chan struct{}), make(chan answer, 1)
+	go func() {
+		close(started)
+		b, err := s.ExportRecoveryRelease("mail", "https://identity.test", strings.Repeat("a", 64), nil, unsigned)
+		done <- answer{b, err}
+	}()
+	<-started
+	// Far enough ahead for the export to reach the lock. On a machine too slow for that the test
+	// proves less, but never fails for it.
+	ends := clock() + 2
+	if _, err := holder.Exec(`UPDATE users SET ends_at=? WHERE org_id=? AND id=?`, ends, DefaultOrgID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	for clock() < ends {
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case a := <-done:
+		t.Fatalf("the export didn't wait for the writer lock: %s %v", a.b, a.err)
+	default:
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	a := <-done
+	var r RecoveryRelease
+	if a.err != nil || json.Unmarshal(a.b, &r) != nil || r.IssuedAt.Unix() < ends || r.OpenCount != 1 || len(r.Open) != 1 || r.Open[0] != (RecoveryOpen{ID: u.ID, State: "waiting"}) {
+		t.Fatalf("%s %v, the access ended at %d", a.b, a.err, ends)
 	}
 }
 

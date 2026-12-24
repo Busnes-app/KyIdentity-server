@@ -183,6 +183,14 @@ func TestReservedSCIMClaims(t *testing.T) {
 			t.Fatalf("%s: audit %+v", tc.path, events)
 		}
 	}
+	// It doesn't cost the account its new email either.
+	body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"emails","value":[{"value":"alice.new@example.org","primary":true}]},` + fmt.Sprintf(op, "displayName", "Apple Support") + `,{"op":"replace","path":"active","value":false}]}`
+	if rr := scimCall(t, srv, token, "PATCH", path+"/"+id, body); rr.Code != 200 {
+		t.Fatalf("a new email: %d %s", rr.Code, rr.Body)
+	}
+	if u := mustOrgUser(t, db, staff, id); u.Email != "alice.new@example.org" || u.DisplayName != "Alice Nguyen" || u.EmailUnsettled || u.EmailVerifiedAt != nil {
+		t.Fatalf("a new email: stored %+v", u)
+	}
 }
 
 func reservedSuiteFixture(t *testing.T) (*platformSuite, string) {

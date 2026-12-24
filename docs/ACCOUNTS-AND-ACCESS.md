@@ -96,7 +96,8 @@ account again.
 **An email kept this way is unsettled.** The other email says that the old address may be
 somebody else's by now. So it counts as unverified, links mailed to it before stop working, and
 no link, alert or notice goes there, also when only the upstream's change was refused, for
-whatever reason. The person can still sign in. It is settled when the upstream names the kept
+whatever reason and whether or not the person uses Mail. Alerts and notices wait and are sent within about an hour after the email is
+settled. The person can still sign in. It is settled when the upstream names the kept
 address again, or when an administrator ticks the box under the email in *Edit user* and saves
 it, or the right one.
 That decision lasts while the upstream goes on sending the same other email.
