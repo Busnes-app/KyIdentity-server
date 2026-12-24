@@ -126,6 +126,20 @@ the event ID `<nonce>.<part>`, so a part passes neither as version 1 nor as anot
   and for `null`, it is version 1's four fields and says only "inactive". On a hosted server the
   profile of everybody with a record, also of an inactive or deleted person, has the `org_id`
   that their updates have. So a receiver can place somebody who isn't in its own backup.
+- **`profile.ky_reason`** of an inactive person with a record: why, with the values, the meaning
+  and the source of the updates ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)).
+
+  | In the evidence | What KyPost does |
+  |---|---|
+  | `org_not_active`: only the app is off | pauses the person: refuses them and keeps account, sessions and devices |
+  | `access_ended`, or `deleted` is `true` | ends their access, as an update with it does |
+  | inactive without `ky_reason`, or with a value it doesn't know | pauses the person and ends nothing |
+
+  The last row includes everybody whose `revision` is `null`. A receiver that doesn't know the
+  field must not end anybody because of it: **only a clear end ends.** A suspended organisation,
+  or one whose deletion is scheduled, makes nobody inactive, here as in the updates: read its
+  status from `GET /api/suite/orgs`. It makes no difference whether the evidence or the update
+  arrives first: both say the same, and the higher number is the newer one.
 
 Version 2 also signs for a **failing** connection, which a restored KyPost usually has. A
 disabled or held one is refused with 409, as in version 1.

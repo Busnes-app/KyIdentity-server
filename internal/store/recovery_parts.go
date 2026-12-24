@@ -173,6 +173,10 @@ func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant b
 	if err := eachPair(tx, `SELECT DISTINCT user_id,'' FROM effective_app_access WHERE app_id=? AND user_id `+in, append([]any{appID}, list...), func(id, _ string) { allowed[id] = true }); err != nil {
 		return nil, err
 	}
+	own := map[string]bool{}
+	if err := eachPair(tx, `SELECT DISTINCT user_id,'' FROM own_app_access WHERE app_id=? AND user_id `+in, append([]any{appID}, list...), func(id, _ string) { own[id] = true }); err != nil {
+		return nil, err
+	}
 	roles := map[string][]scim.MultiValue{}
 	if err := eachPair(tx, `SELECT u.id,r.name FROM users u JOIN app_roles r ON r.app_id=? WHERE u.id `+in+` AND (`+appRoleHeldBy("u.id")+`)`, append([]any{appID}, list...), func(id, role string) {
 		roles[id] = append(roles[id], scim.MultiValue{Value: role})
@@ -188,9 +192,12 @@ func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant b
 		}
 		u := users[id]
 		entry.Deleted = known && u == nil
-		// Nothing but "inactive" is said about anybody without access, and of whose org they are
-		// only if there is a record.
+		// Nothing but "inactive" is said about anybody without access, and whose org they are of
+		// and why, as an update says it, only if there is a record.
 		inactive := map[string]any{"id": id, "externalId": id, "active": false, "roles": []string{}}
+		if known {
+			inactive["ky_reason"] = inactiveReason(own[id])
+		}
 		org := UpdateOrgID(multiTenant, sys.SystemType, r.org)
 		if org != "" {
 			inactive["org_id"] = org
