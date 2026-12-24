@@ -95,7 +95,7 @@ func TestEraseMemberOverHTTP(t *testing.T) {
 	eraseMember(t, srv, db, orgB, "b-kid")
 
 	rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/erase", cookie, "")
-	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":false,"otherMembers":0}` {
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":false,"otherMembers":0,"address":"a-kid@example.test"}` {
 		t.Fatalf("options: %d %s", rr.Code, rr.Body.String())
 	}
 	for _, c := range []struct {
@@ -162,7 +162,7 @@ func TestEraseHolderOverHTTP(t *testing.T) {
 		}
 	}
 	rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/erase", cookieA, "")
-	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":true,"otherMembers":1}` {
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"holder":true,"otherMembers":1,"address":"a-holder@example.test"}` {
 		t.Fatalf("options: %d %s", rr.Code, rr.Body.String())
 	}
 	code, out := erasePost(t, srv, cookieA, holderA.Email, eraseGrant(t, srv, cookieA, "webauthn"))
@@ -196,6 +196,84 @@ func TestEraseHolderOverHTTP(t *testing.T) {
 		if status != want {
 			t.Errorf("org %s is %q, want %s", org, status, want)
 		}
+	}
+}
+
+// The page has only what GET /api/user/erase tells it: that address, typed, erases.
+func TestEraseTakesTheAddressThePageShows(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, email, mailbox, want string
+		holder                     bool
+	}{
+		{"outside email and a mailbox", "kid@home.example", "kid@mail.example", "kid@mail.example", false},
+		{"the mailbox is the email", "kid@mail.example", "kid@mail.example", "kid@mail.example", false},
+		{"no mailbox", "Kid@home.example", "", "Kid@home.example", false},
+		{"account holder with a mailbox", "kid@home.example", "kid@mail.example", "kid@mail.example", true},
+		{"account holder without one", "kid@home.example", "", "kid@home.example", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			srv, db, orgA, _, cleanup := multiSuite(t)
+			defer cleanup()
+			holder, _ := eraseMember(t, srv, db, orgA, "a-holder")
+			if _, _, err := db.SetSuiteEmailDomains([]string{"mail.example"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			kid := &store.User{ID: "a-kid", Username: "a-kid", DisplayName: "Kid", Email: c.email, PasswordHash: "x", Role: "user", Status: "active"}
+			if err := db.Org(orgA).CreateUser(kid); err != nil {
+				t.Fatal(err)
+			}
+			if c.mailbox != "" {
+				if _, _, err := db.Org(orgA).SetMailboxAddress(kid.ID, c.mailbox, false, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.holder {
+				holder = kid
+			}
+			if err := store.SetAccountHolderForTest(db, orgA, holder.ID); err != nil {
+				t.Fatal(err)
+			}
+			cookie := newSession(t, db, kid, time.Now().UTC().Add(time.Hour))
+			rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/erase", cookie, "")
+			var page struct {
+				Holder  bool   `json:"holder"`
+				Address string `json:"address"`
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &page); rr.Code != http.StatusOK || err != nil || page.Holder != c.holder || page.Address != c.want {
+				t.Fatalf("options: %d %s", rr.Code, rr.Body.String())
+			}
+			code, out := erasePost(t, srv, cookie, page.Address, eraseGrant(t, srv, cookie, "totp"))
+			if code != http.StatusOK || out["deleted"] != !c.holder || (out["deleteAfter"] != nil) != c.holder {
+				t.Fatalf("erase: %d %v", code, out)
+			}
+		})
+	}
+}
+
+// Without an address nothing can be typed, so the page offers nothing and the button refuses.
+func TestEraseWithoutAnAddress(t *testing.T) {
+	t.Parallel()
+	srv, db, orgA, _, cleanup := multiSuite(t)
+	defer cleanup()
+	holder, _ := eraseMember(t, srv, db, orgA, "a-holder")
+	if err := store.SetAccountHolderForTest(db, orgA, holder.ID); err != nil {
+		t.Fatal(err)
+	}
+	kid := &store.User{ID: "a-kid", Username: "a-kid", DisplayName: "Kid", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := db.Org(orgA).CreateUser(kid); err != nil {
+		t.Fatal(err)
+	}
+	cookie := newSession(t, db, kid, time.Now().UTC().Add(time.Hour))
+	if rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/erase", cookie, ""); rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), `"not_found"`) {
+		t.Fatalf("options: %d %s", rr.Code, rr.Body.String())
+	}
+	if code, out := erasePost(t, srv, cookie, "", eraseGrant(t, srv, cookie, "totp")); code != 400 || out["error"] != "address_mismatch" {
+		t.Fatalf("erase: %d %v", code, out)
+	}
+	if u, err := db.Org(orgA).GetUserByID(kid.ID); err != nil || u == nil {
+		t.Fatalf("account after the refusal: %v %v", u, err)
 	}
 }
 

@@ -129,6 +129,15 @@ var alertScope = workerScope(pgdialect.LockAlerts, "alerts")
 // s.atomicDB() without taking a global writer lock or holding long row locks.
 const sweepBatchLimit = 1000
 
+// skipLockedSQL ends a SELECT that picks rows to change: on PostgreSQL it locks them and passes
+// over those somebody else is changing. SQLite has one writer at a time.
+func (s *Store) skipLockedSQL() string {
+	if s.postgres {
+		return ` FOR UPDATE SKIP LOCKED`
+	}
+	return ""
+}
+
 // deleteExpiredBatched deletes expired rows on s.atomicDB() without acquiring the writer
 // lock. On SQLite it executes sqliteQuery once; on PostgreSQL it repeats pgQuery (which
 // must bound each batch to LIMIT 1000 via ctid) until fewer than sweepBatchLimit rows match.

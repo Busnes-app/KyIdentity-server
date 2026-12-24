@@ -185,8 +185,8 @@ On SIGTERM a replica (`KYIDENTITY_REPLICATED=true`):
 2. keeps serving for 5 s, five one-second probes, so the load balancer takes it out;
 3. closes its listener and lets requests in flight finish, for up to 5 s;
 4. cancels any backup or drill still running;
-5. waits up to 10 s for those and the sync worker to record their outcome and give back
-   their leases.
+5. waits up to 10 s for those, the sync worker and any sign-out it is just telling an app,
+   to record their outcome and give back their leases.
 
 That is 20 s at most. **Give replicas a 30 s grace period** (Compose
 `stop_grace_period: 30s`; Kubernetes' default `terminationGracePeriodSeconds` is 30). A

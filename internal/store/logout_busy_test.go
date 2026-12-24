@@ -347,7 +347,8 @@ func TestFailedLogoutsAreDueAgain(t *testing.T) {
 	if f.outages("app") != 1 {
 		t.Fatal("no alert for what was given up")
 	}
-	f.ok(f.s.Platform().RequeueFailedLogouts(now))
+	asked := time.Now().UTC()
+	f.ok(f.s.Platform().RequeueFailedLogouts())
 	if f.outages("app") != 1 {
 		t.Fatal("the alert went with the state")
 	}
@@ -359,7 +360,7 @@ func TestFailedLogoutsAreDueAgain(t *testing.T) {
 		var client string
 		var at time.Time
 		f.ok(rows.Scan(&client, &at))
-		due[client] = append(due[client], at.Sub(now).Round(time.Second))
+		due[client] = append(due[client], at.Sub(asked).Round(10*time.Second))
 	}
 	f.ok(rows.Err())
 	want := []time.Duration{logoutRequeueStep, 2 * logoutRequeueStep, 3 * logoutRequeueStep, 4 * logoutRequeueStep}

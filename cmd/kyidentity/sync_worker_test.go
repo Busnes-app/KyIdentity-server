@@ -91,7 +91,7 @@ func TestShutdownWaitsForSyncWorker(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			wait := startSyncWorker(ctx, e)
+			wait := startWorker(ctx, e.StartWorker)
 			select {
 			case <-received:
 			case <-time.After(30 * time.Second):

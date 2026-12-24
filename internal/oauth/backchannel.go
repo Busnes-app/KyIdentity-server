@@ -62,7 +62,9 @@ func (e *Engine) DeliverPendingLogout(ctx context.Context) (bool, error) {
 	if err != nil || d == nil {
 		return false, err
 	}
-	attemptErr := e.postLogout(ctx, d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason)
+	// Stopping the server doesn't cancel a request it has begun: the app would get the logout
+	// twice, and the outcome would say that the app didn't answer.
+	attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason)
 	if err := e.store.Platform().FinishLogoutDelivery(d, attemptErr); err != nil {
 		return true, err
 	}
@@ -109,7 +111,8 @@ const logoutWorkers = 4
 
 var logoutPollInterval = 3 * time.Second
 
-// StartLogoutWorker delivers queued logouts until ctx ends.
+// StartLogoutWorker delivers queued logouts until ctx ends. It returns once the requests begun by
+// then have their outcome.
 func (e *Engine) StartLogoutWorker(ctx context.Context) {
 	var wg sync.WaitGroup
 	for i := 0; i < logoutWorkers; i++ {
@@ -130,12 +133,12 @@ func (e *Engine) deliverLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for {
+			for ctx.Err() == nil {
 				did, err := e.DeliverPendingLogout(ctx)
 				if err != nil {
 					log.Printf("back-channel logout: %v", err)
 				}
-				if !did || ctx.Err() != nil {
+				if !did {
 					break
 				}
 			}
