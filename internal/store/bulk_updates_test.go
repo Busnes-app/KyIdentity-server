@@ -241,7 +241,7 @@ func TestPostgresOnePersonChangesBesideEverybody(t *testing.T) {
 func TestUpdatesPastOneBatch(t *testing.T) {
 	t.Parallel()
 	f := newReasonFixture(t)
-	f.pair("suite_webhook")
+	f.pair("scim") // a signed webhook hears of people without an account that they are gone
 	n := 2*desiredStateBatch + 1
 	states := make([]desiredState, 0, 2*n)
 	for i := range n {
