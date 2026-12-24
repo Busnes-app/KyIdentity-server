@@ -29,6 +29,8 @@ export function filterUsers(users: readonly User[], { query, role, status }: Use
 export const chosenApps = (apps: readonly MemberApp[], withheld: readonly string[]): string[] =>
   apps.filter(a => a.everyone || !withheld.includes(a.id)).map(a => a.id);
 
+const DISABLING_ENDS = 'Disabling signs this person out of every app, disconnects their computers and phones, and ends the tokens they made for AI agents, bots and services. Enabling the account again does not bring these back.';
+
 /** The apps a new member of a hosted organisation can open, all ticked to begin with. */
 export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: readonly string[]; unavailable: boolean; disabled: boolean; onChange: (withheld: string[]) => void }> = ({ apps, withheld, unavailable, disabled, onChange }) => (
   <fieldset className="form-group">
@@ -250,7 +252,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleResetMFA = async (u: User) => {
-    if (!confirm(`Are you sure you want to reset MFA for '${u.username}'? This will revoke active sessions and require re-enrollment.`)) return;
+    if (!confirm(`Are you sure you want to reset MFA for '${u.username}'? This will revoke active sessions and require re-enrollment. Phone apps keep their data: if a phone was lost, use Revoke sessions as well.`)) return;
 
     // The server fails closed rather than reporting an unearned success, so a failure
     // message means nothing was changed.
@@ -621,7 +623,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               {mailOffered && <label>
                 <input type="checkbox" checked={mailConfirmed} onChange={(e) => setMailConfirmed(e.target.checked)} />
                 <span>{selectedUser.emailUnsettled
-                  ? 'Another email was given for this person, and this one was kept for Mail. No links are mailed to it until you tick this: the email above is theirs.'
+                  ? 'Another email was given for this person, and this one was kept. No links are mailed to it until you tick this: the email above is theirs.'
                   : "Change the email of somebody who uses Mail: Mail doesn't host this mailbox, or it already has the new address."}</span>
               </label>}
             </div>
@@ -651,10 +653,12 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               </div>
             </div>
 
+            {status === 'disabled' && selectedUser.status === 'active' && <p className="text-muted text-sm">{DISABLING_ENDS}</p>}
+
             <div className="form-group">
               <label className="form-label" htmlFor="user-ends-at">Account end date (optional, {localZone()})</label>
               <input id="user-ends-at" type="datetime-local" className="form-input" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} />
-              {instantFromLocal(endsAt) && <p className="text-muted text-sm">Ends at {describeInstant(instantFromLocal(endsAt)!)}. Sessions and app access end then; the account is disabled, not deleted.</p>}
+              {instantFromLocal(endsAt) && <p className="text-muted text-sm">Ends at {describeInstant(instantFromLocal(endsAt)!)}. The account is then disabled, not deleted. {DISABLING_ENDS}</p>}
             </div>
 
             <div className="modal-footer">

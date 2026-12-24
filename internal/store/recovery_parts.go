@@ -74,14 +74,20 @@ type recoveryProfile struct {
 	OrgID      string            `json:"org_id,omitempty"`
 }
 
-// recoverySystemTx returns the KyPost connector a recovery is signed for. Unlike version 1 it
-// may be failing, which a restored receiver usually is; disabled or held it may not.
-func recoverySystemTx(tx *sql.Tx, systemID string) (sys *PairedSystem, appID string, err error) {
+// kypostConnectorSQL holds while the connector p is KyPost's: of its own type, or a suite webhook
+// linked to its app, which is how hosted installs and installers connect it. Recovery evidence
+// is signed for these only.
+const kypostConnectorSQL = `(p.system_type='kypost' OR p.system_type='suite_webhook' AND EXISTS(SELECT 1 FROM app_registry a WHERE a.system_id=p.id AND a.client_id='kypost'))`
+
+// recoverySystemTx returns the KyPost connector a recovery is signed for, which must be neither
+// disabled nor held. failing: it may be failing, as a restored receiver usually is.
+func recoverySystemTx(tx *sql.Tx, systemID string, failing bool) (sys *PairedSystem, appID string, err error) {
 	sys = &PairedSystem{ID: systemID}
-	if err := tx.QueryRow(`SELECT system_type,status,provisioning_hold,hmac_secret_encrypted FROM paired_systems WHERE id=?`, systemID).Scan(&sys.SystemType, &sys.Status, &sys.ProvisioningHold, &sys.HMACSecretEncrypted); err != nil {
+	var kypost bool
+	if err := tx.QueryRow(`SELECT p.system_type,p.status,p.provisioning_hold,p.hmac_secret_encrypted,`+kypostConnectorSQL+` FROM paired_systems p WHERE p.id=?`, systemID).Scan(&sys.SystemType, &sys.Status, &sys.ProvisioningHold, &sys.HMACSecretEncrypted, &kypost); err != nil {
 		return nil, "", err
 	}
-	if sys.SystemType != "kypost" || sys.Status != "active" && sys.Status != "failing" || sys.ProvisioningHold || sys.HMACSecretEncrypted == "" {
+	if !kypost || sys.Status != "active" && !(failing && sys.Status == "failing") || sys.ProvisioningHold || sys.HMACSecretEncrypted == "" {
 		return nil, "", ErrRecoveryEvidenceUnavailable
 	}
 	err = tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, systemID).Scan(&appID)
@@ -95,7 +101,7 @@ func recoverySystemTx(tx *sql.Tx, systemID string) (sys *PairedSystem, appID str
 func (s *Store) ExportRecoveryPart(systemID, issuer string, multiTenant bool, nonce string, part RecoveryPart, subjects []string, audit *AuditEvent, sign func(*PairedSystem, []byte, time.Time) error) ([]byte, error) {
 	var payload []byte
 	err := s.auditedTx(audit, func(tx *sql.Tx) error {
-		sys, appID, err := recoverySystemTx(tx, systemID)
+		sys, appID, err := recoverySystemTx(tx, systemID, true)
 		if err != nil {
 			return err
 		}
@@ -173,6 +179,10 @@ func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant b
 	if err := eachPair(tx, `SELECT DISTINCT user_id,'' FROM effective_app_access WHERE app_id=? AND user_id `+in, append([]any{appID}, list...), func(id, _ string) { allowed[id] = true }); err != nil {
 		return nil, err
 	}
+	own := map[string]bool{}
+	if err := eachPair(tx, `SELECT DISTINCT user_id,'' FROM own_app_access WHERE app_id=? AND user_id `+in, append([]any{appID}, list...), func(id, _ string) { own[id] = true }); err != nil {
+		return nil, err
+	}
 	roles := map[string][]scim.MultiValue{}
 	if err := eachPair(tx, `SELECT u.id,r.name FROM users u JOIN app_roles r ON r.app_id=? WHERE u.id `+in+` AND (`+appRoleHeldBy("u.id")+`)`, append([]any{appID}, list...), func(id, role string) {
 		roles[id] = append(roles[id], scim.MultiValue{Value: role})
@@ -188,9 +198,12 @@ func recoveryPeopleTx(tx *sql.Tx, sys *PairedSystem, appID string, multiTenant b
 		}
 		u := users[id]
 		entry.Deleted = known && u == nil
-		// Nothing but "inactive" is said about anybody without access, and of whose org they are
-		// only if there is a record.
+		// Nothing but "inactive" is said about anybody without access, and whose org they are of
+		// and why, as an update says it, only if there is a record.
 		inactive := map[string]any{"id": id, "externalId": id, "active": false, "roles": []string{}}
+		if known {
+			inactive["ky_reason"] = inactiveReason(own[id])
+		}
 		org := UpdateOrgID(multiTenant, sys.SystemType, r.org)
 		if org != "" {
 			inactive["org_id"] = org
@@ -272,7 +285,7 @@ func (s *Store) ExportRecoveryRelease(systemID, issuer, nonce string, audit *Aud
 	err := s.auditedTx(audit, func(tx *sql.Tx) error {
 		// This transaction holds the writer lock of the primary, on both databases. So whatever
 		// was committed before the clock is visible below, and nothing else commits until it ends.
-		sys, appID, err := recoverySystemTx(tx, systemID)
+		sys, appID, err := recoverySystemTx(tx, systemID, true)
 		if err != nil {
 			return err
 		}
@@ -316,7 +329,7 @@ const recoveryResyncSetting = "recovery_resync:"
 // recorded with the queued updates or not at all.
 func (s *Store) ResyncForRecovery(systemID, nonce string, audit *AuditEvent) error {
 	return s.resyncSystem(systemID, audit, func(tx *sql.Tx) error {
-		if _, _, err := recoverySystemTx(tx, systemID); err != nil {
+		if _, _, err := recoverySystemTx(tx, systemID, true); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, recoveryResyncSetting+systemID, nonce)
@@ -333,7 +346,7 @@ func (s *Store) endDueRoles(systemID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, appID, err := recoverySystemTx(tx, systemID)
+	_, appID, err := recoverySystemTx(tx, systemID, true)
 	if err != nil {
 		return err
 	}
@@ -381,7 +394,7 @@ const recoveryDueRolesSQL = `SELECT m.group_id,m.user_id FROM group_memberships 
 // or its time is over; one whose event is gone has no outcome any more. Two open updates of one
 // person are unknown: no single state describes them.
 const recoveryOpenSQL = `SELECT id,CASE WHEN COUNT(*)>1 THEN 'unknown' ELSE MIN(state) END FROM (
- SELECT e.user_id AS id,CASE WHEN a.token IS NOT NULL AND (a.recover_after<=? OR e.last_error='` + uncertainOutcome + `') THEN 'unknown'
+ SELECT e.user_id AS id,CASE WHEN a.token IS NOT NULL AND (a.recover_after<=? OR e.last_error IN ('` + uncertainOutcome + `','` + unansweredOutcome + `')) THEN 'unknown'
   WHEN e.refused_at IS NOT NULL THEN 'refused' WHEN e.status='failed' OR e.last_error<>'' THEN 'failing' ELSE 'waiting' END AS state
   FROM account_sync_events e LEFT JOIN sync_delivery_attempts a ON a.event_id=e.id
   WHERE e.system_id=? AND e.status<>'delivered' AND e.event_type LIKE 'user.%'

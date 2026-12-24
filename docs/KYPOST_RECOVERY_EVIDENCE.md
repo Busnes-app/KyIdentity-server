@@ -31,8 +31,10 @@ JSON and bodies exceeding 64 KiB are rejected with 400. The whole set is one
 snapshot: do not split a larger recovery into independently trusted pages. Version 2 is
 the way to do that, because its parts name the set they belong to.
 
-The connection must have type `kypost`, status `active`, no provisioning hold and
-a decryptable pairing secret accepted by syncauth. Disabled/failing, restored/held,
+The connection must be KyPost's: type `kypost`, or a `suite_webhook` linked to the app with
+the client ID `kypost`, which is how hosted installs and installers connect it. A suite webhook
+linked to another app, or to none, is refused. It must have status `active`, no provisioning
+hold and a decryptable pairing secret accepted by syncauth. Disabled/failing, restored/held,
 generic SCIM and other connection types are refused with 409. A missing connection
 returns 404. Missing linkage, storage or audit failures fail without evidence.
 A missing linkage currently returns 404 too. Complete output over 256 KiB returns
@@ -126,6 +128,20 @@ the event ID `<nonce>.<part>`, so a part passes neither as version 1 nor as anot
   and for `null`, it is version 1's four fields and says only "inactive". On a hosted server the
   profile of everybody with a record, also of an inactive or deleted person, has the `org_id`
   that their updates have. So a receiver can place somebody who isn't in its own backup.
+- **`profile.ky_reason`** of an inactive person with a record: why, with the values, the meaning
+  and the source of the updates ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)).
+
+  | In the evidence | What KyPost does |
+  |---|---|
+  | `org_not_active`: only the app is off | pauses the person: refuses them and keeps account, sessions and devices |
+  | `access_ended`, or `deleted` is `true` | ends their access, as an update with it does |
+  | inactive without `ky_reason`, or with a value it doesn't know | pauses the person and ends nothing |
+
+  The last row includes everybody whose `revision` is `null`. A receiver that doesn't know the
+  field must not end anybody because of it: **only a clear end ends.** A suspended organisation,
+  or one whose deletion is scheduled, makes nobody inactive, here as in the updates: read its
+  status from `GET /api/suite/orgs`. It makes no difference whether the evidence or the update
+  arrives first: both say the same, and the higher number is the newer one.
 
 Version 2 also signs for a **failing** connection, which a restored KyPost usually has. A
 disabled or held one is refused with 409, as in version 1.
@@ -155,6 +171,14 @@ that happened for its nonce, and names everybody whose update is still open. KyP
 release when it is `false`, or when somebody is named who isn't in the set of the run. The
 updates of the resync have higher numbers than evidence signed before their first attempt, so
 they don't make the evidence invalid.
+
+That holds for everybody in the evidence, whatever the update says. Somebody deleted here is sent
+as `user.deleted` (or `user.erased`) once more, also when an earlier deletion was still waiting or
+on its way while the evidence was signed.
+
+An MFA reset that KyPost applied while its answer was still open can take effect a second time in
+such a run: the evidence reserves a newer number for the person, so the reset is sent again as
+a new event. The person's sessions in KyPost then end once more; nothing else changes.
 
 ### Statement for the release
 

@@ -199,14 +199,22 @@ func NewServer(
 	return srv
 }
 
-// maxRequestBody caps any single request body. Every handler here decodes small JSON
-// documents; nothing legitimate approaches this.
+// maxRequestBody caps any single request body but one (requestBodyLimit). Every other handler
+// here decodes small JSON documents; nothing legitimate approaches this.
 const maxRequestBody = 256 << 10 // 256 KiB
+
+// requestBodyLimit is larger for exactly one request: a sealed KyDrive record entry.
+func requestBodyLimit(r *http.Request) int64 {
+	if r.Method == http.MethodPut && r.URL.Path == seenHeadsPath {
+		return seenHeadsMaxBody
+	}
+	return maxRequestBody
+}
 
 func limitRequestBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+			r.Body = http.MaxBytesReader(w, r.Body, requestBodyLimit(r))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -748,7 +756,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 	})
-	mux.HandleFunc("GET /onboarding", func(w http.ResponseWriter, r *http.Request) {
+	// Both take a secret from the address: no caching and no referrer.
+	hostedPage := func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Tenancy != "multi" {
 			http.NotFound(w, r)
 			return
@@ -756,7 +765,9 @@ func (s *Server) routes() *http.ServeMux {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		serveFrontend(w, r)
-	})
+	}
+	mux.HandleFunc("GET /onboarding", hostedPage)
+	mux.HandleFunc("GET /recover", hostedPage)
 
 	return mux
 }

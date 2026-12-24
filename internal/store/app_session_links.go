@@ -54,6 +54,7 @@ const (
 	logoutPasswordReset                          // by a reset link or a recovery contact
 	logoutActivation                             // a new account's first password
 	logoutMFAReset                               // factors reset by an administrator
+	logoutTOTPReplaced                           // another authenticator app, by the signed-in owner
 	logoutBrowserRemoved                         // a trusted browser removed with "sign out others"
 	logoutRightsChanged                          // role, delegations, account holder
 	logoutAppRole                                // a role in one app
@@ -70,23 +71,28 @@ const (
 )
 
 // everywhere holds for what the account's owner or an administrator means as "sign out
-// everywhere". A suspended or resumed organisation is never one: its members' devices stay
-// linked and their tokens stay.
+// everywhere", and for an account that is disabled, deleted or erased. A suspended or resumed
+// organisation and an app that is switched off are never one: devices stay linked and tokens
+// stay.
 func (e logoutEvent) everywhere() bool {
 	switch e {
-	case logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset:
+	case logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset,
+		logoutAccountDisabled, logoutAccountDeleted:
 		return true
 	}
 	return false
 }
 
-// reason is what the event's logout tokens say about the cause (ky_reason), or empty when the
-// person is the cause. Losing an app starts as the organisation's doing;
+// reason is what the event's logout tokens say about the cause (ky_reason), or empty when
+// somebody ended the sign-ins themselves or the person's access is gone: apps then erase what the
+// login's phone keeps. Losing an app starts as the organisation's doing;
 // revokeUsersLostAppAccessTx takes the reason from everyone whose own access is gone.
 func (e logoutEvent) reason() string {
 	switch e {
 	case logoutOrgNotActive, logoutAppAccessLost:
 		return LogoutOrgNotActive
+	case logoutPasswordChange, logoutPasswordReset, logoutMFAReset, logoutTOTPReplaced, logoutRightsChanged, logoutAppRole, logoutSessionLimits, logoutLinkLimit:
+		return LogoutSignInAgain
 	}
 	return ""
 }
@@ -192,34 +198,35 @@ func endKeptLinksTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, 
 // session is already gone end with the sessions it names. It is a struct, not a string, so a
 // call that leaves the choice out does not compile. TestEverySessionEndingPathIsKnown lists
 // the paths that end none, and those that remove sessions without revokeSessionsTx.
-type keptLinks struct{ userID string }
+type keptLinks struct{ users []string }
 
 // noKeptLinks is for an event about one named session, one workstation app or an expiry. One
 // app's logins end by enqueueLogoutTx, which covers its kept links itself.
 var noKeptLinks keptLinks
 
-// keptLinksOf is for an event about a user's logins at large. Where the event keeps a
+// keptLinksOf is for an event about some users' logins at large. Where the event keeps a
 // session, none of the kept links can be that one's: its row still exists.
-func keptLinksOf(userID string) keptLinks { return keptLinks{userID} }
+func keptLinksOf(users ...string) keptLinks { return keptLinks{users} }
 
-// endEverywhereTx queues userID's markers when event means "everywhere". They need no login
-// and no kept link. A marker is no login's logout: it never carries the event's reason. Its
-// time is read here, under the write lock, not the caller's now: that may be from before a
+// endEverywhereTx queues the users' markers when event means "everywhere". They need no login
+// and no kept link. They carry LogoutSignInAgain where that is the event's reason: KyDrive then
+// ends linked phones as expired, and they keep their data. Their time is read here, under the write lock, not the caller's now: that may be from before a
 // wait for the lock, and what the subject created meanwhile must end too.
-func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string) error {
+func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, users []string) error {
 	if !event.everywhere() {
 		return nil
 	}
+	reason := `''`
+	if event.reason() == LogoutSignInAgain {
+		reason = signInAgainSQL("u.id", "c.id")
+	}
+	where, ids := inListSQL(`u.id`, users)
 	before := strconv.FormatInt(max(now.Unix(), time.Now().Unix()), 10)
 	for _, m := range markerClients {
-		id, err := generateSID()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
- SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, ?, 'queued', 0, ?, ?, ?
- FROM users u JOIN oauth_clients c ON c.id=? WHERE u.id=? AND c.had_logout_receiver`,
-			m.prefix+before+"."+id, now, now, now, m.client, userID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, reason, status, attempts, next_attempt_at, created_at, updated_at)
+ SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, CAST(? AS TEXT)||lower(hex(randomblob(16)))||lower(hex(randomblob(16))), `+reason+`, 'queued', 0, ?, ?, ?
+ FROM users u JOIN oauth_clients c ON c.id=? WHERE `+where+` AND c.had_logout_receiver`,
+			m.prefix+before+".", now, now, now, m.client, ids); err != nil {
 			return err
 		}
 	}

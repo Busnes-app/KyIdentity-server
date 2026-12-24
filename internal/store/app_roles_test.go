@@ -160,8 +160,8 @@ func TestRoleChangesRevokeGrantsAndBlockStaleCodes(t *testing.T) {
 		t.Fatalf("stale code exchanged after a role change: %v", err)
 	}
 	app, _ := s.GetAppRecord(billing.ID)
-	if app.RoleRevision != 3 {
-		t.Fatalf("role revision = %d, want 3 (first role, map, unmap)", app.RoleRevision)
+	if app.RoleRevision != 2 {
+		t.Fatalf("role revision = %d, want 2 (map, unmap; the first role changes nobody's)", app.RoleRevision)
 	}
 	_ = hr
 

@@ -11,7 +11,20 @@ and provisioning system that belong to the same application. Review the connecti
 and IDs, then confirm the link with step-up authentication. **Unlink** separates one
 connection again. Each app has at most one connection of each type; overlapping types and
 stale selections are rejected. Linking/unlinking commits with its audit record. Linking requires matching access and authentication settings
-and no assignments on either app; unlinking copies both policies and assignments.
+and no assignments on either app; unlinking copies both policies and assignments, and the
+organisations that have the app.
+
+The selected app is the one that stays; the other record goes. So a link is refused while
+organisations have the other app or have stored data with it, while it has app owners, or while
+a request for access to it is pending. The refusal names which. Usually the answer is the other
+direction: select the app people use and link the other connection to it.
+
+**An app with roles can't be unlinked**, so linking a connection to one can't be taken back
+without deleting its roles. A connection that was unlinked keeps the organisations it had at
+that moment: turning an app on or off for an organisation reaches the record with the OAuth
+client only. An unlinked provisioning system takes the access settings and assignments with it,
+but no authentication settings. To link it again, remove its own assignments first; the system
+then deactivates those people until the link announces them again.
 
 A provisioning system can also be linked to an app whose people are already assigned. Choose
 the app with the OAuth client as the one to keep. Its assignments, their end dates, its
@@ -19,7 +32,8 @@ roles and its authentication settings stay as they are, and nobody is signed out
 own record must hold nothing else, have no assignments or roles, and match the app's access
 mode, enabled state and claim settings; its authentication settings don't count, because nobody signs in through
 it. The link queues one account creation at the system for everybody who has access to the
-app, with the person's roles in it. From then on the system hears of every change. It doesn't
+app, with the person's roles in it. People the system already holds are sent once more if the app
+has roles, so that they get theirs. From then on the system hears of every change. It doesn't
 hear of anybody who lost access before the link.
 
 If an organisation is suspended or scheduled for deletion at that moment, its people are
@@ -83,7 +97,7 @@ and searches connection names and IDs. `POST /api/admin/app-registry/{id}/link` 
 `sourceId`, `targetRevision`, and `sourceRevision`; the target app ID is retained.
 `POST /api/admin/app-registry/{id}/unlink` accepts `kind` (`client`, `launcher`, or `system`)
 and `revision`, returning the new app ID. Both mutations require operation-bound step-up.
-A `409` means the selection is stale or its access settings/assignments prevent linking.
+A `409` means the selection is stale or something on one of the two apps prevents linking; `error_description` names it.
 Reload before choosing again.
 
 Access API: `GET /api/admin/app-registry/{id}/access-users` returns paginated users,
@@ -124,7 +138,8 @@ apps issue no token at all, so they receive no claims. Any role, mapping or clai
 setting change revokes the affected users' live tokens and pending codes for that app,
 bumps the app's role revision so a code issued before the change cannot be exchanged
 after it, and re-sends the users' profiles to the app's provisioning connection with
-the new roles. Every app-backed SCIM or signed-webhook connection receives only that
+the new roles. Those users sign in to the app again; its phone apps keep their data
+(`docs/RUNBOOKS.md`, Making someone's phones erase their copies). Every app-backed SCIM or signed-webhook connection receives only that
 app's explicit roles, including `roles: []` when no roles are defined or assigned.
 A KyIdentity global administrator is not automatically an application administrator.
 KyMessages, KyPulse and ky-server-base require an explicit per-app `admin` role;
@@ -156,7 +171,9 @@ Group membership changes, including deletion of a mapped group and changes arriv
 over inbound SCIM, count as role changes for every app that maps the group, and a
 provisioned account whose roles are revoked receives an explicit empty `roles` list. An
 app's first role, and its last one going, re-send every account provisioned through its
-connection, with an explicit empty role list when no assigned roles remain.
+connection, with an explicit empty role list when no assigned roles remain. That alone signs
+nobody out: only the people who held the last role sign in again. A role cannot be renamed;
+remove it and define a new one.
 
 **Per-app switches.** *Legacy global role claim* keeps the directory-wide `role`
 (`user` or `admin`) in the app's tokens; apps that existed before app roles keep it on,

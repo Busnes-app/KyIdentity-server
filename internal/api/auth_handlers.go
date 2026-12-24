@@ -1113,6 +1113,14 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.multiTenant {
 		response["keyringEligible"] = facts.KeyringEligible
+		if user.Role == "admin" {
+			// A notice only: a failed lookup omits it, never /me.
+			if unmailed, err := h.store.StaffAlertsUnmailed(user.Org()); err != nil {
+				log.Print("me: cannot read the alert recipients")
+			} else if unmailed {
+				response["alertsUnmailed"] = true
+			}
+		}
 	}
 	if notice != "" {
 		response["securityNotice"] = notice

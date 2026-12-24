@@ -1,10 +1,14 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 // Mail (KyPost) makes a person's mailbox at the address it is first told, and cannot move it
@@ -18,7 +22,7 @@ var (
 	ErrMailAddressInUse = errors.New("Mail already uses the account's address")
 	// ErrEmailUnsettled refuses mailing a link to an address the account may have left.
 	ErrEmailUnsettled = errors.New("the account's email is not settled")
-	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's email when
+	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's settled email when
 	// Mail has no record of the account: the email then stays the upstream's.
 	ErrMailDoesNotUseEmail = errors.New("the email is the upstream directory's and Mail does not use it")
 )
@@ -29,6 +33,9 @@ var (
 // account.
 const (
 	mailUsersTableSQL = `CREATE TABLE IF NOT EXISTS mail_users (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS held_notices (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ subject TEXT NOT NULL, body TEXT NOT NULL, held_at BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS held_notices_user ON held_notices(user_id);
 `
 	mailUsersOfSQL = `INSERT INTO mail_users(user_id) SELECT u.id FROM sync_resource_state st JOIN users u ON u.org_id=st.org_id AND u.id=st.resource_id
  WHERE st.kind='user' AND st.system_id=`
@@ -38,7 +45,7 @@ const (
 )
 
 // Schema version 66 also adds users.email_unsettled and email_named (User.EmailUnsettled). An
-// unsettled email is never verified, whoever writes the row.
+// unsettled email is never verified, whoever writes the row. held_notices is HoldNotice's.
 func migrateMailUsers(tx *sql.Tx) error {
 	for _, column := range []struct{ name, kind string }{{"email_unsettled", "BOOLEAN NOT NULL DEFAULT FALSE"}, {"email_named", "TEXT NOT NULL DEFAULT ''"}} {
 		var n int
@@ -118,13 +125,23 @@ func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
 // person would be locked out of Mail once the account is enabled again. An upstream sends the
 // whole account each time, so its update of a disabled one is not refused either, whether it
 // repeats that or enables the account again. An email left out this way leaves the one kept
-// unsettled (User.EmailUnsettled).
+// unsettled (User.EmailUnsettled), and so does one refused for any other reason, whether or not
+// Mail has the account: a password reset would go to the one kept.
 func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *User) error {
 	named, refused := next.Email, next.emailRefused != ""
 	if refused {
 		named = next.emailRefused
 	}
-	if org != DefaultOrgID || mailCase(current.Email) == mailCase(named) {
+	if mailCase(current.Email) == mailCase(named) {
+		return nil
+	}
+	if refused {
+		if current.Email != "" {
+			next.keepEmail(current, named)
+		}
+		return nil
+	}
+	if org != DefaultOrgID {
 		return nil
 	}
 	upstream := current.SourceConnectorID != ""
@@ -132,14 +149,11 @@ func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *
 	switch {
 	case err != nil:
 		return err
-	case next.MailAddressConfirmed && has:
+	case next.MailAddressConfirmed && (has || current.EmailUnsettled):
 		return addAuditDetail(audit, "mailAddressConfirmed")
 	case next.MailAddressConfirmed && upstream:
 		return ErrMailDoesNotUseEmail
 	case !has || current.Email == "":
-		return nil
-	case refused:
-		next.keepEmail(current, named)
 		return nil
 	case current.Status == "active" && next.Status == "disabled", upstream && current.Status == "disabled":
 		next.keepEmail(current, named)
@@ -165,11 +179,8 @@ func (u *User) keepEmail(current *User, named string) {
 // unsettleRefusedEmailTx records what a refused update says about the email kept, and reports
 // whether it had to: an upstream repeats a refused update, and that says nothing new.
 func (s *Store) unsettleRefusedEmailTx(tx *sql.Tx, org, id, named string, audit *AuditEvent) (bool, error) {
-	if org != DefaultOrgID || named == "" {
+	if named == "" {
 		return false, nil
-	}
-	if has, err := mailHasUserTx(tx, org, id); err != nil || !has {
-		return false, err
 	}
 	nothing := errors.New("nothing to record")
 	_, err := s.updateUserTx(tx, org, id, audit, func(_ *sql.Tx, u *User) (bool, error) {
@@ -187,6 +198,54 @@ func (s *Store) unsettleRefusedEmailTx(tx *sql.Tx, org, id, named string, audit 
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// heldMailWait is how long mail held back for an unsettled email waits before the next look.
+const heldMailWait = time.Hour
+
+// HoldNotice keeps a notice to an account whose email is unsettled until it is settled
+// (DeliverHeldNotices): whoever can unsettle an email must not be able to silence what the
+// person is told.
+func (s *Store) HoldNotice(userID, subject, body string, now time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO held_notices(id,user_id,subject,body,held_at,next_attempt_at) VALUES(?,?,?,?,?,?)`, uuid.NewString(), userID, subject, body, now.Unix(), now.Unix())
+	return err
+}
+
+// DeliverHeldNotices sends the notices whose account has a settled email by now. One that can't
+// be sent is tried again after heldMailWait, as often as an alert is.
+func (s *Store) DeliverHeldNotices(ctx context.Context, now time.Time, send func(to, subject, body string) error) error {
+	const due = `SELECT n.id FROM held_notices n JOIN users u ON u.id=n.user_id WHERE n.next_attempt_at<=? AND u.email<>'' AND NOT u.email_unsettled`
+	if ready, err := s.hasWork(`SELECT EXISTS(`+due+`)`, now.Unix()); err != nil || !ready {
+		return err
+	}
+	for ctx.Err() == nil {
+		// One at a time and claimed first, so that no other replica sends it too.
+		var id, to, subject, body string
+		var held int64
+		var attempts int
+		err := s.db.QueryRow(`UPDATE held_notices SET attempts=attempts+1, next_attempt_at=? WHERE id=(`+due+` ORDER BY n.held_at, n.id LIMIT 1) AND next_attempt_at<=?
+ RETURNING id, (SELECT email FROM users WHERE id=held_notices.user_id), subject, body, held_at, attempts`, now.Add(heldMailWait).Unix(), now.Unix(), now.Unix()).Scan(&id, &to, &subject, &body, &held, &attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		body = strings.TrimRight(body, "\r\n") + "\r\n\r\nThis message is from " + time.Unix(held, 0).UTC().Format("2 January 2006") + ". It was held back until your email address was confirmed.\r\n"
+		if err := send(to, subject, body); err != nil && attempts < alertDeliveryAttempts {
+			continue
+		}
+		if _, err := s.db.Exec(`DELETE FROM held_notices WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteHeldNoticesOlderThan drops the notices nobody settled an email for: they hold what an
+// approver wrote in plain text.
+func (s *Store) DeleteHeldNoticesOlderThan(cutoff time.Time) error {
+	return s.deleteExpiredBatched(`DELETE FROM held_notices WHERE held_at<?`,
+		`DELETE FROM held_notices WHERE ctid IN (SELECT ctid FROM held_notices WHERE held_at<? LIMIT 1000)`, cutoff.Unix())
 }
 
 // mailCase is email with the one difference Mail does not see removed: the case of ASCII

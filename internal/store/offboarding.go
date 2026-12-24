@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -11,40 +13,62 @@ import (
 // both run it, so a later account end date can too. deleted sends user.deleted instead
 // of an inactive update.
 func offboardUserTx(tx *sql.Tx, u *User, deleted bool, now time.Time) error {
+	return offboardUsersTx(tx, []*User{u}, deleted, now)
+}
+
+// offboardUsersTx is offboardUserTx for each of users.
+func offboardUsersTx(tx *sql.Tx, users []*User, deleted bool, now time.Time) error {
 	// Revoking sessions cascades into pending keyring transfers. Durable envelopes
 	// cascade only on deletion of the user, so re-enabling an account retains them.
 	event := logoutAccountDisabled
 	if deleted {
 		event = logoutAccountDeleted
 	}
-	if err := revokeUserAccessTx(tx, u.ID, event, now); err != nil {
+	ids, by := make([]string, len(users)), make(map[string]*User, len(users))
+	for i, u := range users {
+		ids[i], by[u.ID] = u.ID, u
+	}
+	if err := revokeUsersAccessTx(tx, ids, event, now); err != nil {
 		return err
 	}
-	systems, err := scanStrings(tx.Query(`SELECT s.id FROM paired_systems s WHERE s.status<>'disabled'
- AND (EXISTS(SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=? AND st.kind='user')
-   OR EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=s.id AND l.local_id=? AND l.kind='user' AND l.remote_id<>'')) ORDER BY s.id`, u.ID, u.ID))
+	held, err := scanPairs(tx.Query(`SELECT s.id,r.value FROM paired_systems s CROSS JOIN json_each(?) r WHERE s.status<>'disabled'
+ AND (EXISTS(SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=r.value AND st.kind='user')
+   OR EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=s.id AND l.local_id=r.value AND l.kind='user' AND l.remote_id<>'')) ORDER BY s.id,r.value`, idList(ids)))
 	if err != nil {
 		return err
 	}
-	for _, sys := range systems {
-		payload, err := scimUserPayloadTx(tx, u, false, sys)
-		if err != nil {
-			return err
-		}
+	return eachSystem(held, func(system string, holders []string) error {
+		theirs, list := inListSQL(`u.id`, holders)
 		// A remote mapping proves the target holds the account even when no grant was ever
 		// tracked, so it is deactivated rather than forgotten as an undelivered ghost.
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,?,?,'user',TRUE,TRUE,0)`, u.orgID, sys, u.ID); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision)
+ SELECT u.org_id,?,u.id,'user',TRUE,TRUE,0 FROM users u WHERE `+theirs+` ORDER BY u.id`, system, list); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE sync_resource_state SET provisioned=TRUE WHERE system_id=? AND resource_id=? AND NOT provisioned
- AND EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=sync_resource_state.system_id AND l.local_id=sync_resource_state.resource_id AND l.kind='user' AND l.remote_id<>'')`, sys, u.ID); err != nil {
+		theirs, list = inListSQL(`resource_id`, holders)
+		if _, err := tx.Exec(`UPDATE sync_resource_state SET provisioned=TRUE WHERE system_id=? AND `+theirs+` AND NOT provisioned
+ AND EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=sync_resource_state.system_id AND l.local_id=sync_resource_state.resource_id AND l.kind='user' AND l.remote_id<>'')`, system, list); err != nil {
 			return err
 		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: sys, resourceID: u.ID, kind: "user", active: false, payload: payload, deleted: deleted}, now); err != nil {
-			return err
+		for chunk := range slices.Chunk(holders, desiredStateBatch) {
+			them := make([]*User, len(chunk))
+			for i, id := range chunk {
+				them[i] = by[id]
+			}
+			profiles, err := scimUserPayloadsTx(tx, them, false, system)
+			if err != nil {
+				return err
+			}
+			states := make([]desiredState, len(chunk))
+			for i, id := range chunk {
+				states[i] = desiredState{systemID: system, resourceID: id, kind: "user", active: false, payload: profiles[id], deleted: deleted}
+			}
+			if err := queueDesiredStatesTx(tx, states, now); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // OffboardingTarget is one connector's progress toward no longer serving the user.
@@ -78,8 +102,40 @@ type Offboarding struct {
 	Deleted      bool                `json:"deleted"`
 	Targets      []OffboardingTarget `json:"targets"`
 	Logouts      []LogoutDelivery    `json:"logouts"`
+	GivenUp      []LogoutGivenUp     `json:"logoutsGivenUp"` // never taken by the app, and too old to be tried on
 	Acknowledged bool                `json:"acknowledged"`
 	Verified     bool                `json:"verified"`
+}
+
+// LogoutGivenUp is what GiveUpOldLogouts left of an app's deliveries for one person.
+type LogoutGivenUp struct {
+	App   string    `json:"app"`
+	Count int       `json:"count"`
+	At    time.Time `json:"at"`
+}
+
+// logoutsGivenUp reads them from the person's audit rows.
+func (o *OrgStore) logoutsGivenUp(userID string) ([]LogoutGivenUp, error) {
+	rows, err := o.s.db.Query(`SELECT details_json,created_at FROM audit_events WHERE org_id=? AND target_id=? AND action=? ORDER BY created_at DESC,id DESC LIMIT 50`, o.org, userID, logoutGivenUpAction)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LogoutGivenUp{}
+	for rows.Next() {
+		var details string
+		var d logoutGivenUpDetails
+		var g LogoutGivenUp
+		if err := rows.Scan(&details, &g.At); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(details), &d); err != nil {
+			return nil, err
+		}
+		g.App, g.Count = d.App, d.Count
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 // UserOffboarding reads the completion view. It works after the directory row is gone
@@ -159,9 +215,12 @@ func (o *OrgStore) UserOffboarding(userID string) (*Offboarding, error) {
 	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE org_id=? AND user_id=? AND status<>'delivered')`, o.org, userID).Scan(&outstanding); err != nil {
 		return nil, err
 	}
-	off.Acknowledged = off.Acknowledged && !outstanding
+	if off.GivenUp, err = o.logoutsGivenUp(userID); err != nil {
+		return nil, err
+	}
+	off.Acknowledged = off.Acknowledged && !outstanding && len(off.GivenUp) == 0
 	off.Verified = off.Verified && off.Acknowledged && !off.Active
-	if off.Deleted && len(off.Targets) == 0 && len(off.Logouts) == 0 {
+	if off.Deleted && len(off.Targets) == 0 && len(off.Logouts) == 0 && len(off.GivenUp) == 0 {
 		return nil, sql.ErrNoRows
 	}
 	return off, nil

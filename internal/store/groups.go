@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -253,70 +255,95 @@ func reconcileAccessTx(tx *sql.Tx) error {
 // else; the caller owes a reconcileAccessTx before committing. A user or group outside org
 // is ErrGroupTargetMissing.
 func applyGroupMembershipTx(tx *sql.Tx, org, groupID, userID string, member bool, expiresAt *time.Time, sessionID string) (groupName, username string, err error) {
-	var result sql.Result
-	var shorter bool
+	groupName, names, err := applyGroupMembersTx(tx, org, groupID, []string{userID}, member, expiresAt, sessionID)
+	return groupName, names[userID], err
+}
+
+// applyGroupMembersTx is applyGroupMembershipTx for each of users, none of them twice, and
+// returns their names by ID.
+func applyGroupMembersTx(tx *sql.Tx, org, groupID string, users []string, member bool, expiresAt *time.Time, sessionID string) (groupName string, names map[string]string, err error) {
+	if len(users) == 0 {
+		return "", nil, nil
+	}
+	var changed []string
+	shorter := map[string]bool{}
 	if member && expiresAt != nil {
 		// An earlier end only takes rights away.
-		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM group_memberships WHERE org_id=? AND group_id=? AND user_id=? AND (expires_at IS NULL OR expires_at>?))`,
-			org, groupID, userID, expiresAt.Unix()).Scan(&shorter); err != nil {
-			return "", "", err
+		theirs, ids := inListSQL(`user_id`, users)
+		if shorter, err = idSet(tx.Query(`SELECT user_id FROM group_memberships WHERE org_id=? AND group_id=? AND `+theirs+` AND (expires_at IS NULL OR expires_at>?)`,
+			org, groupID, ids, expiresAt.Unix())); err != nil {
+			return "", nil, err
 		}
 	}
 	if member {
 		// A changed instant counts as a change: it re-runs the policy checks and the
 		// role follow-up like a fresh addition would.
-		result, err = tx.Exec(`INSERT INTO group_memberships(org_id,group_id,user_id,expires_at) VALUES (?,?,?,?) ON CONFLICT(group_id,user_id) DO UPDATE SET expires_at=excluded.expires_at WHERE group_memberships.expires_at IS DISTINCT FROM excluded.expires_at`, org, groupID, userID, unixOrNil(expiresAt))
+		changed, err = scanStrings(tx.Query(`INSERT INTO group_memberships(org_id,group_id,user_id,expires_at) SELECT ?,?,r.value,? FROM json_each(?) r WHERE TRUE ORDER BY r.value
+ ON CONFLICT(group_id,user_id) DO UPDATE SET expires_at=excluded.expires_at WHERE group_memberships.expires_at IS DISTINCT FROM excluded.expires_at RETURNING user_id`, org, groupID, unixOrNil(expiresAt), idList(users)))
 	} else {
-		result, err = tx.Exec(`DELETE FROM group_memberships WHERE org_id=? AND group_id=? AND user_id=?`, org, groupID, userID)
+		theirs, ids := inListSQL(`user_id`, users)
+		changed, err = scanStrings(tx.Query(`DELETE FROM group_memberships WHERE org_id=? AND group_id=? AND `+theirs+` RETURNING user_id`, org, groupID, ids))
 	}
 	if err != nil {
-		return "", "", groupWriteError(err)
+		return "", nil, groupWriteError(err)
 	}
+	sort.Strings(changed)
 	// The preceding write acquires the writer lock before checking either parent.
-	if err = tx.QueryRow(`SELECT g.name,u.username FROM directory_groups g CROSS JOIN users u WHERE g.org_id=? AND g.id=? AND u.org_id=g.org_id AND u.id=?`, org, groupID, userID).Scan(&groupName, &username); err != nil {
+	if err = tx.QueryRow(`SELECT name FROM directory_groups WHERE org_id=? AND id=?`, org, groupID).Scan(&groupName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", "", ErrGroupTargetMissing
+			return "", nil, ErrGroupTargetMissing
 		}
-		return "", "", err
+		return "", nil, err
+	}
+	theirs, ids := inListSQL(`id`, users)
+	found, err := scanPairs(tx.Query(`SELECT id,username FROM users WHERE org_id=? AND `+theirs, org, ids))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(found) != len(users) {
+		return "", nil, ErrGroupTargetMissing
+	}
+	names = make(map[string]string, len(found))
+	for _, u := range found {
+		names[u.systemID] = u.resourceID
 	}
 	var required bool
 	if err = tx.QueryRow(`SELECT required FROM enrollment_policies WHERE group_id=?`, groupID).Scan(&required); err != nil {
-		return "", "", err
+		return "", nil, err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return "", "", err
+	if len(changed) == 0 {
+		return groupName, names, nil
 	}
-	if required && changed > 0 {
-		var compatible bool
-		if err = tx.QueryRow(`SELECT allowed_mask<>0 FROM enrollment_requirements WHERE user_id=?`, userID).Scan(&compatible); err != nil {
-			return "", "", err
+	if required {
+		theirs, ids := inListSQL(`user_id`, changed)
+		var compatible int
+		if err = tx.QueryRow(`SELECT COUNT(*) FROM enrollment_requirements WHERE allowed_mask<>0 AND `+theirs, ids).Scan(&compatible); err != nil {
+			return "", nil, err
 		}
-		if !compatible {
-			return "", "", ErrEnrollmentPolicy
+		if compatible != len(changed) {
+			return "", nil, ErrEnrollmentPolicy
 		}
 		preview, err := previewEnrollmentTx(tx, sessionID, "")
 		if err != nil {
-			return "", "", err
+			return "", nil, err
 		}
 		if !preview.CanActivate {
-			return "", "", ErrEmergencyAdministrator
+			return "", nil, ErrEmergencyAdministrator
 		}
-		if err = invalidateUserEnrollmentTx(tx, userID); err != nil {
-			return "", "", err
-		}
-	}
-	if member && changed > 0 && !shorter {
-		if err = checkStaffGroupTx(tx, org, groupID, userID); err != nil {
-			return "", "", err
+		if err = invalidateUserEnrollmentTx(tx, changed...); err != nil {
+			return "", nil, err
 		}
 	}
-	if changed > 0 {
-		if err = groupRoleChangeTx(tx, groupID, []string{userID}); err != nil {
-			return "", "", err
+	if member {
+		longer := slices.DeleteFunc(slices.Clone(changed), func(id string) bool { return shorter[id] })
+		if err = checkStaffGroupTx(tx, org, groupID, longer...); err != nil {
+			return "", nil, err
 		}
 	}
-	return groupName, username, nil
+	if err = groupRoleChangeTx(tx, groupID, changed); err != nil {
+		return "", nil, err
+	}
+	return groupName, names, nil
 }
 
 // mappedRoleApps lists the apps with a role mapped to the group.

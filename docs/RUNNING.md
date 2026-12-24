@@ -186,8 +186,8 @@ On SIGTERM a replica (`KYIDENTITY_REPLICATED=true`):
 2. keeps serving for 5 s, five one-second probes, so the load balancer takes it out;
 3. closes its listener and lets requests in flight finish, for up to 5 s;
 4. cancels any backup or drill still running;
-5. waits up to 10 s for those and the sync worker to record their outcome and give back
-   their leases.
+5. waits up to 10 s for those, the sync worker and any sign-out it is just telling an app,
+   to record their outcome and give back their leases.
 
 That is 20 s at most. **Give replicas a 30 s grace period** (Compose
 `stop_grace_period: 30s`; Kubernetes' default `terminationGracePeriodSeconds` is 30). A
@@ -493,7 +493,8 @@ roll back, restore the backup taken before the upgrade.
 
 **The release that numbers directory updates by time is an exception: do not roll it out.**
 Stop every old server before the first new one starts, and for a rollback stop every new one
-before the first old one starts. If both ever ran at once, or after a rollback, follow
+before the first old one starts. An old server beside a new one also gives up logouts to a busy
+app after five attempts; the new one tries them again. If both ever ran at once, or after a rollback, follow
 [Keeping directory updates in order](RUNBOOKS.md#keeping-directory-updates-in-order).
 
 **On a hosted server the release that introduces `adm_` staff names is another one.** Stop
@@ -572,7 +573,9 @@ rises steadily under `other` is a writer that still drains every sign-in. No lab
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
 It also reports `kyidentity_directory_refused_removals`, the number of removals a
 connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); alert on any
-value above zero.
+value above zero. `kyidentity_alert_recipients` is the number of accounts that get
+[alert mail](AUDIT-AND-ALERTS.md) right now; alert on zero, because then nobody is mailed
+about anything, a held connector included.
 
 ### Backups on Postgres
 

@@ -376,8 +376,9 @@ func (s *Store) ListUpstreamUsers(connectorID, attribute, value string, startInd
 //
 // Switching an account off always applies. When its new email, username or display name is
 // refused, the update is made again with the stored one, and the audit entry says which was
-// kept. Any other refused update changes nothing but this: when it names another email, for
-// whatever reason it is refused, the one Mail has is unsettled (unsettleRefusedEmailTx).
+// kept: only what has to be, the email last, because one that is kept is unsettled. Any other
+// refused update changes nothing but this: when it names another email, for whatever reason it
+// is refused, the stored one is unsettled (unsettleRefusedEmailTx).
 func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	details := ""
 	if audit != nil {
@@ -385,7 +386,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	}
 	var stored *User
 	var err error
-	for _, keep := range []struct{ email, username, displayName bool }{{}, {email: true}, {username: true}, {email: true, username: true}, {true, true, true}} {
+	for kept := range 8 { // one bit for each field
 		if audit != nil {
 			audit.DetailsJSON = details
 		}
@@ -400,7 +401,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 				keep       bool
 				value      *string
 				was, audit string
-			}{{keep.email, &u.Email, current.Email, "emailKept"}, {keep.username, &u.Username, current.Username, "usernameKept"}, {keep.displayName, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
+			}{{kept&4 != 0, &u.Email, current.Email, "emailKept"}, {kept&2 != 0, &u.Username, current.Username, "usernameKept"}, {kept&1 != 0, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
 				if f.keep && *f.value != f.was {
 					if f.audit == "emailKept" {
 						u.emailRefused = u.Email
@@ -420,7 +421,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	return stored, err
 }
 
-// updateUpstreamUser makes one attempt. An email refused for Mail's sake is recorded in the same
+// updateUpstreamUser makes one attempt. A refused email is recorded in the same
 // transaction (User.EmailUnsettled), and the refusal is returned after the commit.
 func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	org, err := connectorOrgTx(s.db, connectorID)
@@ -469,8 +470,11 @@ func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 				return false, ErrPrivilegedIdentity
 			}
 		}
-		if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
-			return false, err
+		// A clash from before this check never holds up a switch-off that keeps both names.
+		if u.SourceActive || u.Username != current.Username || u.Email != current.Email {
+			if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
+				return false, err
+			}
 		}
 		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
 		return false, nil
@@ -522,21 +526,8 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 		if err := requireOrgConnectorTx(tx, o.org, id); err != nil {
 			return err
 		}
-		rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE source_connector_id=?`, id)
+		owned, err := scanUsers(tx.Query(`SELECT `+userColumns+` FROM users WHERE source_connector_id=? ORDER BY id`, id))
 		if err != nil {
-			return err
-		}
-		var owned []*User
-		for rows.Next() {
-			u, err := scanUser(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			owned = append(owned, u)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
 			return err
 		}
 		if disableUsers {
@@ -550,28 +541,36 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 				}
 			}
 		}
+		var active []*User
+		var shut []string
 		for _, u := range owned {
 			if disableUsers && u.Status == "active" {
-				if err := offboardUserTx(tx, u, false, now); err != nil {
-					return err
-				}
-			}
-			status := u.Status
-			if disableUsers {
-				status = "disabled"
-			}
-			if _, err := tx.Exec(`UPDATE users SET source_connector_id=NULL, external_id=NULL, source_active=TRUE, locally_disabled=FALSE, status=?, updated_at=? WHERE id=?`, status, now, u.ID); err != nil {
-				return err
+				active = append(active, u)
 			}
 			// Once local, a pending account's link would activate it outright, so one
 			// the upstream or an administrator had shut out loses its link here.
 			if u.Pending && (disableUsers || !u.SourceActive || u.LocallyDisabled) {
-				if err := expireAccountTokensTx(tx, now, `user_id=?`, u.ID); err != nil {
-					return err
-				}
+				shut = append(shut, u.ID)
 			}
 		}
+		if len(shut) > 0 {
+			theirs, ids := inListSQL(`user_id`, shut)
+			if err := expireAccountTokensTx(tx, now, theirs, ids); err != nil {
+				return err
+			}
+		}
+		// An account past its end date is recorded as disabled, as scanUser reads it.
+		if _, err := tx.Exec(`UPDATE users SET source_connector_id=NULL, external_id=NULL, source_active=TRUE, locally_disabled=FALSE, updated_at=?,
+ status=CASE WHEN ? OR ends_at<=unixepoch() THEN 'disabled' ELSE status END WHERE source_connector_id=?`, now, disableUsers, id); err != nil {
+			return err
+		}
 		affected = len(owned)
+		// Once they are recorded as disabled, so that each update names its cause at once.
+		if len(active) > 0 {
+			if err := offboardUsersTx(tx, active, false, now); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`UPDATE directory_groups SET source_connector_id=NULL, external_id=NULL, updated_at=? WHERE source_connector_id=?`, now, id); err != nil {
 			return err
 		}

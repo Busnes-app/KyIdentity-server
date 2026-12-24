@@ -240,7 +240,7 @@ func TestLinkWithAssignmentsRefusals(t *testing.T) {
 		"no client on the record that stays": {why: "remove assignments", act: func(t *testing.T, f linkAssigned) {
 			linkCard(t, f, `UPDATE app_registry SET client_id=NULL,launcher_id='card' WHERE id='`+f.client.ID+`'`)
 		}},
-		"the other way round": {why: "remove assignments", act: func(*testing.T, linkAssigned) {}, reverse: true},
+		"the other way round": {why: "organisations use the app that would be merged away", act: func(*testing.T, linkAssigned) {}, reverse: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -424,4 +424,215 @@ func linkCard(t *testing.T, f linkAssigned, change string) {
 	}
 	mustExec(t, f.s, `DELETE FROM app_registry WHERE launcher_id='card'`)
 	mustExec(t, f.s, change)
+}
+
+// openToAll takes the assignments away and opens both records to everybody, and gives zeta the
+// app too, so that nothing but the direction is wrong with a link.
+func (f *linkAssigned) openToAll(t *testing.T) {
+	t.Helper()
+	mustExec(t, f.s, `DELETE FROM app_user_assignments`)
+	mustExec(t, f.s, `DELETE FROM app_group_assignments`)
+	mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+	if err := EnableOrgAppForTest(f.s, OrgID{"zeta"}, f.client.ID, `{"storage":5}`); err != nil {
+		t.Fatal(err)
+	}
+	f.client, f.system = f.record(t, "client_id", "client"), f.record(t, "system_id", "app-sync")
+}
+
+// A link that would delete the record organisations have the app under, or one with app owners
+// or pending requests, is refused with its own reason. The other direction works.
+func TestLinkNeverDropsWhatHangsOnTheSource(t *testing.T) {
+	t.Parallel()
+	const keepOther = "organisations use the app that would be merged away"
+	noOrgs := `DELETE FROM org_apps`
+	for name, tc := range map[string]struct {
+		why     string
+		change  []string
+		forward bool // the connector joins the client
+	}{
+		"organisations have the app":      {why: keepOther},
+		"the app is off for all of them":  {why: keepOther, change: []string{`UPDATE org_apps SET enabled=FALSE`}},
+		"only storage figures":            {why: "storage figures", change: []string{noOrgs, `INSERT INTO org_storage(org_id,app_id,used_bytes,seq,ceiling_bytes,reported_at) SELECT 'zeta',id,1,1,1,1 FROM app_registry WHERE client_id='client'`}},
+		"an app owner":                    {why: "app owners", change: []string{noOrgs, `INSERT INTO admin_delegations(user_id,kind,app_id,created_at) SELECT 'owner','app_owner',id,CURRENT_TIMESTAMP FROM app_registry WHERE client_id='client'`}},
+		"a pending request":               {why: "pending access requests", change: []string{noOrgs, `INSERT INTO access_requests(id,app_id,user_id,reason,status,created_at,expires_at) SELECT 'r',id,'zeta-direct','','pending',CURRENT_TIMESTAMP,4000000000 FROM app_registry WHERE client_id='client'`}},
+		"only a decided request":          {change: []string{noOrgs, `INSERT INTO access_requests(id,app_id,user_id,reason,status,created_at,expires_at) SELECT 'r',id,'zeta-direct','','denied',CURRENT_TIMESTAMP,4000000000 FROM app_registry WHERE client_id='client'`}},
+		"the connector joins":             {forward: true},
+		"the connector names them too":    {forward: true, change: []string{`INSERT INTO org_apps(org_id,app_id,enabled) SELECT org_id,(SELECT id FROM app_registry WHERE system_id='app-sync'),TRUE FROM org_apps`, `UPDATE org_apps SET enabled=FALSE WHERE org_id='zeta' AND app_id=(SELECT id FROM app_registry WHERE client_id='client')`}},
+		"the connector names another one": {why: keepOther, forward: true, change: []string{`UPDATE org_apps SET app_id=(SELECT id FROM app_registry WHERE system_id='app-sync') WHERE org_id='zeta'`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newLinkAssigned(t)
+			f.openToAll(t)
+			owner := createTestUserNamed(t, f.s, "owner")
+			for _, change := range tc.change {
+				mustExec(t, f.s, strings.ReplaceAll(change, "'owner'", "'"+owner.ID+"'"))
+			}
+			target, source := f.system, f.client
+			if tc.forward {
+				target, source = source, target
+			}
+			state := func() string {
+				return f.rows(t, `SELECT app_id||':'||user_id FROM effective_app_access ORDER BY 1`) + "\n" +
+					f.rows(t, `SELECT org_id||':'||app_id||':'||quotas_json FROM org_apps ORDER BY 1`) + "\n" +
+					f.rows(t, `SELECT app_id FROM org_storage`) + f.rows(t, `SELECT user_id FROM admin_delegations`) + f.rows(t, `SELECT status FROM access_requests`)
+			}
+			before := state()
+			err := f.s.LinkAppRecords(target.ID, source.ID, target.Revision, source.Revision, nil)
+			if tc.why == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrAppLinkConflict) || !strings.Contains(err.Error(), tc.why) {
+				t.Errorf("got %v, want a refusal: %s", err, tc.why)
+			}
+			if after := state(); after != before {
+				t.Errorf("the refused link changed\n%s\nto\n%s", before, after)
+			}
+		})
+	}
+}
+
+// Taking one connection off an app leaves everybody of both organisations where they are: in
+// the app, at the connector, and in the organisations' storage figures.
+func TestUnlinkKeepsEveryOrganisation(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"system", "client"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newLinkAssigned(t)
+			s := f.s
+			if err := EnableOrgAppForTest(s, OrgID{"zeta"}, f.client.ID, `{"storage":5}`); err != nil {
+				t.Fatal(err)
+			}
+			policy := AppAuthenticationPolicy{Mode: "fresh", Factor: "mfa"}
+			if err := s.SetAppAuthenticationPolicy(f.client.ID, policy, f.client.Revision, nil); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, s, `INSERT INTO org_storage(org_id,app_id,used_bytes,seq,ceiling_bytes,reported_at) VALUES('zeta',?,7,3,9,1)`, f.client.ID)
+			f.client = f.record(t, "client_id", "client")
+			if err := s.LinkAppRecords(f.client.ID, f.system.ID, f.client.Revision, f.system.Revision, nil); err != nil {
+				t.Fatal(err)
+			}
+			held := []string{"acme-both", "acme-direct", "acme-grouped", "acme-limited", "zeta-direct"}
+			if got := deliverAll(t, s); len(got) != len(held) {
+				t.Fatalf("the connector was told of %d people, want %d", len(got), len(held))
+			}
+
+			linked := f.record(t, "client_id", "client")
+			newID, err := s.UnlinkAppRecord(linked.ID, kind, linked.Revision, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, system := f.record(t, "client_id", "client"), f.record(t, "system_id", "app-sync")
+			if client.ID == system.ID || newID != client.ID && newID != system.ID {
+				t.Fatalf("client %s, system %s, new %s", client.ID, system.ID, newID)
+			}
+			if err := s.ReconcileProvisioning(); err != nil {
+				t.Fatal(err)
+			}
+			if got := deliverAll(t, s); len(got) != 0 {
+				t.Errorf("the connector was told something: %+v", got)
+			}
+			for _, app := range []AppRecord{client, system} {
+				if got := f.rows(t, `SELECT user_id FROM effective_app_access WHERE app_id=? ORDER BY user_id`, app.ID); got != strings.Join(held, " ") {
+					t.Errorf("access to %+v: %s", app, got)
+				}
+				if got := f.rows(t, `SELECT org_id||':'||quotas_json FROM org_apps WHERE app_id=? AND enabled ORDER BY org_id`, app.ID); got != `acme:{} zeta:{"storage":5}` {
+					t.Errorf("organisations of %+v: %s", app, got)
+				}
+			}
+			if client.Authentication != policy || client.AuthenticationRevision != linked.AuthenticationRevision {
+				t.Errorf("the client's sign-in settings: %+v", client)
+			}
+			if kind == "system" && system.Authentication != f.system.Authentication {
+				t.Errorf("the connector's record took sign-in settings: %+v", system.Authentication)
+			}
+			if got := f.rows(t, `SELECT app_id||':'||org_id||':'||used_bytes||':'||seq FROM org_storage`); got != client.ID+":zeta:7:3" {
+				t.Errorf("storage figures %s", got)
+			}
+			// Once its own assignments are gone, the connector can join again.
+			mustExec(t, s, `DELETE FROM app_user_assignments WHERE app_id=?`, system.ID)
+			mustExec(t, s, `DELETE FROM app_group_assignments WHERE app_id=?`, system.ID)
+			if err := s.LinkAppRecords(client.ID, system.ID, client.Revision, system.Revision, nil); err != nil {
+				t.Errorf("linking it again: %v", err)
+			}
+			if got := deliverAll(t, s); len(got) != 0 {
+				t.Errorf("linking again told the connector something: %+v", got)
+			}
+		})
+	}
+}
+
+// A connector that already has people hears their roles once when it joins an app with roles,
+// and nothing when the app has none.
+func TestLinkTellsRolesOfPeopleAlreadyHeld(t *testing.T) {
+	t.Parallel()
+	for _, roles := range []bool{true, false} {
+		t.Run(fmt.Sprint("roles ", roles), func(t *testing.T) {
+			t.Parallel()
+			f := newLinkAssigned(t)
+			f.openToAll(t)
+			s := f.s
+			// Both organisations have the connector's record as well, as after an unlink.
+			mustExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) SELECT org_id,?,TRUE FROM org_apps`, f.system.ID)
+			if err := s.ReconcileProvisioning(); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, s, `DELETE FROM account_sync_events WHERE user_id='acme-none'`)
+			mustExec(t, s, `DELETE FROM sync_resource_state WHERE resource_id='acme-none'`)
+			before := map[string]bool{}
+			for _, ev := range deliverAll(t, s) {
+				if !strings.Contains(ev.PayloadJSON, `"roles":[]`) {
+					t.Fatalf("%s was told roles before the link: %s", ev.UserID, ev.PayloadJSON)
+				}
+				before[ev.UserID] = true
+			}
+			if !before["acme-direct"] || !before["zeta-direct"] || before["acme-none"] {
+				t.Fatalf("the fixture: %v", before)
+			}
+			if roles {
+				role, err := s.CreateAppRole(f.client.ID, "editor", "", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for org, user := range map[string]string{"acme": "acme-direct", "zeta": "zeta-direct"} {
+					if err := s.Org(OrgID{org}).SetAppRoleAssignment(f.client.ID, role.ID, "users", user, true, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			mustExec(t, s, `UPDATE users SET status='disabled' WHERE id='acme-limited'`) // no longer has access
+			f.client = f.record(t, "client_id", "client")
+			if err := s.LinkAppRecords(f.client.ID, f.system.ID, f.client.Revision, f.system.Revision, nil); err != nil {
+				t.Fatal(err)
+			}
+			told := map[string]string{}
+			for _, ev := range deliverAll(t, s) {
+				if told[ev.UserID] != "" {
+					t.Errorf("%s was told twice", ev.UserID)
+				}
+				told[ev.UserID] = ev.EventType + fmt.Sprint(" ", strings.Contains(ev.PayloadJSON, `"active":true`), " ", strings.Contains(ev.PayloadJSON, `"value":"editor"`))
+			}
+			want := map[string]string{"acme-none": "user.created true false", "acme-limited": "user.updated false false"}
+			if roles {
+				for user := range before {
+					if user != "acme-limited" {
+						want[user] = fmt.Sprint("user.updated true ", strings.HasSuffix(user, "-direct"))
+					}
+				}
+			}
+			if !maps.Equal(told, want) {
+				t.Errorf("told %v\nwant %v", told, want)
+			}
+			if err := s.ReconcileProvisioning(); err != nil {
+				t.Fatal(err)
+			}
+			if got := deliverAll(t, s); len(got) != 0 {
+				t.Errorf("the next pass told %+v", got)
+			}
+		})
+	}
 }

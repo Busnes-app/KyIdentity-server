@@ -101,6 +101,15 @@ func TestCustomDomainsOverHTTP(t *testing.T) {
 	id := d["id"].(string)
 	verify := "/api/user/org-domains/" + id + "/verify"
 	records["_kcdx.acme.com"] = []string{d["record_value"].(string)}
+	// Another organisation asking for this ID finds nothing and spends nothing of this one.
+	otherOrg, err := store.CreateOrgForTest(db, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := newSession(t, db, newOrgUser(t, db, otherOrg, "user"), time.Now().UTC().Add(time.Hour))
+	if rr := staffRequest(t, srv, "POST", verify, other, "", "", false); rr.Code != http.StatusNotFound {
+		t.Fatalf("another organisation's check: %d %s", rr.Code, rr.Body)
+	}
 	rr := staffRequest(t, srv, "POST", verify, hc, "", "", false)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"state":"verified"`) {
 		t.Fatalf("verify: %d %s", rr.Code, rr.Body)

@@ -168,10 +168,15 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	// Their server went on to send them, and newer updates after them.
 	old := map[string]bool{}
 	sent, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(sent) != 3 {
+	if err != nil || len(sent) != 2 {
 		t.Fatal(sent, err)
 	}
-	for _, ev := range sent {
+	mustExec(t, s, `UPDATE account_sync_events SET lease_until=NULL,next_attempt_at=? WHERE user_id=?`, time.Now().UTC().Add(time.Hour), removed.ID)
+	later, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(later) != 1 {
+		t.Fatal(later, err)
+	}
+	for _, ev := range append(sent, later...) {
 		if ev.DeliveryRevision == 0 {
 			t.Fatal("not numbered", ev)
 		}
@@ -195,7 +200,7 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	check := func(what string, want map[string]bool) map[string]AccountSyncEvent {
 		t.Helper()
 		got := map[string]AccountSyncEvent{}
-		for _, ev := range deliverAll(t, s) {
+		for _, ev := range append(deliverAll(t, s), deliverAll(t, s)...) { // removals go first
 			if old[ev.ID] || ev.DeliveryRevision <= received || !want[ev.UserID] {
 				t.Fatalf("%s: want a new event above %d, got %+v", what, received, ev)
 			}
@@ -362,7 +367,7 @@ func TestResyncRepairsLowDeliveryVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := map[string][]AccountSyncEvent{}
-	for range 2 {
+	for range 3 { // removals, what waits for them, and what waits behind a reset
 		for _, ev := range deliverAll(t, s) {
 			if old[ev.ID] || ev.DeliveryRevision <= applied {
 				t.Fatalf("want a new event above %d, got %+v", applied, ev)
@@ -960,5 +965,78 @@ func TestRestoreSendsAnEventAndItsRepeatOnce(t *testing.T) {
 	}
 	if resets != 1 {
 		t.Fatalf("%d resets sent, want 1", resets)
+	}
+}
+
+// Somebody is disabled after a restore. The app has applied updates that the backup does not hold,
+// or knows the person while the backup does not; it must take the removal for a newer one.
+func TestRemovalAfterARestoreIsNewer(t *testing.T) {
+	t.Parallel()
+	for name, missing := range map[string]bool{"row from the backup": false, "row missing in the backup": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := provisioningFixture(t, s, "target")
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			deliverAll(t, s)
+			var rev, del int
+			if err := s.db.QueryRow(`SELECT revision,delivery_revision FROM sync_resource_state WHERE resource_id=?`, u.ID).Scan(&rev, &del); err != nil {
+				t.Fatal(err)
+			}
+			seen := 0
+			for range 5 {
+				time.Sleep(2 * time.Millisecond)
+				if err := s.ResyncSystem("target", nil); err != nil {
+					t.Fatal(err)
+				}
+				for _, ev := range deliverAll(t, s) {
+					seen = ev.DeliveryRevision
+				}
+			}
+			for round := 1; round <= 2; round++ { // and a second restore
+				time.Sleep(2 * time.Millisecond)
+				if _, err := s.db.Exec(`DELETE FROM account_sync_events`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.db.Exec(`UPDATE sync_resource_state SET revision=?,delivery_revision=?,active=TRUE,offboarded_at=NULL WHERE resource_id=?`, rev, del, u.ID); err != nil {
+					t.Fatal(err)
+				}
+				if missing {
+					if _, err := s.db.Exec(`DELETE FROM sync_resource_state WHERE resource_id=?`, u.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := s.db.Exec(`UPDATE users SET status='active' WHERE id=?`, u.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.ResumeProvisioning("target", nil); err != nil {
+					t.Fatal(err)
+				}
+				if missing {
+					if err := s.ReconcileProvisioning(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := s.DefaultOrg().EditUser(u.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil }); err != nil {
+					t.Fatal(err)
+				}
+				got := deliverAll(t, s)
+				if len(got) == 0 {
+					t.Fatal("nothing sent")
+				}
+				last := got[len(got)-1]
+				if !last.Removal() || last.DeliveryRevision <= seen {
+					t.Fatalf("restore %d: the app has seen %d and would ignore %+v", round, seen, last)
+				}
+				seen = last.DeliveryRevision
+			}
+		})
 	}
 }

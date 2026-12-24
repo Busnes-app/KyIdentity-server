@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +41,17 @@ func unavailRefreshClient(t *testing.T, db *store.Store) {
 // returns its refresh token, the start of a new family.
 func unavailSignIn(t *testing.T, srv *Server, cookie string) string {
 	t.Helper()
+	status, body := postToken(srv, unavailClient, unavailSecret, unavailCode(t, srv, cookie))
+	rt, _ := body["refresh_token"].(string)
+	if status != 200 || rt == "" {
+		t.Fatalf("code exchange: %d %v", status, body)
+	}
+	return rt
+}
+
+// unavailCode is the exchange request of a new authorization code for the session cookie.
+func unavailCode(t *testing.T, srv *Server, cookie string) url.Values {
+	t.Helper()
 	verifier := strings.Repeat("v", 43)
 	sum := sha256.Sum256([]byte(verifier))
 	q := url.Values{"client_id": {unavailClient}, "redirect_uri": {unavailCallback}, "response_type": {"code"}, "scope": {"openid"},
@@ -53,12 +65,7 @@ func unavailSignIn(t *testing.T, srv *Server, cookie string) string {
 	if code == "" {
 		t.Fatalf("authorize: %d %s", r.Code, r.Header().Get("Location"))
 	}
-	status, body := postToken(srv, unavailClient, unavailSecret, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {unavailCallback}, "code_verifier": {verifier}})
-	rt, _ := body["refresh_token"].(string)
-	if status != 200 || rt == "" {
-		t.Fatalf("code exchange: %d %v", status, body)
-	}
-	return rt
+	return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {unavailCallback}, "code_verifier": {verifier}}
 }
 
 // unavailRefresh posts a refresh of token as client and returns the whole response.
@@ -191,4 +198,95 @@ func TestRefusedRefreshIsNeverRetryable(t *testing.T) {
 	refused("another client's token", r, body)
 	r, body = unavailRefresh(srv, unavailClient, unavailSecret, stolen)
 	refused("a token another client presented", r, body)
+}
+
+// While the database doesn't answer, the code exchange, userinfo and revocation answer 503
+// with Retry-After too, never the refusal that makes an app end a session that is fine. The
+// same requests then succeed.
+func TestOAuthOutageIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	cookie := newSession(t, db, newUser(t, db, "user"), time.Now().UTC().Add(time.Hour))
+	unavailRefreshClient(t, db)
+	status, first := postToken(srv, unavailClient, unavailSecret, unavailCode(t, srv, cookie))
+	token, _ := first["access_token"].(string)
+	if status != http.StatusOK || token == "" {
+		t.Fatalf("code exchange: %d %v", status, first)
+	}
+	form := func(path string, v url.Values) func() *http.Request {
+		return func() *http.Request {
+			req := httptest.NewRequest("POST", path, strings.NewReader(v.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.SetBasicAuth(unavailClient, unavailSecret)
+			return req
+		}
+	}
+	calls := map[string]func() *http.Request{
+		"exchange": form("/oauth/token", unavailCode(t, srv, cookie)),
+		"revoke":   form("/oauth/revoke", url.Values{"token": {token}}),
+		"userinfo": func() *http.Request {
+			req := httptest.NewRequest("GET", "/oauth/userinfo", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			return req
+		},
+	}
+	send := func(name string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(w, calls[name]())
+		return w
+	}
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	// SQLite's writer lock holds only writes back, so userinfo is checked on PostgreSQL.
+	blocked := []string{"exchange", "revoke"}
+	var release func() error
+	if store.OnPostgresTest() {
+		blocked = append(blocked, "userinfo")
+		tx, err := raw.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(t.Context(), `LOCK TABLE issued_tokens, authorization_codes IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		release = tx.Rollback
+	} else {
+		conn, err := raw.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(t.Context(), `BEGIN IMMEDIATE`); err != nil {
+			t.Fatal(err)
+		}
+		release = func() error { _, err := conn.ExecContext(t.Context(), `ROLLBACK`); return err }
+	}
+	var asked sync.WaitGroup
+	for _, name := range blocked {
+		asked.Go(func() {
+			w := send(name)
+			var body map[string]string
+			_ = json.Unmarshal(w.Body.Bytes(), &body)
+			if w.Code != http.StatusServiceUnavailable || body["error"] != "temporarily_unavailable" || w.Header().Get("Retry-After") != "5" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("WWW-Authenticate") != "" {
+				t.Errorf("%s during an outage: %d %v %s", name, w.Code, w.Header(), w.Body)
+			}
+		})
+	}
+	asked.Wait()
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"userinfo", "exchange", "revoke"} {
+		if w := send(name); w.Code != http.StatusOK {
+			t.Errorf("%s after the outage: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if w := send("userinfo"); w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
+		t.Errorf("a revoked token: %d %s", w.Code, w.Body)
+	}
 }

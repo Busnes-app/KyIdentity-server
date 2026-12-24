@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -93,18 +94,19 @@ const staffRightsSQL = `(u.role='admin' OR EXISTS(SELECT 1 FROM admin_delegation
 // the accounts it gave them to: accounts that have both already keep working, and taking
 // rights away, disabling and deleting are never refused.
 func checkStaffNamesTx(tx *sql.Tx, org string, users ...string) error {
+	if len(users) == 0 {
+		return nil
+	}
 	if staff, err := isStaffOrgTx(tx, org); err != nil || !staff {
 		return err
 	}
-	for _, id := range users {
-		var name string
-		var rights bool
-		if err := tx.QueryRow(`SELECT u.username,`+staffRightsSQL+` FROM users u WHERE u.org_id=? AND u.id=?`, org, id).Scan(&name, &rights); err != nil {
-			return err
-		}
-		if rights && !IsStaffName(name) {
-			return ErrStaffName
-		}
+	theirs, ids := inListSQL(`u.id`, users)
+	names, err := scanStrings(tx.Query(`SELECT u.username FROM users u WHERE u.org_id=? AND `+theirs+` AND `+staffRightsSQL, org, ids))
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return !IsStaffName(name) }) {
+		return ErrStaffName
 	}
 	return nil
 }
@@ -119,15 +121,18 @@ func checkStaffRoleTx(tx *sql.Tx, org, roleID string, users ...string) error {
 	return checkStaffNamesTx(tx, org, users...)
 }
 
-// checkStaffGroupTx is checkStaffNamesTx for a user who just joined the group, or stays in it
+// checkStaffGroupTx is checkStaffNamesTx for users who just joined the group, or stay in it
 // for longer; a group without an administrator's role needs no staff name.
-func checkStaffGroupTx(tx *sql.Tx, org, groupID, userID string) error {
+func checkStaffGroupTx(tx *sql.Tx, org, groupID string, users ...string) error {
+	if len(users) == 0 {
+		return nil
+	}
 	var admin bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM app_role_group_assignments a JOIN app_roles r ON r.id=a.role_id
  WHERE a.group_id=? AND `+adminAppRoleSQL+`)`, groupID).Scan(&admin); err != nil || !admin {
 		return err
 	}
-	return checkStaffNamesTx(tx, org, userID)
+	return checkStaffNamesTx(tx, org, users...)
 }
 
 // staffNameKept is how long nobody else can take a staff name an account was renamed from or

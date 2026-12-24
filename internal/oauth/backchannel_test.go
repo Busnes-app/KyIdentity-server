@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -196,7 +199,7 @@ func TestBackchannelDeliveryRetriesServerErrorsWithAFreshToken(t *testing.T) {
 	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
-	rcv := &receiver{status: http.StatusServiceUnavailable}
+	rcv := &receiver{status: http.StatusInternalServerError}
 	srv := httptest.NewServer(rcv.handler(t))
 	defer srv.Close()
 	u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
@@ -207,7 +210,7 @@ func TestBackchannelDeliveryRetriesServerErrorsWithAFreshToken(t *testing.T) {
 	first := rcv.last.Load().(interface{ Get(string) string }).Get("logout_token")
 	rows, _ := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
 	if rows[0].Status != "queued" || rows[0].Attempts != 1 || rows[0].LastError == "" {
-		t.Fatalf("after 503: %+v", rows[0])
+		t.Fatalf("after 500: %+v", rows[0])
 	}
 	if _, err := db.DefaultOrg().RetryLogoutDeliveryNow(u.ID, rows[0].ID, nil); err != nil {
 		t.Fatal(err)
@@ -221,7 +224,7 @@ func TestBackchannelDeliveryRetriesServerErrorsWithAFreshToken(t *testing.T) {
 		t.Fatal("a retry must mint a fresh token, not replay the old one")
 	}
 	rows, _ = db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
-	if rows[0].Status != "delivered" || rows[0].Attempts != 1 { // a manual retry restores the attempt budget
+	if rows[0].Status != "delivered" || rows[0].Attempts != 1 { // a manual retry counts from the start
 		t.Fatalf("after retry: %+v", rows[0])
 	}
 }
@@ -328,4 +331,130 @@ func TestATarpittedReceiverDoesNotBlockOtherApps(t *testing.T) {
 	close(release)
 	<-stopped
 	slow.Close()
+}
+
+// Whatever an app answers, the logout is tried again. Only one that is busy or can't be reached
+// gets no other logout meanwhile.
+func TestBackchannelDeliveryIsTriedAgainAfterAnyRefusal(t *testing.T) {
+	netguard.AllowPrivate, netguard.AllowLoopback = true, true
+	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
+	for _, tc := range []struct {
+		status     int // 0: nothing listens
+		paused     bool
+		retryAfter string
+		wait       time.Duration
+	}{
+		{0, true, "", time.Minute},
+		{http.StatusTooManyRequests, true, "", time.Minute},
+		{http.StatusTooManyRequests, true, "600", 10 * time.Minute},
+		{http.StatusServiceUnavailable, true, "junk", time.Minute},
+		{http.StatusBadGateway, true, "", time.Minute},
+		{http.StatusGatewayTimeout, true, "", time.Minute},
+		{http.StatusInternalServerError, true, "", time.Minute},
+		{522, true, "", time.Minute}, // a proxy's own
+		{http.StatusBadRequest, false, "600", time.Minute},
+		{http.StatusUnauthorized, false, "", time.Minute},
+		{http.StatusForbidden, false, "", time.Minute},
+		{http.StatusNotFound, false, "", time.Minute},
+		{http.StatusTooEarly, false, "", time.Minute},
+	} {
+		t.Run(strconv.Itoa(tc.status)+" "+tc.retryAfter, func(t *testing.T) {
+			e, db, cleanup := setupTestOAuthEngine(t)
+			defer cleanup()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", tc.retryAfter)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			if tc.status == 0 {
+				srv.Close()
+			}
+			u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
+			sess := oauthSession(t, db, u.ID)
+			if _, err := db.EnsureClientSession("app", sess, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.DefaultOrg().RevokeSession(u.ID, sess, nil); err != nil {
+				t.Fatal(err)
+			}
+			before := time.Now()
+			for i, want := range []bool{true, !tc.paused} {
+				if did, err := e.DeliverPendingLogout(context.Background()); err != nil || did != want {
+					t.Fatal(i, did, err)
+				}
+			}
+			rows, err := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
+			if err != nil || len(rows) != 2 {
+				t.Fatal(rows, err)
+			}
+			d := rows[0]
+			if d.Attempts == 0 {
+				d = rows[1]
+			}
+			if wait := d.NextAttemptAt.Sub(before); d.Status != "queued" || d.Attempts != 1 || d.LastError == "" || wait < tc.wait-time.Second || wait > tc.wait+10*time.Second {
+				t.Fatalf("%+v, next in %s", d, wait)
+			}
+		})
+	}
+}
+
+// Stopping the server lets the logout it is sending finish: the app gets it once, and the
+// delivery says what the app answered. Nothing new is begun.
+func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
+	netguard.AllowPrivate, netguard.AllowLoopback = true, true
+	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
+	defer func(was time.Duration) { logoutPollInterval = was }(logoutPollInterval)
+	logoutPollInterval = 10 * time.Millisecond
+	e, db, cleanup := setupTestOAuthEngine(t)
+	defer cleanup()
+	received, answer := make(chan struct{}, 10), make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- struct{}{}
+		<-answer
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	defer release()
+	u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
+	sess := oauthSession(t, db, u.ID)
+	if _, err := db.EnsureClientSession("app", sess, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DefaultOrg().RevokeSession(u.ID, sess, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); e.StartLogoutWorker(ctx) }()
+	select {
+	case <-received:
+	case <-time.After(30 * time.Second):
+		t.Fatal("nothing was sent")
+	}
+	cancel()
+	select {
+	case <-stopped:
+		t.Fatal("the worker returned without the outcome")
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-stopped:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the worker did not stop")
+	}
+	rows, err := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	states := map[string]int{}
+	for _, d := range rows {
+		states[fmt.Sprintf("%s after %d %s", d.Status, d.Attempts, d.LastError)]++
+	}
+	if states["delivered after 1 "] != 1 || states["queued after 0 "] != 1 {
+		t.Fatalf("%v", states)
+	}
 }

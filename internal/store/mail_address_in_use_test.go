@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -375,9 +376,9 @@ func TestInstallerRerunLeavesAnUnsettledEmail(t *testing.T) {
 	}
 }
 
-// The mark belongs to the rule for Mail in a single-tenant install. Elsewhere an upstream's
-// refused email changes nothing about the one the account has.
-func TestRefusedEmailWithoutTheMailRuleChangesNothing(t *testing.T) {
+// A password reset goes to the email kept, whatever Mail does with it. So a refused one leaves it
+// unsettled everywhere, and repeating it says nothing new.
+func TestRefusedEmailIsUnsettledWithoutMail(t *testing.T) {
 	t.Parallel()
 	for name, hosted := range map[string]bool{"hosted, with Mail": true, "single-tenant, without Mail": false} {
 		t.Run(name, func(t *testing.T) {
@@ -405,13 +406,24 @@ func TestRefusedEmailWithoutTheMailRuleChangesNothing(t *testing.T) {
 				}
 				giveMail(t, s, stored, "kypost")
 			}
-			got, err := s.UpdateUpstreamUser(c.ID, u.ID, moveAudit(u), func(u *User) error {
-				u.NameEmail(taken)
-				u.SourceActive = false
-				return nil
-			})
-			if err != nil || got.Status != "disabled" || got.Email != "old@old.test" || got.EmailUnsettled || got.EmailNamed != "" || got.EmailVerifiedAt == nil {
-				t.Fatalf("%+v %v", got, err)
+			for _, active := range []bool{true, false} {
+				_, err := s.UpdateUpstreamUser(c.ID, u.ID, moveAudit(u), func(u *User) error {
+					u.NameEmail(taken)
+					u.SourceActive = active
+					return nil
+				})
+				if active != (err != nil) || active && !isUpstreamRefusal(err) {
+					t.Fatalf("active %v: %v", active, err)
+				}
+				if got, err := o.GetUserByID(u.ID); err != nil || (got.Status == "active") != active || got.Email != "old@old.test" || !got.EmailUnsettled || got.EmailNamed != taken || got.EmailVerifiedAt != nil {
+					t.Fatalf("active %v: %+v %v", active, got, err)
+				}
+			}
+			if got, err := s.UpdateUpstreamUser(c.ID, u.ID, moveAudit(u), func(u *User) error { u.SourceActive = true; return nil }); err != nil || got.Status != "active" {
+				t.Fatalf("enabled again: %+v %v", got, err)
+			}
+			if _, _, err := o.IssueVerifiedResetTokenToEmail(u.ID, "old@old.test", time.Hour, nil); err == nil {
+				t.Fatal("a reset goes to the email kept")
 			}
 		})
 	}
@@ -456,25 +468,150 @@ func TestRefusedEmailIsRecordedWithItsAudit(t *testing.T) {
 	}
 }
 
-func TestAlertsSkipAnUnsettledEmail(t *testing.T) {
+// An alert to somebody whose email is unsettled waits and goes out once it is settled; one to
+// somebody who may no longer read alerts is dropped, unsettled or not.
+func TestAlertsWaitForASettledEmail(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	settled, unsettled := alertAdmin(t, s, "settled"), alertAdmin(t, s, "unsettled")
-	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, Recipients: []string{settled.ID, unsettled.ID}}, nil); err != nil {
+	settled, unsettled, disabled := alertAdmin(t, s, "settled"), alertAdmin(t, s, "unsettled"), alertAdmin(t, s, "disabled")
+	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, Recipients: []string{settled.ID, unsettled.ID, disabled.ID}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	audited(t, s, "admin.scim_token_issued", "settled", "c1", "scim_connector", "success", "")
 	evaluate(t, s)
-	tenancyExec(t, s, `UPDATE users SET email_unsettled=TRUE WHERE id='`+unsettled.ID+`'`)
-	var to []string
-	if _, err := s.DeliverAlerts(t.Context(), time.Now().UTC(), func(address, _, _ string) error { to = append(to, address); return nil }); err != nil {
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=TRUE WHERE username IN ('unsettled','disabled')`, `UPDATE users SET status='disabled' WHERE username='disabled'`)
+	now := time.Now().UTC()
+	pass := func(after time.Duration, want ...string) {
+		t.Helper()
+		var to []string
+		if _, err := s.DeliverAlerts(t.Context(), now.Add(after), func(address, _, _ string) error { to = append(to, address); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(to, want) {
+			t.Fatalf("after %v: mailed %v, want %v", after, to, want)
+		}
+	}
+	state := func(u *User, want string) {
+		t.Helper()
+		if n := count(t, s, `SELECT COUNT(*) FROM alert_deliveries WHERE user_id='`+u.ID+`' AND `+want); n != 1 {
+			t.Fatalf("%s is not %s", u.Username, want)
+		}
+	}
+	const held = `status='pending' AND attempts=0 AND lease_until_ms=0 AND last_error LIKE '%not settled%'`
+	pass(0, settled.Email)
+	state(unsettled, held)
+	state(disabled, `status='skipped'`)
+	pass(59 * time.Minute)
+	pass(2 * time.Hour) // looked at again, still unsettled
+	state(unsettled, held)
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=FALSE`)
+	pass(2*time.Hour + 59*time.Minute)
+	pass(3*time.Hour+time.Minute, unsettled.Email)
+	state(unsettled, `status='delivered' AND last_error=''`)
+	pass(9 * time.Hour)
+}
+
+// An unsettled email refuses only a new recipient, not a change beside one already listed.
+func TestUnsettledEmailRefusesOnlyANewAlertRecipient(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	listed, added, demoted := alertAdmin(t, s, "listed"), alertAdmin(t, s, "added"), alertAdmin(t, s, "demoted")
+	set := func(threshold int, want error, recipients ...*User) {
+		t.Helper()
+		a := AlertSettings{LoginFailureThreshold: threshold, LoginFailureWindowSeconds: 600}
+		for _, u := range recipients {
+			a.Recipients = append(a.Recipients, u.ID)
+		}
+		if err := s.SetAlertSettings(a, nil); !errors.Is(err, want) {
+			t.Fatalf("threshold %d: %v, want %v", threshold, err, want)
+		}
+		if got, err := s.AlertSettings(); err != nil || want == nil && got.LoginFailureThreshold != threshold || want != nil && got.LoginFailureThreshold == threshold {
+			t.Fatalf("threshold %d stored as %+v: %v", threshold, got, err)
+		}
+	}
+	set(10, nil, listed, demoted)
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=TRUE`, `UPDATE users SET role='user' WHERE username='demoted'`)
+	set(11, ErrAlertRecipient, listed, demoted) // who may no longer read alerts, listed or not
+	set(12, nil, listed)
+	set(13, ErrEmailUnsettled, listed, added)
+	set(14, ErrAlertRecipient, listed, demoted)
+	set(15, nil)
+	set(16, ErrEmailUnsettled, listed) // taken off the list, it is new again
+}
+
+func TestHeldNoticesAreDeletedByAge(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u, now := alertAdmin(t, s, "person"), time.Now().UTC()
+	for subject, at := range map[string]time.Time{"old": now.Add(-time.Hour - time.Second), "new": now.Add(-time.Hour + time.Minute)} {
+		if err := s.HoldNotice(u.ID, subject, "Body.", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteHeldNoticesOlderThan(now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if len(to) != 1 || to[0] != settled.Email {
-		t.Fatalf("mailed %v", to)
+	if count(t, s, `SELECT COUNT(*) FROM held_notices`) != 1 || count(t, s, `SELECT COUNT(*) FROM held_notices WHERE subject='new'`) != 1 {
+		t.Fatal("want only the new notice left")
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM alert_deliveries WHERE user_id='`+unsettled.ID+`' AND status='skipped'`); n != 1 {
-		t.Fatalf("%d skipped", n)
+}
+
+// A notice held back for an unsettled email goes out once, to the email settled on.
+func TestHeldNoticesWaitForASettledEmail(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u, gone := alertAdmin(t, s, "person"), alertAdmin(t, s, "gone")
+	alertAdmin(t, s, "other")
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=TRUE`)
+	start := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	for _, id := range []string{u.ID, u.ID, gone.ID} {
+		if err := s.HoldNotice(id, "Subject", "Body.\r\n", start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass := func(after time.Duration, answer error, want int) {
+		t.Helper()
+		n := 0
+		if err := s.DeliverHeldNotices(t.Context(), start.Add(after), func(to, subject, body string) error {
+			if n++; to != "new@test.invalid" || subject != "Subject" || body != "Body.\r\n\r\nThis message is from 23 December 2026. It was held back until your email address was confirmed.\r\n" {
+				t.Errorf("%s: %q %q", to, subject, body)
+			}
+			return answer
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n != want {
+			t.Fatalf("after %v: %d sent, want %d", after, n, want)
+		}
+	}
+	pass(24*time.Hour, nil, 0)
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=FALSE, email='new@test.invalid' WHERE username='person'`,
+		`UPDATE users SET email_unsettled=FALSE, email='' WHERE username='gone'`) // nowhere to send it: it stays
+	refused := errors.New("the relay is away")
+	pass(48*time.Hour, refused, 2)
+	pass(48*time.Hour+59*time.Minute, nil, 0)
+	pass(49*time.Hour, nil, 2)
+	pass(99*time.Hour, nil, 0)
+
+	// A relay that never takes it is given up like an alert's.
+	if err := s.HoldNotice(u.ID, "Subject", "Body.\r\n", start); err != nil {
+		t.Fatal(err)
+	}
+	for i := range alertDeliveryAttempts {
+		pass(time.Duration(100+i)*time.Hour, refused, 1)
+	}
+	pass(200*time.Hour, nil, 0)
+	if n := count(t, s, `SELECT COUNT(*) FROM held_notices`); n != 1 {
+		t.Fatalf("%d notices left, want the one still held", n)
+	}
+	if err := s.DefaultOrg().DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM held_notices`); n != 0 {
+		t.Fatalf("%d notices outlived their account", n)
 	}
 }

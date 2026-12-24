@@ -15,6 +15,9 @@ not a normal sign-in. The OPAQUE client is not built yet, so the page shows the 
 step as a placeholder. A verified recovery contact, a working passkey or KyAuth factor,
 and Emergency Kit setup are still required before activation. Leave billing admission
 closed. Passkey-first reservations use their existing routes and activation clock.
+Until the setup deadline the holder can come back by signing in: without a second factor that
+continues the setup, with one the same passkey or phone must confirm first. Coming back never
+moves the deadline; after it the holder signs up again.
 
 The platform org read identifies this lane with `hosted_signup_mode: "guided"`.
 When a setup commits all requirements, the same write activates the holder, records
@@ -96,7 +99,8 @@ account again.
 **An email kept this way is unsettled.** The other email says that the old address may be
 somebody else's by now. So it counts as unverified, links mailed to it before stop working, and
 no link, alert or notice goes there, also when only the upstream's change was refused, for
-whatever reason. The person can still sign in. It is settled when the upstream names the kept
+whatever reason and whether or not the person uses Mail. Alerts and notices wait and are sent within about an hour after the email is
+settled; a notice waits 30 days at most. It can't be chosen as a new alert recipient either. The person can still sign in. It is settled when the upstream names the kept
 address again, or when an administrator ticks the box under the email in *Edit user* and saves
 it, or the right one.
 That decision lasts while the upstream goes on sending the same other email.
@@ -155,6 +159,14 @@ the account exists or mail is configured, is limited per address and per account
 mails a 30-minute reset link when it can. Redeeming a reset link signs the account out
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
+
+On a hosted server the same link opens a form for the sign-in address and the recovery
+contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
+five-minute code by text or call; a passkey works too. Either leads to a new password within
+ten minutes, and the next sign-in uses the factor already set up. An invited member enters the
+verified email address they sign in with as the contact and gets the 30-minute reset link.
+The answer is always the same and is written before any lookup. At most three messages a day
+go to one contact, one a minute.
 
 **Signing out everywhere.** Settings → "Sign out other sessions" signs out every other browser
 and closes the sessions your apps opened from any earlier sign-in, also when that browser

@@ -147,11 +147,91 @@ func TestRecoveryPartStates(t *testing.T) {
 			t.Errorf("%s: deleted %v", name, x.Deleted)
 		}
 		if name != "active" {
-			assertRecoveryInactive(t, RecoverySubject{ID: x.ID, Profile: x.Profile})
+			profile := string(x.Profile)
+			if x.Revision != nil {
+				profile = strings.Replace(profile, `"ky_reason":"`+UpdateAccessEnded+`",`, "", 1)
+				if profile == string(x.Profile) {
+					t.Errorf("%s: no reason in %s", name, profile)
+				}
+			}
+			assertRecoveryInactive(t, RecoverySubject{ID: x.ID, Profile: json.RawMessage(profile)})
 		}
 	}
 	if x := got["never-existed"]; x.Revision != nil || x.Deleted {
 		t.Errorf("unknown: %+v", x)
+	}
+}
+
+// The evidence says of everybody what their update says, and why, whichever is signed first.
+func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
+	t.Parallel()
+	type said struct {
+		Active bool   `json:"active"`
+		Reason string `json:"ky_reason"`
+	}
+	active, off, ended := said{Active: true}, said{Reason: LogoutOrgNotActive}, said{Reason: UpdateAccessEnded}
+	for _, tc := range []struct {
+		name   string
+		change func(f *reasonFixture)
+		want   said
+	}{
+		{"nothing", func(*reasonFixture) {}, active},
+		{"organisation suspended", (*reasonFixture).suspend, active},
+		{"organisation scheduled for deletion", (*reasonFixture).scheduleDeletion, active},
+		{"app off for the organisation", func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}) }, off},
+		{"app off for everyone", func(f *reasonFixture) { f.appPolicy("all_active_users", false) }, off},
+		{"app off, organisation suspended", func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}); f.suspend() }, off},
+		{"app for assigned people only", func(f *reasonFixture) { f.appPolicy("assigned_only", true) }, ended},
+		{"disabled", (*reasonFixture).disable, ended},
+		{"disabled, app off", func(f *reasonFixture) { f.disable(); f.setApps(map[string]bool{"app": false}) }, ended},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ended},
+	} {
+		for _, evidenceFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, evidence first %v", tc.name, evidenceFirst), func(t *testing.T) {
+				t.Parallel()
+				f := newReasonFixture(t)
+				f.pair("kypost")
+				tc.change(f)
+				if deliverAll(t, f.s); tc.name == "removed" {
+					deliverAll(t, f.s)
+				}
+				evidence := func() (said, int64) {
+					b, err := f.s.ExportRecoveryPart("sys-app", "https://identity.test", true, strings.Repeat("a", 64), RecoveryPart{1, 1, 1, strings.Repeat("b", 64)}, []string{f.member.ID}, nil, unsigned)
+					f.ok(err)
+					var e RecoveryPartEvidence
+					f.ok(json.Unmarshal(b, &e))
+					var s said
+					f.ok(json.Unmarshal(e.Subjects[0].Profile, &s))
+					return s, *e.Subjects[0].Revision
+				}
+				update := func() (said, int64) {
+					f.ok(f.s.ResyncSystem("sys-app", nil))
+					for _, ev := range deliverAll(t, f.s) {
+						if ev.SystemID != "sys-app" || ev.UserID != f.member.ID {
+							continue
+						}
+						var s said
+						f.ok(json.Unmarshal([]byte(ev.PayloadJSON), &s))
+						return s, int64(ev.DeliveryRevision)
+					}
+					t.Fatal("no update")
+					return said{}, 0
+				}
+				first, second := evidence, update
+				if !evidenceFirst {
+					first, second = update, evidence
+				}
+				one, n := first()
+				two, m := second()
+				said1, said2 := tc.want, tc.want
+				if tc.name == "removed" { // the update is a deletion, which needs no reason
+					*map[bool]*said{true: &said2, false: &said1}[evidenceFirst] = said{}
+				}
+				if one != said1 || two != said2 || m <= n {
+					t.Fatalf("%+v (%d), then %+v (%d), want %+v and %+v", one, n, two, m, said1, said2)
+				}
+			})
+		}
 	}
 }
 
@@ -692,8 +772,9 @@ func TestUpdateOrgID(t *testing.T) {
 	}
 }
 
-// The statement's time is the one from before the queueing. An end date that passes while it
-// is being signed is later than that, so the five minutes the receiver counts cover it.
+// The export waits for the writer lock and only then reads the clock and who is open. An end date
+// that passes while it waits is part of the statement: the person is named, and the statement's
+// time is after the end date. Either one from before the wait would contradict the other.
 func TestRecoveryReleaseIsAsOldAsItsReading(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -704,23 +785,51 @@ func TestRecoveryReleaseIsAsOldAsItsReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliverAll(t, s)
-	mustExec(t, s, `UPDATE users SET ends_at=?`, time.Now().Add(time.Hour).Unix())
-	var signedAt time.Time
-	b, err := s.ExportRecoveryRelease("mail", "https://identity.test", strings.Repeat("a", 64), nil, func(_ *PairedSystem, _ []byte, at time.Time) error {
-		signedAt = at
-		time.Sleep(time.Until(at.Add(2 * time.Second))) // the signing goes on past the next full second
-		return nil
-	})
-	// The signing holds the writer lock, so the end date moves into that second only now. No
-	// step depends on how fast the machine is.
-	ends := signedAt.Unix() + 1
-	mustExec(t, s, `UPDATE users SET ends_at=?`, ends)
-	var r RecoveryRelease
-	if err != nil || json.Unmarshal(b, &r) != nil || r.OpenCount != 0 || !r.IssuedAt.Equal(signedAt) || r.IssuedAt.Unix() >= ends {
-		t.Fatalf("%s %v, the access ended at %d", b, err, ends)
+	holder, err := s.db.Begin() // takes the writer lock
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r, open := readRelease(t, s); r.OpenCount != 1 || open[u.ID] != "waiting" || r.IssuedAt.Unix() < ends {
-		t.Fatalf("the next one: %+v", r)
+	defer holder.Rollback()
+	clock := func() int64 {
+		t.Helper()
+		at, err := s.databaseClock(holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at.Unix()
+	}
+	type answer struct {
+		b   []byte
+		err error
+	}
+	started, done := make(chan struct{}), make(chan answer, 1)
+	go func() {
+		close(started)
+		b, err := s.ExportRecoveryRelease("mail", "https://identity.test", strings.Repeat("a", 64), nil, unsigned)
+		done <- answer{b, err}
+	}()
+	<-started
+	// Far enough ahead for the export to reach the lock. On a machine too slow for that the test
+	// proves less, but never fails for it.
+	ends := clock() + 2
+	if _, err := holder.Exec(`UPDATE users SET ends_at=? WHERE org_id=? AND id=?`, ends, DefaultOrgID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	for clock() < ends {
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case a := <-done:
+		t.Fatalf("the export didn't wait for the writer lock: %s %v", a.b, a.err)
+	default:
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	a := <-done
+	var r RecoveryRelease
+	if a.err != nil || json.Unmarshal(a.b, &r) != nil || r.IssuedAt.Unix() < ends || r.OpenCount != 1 || len(r.Open) != 1 || r.Open[0] != (RecoveryOpen{ID: u.ID, State: "waiting"}) {
+		t.Fatalf("%s %v, the access ended at %d", a.b, a.err, ends)
 	}
 }
 
@@ -764,21 +873,21 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	// Evidence signed before or after the resync is older than its updates, as long as they
 	// were not tried yet.
 	after := *readPart(t, s, u.ID).Subjects[0].Revision
-	events, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(events) != 2 {
-		t.Fatal(events, err)
-	}
-	for _, ev := range events {
-		if ev.UserID == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
+	// Named until confirmed, also when the receiver answers with an error.
+	next := time.Now().UTC().Add(time.Hour)
+	for _, who := range []string{"gone", u.ID} { // the removal goes first
+		events, err := s.ClaimDueSyncEvents(50, time.Minute)
+		if err != nil || len(events) != 1 || events[0].UserID != who {
+			t.Fatal(events, err)
+		}
+		ev := events[0]
+		if who == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
 			t.Fatalf("evidence %d and %d, update %d", before, after, ev.DeliveryRevision)
 		}
 		if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-	}
-	// Named until confirmed, also when the receiver answers with an error.
-	for _, ev := range events {
-		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, nil); err != nil {
+		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, &next); err != nil {
 			t.Fatal(err)
 		}
 	}
