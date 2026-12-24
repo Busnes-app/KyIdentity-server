@@ -386,3 +386,114 @@ func TestHostedRecoveryPartNamesTheOrg(t *testing.T) {
 		t.Fatalf("%d %s", res.Code, res.Body.String())
 	}
 }
+
+// Hosted, KyPost is connected as a suite webhook and linked to its client. This connects it with
+// the requests the hosted setup sends, and recovers over the same routes as the native type.
+func TestRecoveryOfASuiteWebhook(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServerWith(t, func(c *config.Config) { c.Tenancy = "multi" })
+	defer cleanup()
+	staffOrg, err := store.CreateOrgForTest(db, "staff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := newSession(t, db, newOrgUser(t, db, staffOrg, "admin"), time.Now().UTC().Add(time.Hour))
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(column, id string) (app string, revision int) {
+		t.Helper()
+		if err := raw.QueryRow(`SELECT id,revision FROM app_registry WHERE `+column+`='`+id+`'`).Scan(&app, &revision); err != nil {
+			t.Fatal(err)
+		}
+		return app, revision
+	}
+	connect := func(client, kind string, link bool) (id, secret string) {
+		t.Helper()
+		res := adminRequest(t, srv, "POST", "/api/admin/systems", cookie, `{"name":"`+client+`","systemType":"`+kind+`","callbackUrl":"https://`+client+`.example.test/api/sync/webhook"}`)
+		var made struct {
+			BearerToken string
+			System      struct{ ID string }
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &made); err != nil || made.System.ID == "" || made.BearerToken == "" {
+			t.Fatalf("connector: %d %s", res.Code, res.Body.String())
+		}
+		if link {
+			res = adminRequest(t, srv, "POST", "/api/admin/clients", cookie, `{"clientId":"`+client+`","clientName":"`+client+`","clientType":"confidential","redirectUris":["https://`+client+`.example.test/cb"],"allowedScopes":["openid","profile","email"]}`)
+			if res.Code/100 != 2 {
+				t.Fatalf("client: %d %s", res.Code, res.Body.String())
+			}
+			source, sourceRevision := record("system_id", made.System.ID)
+			target, targetRevision := record("client_id", client)
+			res = adminRequest(t, srv, "POST", "/api/admin/app-registry/"+target+"/link", cookie, fmt.Sprintf(`{"sourceId":%q,"targetRevision":%d,"sourceRevision":%d}`, source, targetRevision, sourceRevision))
+			if res.Code != 200 {
+				t.Fatalf("link: %d %s", res.Code, res.Body.String())
+			}
+		}
+		return made.System.ID, made.BearerToken
+	}
+	mail, secret := connect("kypost", "suite_webhook", true)
+	drive, _ := connect("kydrive", "suite_webhook", true)
+	unlinked, _ := connect("other", "suite_webhook", false)
+
+	org, err := store.CreateOrgForTest(db, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := newOrgUser(t, db, org, "user")
+	exec(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision) VALUES(?,?,?,'user',FALSE,1)`, org.String(), mail, user.ID)
+	nonce := strings.Repeat("a", 64)
+	routes := []struct{ route, body, kind, id, says string }{
+		{"recovery-evidence", `{"nonce":"` + nonce + `","subjects":["` + user.ID + `"]}`, "recovery.evidence", nonce, `"version":1,`},
+		{"recovery-evidence", recoveryPartBody(1, 1, 1, user.ID), "recovery.evidence.part", nonce + ".1", `"org_id":"` + org.String() + `"`},
+		{"resync", `{"nonce":"` + nonce + `"}`, "", "", ""},
+		{"recovery-release", `{"version":2,"nonce":"` + nonce + `"}`, "recovery.release", nonce + ".release", `"resyncQueued":true`},
+	}
+	for _, c := range routes {
+		res := adminRequest(t, srv, "POST", "/api/admin/systems/"+mail+"/"+c.route, cookie, c.body)
+		if res.Code != 200 || !strings.Contains(res.Body.String(), c.says) {
+			t.Fatalf("%s: %d %s", c.route, res.Code, res.Body.String())
+		}
+		if c.kind == "" {
+			continue
+		}
+		h := syncauth.Headers{Signature: res.Header().Get(syncauth.HeaderSignature), Timestamp: res.Header().Get(syncauth.HeaderTimestamp), EventType: res.Header().Get(syncauth.HeaderEventType), EventID: res.Header().Get(syncauth.HeaderEventID)}
+		if ev, err := syncauth.Verify([]byte(secret), h, res.Body.Bytes(), syncauth.Options{}); err != nil || ev.Type != c.kind || ev.ID != c.id {
+			t.Fatalf("%s: signature %+v %v", c.kind, ev, err)
+		}
+	}
+	for _, c := range []struct {
+		name, id, change string
+		failing          bool // version 1 alone refuses a failing connector
+	}{
+		{"linked to another app", drive, ``, false},
+		{"linked to none", unlinked, ``, false},
+		{"held", mail, `provisioning_hold=TRUE`, false},
+		{"disabled", mail, `status='disabled'`, false},
+		{"another type", mail, `system_type='scim'`, false},
+		{"failing", mail, `status='failing'`, true},
+	} {
+		if c.change != "" {
+			exec(`UPDATE paired_systems SET `+c.change+` WHERE id=?`, c.id)
+		}
+		for i, r := range routes {
+			want := http.StatusConflict
+			if c.failing && i > 0 {
+				want = 200
+			}
+			res := adminRequest(t, srv, "POST", "/api/admin/systems/"+c.id+"/"+r.route, cookie, r.body)
+			if signed := res.Header().Get(syncauth.HeaderSignature) != ""; res.Code != want || signed != (want == 200 && r.kind != "") {
+				t.Errorf("%s, %s: %d, want %d, %.200s", c.name, r.route, res.Code, want, res.Body.String())
+			}
+		}
+		exec(`UPDATE paired_systems SET provisioning_hold=FALSE,status='active',system_type='suite_webhook' WHERE id=?`, c.id)
+	}
+}
