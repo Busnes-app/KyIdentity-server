@@ -756,7 +756,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 	})
-	mux.HandleFunc("GET /onboarding", func(w http.ResponseWriter, r *http.Request) {
+	// Both take a secret from the address: no caching and no referrer.
+	hostedPage := func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Tenancy != "multi" {
 			http.NotFound(w, r)
 			return
@@ -764,7 +765,9 @@ func (s *Server) routes() *http.ServeMux {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		serveFrontend(w, r)
-	})
+	}
+	mux.HandleFunc("GET /onboarding", hostedPage)
+	mux.HandleFunc("GET /recover", hostedPage)
 
 	return mux
 }

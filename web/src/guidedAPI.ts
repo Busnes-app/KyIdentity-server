@@ -32,12 +32,16 @@ export type Setup = {
   ring: Omit<RingContext, 'keyring_version'>;
 };
 
+/** The holder came back by signing in and must first prove the factor already set up. */
+export type ConfirmFactor = { confirm: 'passkey' | 'kyauth' };
+
 function str(o: Record<string, unknown>, key: string) {
   if (typeof o[key] !== 'string' || !o[key]) throw new Error('The setup response could not be read.');
   return o[key];
 }
 
-export function parseSetup(value: unknown): Setup {
+export function parseSetup(value: unknown): Setup | ConfirmFactor {
+  if (isRecord(value) && value.state === 'confirm_factor' && (value.factor === 'passkey' || value.factor === 'kyauth')) return { confirm: value.factor };
   if (!isRecord(value) || value.state !== 'setting_up' || !isRecord(value.steps)) throw new Error('The setup response could not be read.');
   const s = value.steps;
   return {
@@ -47,7 +51,7 @@ export function parseSetup(value: unknown): Setup {
   };
 }
 
-export async function checkGuidedSetup(): Promise<Setup | 'expired' | 'unavailable'> {
+export async function checkGuidedSetup(): Promise<Setup | ConfirmFactor | 'expired' | 'unavailable'> {
   try {
     return parseSetup(await send('status'));
   } catch (err) {

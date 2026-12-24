@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 import { AlertCircle, Check, Copy } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
 import { checkGuidedSetup, guided, sealCheckedRecovery } from '../guidedAPI';
-import type { Setup } from '../guidedAPI';
+import type { ConfirmFactor, Setup } from '../guidedAPI';
 import { formatRecoveryKey, newKeyringSecret } from '../keyringCrypto';
 import { createKeyringDevice } from '../keyringDevice';
 import { createPasskey, getPasskeyAssertion, isPasskeySupported } from '../webauthn';
@@ -18,7 +18,7 @@ const HEADING = profile === 'krotri' ? { wordmark: suite, tagline: `Set up your 
 // A step answered invalid_setup: the setup credential lapsed, so show the expiry view.
 const ExpiredContext = createContext<() => void>(() => {});
 
-type View = 'checking' | 'expired' | 'unavailable' | 'done' | Setup;
+type View = 'checking' | 'expired' | 'unavailable' | 'done' | Setup | ConfirmFactor;
 
 // The password step registers OPAQUE under the onboarding grant: the password never leaves
 // the browser. Success sets the setup cookie; each later step reads its state from the server.
@@ -64,7 +64,8 @@ export function GuidedOnboarding({ grant }: { grant: string }) {
             </div>
           )}
           {typeof view === 'object' && (
-            !view.recovery ? <RecoveryStep setup={view} onDone={next} />
+            'confirm' in view ? <ConfirmStep factor={view.confirm} onDone={next} />
+              : !view.recovery ? <RecoveryStep setup={view} onDone={next} />
               : !view.factor ? <FactorStep setup={view} onDone={next} />
                 : <KitStep setup={view} product={names.account} onDone={next} />
           )}
@@ -243,25 +244,9 @@ export function MatchDigits({ digits }: { digits: string }) {
   );
 }
 
-function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
-  const { busy, run, alert } = useRun();
-  const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
+/** Sends an approval request to the paired phone and waits for its answer. */
+function useApproval(run: ReturnType<typeof useRun>['run'], onDone: (completed: boolean) => void) {
   const [digits, setDigits] = useState('');
-  const enrolled = useRef(false);
-  // Drawn on every mount: the canvas comes back after a failed approval.
-  const drawQR = useCallback((el: HTMLCanvasElement | null) => {
-    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 220, margin: 4 });
-  }, [pairing]);
-
-  // Registration, then a fresh user-verified assertion: only the second makes it the factor.
-  const passkey = () => run(async () => {
-    if (!enrolled.current) {
-      await guided.passkeyFinish(await createPasskey(await guided.passkeyBegin()));
-      enrolled.current = true;
-    }
-    onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));
-  }, 'Could not set up the passkey.');
-
   // Until the phone answers, finish reads proof_rejected; it is asked again every 2 seconds.
   const approve = () => run(async () => {
     const challenge = await guided.kyauthChallenge();
@@ -281,6 +266,46 @@ function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boole
       setDigits('');
     }
   }, `Could not confirm ${names.auth}.`);
+  return { digits, approve };
+}
+
+/** Back with the password only: setup goes on once the factor already set up is proved again. */
+function ConfirmStep({ factor, onDone }: { factor: ConfirmFactor['confirm']; onDone: (completed: boolean) => void }) {
+  const { busy, run, alert } = useRun();
+  const { digits, approve } = useApproval(run, onDone);
+  const passkey = () => run(async () => {
+    onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));
+  }, 'Could not use the passkey.');
+  return (
+    <div className="ky-auth-step" aria-busy={busy}>
+      <h2>Continue your setup</h2>
+      <p className="ky-auth-note">{factor === 'passkey' ? 'Use the passkey you already set up.' : `Approve the request in ${names.auth} on the phone you already paired.`} Then you go on where you left off.</p>
+      {alert}
+      {digits ? <MatchDigits digits={digits} />
+        : factor === 'passkey' ? <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void passkey()}>Use your passkey</button>
+          : <button type="button" className="ky-auth-submit" disabled={busy} onClick={() => void approve()}>Send a request</button>}
+    </div>
+  );
+}
+
+function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boolean) => void }) {
+  const { busy, run, alert } = useRun();
+  const [pairing, setPairing] = useState<{ qr: string; pin: string }>();
+  const { digits, approve } = useApproval(run, onDone);
+  const enrolled = useRef(false);
+  // Drawn on every mount: the canvas comes back after a failed approval.
+  const drawQR = useCallback((el: HTMLCanvasElement | null) => {
+    if (el && pairing) void QRCode.toCanvas(el, pairing.qr, { width: 220, margin: 4 });
+  }, [pairing]);
+
+  // Registration, then a fresh user-verified assertion: only the second makes it the factor.
+  const passkey = () => run(async () => {
+    if (!enrolled.current) {
+      await guided.passkeyFinish(await createPasskey(await guided.passkeyBegin()));
+      enrolled.current = true;
+    }
+    onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));
+  }, 'Could not set up the passkey.');
 
   return (
     <div className="ky-auth-step" aria-busy={busy}>

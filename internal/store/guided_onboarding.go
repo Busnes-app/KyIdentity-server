@@ -14,6 +14,9 @@ import (
 const (
 	guidedGrantPurpose   = "guided_onboarding_grant"
 	guidedSessionPurpose = "guided_onboarding_session"
+	// guidedConfirmPurpose is a credential that only proves the factor already set up: no
+	// setup step reads it.
+	guidedConfirmPurpose = "guided_onboarding_confirm"
 	guidedCompleted      = "org.onboarding_completed"
 	GuidedSessionTTL     = 10 * time.Minute
 	// GuidedSessionCap is the longest one setup credential chain lives, from its creation.
@@ -195,7 +198,7 @@ func (s *Store) UserWrite(userID string, fn func(*sql.Tx) error) error {
 }
 
 func clearGuidedSession(tx *sql.Tx, userID string) error {
-	_, err := tx.Exec(`DELETE FROM webauthn_challenges WHERE user_id=? AND purpose=?`, userID, guidedSessionPurpose)
+	_, err := tx.Exec(`DELETE FROM webauthn_challenges WHERE user_id=? AND purpose IN (?,?)`, userID, guidedSessionPurpose, guidedConfirmPurpose)
 	return err
 }
 
@@ -298,12 +301,12 @@ func (s *Store) ExtendGuidedSession(ctx context.Context, raw string) error {
 	return tx.Commit()
 }
 
-// guidedResumable: a password alone resumes only a holder who has not proved a second
-// factor. Once one is proved, the password is no longer enough to reach the setup steps.
-const guidedResumable = `guided_credential_at>0 AND guided_factor_id IS NULL`
+// guidedResumable is a holder who finished the credential step. Before a second factor is
+// proved the password resumes setup; afterwards it buys only the right to prove that factor.
+const guidedResumable = `guided_credential_at>0`
 
 // GuidedResumable reports whether userID is a pending guided holder who finished the
-// credential step, has no proved factor yet and is still inside the onboarding deadline.
+// credential step and is still inside the onboarding deadline.
 func (s *Store) GuidedResumable(ctx context.Context, userID string) (bool, error) {
 	now := rowTime()
 	var ok bool
@@ -312,8 +315,10 @@ func (s *Store) GuidedResumable(ctx context.Context, userID string) (bool, error
 }
 
 // ResumeGuided is the sign-in of a pending guided holder whose password the caller has
-// just proved with OPAQUE. It replaces the setup credential with a fresh one (a new cap
-// from now) and returns it. It never makes a session. ErrNotFound covers every refusal.
+// just proved with OPAQUE. Without a proved factor it replaces the setup credential with a
+// fresh one (a new cap from now). With one it returns a credential that only
+// ConfirmGuidedFactor accepts, and leaves a running setup alone. It never makes a session
+// and never moves the onboarding deadline. ErrNotFound covers every refusal.
 func (s *Store) ResumeGuided(ctx context.Context, userID string) (string, error) {
 	setup, err := crypto.GenerateRandomHex(32)
 	if err != nil {
@@ -322,24 +327,76 @@ func (s *Store) ResumeGuided(ctx context.Context, userID string) (string, error)
 	err = s.UserWrite(userID, func(tx *sql.Tx) error {
 		now := rowTime()
 		var org string
+		var factor bool
 		var deadline int64
-		err := tx.QueryRowContext(ctx, `UPDATE users SET guided_credential_at=?,updated_at=? WHERE id=? AND `+guidedResumable+` AND `+guidedEligible+` RETURNING org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)`,
-			now.Unix(), now, userID, now.Unix()).Scan(&org, &deadline)
+		err := tx.QueryRowContext(ctx, `SELECT org_id,guided_factor_id IS NOT NULL,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id) FROM users WHERE id=? AND `+guidedResumable+` AND `+guidedEligible,
+			userID, now.Unix()).Scan(&org, &factor, &deadline)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if err := clearGuidedSession(tx, userID); err != nil {
-			return err
+		if factor {
+			if _, err := tx.Exec(`DELETE FROM webauthn_challenges WHERE user_id=? AND purpose=?`, userID, guidedConfirmPurpose); err != nil {
+				return err
+			}
+			return putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedConfirmPurpose, now, guidedExpiry(now, now.Unix(), deadline))
 		}
-		if err := putGuidedCredential(tx, userID, crypto.HashSHA256(setup), guidedSessionPurpose, now, guidedExpiry(now, now.Unix(), deadline)); err != nil {
-			return err
-		}
-		return guidedStepAudit(tx, now, OrgID{id: org}, userID, "onboarding.resumed", nil)
+		return restartGuidedSessionTx(tx, now, OrgID{id: org}, userID, crypto.HashSHA256(setup), deadline)
 	})
 	return setup, err
+}
+
+// restartGuidedSessionTx replaces the holder's setup credentials with one of hash, whose
+// cap counts from now.
+func restartGuidedSessionTx(tx *sql.Tx, now time.Time, org OrgID, userID, hash string, deadline int64) error {
+	if _, err := tx.Exec(`UPDATE users SET guided_credential_at=?,updated_at=? WHERE org_id=? AND id=?`, now.Unix(), now, org.id, userID); err != nil {
+		return err
+	}
+	if err := clearGuidedSession(tx, userID); err != nil {
+		return err
+	}
+	if err := putGuidedCredential(tx, userID, hash, guidedSessionPurpose, now, guidedExpiry(now, now.Unix(), deadline)); err != nil {
+		return err
+	}
+	return guidedStepAudit(tx, now, org, userID, "onboarding.resumed", nil)
+}
+
+// ConfirmGuidedFactor trades the credential ResumeGuided gave a holder with a proved factor
+// for a setup credential, once prove has recorded a fresh proof of that same factor in this
+// transaction. ErrNotFound covers a credential that is unknown, spent or late.
+func (s *Store) ConfirmGuidedFactor(ctx context.Context, raw string, prove func(*sql.Tx, time.Time, OrgID, string) error) (string, error) {
+	if !validPasskeyGrant(raw) {
+		return "", ErrNotFound
+	}
+	setup, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		return "", err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	now := rowTime()
+	var userID, org string
+	var deadline int64
+	err = tx.QueryRow(`SELECT id,org_id,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id) FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND `+guidedResumable+` AND guided_factor_id IS NOT NULL`,
+		crypto.HashSHA256(raw), guidedConfirmPurpose, now, now.Unix()).Scan(&userID, &org, &deadline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := prove(tx, now, OrgID{id: org}, userID); err != nil {
+		return "", err
+	}
+	if err := restartGuidedSessionTx(tx, now, OrgID{id: org}, userID, crypto.HashSHA256(setup), deadline); err != nil {
+		return "", err
+	}
+	return setup, tx.Commit()
 }
 
 // GuidedState is what the setup page needs to resume: which steps are done.
@@ -350,22 +407,46 @@ type GuidedState struct {
 	Recovery bool   `json:"recovery"`
 	Factor   bool   `json:"factor"`
 	Deadline int64  `json:"deadline"`
+	// Confirm is the factor ("passkey" or "kyauth") the holder must prove again before any
+	// step. Set only by GuidedConfirmState.
+	Confirm string `json:"-"`
+	// FactorID is the proved factor's passkey or device row, or "".
+	FactorID string `json:"-"`
 }
 
 // GuidedSetupState reads the live setup credential's holder, or nil.
 func (s *Store) GuidedSetupState(ctx context.Context, raw string) (*GuidedState, error) {
-	if !validPasskeyGrant(raw) {
+	st, _, err := s.guidedState(ctx, raw, guidedSessionPurpose)
+	return st, err
+}
+
+// GuidedConfirmState reads the holder of a live credential from ResumeGuided who must first
+// prove the factor already set up, or nil.
+func (s *Store) GuidedConfirmState(ctx context.Context, raw string) (*GuidedState, error) {
+	st, bit, err := s.guidedState(ctx, raw, guidedConfirmPurpose)
+	if st == nil || err != nil {
+		return nil, err
+	}
+	if st.Confirm = map[int]string{2: "kyauth", 4: "passkey"}[bit]; st.Confirm == "" {
 		return nil, nil
+	}
+	return st, nil
+}
+
+func (s *Store) guidedState(ctx context.Context, raw, purpose string) (*GuidedState, int, error) {
+	if !validPasskeyGrant(raw) {
+		return nil, 0, nil
 	}
 	now := rowTime()
 	var st GuidedState
-	err := s.rdb.QueryRowContext(ctx, `SELECT id,org_id,username,COALESCE(guided_recovery_verified_at,0)>0,guided_factor_id IS NOT NULL,(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)
+	var bit int
+	err := s.rdb.QueryRowContext(ctx, `SELECT id,org_id,username,COALESCE(guided_recovery_verified_at,0)>0,guided_factor_id IS NOT NULL,COALESCE(guided_factor_id,''),COALESCE(guided_factor_bit,0),(SELECT onboarding_deadline FROM orgs WHERE id=users.org_id)
  FROM users WHERE `+guidedCredentialUser+` AND `+guidedEligible+` AND guided_credential_at>0`,
-		crypto.HashSHA256(raw), guidedSessionPurpose, now, now.Unix()).Scan(&st.UserID, &st.Org, &st.Address, &st.Recovery, &st.Factor, &st.Deadline)
+		crypto.HashSHA256(raw), purpose, now, now.Unix()).Scan(&st.UserID, &st.Org, &st.Address, &st.Recovery, &st.Factor, &st.FactorID, &bit, &st.Deadline)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, 0, nil
 	}
-	return &st, err
+	return &st, bit, err
 }
 
 // guidedOpenTx is ErrGuidedOrder when the step's proof (a users column) is already set.
