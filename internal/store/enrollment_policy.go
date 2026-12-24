@@ -203,14 +203,12 @@ func (s *Store) SetEnrollmentPolicy(p EnrollmentPolicy, sessionID string, audit 
 		return ErrEmergencyAdministrator
 	}
 	if strings.HasPrefix(p.Scope, "org:") {
-		ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=?`, strings.TrimPrefix(p.Scope, "org:")))
+		ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? ORDER BY id`, strings.TrimPrefix(p.Scope, "org:")))
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			if err := invalidateUserEnrollmentTx(tx, id); err != nil {
-				return err
-			}
+		if err := invalidateUserEnrollmentTx(tx, ids...); err != nil {
+			return err
 		}
 	} else {
 		if _, err = tx.Exec(`DELETE FROM authorization_codes; DELETE FROM authorization_interactions; DELETE FROM forward_codes; DELETE FROM forward_sessions; UPDATE issued_tokens SET revoked_at=? WHERE revoked_at IS NULL`, time.Now().UTC()); err != nil {

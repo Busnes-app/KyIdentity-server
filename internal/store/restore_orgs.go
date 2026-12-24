@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"time"
 )
 
@@ -85,10 +86,51 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 			return 0, err
 		}
 	}
+	if err := raiseFeedRevisionsTx(tx, now); err != nil {
+		return 0, err
+	}
 	if err := setSetting(tx, RestoreGenerationSetting, generation); err != nil {
 		return 0, err
 	}
 	return held, nil
+}
+
+// ErasedFeedBaseSetting is added to every revision of the erased-subject feed: its rows can't
+// be changed, so a restore renumbers them this way.
+const ErasedFeedBaseSetting = "erased_feed_base"
+
+const erasedFeedBaseSQL = `COALESCE((SELECT CAST(value AS BIGINT) FROM system_settings WHERE key='` + ErasedFeedBaseSetting + `'),0)`
+
+// raiseFeedRevisionsTx numbers what the restored organisation, erased-subject and custom-domain
+// feeds hold, in the same order, above every revision given out before: at least the time in
+// Unix milliseconds, which JSON numbers hold exactly. An app reads all of it again with the
+// cursor it has, and misses nothing new. An app also ignores an organisation's entry below the
+// one it holds, so a cursor of 0 alone would not do.
+func raiseFeedRevisionsTx(tx *sql.Tx, now time.Time) error {
+	var base, erased int64
+	if err := tx.QueryRow(`SELECT `+erasedFeedBaseSQL+`,(SELECT COALESCE(MAX(revision),0) FROM erased_subjects)`).Scan(&base, &erased); err != nil {
+		return err
+	}
+	if err := setSetting(tx, ErasedFeedBaseSetting, strconv.FormatInt(max(now.UnixMilli(), base+erased), 10)); err != nil {
+		return err
+	}
+	var last, first int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(revision),0),COALESCE(MIN(revision),0) FROM orgs`).Scan(&last, &first); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE orgs SET revision=revision+?`, max(now.UnixMilli(), last)+1-first); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(`SELECT revision,(SELECT COALESCE(MIN(revision),0) FROM org_domains) FROM org_domain_feed WHERE id=1`).Scan(&last, &first); err != nil {
+		return err
+	}
+	shift := max(now.UnixMilli(), last) + 1 - first
+	for _, q := range []string{`UPDATE org_domains SET revision=revision+?`, `UPDATE org_domain_feed SET revision=revision+? WHERE id=1`} {
+		if _, err := tx.Exec(q, shift); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OrgRestoreGeneration is a reset boundary for suite org caches and incremental cursors.

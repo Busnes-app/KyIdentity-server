@@ -55,6 +55,9 @@ type User struct {
 	// EmailNamed is the other email EmailUnsettled was last set for. An upstream sends it with
 	// every full update, so once an administrator has decided, only another one unsettles Email.
 	EmailNamed string `json:"-"`
+	// EraseAfter is set while a deleted account waits for its erasure (user_deletion.go). It is
+	// disabled, whatever an upstream says, until an administrator gives it back.
+	DeletedAt, EraseAfter *time.Time `json:"-"`
 	// emailRefused is the email an upstream's update named and lost to the stored one.
 	emailRefused string
 	// MailAddressConfirmed is set by an administrator's edit to change Email although Mail has
@@ -387,17 +390,20 @@ type LauncherIcon struct {
 }
 
 type AuditEvent struct {
-	ID            string    `json:"id"`
-	ActorID       string    `json:"actorId,omitempty"`
-	ActorUsername string    `json:"actorUsername,omitempty"`
-	Action        string    `json:"action"`
-	TargetID      string    `json:"targetId,omitempty"`
-	TargetType    string    `json:"targetType,omitempty"`
-	IPAddress     string    `json:"ipAddress"`
-	UserAgent     string    `json:"userAgent"`
-	Outcome       string    `json:"outcome"` // "success", "failure", "denied"
-	DetailsJSON   string    `json:"detailsJson,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
+	ID            string `json:"id"`
+	ActorID       string `json:"actorId,omitempty"`
+	ActorUsername string `json:"actorUsername,omitempty"`
+	// PersonUsername is who the event is about, looked up when the log is read: never stored,
+	// never exported, empty once the account is gone.
+	PersonUsername string    `json:"personUsername,omitempty"`
+	Action         string    `json:"action"`
+	TargetID       string    `json:"targetId,omitempty"`
+	TargetType     string    `json:"targetType,omitempty"`
+	IPAddress      string    `json:"ipAddress"`
+	UserAgent      string    `json:"userAgent"`
+	Outcome        string    `json:"outcome"` // "success", "failure", "denied"
+	DetailsJSON    string    `json:"detailsJson,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
 }
 
 // StepUpToken is a short-lived, single-use grant proving the live session just re-proved the

@@ -104,7 +104,7 @@ func TestUpdateReasonByCause(t *testing.T) {
 			tenancyExec(f.t, f.s, `UPDATE users SET ends_at=1 WHERE id='`+f.member.ID+`'`)
 			f.runExpiries()
 		}, ended, ended},
-		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, []string{"user.deleted"}, []string{"user.deleted"}},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, []string{"user.deleted"}, []string{"user.deleted"}},
 		{"suspended", func(f *reasonFixture) { f.suspend() }, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

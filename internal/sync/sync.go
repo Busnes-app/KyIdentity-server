@@ -32,6 +32,8 @@ type Engine struct {
 	mailSource    mail.Source
 	// multiTenant adds org_id to signed suite webhook bodies; see SetMultiTenant.
 	multiTenant bool
+	// eraseEarlier also erases people deleted before schema version 70; see SetEraseEarlierDeletions.
+	eraseEarlier bool
 	// issuerURL is where an erase notice tells members to sign in; see SetIssuerURL.
 	issuerURL string
 	// platformEventsURL receives the events to billing; see SetPlatformEventsURL.
@@ -44,6 +46,10 @@ func (e *Engine) SetIssuerURL(u string) { e.issuerURL = u }
 
 // SetMultiTenant turns on org_id in signed suite webhook bodies. Call it before the worker.
 func (e *Engine) SetMultiTenant(on bool) { e.multiTenant = on }
+
+// SetEraseEarlierDeletions allows the erasure of people deleted before schema version 70. Call it
+// before the worker.
+func (e *Engine) SetEraseEarlierDeletions(on bool) { e.eraseEarlier = on }
 
 // SetMailSource must run before starting the worker.
 func (e *Engine) SetMailSource(source mail.Source) { e.mailSource = source }
@@ -85,12 +91,6 @@ func (e *Engine) CreateUserAndQueueSyncEvents(org *store.OrgStore, user *store.U
 // were protecting, and notifies every connector holding the account.
 func (e *Engine) ResetUserMFAAndRevoke(org *store.OrgStore, userID string, audit *store.AuditEvent) error {
 	return org.ResetUserMFA(userID, audit)
-}
-
-// DeleteUserAndQueueSyncEvents removes a user and queues its deletion atomically, so a
-// downstream product cannot retain an account when the source deletion succeeds.
-func (e *Engine) DeleteUserAndQueueSyncEvents(org *store.OrgStore, userID string, audit *store.AuditEvent) error {
-	return org.DeleteUserWithSyncEvents(userID, audit)
 }
 
 // SCIM Schema URIs and standard types (RFC 7643 / RFC 7644)
@@ -367,7 +367,7 @@ func (e *Engine) CreateSystem(req *CreateSystemRequest, audit func(*store.Paired
 // tick until its attempt budget runs out.
 // Removals retry without limit, so the shift is capped before it can overflow.
 func retryDelay(attempts int) time.Duration {
-	return min(time.Duration(1<<min(attempts, 6))*30*time.Second, 30*time.Minute)
+	return store.RetryDelay(attempts)
 }
 
 // deliveryLease bounds unsent claims. Once delivery begins, its durable resource
@@ -511,9 +511,10 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		delivery.httpClient = &client
 		if derr := delivery.deliver(ctx, sys, secret, ev.ID, ev.EventType, ev.UserID, payloadBytes); derr != nil {
 			if outcome.uncertain.Load() && !ev.Removal() {
-				// Keep the fence even after the lease expires. The remote may still
-				// commit this write after a newer write would otherwise be sent. A
-				// removal is safe to resend, so it backs off instead.
+				// Keep the fence: the remote may still commit this write after a newer one
+				// would otherwise be sent. The store releases it after the lease if the
+				// receiver applies by version. A removal is always safe to resend, so it
+				// backs off instead.
 				if err := e.store.MarkSyncDeliveryUncertain(ev); err != nil {
 					return err
 				}
@@ -540,6 +541,13 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 				}
 				if ans.ErrorCode == "" {
 					ans.ErrorCode = store.NormalizeKnownErrorCode(remoteErr.ScimType)
+				}
+			}
+			if ans.HTTPStatus == http.StatusConflict && attempts < store.SyncAttemptBudget && !ev.Removal() && store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
+				if may, err := e.store.NameMayBeFreed(ev); err != nil {
+					return err
+				} else if may {
+					ans.ErrorCode = "retry_later"
 				}
 			}
 			refused := store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
@@ -694,7 +702,7 @@ func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secre
 		status:     resp.StatusCode,
 		code:       code,
 		body:       sanitizeAnswerBody(raw),
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		retryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After")),
 	}
 }
 
@@ -843,6 +851,11 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 		if _, err := e.store.Platform().FinishDueErasures(); err != nil && ctx.Err() == nil {
 			log.Printf("erasure follow-up failed: %v", err)
 		}
+	}
+	if n, err := e.store.Platform().EraseDueUsers(ctx, e.eraseEarlier); err != nil && ctx.Err() == nil {
+		log.Printf("erasure of deleted accounts failed: %v", err)
+	} else if n > 0 {
+		log.Printf("erased %d deleted accounts", n)
 	}
 	if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {
 		log.Printf("reconciliation scheduling failed: %v", err)

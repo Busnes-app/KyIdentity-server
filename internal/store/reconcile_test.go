@@ -263,7 +263,7 @@ func TestReconcilePreviewWritesNothingAndManagedIsConnectorScoped(t *testing.T) 
 	if got := pendingFor(t, s, "target", held.ID); len(got) != 0 {
 		t.Fatal("repair wrote through a disputed mapping", got)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(stranger.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(stranger.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	var body string
@@ -295,7 +295,7 @@ func TestReconcileReportBoundsRemoteText(t *testing.T) {
 			if err := s.SaveSCIMUserLink("target", u.ID, "r"+u.ID); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			deliverAll(t, s)

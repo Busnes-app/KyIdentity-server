@@ -403,8 +403,8 @@ func TestEraseNoticesAreRetriedUntilSent(t *testing.T) {
 // A member whose username is a common detail value takes only the rows that name them as a
 // person, matched exactly.
 func TestEraseMemberKeepsRowsThatOnlyShareAValue(t *testing.T) {
-	s, cleanup := setupTestStore(t)
-	defer cleanup()
+	s, _ := setupTestStore(t) // the rows are of the kind earlier releases wrote, with names
+	defer s.Close()
 	erasureOrg(t, s, "home", map[string]string{"kid": "active"})
 	tenancyExec(t, s, `UPDATE users SET username='user' WHERE id='home-kid'`)
 	row := func(id, details string) string {
@@ -417,12 +417,13 @@ func TestEraseMemberKeepsRowsThatOnlyShareAValue(t *testing.T) {
 		row("ae-other-key", `{"scope":"self","note":"user"}`),
 		row("ae-case", `{"username":"User"}`),
 		row("ae-list", `{"members":["home-holder","user"]}`),
-		row("ae-nested", `{"change":{"userId":"home-kid"}}`))
+		row("ae-nested", `{"change":{"userId":"home-kid"}}`),
+		row("ae-grant", `{"kind":"users","principalId":"home-kid"}`))
 	session, hash := erasureGrant(t, s, "home-kid", "totp")
 	if _, err := s.Org(OrgID{"home"}).Erase("home-kid", session, hash, testEraseOp, nil); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]int{"ae-role": 1, "ae-key": 1, "ae-other-key": 1, "ae-case": 1, "ae-list": 0, "ae-nested": 0} {
+	for id, want := range map[string]int{"ae-role": 1, "ae-key": 1, "ae-other-key": 1, "ae-case": 1, "ae-list": 0, "ae-nested": 0, "ae-grant": 0} {
 		if n := rowCount(t, s, `SELECT COUNT(*) FROM audit_events WHERE id='`+id+`'`); n != want {
 			t.Errorf("%s: %d rows, want %d", id, n, want)
 		}

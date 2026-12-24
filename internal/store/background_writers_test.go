@@ -84,13 +84,13 @@ func queueLogout(t *testing.T, s *Store, client string, n int) {
 	}
 }
 
-// onceUnlocked runs fn again while SQLite answers that another writer kept the file past the
-// busy timeout. The server's workers do the same on their next pass, and on a loaded machine
+// onceUnlocked runs fn again while the database answers that another writer kept its lock past
+// the 5 s limit (SQLite's busy timeout, PostgreSQL's lock_timeout). The server's workers do the same on their next pass, and on a loaded machine
 // the wait can end that way without anything being wrong.
 func onceUnlocked[T any](fn func() (T, error)) (T, error) {
 	for deadline := time.Now().Add(time.Minute); ; {
 		v, err := fn()
-		if !sqliteBusy(err) || time.Now().After(deadline) {
+		if !IsUnavailable(err) || time.Now().After(deadline) {
 			return v, err
 		}
 	}

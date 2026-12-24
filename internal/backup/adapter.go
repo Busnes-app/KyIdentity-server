@@ -97,6 +97,13 @@ type SettingsStore interface {
 var pairingKeys = []string{"kyrecovery_url", "kyrecovery_token_enc", "kyrecovery_key_id",
 	"kyrecovery_threshold", "kyrecovery_total_shares", settingRecoveryPublicKey}
 
+// StoredSettings names the backup settings the database holds, never their values.
+func StoredSettings(s *store.Store) ([]string, error) {
+	keys := append(slices.Clone(pairingKeys), "backup_interval_sec")
+	rows, err := s.GetSettings(keys...)
+	return slices.DeleteFunc(keys, func(k string) bool { _, ok := rows[k]; return !ok }), err
+}
+
 // coherent serves pairingKeys from one read taken on first use, for one operation. Other
 // keys and every write pass through; a write to a pairing key updates what it serves.
 type coherent struct {

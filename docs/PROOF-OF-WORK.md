@@ -20,6 +20,8 @@ and `internal/api/pow.go` (routes). The browser solver is `web/src/pow.ts` and
 | `POST /api/auth/opaque/register/finish` (reset link) | `reset` | none |
 | `POST /api/auth/password/forgot` | `forgot` | `identifier` |
 | `POST /api/auth/mfa/recovery/verify` | `recovery` | none |
+| `POST /api/auth/recovery/start` (hosted) | `forgot` | `address` |
+| `POST /api/auth/recovery/redeem` (hosted) | `recovery` | none |
 | `POST /api/auth/activation/resend` | `activation_resend` | `email` |
 | `POST /api/auth/termination/request` | `termination` | `email` |
 | `POST /api/auth/hosted-passkey/enroll/finish` | `hosted_signup` | none |

@@ -22,6 +22,7 @@ import {
   parsePasskeys,
   parseSuccess,
   parseUsers,
+  parseDeletedUsers,
   parseUserDirectory,
 } from './parsers';
 
@@ -106,6 +107,13 @@ describe('parseUser', () => {
     expect(parseUsers({})).toEqual([]);
   });
 
+  it('reads the deleted accounts, and refuses one without its date', () => {
+    const deleted = { id: 'd1', username: 'gone', displayName: '', email: 'gone@x.test', role: 'admin', deletedAt: '2026-12-01T00:00:00Z', eraseAfter: '2026-12-31T00:00:00Z' };
+    expect(parseDeletedUsers({ users: [deleted], appsErase: true })).toEqual({ users: [{ id: 'd1', username: 'gone', displayName: '', email: 'gone@x.test', role: 'admin', eraseAfter: '2026-12-31T00:00:00Z' }], appsErase: true });
+    expect(parseDeletedUsers({ users: null })).toEqual({ users: [], appsErase: false });
+    expect(() => parseDeletedUsers({ users: [{ ...deleted, eraseAfter: undefined }] })).toThrow(/eraseAfter/);
+  });
+
   it('reads the mailbox domains only when a hosted customer org sends them', () => {
     expect(parseUserDirectory({ users: [user] }).mailboxDomains).toBeUndefined();
     const hosted = parseUserDirectory({ users: [{ ...user, mailboxAddress: 'a@example.com' }], mailboxDomains: ['example.com'] });
@@ -116,6 +124,8 @@ describe('parseUser', () => {
   });
 
   it('reads the apps for a new member only when a hosted customer org sends them', () => {
+    expect(parseUserDirectory({ users: [user] }).staffNamesToChange).toBeUndefined();
+    expect(parseUserDirectory({ users: [user], staffNamesToChange: ['u1'] }).staffNamesToChange).toEqual(['u1']);
     expect(parseUserDirectory({ users: [user] }).memberApps).toBeUndefined();
     expect(parseUserDirectory({ users: [], memberApps: [{ id: 'd', name: 'Drive', everyone: false }] }).memberApps).toEqual([{ id: 'd', name: 'Drive', everyone: false }]);
     expect(() => parseUserDirectory({ users: [], memberApps: [{ name: 'Drive' }] })).toThrow(/id/);
@@ -228,6 +238,11 @@ describe('parseAuditPage', () => {
     expect(() => parseAuditPage({ auditEvents: [{ ...event, outcome: 'partial' }] })).toThrow(
       /outcome/,
     );
+  });
+
+  it('keeps who the event is about', () => {
+    expect(parseAuditPage({ auditEvents: [{ ...event, personUsername: 'mika' }] }).events[0].personUsername).toBe('mika');
+    expect(parseAuditPage({ auditEvents: [event] }).events[0].personUsername).toBeUndefined();
   });
 
   it('falls back to the event count when total is missing', () => {
@@ -616,6 +631,9 @@ describe('parseOffboarding', () => {
     expect(off.logouts[0]?.status).toBe('queued');
     expect(off.targets[0]?.lastEvent?.type).toBe('user.deleted');
     expect(off.verified).toBe(false);
+    expect(off.logoutsGivenUp).toEqual([]);
+    const given = { app: 'KyNotes', count: 2, at: '2026-12-13T10:00:00Z' };
+    expect(parseOffboarding({ ...body, logoutsGivenUp: [given] }).logoutsGivenUp).toEqual([given]);
   });
 
   // A completion flag the server did not send must not read as complete.

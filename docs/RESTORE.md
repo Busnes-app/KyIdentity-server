@@ -319,13 +319,16 @@ Stop every KyIdentity replica **and every relying app** before a whole-install r
 Keep customer traffic closed throughout reconciliation. A capsule cannot establish
 which organisations or subjects were cancelled or erased after it was taken.
 
-Before you start, know three things:
+Before you start, know four things:
 
-- **The server's clock must be right.** Versions sent to the apps after a restore start from
-  the current time. With a clock that is behind, an app can take a new update for an old one.
-- **Apps don't replace their organisation cache on their own yet** (step 2). Until an app does,
-  its organisation polls answer `409 org_resync_required` and it learns of no change, so its
-  stored position has to be reset before you reopen it. Most apps have no setting for that.
+- **The server's clock must be right.** Versions sent to the apps after a restore, and the
+  revisions of the organisation, erased-subject and mail domain lists, start from the current time. With a
+  clock that is behind, an app can take a new update or entry for an old one. Going back to a
+  KyIdentity release from before the renumbering of those lists has the same effect.
+- **Apps catch up on their own** (step 2). There is no position to reset in any app.
+- **Somebody erased after the capsule is here again,** waiting or even active. Never restore such an
+  account: the apps deleted its data and refuse its ID for good. Delete it if it is active, then
+  *Erase now*. No account is erased by itself in the first 7 days after a restore.
 - **An organisation created after the capsule is unknown to the restored server,** and creating
   it again gives it a new ID. Its data in the apps stays under the old one. Compare billing's
   list with the restored one, and keep the apps' data of a missing organisation: missing
@@ -340,17 +343,17 @@ are failed; fresh `org.restore_reconciliation_required` events and per-org audit
 all customer organisations, including deleted ones.
 
 1. Reconcile the restored directory against **live billing and erasure records**, including
-   changes after the capsule. Reapply cancellations, erasures, limits, entitlements and
+   changes after the capsule, in the order of [What you reapply by hand](#what-you-reapply-by-hand). Reapply cancellations, erasures, limits, entitlements and
    membership removals before admitting any restored customer. A restore cannot recover
    a post-capsule erasure record; replay it from the authoritative external record.
-2. Read `/api/suite/orgs` from the beginning for each app and replace its entire org cache,
-   treating an absent organisation as unavailable. Reconcile `/api/suite/erased` from the
-   beginning too, and settle any post-capsule removals. Do not merely merge restored rows
-   into an old cache. The org response includes a new `restore_generation`; subsequent
-   `since`/`cursor` requests must send that generation. A missing or old generation answers
-   `409 org_resync_required`, even if the old cursor is beyond the restored revision.
-   Apps must finish that full replacement before customer traffic returns. This is an
-   operator gate; the generation response alone does not prove an app has reconciled.
+2. Start each app and let it read its lists once. The restore numbers every organisation,
+   erased subject and mail domain above what an app has read, so the next read lists all of
+   them again, and new ones after them. In the app you then see each customer organisation as
+   suspended until step 4. An app that still shows one as active hasn't read the list: check
+   its connection to KyIdentity, and keep customer traffic closed until it has.
+   An organisation the restored server doesn't know is not in the list, and an app keeps what
+   it had for it, also its access: close it in the app yourself, and keep its data.
+   KyDrive reads its group list from the beginning by itself.
 3. Apps report current storage with sequences above the retained values. A stale sequence
    is still refused; an equal-sequence replay cannot recover cleared headroom. Allow up
    to the old grant TTL (15 minutes) to pass before reopening writes.
@@ -381,8 +384,8 @@ against the restored server.
    session and CSRF token at once, including any the list does not show you.
 2. Walk the old audit log in `old-data/kyidentity.db` from `created_at` to the moment the old
    server was lost (the restored server's log stops at `created_at`), and re-apply
-   what happened after the capsule: disabled accounts, rotated passwords, deleted or rotated
-   OAuth clients, removed paired systems, reset MFA.
+   what happened after the capsule, in the order of
+   [What you reapply by hand](#what-you-reapply-by-hand).
 3. If the reason for the restore was a suspected compromise rather than hardware loss, treat
    the restored keys as exposed and rotate the two that can be rotated. A restore from before
    a compromise brings the attacker's access back with the service unless you do this.
@@ -414,6 +417,34 @@ against the restored server.
    key pinned. Then re-issue each OAuth client's secret from OAuth clients, and have every
    admin re-enrol their factors. Confirm with a Back up now so the recovered server has a
    capsule that reflects the rotation.
+
+### What you reapply by hand
+
+Nothing in the capsule knows what happened after it was taken. Sources are the old audit log
+and, on a multi-tenant install, billing's and the erasure records. The order matters: what
+closes access comes first, and the apps hear of it before anybody is let in again.
+
+1. **Leaked or revoked credentials:** revoke inbound SCIM tokens again, and rotate again the
+   connector credentials and OAuth client secrets that were rotated. Delete the OAuth clients
+   and paired systems that had been deleted.
+2. **Erasures:** delete each account and organisation again that was erased or deleted after
+   the capsule. The apps have deleted their data already; without this, step 9 can create the
+   accounts there again.
+3. **Cancellations, suspensions and deletion dates** of organisations, and lower seat and
+   storage limits.
+4. **People:** disable the accounts that were disabled, take away the app access, groups, roles
+   and administrator rights that were taken away, and repeat MFA resets and forced password
+   changes.
+5. **Mail domains** (hosted): remove each domain again that an organisation had removed.
+   Domains added after the capsule are gone here; the organisation adds and proves them again.
+6. **People and organisations created after the capsule** are unknown. Creating them again gives
+   them a new ID, and their data in the apps stays under the old one, so settle first what
+   happens to it.
+7. **Connectors:** bring each one out of its hold, as
+   [Reconciling after a restore](RUNBOOKS.md#reconciling-after-a-restore) says.
+8. **Organisations** (multi-tenant): resume each confirmed one.
+9. **Last, run Resync on every connector.** It sends each account's state again with a version
+   above any the app has seen, so nothing from after the capsule stays in the apps unnoticed.
 
 ## Afterwards
 

@@ -281,6 +281,8 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	if err := s.DefaultOrg().SetAppAssignment(app, "users", scimUser.ID, true, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The removals above are left alone, so nothing new waits for them.
+	mustExec(t, s, `UPDATE account_sync_events SET next_attempt_at=? WHERE status='pending' AND user_id<>?`, time.Now().UTC().Add(time.Hour), scimUser.ID)
 	for attempt := 1; attempt < SyncAttemptBudget; attempt++ {
 		due, err := s.ClaimDueSyncEvents(10, time.Minute)
 		if err != nil {
@@ -554,7 +556,11 @@ func TestRetryLogoutDeliveryNow(t *testing.T) {
 	if ok, err := s.DefaultOrg().RetryLogoutDeliveryNow(u.ID, "failed", audit); err != nil || !ok {
 		t.Fatal("retry", ok, err)
 	}
-	if countDeliveries(t, s, `id='failed' AND status='queued' AND attempts=0 AND claim_token='' AND next_attempt_at<=?`, time.Now().UTC()) != 1 || auditActions(t, s, "user.logout_retry") != 1 {
+	now, err := s.logoutClock() // the queue's own: a millisecond ahead of this test's
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countDeliveries(t, s, `id='failed' AND status='queued' AND attempts=0 AND claim_token='' AND next_attempt_at<=?`, now) != 1 || auditActions(t, s, "user.logout_retry") != 1 {
 		t.Fatal("retry not due now with fresh budget and audit")
 	}
 	d, err := s.Platform().ClaimLogoutDelivery(time.Minute)

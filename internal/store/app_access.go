@@ -129,7 +129,7 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 		return err
 	}
 	scope, args = repairScopeSQL("sessions.user_id", users)
-	if _, err := revokeSessionsTx(tx, now, logoutAppAccessLost, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
+	if err := endWorkstationsTx(tx, now, logoutAppAccessLost, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
 		return err
 	}
 	// Whoever has no access of their own is the cause, also of a logout queued earlier.
@@ -226,7 +226,7 @@ func (o *OrgStore) setAppAssignment(id, kind, principal string, assigned bool, e
 		return err
 	}
 	defer tx.Rollback()
-	principalName, err := applyAppAssignmentTx(tx, o.org, id, kind, principal, assigned, expiresAt)
+	groupName, err := applyAppAssignmentTx(tx, o.org, id, kind, principal, assigned, expiresAt)
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func (o *OrgStore) setAppAssignment(id, kind, principal string, assigned bool, e
 	if err != nil {
 		return err
 	}
-	if err = appRegistryAudit(audit, map[string]any{"app": app, "kind": kind, "principalId": principal, "principalName": principalName, "assigned": assigned}); err != nil {
+	if err = appRegistryAudit(audit, withGroupName(map[string]any{"app": app, "kind": kind, "principalId": principal, "assigned": assigned}, groupName)); err != nil {
 		return err
 	}
 	if err = recordAuditInOrgTx(tx, o.org, audit); err != nil {
@@ -439,12 +439,13 @@ func refuseLinkThatDropsRowsTx(tx *sql.Tx, target, source AppRecord) error {
 
 // applyAppAssignmentTx is the one way a grant row is written: it bumps the app's
 // revision, writes or removes the row, and runs the grant and provisioning follow-up.
-// Manual grants and approved access requests both come through here.
+// Manual grants and approved access requests both come through here. It returns a group's
+// name for the audit row and "" for a person, who is named there by ID only.
 func applyAppAssignmentTx(tx *sql.Tx, org, id, kind, principal string, assigned bool, expiresAt *time.Time) (string, error) {
 	table, column, source, name := "", "", "", ""
 	switch kind {
 	case "users":
-		table, column, source, name = "app_user_assignments", "user_id", "users", "username"
+		table, column, source, name = "app_user_assignments", "user_id", "users", "''"
 	case "groups":
 		table, column, source, name = "app_group_assignments", "group_id", "directory_groups", "name"
 	default:
@@ -457,9 +458,9 @@ func applyAppAssignmentTx(tx *sql.Tx, org, id, kind, principal string, assigned 
 	if n, _ := result.RowsAffected(); n != 1 {
 		return "", ErrAppRecordMissing
 	}
-	var principalName string
+	var groupName string
 	// The principal is resolved in the org; the app is global (org_apps gates access).
-	if err = tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, org, principal).Scan(&principalName); err != nil {
+	if err = tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, org, principal).Scan(&groupName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrAppRecordMissing
 		}
@@ -478,5 +479,5 @@ func applyAppAssignmentTx(tx *sql.Tx, org, id, kind, principal string, assigned 
 	if err = revokeLostAppAccessTx(tx); err != nil {
 		return "", err
 	}
-	return principalName, reconcileProvisioningTx(tx, time.Now().UTC())
+	return groupName, reconcileProvisioningTx(tx, time.Now().UTC())
 }

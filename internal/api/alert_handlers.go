@@ -102,7 +102,6 @@ func (h *AlertHandler) PutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	settings := store.AlertSettings{LoginFailureThreshold: req.LoginFailureThreshold, LoginFailureWindowSeconds: req.LoginFailureWindowSeconds,
 		LoginSprayAccounts: req.LoginSprayAccounts, LoginSprayWindowSeconds: req.LoginSprayWindowSeconds, Recipients: []string{}}
-	names := []string{}
 	for _, name := range req.Recipients {
 		u, err := h.store.GetUserByUsername(name)
 		if err != nil {
@@ -114,12 +113,11 @@ func (h *AlertHandler) PutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		settings.Recipients = append(settings.Recipients, u.ID)
-		names = append(names, u.Username)
 	}
 	actor := GetUserFromContext(r.Context())
 	event := h.audit.Prepare("admin.alerts_configured", actor.ID, actor.Username, "alerts", "settings", h.middleware.ClientIP(r), r.UserAgent(), "success",
 		map[string]any{"loginFailureThreshold": settings.LoginFailureThreshold, "loginFailureWindowSeconds": settings.LoginFailureWindowSeconds,
-			"loginSprayAccounts": settings.LoginSprayAccounts, "loginSprayWindowSeconds": settings.LoginSprayWindowSeconds, "recipients": names})
+			"loginSprayAccounts": settings.LoginSprayAccounts, "loginSprayWindowSeconds": settings.LoginSprayWindowSeconds, "recipients": settings.Recipients})
 	switch err := h.store.SetAlertSettings(settings, event.Row); {
 	case errors.Is(err, store.ErrAlertRecipient):
 		http.Error(w, `{"error":"alert_recipient","error_description":"Recipients must be administrators or auditors"}`, http.StatusBadRequest)

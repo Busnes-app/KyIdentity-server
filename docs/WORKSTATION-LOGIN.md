@@ -76,8 +76,11 @@ with their sessions ("Workstation login: <app>") and can be revoked there like a
 
 What ends a workstation session at once: disabling the account, SCIM deprovisioning,
 removing the person's access to the app, revoking their sessions (theirs or an
-administrator's), an MFA reset and a password change. Each is tested
-(`TestWorkstationSessionsEndWithAccess`, `TestWorkstationSessionEndsOnSCIMDeprovision`).
+administrator's), an MFA reset, a password change and a change of their own roles in the app.
+The desktop's next refresh is then answered `invalid_grant`; after a role change the person
+signs in again and gets what they hold now. Somebody else's role change ends nothing. Each is
+tested (`TestWorkstationSessionsEndWithAccess`, `TestWorkstationSessionEndsOnSCIMDeprovision`,
+`TestWorkstationRefreshAndRoles`).
 Turning the device grant off stops new sign-ins; open sessions keep refreshing until one of
 the above, or until the app's client is disabled.
 

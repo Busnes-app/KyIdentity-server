@@ -55,8 +55,9 @@ const attestationSweepInterval = 24 * time.Hour
 // hostedCommands are the subcommands a hosted build runs. Each goes through config.Load, which
 // there refuses every mode but multi; the others would open a single-tenant install.
 // healthcheck (the image HEALTHCHECK) opens nothing: it only asks /readyz on loopback.
-var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "bootstrap-admin", "backup-drill",
-	"export-capsule", "deposit", "accept-replica-config", "healthcheck"}
+// The backup commands are missing: a hosted server is backed up outside this program.
+var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "bootstrap-admin",
+	"accept-replica-config", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
@@ -235,6 +236,12 @@ func main() {
 	}
 	syncEngine := sync.NewEngine(dbStore, cfg.EncryptionKey)
 	syncEngine.SetMultiTenant(cfg.Tenancy == "multi")
+	syncEngine.SetEraseEarlierDeletions(cfg.EraseEarlierDeletions)
+	if n, err := dbStore.Platform().EarlierDeletions(); err != nil {
+		log.Fatalf("Reading the earlier deletions failed: %v", err)
+	} else if n > 0 && !cfg.EraseEarlierDeletions {
+		log.Printf("%d people deleted before schema version 70 still have data in the apps; KYIDENTITY_ERASE_EARLIER_DELETIONS=true erases it", n)
+	}
 	syncEngine.SetMailSource(kymail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email))
 	syncEngine.SetIssuerURL(cfg.IssuerURL)
 	if cfg.PlatformEventsURL != "" {
@@ -321,6 +328,7 @@ func main() {
 	if err := bootstrapOnStart(dbStore, cfg.BootstrapUser, cfg.BootstrapPass, cfg.DataDir, cfg.IssuerURL, cfg.Replicated); err != nil {
 		log.Fatalf("Bootstrap failed: %v", err)
 	}
+	warnStaffNames(dbStore, log.Printf)
 	legacyUntil, err := startLegacyPasswords(dbStore, cfg, time.Now())
 	if err != nil {
 		log.Fatalf("Legacy passwords: %v", err)
@@ -333,8 +341,8 @@ func main() {
 	work, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
 
-	waitSync := startSyncWorker(ctx, syncEngine)
-	go oauthEngine.StartLogoutWorker(ctx)
+	waitSync := startWorker(ctx, syncEngine.StartWorker)
+	waitLogouts := startWorker(ctx, oauthEngine.StartLogoutWorker)
 
 	// Background housekeeping.
 	go func() {
@@ -441,7 +449,8 @@ func main() {
 	<-sigChan
 
 	gracefulStop(shutdownPlan(cfg.Replicated), server, cancel, cancelWork, map[string]func(context.Context) bool{
-		"the sync worker (an attempt it began stays fenced for operator recovery)": waitSync,
+		"the sync worker (an attempt it began stays fenced for operator recovery)":     waitSync,
+		"the logout worker (an attempt it began is tried again once its lease lapses)": waitLogouts,
 		"the scheduled backup": func(done context.Context) bool {
 			select {
 			case <-backupDone:
@@ -456,7 +465,7 @@ func main() {
 
 // The shutdown budget. A replica keeps serving with /readyz at 503 for readinessDrainDelay,
 // five one-second proxy probes, so it leaves rotation before its listener closes; then the
-// listener drains for httpShutdownTimeout; then deposits, drills and the sync worker get the
+// listener drains for httpShutdownTimeout; then deposits, drills, the sync and the logout worker get the
 // work wait to record outcomes and give back leases. Replicated: 5+5+10 = 20 s, inside the
 // 30 s grace period the replica docs require. One server has no drain: 5+3 = 8 s, inside
 // Docker's default 10 s. TestShutdownBudgetFitsTheGracePeriods holds them there.
@@ -524,14 +533,14 @@ func gracefulStop(plan stopPlan, srv stopper, stopWorkers, cancelWork func(), wa
 	wg.Wait()
 }
 
-// startSyncWorker runs the sync dispatcher. The returned wait blocks until it has
-// returned or done ends, so shutdown does not exit between a delivery's fence and
-// its recorded outcome.
-func startSyncWorker(ctx context.Context, e *sync.Engine) (wait func(context.Context) bool) {
+// startWorker runs a delivery worker until ctx ends. The returned wait blocks until it has
+// returned or done ends, so shutdown does not exit between an attempt and its recorded
+// outcome.
+func startWorker(ctx context.Context, run func(context.Context)) (wait func(context.Context) bool) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		e.StartWorker(ctx)
+		run(ctx)
 	}()
 	return func(done context.Context) bool {
 		select {
@@ -559,6 +568,17 @@ func bootstrapOnStart(dbStore *store.Store, username, password, dataDir, issuerU
 		return fmt.Errorf("failed to count administrators: %w", err)
 	}
 	if adminCount > 0 {
+		return nil
+	}
+	if err := checkBootstrapName(dbStore, username); err != nil {
+		if !errors.Is(err, errBootstrapName) {
+			return err
+		}
+		// Only a new server refuses to start; one that has its staff org goes on serving.
+		if started, serr := dbStore.HasStaffOrg(); serr != nil || !started {
+			return errors.Join(err, serr)
+		}
+		log.Printf("No active administrator, and none is created: %v", err)
 		return nil
 	}
 	if replicated {
@@ -687,6 +707,43 @@ func runBootstrap(args []string) {
 	}
 }
 
+// warnStaffNames names, by account ID, the staff accounts whose user names are from before
+// the staff prefix. Nothing is renamed by itself.
+func warnStaffNames(dbStore *store.Store, printf func(string, ...any)) {
+	ids, err := dbStore.Platform().StaffNamesToChange()
+	if err != nil {
+		printf("staff account names: %v", err)
+	} else if len(ids) > 0 {
+		printf("WARNING: these staff accounts have administrator rights and a user name that does not start with %s; change it under Users: %s", store.StaffNamePrefix, strings.Join(ids, ", "))
+	}
+}
+
+var errBootstrapName = errors.New("the first administrator of a hosted server needs a user name that starts with " + store.StaffNamePrefix +
+	": set BOOTSTRAP_ADMIN_USER, or -username for `kyidentity bootstrap-admin`")
+
+// checkBootstrapName is errBootstrapName when a hosted server would create username as an
+// administrator and it is no staff name. An account that exists already keeps its name.
+func checkBootstrapName(dbStore *store.Store, username string) error {
+	if store.IsStaffName(username) {
+		return nil
+	}
+	mode, err := dbStore.GetSetting(store.TenancySetting)
+	if err != nil {
+		return fmt.Errorf("failed to read tenancy mode: %w", err)
+	}
+	if mode != "multi" {
+		return nil
+	}
+	existing, err := dbStore.GetUserByUsername(username)
+	if err != nil {
+		return fmt.Errorf("failed to check for an existing bootstrap account: %w", err)
+	}
+	if existing != nil {
+		return nil
+	}
+	return errBootstrapName
+}
+
 // bootstrapAdmin creates a pending administrator, or finds the pending one an earlier
 // bootstrap created, and issues it a fresh activation link (raw). An active administrator
 // of that name is left alone and raw is "". An existing account that is not an
@@ -721,6 +778,9 @@ func bootstrapAdmin(dbStore *store.Store, username, email, via string) (string, 
 		return issueBootstrapLink(dbStore, existing, via)
 	case existing != nil:
 		return "", store.OrgID{}, errors.New("bootstrap account exists but is not an active administrator; bootstrap will not promote or re-enable it")
+	}
+	if err := checkBootstrapName(dbStore, username); err != nil {
+		return "", store.OrgID{}, err
 	}
 	if email == "" {
 		email = username + "@local.kysecurity"
@@ -960,6 +1020,16 @@ func describe(res backup.Result) string {
 // database. It starts nothing once sched ends; a run in progress then ends with work, at the
 // shutdown's cancel phase, and records its failure before backupLoop returns.
 func backupLoop(sched, work context.Context, cfg *config.Config, dbStore *store.Store, client backup.Depositor, auditLogger *audit.Logger, tick time.Duration) {
+	// A hosted server is backed up by its operator, outside this process.
+	if cfg.Tenancy == "multi" {
+		switch names, err := backup.StoredSettings(dbStore); {
+		case err != nil:
+			log.Printf("[BACKUP] stored settings: %v", err)
+		case len(names) > 0:
+			log.Printf("[BACKUP] no scheduled backup runs on a hosted server; these stored settings are not used: %s", strings.Join(names, ", "))
+		}
+		return
+	}
 	// An install paired before the key was kept in the database shares it now, before
 	// another replica's backup comes due and needs it.
 	if _, err := backup.LoadRecoveryKey(cfg, dbStore); err != nil && !errors.Is(err, backup.ErrNotPaired) {
@@ -1355,9 +1425,12 @@ func purgeExpired(s *store.Store, now time.Time) error {
 		{"forward-auth codes and sessions", s.DeleteExpiredForwardRows},
 		{"delivered sync events", func() error { return s.DeleteDeliveredSyncEvents(now.Add(-7 * 24 * time.Hour)) }},
 		{"logout deliveries", func() error { return s.Platform().DeleteLogoutDeliveriesOlderThan(now.Add(-7 * 24 * time.Hour)) }},
+		{"old untold logouts", func() error { return s.Platform().GiveUpOldLogouts(now) }},
+		{"failed logouts", func() error { return s.Platform().RequeueFailedLogouts() }},
 		{"app session links", func() error { return s.Platform().DeleteExpiredAppSessionLinks(now) }},
 		{"audit events", func() error { return s.DeleteAuditEventsOlderThan(now.Add(-auditRetention)) }},
 		{"alerts", func() error { return s.DeleteAlertsOlderThan(now.Add(-auditRetention)) }},
+		{"held notices", func() error { return s.DeleteHeldNoticesOlderThan(now.Add(-30 * 24 * time.Hour)) }},
 		{"platform API answers", func() error { return s.Platform().DeleteExpiredPlatformRequests(now) }},
 		{"delivered platform events", func() error { return s.Platform().DeleteDeliveredPlatformEvents(now.Add(-7 * 24 * time.Hour)) }},
 		{"orphaned launcher icons", func() error { _, err := s.DeleteOrphanedLauncherIcons(time.Hour); return err }},

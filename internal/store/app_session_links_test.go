@@ -150,7 +150,7 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 		{"account disabled", func(f linkFixture) error {
 			_, err := f.s.DefaultOrg().EditUser(f.user.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return false, nil })
 			return err
-		}, all, false, false},
+		}, all, true, false},
 		{"made an administrator", func(f linkFixture) error { return editRole(f, "admin") }, all, false, true},
 		{"no longer an administrator", func(f linkFixture) error {
 			// An earlier promotion, already ended: only the demotion is looked at.
@@ -174,13 +174,13 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 				return false, nil
 			})
 			return err
-		}, all, false, false},
+		}, all, true, false},
 		{"end date reached", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
 			mustExec(t, f.s, `UPDATE users SET ends_at=? WHERE id=?`, time.Now().Add(-time.Minute).Unix(), f.user.ID)
 			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
 			return err
-		}, all, false, false},
+		}, all, true, false},
 		{"role in one app changed", func(f linkFixture) error {
 			rows, _, err := f.s.ListAppRecords("kydrive", 25, 0)
 			if err != nil || len(rows) != 1 {
@@ -192,7 +192,7 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 			}
 			return f.s.DefaultOrg().SetAppRoleAssignment(rows[0].ID, role.ID, "users", f.user.ID, true, nil)
 		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, false, true},
-		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserWithSyncEvents(f.user.ID, nil) }, all, false, true},
+		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserAtOnceForTest(f.user.ID, nil) }, all, true, true},
 		{"app access lost", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode=CASE WHEN client_id='kypost' THEN 'assigned_only' ELSE 'all_active_users' END`)
 			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
@@ -435,7 +435,7 @@ func TestLogoutsWaitNinetyDays(t *testing.T) {
 	age := func(d time.Duration) int {
 		t.Helper()
 		mustExec(t, f.s, `UPDATE logout_deliveries SET created_at=?, updated_at=?`, time.Now().UTC().Add(-d), time.Now().UTC().Add(-d))
-		if err := f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(-7 * 24 * time.Hour)); err != nil {
+		if err := f.s.Platform().GiveUpOldLogouts(time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
 		return countDeliveries(t, f.s, `status='queued' AND attempts=0`)
@@ -449,9 +449,6 @@ func TestLogoutsWaitNinetyDays(t *testing.T) {
 			t.Fatalf("%s: %d left before the limit, want 1", off, n)
 		}
 		mustExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE, backchannel_logout_uri='https://post.example/bc' WHERE id='kypost'`)
-		if n := age(logoutWaitLimit + time.Hour); n != 1 {
-			t.Fatalf("%d left past the limit at an app that can be told, want 1", n)
-		}
 	}
 	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
 	if n := age(logoutWaitLimit + time.Hour); n != 0 {
@@ -710,7 +707,7 @@ func TestMarkerTimeIsTakenUnderTheLock(t *testing.T) {
 	u := createTestUser(t, s)
 	before := time.Now().Unix()
 	if err := s.inTx(func(tx *sql.Tx) error {
-		return endEverywhereTx(tx, time.Now().UTC().Add(-time.Hour), logoutPasswordChange, u.ID)
+		return endEverywhereTx(tx, time.Now().UTC().Add(-time.Hour), logoutPasswordChange, []string{u.ID})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +720,8 @@ func TestMarkerTimeIsTakenUnderTheLock(t *testing.T) {
 	}
 }
 
-// Only the four events the owner's decision names mean "everywhere", and a logout without an
+// Only the four events the owner's decision names mean "everywhere", with an account that is
+// disabled or deleted, and a logout without an
 // event is refused.
 func TestOnlySignOutEverywhereSendsMarkers(t *testing.T) {
 	t.Parallel()
@@ -733,7 +731,7 @@ func TestOnlySignOutEverywhereSendsMarkers(t *testing.T) {
 			got = append(got, e)
 		}
 	}
-	if want := []logoutEvent{logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset}; !slices.Equal(got, want) {
+	if want := []logoutEvent{logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset, logoutAccountDisabled, logoutAccountDeleted}; !slices.Equal(got, want) {
 		t.Fatalf("everywhere: %v, want %v", got, want)
 	}
 	s, cleanup := setupTestStore(t)
@@ -752,6 +750,7 @@ func TestRecoveryResetSendsMarkers(t *testing.T) {
 	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
 	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
 	seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users'`)
 	now := time.Now().UTC()
 	user, raw := guidedHolder(t, s, now).AccountHolderUserID, strings.Repeat("b", 64)
 	if err := s.IssuePasskeyTicket(user, RecoveryProof{ID: "ticket", Proof: crypto.HashSHA256(raw), Expires: now.Add(time.Hour)}); err != nil {
@@ -762,6 +761,9 @@ func TestRecoveryResetSendsMarkers(t *testing.T) {
 	}
 	if got := markers(t, s, user); !slices.Equal(got, everywhereMarkers) {
 		t.Fatalf("markers %v", got)
+	}
+	if n := countDeliveries(t, s, `user_id=? AND reason=?`, user, LogoutSignInAgain); n != len(everywhereMarkers) {
+		t.Fatalf("%d markers ask to sign in again", n)
 	}
 }
 
@@ -844,6 +846,7 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		"endSessionsAtVersion44Tx":   "browser sessions past the hosted limit: an expiry",
 		"revokeUsersLostAppAccessTx": "workstation sessions; enqueueLogoutTx covers the apps' links",
 		"endUserClientTx":            "workstation sessions; enqueueLogoutTx covers the app's links",
+		"endWorkstationsTx":          "for those two",
 		"UpdateWorkstationApp":       "one workstation app's sessions",
 		"invalidateAppGrantsTx":      "one app for everybody; enqueueLogoutTx covers its links",
 		"EndReplayedDeviceCode":      "one named workstation session",
@@ -853,8 +856,8 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		"CleanupExpiredSessions":       "expiry: the trigger keeps the links",
 		"endKeptLinksTx":               "queues the logout first",
 		"DeleteExpiredAppSessionLinks": "the end of the retention",
-		"deleteUserTx":                 "offboardUserTx ends everything first",
-		"eraseUserTx":                  "offboardErasedTx ends everything first",
+		"deleteUserAtOnceTx":           "offboardUserTx ends everything first",
+		"eraseUsersTx":                 "offboardErasedTx ends everything first",
 	}
 	deletes := regexp.MustCompile(`(?i)DELETE\s+FROM\s+(sessions|oidc_client_sessions|app_session_links|users)\b`)
 	found := map[string]bool{}

@@ -56,16 +56,11 @@ func requireTwoStepTx(tx *sql.Tx, org string, widen bool) (changed bool, err err
 	if _, err := tx.Exec(`DELETE FROM enrollment_deadlines WHERE scope=?`, scope); err != nil {
 		return false, err
 	}
-	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=?`, org))
+	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? ORDER BY id`, org))
 	if err != nil {
 		return false, err
 	}
-	for _, id := range ids {
-		if err := invalidateUserEnrollmentTx(tx, id); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
+	return true, invalidateUserEnrollmentTx(tx, ids...)
 }
 
 // twoStepPolicyAllowed refuses an org policy that would let a member of a hosted org sign

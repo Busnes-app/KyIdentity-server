@@ -241,6 +241,9 @@ func expireMembershipTx(tx *sql.Tx, now time.Time, groupID, userID string) (bool
 	if err := groupRoleChangeTx(tx, groupID, []string{userID}); err != nil {
 		return false, err
 	}
+	if err := revokeUsersLostAppAccessTx(tx, []string{userID}); err != nil {
+		return false, err
+	}
 	var required bool
 	if err := tx.QueryRow(`SELECT COALESCE((SELECT required FROM enrollment_policies WHERE group_id=?),FALSE)`, groupID).Scan(&required); err != nil {
 		return false, err

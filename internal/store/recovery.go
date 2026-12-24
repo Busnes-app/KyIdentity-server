@@ -246,13 +246,14 @@ func (s *Store) putRecoveryProofTx(tx *sql.Tx, now time.Time, p RecoveryProof, s
 	return queueRecoveryMessageTx(tx, now, m)
 }
 
-// endRecoveryTx ends every reset link, code and ticket of userID and drops their unsent
+// endRecoveryTx ends every reset link, code and ticket of users and drops their unsent
 // messages. Notices stay queued.
-func endRecoveryTx(tx *sql.Tx, userID string) error {
-	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE user_id=?`, userID); err != nil {
+func endRecoveryTx(tx *sql.Tx, users []string) error {
+	theirs, ids := inListSQL(`user_id`, users)
+	if _, err := tx.Exec(`DELETE FROM recovery_proofs WHERE `+theirs, ids); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND NOT notice`, userID)
+	_, err := tx.Exec(`DELETE FROM recovery_outbox WHERE `+theirs+` AND NOT notice`, ids)
 	return err
 }
 

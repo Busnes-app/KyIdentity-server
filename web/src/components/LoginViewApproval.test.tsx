@@ -22,6 +22,7 @@ vi.mock('../opaque', async () => ({
   opaqueLogin: async (_password: string, start: (ke1: string) => Promise<unknown>) => { await start('ke1'); return 'ke3'; },
 }));
 
+import { ForgotPassword } from './ForgotPassword';
 import { LoginView } from './LoginView';
 
 type Element = ReactElement<Record<string, unknown>>;
@@ -125,5 +126,56 @@ describe('the sign-in page after a phone approval that could not finish', () => 
     expect(html()).toContain('role="alert"');
     expect(html()).not.toContain('no longer counts');
     expect(html()).not.toContain('id="password"');
+  });
+});
+
+describe('the way to a forgotten password', () => {
+  const link = () => find(tree, el => el.type === 'button' && el.props.children === 'Forgot your password?');
+  const open = async (search: string, hosted: boolean, inUse = false) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { location: { search, href: '/' }, PublicKeyCredential: class {} });
+    hooks.reset();
+    apiJson.mockReset().mockImplementation(async (path: string, parse: (value: unknown) => unknown) => {
+      if (path === '/api/auth/hosted-passkey/enabled' && hosted) return parse({ success: true, inUse });
+      throw new ApiError(404, { error: 'not_found' });
+    });
+    hooks.setRerender(render);
+    render();
+    await settle();
+  };
+  afterEach(() => {
+    hooks.reset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('is the recovery contact on hosted, also when an app sent the person here', async () => {
+    await open('?interaction=i1', true);
+    await type('username', 'ada@example.test');
+    (link()!.props.onClick as () => void)();
+    await settle();
+    expect(find(tree, el => el.type === ForgotPassword)?.props.address).toBe('ada@example.test');
+    (find(tree, el => el.type === ForgotPassword)!.props.onBack as () => void)();
+    await settle();
+    expect(html()).toContain('id="password"');
+  });
+
+  it('leaves out the passkey button until an account signs in with a passkey alone', async () => {
+    const button = () => find(tree, el => el.type === 'button' && el.props.children === 'Sign in with a passkey');
+    await open('', true);
+    expect(link()).toBeDefined();
+    expect(button()).toBeUndefined();
+    await open('', true, true);
+    expect(button()).toBeDefined();
+  });
+
+  it('stays the emailed link on a server without recovery contacts', async () => {
+    await open('?interaction=i1', false);
+    expect(link()).toBeUndefined();
+    await open('', false);
+    (link()!.props.onClick as () => void)();
+    await settle();
+    expect(find(tree, el => el.type === ForgotPassword)).toBeUndefined();
+    expect(html()).toContain('id="forgot-identifier"');
   });
 });

@@ -77,7 +77,7 @@ func TestDeletingRevokesAccessQueuesLogoutAndKeepsCompletionState(t *testing.T) 
 	}
 	jti, _, _ := seedGrants(t, s, u.ID, sess, "tok")
 
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.DefaultOrg().GetUserByID(u.ID); got != nil {
@@ -147,7 +147,7 @@ func TestDeletionRollsBackWhenTheAuditRowCannotBeWritten(t *testing.T) {
 	if _, err := s.EnsureClientSession("app", sess, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, poisonedAudit(t, s, "admin.user_deleted", u.ID)); err == nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, poisonedAudit(t, s, "admin.user_deleted", u.ID)); err == nil {
 		t.Fatal("deletion succeeded without its audit row")
 	}
 	if got, _ := s.DefaultOrg().GetUserByID(u.ID); got == nil {
@@ -240,7 +240,7 @@ func TestUntrackedHolderKeepsDeletionOutOfComplete(t *testing.T) {
 	if err := s.CreatePairedSystem(&PairedSystem{ID: "untracked", Name: "untracked", SystemType: "scim", CallbackURL: "https://untracked.example/scim", Status: "active"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`UPDATE account_sync_events SET status='delivered' WHERE user_id=? AND system_id='tracked'`, u.ID); err != nil {
@@ -290,8 +290,8 @@ func TestExhaustedLogoutOutlivesPruningAndKeepsCompletionFalse(t *testing.T) {
 	if err := s.Platform().FinishLogoutDelivery(d, errors.New("receiver down")); err != nil {
 		t.Fatal(err)
 	}
-	if n := countDeliveries(t, s, `user_id=? AND status='failed'`, u.ID); n != 1 {
-		t.Fatalf("failed rows = %d", n)
+	if n := countDeliveries(t, s, `user_id=? AND status='queued' AND last_error<>''`, u.ID); n != 1 {
+		t.Fatalf("refused rows = %d", n)
 	}
 	if _, err := s.db.Exec(`UPDATE logout_deliveries SET updated_at=? WHERE user_id=?`, now.Add(-8*24*time.Hour), u.ID); err != nil {
 		t.Fatal(err)
@@ -303,7 +303,7 @@ func TestExhaustedLogoutOutlivesPruningAndKeepsCompletionFalse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if off.Acknowledged || off.Verified || len(off.Logouts) != 1 || off.Logouts[0].Status != "failed" {
+	if off.Acknowledged || off.Verified || len(off.Logouts) != 1 || off.Logouts[0].Status != "queued" {
 		t.Fatalf("a pruned failure was read as success: %+v", off)
 	}
 }

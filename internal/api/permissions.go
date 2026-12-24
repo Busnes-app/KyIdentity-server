@@ -90,6 +90,11 @@ func writeForbidden(w http.ResponseWriter) {
 // require gates an admin route on a permission, then optionally on a step-up grant.
 // Authorization runs before the grant is spent: a forbidden call must not consume one.
 func (s *Server) require(p permission, scope routeScope, stepUp bool, h http.Handler) http.Handler {
+	if scope == selfHostedRoute && s.cfg.Tenancy == "multi" { // before the sign-in: the same answer for everybody
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeAPIError(w, http.StatusNotFound, "not_found", "")
+		})
+	}
 	return s.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := GetUserFromContext(r.Context())
 		a, err := accessFor(s.store, user)
@@ -154,6 +159,9 @@ const (
 	// crossOrgRoute reads across orgs for staff (the org finder) with no OrgStore of its
 	// own; multi-tenant only, every route of the class answers 404 in a single-tenant install.
 	crossOrgRoute
+	// selfHostedRoute manages what a hosted server's operator does on the server itself
+	// (backup): every route of the class answers 404 in a multi-tenant install.
+	selfHostedRoute
 )
 
 // OrgHeader names the org a staff member works in on an org route (multi-tenant).

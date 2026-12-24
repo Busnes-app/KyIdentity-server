@@ -37,6 +37,9 @@ func (s *Store) DisableUserByName(username, guard string, audit *AuditEvent) (bo
 		if !strings.EqualFold(u.Username, username) {
 			return false, ErrNotFound // renamed since the lookup
 		}
+		if u.EraseAfter != nil {
+			return false, errAlreadyDisabled
+		}
 		// Already retired means nothing left could revive it: an upstream-disabled account
 		// still needs the local override, and a pending one may hold a live activation link.
 		if u.Status == "disabled" && (u.SourceConnectorID == "" || u.LocallyDisabled) {

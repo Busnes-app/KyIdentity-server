@@ -130,11 +130,18 @@ func TestRestoreGenerationRejectsIncrementalCache(t *testing.T) {
 	if err != nil || generation == "" {
 		t.Fatal(generation, err)
 	}
-	for _, suffix := range []string{"?since=999999", "?since=1&restore_generation=old"} {
+	for _, suffix := range []string{"?since=1&restore_generation=old", "?cursor=1.a&restore_generation="} {
 		rr := suiteGet(t, srv, "/api/suite/orgs"+suffix, "kycalendar", "cal-secret")
 		if rr.Code != 409 || !strings.Contains(rr.Body.String(), "org_resync_required") {
 			t.Fatal(rr.Code, rr.Body.String())
 		}
+	}
+	// An app that doesn't know of generations reads every organisation again with the position
+	// it has, though the restored directory had not got there: the restore renumbered them.
+	all := suiteGet(t, srv, "/api/suite/orgs", "kycalendar", "cal-secret")
+	again := suiteGet(t, srv, "/api/suite/orgs?since=999999", "kycalendar", "cal-secret")
+	if again.Code != 200 || again.Body.String() != all.Body.String() || !strings.Contains(all.Body.String(), `"revision":`) {
+		t.Fatal(again.Code, again.Body.String(), all.Body.String())
 	}
 	rr := suiteGet(t, srv, "/api/suite/orgs", "kycalendar", "cal-secret")
 	if rr.Code != 200 || !strings.Contains(rr.Body.String(), generation) {

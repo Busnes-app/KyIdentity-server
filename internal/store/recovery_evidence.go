@@ -34,15 +34,8 @@ type RecoveryEvidence struct {
 func (s *Store) ExportRecoveryEvidence(systemID, issuer, nonce string, subjects []string, audit *AuditEvent, sign func(*PairedSystem, []byte, time.Time) error) ([]byte, error) {
 	var payload []byte
 	err := s.auditedTx(audit, func(tx *sql.Tx) error {
-		sys := &PairedSystem{ID: systemID}
-		if err := tx.QueryRow(`SELECT system_type,status,provisioning_hold,hmac_secret_encrypted FROM paired_systems WHERE id=?`, systemID).Scan(&sys.SystemType, &sys.Status, &sys.ProvisioningHold, &sys.HMACSecretEncrypted); err != nil {
-			return err
-		}
-		if sys.SystemType != "kypost" || sys.Status != "active" || sys.ProvisioningHold || sys.HMACSecretEncrypted == "" {
-			return ErrRecoveryEvidenceUnavailable
-		}
-		var appID string
-		if err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, systemID).Scan(&appID); err != nil {
+		sys, appID, err := recoverySystemTx(tx, systemID, false)
+		if err != nil {
 			return err
 		}
 		now := time.Now().UTC().Truncate(time.Second)
@@ -84,7 +77,6 @@ func (s *Store) ExportRecoveryEvidence(systemID, issuer, nonce string, subjects 
 			}
 			evidence.Subjects = append(evidence.Subjects, entry)
 		}
-		var err error
 		payload, err = json.Marshal(evidence)
 		if err != nil {
 			return err

@@ -9,12 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/scim"
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
+	"github.com/Busnes-app/kyidentity-server/internal/netguard"
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
@@ -174,29 +174,8 @@ func (e *Engine) scimRequest(ctx context.Context, c *scim.Client, method, target
 	return resp.StatusCode, nil, &scim.Error{
 		Status:     resp.StatusCode,
 		ScimType:   store.ExtractErrorCode(raw),
-		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		RetryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After")),
 	}
-}
-
-// parseRetryAfter parses a Retry-After header (delta-seconds or HTTP-date), clamped to [0, 1h].
-func parseRetryAfter(h string) time.Duration {
-	h = strings.TrimSpace(h)
-	if h == "" {
-		return 0
-	}
-	if seconds, err := strconv.ParseInt(h, 10, 64); err == nil {
-		if seconds <= 0 {
-			return 0
-		}
-		if seconds >= 3600 {
-			return time.Hour
-		}
-		return time.Duration(seconds) * time.Second
-	}
-	if t, err := http.ParseTime(h); err == nil {
-		return max(0, min(time.Until(t), time.Hour))
-	}
-	return 0
 }
 
 func (e *Engine) deliverSCIM(ctx context.Context, sys *store.PairedSystem, secret, eventType, localID string, payload []byte) error {
