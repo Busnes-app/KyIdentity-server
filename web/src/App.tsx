@@ -184,6 +184,7 @@ export const App: React.FC = () => {
             user={currentUser}
             onNavigateToDevices={() => setActiveTab('settings/account')}
             onNavigateToConnections={currentUser.access?.admin || currentUser.access?.appOwner.length ? () => setActiveTab('admin-app-registry') : undefined}
+            onNavigateToAlerts={() => setActiveTab('admin-alerts')}
           />
         )}
 

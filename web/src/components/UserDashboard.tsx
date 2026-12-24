@@ -15,6 +15,7 @@ interface UserDashboardProps {
   manage?: boolean;
   onNavigateToDevices: () => void;
   onNavigateToConnections?: () => void;
+  onNavigateToAlerts?: () => void;
 }
 
 /** The card being edited, or a blank one when adding. */
@@ -42,8 +43,17 @@ export const LauncherLoadError: React.FC<{ retry: () => void }> = ({ retry }) =>
   </div>
 );
 
+export const AlertsUnmailed: React.FC<{ user: User; onOpen?: () => void }> = ({ user, onOpen }) => user.alertsUnmailed ? (
+  <p className="alert-box warn" role="status">
+    Nobody is mailed when an alert opens on this server.{' '}
+    <button type="button" className="text-btn" onClick={onOpen}>
+      Choose recipients
+    </button>
+  </p>
+) : null;
+
 /** The everyday launcher, arranged the way this user chose. */
-const Applications: React.FC<UserDashboardProps> = ({ user, onNavigateToDevices, onNavigateToConnections }) => {
+const Applications: React.FC<UserDashboardProps> = ({ user, onNavigateToDevices, onNavigateToConnections, onNavigateToAlerts }) => {
   const [launcher, setLauncher] = useState<Launcher | null>(null);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
@@ -115,6 +125,7 @@ const Applications: React.FC<UserDashboardProps> = ({ user, onNavigateToDevices,
           )}
         </div>
       </div>
+      <AlertsUnmailed user={user} onOpen={onNavigateToAlerts} />
       {noSecondFactor && (
         <p className="alert-box warn">
           Your account has no second factor.{' '}

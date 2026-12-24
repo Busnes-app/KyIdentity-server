@@ -152,6 +152,33 @@ func alertReaderTx(tx *sql.Tx, userID string) (email string, ok, unsettled bool,
 	return email, ok && email != "", unsettled, err
 }
 
+// AlertRecipientCount is how many of the configured recipients get alert mail right now. None
+// are configured on a new install, and one may have lost their role or email since.
+func (s *Store) AlertRecipientCount() (int, error) {
+	settings, err := readAlertSettings(s.rdb)
+	if err != nil || len(settings.Recipients) == 0 {
+		return 0, err
+	}
+	ids := make([]any, len(settings.Recipients))
+	for i, id := range settings.Recipients {
+		ids[i] = id
+	}
+	var n int
+	err = s.rdb.QueryRow(`SELECT COUNT(*) FROM users WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`) AND email<>'' AND NOT email_unsettled AND `+alertReaderSQL, ids...).Scan(&n)
+	return n, err
+}
+
+// StaffAlertsUnmailed reports whether org is the staff org of a hosted install that mails its
+// alerts to nobody.
+func (s *Store) StaffAlertsUnmailed(org OrgID) (bool, error) {
+	var staff bool
+	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='staff')`, org.id).Scan(&staff); err != nil || !staff {
+		return false, err
+	}
+	n, err := s.AlertRecipientCount()
+	return n == 0, err
+}
+
 func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
 	if a.LoginSprayAccounts == 0 {
 		a.LoginSprayAccounts = defaultSprayAccounts
