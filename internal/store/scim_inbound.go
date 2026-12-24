@@ -307,7 +307,7 @@ func (s *Store) CreateUpstreamUser(u *User, audit *AuditEvent) error {
 		if err != nil {
 			return err
 		}
-		return s.moveStaffNameTx(tx, org, u.ID, "", u.Username, now)
+		return s.moveStaffNameTx(tx, org, u.ID, "", u.Username, false, now)
 	})
 	return err
 }

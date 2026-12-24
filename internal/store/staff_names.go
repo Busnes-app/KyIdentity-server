@@ -139,15 +139,16 @@ func staffNameEntry(username string) string { return " staff-name:" + strings.To
 
 // moveStaffNameTx runs after a staff account got the name next in place of old ("" when it is
 // new). It is ErrUserConflict, as for a taken name, while next is another account's earlier
-// staff name; the account itself can take its own back.
-func (s *Store) moveStaffNameTx(tx *sql.Tx, org, userID, old, next string, now time.Time) error {
+// staff name; the account itself can take its own back. The old name is kept only if the
+// account was ever activated: nobody knows a pending one by it.
+func (s *Store) moveStaffNameTx(tx *sql.Tx, org, userID, old, next string, activated bool, now time.Time) error {
 	if strings.EqualFold(old, next) || !IsStaffName(old) && !IsStaffName(next) {
 		return nil
 	}
 	if staff, err := isStaffOrgTx(tx, org); err != nil || !staff {
 		return err
 	}
-	if IsStaffName(old) {
+	if activated && IsStaffName(old) {
 		if err := s.retireStaffNameTx(tx, old, userID, now); err != nil {
 			return err
 		}

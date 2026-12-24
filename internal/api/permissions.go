@@ -90,6 +90,11 @@ func writeForbidden(w http.ResponseWriter) {
 // require gates an admin route on a permission, then optionally on a step-up grant.
 // Authorization runs before the grant is spent: a forbidden call must not consume one.
 func (s *Server) require(p permission, scope routeScope, stepUp bool, h http.Handler) http.Handler {
+	if scope == selfHostedRoute && s.cfg.Tenancy == "multi" { // before the sign-in: the same answer for everybody
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeAPIError(w, http.StatusNotFound, "not_found", "")
+		})
+	}
 	return s.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := GetUserFromContext(r.Context())
 		a, err := accessFor(s.store, user)
@@ -99,10 +104,6 @@ func (s *Server) require(p permission, scope routeScope, stepUp bool, h http.Han
 		}
 		if !a.allows(p, r) || scope == platformRoute && s.cfg.Tenancy == "multi" && !a.Admin {
 			writeForbidden(w)
-			return
-		}
-		if scope == selfHostedRoute && s.cfg.Tenancy == "multi" {
-			writeAPIError(w, http.StatusNotFound, "not_found", "")
 			return
 		}
 		if s.cfg.Tenancy == "multi" {

@@ -45,6 +45,11 @@ func TestReservedPlatformClaims(t *testing.T) {
 		{"reserved-holder", "new-holder" + shared, endpoint, strings.Replace(orgBody("r3", "new-holder"+shared, 1, ""), "Holder r3", "myMetaSupport", 1), "name_unavailable"},
 		{"reserved-mailbox", "box-holder" + shared, endpoint, orgBody("r4", "box-holder"+shared, 1, `,"holder_mailbox_address":"google-help`+shared+`"`), "email_in_use"},
 		{"reserved-passkey", "postmaster" + shared, endpoint + "/passkey", orgBody("r5", "postmaster"+shared, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"passkey_grant_hash":%q`, "postmaster"+shared, crypto.HashSHA256(uuid.NewString()))), "email_in_use"},
+		// The staff prefix, too, answers like a taken address.
+		{"staff-email", "adm.smith" + shared, endpoint, orgBody("r6", "adm.smith"+shared, 1, ""), "email_in_use"},
+		{"staff-email-elsewhere", "adm_smith@outside.example", endpoint, orgBody("r7", "adm_smith@outside.example", 1, ""), "email_in_use"},
+		{"staff-mailbox", "box2-holder" + shared, endpoint, orgBody("r8", "box2-holder"+shared, 1, `,"holder_mailbox_address":"adm-box`+shared+`"`), "email_in_use"},
+		{"staff-org", "org2-holder" + shared, endpoint, strings.Replace(orgBody("r9", "org2-holder"+shared, 1, ""), "Org r9", "adm_ GmbH", 1), "name_unavailable"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			code, out, body := ps.call(ps.billing, "POST", tc.path, tc.key, tc.body)
@@ -62,6 +67,9 @@ func TestReservedPlatformClaims(t *testing.T) {
 	members := endpoint + "/" + org + "/members"
 	if code, _, body := ps.call(ps.portal, "POST", members, "new-member", `{"email":"new@outside.example","name":"Ｚｅｎｔｒｉ"}`); code != 409 || !strings.Contains(body, unavailableName) || ps.mailsTo("new@outside.example") != 0 {
 		t.Fatalf("member invite: %d %s", code, body)
+	}
+	if code, _, body := ps.call(ps.portal, "POST", members, "staff-member", `{"email":"adm_ann@outside.example","name":"Ann"}`); code != 409 || body != occupied || !strings.Contains(body, "email_in_use") {
+		t.Fatalf("member with a staff address: %d %s; taken: %s", code, body, occupied)
 	}
 	if code, _, body := ps.call(ps.portal, "POST", members, "new-member-ok", `{"email":"support@outside.example","name":"Acme Support"}`); code != 201 {
 		t.Fatalf("external signup address and unrelated role label: %d %s", code, body)

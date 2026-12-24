@@ -496,6 +496,11 @@ Stop every old server before the first new one starts, and for a rollback stop e
 before the first old one starts. If both ever ran at once, or after a rollback, follow
 [Keeping directory updates in order](RUNBOOKS.md#keeping-directory-updates-in-order).
 
+**On a hosted server the release that introduces `adm_` staff names is another one.** Stop
+every old server before the first new one starts, and the same for a rollback. Until then an
+old server can still give administrator rights to an account with any name, and still runs the
+stored backup schedule.
+
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.
 

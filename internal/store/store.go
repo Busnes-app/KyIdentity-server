@@ -1009,7 +1009,7 @@ func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstra
 	if err := checkStaffNamesTx(tx, o.org, u.ID); err != nil {
 		return err
 	}
-	if err := o.s.moveStaffNameTx(tx, o.org, u.ID, "", u.Username, now); err != nil {
+	if err := o.s.moveStaffNameTx(tx, o.org, u.ID, "", u.Username, false, now); err != nil {
 		return err
 	}
 	if apps != nil && u.Role == "user" {
@@ -1155,7 +1155,7 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, err
 		}
 	}
-	if err := s.moveStaffNameTx(tx, org, u.ID, current.Username, u.Username, now); err != nil {
+	if err := s.moveStaffNameTx(tx, org, u.ID, current.Username, u.Username, !current.Pending, now); err != nil {
 		return nil, err
 	}
 	if oldRole != u.Role {

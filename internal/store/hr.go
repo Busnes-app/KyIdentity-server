@@ -281,7 +281,7 @@ func (s *Store) FinishHR(w *HRWorker, email, safeError string) error {
 			if err != nil {
 				return err
 			}
-			if err := s.moveStaffNameTx(tx, org, w.ID, "", email, now); err != nil {
+			if err := s.moveStaffNameTx(tx, org, w.ID, "", email, false, now); err != nil {
 				return err
 			}
 			state = "writeback_pending"

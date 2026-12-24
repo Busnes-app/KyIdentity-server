@@ -220,6 +220,8 @@ func TestHostedServerHasNoBackupRoutes(t *testing.T) {
 			}
 		}
 		admin := newSession(t, db, newOrgUser(t, db, org, "admin"), exp)
+		// A hosted server tells nobody more about these routes than that they don't exist.
+		others := map[string]string{"no session": "", "an ordinary user": newSession(t, db, newOrgUser(t, db, org, "user"), exp)}
 		n := 0
 		for _, rt := range srv.adminRoutes {
 			if !strings.HasPrefix(rt.path, "/api/admin/backup/") {
@@ -229,6 +231,16 @@ func TestHostedServerHasNoBackupRoutes(t *testing.T) {
 			res := staffRequest(t, srv, rt.method, rt.path, admin, "", "", false)
 			if got := res.Code == http.StatusNotFound; got != (tenancy == "multi") {
 				t.Errorf("%s: %s %s: %d %s", tenancy, rt.method, rt.path, res.Code, res.Body)
+			}
+			for who, cookie := range others {
+				other := staffRequest(t, srv, rt.method, rt.path, cookie, "", "", false)
+				want := other.Code == http.StatusUnauthorized || other.Code == http.StatusForbidden
+				if tenancy == "multi" {
+					want = other.Code == res.Code && other.Body.String() == res.Body.String()
+				}
+				if !want {
+					t.Errorf("%s, %s: %s %s: %d %s", tenancy, who, rt.method, rt.path, other.Code, other.Body)
+				}
 			}
 		}
 		if n != 8 {
