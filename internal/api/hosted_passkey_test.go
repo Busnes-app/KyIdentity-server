@@ -104,6 +104,18 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 		t.Fatal("signup delivered an activation email")
 	}
 	const route = "/api/auth/hosted-passkey/"
+	offered := func() bool {
+		rec := httptest.NewRecorder()
+		ps.srv.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route+"enabled", nil))
+		var answer struct{ Success, InUse bool }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &answer) != nil || !answer.Success {
+			t.Fatalf("hosted passkeys: %d %s", rec.Code, rec.Body)
+		}
+		return answer.InUse
+	}
+	if offered() {
+		t.Fatal("sign-in by passkey alone offered before an account has it")
+	}
 	a := newTestAuthenticator(t, "Y3JlZC1ob3N0ZWQ")
 	if rec := anonPost(t, ps.srv, route+"enroll/begin", map[string]string{"grant": crypto.HashSHA256(grant)}); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("grant digest authenticated: %d %s", rec.Code, rec.Body)
@@ -123,6 +135,14 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 	if rec := anonPost(t, ps.srv, route+"enroll/finish", register); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("registration replay: %d %s", rec.Code, rec.Body)
 	}
+	if offered() {
+		t.Fatal("the answer was read again within the minute")
+	}
+	ps.srv.middleware.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if !offered() {
+		t.Fatal("sign-in by passkey alone not offered to the account that has it")
+	}
+	ps.srv.middleware.now = time.Now
 	rec = anonPost(t, ps.srv, route+"login/begin", map[string]string{"address": address})
 	var login beginLoginResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &login) != nil {
