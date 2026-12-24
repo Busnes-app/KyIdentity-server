@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,11 +64,15 @@ func assignUser(t *testing.T, s *store.Store, appID, name string) {
 // Shutdown mid-delivery must not exit before the worker records the attempt's outcome:
 // an exit in between leaves a fence with nothing recorded, which holds the account's
 // later work. The receiver holds the request, so cancellation finds its headers written
-// and the worker records the outcome: uncertain, or due again where the receiver compares versions.
+// and the worker records the outcome: uncertain, or sent again later where the
+// receiver compares versions.
 func TestShutdownWaitsForSyncWorker(t *testing.T) {
 	netguard.AllowPrivate, netguard.AllowLoopback = true, true
 	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
-	for client, held := range map[string]int{"another-app": 1, "kydrive": 0} {
+	for client, want := range map[string]struct {
+		held    int
+		outcome string
+	}{"another-app": {1, "operator recovery required"}, "kydrive": {0, "sent again automatically"}} {
 		t.Run(client, func(t *testing.T) {
 			received := make(chan struct{}, 1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +85,8 @@ func TestShutdownWaitsForSyncWorker(t *testing.T) {
 				<-r.Context().Done()
 			}))
 			t.Cleanup(srv.Close)
-			s, e, systemID, appID := syncTarget(t, filepath.Join(t.TempDir(), "kyidentity.db"), client, srv.URL)
+			dbPath := filepath.Join(t.TempDir(), "kyidentity.db")
+			s, e, systemID, appID := syncTarget(t, dbPath, client, srv.URL)
 			assignUser(t, s, appID, "in-flight")
 
 			ctx, cancel := context.WithCancel(context.Background())
@@ -97,12 +103,17 @@ func TestShutdownWaitsForSyncWorker(t *testing.T) {
 			if !wait(deadline) {
 				t.Fatal("worker did not stop within the shutdown deadline")
 			}
-			attempts, err := s.ListSyncDeliveryAttempts(systemID)
-			if err != nil || len(attempts) != held {
-				t.Fatalf("attempts after shutdown = %+v, %v; want %d", attempts, err, held)
+			raw, err := store.OpenRawForTest(dbPath)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if b, err := s.SyncBacklog(systemID); err != nil || b != (store.SyncBacklog{Pending: 1, Failed: held}) {
-				t.Fatalf("backlog after shutdown = %+v, %v; want %d recorded as uncertain", b, err, held)
+			defer raw.Close()
+			var outcome string
+			if err := raw.QueryRow(`SELECT last_error FROM account_sync_events WHERE system_id=?`, systemID).Scan(&outcome); err != nil || !strings.Contains(outcome, want.outcome) {
+				t.Fatalf("outcome after shutdown = %q, %v; want %q", outcome, err, want.outcome)
+			}
+			if b, err := s.SyncBacklog(systemID); err != nil || b != (store.SyncBacklog{Pending: 1, Failed: want.held}) {
+				t.Fatalf("backlog after shutdown = %+v, %v; want %d held", b, err, want.held)
 			}
 		})
 	}
