@@ -61,6 +61,29 @@ func TestAListLeavesWhatOnePersonAtATimeLeaves(t *testing.T) {
 		"erased": func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
 			return offboardErasedTx(tx, f.org.ID, ids, now)
 		},
+		// Of those whose account is gone, some were erased. The second time, the deletions of the
+		// first wait already.
+		"gone": func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
+			for i, kind := range bulkKinds {
+				if i%3 == 2 || !slices.Contains(ids, f.people[kind]) {
+					continue
+				}
+				if _, err := tx.Exec(`DELETE FROM users WHERE id=?`, f.people[kind]); err != nil {
+					return err
+				}
+				if i%2 == 0 {
+					if _, err := tx.Exec(`INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES(?,?,?,?)`, f.people[kind], f.org.ID, i+1, now); err != nil {
+						return err
+					}
+				}
+			}
+			for range 2 {
+				if err := queueUserStatesTx(tx, "sys-app", ids, false, now); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
