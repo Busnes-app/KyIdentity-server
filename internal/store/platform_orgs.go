@@ -303,6 +303,12 @@ type NewOrg struct {
 	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at,omitempty"`
 }
 
+// guidedSetupTime is how far ahead billing sets a guided holder's deadline.
+const guidedSetupTime = 30 * time.Minute
+
+// billingClockSkew is how far billing's clock may run ahead of this server's.
+const billingClockSkew = time.Minute
+
 type NewGuidedOrg struct {
 	NewOrg
 	OnboardingGrantHash string `json:"onboarding_grant_hash"`
@@ -358,7 +364,7 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	}
 	if guided != nil {
 		if req.PasskeyGrantHash != "" || req.HolderMailboxAddress != email || !validPasskeyGrant(guided.OnboardingGrantHash) ||
-			guided.OnboardingDeadline <= now.Unix() || guided.OnboardingDeadline > now.Add(30*time.Minute).Unix() {
+			guided.OnboardingDeadline <= now.Unix() || guided.OnboardingDeadline > now.Add(guidedSetupTime+billingClockSkew).Unix() {
 			return 0, nil, nil, ErrInvalidOrg
 		}
 		switch req.Plan {
@@ -646,7 +652,7 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 	if userID == "" {
 		return nil
 	}
-	if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+	if err := settleLogoutReasonTx(tx, now, logoutRightsChanged, `user_id=?`, userID); err != nil {
 		return err
 	}
 	if _, err := revokeSessionsTx(tx, now, logoutRightsChanged, keptLinksOf(userID), `user_id=?`, userID); err != nil {
@@ -655,10 +661,10 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 	if err := revokeSessionGrantsTx(tx, `user_id=?`, now, userID); err != nil {
 		return err
 	}
-	if err := spendMFATokensTx(tx, now, userID); err != nil {
+	if err := spendMFATokensTx(tx, now, []string{userID}); err != nil {
 		return err
 	}
-	return denyApprovedDeviceCodesTx(tx, userID, "")
+	return denyApprovedDeviceCodesTx(tx, []string{userID}, "")
 }
 
 // endOrgAccessTx ends every grant of every user of the org, queuing their back-channel
@@ -669,12 +675,7 @@ func endOrgAccessTx(tx *sql.Tx, org string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	for _, uid := range ids {
-		if err := revokeUserAccessTx(tx, uid, logoutOrgNotActive, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	return revokeUsersAccessTx(tx, ids, logoutOrgNotActive, now)
 }
 
 // SuspendOrg suspends an active or suspended org (payment or abuse) and ends every grant.

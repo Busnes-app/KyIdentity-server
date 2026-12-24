@@ -105,14 +105,18 @@ func TestLeftMailboxAddressStaysUnavailable(t *testing.T) {
 		left  []string // of holder, kid, new
 	}{
 		"administrator deletes": {func(t *testing.T, s *Store) {
-			if err := s.Org(OrgID{"home"}).DeleteUserWithSyncEvents("home-kid", nil); err != nil {
+			if err := s.Org(OrgID{"home"}).DeleteUserAtOnceForTest("home-kid", nil); err != nil {
 				t.Fatal(err)
 			}
 		}, []string{"kid"}},
-		"billing removes": {inTx(func(s *Store, tx *sql.Tx) error {
-			_, _, err := s.Platform().RemoveMember(tx, rowTime(), testCaller, "home", "home-kid")
-			return err
-		}), []string{"kid"}},
+		"billing removes, and the wait ends": {func(t *testing.T, s *Store) {
+			inTx(func(s *Store, tx *sql.Tx) error {
+				_, _, err := s.Platform().RemoveMember(tx, rowTime(), testCaller, "home", "home-kid")
+				return err
+			})(t, s)
+			wantAddress(t, s, "kid@example.com", false) // taken while the account can come back
+			endErasureWait(t, s)
+		}, []string{"kid"}},
 		"member erases": {func(t *testing.T, s *Store) {
 			if out, err := erase(t, s, "home", "home-kid", "totp"); err != nil || !out.Deleted {
 				t.Fatalf("%+v %v", out, err)
@@ -140,7 +144,7 @@ func TestLeftMailboxAddressStaysUnavailable(t *testing.T) {
 			})(t, s)
 		}, []string{"holder", "kid"}},
 		"never activated": {func(t *testing.T, s *Store) {
-			if err := s.Org(OrgID{"home"}).DeleteUserWithSyncEvents("home-new", nil); err != nil {
+			if err := s.Org(OrgID{"home"}).DeleteUserAtOnceForTest("home-new", nil); err != nil {
 				t.Fatal(err)
 			}
 		}, nil},
@@ -213,11 +217,11 @@ func TestRetiredAddressesNeedTheirKey(t *testing.T) {
 	key := s.sealKey
 	home := s.Org(OrgID{"home"})
 	s.sealKey = nil
-	if err := home.DeleteUserWithSyncEvents("home-kid", nil); !errors.Is(err, errRetiredAddressKey) {
+	if err := home.DeleteUserAtOnceForTest("home-kid", nil); !errors.Is(err, errRetiredAddressKey) {
 		t.Fatalf("deletion without a key: %v", err)
 	}
 	s.sealKey = key
-	if err := home.DeleteUserWithSyncEvents("home-kid", nil); err != nil {
+	if err := home.DeleteUserAtOnceForTest("home-kid", nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, other := range map[string][]byte{"no key": nil, "another key": bytes.Repeat([]byte{8}, 32)} {
@@ -228,7 +232,7 @@ func TestRetiredAddressesNeedTheirKey(t *testing.T) {
 		if _, _, err := s.Org(OrgID{"away"}).SetMailboxAddress("away-kid", "kid@example.com", true, nil); !errors.Is(err, errRetiredAddressKey) {
 			t.Errorf("%s: claim: %v", name, err)
 		}
-		if err := home.DeleteUserWithSyncEvents("home-holder", nil); err == nil {
+		if err := home.DeleteUserAtOnceForTest("home-holder", nil); err == nil {
 			t.Errorf("%s: deleted an account without recording its address", name)
 		}
 	}
@@ -257,7 +261,7 @@ func TestFirstRetirementsUnderTwoKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := make(chan error, 1)
-	go func() { second <- other.Org(OrgID{"away"}).DeleteUserWithSyncEvents("away-kid", nil) }()
+	go func() { second <- other.Org(OrgID{"away"}).DeleteUserAtOnceForTest("away-kid", nil) }()
 	select {
 	case err := <-second:
 		t.Fatalf("the second did not wait: %v", err)
@@ -477,7 +481,7 @@ func TestSelfHostedInstallRetiresNoAddress(t *testing.T) {
 		if err := o.CreateUserWithSyncEvents(u, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := o.DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+		if err := o.DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -500,7 +504,7 @@ func TestClaimWaitsForALeavingAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.deleteUserTx(tx, "home", u, time.Now().UTC()); err != nil {
+	if err := s.deleteUserAtOnceTx(tx, "home", u, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	claimed := make(chan error, 1)
@@ -531,7 +535,7 @@ func TestLeavingAndClaimingRace(t *testing.T) {
 		setMailbox(t, s, "home", id, address)
 		var wg sync.WaitGroup
 		var gone, mail, login error
-		wg.Go(func() { gone = s.Org(OrgID{"home"}).DeleteUserWithSyncEvents(id, nil) })
+		wg.Go(func() { gone = s.Org(OrgID{"home"}).DeleteUserAtOnceForTest(id, nil) })
 		wg.Go(func() { _, _, mail = s.Org(OrgID{"away"}).SetMailboxAddress("away-kid", address, true, nil) })
 		wg.Go(func() {
 			login = s.Org(OrgID{"away"}).CreateUserWithSyncEvents(&User{ID: uuid.NewString(), Username: fmt.Sprint("racer", i), DisplayName: "R", Email: address, Role: "user", Status: "active"}, nil)
@@ -591,7 +595,7 @@ func TestPendingAccountsMailboxAddressReachesNoApp(t *testing.T) {
 func TestRestoreKeepsRetiredAddresses(t *testing.T) {
 	t.Parallel()
 	s := retiredFixture(t)
-	if err := s.Org(OrgID{"home"}).DeleteUserWithSyncEvents("home-kid", nil); err != nil {
+	if err := s.Org(OrgID{"home"}).DeleteUserAtOnceForTest("home-kid", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
@@ -634,8 +638,8 @@ func TestEveryPathThatLeavesAnAddressIsKnown(t *testing.T) {
 	t.Parallel()
 	// The call that records the address, or why none is needed.
 	known := map[string]string{
-		"deleteUserTx":        "retireAccountAddressesTx",
-		"eraseUserTx":         "retireAccountAddressesTx",
+		"deleteUserAtOnceTx":  "retireAccountAddressesTx",
+		"eraseUsersTx":        "retireAccountAddressesTx",
 		"deleteOrgTx":         "retireAccountAddressesTx", // orgRowTables names users
 		"setMailboxAddressTx": "moveAddressTx",
 		"TerminateOrg":        "deleteOrgTx",

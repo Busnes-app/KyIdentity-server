@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,7 +117,7 @@ func scimGroupPayload(groupID string) []byte {
 	return b
 }
 
-const userColumns = `id, username, display_name, email, password_hash, role, status, pending, password_change_required, email_verified_at, source_connector_id, external_id, source_active, locally_disabled, ends_at, created_at, updated_at, org_id, mailbox_address, email_unsettled, email_named,
+const userColumns = `id, username, display_name, email, password_hash, role, status, pending, password_change_required, email_verified_at, source_connector_id, external_id, source_active, locally_disabled, ends_at, created_at, updated_at, org_id, mailbox_address, email_unsettled, email_named, deleted_at, erase_after,
  credential_version, COALESCE((SELECT a.version FROM user_authority a WHERE a.user_id=users.id), 0), (password_hash<>'' OR EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id))`
 
 // scanUser reads a user row. An account past its end date reads as disabled, so every
@@ -124,8 +126,8 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
 	var verified sql.NullTime
 	var source, external, mailbox sql.NullString
-	var endsAt sql.NullInt64
-	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.Pending, &u.PasswordChangeRequired, &verified, &source, &external, &u.SourceActive, &u.LocallyDisabled, &endsAt, &u.CreatedAt, &u.UpdatedAt, &u.orgID, &mailbox, &u.EmailUnsettled, &u.EmailNamed, &u.CredentialVersion, &u.AuthorityVersion, &u.HasPassword)
+	var endsAt, deletedAt, eraseAfter sql.NullInt64
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.Pending, &u.PasswordChangeRequired, &verified, &source, &external, &u.SourceActive, &u.LocallyDisabled, &endsAt, &u.CreatedAt, &u.UpdatedAt, &u.orgID, &mailbox, &u.EmailUnsettled, &u.EmailNamed, &deletedAt, &eraseAfter, &u.CredentialVersion, &u.AuthorityVersion, &u.HasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -134,6 +136,7 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 		u.EmailVerifiedAt = &at
 	}
 	u.SourceConnectorID, u.ExternalID, u.MailboxAddress = source.String, external.String, mailbox.String
+	u.DeletedAt, u.EraseAfter = timeFromUnix(deletedAt), timeFromUnix(eraseAfter)
 	if u.EndsAt = timeFromUnix(endsAt); u.EndsAt != nil && !u.EndsAt.After(time.Now()) {
 		u.Status = "disabled"
 	}
@@ -160,11 +163,19 @@ type desiredState struct {
 // LogoutOrgNotActive when both hold.
 const UpdateAccessEnded = "access_ended"
 
-// inactiveReasonTx says why the connector's account is inactive now.
-func inactiveReasonTx(tx *sql.Tx, systemID, userID string) (string, error) {
-	var own bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&own)
-	return inactiveReason(own), err
+// ownAccessTx returns who of users has access of their own to the connector's app (own_app_access).
+func ownAccessTx(tx *sql.Tx, systemID string, users []string) (map[string]bool, error) {
+	theirs, ids := inListSQL(`e.user_id`, users)
+	return idSet(tx.Query(`SELECT DISTINCT e.user_id FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND `+theirs, systemID, ids))
+}
+
+func idSet(rows *sql.Rows, err error) (map[string]bool, error) {
+	ids, err := scanStrings(rows, err)
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set, err
 }
 
 // inactiveReason is the reason for somebody inactive; own is whether own_app_access has them.
@@ -184,120 +195,361 @@ func withReason(payload []byte, reason string) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-// queueDesiredStateTx records the new desired state and the outbox work that delivers it.
-// Unfenced desired-state work for the resource is superseded; a fenced attempt keeps its
-// place and the new event queues behind it.
+// unsentSQL holds for undelivered work that no attempt holds.
+const unsentSQL = `status IN ('pending','failed') AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`
+
+// desiredStateBatch is how many people or groups queueDesiredStatesTx takes at a time. It bounds
+// what the server holds in memory; the statements are the same for any number.
+const desiredStateBatch = 1000
+
 func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
-	var provisioned, fenced bool
-	if err := tx.QueryRow(`SELECT COALESCE((SELECT provisioned FROM sync_resource_state WHERE system_id=? AND resource_id=?),FALSE),
- EXISTS(SELECT 1 FROM sync_delivery_attempts WHERE system_id=? AND user_id=?)`, d.systemID, d.resourceID, d.systemID, d.resourceID).Scan(&provisioned, &fenced); err != nil {
+	return queueDesiredStatesTx(tx, []desiredState{d}, now)
+}
+
+// queueDesiredStatesTx records the new desired states and the outbox work that delivers them,
+// each resource of a connector at most once. Unfenced desired-state work for a resource is
+// superseded; a fenced attempt keeps its place and the new event queues behind it. The number
+// of statements depends on the connectors, not on the people, but for their waiting MFA
+// resets. Rows are written by connector and ID.
+func queueDesiredStatesTx(tx *sql.Tx, states []desiredState, now time.Time) error {
+	states = slices.Clone(states)
+	slices.SortStableFunc(states, func(a, b desiredState) int {
+		return cmp.Or(cmp.Compare(a.systemID, b.systemID), cmp.Compare(a.kind, b.kind), cmp.Compare(a.resourceID, b.resourceID))
+	})
+	for len(states) > 0 {
+		n := slices.IndexFunc(states, func(d desiredState) bool { return d.systemID != states[0].systemID || d.kind != states[0].kind })
+		if n < 0 {
+			n = len(states)
+		}
+		n = min(n, desiredStateBatch)
+		if err := queueStateBatchTx(tx, states[0].systemID, states[0].kind, states[:n], now); err != nil {
+			return err
+		}
+		states = states[n:]
+	}
+	return nil
+}
+
+// queuedState is one row of queueStateBatchTx's statements, read by json_each.
+type queuedState struct {
+	Resource string `json:"resource"`
+	Org      string `json:"org"`
+	Active   bool   `json:"active"`
+	Members  string `json:"members"`
+	Reason   string `json:"reason"`
+	Event    string `json:"event"`
+	Type     string `json:"type"`
+	Payload  string `json:"payload"`
+	Revision int    `json:"revision"`
+}
+
+// accountsGoneTx says which of the inactive users a signed webhook must hear are gone, and
+// whether as an erasure, as it did the first time; waits are those of them whose event waits to
+// be sent already. Accounts are looked up by ID alone, never by access or state: disabled, out
+// of scope and not yet activated people are not gone. Generic SCIM and Active Directory only
+// ever disable, so they keep getting the inactive update.
+func accountsGoneTx(tx *sql.Tx, systemID string, users []string) (gone map[string]bool, waits map[string]bool, err error) {
+	rows, err := tx.Query(`SELECT r.value,EXISTS(SELECT 1 FROM erased_subjects WHERE subject=r.value),
+ EXISTS(SELECT 1 FROM account_sync_events e WHERE e.system_id=? AND e.user_id=r.value AND e.status='pending' AND e.event_type IN ('user.deleted','user.erased')
+  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=e.id))
+ FROM json_each(?) r WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=r.value) AND EXISTS(SELECT 1 FROM paired_systems WHERE id=? AND system_type NOT IN ('scim','active_directory'))`,
+		systemID, idList(users), systemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	gone, waits = map[string]bool{}, map[string]bool{}
+	for rows.Next() {
+		var id string
+		var erased, waiting bool
+		if err := rows.Scan(&id, &erased, &waiting); err != nil {
+			return nil, nil, err
+		}
+		gone[id], waits[id] = erased, waiting
+	}
+	return gone, waits, rows.Err()
+}
+
+// announceGoneTx turns the inactive states of people who are gone into deletions, and leaves
+// out those whose deletion waits already.
+func announceGoneTx(tx *sql.Tx, system string, states []desiredState) ([]desiredState, error) {
+	var inactive []string
+	for _, d := range states {
+		if !d.active && !d.deleted {
+			inactive = append(inactive, d.resourceID)
+		}
+	}
+	if inactive == nil {
+		return states, nil
+	}
+	gone, waits, err := accountsGoneTx(tx, system, inactive)
+	if err != nil || len(gone) == 0 {
+		return states, err
+	}
+	out := make([]desiredState, 0, len(states))
+	for _, d := range states {
+		if erased, ok := gone[d.resourceID]; ok && !d.active && !d.deleted {
+			if waits[d.resourceID] {
+				continue
+			}
+			d.deleted, d.erased = true, erased
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// queueStateBatchTx is queueDesiredStatesTx for people, or groups, of one connector. To a signed
+// webhook, somebody without an account any more is deleted, not only inactive, whoever asks: an
+// app gives a username back only at a deletion.
+func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, now time.Time) error {
+	if kind == "user" {
+		var err error
+		if states, err = announceGoneTx(tx, system, states); err != nil || len(states) == 0 {
+			return err
+		}
+	}
+	ids, removed, inactive := make([]string, len(states)), []string(nil), []string(nil)
+	for i, d := range states {
+		ids[i] = d.resourceID
+		if kind == "user" && (!d.active || d.deleted) {
+			removed = append(removed, d.resourceID)
+		}
+		if kind == "user" && !d.active && !d.deleted {
+			inactive = append(inactive, d.resourceID)
+		}
+	}
+	theirs, list := inListSQL(`resource_id`, ids)
+	provisioned, err := idSet(tx.Query(`SELECT resource_id FROM sync_resource_state WHERE system_id=? AND provisioned AND `+theirs, system, list))
+	if err != nil {
 		return err
 	}
-	unsent := `system_id=? AND user_id=? AND status IN ('pending','failed')
- AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`
-	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE `+unsent+`
- AND event_type IN ('user.created','user.updated','group.updated','group.deleted')`, d.systemID, d.resourceID); err != nil {
+	theirs, list = inListSQL(`user_id`, ids)
+	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE system_id=? AND `+theirs+` AND `+unsentSQL+`
+ AND event_type IN ('user.created','user.updated','group.updated','group.deleted')`, system, list); err != nil {
 		return err
 	}
 	// A removal goes ahead of an undelivered MFA reset, which would otherwise hold it in
 	// order behind a retry. The reset still follows: a regain reactivates the same account.
 	// Its inactive snapshot follows the removal; ClaimDueSyncEvents assigns a distinct
 	// delivery version without advancing the desired-state counter.
-	var resets []AccountSyncEvent
-	var refusals []refusal
-	if d.kind == "user" && (!d.active || d.deleted) {
-		var err error
-		if refusals, err = resetRefusalsTx(tx, d.systemID, d.resourceID); err != nil {
-			return err
-		}
-		rows, err := tx.Query(`DELETE FROM account_sync_events WHERE `+unsent+` AND event_type='user.mfa_reset' RETURNING `+syncEventColumns, d.systemID, d.resourceID)
-		if err != nil {
-			return err
-		}
-		if resets, err = scanSyncEvents(rows); err != nil {
-			return err
-		}
-	}
-	if d.kind == "group" && !d.active && !provisioned && !fenced {
-		// A group never created is forgotten rather than deleted. A person may be known
-		// downstream another way (the app's own setup, a sign-in), so their removal is sent.
-		_, err := tx.Exec(`DELETE FROM sync_resource_state WHERE system_id=? AND resource_id=?`, d.systemID, d.resourceID)
-		return err
-	}
-	org, err := resourceOrgTx(tx, d.resourceID)
+	resets, err := takeResetsTx(tx, system, removed)
 	if err != nil {
 		return err
 	}
-	reason := ""
-	if d.kind == "user" && !d.active && !d.deleted {
-		if reason, err = inactiveReasonTx(tx, d.systemID, d.resourceID); err != nil {
-			return err
-		}
-		if d.payload, err = withReason(d.payload, reason); err != nil {
+	if kind == "group" {
+		if states, err = forgetGroupsTx(tx, system, states, provisioned); err != nil || len(states) == 0 {
 			return err
 		}
 	}
-	var revision int
-	if err := tx.QueryRow(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,members,reason) VALUES(?,?,?,?,?,1,?,?)
- ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,reason=excluded.reason,offboarded_at=NULL RETURNING revision`,
-		org, d.systemID, d.resourceID, d.kind, d.active, d.members, reason).Scan(&revision); err != nil {
+	orgs, err := resourceOrgsTx(tx, ids)
+	if err != nil {
 		return err
 	}
-	eventType := "user.updated"
-	switch {
-	case d.erased:
-		eventType = "user.erased"
-	case d.deleted:
-		eventType = "user.deleted"
-	case d.kind == "group" && d.active:
-		eventType = "group.updated"
-	case d.kind == "group":
-		eventType = "group.deleted"
-	case d.active && (!provisioned || d.force):
-		eventType = "user.created"
+	own := map[string]bool{}
+	if len(inactive) > 0 {
+		if own, err = ownAccessTx(tx, system, inactive); err != nil {
+			return err
+		}
 	}
-	if err := insertResourceEventTx(tx, d.systemID, d.resourceID, eventType, d.payload, revision, now); err != nil {
+	rows := make([]queuedState, len(states))
+	for i, d := range states {
+		r := queuedState{Resource: d.resourceID, Org: orgs[d.resourceID], Active: d.active, Members: d.members, Event: uuid.NewString(), Type: "user.updated"}
+		if r.Org == "" {
+			return errors.New("store: no org for resource " + d.resourceID)
+		}
+		if kind == "user" && !d.active && !d.deleted {
+			r.Reason = inactiveReason(own[d.resourceID])
+			if d.payload, err = withReason(d.payload, r.Reason); err != nil {
+				return err
+			}
+		}
+		r.Payload = string(d.payload)
+		switch {
+		case d.erased:
+			r.Type = "user.erased"
+		case d.deleted:
+			r.Type = "user.deleted"
+		case kind == "group" && d.active:
+			r.Type = "group.updated"
+		case kind == "group":
+			r.Type = "group.deleted"
+		case d.active && (!provisioned[d.resourceID] || d.force):
+			r.Type = "user.created"
+		}
+		rows[i] = r
+	}
+	revisions, err := recordStatesTx(tx, system, kind, rows)
+	if err != nil {
 		return err
+	}
+	for i := range rows {
+		rows[i].Revision = revisions[rows[i].Resource]
+	}
+	batch, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO account_sync_events (org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
+ SELECT r.value->>'org',r.value->>'event',r.value->>'resource',?,r.value->>'type',r.value->>'payload',0,'pending',?,?,CAST(r.value->>'revision' AS INTEGER)
+ FROM json_each(?, '$') r ORDER BY r.value->>'resource'`, system, now, now, string(batch)); err != nil {
+		return err
+	}
+	return followResetsTx(tx, resets, rows, now)
+}
+
+// recordStatesTx writes the new desired states and returns their revisions by resource.
+func recordStatesTx(tx *sql.Tx, system, kind string, states []queuedState) (map[string]int, error) {
+	batch, err := json.Marshal(states)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,members,reason)
+ SELECT r.value->>'org',?,r.value->>'resource',?,CAST(r.value->>'active' AS BOOLEAN),1,r.value->>'members',r.value->>'reason'
+ FROM json_each(?, '$') r WHERE TRUE ORDER BY r.value->>'resource'
+ ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,reason=excluded.reason,offboarded_at=NULL RETURNING resource_id,revision`,
+		system, kind, string(batch))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	revisions := make(map[string]int, len(states))
+	for rows.Next() {
+		var id string
+		var revision int
+		if err := rows.Scan(&id, &revision); err != nil {
+			return nil, err
+		}
+		revisions[id] = revision
+	}
+	return revisions, rows.Err()
+}
+
+// forgetGroupsTx drops the inactive groups that were never created, nor may have been, and
+// returns the other states: such a group is forgotten rather than deleted. A person may be
+// known downstream another way (the app's own setup, a sign-in), so their removal is sent.
+func forgetGroupsTx(tx *sql.Tx, system string, states []desiredState, provisioned map[string]bool) ([]desiredState, error) {
+	var never []string
+	for _, d := range states {
+		if !d.active && !provisioned[d.resourceID] {
+			never = append(never, d.resourceID)
+		}
+	}
+	if never == nil {
+		return states, nil
+	}
+	theirs, list := inListSQL(`user_id`, never)
+	underWay, err := idSet(tx.Query(`SELECT DISTINCT user_id FROM sync_delivery_attempts WHERE system_id=? AND `+theirs, system, list))
+	if err != nil {
+		return nil, err
+	}
+	never = slices.DeleteFunc(never, func(id string) bool { return underWay[id] })
+	theirs, list = inListSQL(`resource_id`, never)
+	if _, err := tx.Exec(`DELETE FROM sync_resource_state WHERE system_id=? AND `+theirs, system, list); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(states), func(d desiredState) bool { return slices.Contains(never, d.resourceID) }), nil
+}
+
+// waitingReset is an MFA reset taken from the queue to follow a removal, and what the receiver
+// last answered to it.
+type waitingReset struct {
+	AccountSyncEvent
+	answer refusal
+}
+
+// refusal is what a receiver last answered to an event that is sent again; at is set only
+// if it refused the event for good.
+type refusal struct {
+	body   string
+	status sql.NullInt64
+	at     sql.NullTime
+}
+
+// takeResetsTx takes the MFA resets of users that no attempt holds out of the queue, also the
+// ones given up, in their order.
+func takeResetsTx(tx *sql.Tx, system string, users []string) ([]waitingReset, error) {
+	if len(users) == 0 {
+		return nil, nil
+	}
+	theirs, ids := inListSQL(`user_id`, users)
+	where := ` FROM account_sync_events WHERE system_id=? AND ` + theirs + ` AND event_type='user.mfa_reset' AND ` + unsentSQL
+	rows, err := tx.Query(`SELECT `+syncEventColumns+where+` ORDER BY rowid`, system, ids)
+	if err != nil {
+		return nil, err
+	}
+	events, err := scanSyncEvents(rows)
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	answers, err := resetRefusalsTx(tx, where, system, ids)
+	if err != nil {
+		return nil, err
+	}
+	resets := make([]waitingReset, len(events))
+	for i, ev := range events {
+		resets[i] = waitingReset{ev, answers[ev.ID]}
+	}
+	if _, err := tx.Exec(`DELETE`+where, system, ids); err != nil {
+		return nil, err
+	}
+	return renewSentResets(resets), nil
+}
+
+// followResetsTx queues resets again behind the removals just queued, one by one: only a
+// connector that is down or refuses has any.
+func followResetsTx(tx *sql.Tx, resets []waitingReset, removals []queuedState, now time.Time) error {
+	if len(resets) == 0 {
+		return nil
+	}
+	by := make(map[string]queuedState, len(removals))
+	for _, r := range removals {
+		by[r.Resource] = r
 	}
 	for _, r := range resets {
-		if _, err := tx.Exec(`INSERT INTO account_sync_events (`+syncEventColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			r.ID, r.UserID, r.SystemID, r.EventType, string(d.payload), r.Attempts, r.Status, r.LastError, r.NextAttempt, r.CreatedAt, now, "", revision, 0, org); err != nil {
-			return err
+		removal := by[r.UserID]
+		payload := removal.Payload
+		if removal.Type != "user.updated" {
+			payload = string(scimInactivePayload(r.UserID))
 		}
-	}
-	for _, r := range refusals {
-		if _, err := tx.Exec(`UPDATE account_sync_events SET last_http_status=?,last_error_body=?,refused_at=? WHERE id=?`, r.status, r.body, r.at, r.id); err != nil {
+		if _, err := tx.Exec(`INSERT INTO account_sync_events (`+syncEventColumns+`,last_http_status,last_error_body,refused_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.ID, r.UserID, r.SystemID, r.EventType, payload, r.Attempts, r.Status, r.LastError, r.NextAttempt, r.CreatedAt, now, "", removal.Revision, 0, removal.Org,
+			r.answer.status, r.answer.body, r.answer.at); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// refusal is what a receiver last answered to an event that is sent again; at is set only
-// if it refused the event for good.
-type refusal struct {
-	id, body string
-	status   sql.NullInt64
-	at       sql.NullTime
+// renewSentResets gives each moved reset that was sent before a new ID: its content and version
+// change, and a receiver that got the first one refuses the old ID with them. A renewed reset
+// is its own repeat.
+func renewSentResets(resets []waitingReset) []waitingReset {
+	drop := map[string]bool{}
+	for i, r := range resets {
+		if r.DeliveryRevision != 0 {
+			drop[repeatID(r.ID)] = true
+			resets[i].ID = uuid.NewString()
+		}
+	}
+	return slices.DeleteFunc(resets, func(r waitingReset) bool { return drop[r.ID] })
 }
 
-// resetRefusalsTx returns the answers on record for a user's undelivered MFA resets, also
-// the ones given up.
-func resetRefusalsTx(tx *sql.Tx, systemID, userID string) ([]refusal, error) {
-	rows, err := tx.Query(`SELECT id,last_error_body,last_http_status,refused_at FROM account_sync_events
- WHERE system_id=? AND user_id=? AND event_type='user.mfa_reset' AND status IN ('pending','failed')
- AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=account_sync_events.id)`, systemID, userID)
+// resetRefusalsTx returns the answers on record for the MFA resets that where selects.
+func resetRefusalsTx(tx *sql.Tx, where string, args ...any) (map[string]refusal, error) {
+	rows, err := tx.Query(`SELECT id,last_error_body,last_http_status,refused_at`+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []refusal
+	out := map[string]refusal{}
 	for rows.Next() {
+		var id string
 		var r refusal
-		if err := rows.Scan(&r.id, &r.body, &r.status, &r.at); err != nil {
+		if err := rows.Scan(&id, &r.body, &r.status, &r.at); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		out[id] = r
 	}
 	return out, rows.Err()
 }
@@ -387,6 +639,58 @@ func scanStrings(rows *sql.Rows, err error) ([]string, error) {
 
 type resourcePair struct{ systemID, resourceID string }
 
+// queuePairsTx is queueUserStatesTx for people of any connectors.
+func queuePairsTx(tx *sql.Tx, pairs []resourcePair, active bool, now time.Time) error {
+	return eachSystem(pairs, func(system string, users []string) error {
+		return queueUserStatesTx(tx, system, users, active, now)
+	})
+}
+
+// eachSystem calls do with the resources of each connector in pairs.
+func eachSystem(pairs []resourcePair, do func(system string, resources []string) error) error {
+	var systems []string
+	resources := map[string][]string{}
+	for _, p := range pairs {
+		if resources[p.systemID] == nil {
+			systems = append(systems, p.systemID)
+		}
+		resources[p.systemID] = append(resources[p.systemID], p.resourceID)
+	}
+	for _, system := range systems {
+		if err := do(system, resources[system]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queueUserStatesTx queues the current profile of each of users at one connector, with active
+// as its state. Somebody no longer in the directory gets a bare one.
+func queueUserStatesTx(tx *sql.Tx, system string, users []string, active bool, now time.Time) error {
+	for ids := range slices.Chunk(users, desiredStateBatch) {
+		theirs, list := inListSQL(`id`, ids)
+		found, err := scanUsers(tx.Query(`SELECT `+userColumns+` FROM users WHERE `+theirs, list))
+		if err != nil {
+			return err
+		}
+		profiles, err := scimUserPayloadsTx(tx, found, active, system)
+		if err != nil {
+			return err
+		}
+		states := make([]desiredState, len(ids))
+		for i, id := range ids {
+			states[i] = desiredState{systemID: system, resourceID: id, kind: "user", active: active, payload: profiles[id]}
+			if states[i].payload == nil {
+				states[i].payload = scimInactivePayload(id)
+			}
+		}
+		if err := queueDesiredStatesTx(tx, states, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func scanPairs(rows *sql.Rows, err error) ([]resourcePair, error) {
 	if err != nil {
 		return nil, err
@@ -426,8 +730,10 @@ const provisioningLossesSQL = `FROM sync_resource_state st JOIN paired_systems s
 
 // provisioningRecauseSQL finds inactive accounts whose last update named another cause than
 // the one that holds now. One without a reason (from before version 62) stays as it was told.
-const provisioningRecauseSQL = `FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id JOIN users u ON u.id=st.resource_id
- WHERE st.kind='user' AND NOT st.active AND st.reason<>'' AND s.status<>'disabled' AND s.system_type NOT IN ('scim','active_directory')
+// The person is looked up by ID: as a join, PostgreSQL read all users again for each account
+// that had just become inactive.
+const provisioningRecauseSQL = `FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id
+ WHERE st.kind='user' AND (SELECT u.id FROM users u WHERE u.id=st.resource_id) IS NOT NULL AND NOT st.active AND st.reason<>'' AND s.status<>'disabled' AND s.system_type NOT IN ('scim','active_directory')
  AND (st.reason='` + LogoutOrgNotActive + `')<>EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
 
@@ -458,33 +764,11 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org, system string, resourc
 		return err
 	}
 	losses = append(losses, recaused...)
-	for _, p := range gains {
-		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND (?='' OR org_id=?)`, p.resourceID, org, org))
-		if err != nil || u == nil {
-			return err
-		}
-		payload, err := scimUserPayloadTx(tx, u, true, p.systemID)
-		if err != nil {
-			return err
-		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: p.systemID, resourceID: p.resourceID, kind: "user", active: true, payload: payload}, now); err != nil {
-			return err
-		}
+	if err := queuePairsTx(tx, gains, true, now); err != nil {
+		return err
 	}
-	for _, p := range losses {
-		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND (?='' OR org_id=?)`, p.resourceID, org, org))
-		if err != nil {
-			return err
-		}
-		payload := scimInactivePayload(p.resourceID)
-		if u != nil {
-			if payload, err = scimUserPayloadTx(tx, u, false, p.systemID); err != nil {
-				return err
-			}
-		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: p.systemID, resourceID: p.resourceID, kind: "user", active: false, payload: payload}, now); err != nil {
-			return err
-		}
+	if err := queuePairsTx(tx, losses, false, now); err != nil {
+		return err
 	}
 	if err := reconcileGroupsTx(tx, now, org, system, resources); err != nil {
 		return err
@@ -619,6 +903,11 @@ func (s *Store) ProvisioningRepairsForTest() int64 {
 // statelessEventSQL matches the events that the desired state does not replace.
 const statelessEventSQL = `event_type IN ('user.deleted','user.erased','user.mfa_reset')`
 
+// stateless is statelessEventSQL for one event.
+func (ev AccountSyncEvent) stateless() bool {
+	return ev.EventType == "user.deleted" || ev.EventType == "user.erased" || ev.EventType == "user.mfa_reset"
+}
+
 // sameWaitingSQL: another event of the same kind for the same account waits to be sent.
 const sameWaitingSQL = `EXISTS(SELECT 1 FROM account_sync_events w WHERE w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id
  AND w.user_id=account_sync_events.user_id AND w.event_type=account_sync_events.event_type AND w.id<>account_sync_events.id AND w.status='pending')`
@@ -651,6 +940,82 @@ func undeliveredStatelessTx(tx *sql.Tx, systemID string) (map[string]bool, error
 	return fenced, rows.Err()
 }
 
+// renewEventTx makes a deletion, erasure or MFA reset that is sent again a new event: a new ID and,
+// from its next claim, a new version. With its old version, a receiver that has applied something
+// newer since takes it for old and drops it, and the event counts as delivered all the same. A
+// reset says what is true of the person today, as nothing newer may follow it. The event is its
+// own repeat. It returns the new ID.
+func renewEventTx(tx *sql.Tx, id string) (string, error) {
+	if err := dropRepeatTx(tx, id); err != nil {
+		return "", err
+	}
+	var systemID, userID, eventType, payload string
+	if err := tx.QueryRow(`SELECT system_id,user_id,event_type,payload_json FROM account_sync_events WHERE id=?`, id).Scan(&systemID, &userID, &eventType, &payload); err != nil {
+		return "", err
+	}
+	var err error
+	if eventType == "user.mfa_reset" {
+		if payload, err = resetPayloadTx(tx, systemID, userID); err != nil {
+			return "", err
+		}
+	}
+	renewed := uuid.NewString()
+	_, err = tx.Exec(`UPDATE account_sync_events SET id=?,payload_json=?,delivery_revision=0 WHERE id=?`, renewed, payload, id)
+	return renewed, err
+}
+
+// resetPayloadTx is what an MFA reset says about the person now: of a deleted person, only the ID.
+func resetPayloadTx(tx *sql.Tx, systemID, userID string) (string, error) {
+	u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, userID))
+	if err != nil {
+		return "", err
+	}
+	if u == nil {
+		return string(scimInactivePayload(userID)), nil
+	}
+	var desired bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&desired); err != nil {
+		return "", err
+	}
+	payload, err := scimUserPayloadTx(tx, u, desired, systemID)
+	return string(payload), err
+}
+
+// overtakenTx says whether a deletion, erasure or MFA reset has a lower version than the last one
+// numbered for its person, by a later update or by recovery evidence.
+func overtakenTx(tx *sql.Tx, eventID string) (overtaken bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events JOIN sync_resource_state st ON st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id
+ WHERE account_sync_events.id=? AND st.delivery_revision>account_sync_events.delivery_revision AND `+statelessEventSQL+`)`, eventID).Scan(&overtaken)
+	return overtaken, err
+}
+
+// renewOvertakenTx renews a claimed deletion, erasure or MFA reset if a higher version than its
+// own was given out for the person since: an update that passed it once it was refused, or the
+// number that ExportRecoveryPart reserves. A create or update needs none of this: whatever has a
+// higher version says at least as much.
+func renewOvertakenTx(tx *sql.Tx, ev *AccountSyncEvent) error {
+	if ev.DeliveryRevision == 0 || !ev.stateless() {
+		return nil
+	}
+	if overtaken, err := overtakenTx(tx, ev.ID); err != nil || !overtaken {
+		return err
+	}
+	id, err := renewEventTx(tx, ev.ID)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	renewed, err := scanSyncEvents(rows)
+	if err != nil || len(renewed) != 1 {
+		return errors.Join(err, errors.New("a renewed sync event is gone"))
+	}
+	*ev = renewed[0]
+	return nil
+}
+
 // renewStatelessEventsTx sends the connector's undelivered deletions, erasures and MFA resets
 // again as new events. A refusal stays on record until the new one is delivered. An event
 // whose attempt is under way keeps its ID and claim, as its outcome may come yet: a repeat
@@ -677,9 +1042,12 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
 		if held || repeats[id] {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE account_sync_events SET id=lower(hex(randomblob(16))),status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',
+		if _, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',
  last_error=CASE WHEN refused_at IS NULL THEN '' ELSE last_error END,last_http_status=CASE WHEN refused_at IS NULL THEN NULL ELSE last_http_status END,
- last_error_body=CASE WHEN refused_at IS NULL THEN '' ELSE last_error_body END,updated_at=CASE WHEN refused_at IS NULL THEN ? ELSE updated_at END,delivery_revision=0 WHERE id=?`, now, id); err != nil {
+ last_error_body=CASE WHEN refused_at IS NULL THEN '' ELSE last_error_body END,updated_at=CASE WHEN refused_at IS NULL THEN ? ELSE updated_at END WHERE id=?`, now, id); err != nil {
+			return err
+		}
+		if _, err := renewEventTx(tx, id); err != nil {
 			return err
 		}
 	}
@@ -689,6 +1057,9 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
  SELECT org_id,?,user_id,system_id,event_type,payload_json,0,'pending',created_at,updated_at,revision FROM account_sync_events WHERE id=? AND NOT `+sameWaitingSQL, repeatID(id), id); err != nil {
+			return err
+		}
+		if err := forgetProfileTx(tx, repeatID(id), false); err != nil {
 			return err
 		}
 	}
@@ -726,35 +1097,11 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 	if err := renewStatelessEventsTx(tx, systemID, now); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID)
-	if err != nil {
-		return err
-	}
-	var users []*User
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			rows.Close()
-			return err
-		}
-		users = append(users, u)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, u := range users {
-		payload, err := scimUserPayloadTx(tx, u, true, systemID)
-		if err != nil {
-			return err
-		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: u.ID, kind: "user", active: true, payload: payload}, now); err != nil {
-			return err
-		}
-	}
 	// Replay every removal too, or a target restored from an older backup readmits the
 	// account: every out-of-scope account the connector was ever meant to hold, through a
-	// state row or a remote mapping, delivered or not. The replay is an inactive update,
-	// never a deletion, so a repeat supersedes it.
+	// state row or a remote mapping, delivered or not. The replay is an inactive update, or
+	// a deletion for somebody whose account is gone (accountsGoneTx). Removals go before
+	// everybody else: a name they free may already belong to somebody new.
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision)
  SELECT l.org_id,l.system_id,l.local_id,'user',FALSE,TRUE,0 FROM scim_user_links l WHERE l.system_id=? AND l.kind='user' AND l.remote_id<>''
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=l.system_id AND e.user_id=l.local_id)`, systemID); err != nil {
@@ -768,20 +1115,15 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 	if err != nil {
 		return err
 	}
-	for _, id := range removed {
-		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, id))
-		if err != nil {
-			return err
-		}
-		payload := scimInactivePayload(id)
-		if u != nil {
-			if payload, err = scimUserPayloadTx(tx, u, false, systemID); err != nil {
-				return err
-			}
-		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: id, kind: "user", active: false, payload: payload}, now); err != nil {
-			return err
-		}
+	if err := queueUserStatesTx(tx, systemID, removed, false, now); err != nil {
+		return err
+	}
+	users, err := scanStrings(tx.Query(`SELECT id FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID))
+	if err != nil {
+		return err
+	}
+	if err := queueUserStatesTx(tx, systemID, users, true, now); err != nil {
+		return err
 	}
 	groups, err := desiredGroupsTx(tx, systemID, "")
 	if err != nil {

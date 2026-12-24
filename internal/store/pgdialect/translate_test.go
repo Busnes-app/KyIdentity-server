@@ -23,6 +23,9 @@ func TestTranslate(t *testing.T) {
 		{`CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN INSERT INTO t VALUES(NEW.a) ON CONFLICT DO NOTHING; RETURN NULL; END $$ LANGUAGE plpgsql; SELECT ?`, `CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN INSERT INTO t VALUES(NEW.a) ON CONFLICT DO NOTHING; RETURN NULL; END $$ LANGUAGE plpgsql; SELECT $1`},
 		{`WHERE instr(lower(u.name),lower(?))>0 AND instr (a,b) AND my_instr(a,b)`, `WHERE strpos(lower(u.name),lower($1))>0 AND instr (a,b) AND my_instr(a,b)`},
 		{`INSERT INTO t(id) SELECT lower(hex(randomblob(16))), lower( hex( randomblob( 16 ) ) ), lower(hex(randomblob(8))) FROM s`, `INSERT INTO t(id) SELECT replace(gen_random_uuid()::text,'-',''), replace(gen_random_uuid()::text,'-',''), lower(hex(randomblob(8))) FROM s`},
+		{`SELECT a FROM t WHERE b=? AND c IN (SELECT value FROM json_each(?)) AND d=?`, `SELECT a FROM t WHERE b=$1 AND c IN (SELECT value FROM json_array_elements_text(CAST($2 AS json))) AND d=$3`},
+		{`SELECT r.value->>'a',? FROM JSON_EACH ( ? , '$' ) r WHERE e=?`, `SELECT r.value->>'a',$1 FROM json_array_elements(CAST($2 AS json)) r WHERE e=$3`},
+		{`SELECT value FROM json_each(c.list), json_each(?, '$.a'), my_json_each(?)`, `SELECT value FROM json_each(c.list), json_each($1, '$.a'), my_json_each($2)`},
 		{`SELECT $1, ? FROM t`, `SELECT $1, $1 FROM t`}, // mixing styles is a caller bug; it is not detected
 		{`SELECT 'unterminated ?`, `SELECT 'unterminated ?`},
 	} {

@@ -267,6 +267,50 @@ func TestSeenHeadsHTTPAppendReadAndReceipts(t *testing.T) {
 	c.want(c.do(hybridDevice(t), "GET", seenHeadsPath+"?log=0&after=0", "", nil), 200)
 }
 
+// A sealed entry may have its full 2 MiB, with the record key beside it. Every other request
+// keeps the ordinary limit, and no request may carry a password.
+func TestSeenHeadsBodyLimit(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	c := newSeenHTTP(t, srv, db, "kydrive")
+	dev := p256Device(t)
+	account, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	full := bytes.Repeat([]byte{1}, store.SeenHeadsMaxSealed/4*3)
+	l1 := seenLink(1, "", full)
+	first := c.appendBody(account, 0, true, 0, l1, full)
+	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, first), 200)
+	usual := bytes.Repeat([]byte{2}, 338<<10) // 451 KiB as text
+	l2 := seenLink(2, l1.Hash(), usual)
+	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, l2, usual)), 200)
+
+	send := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(method, path, bytes.NewReader(body)))
+		return w
+	}
+	c.want(send("PUT", seenHeadsPath, bytes.Repeat([]byte(" "), seenHeadsMaxBody+1)), http.StatusRequestEntityTooLarge)
+	last := append(first[:len(first)-1:len(first)-1], `,"password":"x"}`...)
+	if got := c.want(send("PUT", seenHeadsPath, last), 400); !strings.Contains(got, "password_not_accepted") {
+		t.Fatalf("a password field: %s", got)
+	}
+
+	big := bytes.Repeat([]byte(" "), maxRequestBody+1)
+	for _, r := range [][2]string{
+		{"POST", seenHeadsPath}, {"DELETE", seenHeadsPath}, {"PUT", seenHeadsPath + "/"},
+		{"PUT", seenHeadsPath + "/pins/" + seenTestDevice}, {"POST", seenHeadsPath + "/record-key"}, {"PUT", "/api/user/profile"},
+	} {
+		if w := send(r[0], r[1], big); w.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s %s takes %d bytes: %d", r[0], r[1], len(big), w.Code)
+		}
+	}
+}
+
 // The cancellation reserve tier is signed as the append's fifth field, as KyDrive's
 // seenOp signs it: a claim signed without it, or a tier added to an ordinary signature, is
 // refused, and an unknown tier is a 400.

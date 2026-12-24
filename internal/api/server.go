@@ -53,6 +53,10 @@ type Server struct {
 	admission    *dbAdmission
 	powAdmission *dbAdmission
 	mux          *http.ServeMux
+	// answerMinimum is the least time a route that takes a name needs for its answer
+	// (holdAnswers); answers counts them, lateAnswers those that took longer.
+	answerMinimum        time.Duration
+	answers, lateAnswers atomic.Uint64
 	// pow is the proof-of-work check (requirePoW); nil when KYIDENTITY_POW=off.
 	pow *auth.PoW
 	// sweptAt is when refreshSpray last left no expired sign-in handle behind (unix ns):
@@ -118,6 +122,7 @@ func NewServer(
 		admission:   newDBAdmission(admissionLimit),
 		hosted:      config.HostedBuild,
 	}
+	srv.answerMinimum = answerMinimum
 	srv.sweptAt.Store(time.Now().UnixNano())
 
 	email, err := mail.DeploymentEmail(cfg.Email)
@@ -180,7 +185,7 @@ func NewServer(
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(limitRequestBody(refusePasswordFields(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, mm.CSRFValidate(mux))))), mux, requestDeadline)
+	handler := withDeadline(srv.holdAnswers(limitRequestBody(refusePasswordFields(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, mm.CSRFValidate(mux)))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -199,14 +204,22 @@ func NewServer(
 	return srv
 }
 
-// maxRequestBody caps any single request body. Every handler here decodes small JSON
-// documents; nothing legitimate approaches this.
+// maxRequestBody caps any single request body but one (requestBodyLimit). Every other handler
+// here decodes small JSON documents; nothing legitimate approaches this.
 const maxRequestBody = 256 << 10 // 256 KiB
+
+// requestBodyLimit is larger for exactly one request: a sealed KyDrive record entry.
+func requestBodyLimit(r *http.Request) int64 {
+	if r.Method == http.MethodPut && r.URL.Path == seenHeadsPath {
+		return seenHeadsMaxBody
+	}
+	return maxRequestBody
+}
 
 func limitRequestBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+			r.Body = http.MaxBytesReader(w, r.Body, requestBodyLimit(r))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -280,18 +293,18 @@ func (s *Server) routes() *http.ServeMux {
 	pow := s.requirePoW
 	// OPAQUE sign-in: the password never reaches the server (no /api/auth/login).
 	prover := s.prover()
-	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) })))))
+	mux.Handle("POST /api/auth/opaque/login/start", s.middleware.loginGate(preAuth(pow("login", "username")(evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginStart(w, r, prover) }))))))
 	// Its own bucket, sized for an office's 9 am: a finish spends a handle only start mints.
 	// The shared bucket is spent with the handle (RateLimitWithWrite, TakeOpaqueLogin).
-	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimitWithWrite("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/login/finish", s.middleware.RateLimitWithWrite("login_finish", 300, 5)(preAuth(evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LoginFinish(w, r, prover) })))))
 	// The self-hosted legacy upgrade (design §4.3): 404 unless the window is open.
-	mux.Handle("POST /api/auth/opaque/legacy/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyFinish(w, r, prover) }))))
+	mux.Handle("POST /api/auth/opaque/legacy/finish", s.middleware.RateLimit("login_finish", 300, 5)(preAuth(evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyFinish(w, r, prover) })))))
 	mux.Handle("POST /api/auth/opaque/legacy/upgrade", s.middleware.RateLimit("legacy_upgrade", 10, 0.2)(preAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { authH.LegacyUpgrade(w, r, prover) }))))
 	mux.Handle("POST /api/auth/opaque/legacy/verify", s.middleware.RateLimit("legacy_verify", 10, 0.2)(preAuth(http.HandlerFunc(authH.LegacyVerify))))
 	s.addOpaqueRegisterRoutes(mux, preAuth, s.opaqueAuthorities(onboardH))
-	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(http.HandlerFunc(onboardH.ResendActivation))))
-	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer))))
-	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(http.HandlerFunc(onboardH.Forgot))))
+	mux.Handle("POST /api/auth/activation/resend", s.middleware.RateLimit("activation_resend", 5, 0.05)(pow("activation_resend", "email")(evenAnswer(http.HandlerFunc(onboardH.ResendActivation)))))
+	mux.Handle("POST /api/auth/termination/request", s.middleware.RateLimit("termination_pow", 10, 0.2)(pow("termination", "email")(evenAnswer(onboardH.requestTerminationGrant(onboardH.loadTerminationMailer)))))
+	mux.Handle("POST /api/auth/password/forgot", s.middleware.RateLimit("password_forgot", 5, 0.05)(pow("forgot", "identifier")(evenAnswer(http.HandlerFunc(onboardH.Forgot)))))
 	mux.Handle("POST /api/auth/mfa/totp/verify", s.middleware.RateLimitExemptible("mfa", 10, 0.2)(http.HandlerFunc(authH.VerifyTOTP)))
 	mux.Handle("POST /api/auth/mfa/recovery/verify", s.middleware.RateLimit("mfa_recovery", 5, 0.1)(pow("recovery", "")(http.HandlerFunc(authH.VerifyRecoveryCode))))
 	mux.Handle("POST /api/auth/mfa/push/poll", s.middleware.RateLimitExemptible("push_poll", 120, 2.0)(http.HandlerFunc(authH.PollPushChallenge)))
@@ -307,8 +320,9 @@ func (s *Server) routes() *http.ServeMux {
 	if s.cfg.Tenancy == "multi" {
 		s.addGuidedRoutes(mux, webauthnH)
 		s.addRecoveryRoutes(mux, preAuth, webauthnH)
+		var passkeyOnly passkeyOnlyCache
 		mux.HandleFunc("GET /api/auth/hosted-passkey/enabled", func(w http.ResponseWriter, _ *http.Request) {
-			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true})
+			writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true, "inUse": passkeyOnly.inUse(s.middleware)})
 		})
 		passkeyRoute := func(path string, fn http.HandlerFunc) {
 			mux.Handle("POST /api/auth/hosted-passkey/"+path, s.middleware.RateLimit("hosted_passkey", 15, 0.3)(preAuth(fn)))
@@ -316,10 +330,10 @@ func (s *Server) routes() *http.ServeMux {
 		passkeyRoute("enroll/begin", webauthnH.beginHostedPasskey)
 		// Hosted sign-up: the finish activates the account, so it costs a proof; passkey sign-in does not.
 		passkeyRoute("enroll/finish", pow("hosted_signup", "")(http.HandlerFunc(webauthnH.activateHostedPasskey)).ServeHTTP)
-		passkeyRoute("login/begin", webauthnH.beginHostedPasskeyLogin)
-		passkeyRoute("login/finish", func(w http.ResponseWriter, r *http.Request) {
+		passkeyRoute("login/begin", evenAnswer(http.HandlerFunc(webauthnH.beginHostedPasskeyLogin)).ServeHTTP)
+		passkeyRoute("login/finish", evenAnswer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			webauthnH.finishHostedPasskeyLogin(w, r, authH)
-		})
+		})).ServeHTTP)
 	}
 
 	// Native device routes authenticate with a short-lived pairing token or enrolled device key.
@@ -508,6 +522,9 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/mail", permAdmin, platformRoute, true, http.HandlerFunc(onboardH.PutMail)},
 		{"POST", "/api/admin/mail/test", permAdmin, platformRoute, false, http.HandlerFunc(onboardH.TestMail)},
 		{"DELETE", "/api/admin/users/{id}", permAdmin, orgRoute, true, http.HandlerFunc(adminH.DeleteUser)},
+		{"GET", "/api/admin/deleted-users", permAdmin, orgRoute, false, http.HandlerFunc(adminH.DeletedUsers)},
+		{"POST", "/api/admin/users/{id}/restore", permAdmin, orgRoute, true, http.HandlerFunc(adminH.RestoreUser)},
+		{"POST", "/api/admin/users/{id}/erase", permAdmin, orgRoute, true, http.HandlerFunc(adminH.EraseUser)},
 		{"GET", "/api/admin/systems/{id}/deliveries", permRead, platformRoute, false, http.HandlerFunc(adminH.ListSyncDeliveries)},
 		{"GET", "/api/admin/systems/{id}/deliveries/failing", permRead, platformRoute, false, http.HandlerFunc(adminH.ListFailingSyncDeliveries)},
 		{"GET", "/api/admin/directory-tasks", permRead, platformRoute, false, http.HandlerFunc(adminH.ListRefusedRemovals)},
@@ -577,14 +594,14 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/session-settings", permAdmin, platformRoute, true, http.HandlerFunc(sessionSettingsH.Put)},
 		{"GET", "/api/admin/rate-limit-networks", permAdmin, platformRoute, false, http.HandlerFunc(networksH.Get)},
 		{"PUT", "/api/admin/rate-limit-networks", permAdmin, platformRoute, true, http.HandlerFunc(networksH.Put)},
-		{"POST", "/api/admin/backup/drill", permAdmin, platformRoute, false, http.HandlerFunc(backupH.RunDrill)},
-		{"GET", "/api/admin/backup/export-capsule", permAdmin, platformRoute, true, http.HandlerFunc(backupH.ExportCapsule)},
-		{"POST", "/api/admin/backup/pair-remote", permAdmin, platformRoute, true, http.HandlerFunc(backupH.PairRemote)},
-		{"POST", "/api/admin/backup/deposit", permAdmin, platformRoute, false, http.HandlerFunc(backupH.Deposit)},
-		{"DELETE", "/api/admin/backup/pairing", permAdmin, platformRoute, true, http.HandlerFunc(backupH.Unpair)},
-		{"POST", "/api/admin/backup/pin-key", permAdmin, platformRoute, true, http.HandlerFunc(backupH.PinKey)},
-		{"PUT", "/api/admin/backup/schedule", permAdmin, platformRoute, true, http.HandlerFunc(backupH.SetSchedule)},
-		{"GET", "/api/admin/backup/status", permRead, platformRoute, false, http.HandlerFunc(backupH.Status)},
+		{"POST", "/api/admin/backup/drill", permAdmin, selfHostedRoute, false, http.HandlerFunc(backupH.RunDrill)},
+		{"GET", "/api/admin/backup/export-capsule", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.ExportCapsule)},
+		{"POST", "/api/admin/backup/pair-remote", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.PairRemote)},
+		{"POST", "/api/admin/backup/deposit", permAdmin, selfHostedRoute, false, http.HandlerFunc(backupH.Deposit)},
+		{"DELETE", "/api/admin/backup/pairing", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.Unpair)},
+		{"POST", "/api/admin/backup/pin-key", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.PinKey)},
+		{"PUT", "/api/admin/backup/schedule", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.SetSchedule)},
+		{"GET", "/api/admin/backup/status", permRead, selfHostedRoute, false, http.HandlerFunc(backupH.Status)},
 		{"GET", "/api/admin/users/{id}/delegations", permAdmin, platformRoute, false, http.HandlerFunc(adminH.GetDelegations)},
 		{"PUT", "/api/admin/users/{id}/delegations", permAdmin, platformRoute, true, http.HandlerFunc(adminH.SetDelegations)},
 		{"PUT", "/api/admin/app-registry/{id}/requestable", permAdmin, platformRoute, true, http.HandlerFunc(adminH.SetAppRequestable)},
@@ -610,7 +627,7 @@ func (s *Server) routes() *http.ServeMux {
 	}
 	scopeMux := http.NewServeMux()
 	for _, rt := range s.adminRoutes {
-		if rt.scope != orgRoute && rt.scope != staffOrgRoute && rt.scope != platformRoute && rt.scope != crossOrgRoute {
+		if rt.scope != orgRoute && rt.scope != staffOrgRoute && rt.scope != platformRoute && rt.scope != crossOrgRoute && rt.scope != selfHostedRoute {
 			panic("admin route " + rt.method + " " + rt.path + " has invalid scope")
 		}
 		mux.Handle(rt.method+" "+rt.path, s.require(rt.perm, rt.scope, rt.stepUp, rt.h))
@@ -748,7 +765,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 	})
-	mux.HandleFunc("GET /onboarding", func(w http.ResponseWriter, r *http.Request) {
+	// Both take a secret from the address: no caching and no referrer.
+	hostedPage := func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Tenancy != "multi" {
 			http.NotFound(w, r)
 			return
@@ -756,7 +774,9 @@ func (s *Server) routes() *http.ServeMux {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		serveFrontend(w, r)
-	})
+	}
+	mux.HandleFunc("GET /onboarding", hostedPage)
+	mux.HandleFunc("GET /recover", hostedPage)
 
 	return mux
 }

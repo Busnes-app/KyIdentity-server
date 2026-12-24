@@ -207,38 +207,30 @@ func roleChangeTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) erro
 	if _, err := endRaisedAuthorityTx(tx, now); err != nil {
 		return err
 	}
-	for _, uid := range users {
-		// The app's sessions end with its tokens (back-channel logout included), whether
-		// the role came directly, through a group or lapsed. The KyIdentity session stays,
-		// unless the role is one KyIdentity evaluates itself (above).
-		if app.ClientID != "" {
-			if err := endUserClientTx(tx, uid, app.ClientID, logoutAppRole, now); err != nil {
-				return err
-			}
-		}
-		if app.SystemID != "" {
-			var desired bool
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id WHERE st.system_id=? AND st.resource_id=? AND st.kind='user' AND st.active AND s.status<>'disabled')
- AND EXISTS(SELECT 1 FROM effective_app_access e WHERE e.app_id=? AND e.user_id=?)`, app.SystemID, uid, app.ID, uid).Scan(&desired); err != nil {
-				return err
-			}
-			if !desired {
-				continue
-			}
-			u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, uid))
-			if err != nil || u == nil {
-				return err
-			}
-			payload, err := scimUserPayloadTx(tx, u, true, app.SystemID)
-			if err != nil {
-				return err
-			}
-			if err := queueDesiredStateTx(tx, desiredState{systemID: app.SystemID, resourceID: uid, kind: "user", active: true, payload: payload}, now); err != nil {
-				return err
-			}
+	// The app's sessions end with its tokens (back-channel logout included), whether the role
+	// came directly, through a group or lapsed. The KyIdentity session stays, unless the role
+	// is one KyIdentity evaluates itself (above).
+	if app.ClientID != "" && len(users) > 0 {
+		if err := endUserClientTx(tx, users, app.ClientID, logoutAppRole, now); err != nil {
+			return err
 		}
 	}
-	return nil
+	return resendRolesTx(tx, app, users, now)
+}
+
+// resendRolesTx sends the users' current roles to the app's provisioning connection.
+func resendRolesTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) error {
+	if app.SystemID == "" || len(users) == 0 {
+		return nil
+	}
+	theirs, ids := inListSQL(`st.resource_id`, users)
+	desired, err := scanStrings(tx.Query(`SELECT st.resource_id FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id
+ WHERE st.system_id=? AND st.kind='user' AND st.active AND s.status<>'disabled' AND `+theirs+`
+ AND EXISTS(SELECT 1 FROM effective_app_access e WHERE e.app_id=? AND e.user_id=st.resource_id) ORDER BY st.resource_id`, app.SystemID, ids, app.ID))
+	if err != nil {
+		return err
+	}
+	return queueUserStatesTx(tx, app.SystemID, desired, true, now)
 }
 
 // GetAppRecord reads one app record with its connections and settings.
@@ -283,31 +275,31 @@ func (s *Store) CreateAppRole(appID, name, description string, audit *AuditEvent
 	return role, nil
 }
 
-// appRoleShapeChangeTx runs the role follow-up for every user with access to the app
-// when its role count has just become boundary: the payload shape changed for all of
-// them, not only for role holders.
+// appRoleShapeChangeTx sends the profile of every user with access to the app again when its
+// role count has just become boundary. It signs nobody out and keeps the role revision: the
+// role has no holders yet, or roleChangeTx has dealt with them, and everybody else's token
+// says the same as before (an empty roles list).
 func appRoleShapeChangeTx(tx *sql.Tx, app AppRecord, boundary int, now time.Time) error {
 	var count int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id=?`, app.ID).Scan(&count); err != nil {
 		return err
 	}
-	if count != boundary {
-		if _, err := tx.Exec(`UPDATE app_registry SET revision=revision+1 WHERE id=?`, app.ID); err != nil {
-			return err
-		}
-		return nil
+	if _, err := tx.Exec(`UPDATE app_registry SET revision=revision+1 WHERE id=?`, app.ID); err != nil || count != boundary {
+		return err
 	}
 	users, err := scanStrings(tx.Query(`SELECT DISTINCT user_id FROM effective_app_access WHERE app_id=?`, app.ID))
 	if err != nil {
 		return err
 	}
-	return roleChangeTx(tx, app, users, now)
+	return resendRolesTx(tx, app, users, now)
 }
 
-// roleHoldersTx lists every user who holds the role directly or through a group.
+// roleHoldersTx lists every user who holds the role directly or through a group, also through a
+// membership that has expired and is not cleaned up yet: what they were given under it is still
+// there, and the clean-up finds it only through the role.
 func roleHoldersTx(tx *sql.Tx, roleID string) ([]string, error) {
 	return scanStrings(tx.Query(`SELECT user_id FROM app_role_user_assignments WHERE role_id=?
- UNION SELECT m.user_id FROM app_role_group_assignments a JOIN live_group_memberships m ON m.group_id=a.group_id WHERE a.role_id=?`, roleID, roleID))
+ UNION SELECT m.user_id FROM app_role_group_assignments a JOIN group_memberships m ON m.group_id=a.group_id WHERE a.role_id=?`, roleID, roleID))
 }
 
 func (s *Store) DeleteAppRole(appID, roleID string, audit *AuditEvent) error {
@@ -347,7 +339,7 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 	table, column, source, name := "", "", "", ""
 	switch kind {
 	case "users":
-		table, column, source, name = "app_role_user_assignments", "user_id", "users", "username"
+		table, column, source, name = "app_role_user_assignments", "user_id", "users", "''"
 	case "groups":
 		table, column, source, name = "app_role_group_assignments", "group_id", "directory_groups", "name"
 	default:
@@ -359,14 +351,14 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 		if err != nil {
 			return err
 		}
-		var roleLabel, principalName string
+		var roleLabel, groupName string
 		if err := tx.QueryRow(`SELECT name FROM app_roles WHERE id=? AND app_id=?`, roleID, appID).Scan(&roleLabel); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrAppRecordMissing
 			}
 			return err
 		}
-		if err := tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, o.org, principal).Scan(&principalName); err != nil {
+		if err := tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, o.org, principal).Scan(&groupName); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrAppRecordMissing
 			}
@@ -382,17 +374,22 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 			return err
 		}
 		affected := []string{principal}
-		if kind == "groups" {
-			if affected, err = scanStrings(tx.Query(`SELECT user_id FROM live_group_memberships WHERE group_id=?`, principal)); err != nil {
+		if kind == "groups" { // expired members too: see roleHoldersTx
+			if affected, err = scanStrings(tx.Query(`SELECT user_id FROM group_memberships WHERE org_id=? AND group_id=?`, o.org, principal)); err != nil {
 				return err
 			}
 		}
 		if changed, _ := res.RowsAffected(); changed > 0 {
+			if assigned {
+				if err := checkStaffRoleTx(tx, o.org, roleID, affected...); err != nil {
+					return err
+				}
+			}
 			if err := roleChangeTx(tx, app, affected, now); err != nil {
 				return err
 			}
 		}
-		return appRegistryAudit(audit, map[string]any{"app": app.ID, "roleId": roleID, "role": roleLabel, "kind": kind, "principalId": principal, "principalName": principalName, "assigned": assigned})
+		return appRegistryAudit(audit, withGroupName(map[string]any{"app": app.ID, "roleId": roleID, "role": roleLabel, "kind": kind, "principalId": principal, "assigned": assigned}, groupName))
 	})
 }
 
@@ -439,18 +436,35 @@ func appRoleHeldBy(user string) string {
  OR EXISTS(SELECT 1 FROM app_role_group_assignments a JOIN live_group_memberships m ON m.group_id=a.group_id WHERE a.role_id=r.id AND m.user_id=` + user + `)`
 }
 
+// appRoleNamesTx returns the names of the app's roles that each of users holds, in order.
+func appRoleNamesTx(tx *sql.Tx, appID string, users []string) (map[string][]string, error) {
+	direct, ids := inListSQL(`a.user_id`, users)
+	member, _ := inListSQL(`m.user_id`, users)
+	held, err := scanPairs(tx.Query(`SELECT a.user_id,r.name FROM app_roles r JOIN app_role_user_assignments a ON a.role_id=r.id WHERE r.app_id=? AND `+direct+`
+ UNION SELECT m.user_id,r.name FROM app_roles r JOIN app_role_group_assignments g ON g.role_id=r.id JOIN live_group_memberships m ON m.group_id=g.group_id WHERE r.app_id=? AND `+member, appID, ids, appID, ids))
+	if err != nil {
+		return nil, err
+	}
+	names := map[string][]string{}
+	for _, h := range held {
+		names[h.systemID] = append(names[h.systemID], h.resourceID)
+	}
+	for _, n := range names {
+		sort.Strings(n)
+	}
+	return names, nil
+}
+
 func appClaimsTx(tx *sql.Tx, userID, appID string) (AppClaims, error) {
 	var c AppClaims
 	if err := tx.QueryRow(`SELECT legacy_role_claim, groups_claim FROM app_registry WHERE id=?`, appID).Scan(&c.LegacyRole, &c.GroupsClaim); err != nil {
 		return c, err
 	}
-	roles, err := scanStrings(tx.Query(`SELECT DISTINCT r.name FROM app_roles r WHERE r.app_id=? AND (
- `+appRoleHeldBy("?")+`)`, appID, userID, userID))
+	roles, err := appRoleNamesTx(tx, appID, []string{userID})
 	if err != nil {
 		return c, err
 	}
-	sort.Strings(roles)
-	c.Roles = roles
+	c.Roles = roles[userID]
 	if c.GroupsClaim {
 		// The app's allowed groups are the ones assigned to it or mapped to one of its
 		// roles; the user's other groups are none of the app's business.
@@ -493,31 +507,48 @@ func (s *Store) UserAppClaims(userID, clientID string) (AppClaims, error) {
 // connection has an app, only that app's explicit roles are sent, even when it has
 // no role definitions. Unmapped legacy systems keep their global-role contract.
 func scimUserPayloadTx(tx *sql.Tx, u *User, active bool, systemID string) ([]byte, error) {
-	var appID string
-	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, systemID).Scan(&appID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return scimUserPayload(u, active)
-	}
-	if err != nil {
-		return nil, err
-	}
-	roles, err := appSCIMRolesTx(tx, u.ID, appID)
-	if err != nil {
-		return nil, err
-	}
-	return scimUserPayloadWithRoles(u, active, roles)
+	profiles, err := scimUserPayloadsTx(tx, []*User{u}, active, systemID)
+	return profiles[u.ID], err
 }
 
-func appSCIMRolesTx(tx *sql.Tx, userID, appID string) ([]scim.MultiValue, error) {
-	claims, err := appClaimsTx(tx, userID, appID)
-	if err != nil {
+// scimUserPayloadsTx is scimUserPayloadTx for each of users, by ID.
+func scimUserPayloadsTx(tx *sql.Tx, users []*User, active bool, systemID string) (map[string][]byte, error) {
+	profiles := make(map[string][]byte, len(users))
+	var appID string
+	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, systemID).Scan(&appID)
+	unmapped := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !unmapped {
 		return nil, err
 	}
-	roles := make([]scim.MultiValue, 0, len(claims.Roles))
-	for i, r := range claims.Roles {
+	var roles map[string][]string
+	if !unmapped {
+		ids := make([]string, len(users))
+		for i, u := range users {
+			ids[i] = u.ID
+		}
+		if roles, err = appRoleNamesTx(tx, appID, ids); err != nil {
+			return nil, err
+		}
+	}
+	for _, u := range users {
+		if unmapped {
+			profiles[u.ID], err = scimUserPayload(u, active)
+		} else {
+			profiles[u.ID], err = scimUserPayloadWithRoles(u, active, scimRoles(roles[u.ID]))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return profiles, nil
+}
+
+func scimRoles(names []string) []scim.MultiValue {
+	roles := make([]scim.MultiValue, 0, len(names))
+	for i, r := range names {
 		roles = append(roles, scim.MultiValue{Value: r, Primary: i == 0})
 	}
-	return roles, nil
+	return roles
 }
 
 // refreshSyncEventRolesTx runs only for unfenced events selected by ClaimDueSyncEvents.
@@ -538,11 +569,11 @@ func refreshSyncEventRolesTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	if err != nil {
 		return err
 	}
-	roles, err := appSCIMRolesTx(tx, ev.UserID, appID)
+	held, err := appRoleNamesTx(tx, appID, []string{ev.UserID})
 	if err != nil {
 		return err
 	}
-	encoded, err := json.Marshal(roles)
+	encoded, err := json.Marshal(scimRoles(held[ev.UserID]))
 	if err != nil {
 		return err
 	}

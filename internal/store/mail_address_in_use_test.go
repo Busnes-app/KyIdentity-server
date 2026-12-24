@@ -256,7 +256,7 @@ func TestMailAddressStaysWithoutTheConnector(t *testing.T) {
 			if _, _, err := org.SetMailboxAddress(unknown.ID, "free@example.com", true, moveAudit(unknown)); err != nil {
 				t.Fatalf("somebody Mail does not know: %v", err)
 			}
-			if err := org.DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := org.DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			if n := count(t, s, `SELECT COUNT(*) FROM mail_users`); n != 0 {
@@ -541,6 +541,24 @@ func TestUnsettledEmailRefusesOnlyANewAlertRecipient(t *testing.T) {
 	set(16, ErrEmailUnsettled, listed) // taken off the list, it is new again
 }
 
+func TestHeldNoticesAreDeletedByAge(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u, now := alertAdmin(t, s, "person"), time.Now().UTC()
+	for subject, at := range map[string]time.Time{"old": now.Add(-time.Hour - time.Second), "new": now.Add(-time.Hour + time.Minute)} {
+		if err := s.HoldNotice(u.ID, subject, "Body.", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteHeldNoticesOlderThan(now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if count(t, s, `SELECT COUNT(*) FROM held_notices`) != 1 || count(t, s, `SELECT COUNT(*) FROM held_notices WHERE subject='new'`) != 1 {
+		t.Fatal("want only the new notice left")
+	}
+}
+
 // A notice held back for an unsettled email goes out once, to the email settled on.
 func TestHeldNoticesWaitForASettledEmail(t *testing.T) {
 	t.Parallel()
@@ -590,7 +608,7 @@ func TestHeldNoticesWaitForASettledEmail(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM held_notices`); n != 1 {
 		t.Fatalf("%d notices left, want the one still held", n)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(gone.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM held_notices`); n != 0 {

@@ -698,7 +698,7 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKe
 		if _, err := tx.Exec(`DELETE FROM seen_head_devices WHERE user_id=?`, p.UserID); err != nil {
 			return err
 		}
-		if err := endUserClientTx(tx, p.UserID, seenHeadsClient, logoutAppReset, now); err != nil {
+		if err := endUserClientTx(tx, []string{p.UserID}, seenHeadsClient, logoutAppReset, now); err != nil {
 			return err
 		}
 		// Every log is compacted and its row kept (backup-stream spec §7.3, as a discard): no

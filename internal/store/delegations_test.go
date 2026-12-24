@@ -73,7 +73,7 @@ func TestDelegationsFollowUserAndApp(t *testing.T) {
 	if d, _ = s.DefaultOrg().Delegations(u.ID); len(d.AppOwner) != 0 {
 		t.Fatalf("ownership outlived the app: %+v", d)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	var n int

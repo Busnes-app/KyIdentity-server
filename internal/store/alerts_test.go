@@ -75,8 +75,8 @@ func TestAlertRulesFromAuditEvents(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	u := createTestUserNamed(t, s, "target")
-	audited(t, s, "admin.user_updated", "root", u.ID, "user", "success", `{"username":"target","role":"admin","roleChanged":true}`)
-	audited(t, s, "admin.user_updated", "root", u.ID, "user", "success", `{"username":"target","role":"admin","roleChanged":false}`)
+	audited(t, s, "admin.user_updated", "root", u.ID, "user", "success", `{"role":"admin","roleChanged":true}`)
+	audited(t, s, "admin.user_updated", "root", u.ID, "user", "success", `{"role":"admin","roleChanged":false}`)
 	audited(t, s, "auth.mfa_recovery_consumed", "target", u.ID, "user", "success", "")
 	audited(t, s, "auth.mfa_recovery_consumed", "target", u.ID, "user", "success", "")
 	audited(t, s, "auth.mfa_recovery", "target", u.ID, "user", "failure", `{"attempts":1}`)
@@ -675,6 +675,8 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// And why a logout was queued (version 62).
+	takeBack := lendLogoutReason(t, s)
 	admin := alertAdmin(t, s, "root")
 	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 1, LoginFailureWindowSeconds: 600, Recipients: []string{admin.ID}}, nil); err != nil {
 		t.Fatal(err)
@@ -701,6 +703,7 @@ func TestUpgradeKeepsOnePlatformAlert(t *testing.T) {
 		t.Fatalf("%d live alerts before the upgrade, want the outage, the login and the mail relay alert", n)
 	}
 	mailed := countRows(t, s, mail)
+	takeBack()
 	// The real recovery and delivery_status migrations create these themselves.
 	if _, err := s.db.Exec(`DROP TABLE recovery_sends; DROP TABLE recovery_outbox; ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
 		t.Fatal(err)

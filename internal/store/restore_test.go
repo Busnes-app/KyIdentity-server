@@ -147,6 +147,7 @@ func TestRestoreAnnouncesTheLoginsItEnds(t *testing.T) {
 	t.Parallel()
 	s, cleanup := restoreFixture(t)
 	defer cleanup()
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users'`)
 	report, err := s.ApplyRestoredState(time.Now().UTC(), nil)
 	if err != nil {
 		t.Fatal(err)

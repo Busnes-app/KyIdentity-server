@@ -129,7 +129,7 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 		return err
 	}
 	scope, args = repairScopeSQL("sessions.user_id", users)
-	if _, err := revokeSessionsTx(tx, now, logoutAppAccessLost, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
+	if err := endWorkstationsTx(tx, now, logoutAppAccessLost, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
 		return err
 	}
 	// Whoever has no access of their own is the cause, also of a logout queued earlier.
@@ -226,7 +226,7 @@ func (o *OrgStore) setAppAssignment(id, kind, principal string, assigned bool, e
 		return err
 	}
 	defer tx.Rollback()
-	principalName, err := applyAppAssignmentTx(tx, o.org, id, kind, principal, assigned, expiresAt)
+	groupName, err := applyAppAssignmentTx(tx, o.org, id, kind, principal, assigned, expiresAt)
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func (o *OrgStore) setAppAssignment(id, kind, principal string, assigned bool, e
 	if err != nil {
 		return err
 	}
-	if err = appRegistryAudit(audit, map[string]any{"app": app, "kind": kind, "principalId": principal, "principalName": principalName, "assigned": assigned}); err != nil {
+	if err = appRegistryAudit(audit, withGroupName(map[string]any{"app": app, "kind": kind, "principalId": principal, "assigned": assigned}, groupName)); err != nil {
 		return err
 	}
 	if err = recordAuditInOrgTx(tx, o.org, audit); err != nil {
@@ -371,18 +371,33 @@ func (o *OrgStore) ListAppAccessGroups(id, query string, limit, offset int) ([]A
 	return result, total, tx.Commit()
 }
 
+// ensureAppLinkPoliciesTx refuses a link that would change who may use either app, or how.
+// A record that holds only a provisioning system may join a client's: nobody signs in through
+// it, so the client keeps its assignments and its own sign-in settings, which such a record
+// can't be given. The system then follows the client's assignments.
 func ensureAppLinkPoliciesTx(tx *sql.Tx, target, source AppRecord) error {
-	if target.AccessMode != source.AccessMode || target.Enabled != source.Enabled || target.Authentication != source.Authentication {
+	if err := refuseLinkThatDropsRowsTx(tx, target, source); err != nil {
+		return err
+	}
+	joinsClient := target.ClientID != "" && source.SystemID != "" && source.ClientID == "" && source.LauncherID == ""
+	if target.AccessMode != source.AccessMode {
+		return fmt.Errorf("%w: one app is open to all active users, the other to assigned people only", ErrAppLinkConflict)
+	}
+	if target.Enabled != source.Enabled || target.Authentication != source.Authentication && !joinsClient {
 		return fmt.Errorf("%w: access settings differ", ErrAppLinkConflict)
 	}
+	granted := target.ID
+	if joinsClient {
+		granted = source.ID
+	}
 	var count int
-	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM app_user_assignments WHERE app_id IN (?,?))+(SELECT COUNT(*) FROM app_group_assignments WHERE app_id IN (?,?))`, target.ID, source.ID, target.ID, source.ID).Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM app_user_assignments WHERE app_id IN (?,?))+(SELECT COUNT(*) FROM app_group_assignments WHERE app_id IN (?,?))`, granted, source.ID, granted, source.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
 		return fmt.Errorf("%w: remove assignments before linking", ErrAppLinkConflict)
 	}
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id IN (?,?)`, target.ID, source.ID).Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id IN (?,?)`, granted, source.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
@@ -394,14 +409,43 @@ func ensureAppLinkPoliciesTx(tx *sql.Tx, target, source AppRecord) error {
 	return nil
 }
 
+// refuseLinkThatDropsRowsTx refuses a link that would lose what hangs on the source's record,
+// which goes with it. Which organisations have an app is kept under the client's record, so a
+// client that organisations use is never the source. A record without a client may still name
+// organisations (UnlinkAppRecord copies them); from the link on the target's own row for each
+// of them counts, so it must have one.
+func refuseLinkThatDropsRowsTx(tx *sql.Tx, target, source AppRecord) error {
+	for _, c := range []struct {
+		rows, why string
+		args      []any
+	}{
+		{`SELECT COUNT(*) FROM org_apps x WHERE x.app_id=? AND (?<>'' OR x.enabled AND NOT EXISTS(
+ SELECT 1 FROM org_apps y WHERE y.org_id=x.org_id AND y.app_id=?))`,
+			"organisations use the app that would be merged away, keep that one and link the other to it", []any{source.ID, source.ClientID, target.ID}},
+		{`SELECT COUNT(*) FROM org_storage WHERE app_id=?`, "the app that would be merged away holds organisations' storage figures, keep that one and link the other to it", []any{source.ID}},
+		{`SELECT COUNT(*) FROM admin_delegations WHERE app_id=?`, "the app that would be merged away has app owners, keep that one or remove its owners before linking", []any{source.ID}},
+		{`SELECT COUNT(*) FROM access_requests WHERE app_id=? AND status='pending'`, "the app that would be merged away has pending access requests, keep that one or decide them before linking", []any{source.ID}},
+	} {
+		var n int
+		if err := tx.QueryRow(c.rows, c.args...).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %s", ErrAppLinkConflict, c.why)
+		}
+	}
+	return nil
+}
+
 // applyAppAssignmentTx is the one way a grant row is written: it bumps the app's
 // revision, writes or removes the row, and runs the grant and provisioning follow-up.
-// Manual grants and approved access requests both come through here.
+// Manual grants and approved access requests both come through here. It returns a group's
+// name for the audit row and "" for a person, who is named there by ID only.
 func applyAppAssignmentTx(tx *sql.Tx, org, id, kind, principal string, assigned bool, expiresAt *time.Time) (string, error) {
 	table, column, source, name := "", "", "", ""
 	switch kind {
 	case "users":
-		table, column, source, name = "app_user_assignments", "user_id", "users", "username"
+		table, column, source, name = "app_user_assignments", "user_id", "users", "''"
 	case "groups":
 		table, column, source, name = "app_group_assignments", "group_id", "directory_groups", "name"
 	default:
@@ -414,9 +458,9 @@ func applyAppAssignmentTx(tx *sql.Tx, org, id, kind, principal string, assigned 
 	if n, _ := result.RowsAffected(); n != 1 {
 		return "", ErrAppRecordMissing
 	}
-	var principalName string
+	var groupName string
 	// The principal is resolved in the org; the app is global (org_apps gates access).
-	if err = tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, org, principal).Scan(&principalName); err != nil {
+	if err = tx.QueryRow(`SELECT `+name+` FROM `+source+` WHERE org_id=? AND id=?`, org, principal).Scan(&groupName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrAppRecordMissing
 		}
@@ -435,5 +479,5 @@ func applyAppAssignmentTx(tx *sql.Tx, org, id, kind, principal string, assigned 
 	if err = revokeLostAppAccessTx(tx); err != nil {
 		return "", err
 	}
-	return principalName, reconcileProvisioningTx(tx, time.Now().UTC())
+	return groupName, reconcileProvisioningTx(tx, time.Now().UTC())
 }

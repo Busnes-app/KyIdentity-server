@@ -49,9 +49,16 @@ func (s *Server) DBMetrics() http.Handler {
 		if n, err := s.store.CountRefusedRemovals(); err == nil {
 			fmt.Fprintf(w, "kyidentity_directory_refused_removals %d\n", n)
 		}
+		// Accounts that get alert mail right now; alert on 0. A count only.
+		if n, err := s.store.AlertRecipientCount(); err == nil {
+			fmt.Fprintf(w, "kyidentity_alert_recipients %d\n", n)
+		}
 		// Time since this replica's handle sweep last caught up: refused sign-in starts' audit
 		// rows wait at most opaqueLoginTTL plus this. Alert well above the 5 s pass.
 		fmt.Fprintf(w, "kyidentity_login_audit_sweep_lag_seconds %g\n", s.sweepLag(time.Now()).Seconds())
+		// Answers of the routes that take a name, and how many took longer than the minimum time.
+		fmt.Fprintf(w, "kyidentity_name_answers_total %d\n", s.answers.Load())
+		fmt.Fprintf(w, "kyidentity_name_answers_late_total %d\n", s.lateAnswers.Load())
 		if s.pow != nil {
 			s.pow.WriteMetrics(w)
 		}

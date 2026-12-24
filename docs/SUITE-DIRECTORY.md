@@ -159,8 +159,8 @@ rules as the per-organisation list, tombstones included.
 - Ordered by `revision`, then `id`. `limit` 1 to 500, default 100. A full page carries
   `next`; pass it back as `cursor`. Apps move their stored position only after a page is
   reconciled, so a failed or refused call changes nothing.
-- `restore_generation` works as on `/api/suite/orgs` (see Org cache reset after a
-  KyIdentity restore), with the same `409 org_resync_required`: a restored directory's
+- After a KyIdentity restore the answer has a `restore_generation`, and `since` or `cursor`
+  without it, or with another, is `409 org_resync_required`: a restored directory's group
   revisions are not the ones a cursor counted, so resync from `since=0`.
 - A single-tenant install answers `404 {"error":"not_found"}` to `since` or `cursor`
   without `org_id`, and keeps the answer above otherwise. Client: `ky-primitives/suitedir`
@@ -190,6 +190,15 @@ bounds mailbox addresses (below), and a domain a mailbox address uses cannot be 
 ## Reserved-name admission (hosted only)
 
 KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy. The local bootstrap command retains the built-in operator labels for the staff administrator; that exception is not available to API writes.
+
+User names that start with `adm_` belong to the platform's staff. A customer's name that starts with it, or looks the same (other capitals, look-alike letters), is refused without exceptions. A refused address gets the answer of a taken one; other names get `409 name_unavailable`, like every reserved name:
+
+| Claim | Refused |
+|---|---|
+| User name, mailbox address, alias; sign-in and send-as address on a hosted domain | `adm` followed by `_`, `-`, `.` or a space, and what looks like them |
+| Organisation, display, sender and guest name; sign-in address on another domain; every address on the organisation's own domain | `adm_` and what looks like it; "ADM-Bau", "ADM GmbH", "Adm. Smith" and `adm.smith@` on such a domain are allowed |
+
+"admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`; a connected directory's group change gets a 409); older staff accounts keep working, and the Users page marks them. After a rename the apps get the new name in an ordinary account update; sessions, passwords and second factors stay. Nobody else can take the earlier `adm_` name of an activated account, or that of a deleted one, for 180 days (`409 user_exists`).
 
 ### Suite writers
 
@@ -231,7 +240,7 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
 - **Holder.** The active account holder of an active customer org, signed in to
   KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
   (step-up for that exact operation); `POST /api/user/org-domains/{id}/verify` (one live
-  check, at most one per 10 s per domain and 60 an hour per org);
+  check, at most one per 10 s per domain of the org and 60 an hour per org);
   `DELETE /api/user/org-domains/{id}` (step-up). Anyone else, and every call while the
   switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
   gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits
@@ -269,7 +278,7 @@ any other and on a single-tenant install.
   ```
   `proof_name` and `proof` are included only on `verified` rows and omitted on `pending`,
   `lapsed`, `releasing` and `removed` rows. `revision` rises on every state change, not on a recheck that changes nothing, and is
-  never reused, even after an org is erased. `lapsed_at` and `release_at` (unix seconds)
+  never reused, even after an org is erased. A KyIdentity restore raises all of them. `lapsed_at` and `release_at` (unix seconds)
   are present once set, so a cache rebuilt from `since=0` can enforce the receiving window.
   `org_id=<id>` limits the list to one org. Read it from `since=0` when `/api/suite/orgs`
   first shows an org enabled for KyPost: bindings made before then carry revisions your
@@ -541,8 +550,8 @@ retain their existing sending behavior.
 Billing reports `first_payment_completed_at` on the existing private, authenticated
 `POST /platform/v1/orgs` or `PATCH /platform/v1/orgs/{id}` (`orgs:write`). It must verify
 Paddle's completed transaction; an active subscription or `transaction.paid` is not
-sufficient. Identity accepts a positive Unix second no later than now, persists the
-first value only, and commits the audit and globally ordered revision with it.
+sufficient. Identity accepts a positive Unix second at most 60 seconds ahead of its own
+clock, which counts as paid now, persists the first value only, and commits the audit and globally ordered revision with it.
 Omitted or null values preserve it; subsequent payments never change it. The optional
 create field is omitted from the create hash when absent, preserving old retries.
 The platform org read returns the stored timestamp when present.
@@ -792,12 +801,16 @@ rest.
 
 ### `GET /api/suite/erased`
 
-The people who used Delete everything (tenancy design, amendment 2026-11-21), and every
+The people who used Delete everything (tenancy design, amendment 2026-11-21), those whose
+account was deleted and whose 30 days are over
+([Deleting an account](ACCOUNTS-AND-ACCESS.md#deleting-an-account)), and every
 person of an organisation deleted after its account holder asked. Same authentication, rate
 limit and `no-store`. `404 {"error":"not_found"}` in a single-tenant install.
 
 - Listed: erased subjects of the organisations `/api/suite/orgs` tells the caller about.
-  A subject is never reused, and the list never shrinks.
+  A subject is never reused, and the list never shrinks. After a KyIdentity restore the whole
+  list comes again with higher revisions; an entry's revision doesn't identify it.
+- `revision` is a 64-bit number. After a restore it is at least the time in Unix milliseconds.
 - `since=<revision>` lists what was erased after it, in `revision` order. `limit` 1 to 500,
   default 100. A full page carries `next`, the last revision, to pass back as `since`.
 
@@ -811,9 +824,11 @@ Delete the data of each listed subject. Re-read the list from `since=0`, with
 ### `user.erased`
 
 A signed suite webhook, sent to every enabled suite app when a member deletes their own
-account. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
+account, or when an account somebody else deleted is erased at the end of its 30 days. Until then
+the person is only inactive (`access_ended`) and can come back; after it, never under this ID. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
 `org_id`, covered by the `ky-primitives/syncauth` signature with the event type. It means
-"delete this person's data"; `user.deleted` keeps meaning "disable". Apply it idempotently
+"delete this person's data"; `user.deleted` keeps meaning "disable for good". The hosted platform
+sends that only to repeat an older one; a self-hosted install sends it instead of `user.erased`. Apply it idempotently
 and answer `2xx` (or `404` for a person you never held); it is retried until then. Generic
 SCIM and Active Directory targets get `user.deleted` instead.
 
@@ -844,14 +859,21 @@ Clients that do not send the header continue to receive `200` with an empty list
 
 ### Org cache reset after a KyIdentity restore
 
-A restored multi-tenant directory returns `restore_generation` from `/api/suite/orgs`.
-Replace the complete org cache from an unfiltered, fully paginated listing, disabling
-access to absent orgs. Include `restore_generation=<value>` with every subsequent
-`since` or `cursor` request (including pages of that replacement). An incremental request
-with an absent or different value returns `409 org_resync_required` and the current
-`restore_generation`; restart the replacement. An unchanged install that has never been
-restored keeps its existing response. Reset the erased-subject cursor and reconcile
-external billing/erasure records too. See [RESTORE.md](RESTORE.md#multi-tenant-restore-reconcile-organisations-before-reopening).
+A restore gives every entry of `/api/suite/orgs`, `/api/suite/erased` and
+`/api/suite/v1/org-domains` a new revision, in the same order and above any given out
+before. Go on with the cursor you have: the next read lists all of them again, and an
+organisation's entry is newer than the one you hold. Applying an entry twice must change
+nothing. Revisions stay far below 2^53.
+
+A restored directory also returns `restore_generation` from `/api/suite/orgs`. An app that
+wants to notice organisations the restored directory no longer knows replaces its cache
+from an unfiltered, fully paginated listing when that value changes, and sends
+`restore_generation=<value>` with every later `since` or `cursor` request (including pages of
+that replacement). A request that sends a different value gets `409 org_resync_required` and
+the current one: restart the replacement. A request without one is served. Missing doesn't
+mean deleted: disable access, keep the data. `/api/suite/groups` with `since` or `cursor`
+always needs the value after a restore and answers `409` without it. An install that has
+never been restored returns none. Reconcile external billing/erasure records too. See [RESTORE.md](RESTORE.md#multi-tenant-restore-reconcile-organisations-before-reopening).
 
 Platform org reads also expose `restore_generation` after a restore. Billing must
 include it in the body of every subsequent resume; a missing/old value is

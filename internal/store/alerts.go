@@ -152,6 +152,33 @@ func alertReaderTx(tx *sql.Tx, userID string) (email string, ok, unsettled bool,
 	return email, ok && email != "", unsettled, err
 }
 
+// AlertRecipientCount is how many of the configured recipients get alert mail right now. None
+// are configured on a new install, and one may have lost their role or email since.
+func (s *Store) AlertRecipientCount() (int, error) {
+	settings, err := readAlertSettings(s.rdb)
+	if err != nil || len(settings.Recipients) == 0 {
+		return 0, err
+	}
+	ids := make([]any, len(settings.Recipients))
+	for i, id := range settings.Recipients {
+		ids[i] = id
+	}
+	var n int
+	err = s.rdb.QueryRow(`SELECT COUNT(*) FROM users WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`) AND email<>'' AND NOT email_unsettled AND `+alertReaderSQL, ids...).Scan(&n)
+	return n, err
+}
+
+// StaffAlertsUnmailed reports whether org is the staff org of a hosted install that mails its
+// alerts to nobody.
+func (s *Store) StaffAlertsUnmailed(org OrgID) (bool, error) {
+	var staff bool
+	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='staff')`, org.id).Scan(&staff); err != nil || !staff {
+		return false, err
+	}
+	n, err := s.AlertRecipientCount()
+	return n == 0, err
+}
+
 func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
 	if a.LoginSprayAccounts == 0 {
 		a.LoginSprayAccounts = defaultSprayAccounts
@@ -561,7 +588,8 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 
 // evaluateOutages keeps one alert per connector that is failing right now, resolves it
 // when the connector delivers again, and opens a fresh one if it fails later, so an
-// acknowledged outage never hides a new one.
+// acknowledged outage never hides a new one. While it lasts, its text follows the numbers in it,
+// without another mail.
 func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	// A paired system s in outage; it takes SyncAttemptBudget and now.
 	const outageSQL = `status<>'disabled' AND (status='failing'
@@ -577,10 +605,16 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
  OR EXISTS(SELECT 1 FROM recovery_outbox WHERE (queued_at>0 AND queued_at<=unixepoch()-300 AND expires_at>unixepoch()) OR (notice AND expires_at<=unixepoch() AND expires_at>unixepoch()-604800))`
 	textLimit, textAlertAt := s.recoveryTextLimit()
 	countryLimit, countryAlertAt := s.recoveryCountryLimit()
+	// Their times are the database's (ClaimLogoutDelivery), so this server's clock must not judge them.
+	logoutNow, err := s.logoutClock()
+	if err != nil {
+		return err
+	}
+	untried, refusedSince := logoutNow.Add(-logoutUntried), logoutNow.Add(-logoutOutageAfter)
 	// No outage and none open: nothing to write. The transaction below decides.
 	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved')
- OR EXISTS(SELECT 1 FROM logout_deliveries WHERE status='failed')
- OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
+ OR EXISTS(SELECT 1 FROM logout_deliveries WHERE `+logoutOutageSQL+`)
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, untried, refusedSince, SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
 		return err
 	}
 	tx, err := s.db.BeginTx(alertScope, nil)
@@ -592,24 +626,32 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	var live []outage
 	// Failing, or holding work that needs attention: given up, a removal retrying past the
 	// attempt budget, or an attempt held past its recovery time with its outcome unknown.
-	rows, err := tx.Query(`SELECT id, name FROM paired_systems s WHERE `+outageSQL, SyncAttemptBudget, now)
+	// held counts the people and groups whose updates wait until an administrator resumes them.
+	rows, err := tx.Query(`SELECT id, name, (SELECT COUNT(*) FROM sync_delivery_attempts h WHERE h.system_id=s.id AND h.recover_after<=?
+  AND h.event_id NOT IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`) AND NOT `+appliesByVersionSQL("s.id")+`)
+ FROM paired_systems s WHERE `+outageSQL, now, SyncAttemptBudget, now)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var held int
+		if err := rows.Scan(&id, &name, &held); err != nil {
 			rows.Close()
 			return err
 		}
 		name = alertText(name)
-		live = append(live, outage{"provisioning_outage", id, "Provisioning failing: " + name, "Deliveries to " + name + " are failing, retrying or held; accounts there may be out of date. See its Deliveries."})
+		summary := "Deliveries to " + name + " are failing, retrying or held; accounts there may be out of date. See its Deliveries."
+		if held > 0 {
+			summary += fmt.Sprintf(" Held until an administrator resumes them: %d accounts or groups, removals included.", held)
+		}
+		live = append(live, outage{"provisioning_outage", id, "Provisioning failing: " + name, summary})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT DISTINCT c.id, c.client_name FROM logout_deliveries d JOIN oauth_clients c ON c.id=d.client_id WHERE d.status='failed'`)
+	rows, err = tx.Query(`SELECT id, client_name FROM oauth_clients WHERE id IN (SELECT client_id FROM logout_deliveries WHERE `+logoutOutageSQL+`)`, untried, refusedSince)
 	if err != nil {
 		return err
 	}
@@ -620,7 +662,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 			return err
 		}
 		name = alertText(name)
-		live = append(live, outage{"logout_outage", id, "Logout delivery failing: " + name, "Back-channel logouts to " + name + " have been given up; sessions there may outlive the sign-out."})
+		live = append(live, outage{"logout_outage", id, "Logout delivery failing: " + name, "Back-channel logouts to " + name + " are refused and are still tried; sessions there may outlive the sign-out."})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -651,7 +693,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		case err != nil:
 			return err
 		default:
-			if _, err := tx.Exec(`UPDATE alerts SET last_seen=? WHERE id=?`, now, id); err != nil {
+			if _, err := tx.Exec(`UPDATE alerts SET last_seen=?, summary=? WHERE id=?`, now, o.summary, id); err != nil {
 				return err
 			}
 		}

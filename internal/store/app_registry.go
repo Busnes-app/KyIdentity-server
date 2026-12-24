@@ -211,7 +211,11 @@ func (s *Store) LinkAppRecords(targetID, sourceID string, targetRevision, source
 	if _, err = tx.Exec(`UPDATE app_registry SET client_id=?,launcher_id=?,system_id=?,revision=revision+1 WHERE id=?`, pick(target.ClientID, source.ClientID), pick(target.LauncherID, source.LauncherID), pick(target.SystemID, source.SystemID), targetID); err != nil {
 		return err
 	}
-	if err = reconcileProvisioningTx(tx, time.Now().UTC()); err != nil {
+	now := time.Now().UTC()
+	if err = announceAppRolesTx(tx, targetID, now); err != nil {
+		return err
+	}
+	if err = reconcileProvisioningTx(tx, now); err != nil {
 		return err
 	}
 	if err = appRegistryAudit(audit, map[string]any{"target": target, "source": source}); err != nil {
@@ -223,8 +227,23 @@ func (s *Store) LinkAppRecords(targetID, sourceID string, targetRevision, source
 	return tx.Commit()
 }
 
+// announceAppRolesTx tells a system that was just linked to an app with roles about the people
+// it already holds: it was told roles from its own record, which had none, and the
+// reconciliation leaves them alone because their access is the same as before.
+func announceAppRolesTx(tx *sql.Tx, app string, now time.Time) error {
+	held, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id
+ JOIN app_registry a ON a.system_id=s.id JOIN effective_app_access e ON e.app_id=a.id AND e.user_id=st.resource_id
+ WHERE a.id=? AND st.kind='user' AND st.active AND s.status<>'disabled' AND EXISTS(SELECT 1 FROM app_roles r WHERE r.app_id=a.id) ORDER BY st.resource_id`, app))
+	if err != nil {
+		return err
+	}
+	return queuePairsTx(tx, held, true, now)
+}
+
 // Unlink creates a separate identity for one connection, making an accidental link
-// reversible. The old record retains its ID and at least one connection.
+// reversible. The old record retains its ID and at least one connection. The new one takes the
+// same organisations, access and grants; one that holds only a provisioning system takes no
+// sign-in settings, because nobody signs in through it and they can't be edited there.
 func (s *Store) UnlinkAppRecord(id, kind string, revision int, audit *AuditEvent) (string, error) {
 	column := ""
 	switch kind {
@@ -270,12 +289,23 @@ func (s *Store) UnlinkAppRecord(id, kind string, revision int, audit *AuditEvent
 	if roles > 0 {
 		return "", fmt.Errorf("%w: remove app roles before unlinking", ErrAppLinkConflict)
 	}
-	if _, err = tx.Exec(`UPDATE app_registry SET access_mode=?,enabled=?,auth_mode=?,auth_primary_max_age=?,auth_factor=?,auth_factor_max_age=?,auth_refresh_idle=?,auth_refresh_lifetime=?,auth_revision=?,legacy_role_claim=?,groups_claim=? WHERE id=?`, a.AccessMode, a.Enabled, a.Authentication.Mode, a.Authentication.PrimaryMaxAge, a.Authentication.Factor, a.Authentication.FactorMaxAge, a.Authentication.RefreshIdle, a.Authentication.RefreshLifetime, a.AuthenticationRevision, a.LegacyRoleClaim, a.GroupsClaim, newID); err != nil {
+	if _, err = tx.Exec(`UPDATE app_registry SET access_mode=?,enabled=?,legacy_role_claim=?,groups_claim=? WHERE id=?`, a.AccessMode, a.Enabled, a.LegacyRoleClaim, a.GroupsClaim, newID); err != nil {
 		return "", err
 	}
+	if kind != "system" {
+		if _, err = tx.Exec(`UPDATE app_registry SET auth_mode=?,auth_primary_max_age=?,auth_factor=?,auth_factor_max_age=?,auth_refresh_idle=?,auth_refresh_lifetime=?,auth_revision=? WHERE id=?`, a.Authentication.Mode, a.Authentication.PrimaryMaxAge, a.Authentication.Factor, a.Authentication.FactorMaxAge, a.Authentication.RefreshIdle, a.Authentication.RefreshLifetime, a.AuthenticationRevision, newID); err != nil {
+			return "", err
+		}
+	}
 	// A time-limited grant keeps its end date on the copy.
-	for _, spec := range []struct{ table, columns string }{{"app_user_assignments", "user_id,expires_at"}, {"app_group_assignments", "group_id"}} {
+	for _, spec := range []struct{ table, columns string }{{"org_apps", "org_id,enabled,access_mode,quotas_json"}, {"app_user_assignments", "user_id,expires_at"}, {"app_group_assignments", "group_id"}} {
 		if _, err = tx.Exec(`INSERT INTO `+spec.table+`(app_id,`+spec.columns+`) SELECT ?,`+spec.columns+` FROM `+spec.table+` WHERE app_id=?`, newID, id); err != nil {
+			return "", err
+		}
+	}
+	if kind == "client" {
+		// The client reports the storage, so its figures count under its record only.
+		if _, err = tx.Exec(`UPDATE org_storage SET app_id=? WHERE app_id=?`, newID, id); err != nil {
 			return "", err
 		}
 	}

@@ -616,7 +616,10 @@ member is an everyday account (`role='user'`), and the endpoints reach no other 
 | `POST /orgs/{id}/members` | `members:write` | `{email, name, mailbox_address?}`. Creates a pending member (username = email, D5), with its mailbox address when given (see Mailbox address), and mails an activation invite. *Amended 23 Dec 2026 (owner):* the member is granted every app the org has enabled, except the portal's own client. Answers `{user_id, status}`. An existing member of this org with that email is `200` with the same. `409 email_in_use` if the email is elsewhere or either address collides (Mailbox address), `400 mailbox_domain` for a mailbox address off the suite domains, `409 mailbox_address_set` when the existing member holds a different one, `409 seat_limit`, `503 mail_not_configured`. |
 | `POST /orgs/{id}/members/{user_id}/resend-invite` | `members:write` | Pending members only, otherwise `409`. Issues a new activation token, which ends the old one, and mails it. Rate limited per member. |
 | `POST /orgs/{id}/members/{user_id}/disable`, `…/enable` | `members:write` | Disable revokes every grant (`revokeSessionGrantsTx`). Enable adds a seat, so it is checked. |
-| `DELETE /orgs/{id}/members/{user_id}` | `members:write` | Deletes the account through the existing path (`DeleteUserWithSyncEvents`, `store.go:1073`), so apps get the usual deprovisioning event. |
+| `DELETE /orgs/{id}/members/{user_id}` | `members:write` | *Amended 24 Dec 2026 (owner).* Ends the member's access and frees the seat now; the account is erased 30 days later. Answers `{user_id, status: "removed", erase_after}`, without `erase_after` for a member who was never activated: that one is erased at once. Again: `409 member_deleted`. |
+| `GET /orgs/{id}/deleted-members` | `members:read` | `{members: [{user_id, email, deleted_at, erase_after}]}`, the next to be erased first. `GET …/members` leaves them out. Adding one of their addresses is `409 member_deleted`: restore or erase first. |
+| `POST /orgs/{id}/members/{user_id}/restore` | `members:write` | No body. Gives the account back with its password, two-step methods, keys, groups and apps; the member signs in anew. `409 seat_limit`, `409 org_not_active`, `409 member_not_deleted`. |
+| `POST /orgs/{id}/members/{user_id}/erase` | `members:write` | `{confirm}`: the member's email as the holder typed it. Erases a removed member now, for good. Needs the account holder's token from a second factor just now, as `terminate` does (`403 fresh_mfa_required`). `400 confirm_mismatch`, `409 member_not_deleted`, `409 org_not_active`. |
 
 - The account holder cannot be disabled or deleted here (`409 account_holder`). Billing
   first moves the role with `PATCH /orgs/{id}`.
@@ -896,7 +899,10 @@ cannot click.
   erasure spends nothing and a replayed grant erases nothing.
 - `address` must equal the account's mailbox address, or its sign-in email when it has none,
   compared after trimming and case folding. A mismatch is
-  `400 address_mismatch` and changes nothing.
+  `400 address_mismatch` and changes nothing. `GET /api/user/erase` returns it as `address`,
+  and the page asks for exactly that; an
+  account without one gets `404`. The page reads it again when the dialog opens and after a
+  mismatch.
 - The account page shows the dialog. It lists each app the account can open, with a link to
   that app's export, before the address field. Nothing can be recovered afterwards.
 - A replay changes nothing: the grant is single-use, and the clicker's sessions end with the

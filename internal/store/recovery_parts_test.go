@@ -109,7 +109,7 @@ func TestRecoveryPartStates(t *testing.T) {
 	if err := o.SetAppAssignment(app, "users", person["unassigned"].ID, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.DeleteUserWithSyncEvents(person["deleted"].ID, nil); err != nil {
+	if err := o.DeleteUserAtOnceForTest(person["deleted"].ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The end passed and no worker has seen it yet.
@@ -184,7 +184,7 @@ func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
 		{"app for assigned people only", func(f *reasonFixture) { f.appPolicy("assigned_only", true) }, ended},
 		{"disabled", (*reasonFixture).disable, ended},
 		{"disabled, app off", func(f *reasonFixture) { f.disable(); f.setApps(map[string]bool{"app": false}) }, ended},
-		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ended},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, ended},
 	} {
 		for _, evidenceFirst := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, evidence first %v", tc.name, evidenceFirst), func(t *testing.T) {
@@ -223,8 +223,12 @@ func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
 				}
 				one, n := first()
 				two, m := second()
-				if one != tc.want || two != tc.want || m <= n {
-					t.Fatalf("%+v (%d), then %+v (%d), want %+v twice", one, n, two, m, tc.want)
+				said1, said2 := tc.want, tc.want
+				if tc.name == "removed" { // the update is a deletion, which needs no reason
+					*map[bool]*said{true: &said2, false: &said1}[evidenceFirst] = said{}
+				}
+				if one != said1 || two != said2 || m <= n {
+					t.Fatalf("%+v (%d), then %+v (%d), want %+v and %+v", one, n, two, m, said1, said2)
 				}
 			})
 		}
@@ -264,7 +268,7 @@ func TestRecoveryPartHasTheMailboxAddressAndTheOrg(t *testing.T) {
 		}
 	}
 	deliverAll(t, s)
-	if err := org.DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
+	if err := org.DeleteUserAtOnceForTest(gone.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	ids := []string{u.ID, gone.ID, "zz-unknown"}
@@ -869,21 +873,21 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	// Evidence signed before or after the resync is older than its updates, as long as they
 	// were not tried yet.
 	after := *readPart(t, s, u.ID).Subjects[0].Revision
-	events, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(events) != 2 {
-		t.Fatal(events, err)
-	}
-	for _, ev := range events {
-		if ev.UserID == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
+	// Named until confirmed, also when the receiver answers with an error.
+	next := time.Now().UTC().Add(time.Hour)
+	for _, who := range []string{"gone", u.ID} { // the removal goes first
+		events, err := s.ClaimDueSyncEvents(50, time.Minute)
+		if err != nil || len(events) != 1 || events[0].UserID != who {
+			t.Fatal(events, err)
+		}
+		ev := events[0]
+		if who == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
 			t.Fatalf("evidence %d and %d, update %d", before, after, ev.DeliveryRevision)
 		}
 		if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-	}
-	// Named until confirmed, also when the receiver answers with an error.
-	for _, ev := range events {
-		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, nil); err != nil {
+		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, &next); err != nil {
 			t.Fatal(err)
 		}
 	}

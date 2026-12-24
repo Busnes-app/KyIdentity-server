@@ -259,15 +259,15 @@ func TestSuiteNotFoundIsRetried(t *testing.T) {
 			setStatus(t, s, u, "disabled")
 		}},
 		"account deleted": {"user.deleted", func(t *testing.T, s *store.Store, _ *store.PairedSystem, u *store.User) {
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		"account erased": {"user.erased", func(t *testing.T, s *store.Store, sys *store.PairedSystem, u *store.User) {
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
-			// Same queue row and payload; only the kind differs (eraseUserTx).
+			// Same queue row and payload; only the kind differs (eraseUsersTx).
 			execRaw(t, s, `UPDATE account_sync_events SET event_type='user.erased' WHERE system_id=? AND user_id=? AND status='pending'`, sys.ID, u.ID)
 		}},
 	} {

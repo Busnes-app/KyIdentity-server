@@ -16,6 +16,9 @@ func repairScopeSQL(column string, ids []string) (string, []any) {
 	if ids == nil {
 		return "", nil
 	}
+	if len(ids) == 1 { // also on SQLite, which has no arrays
+		return ` AND ` + column + `=?`, []any{ids[0]}
+	}
 	return ` AND ` + column + `=ANY(CAST(? AS text[]))`, []any{ids}
 }
 

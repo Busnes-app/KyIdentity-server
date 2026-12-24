@@ -224,13 +224,13 @@ func TestResetUserMFARemovesEveryFactor(t *testing.T) {
 
 // Guards account deletion: a missing account is sql.ErrNoRows, the last permanent admin
 // cannot be deleted, and a deletion queues user.deleted for every live connector.
-func TestDeleteUserWithSyncEventsRules(t *testing.T) {
+func TestDeleteUserAtOnceRules(t *testing.T) {
 	t.Parallel()
 	s, admin := newStoreWithUser(t, "admin")
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents("missing", nil); !errors.Is(err, sql.ErrNoRows) {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest("missing", nil); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("missing account", err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(admin.ID, nil); !errors.Is(err, ErrLastActiveAdmin) {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(admin.ID, nil); !errors.Is(err, ErrLastActiveAdmin) {
 		t.Fatal("last admin deleted", err)
 	}
 	if u, _ := s.DefaultOrg().GetUserByID(admin.ID); u == nil {
@@ -243,7 +243,7 @@ func TestDeleteUserWithSyncEventsRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := createTestUser(t, s)
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, &AuditEvent{ID: "del", Action: "admin.user_deleted", TargetID: u.ID, Outcome: "success", CreatedAt: time.Now().UTC()}); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, &AuditEvent{ID: "del", Action: "admin.user_deleted", TargetID: u.ID, Outcome: "success", CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.DefaultOrg().GetUserByID(u.ID); got != nil {

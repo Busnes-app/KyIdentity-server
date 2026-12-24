@@ -70,8 +70,12 @@ func (s *Store) migrateInboundSCIM() error {
 
 // ApplySourceState derives the effective status of an upstream-owned account: active
 // only while the upstream says so, no local override is in force, and a password has
-// been set. Local accounts are untouched.
+// been set. Local accounts are untouched; a deleted one stays disabled whoever owns it.
 func (u *User) ApplySourceState() {
+	if u.EraseAfter != nil {
+		u.Status = "disabled"
+		return
+	}
 	if u.SourceConnectorID == "" {
 		return
 	}
@@ -304,7 +308,10 @@ func (s *Store) CreateUpstreamUser(u *User, audit *AuditEvent) error {
 		if isUniqueViolation(err) {
 			return ErrUserConflict
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return s.moveStaffNameTx(tx, org, u.ID, "", u.Username, false, now)
 	})
 	return err
 }
@@ -523,21 +530,8 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 		if err := requireOrgConnectorTx(tx, o.org, id); err != nil {
 			return err
 		}
-		rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE source_connector_id=?`, id)
+		owned, err := scanUsers(tx.Query(`SELECT `+userColumns+` FROM users WHERE source_connector_id=? ORDER BY id`, id))
 		if err != nil {
-			return err
-		}
-		var owned []*User
-		for rows.Next() {
-			u, err := scanUser(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			owned = append(owned, u)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
 			return err
 		}
 		if disableUsers {
@@ -551,28 +545,37 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 				}
 			}
 		}
+		var active []*User
+		var shut []string
 		for _, u := range owned {
 			if disableUsers && u.Status == "active" {
-				if err := offboardUserTx(tx, u, false, now); err != nil {
-					return err
-				}
-			}
-			status := u.Status
-			if disableUsers {
-				status = "disabled"
-			}
-			if _, err := tx.Exec(`UPDATE users SET source_connector_id=NULL, external_id=NULL, source_active=TRUE, locally_disabled=FALSE, status=?, updated_at=? WHERE id=?`, status, now, u.ID); err != nil {
-				return err
+				active = append(active, u)
 			}
 			// Once local, a pending account's link would activate it outright, so one
 			// the upstream or an administrator had shut out loses its link here.
 			if u.Pending && (disableUsers || !u.SourceActive || u.LocallyDisabled) {
-				if err := expireAccountTokensTx(tx, now, `user_id=?`, u.ID); err != nil {
-					return err
-				}
+				shut = append(shut, u.ID)
 			}
 		}
+		if len(shut) > 0 {
+			theirs, ids := inListSQL(`user_id`, shut)
+			if err := expireAccountTokensTx(tx, now, theirs, ids); err != nil {
+				return err
+			}
+		}
+		// An account past its end date is recorded as disabled, as scanUser reads it.
+		if _, err := tx.Exec(`UPDATE users SET source_connector_id=NULL, external_id=NULL, source_active=TRUE, locally_disabled=FALSE, updated_at=?,
+ deleted_status=CASE WHEN erase_after IS NULL THEN NULL WHEN ? OR NOT source_active OR locally_disabled THEN 'disabled' ELSE 'active' END,
+ status=CASE WHEN ? OR ends_at<=unixepoch() THEN 'disabled' ELSE status END WHERE source_connector_id=?`, now, disableUsers, disableUsers, id); err != nil {
+			return err
+		}
 		affected = len(owned)
+		// Once they are recorded as disabled, so that each update names its cause at once.
+		if len(active) > 0 {
+			if err := offboardUsersTx(tx, active, false, now); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`UPDATE directory_groups SET source_connector_id=NULL, external_id=NULL, updated_at=? WHERE source_connector_id=?`, now, id); err != nil {
 			return err
 		}

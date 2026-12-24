@@ -16,7 +16,10 @@ import (
 //   - LIKE becomes ILIKE: SQLite's LIKE folds ASCII case, and ILIKE does the same on a C-locale
 //     database, so every LIKE keeps its meaning (ESCAPE clauses are unchanged);
 //   - instr( becomes strpos( (same arguments, same 1-based result, 0 when absent);
-//   - the random identifier idiom lower(hex(randomblob(16))) becomes 32 random hex digits.
+//   - the random identifier idiom lower(hex(randomblob(16))) becomes 32 random hex digits;
+//   - json_each(?), a bound JSON array as rows with its elements in the column value, becomes
+//     json_array_elements_text (elements as text), and json_each(?, '$'), the same to SQLite,
+//     json_array_elements (elements as JSON, for the ->> operator both have).
 //
 // Anything else that differs is written out at the call site for each backend. This is
 // not a parser: keep it to rules that are true token by token.
@@ -126,6 +129,19 @@ func Translate(q string) string {
 			case "LOWER":
 				if rest, ok := skipWords(q[j:], "(", "hex", "(", "randomblob", "(", "16", ")", ")", ")"); ok {
 					b.WriteString("replace(gen_random_uuid()::text,'-','')")
+					i = len(q) - len(rest)
+					continue
+				}
+			case "JSON_EACH":
+				if rest, ok := skipWords(q[j:], "(", "?", ")"); ok {
+					n++
+					b.WriteString("json_array_elements_text(CAST($" + strconv.Itoa(n) + " AS json))")
+					i = len(q) - len(rest)
+					continue
+				}
+				if rest, ok := skipWords(q[j:], "(", "?", ",", "'$'", ")"); ok {
+					n++
+					b.WriteString("json_array_elements(CAST($" + strconv.Itoa(n) + " AS json))")
 					i = len(q) - len(rest)
 					continue
 				}

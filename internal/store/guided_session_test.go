@@ -137,14 +137,63 @@ func TestGuidedSessionSlidesToCapAndResumes(t *testing.T) {
 	if _, err := s.ResumeGuided(ctx, "someone-else"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("resume for another user: %v", err)
 	}
-	// Once a factor is proved the password no longer resumes setup.
+	// Once a factor is proved the password buys only the right to prove that factor.
 	exec(`INSERT INTO webauthn_credentials(id,user_id,credential_id,public_key_spki,sign_count,name,created_at,signed_in_at) VALUES('fixture-factor',?,'fixture-credential','fixture-key',0,'fixture',?,?)`, user, time.Now(), time.Now())
+	exec(`INSERT INTO webauthn_credentials(id,user_id,credential_id,public_key_spki,sign_count,name,created_at) VALUES('fixture-other',?,'fixture-other-credential','fixture-other-key',0,'fixture',?)`, user, time.Now())
 	exec(`UPDATE users SET guided_factor_id='fixture-factor',guided_factor_bit=4 WHERE id=?`, user)
-	if ok, err := s.GuidedResumable(ctx, user); err != nil || ok {
-		t.Fatalf("resumable after a factor: %v %v", ok, err)
+	agrees(true)
+	confirm, err := s.ResumeGuided(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.GuidedConfirmState(ctx, confirm)
+	if err != nil || st == nil || st.Confirm != "passkey" || st.FactorID != "fixture-factor" {
+		t.Fatalf("confirm state: %+v %v", st, err)
+	}
+	if live(confirm) || !live(fresh) {
+		t.Fatal("the password alone reached setup, or ended the running one")
+	}
+	if st, err := s.GuidedConfirmState(ctx, fresh); st != nil || err != nil {
+		t.Fatalf("a setup credential reads as a confirming one: %+v %v", st, err)
+	}
+	if err := s.ExtendGuidedSession(ctx, confirm); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("extend: %v", err)
+	}
+	none := func(*sql.Tx, time.Time, OrgID, string) error { return nil }
+	if _, _, err := s.ApplyGuidedSetupStep(ctx, confirm, none); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a step on a confirming credential: %v", err)
+	}
+	prove := func(id string) func(*sql.Tx, time.Time, OrgID, string) error {
+		return func(tx *sql.Tx, now time.Time, org OrgID, user string) error {
+			return GuidedPasskeyProvedTx(tx, now, org, user, id, 1, false)
+		}
+	}
+	if _, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-other")); !errors.Is(err, ErrGuidedOrder) {
+		t.Fatalf("another passkey than the factor: %v", err)
+	}
+	if _, err := s.ConfirmGuidedFactor(ctx, fresh, prove("fixture-factor")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("confirm with a setup credential: %v", err)
+	}
+	age(30*time.Minute, 5*time.Minute)
+	resumed, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-factor"))
+	if err != nil || !live(resumed) || live(fresh) || !expiresIn(resumed, 9*time.Minute, GuidedSessionTTL) {
+		t.Fatalf("confirm: %v", err)
+	}
+	if _, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-factor")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a spent confirming credential: %v", err)
+	}
+
+	// Neither works past the onboarding deadline, and a new password sign-in doesn't move it.
+	if confirm, err = s.ResumeGuided(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	exec(dialect(s, `DROP TRIGGER orgs_guided_write_once`))
+	exec(`UPDATE orgs SET onboarding_deadline=? WHERE id=?`, time.Now().Add(-time.Second).Unix(), org.ID)
+	if _, err := s.ConfirmGuidedFactor(ctx, confirm, prove("fixture-factor")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("confirm after the deadline: %v", err)
+	}
+	if _, err := s.ResumeGuided(ctx, user); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("resume after the deadline: %v", err)
 	}
 	agrees(false)
-	if _, err := s.ResumeGuided(ctx, user); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("resume after a factor: %v", err)
-	}
 }

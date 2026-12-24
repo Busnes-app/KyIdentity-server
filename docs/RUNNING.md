@@ -37,6 +37,7 @@ TRUSTED_PROXY_CIDRS=<proxy-ip>/32
 
 # Name of the first administrator (it sets its password through a one-time link; there is
 # no BOOTSTRAP_ADMIN_PASS: KyIdentity never receives a password)
+# On a hosted server (KYIDENTITY_TENANCY=multi) it must start with adm_
 BOOTSTRAP_ADMIN_USER=admin
 
 # Optional: native-push relays for KyAuth on Android (FCM) and iOS (APNs). Unset uses
@@ -185,8 +186,8 @@ On SIGTERM a replica (`KYIDENTITY_REPLICATED=true`):
 2. keeps serving for 5 s, five one-second probes, so the load balancer takes it out;
 3. closes its listener and lets requests in flight finish, for up to 5 s;
 4. cancels any backup or drill still running;
-5. waits up to 10 s for those and the sync worker to record their outcome and give back
-   their leases.
+5. waits up to 10 s for those, the sync worker and any sign-out it is just telling an app,
+   to record their outcome and give back their leases.
 
 That is 20 s at most. **Give replicas a 30 s grace period** (Compose
 `stop_grace_period: 30s`; Kubernetes' default `terminationGracePeriodSeconds` is 30). A
@@ -268,7 +269,7 @@ order), `KYIDENTITY_FORWARDED_HEADER`, `KYIDENTITY_PLATFORM_EVENTS_URL`,
 
 Per host, free to differ: port and listen host, data directory and SQLite path, the
 database URL (host lists may differ), key file paths, `TRUSTED_PROXY_CIDRS` and
-`KYIDENTITY_FORWARDED_HEADER` (single-tenant only), `KYIDENTITY_PLATFORM_LISTEN`, `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID` and `KYIDENTITY_DOMAIN_RESOLVER` (multi-tenant only), `KYIDENTITY_BACKUP_DIR`/`_KEEP`, `BOOTSTRAP_ADMIN_*` and
+`KYIDENTITY_FORWARDED_HEADER` (single-tenant only), `KYIDENTITY_PLATFORM_LISTEN`, `KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID`, `KYIDENTITY_DOMAIN_RESOLVER` and `KYIDENTITY_ERASE_EARLIER_DELETIONS` (multi-tenant only; one replica that has it on erases for all), `KYIDENTITY_BACKUP_DIR`/`_KEEP`, `BOOTSTRAP_ADMIN_*` and
 `KYIDENTITY_RECOVERY_KEY_ID`, so the rolling recovery-key replacement under Keys still works.
 
 Each value is an HMAC under a subkey of the encryption key, so someone who can read the
@@ -492,8 +493,14 @@ roll back, restore the backup taken before the upgrade.
 
 **The release that numbers directory updates by time is an exception: do not roll it out.**
 Stop every old server before the first new one starts, and for a rollback stop every new one
-before the first old one starts. If both ever ran at once, or after a rollback, follow
+before the first old one starts. An old server beside a new one also gives up logouts to a busy
+app after five attempts; the new one tries them again. If both ever ran at once, or after a rollback, follow
 [Keeping directory updates in order](RUNBOOKS.md#keeping-directory-updates-in-order).
+
+**On a hosted server the release that introduces `adm_` staff names is another one.** Stop
+every old server before the first new one starts, and the same for a rollback. Until then an
+old server can still give administrator rights to an account with any name, and still runs the
+stored backup schedule.
 
 `apply-setup`, `disable-user`, `resync-system`, `backup-drill`, `export-capsule`,
 `deposit` and `restore` act on the Postgres database when the variable is set.
@@ -564,9 +571,14 @@ server-side lock wait alone. Background workers report as `alerts` and `logout_d
 under `shared_and_user`: the barrier and one key of their own. A `global` count that
 rises steadily under `other` is a writer that still drains every sign-in. No label contains an org, user, SQL string or credential.
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
+`kyidentity_name_answers_total` counts the answers of sign-in, recovery and link requests,
+which take at least 250 ms each, and `kyidentity_name_answers_late_total` those that took
+longer. A late share that stays above about 1% means the database is slow or the replica overloaded.
 It also reports `kyidentity_directory_refused_removals`, the number of removals a
 connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); alert on any
-value above zero.
+value above zero. `kyidentity_alert_recipients` is the number of accounts that get
+[alert mail](AUDIT-AND-ALERTS.md) right now; alert on zero, because then nobody is mailed
+about anything, a held connector included.
 
 ### Backups on Postgres
 
@@ -654,7 +666,8 @@ With the flag set the server also:
   the database refuses the request;
 - creates no administrator on its own: a link written inside one pod is one nobody finds,
   and a link in the log is a credential. Run `kyidentity bootstrap-admin` once with the
-  replica's configuration and open the link it prints.
+  replica's configuration and open the link it prints. On a hosted server name it with
+  `-username adm_<name>`.
 
 These hold with or without the flag, because they cost a single instance nothing:
 
@@ -835,7 +848,9 @@ docker compose exec kyidentity-server /usr/local/bin/kyidentity bootstrap-admin 
 `admin.user_created` in the audit log in the same transaction. `-email` defaults to
 `<username>@local.kysecurity`. If the name already belongs to an active administrator it
 changes nothing; if it belongs to anyone else (an ordinary or disabled account) it fails
-rather than promote or re-enable them. Change existing passwords from the admin UI, so the
+rather than promote or re-enable them. On a hosted server (`KYIDENTITY_TENANCY=multi`) the
+name must start with `adm_`, and a new server does not start with another
+`BOOTSTRAP_ADMIN_USER`; a server that has its staff organisation already is not affected. Change existing passwords from the admin UI, so the
 action is audited. To retire a bootstrap administrator once another exists, use
 `kyidentity disable-user --username admin --require-active-admin <other admin>`
 ([docs/INSTALLER-SETUP.md](INSTALLER-SETUP.md#retiring-the-bootstrap-administrator)).

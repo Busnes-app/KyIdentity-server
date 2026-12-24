@@ -15,6 +15,9 @@ not a normal sign-in. The OPAQUE client is not built yet, so the page shows the 
 step as a placeholder. A verified recovery contact, a working passkey or KyAuth factor,
 and Emergency Kit setup are still required before activation. Leave billing admission
 closed. Passkey-first reservations use their existing routes and activation clock.
+Until the setup deadline the holder can come back by signing in: without a second factor that
+continues the setup, with one the same passkey or phone must confirm first. Coming back never
+moves the deadline; after it the holder signs up again.
 
 The platform org read identifies this lane with `hosted_signup_mode: "guided"`.
 When a setup commits all requirements, the same write activates the holder, records
@@ -97,7 +100,7 @@ account again.
 somebody else's by now. So it counts as unverified, links mailed to it before stop working, and
 no link, alert or notice goes there, also when only the upstream's change was refused, for
 whatever reason and whether or not the person uses Mail. Alerts and notices wait and are sent within about an hour after the email is
-settled. It can't be chosen as a new alert recipient either. The person can still sign in. It is settled when the upstream names the kept
+settled; a notice waits 30 days at most. It can't be chosen as a new alert recipient either. The person can still sign in. It is settled when the upstream names the kept
 address again, or when an administrator ticks the box under the email in *Edit user* and saves
 it, or the right one.
 That decision lasts while the upstream goes on sending the same other email.
@@ -156,6 +159,16 @@ the account exists or mail is configured, is limited per address and per account
 mails a 30-minute reset link when it can. Redeeming a reset link signs the account out
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
+Hosted, an MFA reset is refused (`409 only_passkey`) for an account that has no password:
+its passkey is all it signs in with. That person recovers the account with the same link.
+
+On a hosted server the same link opens a form for the sign-in address and the recovery
+contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
+five-minute code by text or call; a passkey works too. Either leads to a new password within
+ten minutes, and the next sign-in uses the factor already set up. An invited member enters the
+verified email address they sign in with as the contact and gets the 30-minute reset link.
+The answer is always the same and is written before any lookup. At most three messages a day
+go to one contact, one a minute.
 
 **Signing out everywhere.** Settings → "Sign out other sessions" signs out every other browser
 and closes the sessions your apps opened from any earlier sign-in, also when that browser
@@ -350,6 +363,48 @@ neither be scheduled to end nor ended by the follow-up: the schedule is refused 
 `cannot_remove_last_admin`, and an end date that would remove the last administrator is
 cleared and audited as `account.end_refused`. Over the API, omitting `endsAt` keeps the
 current schedule; an empty string clears it.
+
+## Deleting an account
+
+**Users → Delete** ends the account's access at once and erases the account 30 days later. The
+question before it names the day and what each app does then.
+
+| | At the deletion | For 30 days | At the end, or with *Erase now* |
+|---|---|---|---|
+| Sign-ins, tokens, links | end | none | none |
+| Account, keys, two-step methods, roles, groups | stay | stay | gone |
+| Username, email, mailbox address | taken | taken | free; a hosted mailbox address stays retired |
+| Suite apps are told | access ended | nothing | hosted: erase this person's data; self-hosted: the account is deleted |
+| Generic SCIM, Active Directory | disabled | nothing | stays disabled |
+| Seat (hosted) | free | free | free |
+
+- **Users → status *Deleted*** lists the accounts with their day. *Restore* gives an account
+  back as it was, if the organisation has a free seat. The person signs in anew everywhere;
+  data that was only on their phone, app tokens and connected computers don't come back. Neither do
+  KyDrive's public and guest links, which KyDrive ends for good with any loss of access; the person
+  gives out new ones. Files, folders shared with colleagues, calendars, their shares, mail, notes
+  and chats are as they were.
+- ***Erase now*** ends the wait: use it when somebody else needs the name. It asks for the
+  username and can't be undone. Both actions need a step-up. On the hosted platform only the
+  account holder erases a member early; staff can restore one.
+- Nobody signs in to a waiting account, resets it, or reads its keys, and nothing about it can be
+  changed. It counts as no administrator. An upstream directory can't bring it back either.
+- **What only that person manages stays without a manager until then,** for example a notebook they
+  alone own. The apps settle that at the end.
+- An account that was never activated is erased at once.
+- Nothing is erased while an organisation is suspended or waits for its own deletion, and
+  7 days are left at least when it comes back, or after this server is restored from a backup.
+- The log keeps what administrators did, by ID. `account.erased` names who deleted the account.
+- The clock is the database's. When it jumps by more than a day, or the server was off that long,
+  erasures wait another day.
+
+**What a self-hosted erasure removes in the apps.** They know no erasure yet and are told
+`user.deleted`: KyDrive deletes the person's files, KyCalendar their personal calendars. KyPost,
+KyNotes and KyMessages close the account for good and keep its data. People deleted before schema
+version 70 were announced that way at the time; nothing more is sent about them. On the hosted
+platform the apps kept their data. It stays until the operator starts the server with
+`KYIDENTITY_ERASE_EARLIER_DELETIONS=true` (default `false`), and at least 30 days after the
+update. That can't be undone. While it is off, the log says at each start how many people wait.
 
 ## Access requests and approvals
 
