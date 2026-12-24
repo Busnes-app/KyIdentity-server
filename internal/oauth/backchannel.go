@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/netguard"
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 	"github.com/google/uuid"
 )
 
@@ -61,7 +62,9 @@ func (e *Engine) DeliverPendingLogout(ctx context.Context) (bool, error) {
 	if err != nil || d == nil {
 		return false, err
 	}
-	attemptErr := e.postLogout(ctx, d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason)
+	// Stopping the server doesn't cancel a request it has begun: the app would get the logout
+	// twice, and the outcome would say that the app didn't answer.
+	attemptErr := e.postLogout(context.WithoutCancel(ctx), d.BackchannelLogoutURI, d.ClientID, d.UserID, d.SID, d.OrgID, d.Reason)
 	if err := e.store.Platform().FinishLogoutDelivery(d, attemptErr); err != nil {
 		return true, err
 	}
@@ -86,14 +89,20 @@ func (e *Engine) postLogout(ctx context.Context, target, clientID, subject, sid,
 	req.Header.Set("Cache-Control", "no-store")
 	resp, err := netguard.Client(10 * time.Second).Do(req)
 	if err != nil {
-		return fmt.Errorf("delivery failed: %w", err)
+		return &store.LogoutBusy{Err: fmt.Errorf("delivery failed: %w", err)}
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	return errors.New("receiver answered " + resp.Status)
+	refused := errors.New("receiver answered " + resp.Status)
+	// Every 5xx: an app whose database is down often answers 500, and a proxy that can't reach
+	// the app 502, 504 or a number of its own.
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return &store.LogoutBusy{Err: refused, RetryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After"))}
+	}
+	return refused
 }
 
 // logoutWorkers bounds concurrent deliveries. Claims are exclusive per client, so a
@@ -102,7 +111,8 @@ const logoutWorkers = 4
 
 var logoutPollInterval = 3 * time.Second
 
-// StartLogoutWorker delivers queued logouts until ctx ends.
+// StartLogoutWorker delivers queued logouts until ctx ends. It returns once the requests begun by
+// then have their outcome.
 func (e *Engine) StartLogoutWorker(ctx context.Context) {
 	var wg sync.WaitGroup
 	for i := 0; i < logoutWorkers; i++ {
@@ -123,12 +133,12 @@ func (e *Engine) deliverLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for {
+			for ctx.Err() == nil {
 				did, err := e.DeliverPendingLogout(ctx)
 				if err != nil {
 					log.Printf("back-channel logout: %v", err)
 				}
-				if !did || ctx.Err() != nil {
+				if !did {
 					break
 				}
 			}
