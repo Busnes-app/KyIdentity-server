@@ -1,10 +1,13 @@
 package sync
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
@@ -37,7 +40,14 @@ func TestUnansweredUpdateReachesAnAppThatAppliesByVersion(t *testing.T) {
 		t.Fatalf("attempts %+v %v", held, err)
 	}
 	elapse(t, s)
+	var logs bytes.Buffer
+	before := log.Writer()
+	log.SetOutput(&logs)
 	dispatch(t, e) // released, and pauses
+	log.SetOutput(before)
+	if line := `"event":"unanswered_updates_released","count":1,"audited":0`; strings.Count(logs.String(), line) != 1 {
+		t.Fatalf("the release is not logged once: %s", logs.String())
+	}
 	elapse(t, s)
 	dispatch(t, e)
 	want := []hit{{"user.created", true}, {"user.mfa_reset", true}, {"user.mfa_reset", true}}
