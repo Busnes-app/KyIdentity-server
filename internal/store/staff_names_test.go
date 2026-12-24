@@ -385,6 +385,11 @@ func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
 	}
 	ok("its deletion", f.o.DeleteUserWithSyncEvents(typo, nil))
 	ok("its name again", create("adm_typo"))
+	before := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`)
+	plain := &User{ID: uuid.NewString(), Username: "erin", Email: "erin@outside.example", DisplayName: "Erin", Role: "user", Status: "active"}
+	ok("an ordinary staff account", f.o.CreateUser(plain))
+	ok("its deletion", f.o.DeleteUserWithSyncEvents(plain.ID, nil))
+	entries(before)
 	age := func(d time.Duration) {
 		t.Helper()
 		if _, err := f.s.db.Exec(`UPDATE retired_mailbox_addresses SET retired_at=?`, time.Now().Add(-d).Unix()); err != nil {
@@ -398,7 +403,7 @@ func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
 	ok("after the end", create("adm_carol"))
 	ok("after the end of the last name", create("adm_last"))
 	// A customer has no staff names, so nothing is kept for one.
-	before := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`)
+	before = rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`)
 	c, _, dora := staffRightsFixture(t, customerKind)
 	if _, err := c.s.db.Exec(`UPDATE users SET username='adm_old' WHERE id=?`, dora.ID); err != nil {
 		t.Fatal(err)
