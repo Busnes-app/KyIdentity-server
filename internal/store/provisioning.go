@@ -185,10 +185,33 @@ func withReason(payload []byte, reason string) ([]byte, error) {
 	return json.Marshal(body)
 }
 
+// accountGoneTx reports whether a signed webhook must hear that the account is gone, whether as
+// an erasure, as it did the first time, and whether such an event waits to be sent already.
+// Accounts are looked up by ID alone, never by access or state: disabled, out of scope and not
+// yet activated people are not gone. Generic SCIM and Active Directory only ever disable, so
+// they keep getting the inactive update.
+func accountGoneTx(tx *sql.Tx, systemID, userID string) (gone, erased, waits bool, err error) {
+	err = tx.QueryRow(`SELECT g.gone, g.gone AND EXISTS(SELECT 1 FROM erased_subjects WHERE subject=?),
+ g.gone AND EXISTS(SELECT 1 FROM account_sync_events e WHERE e.system_id=? AND e.user_id=? AND e.status='pending' AND e.event_type IN ('user.deleted','user.erased')
+  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=e.id))
+ FROM (SELECT NOT EXISTS(SELECT 1 FROM users WHERE id=?) AND EXISTS(SELECT 1 FROM paired_systems WHERE id=? AND system_type NOT IN ('scim','active_directory')) AS gone) g`,
+		userID, systemID, userID, userID, systemID).Scan(&gone, &erased, &waits)
+	return gone, erased, waits, err
+}
+
 // queueDesiredStateTx records the new desired state and the outbox work that delivers it.
 // Unfenced desired-state work for the resource is superseded; a fenced attempt keeps its
 // place and the new event queues behind it.
+// To a signed webhook, somebody without an account any more is deleted, not only inactive,
+// whoever asks: an app gives a username back only at a deletion.
 func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
+	if d.kind == "user" && !d.active && !d.deleted {
+		waits := false
+		var err error
+		if d.deleted, d.erased, waits, err = accountGoneTx(tx, d.systemID, d.resourceID); err != nil || waits {
+			return err
+		}
+	}
 	var provisioned, fenced bool
 	if err := tx.QueryRow(`SELECT COALESCE((SELECT provisioned FROM sync_resource_state WHERE system_id=? AND resource_id=?),FALSE),
  EXISTS(SELECT 1 FROM sync_delivery_attempts WHERE system_id=? AND user_id=?)`, d.systemID, d.resourceID, d.systemID, d.resourceID).Scan(&provisioned, &fenced); err != nil {
@@ -846,8 +869,8 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 	}
 	// Replay every removal too, or a target restored from an older backup readmits the
 	// account: every out-of-scope account the connector was ever meant to hold, through a
-	// state row or a remote mapping, delivered or not. The replay is an inactive update,
-	// never a deletion, so a repeat supersedes it.
+	// state row or a remote mapping, delivered or not. The replay is an inactive update, or
+	// a deletion for somebody whose account is gone (accountGoneTx).
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision)
  SELECT l.org_id,l.system_id,l.local_id,'user',FALSE,TRUE,0 FROM scim_user_links l WHERE l.system_id=? AND l.kind='user' AND l.remote_id<>''
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=l.system_id AND e.user_id=l.local_id)`, systemID); err != nil {

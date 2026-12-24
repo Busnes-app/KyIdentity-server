@@ -1,0 +1,295 @@
+package store
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+// webhookSystem pairs a suite app and returns its app record.
+func webhookSystem(t *testing.T, s *Store, id, kind string) (app string) {
+	t.Helper()
+	if err := s.CreatePairedSystem(&PairedSystem{ID: id, Name: id, SystemType: kind, CallbackURL: "https://app.example/sync", Status: "active"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, id).Scan(&app); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+func resync(t *testing.T, s *Store, system string) {
+	t.Helper()
+	if err := s.ResyncSystem(system, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func eventTypes(t *testing.T, s *Store, system, user string) (types []string) {
+	t.Helper()
+	for _, q := range pendingFor(t, s, system, user) {
+		if q.Active {
+			types = append(types, "active "+q.Type)
+			continue
+		}
+		types = append(types, q.Type)
+	}
+	return types
+}
+
+// An app gives a username back only at a deletion, so a resync, a retry and the ordinary pass
+// say "deleted" of somebody whose account is gone, once, and of nobody else: an app may delete
+// their files for it. Connectors that only ever disable keep getting the inactive update.
+func TestOnlySomebodyWithoutAnAccountIsSentAsDeleted(t *testing.T) {
+	t.Parallel()
+	for kind, gone := range map[string]string{"suite_webhook": "user.deleted", "kypost": "user.deleted", "scim": "user.updated", "active_directory": "user.updated"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := webhookSystem(t, s, "target", kind)
+			people := map[string]*User{}
+			for _, name := range []string{"kept", "disabled", "ended", "unassigned", "invited", "deleted"} {
+				people[name] = createTestUser(t, s)
+				if err := s.DefaultOrg().SetAppAssignment(app, "users", people[name].ID, true, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliverAll(t, s)
+			people["disabled"].Status = "disabled"
+			if err := s.UpdateUserWithSyncEvents(people["disabled"], true, nil); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, s, `UPDATE users SET ends_at=1 WHERE id=?`, people["ended"].ID)
+			mustExec(t, s, `UPDATE users SET status='disabled',pending=TRUE WHERE id=?`, people["invited"].ID)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", people["unassigned"].ID, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ReconcileProvisioning(); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DefaultOrg().DeleteUserWithSyncEvents(people["deleted"].ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			first := deliverAll(t, s)
+			var before int
+			for _, ev := range first {
+				if ev.UserID == people["deleted"].ID {
+					before = ev.DeliveryRevision
+				}
+			}
+			check := func(when string) {
+				t.Helper()
+				for name, u := range people {
+					want := []string{"user.updated"}
+					switch name {
+					case "kept":
+						want = []string{"active user.updated"}
+					case "deleted":
+						want = []string{gone}
+					}
+					if got := eventTypes(t, s, "target", u.ID); !slices.Equal(got, want) {
+						t.Errorf("%s, %s: %v, want %v", when, name, got, want)
+					}
+				}
+			}
+			resync(t, s, "target")
+			check("a resync")
+			resync(t, s, "target")
+			check("a second resync")
+			for _, u := range people {
+				if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check("a retry")
+			if err := s.ReconcileProvisioning(); err != nil {
+				t.Fatal(err)
+			}
+			check("the ordinary pass")
+			// Newer than the deletion the app applied before, or a restored app would ignore it.
+			for _, ev := range deliverAll(t, s) {
+				if ev.UserID == people["deleted"].ID && ev.DeliveryRevision <= before {
+					t.Errorf("sent again with version %d, the first had %d", ev.DeliveryRevision, before)
+				}
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM sync_resource_state WHERE resource_id=? AND NOT active AND offboarded_at IS NOT NULL`, people["deleted"].ID); n != 1 {
+				t.Error("the deletion is not acknowledged")
+			}
+			// Everybody loses the app with its link; nobody loses their account.
+			mustExec(t, s, `DELETE FROM app_user_assignments WHERE app_id=?`, app)
+			resync(t, s, "target")
+			if got := eventTypes(t, s, "target", people["kept"].ID); !slices.Equal(got, []string{"user.updated"}) {
+				t.Errorf("after the app's link changed: %v", got)
+			}
+		})
+	}
+}
+
+// A deletion that waits already is not doubled, one that the app refused keeps its refusal, and
+// one that is being sent gets one repeat behind it.
+func TestResyncDoesNotDoubleAWaitingDeletion(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"waiting", "refused", "under way"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			s, cleanup := setupTestStore(t)
+			defer cleanup()
+			app := webhookSystem(t, s, "target", "suite_webhook")
+			u := createTestUser(t, s)
+			if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			deliverAll(t, s)
+			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"user.deleted"}
+			switch state {
+			case "refused":
+				refuseOne(t, s, "user.deleted")
+			case "under way":
+				if ok, err := s.BeginSyncDelivery(claimOne(t, s), time.Minute); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				want = append(want, "user.deleted")
+			}
+			for range 3 {
+				resync(t, s, "target")
+			}
+			if got := eventTypes(t, s, "target", u.ID); !slices.Equal(got, want) {
+				t.Fatalf("%v, want %v", got, want)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE refused_at IS NOT NULL`); (n == 1) != (state == "refused") {
+				t.Errorf("%d refusals on record", n)
+			}
+		})
+	}
+}
+
+// Who used Delete everything, or left with a deleted organisation, goes out as erased again,
+// under their own organisation; a member somebody deleted as deleted. While an organisation
+// is only scheduled for deletion, its members are not gone.
+func TestResyncKeepsErasuresAndTheirOrg(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	mustExec(t, s, `INSERT INTO system_settings(key,value,updated_at) VALUES('tenancy_mode','multi',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='multi'`)
+	erasureOrg(t, s, "home", map[string]string{"kid": "active", "left": "active", "off": "disabled"})
+	erasureOrg(t, s, "solo", nil)
+	erasureOrg(t, s, "later", map[string]string{"kid": "active"})
+	post := webhookSystem(t, s, "post", "kypost")
+	webhookSystem(t, s, "scim", "scim")
+	if err := EnableOrgAppForTest(s, OrgID{"later"}, post, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Org(OrgID{"later"}).SetAppAssignment(post, "users", "later-kid", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := deliverAll(t, s); len(got) != 1 || got[0].UserID != "later-kid" {
+		t.Fatal("the member's account", got)
+	}
+	if _, err := erase(t, s, "home", "home-kid", "totp"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := erase(t, s, "solo", "solo-holder", "totp"); err != nil || !out.Deleted {
+		t.Fatal(out, err)
+	}
+	if out, err := erase(t, s, "later", "later-holder", "totp"); err != nil || out.Deleted {
+		t.Fatal(out, err)
+	}
+	if err := s.ReconcileProvisioning(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Org(OrgID{"home"}).DeleteUserWithSyncEvents("home-left", nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, s)
+	for range 2 {
+		resync(t, s, "post")
+		resync(t, s, "scim")
+	}
+	for _, c := range []struct{ system, user, want string }{
+		{"post", "home-kid", "user.erased"}, {"post", "home-left", "user.deleted"},
+		{"post", "solo-holder", "user.erased"}, {"post", "later-kid", "active user.updated"},
+		{"scim", "home-kid", "user.updated"}, {"scim", "home-left", "user.updated"},
+	} {
+		if got := eventTypes(t, s, c.system, c.user); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("%s, %s: %v, want %s", c.system, c.user, got, c.want)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status='pending' AND user_id NOT LIKE org_id || '-%'`); n != 0 {
+		t.Errorf("%d events under another organisation", n)
+	}
+}
+
+// A KyIdentity restored from an older backup doesn't know who was created after it. The apps
+// do, so a resync must not name them: that would delete a living person's files.
+func TestResyncAfterAnOlderBackupNamesNobodyItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	SkipOnPostgres(t, "restores a SQLite copy; the queries are the same")
+	dir := t.TempDir()
+	live, err := NewTest(filepath.Join(dir, "live.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	app := webhookSystem(t, live, "target", "suite_webhook")
+	assigned := func(s *Store) *User {
+		t.Helper()
+		u := createTestUser(t, s)
+		if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	deletedBefore, deletedSince := assigned(live), assigned(live)
+	deliverAll(t, live)
+	if err := live.DefaultOrg().DeleteUserWithSyncEvents(deletedBefore.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverAll(t, live)
+	copied := filepath.Join(dir, "backup.db")
+	if err := live.SnapshotTo(copied); err != nil {
+		t.Fatal(err)
+	}
+	since := assigned(live)
+	if err := live.DefaultOrg().DeleteUserWithSyncEvents(deletedSince.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := deliverAll(t, live); !slices.ContainsFunc(got, func(ev AccountSyncEvent) bool { return ev.UserID == since.ID }) {
+		t.Fatal("the app doesn't know the new person")
+	}
+
+	restored, err := NewTest(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if _, err := restored.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.ResumeProvisioning("target", nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		resync(t, restored, "target")
+		if err := restored.ReconcileProvisioning(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		u    *User
+		want []string
+	}{
+		{"created after the backup", since, nil},
+		{"deleted after the backup", deletedSince, []string{"active user.updated"}},
+		{"deleted before the backup", deletedBefore, []string{"user.deleted"}},
+	} {
+		if got := eventTypes(t, restored, "target", c.u.ID); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

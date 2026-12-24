@@ -26,7 +26,16 @@ import {
   Users,
   PlugZap,
 } from 'lucide-react';
-import { names } from '../brand';
+import { names, profile } from '../brand';
+
+// A signed webhook hears again of people deleted here; the other types only ever disable.
+const deletesPeople = (s: PairedSystem) => s.systemType !== 'scim' && s.systemType !== 'active_directory';
+// Self-hosted apps delete what belongs to the person; hosted ones keep it until it is erased.
+const resyncDeletes = profile === 'ky'
+  ? `People deleted here are deleted in the app again, with their files in ${names.drive} and their personal calendars.`
+  : 'People deleted here are deleted in the app again.';
+export const resyncQuestion = (s: PairedSystem) =>
+  deletesPeople(s) ? `Resync '${s.name}'? The app gets every account again. ${resyncDeletes}` : null;
 
 const PRESET_METADATA: Record<
   string,
@@ -191,6 +200,8 @@ export const AdminSystems: React.FC = () => {
   };
 
   const handleTriggerResync = async (s: PairedSystem) => {
+    const question = resyncQuestion(s);
+    if (question && !confirm(question)) return;
     try {
       await apiRequest(`/api/admin/systems/${s.id}/resync`, { method: 'POST' });
       alert(`Full account directory resync queued for '${s.name}'`);
@@ -523,7 +534,7 @@ export const SystemRowActions: React.FC<{
         {(s.systemType === 'scim' || s.systemType === 'active_directory') && <button type="button" className="row-action" onClick={onTest}>
           <PlugZap size={15} aria-hidden="true" />Test connection
         </button>}
-        <button type="button" className="row-action" disabled={review} onClick={onResync} title="Re-replicate all accounts via SCIM">
+        <button type="button" className="row-action" disabled={review} onClick={onResync} title={deletesPeople(s) ? resyncDeletes : 'Send every account again'}>
           <Send size={15} aria-hidden="true" />Resync directory
         </button>
         <button type="button" className="row-action danger" onClick={onDelete}>

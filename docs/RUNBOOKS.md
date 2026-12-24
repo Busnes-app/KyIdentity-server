@@ -123,6 +123,17 @@ Access was removed here but the far end still has the account.
 Removing the user here is not enough on its own: the far end is only converged by a
 delivery or a reconciliation.
 
+### Before you resync a suite app
+
+**Resync directory** tells a suite app again of everyone who was removed here. People deleted here
+are deleted in the app again. On a self-hosted install that takes their files in KyDrive and their
+personal calendars, so after restoring an app's backup, copy out what you still need of a deleted
+person before you resync. People who are only disabled, unassigned or not yet activated keep
+everything. Generic SCIM and Active Directory targets only disable, as before.
+
+A new person can't get the username of somebody deleted earlier? Older versions
+of the apps kept it. Update the app, then run **Resync directory** once on its connector.
+
 ## Reconciling after a restore
 
 `kyidentity restore` unpacks a capsule and marks the directory as restored. The next start

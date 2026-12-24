@@ -368,6 +368,7 @@ var orgSQLAllowlist = map[string]string{
 	"prepareSyncDeliveryTx":                         "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"previewEnrollmentTx":                           "platform: enrollment policies are platform-wide (D10)",
 	"provisionedTx":                                 "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"accountGoneTx":                                 "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"queueDesiredStateTx":                           "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"queuedForTx":                                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"queueUserNotificationTx":                       "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

@@ -205,9 +205,15 @@ the rest receive the identifier and `active=false`.
 **Resync** re-sends every in-scope account (and assigned group) and never provisions a
 user outside scope. It also replays every removal: each account the connector ever held
 or was meant to hold (a state row, delivered or not, or a remote ID mapping) that is now
-disabled, unassigned or deleted gets
-an inactive update again, so a target restored from an older backup cannot readmit it.
-Replays deactivate and never delete; repeating a resync queues nothing extra. A deletion or
+disabled, unassigned or deleted is sent as inactive again, so a target restored from an older
+backup cannot readmit it. A signed webhook hears of somebody whose account is gone as
+`user.deleted` (`user.erased` after "Delete everything"), as it did the first time, because an app
+gives a username back only then. **On a self-hosted install KyDrive then removes the account with
+its files, and KyCalendar the personal calendars**, if a restore of the app had brought them back.
+Everybody who still has an account here, also disabled, out of scope or not yet activated, gets an
+inactive update and nothing more; so does everybody on generic SCIM and Active Directory, where
+nothing is ever deleted. Retrying somebody follows the same rule. Repeating a resync queues
+nothing extra. A deletion or
 MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
 a new event with a new version.
 One that is being sent at that moment is left alone, and its repeat waits behind it: the
