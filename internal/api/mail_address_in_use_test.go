@@ -854,7 +854,7 @@ func auditsSaying(t *testing.T, o *store.OrgStore, detail string) (n int) {
 	return n
 }
 
-// Other mail to the person stays away from an unsettled address too.
+// Other mail to the person stays away from an unsettled address too, and is sent later.
 func TestUnsettledEmailGetsNoAccessRequestNotice(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
@@ -876,7 +876,7 @@ func TestUnsettledEmailGetsNoAccessRequestNotice(t *testing.T) {
 			c.Close()
 		}
 	}()
-	h := &AccessRequestHandler{mailSource: func() (*mail.Settings, error) {
+	h := &AccessRequestHandler{store: db, mailSource: func() (*mail.Settings, error) {
 		return &mail.Settings{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "id@example.test", Security: "starttls"}, nil
 	}}
 	notify := func() int32 {
@@ -889,6 +889,22 @@ func TestUnsettledEmailGetsNoAccessRequestNotice(t *testing.T) {
 	execRaw(t, srv, `UPDATE users SET email_unsettled=TRUE`)
 	if n := notify(); n != 1 {
 		t.Fatalf("%d connections to the relay with an unsettled email", n)
+	}
+	wantHeld(t, srv, db, u.Email, "KySignOn access request approved", "Your request for access to Drive was approved.")
+}
+
+// wantHeld settles every email and wants exactly this one notice sent then.
+func wantHeld(t *testing.T, srv *Server, db *store.Store, address, subject, text string) {
+	t.Helper()
+	execRaw(t, srv, `UPDATE users SET email_unsettled=FALSE`)
+	n := 0
+	if err := db.DeliverHeldNotices(t.Context(), time.Now().UTC(), func(to, about, body string) error {
+		if n++; to != address || about != subject || !strings.HasPrefix(body, text) {
+			t.Errorf("%s: %q %q", to, about, body)
+		}
+		return nil
+	}); err != nil || n != 1 {
+		t.Fatalf("%d held notices: %v", n, err)
 	}
 }
 
@@ -903,7 +919,7 @@ func TestUnsettledEmailGetsNoOtherMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked := 0
-	h := &AuthHandler{audit: srv.audit, middleware: srv.middleware, legacy: &legacyUpgrades{mailer: func() (func(to, subject, body string) error, error) {
+	h := &AuthHandler{store: db, audit: srv.audit, middleware: srv.middleware, legacy: &legacyUpgrades{mailer: func() (func(to, subject, body string) error, error) {
 		asked++
 		return nil, nil
 	}}}
@@ -925,6 +941,7 @@ func TestUnsettledEmailGetsNoOtherMail(t *testing.T) {
 	check("settled", 1, http.StatusBadGateway) // no relay listens
 	execRaw(t, srv, `UPDATE users SET email_unsettled=TRUE`)
 	check("unsettled", 0, http.StatusConflict)
+	wantHeld(t, srv, db, admin.Email, "Your sign-in was upgraded", "Your password now signs you in")
 }
 
 // Mail to an account goes to User.MailTo, so that a new sender can't forget the mark. The

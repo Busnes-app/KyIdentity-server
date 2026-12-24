@@ -22,7 +22,7 @@ var (
 		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
 		"authorization_codes": "users", "issued_tokens": "users", "step_up_tokens": "users", "webauthn_credentials": "users",
 		"webauthn_challenges": "users", "step_up_challenges": "users", "app_user_assignments": "users",
-		"app_group_assignments": "directory_groups", "oidc_client_sessions": "sessions", "app_session_links": "users", "mail_users": "users", "account_tokens": "users",
+		"app_group_assignments": "directory_groups", "oidc_client_sessions": "sessions", "app_session_links": "users", "mail_users": "users", "held_notices": "users", "account_tokens": "users",
 		"scim_connector_tokens": "scim_connectors", "app_role_user_assignments": "users",
 		"app_role_group_assignments": "directory_groups", "admin_delegations": "users", "access_requests": "users",
 		"enrollment_deadlines": "users", "alert_queue": "audit_events", "alert_deliveries": "alerts",

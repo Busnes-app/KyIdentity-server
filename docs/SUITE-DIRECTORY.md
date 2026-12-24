@@ -445,8 +445,8 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   Whenever another email was named and the present one stays, for whatever reason the change was
   refused (another account has the email, the account is an administrator's, or something else in
   the same request can't be applied), the account
-  is `emailUnsettled`: `email_verified` turns false, mailed links end, and nothing is mailed until
-  the upstream names the present email again or an administrator confirms one
+  is `emailUnsettled`: `email_verified` turns false, mailed links end, and nothing is mailed
+  (alerts and notices wait) until the upstream names the present email again or an administrator confirms one
   (`409 email_unsettled`, audited `emailSettled`). An upstream that goes on sending the email
   the administrator decided against still gets the `409`, but only another email unsettles the
   account again.

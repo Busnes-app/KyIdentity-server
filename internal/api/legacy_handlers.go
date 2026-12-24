@@ -506,14 +506,20 @@ func (h *AuthHandler) sessionAfterFactor(w http.ResponseWriter, r *http.Request,
 // legacyUpgraded tells the account it upgraded, after the session committed. Best effort.
 func (h *AuthHandler) legacyUpgraded(r *http.Request, user *store.User) {
 	h.audit.Observe("auth.legacy_upgraded", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	to := user.MailTo()
-	if to == "" || h.legacy == nil {
+	if user.Email == "" || h.legacy == nil {
+		return
+	}
+	const subject = "Your sign-in was upgraded"
+	const body = "Your password now signs you in without KyIdentity ever receiving it. Nothing changes in how you sign in.\n\nIf this wasn't you, change your password and tell your administrator."
+	if user.EmailUnsettled {
+		if err := h.store.HoldNotice(user.ID, subject, body, time.Now()); err != nil {
+			log.Printf("legacy upgrade: holding the notice to %s: %v", user.ID, err)
+		}
 		return
 	}
 	if send, err := h.legacy.mailer(); err == nil && send != nil {
 		goDB(r.Context(), func() {
-			if err := send(to, "Your sign-in was upgraded",
-				"Your password now signs you in without KyIdentity ever receiving it. Nothing changes in how you sign in.\n\nIf this wasn't you, change your password and tell your administrator."); err != nil {
+			if err := send(user.MailTo(), subject, body); err != nil {
 				log.Printf("legacy upgrade: notice to %s: %s", user.ID, mail.SafeError(err))
 			}
 		})

@@ -140,14 +140,14 @@ func (s *Store) AlertSettings() (AlertSettings, error) {
 // unended administrator or auditor.
 const alertReaderSQL = `status='active' AND (ends_at IS NULL OR ends_at>unixepoch()) AND (role='admin' OR EXISTS (SELECT 1 FROM admin_delegations d WHERE d.user_id=users.id AND d.kind='auditor'))`
 
-// alertReaderTx returns the address of an alert reader; one whose email is unsettled is mailed
-// nothing, as in User.MailTo.
-func alertReaderTx(tx *sql.Tx, userID string) (email string, ok bool, err error) {
-	err = tx.QueryRow(`SELECT CASE WHEN email_unsettled THEN '' ELSE email END, `+alertReaderSQL+` FROM users WHERE id=?`, userID).Scan(&email, &ok)
+// alertReaderTx returns the address of an alert reader, and whether it is unsettled
+// (User.EmailUnsettled): then it gets no mail for now.
+func alertReaderTx(tx *sql.Tx, userID string) (email string, ok, unsettled bool, err error) {
+	err = tx.QueryRow(`SELECT email, email_unsettled, `+alertReaderSQL+` FROM users WHERE id=?`, userID).Scan(&email, &unsettled, &ok)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", false, false, nil
 	}
-	return email, ok && email != "", err
+	return email, ok && email != "", unsettled, err
 }
 
 func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
@@ -170,9 +170,9 @@ func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
 	a.Recipients = recipients
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
 		for _, id := range a.Recipients {
-			if _, ok, err := alertReaderTx(tx, id); err != nil {
+			if _, ok, unsettled, err := alertReaderTx(tx, id); err != nil {
 				return err
-			} else if !ok {
+			} else if !ok || unsettled {
 				return ErrAlertRecipient
 			}
 		}
@@ -757,8 +757,8 @@ func alertBackoff(attempts int) time.Duration {
 }
 
 // DeliverAlerts sends every due message through send, one attempt each, until ctx
-// ends, and returns how many were attempted. A recipient who can no longer read alerts is skipped, a
-// failed send is retried with growing delay, and a message that keeps failing is
+// ends, and returns how many were attempted. A recipient who can no longer read alerts is skipped, one
+// whose email is unsettled gets the message once it is settled, a failed send is retried with growing delay, and a message that keeps failing is
 // marked failed rather than retried forever. The message names the alert, never the
 // audit details behind it.
 func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, subject, body string) error) (int, error) {
@@ -818,13 +818,17 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		if err != nil {
 			return sent, err
 		}
-		email, ok, err := alertReaderTx(tx, d.userID)
+		email, ok, unsettled, err := alertReaderTx(tx, d.userID)
 		if err != nil {
 			tx.Rollback()
 			return sent, err
 		}
-		if !ok {
-			_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error='recipient may no longer read alerts, or has no settled email', updated_at=? WHERE id=?`, now, d.id)
+		if !ok || unsettled {
+			if ok {
+				_, err = tx.Exec(`UPDATE alert_deliveries SET last_error='held back: the recipient''s email is not settled', next_attempt_at=?, lease_until_ms=0, updated_at=? WHERE id=?`, now.Add(heldMailWait), now, d.id)
+			} else {
+				_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error='recipient may no longer read alerts', updated_at=? WHERE id=?`, now, d.id)
+			}
 			if err == nil {
 				err = tx.Commit()
 			}
