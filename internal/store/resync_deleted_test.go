@@ -131,7 +131,7 @@ func TestOnlySomebodyWithoutAnAccountIsSentAsDeleted(t *testing.T) {
 // one that is being sent gets one repeat behind it.
 func TestResyncDoesNotDoubleAWaitingDeletion(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"waiting", "refused", "under way"} {
+	for _, state := range []string{"waiting", "refused", "under way", "under way, retried"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			s, cleanup := setupTestStore(t)
@@ -149,14 +149,18 @@ func TestResyncDoesNotDoubleAWaitingDeletion(t *testing.T) {
 			switch state {
 			case "refused":
 				refuseOne(t, s, "user.deleted")
-			case "under way":
+			case "under way", "under way, retried":
 				if ok, err := s.BeginSyncDelivery(claimOne(t, s), time.Minute); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 				want = append(want, "user.deleted")
 			}
 			for range 3 {
-				resync(t, s, "target")
+				if state != "under way, retried" {
+					resync(t, s, "target")
+				} else if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := eventTypes(t, s, "target", u.ID); !slices.Equal(got, want) {
 				t.Fatalf("%v, want %v", got, want)

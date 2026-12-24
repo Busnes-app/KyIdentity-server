@@ -73,7 +73,8 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 			if err := s.ResyncSystem("mail", nil); err != nil {
 				t.Fatal(err)
 			}
-			if got := pendingFor(t, s, "mail", lost.ID); len(got) != 1 || got[0] != (queued{"user.updated", 3, false}) {
+			again := map[bool]string{false: "user.updated", true: "user.deleted"}[deleted]
+			if got := pendingFor(t, s, "mail", lost.ID); len(got) != 1 || got[0] != (queued{again, 3, false}) {
 				t.Fatal("resync did not replay the loss", got)
 			}
 			sent := map[string]int{}

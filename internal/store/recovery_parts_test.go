@@ -223,8 +223,12 @@ func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
 				}
 				one, n := first()
 				two, m := second()
-				if one != tc.want || two != tc.want || m <= n {
-					t.Fatalf("%+v (%d), then %+v (%d), want %+v twice", one, n, two, m, tc.want)
+				said1, said2 := tc.want, tc.want
+				if tc.name == "removed" { // the update is a deletion, which needs no reason
+					*map[bool]*said{true: &said2, false: &said1}[evidenceFirst] = said{}
+				}
+				if one != said1 || two != said2 || m <= n {
+					t.Fatalf("%+v (%d), then %+v (%d), want %+v and %+v", one, n, two, m, said1, said2)
 				}
 			})
 		}
