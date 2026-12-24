@@ -279,7 +279,7 @@ var orgSQLAllowlist = map[string]string{
 	"recoveryOpenSQL":                               "platform: a paired system's recovery export (platform route)",
 	"Store.FinishADPassword":                        "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
 	"Store.FinishHR":                                "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
-	"Store.FinishSyncDeliveryAnswer":                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"Store.finishSyncDelivery":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.AlertRecipientCount":                     "platform: the install-wide alert recipients, by the IDs in the alert settings; answers a number only",
 	"Store.CountRefusedRemovals":                    "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"Store.ListRefusedRemovals":                     "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
