@@ -130,8 +130,8 @@ func checkStaffGroupTx(tx *sql.Tx, org, groupID, userID string) error {
 	return checkStaffNamesTx(tx, org, userID)
 }
 
-// staffNameKept is how long nobody else can take a staff name an account was renamed from:
-// people still know it as that person's.
+// staffNameKept is how long nobody else can take a staff name an account was renamed from or
+// deleted with: people still know it as that person's.
 const staffNameKept = 180 * 24 * time.Hour
 
 // staffNameEntry is a staff name's value in retired_mailbox_addresses (retiredHash).
@@ -148,11 +148,7 @@ func (s *Store) moveStaffNameTx(tx *sql.Tx, org, userID, old, next string, now t
 		return err
 	}
 	if IsStaffName(old) {
-		hash, err := s.retiredHash(tx, staffNameEntry(old), true)
-		if err != nil {
-			return err
-		}
-		if err := s.retireHashTx(tx, hash, userID, now); err != nil {
+		if err := s.retireStaffNameTx(tx, old, userID, now); err != nil {
 			return err
 		}
 	}
@@ -170,6 +166,35 @@ func (s *Store) moveStaffNameTx(tx *sql.Tx, org, userID, old, next string, now t
 	}
 	if kept {
 		return ErrUserConflict
+	}
+	return nil
+}
+
+func (s *Store) retireStaffNameTx(tx *sql.Tx, username, userID string, now time.Time) error {
+	hash, err := s.retiredHash(tx, staffNameEntry(username), true)
+	if err != nil {
+		return err
+	}
+	return s.retireHashTx(tx, hash, userID, now)
+}
+
+// retireStaffNamesTx keeps the staff name of userID, or of every account of org when userID is
+// "", before they are deleted. An account that was never activated leaves nothing.
+func (s *Store) retireStaffNamesTx(tx *sql.Tx, org, userID string, now time.Time) error {
+	if staff, err := isStaffOrgTx(tx, org); err != nil || !staff {
+		return err
+	}
+	names, err := scanStrings(tx.Query(`SELECT username FROM users WHERE org_id=? AND (?='' OR id=?) AND NOT pending ORDER BY username`, org, userID, userID))
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if !IsStaffName(name) {
+			continue
+		}
+		if err := s.retireStaffNameTx(tx, name, "", now); err != nil {
+			return err
+		}
 	}
 	return nil
 }

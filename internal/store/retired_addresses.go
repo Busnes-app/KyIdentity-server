@@ -110,7 +110,7 @@ func (s *Store) retireHashTx(tx *sql.Tx, hash, userID string, now time.Time) err
 }
 
 // retireAccountAddressesTx runs before a deletion of userID, or of every account of org
-// when userID is "".
+// when userID is "". It keeps the accounts' staff names too.
 func (s *Store) retireAccountAddressesTx(tx *sql.Tx, org, userID string, now time.Time) error {
 	const accounts = ` FROM users WHERE org_id=? AND (?='' OR id=?)`
 	addresses, err := scanStrings(tx.Query(`SELECT mailbox_address`+accounts+` AND mailbox_address IS NOT NULL AND NOT pending ORDER BY mailbox_address`, org, userID, userID))
@@ -121,6 +121,9 @@ func (s *Store) retireAccountAddressesTx(tx *sql.Tx, org, userID string, now tim
 		if err := s.retireAddressTx(tx, address, "", now); err != nil {
 			return err
 		}
+	}
+	if err := s.retireStaffNamesTx(tx, org, userID, now); err != nil {
+		return err
 	}
 	_, err = tx.Exec(`UPDATE retired_mailbox_addresses SET user_id=NULL WHERE user_id IN (SELECT id`+accounts+`)`, org, userID, userID)
 	return err

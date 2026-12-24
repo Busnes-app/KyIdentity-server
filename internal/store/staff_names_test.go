@@ -370,12 +370,21 @@ func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
 	refused("the other one is kept now", create("adm_caroline"))
 	ok("an ordinary name again", rename(carol.ID, "carola"))
 	refused("kept without a staff name too", create("adm_carol"))
+	ok("another staff name", rename(carol.ID, "adm_last"))
 	if n := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses WHERE length(hash)<>64 OR user_id<>'`+carol.ID+`'`); n != 0 {
 		t.Fatalf("%d entries hold something else", n)
 	}
 	// The account's deletion doesn't free the name.
 	ok("delete", f.o.DeleteUserWithSyncEvents(carol.ID, nil))
 	refused("after the deletion", create("adm_carol"))
+	refused("the name it was deleted with", create("adm_last"))
+	ok("an account nobody activated", create("adm_typo"))
+	var typo string
+	if err := f.s.db.QueryRow(`SELECT id FROM users WHERE username='adm_typo'`).Scan(&typo); err != nil {
+		t.Fatal(err)
+	}
+	ok("its deletion", f.o.DeleteUserWithSyncEvents(typo, nil))
+	ok("its name again", create("adm_typo"))
 	age := func(d time.Duration) {
 		t.Helper()
 		if _, err := f.s.db.Exec(`UPDATE retired_mailbox_addresses SET retired_at=?`, time.Now().Add(-d).Unix()); err != nil {
@@ -384,8 +393,10 @@ func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
 	}
 	age(staffNameKept - time.Hour)
 	refused("an hour before the end", create("adm_carol"))
+	refused("an hour before the end of the last name", create("adm_last"))
 	age(staffNameKept + time.Hour)
 	ok("after the end", create("adm_carol"))
+	ok("after the end of the last name", create("adm_last"))
 	// A customer has no staff names, so nothing is kept for one.
 	before := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`)
 	c, _, dora := staffRightsFixture(t, customerKind)
