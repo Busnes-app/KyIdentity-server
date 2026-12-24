@@ -385,6 +385,7 @@ var orgSQLAllowlist = map[string]string{
 	"undeliveredStatelessTx":                        "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"resetPayloadTx":                                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"renewEventTx":                                  "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"overtakenTx":                                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"renewOvertakenTx":                              "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"renewStatelessEventsTx":                        "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"resetRefusalsTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

@@ -170,7 +170,11 @@ release when it is `false`, or when somebody is named who isn't in the set of th
 updates of the resync have higher numbers than evidence signed before their first attempt, so
 they don't make the evidence invalid.
 
-An MFA reset that KyPost applied without its answer arriving can take effect a second time in
+That holds for everybody in the evidence, whatever the update says. Somebody deleted here is sent
+as `user.deleted` (or `user.erased`) once more, also when an earlier deletion was still waiting or
+on its way while the evidence was signed.
+
+An MFA reset that KyPost applied while its answer was still open can take effect a second time in
 such a run: the evidence reserves a newer number for the person, so the reset is sent again as
 a new event. The person's sessions in KyPost then end once more; nothing else changes.
 

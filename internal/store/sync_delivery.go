@@ -231,11 +231,15 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 
 // settleRepeatsTx keeps a deletion, erasure or MFA reset from being applied twice, or not at
 // all, when another waits behind its attempt. Delivered, the repeat that ResyncSystem queued
-// is dropped: a second reset would remove factors set up since. Refused, it gives way to the
-// next of its kind, which takes the refusal over until it is delivered.
+// is dropped: a second reset would remove factors set up since. It stays if a higher version was
+// given out meanwhile, as the app may then have dropped the first one for old. Refused, it
+// gives way to the next of its kind, which takes the refusal over until it is delivered.
 func settleRepeatsTx(tx *sql.Tx, eventID, status string) error {
 	switch status {
 	case "delivered":
+		if overtaken, err := overtakenTx(tx, eventID); err != nil || overtaken {
+			return err
+		}
 		return dropRepeatTx(tx, eventID)
 	case "failed":
 		var next string

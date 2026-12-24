@@ -735,6 +735,14 @@ func resetPayloadTx(tx *sql.Tx, systemID, userID, old string) (string, error) {
 	return string(payload), err
 }
 
+// overtakenTx says whether a deletion, erasure or MFA reset has a lower version than the last one
+// numbered for its person, by a later update or by recovery evidence.
+func overtakenTx(tx *sql.Tx, eventID string) (overtaken bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events JOIN sync_resource_state st ON st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id
+ WHERE account_sync_events.id=? AND st.delivery_revision>account_sync_events.delivery_revision AND `+statelessEventSQL+`)`, eventID).Scan(&overtaken)
+	return overtaken, err
+}
+
 // renewOvertakenTx renews a claimed deletion, erasure or MFA reset if a higher version than its
 // own was given out for the person since: an update that passed it once it was refused, or the
 // number that ExportRecoveryPart reserves. A create or update needs none of this: whatever has a
@@ -743,9 +751,7 @@ func renewOvertakenTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	if ev.DeliveryRevision == 0 {
 		return nil
 	}
-	var overtaken bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events JOIN sync_resource_state st ON st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id
- WHERE account_sync_events.id=? AND st.delivery_revision>account_sync_events.delivery_revision AND `+statelessEventSQL+`)`, ev.ID).Scan(&overtaken); err != nil || !overtaken {
+	if overtaken, err := overtakenTx(tx, ev.ID); err != nil || !overtaken {
 		return err
 	}
 	id, err := renewEventTx(tx, ev.ID)

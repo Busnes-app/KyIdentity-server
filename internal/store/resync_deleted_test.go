@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -294,6 +295,92 @@ func TestResyncAfterAnOlderBackupNamesNobodyItDoesNotKnow(t *testing.T) {
 	} {
 		if got := eventTypes(t, restored, "target", c.u.ID); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// After a restore KyPost takes nothing at or below the number in the signed evidence, whatever
+// it says. So what a resync sends of somebody deleted has to be above it: also when it goes out
+// much later, when the clock went back, and when an earlier deletion was waiting or on its way.
+func TestResyncOfADeletionGoesAboveTheEvidence(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"user.deleted", "user.erased"} {
+		for _, before := range []string{"delivered", "never sent", "to be sent again", "refused", "under way, then taken", "under way, then unanswered"} {
+			for _, clockBack := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, clock back %v", eventType, before, clockBack), func(t *testing.T) {
+					t.Parallel()
+					s, cleanup := setupTestStore(t)
+					defer cleanup()
+					mustExec(t, s, `INSERT INTO system_settings(key,value,updated_at) VALUES('tenancy_mode','multi',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='multi'`)
+					erasureOrg(t, s, "home", map[string]string{"kid": "active"})
+					app := webhookSystem(t, s, "target", "kypost")
+					if err := EnableOrgAppForTest(s, OrgID{"home"}, app, "{}"); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.Org(OrgID{"home"}).SetAppAssignment(app, "users", "home-kid", true, nil); err != nil {
+						t.Fatal(err)
+					}
+					deliverAll(t, s)
+					if clockBack {
+						mustExec(t, s, `UPDATE sync_resource_state SET delivery_revision=?`, time.Now().Add(time.Hour).UnixMilli())
+					}
+					if eventType == "user.erased" {
+						if _, err := erase(t, s, "home", "home-kid", "totp"); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := s.Org(OrgID{"home"}).DeleteUserWithSyncEvents("home-kid", nil); err != nil {
+						t.Fatal(err)
+					}
+					var first AccountSyncEvent
+					switch before {
+					case "delivered":
+						if got := deliverAll(t, s); len(got) != 1 || got[0].EventType != eventType {
+							t.Fatal(got)
+						}
+					case "refused":
+						refuseOne(t, s, eventType)
+					case "to be sent again":
+						first = claimOne(t, s)
+						if ok, err := s.BeginSyncDelivery(first, time.Minute); err != nil || !ok {
+							t.Fatal(ok, err)
+						}
+						next := time.Now().UTC().Add(time.Hour)
+						if err := s.FinishSyncDeliveryAnswer(first, "pending", "HTTP 503", 1, &next, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+							t.Fatal(err)
+						}
+					case "under way, then taken", "under way, then unanswered":
+						first = claimOne(t, s)
+						if ok, err := s.BeginSyncDelivery(first, time.Minute); err != nil || !ok {
+							t.Fatal(ok, err)
+						}
+					}
+					evidenceNumber(t, s, app, &User{ID: "home-kid"})
+					number := evidenceNumber(t, s, app, &User{ID: "home-kid"})
+					resync(t, s, "target")
+					switch before {
+					case "under way, then taken": // the app only says it is past that number
+						if err := s.FinishSyncDelivery(first, "delivered", "", 1, nil); err != nil {
+							t.Fatal(err)
+						}
+					case "under way, then unanswered":
+						if err := s.MarkSyncDeliveryUncertain(first); err != nil {
+							t.Fatal(err)
+						}
+					}
+					sent := 0
+					for range 4 {
+						allDue(t, s)
+						for _, ev := range deliverAll(t, s) {
+							if sent++; ev.UserID != "home-kid" || ev.EventType != eventType || int64(ev.DeliveryRevision) <= number {
+								t.Errorf("sent %s %d after evidence %d", ev.EventType, ev.DeliveryRevision, number)
+							}
+						}
+					}
+					if sent != 1 {
+						t.Errorf("sent %d times, want once", sent)
+					}
+				})
+			}
 		}
 	}
 }
