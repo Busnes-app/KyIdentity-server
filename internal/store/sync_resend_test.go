@@ -132,6 +132,10 @@ func TestUnansweredUpdateIsSentAgain(t *testing.T) {
 	rename(t, s, u, "New Name")
 	first := unanswered(t, s)
 	claimNone(t, s) // its write may still be under way
+	var id, state string
+	if err := s.db.QueryRow(recoveryOpenSQL, time.Now().UTC(), "target", "target").Scan(&id, &state); err != nil || id != u.ID || state != "unknown" {
+		t.Fatalf("the recovery page shows %q as %q %v, want unknown", id, state, err)
+	}
 	for attempt := 1; ; attempt++ {
 		if b, err := s.SyncBacklog("target"); err != nil || b.Failed != 0 || b.Pending != 1 {
 			t.Fatalf("attempt %d: backlog %+v %v", attempt, b, err)
