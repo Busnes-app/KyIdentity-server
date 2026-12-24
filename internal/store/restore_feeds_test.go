@@ -34,7 +34,7 @@ func TestRestoreRenumbersSuiteFeeds(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if err := tombstoneTx(tx, org, subject, time.Now().UTC()); err != nil {
+		if err := s.tombstoneTx(tx, org, []string{subject}, time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {
