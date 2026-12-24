@@ -145,6 +145,7 @@ func TestDeliveredLogoutsArePrunedBesideOtherWriters(t *testing.T) {
 	f := newReasonFixture(t)
 	old := time.Now().UTC().Add(-8 * 24 * time.Hour)
 	manyLogouts(f, sweepBatchLimit+5, "delivered", old)
+	tenancyExec(t, f.s, `UPDATE logout_deliveries SET reason='`+LogoutAccessRevoked+`'`) // the others stay longer
 	tx, err := f.s.beginSignInWrite(f.member.ID)
 	f.ok(err)
 	defer tx.Rollback()
