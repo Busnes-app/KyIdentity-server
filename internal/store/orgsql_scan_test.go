@@ -433,7 +433,6 @@ var preOrgCallers = map[string]string{
 	"internal/api/suite_handlers.go:SuiteHandler.Groups":                         "single-tenant: the install's one org; multi-tenant binds the org_id org instead",
 	"internal/mfa/mfa.go:Engine.dispatchPushChallenge":                           "the user a push challenge names (display only)",
 	"internal/oauth/oauth.go:Engine.ExchangeAuthorizationCode":                   "the user an authorization code names",
-	"internal/oauth/oauth.go:Engine.ExchangeRefreshToken":                        "the user a refresh family names",
 	"internal/oauth/oauth.go:Engine.GetUserinfo":                                 "a verified access token's sub",
 	"internal/oauth/device_grant.go:Engine.PollDeviceCode":                       "the user an approved device code names",
 	"internal/oauth/device_assertion.go:Engine.ExchangeDeviceAssertion":          "a device sign-on assertion's subject, after its JTI is spent",
