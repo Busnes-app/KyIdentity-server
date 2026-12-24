@@ -234,6 +234,7 @@ func (s *Server) routes() *http.ServeMux {
 	onboardH.pow = s.pow
 	s.onboarding = onboardH
 	requestH := NewAccessRequestHandler(s.store, s.audit, s.middleware, s.mailSource)
+	requestH.hosted = s.hosted
 	alertH := NewAlertHandler(s.store, s.audit, s.middleware)
 	attestationH := NewAttestationHandler(s.store, s.audit, s.middleware)
 	sessionSettingsH := &SessionSettingsHandler{store: s.store, audit: s.audit, middleware: s.middleware, multiTenant: s.cfg.Tenancy == "multi"}
@@ -242,6 +243,7 @@ func (s *Server) routes() *http.ServeMux {
 	sessH := NewSessionHandler(s.store, s.audit, s.middleware)
 	oauthH := NewOAuthHandler(s.store, s.oauthEngine, s.audit, s.middleware)
 	oauthH.multiTenant = s.cfg.Tenancy == "multi"
+	oauthH.hosted = s.hosted
 	backupH := newBackupHandler(s.cfg, s.store, s.audit, s.middleware, s.work)
 	webauthnH := NewWebAuthnHandler(s.store, s.audit, s.mfaEngine, s.middleware, s.cfg.RPID, s.cfg.Origin)
 
