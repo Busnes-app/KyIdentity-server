@@ -561,7 +561,8 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 
 // evaluateOutages keeps one alert per connector that is failing right now, resolves it
 // when the connector delivers again, and opens a fresh one if it fails later, so an
-// acknowledged outage never hides a new one.
+// acknowledged outage never hides a new one. While it lasts, its text follows the numbers in it,
+// without another mail.
 func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	// A paired system s in outage; it takes SyncAttemptBudget and now.
 	const outageSQL = `status<>'disabled' AND (status='failing'
@@ -592,18 +593,26 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	var live []outage
 	// Failing, or holding work that needs attention: given up, a removal retrying past the
 	// attempt budget, or an attempt held past its recovery time with its outcome unknown.
-	rows, err := tx.Query(`SELECT id, name FROM paired_systems s WHERE `+outageSQL, SyncAttemptBudget, now)
+	// held counts the people and groups whose updates wait until an administrator resumes them.
+	rows, err := tx.Query(`SELECT id, name, (SELECT COUNT(*) FROM sync_delivery_attempts h WHERE h.system_id=s.id AND h.recover_after<=?
+  AND h.event_id NOT IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`) AND NOT `+appliesByVersionSQL("s.id")+`)
+ FROM paired_systems s WHERE `+outageSQL, now, SyncAttemptBudget, now)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var held int
+		if err := rows.Scan(&id, &name, &held); err != nil {
 			rows.Close()
 			return err
 		}
 		name = alertText(name)
-		live = append(live, outage{"provisioning_outage", id, "Provisioning failing: " + name, "Deliveries to " + name + " are failing, retrying or held; accounts there may be out of date. See its Deliveries."})
+		summary := "Deliveries to " + name + " are failing, retrying or held; accounts there may be out of date. See its Deliveries."
+		if held > 0 {
+			summary += fmt.Sprintf(" Held until an administrator resumes them: %d accounts or groups, removals included.", held)
+		}
+		live = append(live, outage{"provisioning_outage", id, "Provisioning failing: " + name, summary})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -651,7 +660,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		case err != nil:
 			return err
 		default:
-			if _, err := tx.Exec(`UPDATE alerts SET last_seen=? WHERE id=?`, now, id); err != nil {
+			if _, err := tx.Exec(`UPDATE alerts SET last_seen=?, summary=? WHERE id=?`, now, o.summary, id); err != nil {
 				return err
 			}
 		}

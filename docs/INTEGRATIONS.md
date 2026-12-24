@@ -138,7 +138,9 @@ login. End every app session, and every device paired from one, at most 32 days 
 sign-in with KyIdentity, so that a logout can still reach it.
 
 **Sign out everywhere.** After "sign out other sessions", an administrator's revoke sessions, or
-a password change or reset, three apps also get a marker: a logout token that names no login. Its
+a password change or reset, and when an account is disabled (by an administrator, a directory
+source or its end date), deleted or erased, three apps also get a marker: a logout token that names
+no login. Its
 `sid` is `<name>.<unix seconds>.<random>`. An ID token's `sid` never contains a dot.
 
 | `sid` starts with | Sent only to | What ends |
@@ -168,8 +170,13 @@ A receiver of a marker:
 
 The time comes from KyIdentity's clock (UTC). There is no allowance for a difference, so keep both
 servers on network time. The marker goes to every account the event is about, also one that never
-opened the app. No other event sends one: not an ordinary sign-out, and not suspending or resuming
-an organisation.
+opened the app. No other event sends one: not an ordinary sign-out, not suspending or resuming
+an organisation, scheduling its deletion or lifting that, not switching an app off, and not a restore.
+
+A disabled account's devices and tokens stay ended after the account is enabled again: the person
+links the devices and makes the tokens anew. A marker carries no `ky_reason`. If it reaches KyDrive
+before the update that disables the account, KyDrive answers the person's phones as for that
+update.
 
 **Update order.** Update KyMessages, and every KyDrive replica, before a KyIdentity release that
 sends the markers. This holds for self-hosted installs too. KyPost can be updated before or after.

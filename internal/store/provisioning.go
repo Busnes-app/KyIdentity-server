@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -217,6 +218,7 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 		if resets, err = scanSyncEvents(rows); err != nil {
 			return err
 		}
+		resets, refusals = renewSentResets(resets, refusals)
 	}
 	if d.kind == "group" && !d.active && !provisioned && !fenced {
 		// A group never created is forgotten rather than deleted. A person may be known
@@ -271,6 +273,26 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// renewSentResets gives each moved reset that was sent before a new ID: its content and version
+// change, and a receiver that got the first one refuses the old ID with them. A renewed reset
+// is its own repeat.
+func renewSentResets(resets []AccountSyncEvent, refusals []refusal) ([]AccountSyncEvent, []refusal) {
+	drop := map[string]bool{}
+	for i, r := range resets {
+		if r.DeliveryRevision == 0 {
+			continue
+		}
+		drop[repeatID(r.ID)] = true
+		resets[i].ID = uuid.NewString()
+		for j := range refusals {
+			if refusals[j].id == r.ID {
+				refusals[j].id = resets[i].ID
+			}
+		}
+	}
+	return slices.DeleteFunc(resets, func(r AccountSyncEvent) bool { return drop[r.ID] }), refusals
 }
 
 // refusal is what a receiver last answered to an event that is sent again; at is set only

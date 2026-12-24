@@ -1777,14 +1777,15 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
             WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
           AND NOT EXISTS (SELECT 1 FROM account_sync_events older
             WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
+            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<account_sync_events.rowid)
           AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
             AND (p.status='disabled' OR p.provisioning_hold
              OR p.system_type NOT IN ` + deliverableTypes + `))
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 		  AND (lease_until IS NULL OR lease_until <= ?)`
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
- SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`)`, now, now, now); err != nil || !ready {
+ SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`) OR EXISTS(
+ SELECT 1 FROM sync_delivery_attempts a WHERE a.recover_after<=? AND `+appliesByVersionSQL("a.system_id")+`)`, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1793,6 +1794,9 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	}
 	defer tx.Rollback()
 	if err := s.releaseFencesForRemovalsTx(tx, now); err != nil {
+		return nil, err
+	}
+	if err := releaseFencesByVersionTx(tx, now); err != nil {
 		return nil, err
 	}
 
@@ -1813,6 +1817,11 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil, err
 	}
 	for i := range events {
+		// The receiver may have applied an event that already has a version, and refuses that
+		// version with other content. A change of roles queues its own update behind it.
+		if events[i].DeliveryRevision != 0 {
+			continue
+		}
 		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
 			return nil, err
 		}

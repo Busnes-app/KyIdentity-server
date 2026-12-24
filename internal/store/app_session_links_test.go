@@ -150,7 +150,7 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 		{"account disabled", func(f linkFixture) error {
 			_, err := f.s.DefaultOrg().EditUser(f.user.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return false, nil })
 			return err
-		}, all, false, false},
+		}, all, true, false},
 		{"made an administrator", func(f linkFixture) error { return editRole(f, "admin") }, all, false, true},
 		{"no longer an administrator", func(f linkFixture) error {
 			// An earlier promotion, already ended: only the demotion is looked at.
@@ -174,13 +174,13 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 				return false, nil
 			})
 			return err
-		}, all, false, false},
+		}, all, true, false},
 		{"end date reached", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
 			mustExec(t, f.s, `UPDATE users SET ends_at=? WHERE id=?`, time.Now().Add(-time.Minute).Unix(), f.user.ID)
 			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
 			return err
-		}, all, false, false},
+		}, all, true, false},
 		{"role in one app changed", func(f linkFixture) error {
 			rows, _, err := f.s.ListAppRecords("kydrive", 25, 0)
 			if err != nil || len(rows) != 1 {
@@ -192,7 +192,7 @@ func TestEventsReachAppSessionsAfterTheBrowserSession(t *testing.T) {
 			}
 			return f.s.DefaultOrg().SetAppRoleAssignment(rows[0].ID, role.ID, "users", f.user.ID, true, nil)
 		}, func(f linkFixture) []string { return []string{"kydrive:" + f.drive, "kydrive:" + f.now} }, false, true},
-		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserWithSyncEvents(f.user.ID, nil) }, all, false, true},
+		{"account deleted", func(f linkFixture) error { return f.s.DefaultOrg().DeleteUserWithSyncEvents(f.user.ID, nil) }, all, true, true},
 		{"app access lost", func(f linkFixture) error {
 			mustExec(t, f.s, `UPDATE app_registry SET access_mode=CASE WHEN client_id='kypost' THEN 'assigned_only' ELSE 'all_active_users' END`)
 			_, err := f.s.Platform().RunDueExpiries(time.Now().UTC())
@@ -723,7 +723,8 @@ func TestMarkerTimeIsTakenUnderTheLock(t *testing.T) {
 	}
 }
 
-// Only the four events the owner's decision names mean "everywhere", and a logout without an
+// Only the four events the owner's decision names mean "everywhere", with an account that is
+// disabled or deleted, and a logout without an
 // event is refused.
 func TestOnlySignOutEverywhereSendsMarkers(t *testing.T) {
 	t.Parallel()
@@ -733,7 +734,7 @@ func TestOnlySignOutEverywhereSendsMarkers(t *testing.T) {
 			got = append(got, e)
 		}
 	}
-	if want := []logoutEvent{logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset}; !slices.Equal(got, want) {
+	if want := []logoutEvent{logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset, logoutAccountDisabled, logoutAccountDeleted}; !slices.Equal(got, want) {
 		t.Fatalf("everywhere: %v, want %v", got, want)
 	}
 	s, cleanup := setupTestStore(t)
