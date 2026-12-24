@@ -444,14 +444,14 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   changes the email gets the `409`.
   Whenever another email was named and the present one stays, for whatever reason the change was
   refused (another account has the email, the account is an administrator's, or something else in
-  the same request can't be applied), the account
+  the same request can't be applied), and whether or not KyPost has the account, it
   is `emailUnsettled`: `email_verified` turns false, mailed links end, and nothing is mailed
   (alerts and notices wait) until the upstream names the present email again or an administrator confirms one
   (`409 email_unsettled`, audited `emailSettled`). An upstream that goes on sending the email
   the administrator decided against still gets the `409`, but only another email unsettles the
   account again.
   An administrator's confirmation changes an email that an upstream owns only if KyPost has the
-  account (else `source_owned`), and the audit entry mentions it only then.
+  account or the email is unsettled (else `source_owned`), and the audit entry mentions it only then.
   The sign-in email of a hosted member is not their mailbox and stays free.
 - Never in single-tenant webhooks, generic SCIM or Active Directory bodies, tokens, UserInfo
   or `/api/suite/people`.

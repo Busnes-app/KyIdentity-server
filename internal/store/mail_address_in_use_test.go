@@ -376,9 +376,9 @@ func TestInstallerRerunLeavesAnUnsettledEmail(t *testing.T) {
 	}
 }
 
-// The mark belongs to the rule for Mail in a single-tenant install. Elsewhere an upstream's
-// refused email changes nothing about the one the account has.
-func TestRefusedEmailWithoutTheMailRuleChangesNothing(t *testing.T) {
+// A password reset goes to the email kept, whatever Mail does with it. So a refused one leaves it
+// unsettled everywhere, and repeating it says nothing new.
+func TestRefusedEmailIsUnsettledWithoutMail(t *testing.T) {
 	t.Parallel()
 	for name, hosted := range map[string]bool{"hosted, with Mail": true, "single-tenant, without Mail": false} {
 		t.Run(name, func(t *testing.T) {
@@ -406,13 +406,24 @@ func TestRefusedEmailWithoutTheMailRuleChangesNothing(t *testing.T) {
 				}
 				giveMail(t, s, stored, "kypost")
 			}
-			got, err := s.UpdateUpstreamUser(c.ID, u.ID, moveAudit(u), func(u *User) error {
-				u.NameEmail(taken)
-				u.SourceActive = false
-				return nil
-			})
-			if err != nil || got.Status != "disabled" || got.Email != "old@old.test" || got.EmailUnsettled || got.EmailNamed != "" || got.EmailVerifiedAt == nil {
-				t.Fatalf("%+v %v", got, err)
+			for _, active := range []bool{true, false} {
+				_, err := s.UpdateUpstreamUser(c.ID, u.ID, moveAudit(u), func(u *User) error {
+					u.NameEmail(taken)
+					u.SourceActive = active
+					return nil
+				})
+				if active != (err != nil) || active && !isUpstreamRefusal(err) {
+					t.Fatalf("active %v: %v", active, err)
+				}
+				if got, err := o.GetUserByID(u.ID); err != nil || (got.Status == "active") != active || got.Email != "old@old.test" || !got.EmailUnsettled || got.EmailNamed != taken || got.EmailVerifiedAt != nil {
+					t.Fatalf("active %v: %+v %v", active, got, err)
+				}
+			}
+			if got, err := s.UpdateUpstreamUser(c.ID, u.ID, moveAudit(u), func(u *User) error { u.SourceActive = true; return nil }); err != nil || got.Status != "active" {
+				t.Fatalf("enabled again: %+v %v", got, err)
+			}
+			if _, _, err := o.IssueVerifiedResetTokenToEmail(u.ID, "old@old.test", time.Hour, nil); err == nil {
+				t.Fatal("a reset goes to the email kept")
 			}
 		})
 	}
