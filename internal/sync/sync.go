@@ -801,6 +801,19 @@ func (e *Engine) runAlerts(ctx context.Context) {
 	if _, err := e.store.DeliverAlerts(ctx, now, alertSender(settings)); err != nil && ctx.Err() == nil {
 		log.Printf("alert delivery failed: %v", err)
 	}
+	if settings == nil {
+		return
+	}
+	send := alertSender(settings)
+	if err := e.store.DeliverHeldNotices(ctx, now, func(to, subject, body string) error {
+		err := send(to, subject, body)
+		if err != nil {
+			log.Printf("sending a held notice failed: %s", mail.SafeError(err))
+		}
+		return err
+	}); err != nil && ctx.Err() == nil {
+		log.Printf("held notices: %v", err)
+	}
 }
 
 // alertWorker runs alert passes on its own goroutine so mail latency never holds up

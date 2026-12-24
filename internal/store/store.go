@@ -1110,7 +1110,19 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		return nil, err
 	}
 	u.ApplySourceState()
-	oldRole, oldStatus, oldEmail := current.Role, current.Status, current.Email
+	if err := checkMailEmailTx(tx, org, audit, current, u); err != nil {
+		return nil, err
+	}
+	moved := current.Email != u.Email && !sameAccountRecipient(current.Email, u.Email)
+	if moved || u.MailAddressConfirmed {
+		u.EmailUnsettled = false
+	}
+	if current.EmailUnsettled && !u.EmailUnsettled {
+		if err := addAuditDetail(audit, "emailSettled"); err != nil {
+			return nil, err
+		}
+	}
+	oldRole, oldStatus := current.Role, current.Status
 	// A newly set end date is a schedule: it must lie ahead, and scheduling the last
 	// administrator's end is refused like removing them would be. An end date the row
 	// already carries is left alone so the account stays editable.
@@ -1126,7 +1138,13 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		}
 	}
 	now := rowTime()
-	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID); err != nil {
+	// The role is named only when it changes: the triggers on it refuse an account whose
+	// two-step rules share no factor, and that must not hold up a disable.
+	setRole, roleArgs := "", []any(nil)
+	if oldRole != u.Role {
+		setRole, roleArgs = `role = ?, `, []any{u.Role}
+	}
+	if _, err := tx.Exec(`UPDATE users SET `+setRole+`username = ?, display_name = ?, email = ?, password_hash = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, email_unsettled = ?, email_named = ?, updated_at = ? WHERE org_id = ? AND id = ?`, append(roleArgs, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), u.EmailUnsettled, u.EmailNamed, now, org, u.ID)...); err != nil {
 		if org != DefaultOrgID && isUniqueViolation(err) {
 			return nil, ErrUserConflict
 		}
@@ -1138,8 +1156,9 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, err
 		}
 	}
-	if oldEmail != u.Email && !sameAccountRecipient(oldEmail, u.Email) {
-		// A new address is unproven, and a link mailed to the old one must not act on it.
+	if moved || u.EmailUnsettled && !current.EmailUnsettled {
+		// A new address is unproven, and a link mailed to the old one must not act on it. One
+		// that the account may have left proves nothing any more either.
 		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL, email_verified_source='' WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
 			return nil, err
 		}

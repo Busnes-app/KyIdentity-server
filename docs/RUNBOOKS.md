@@ -361,6 +361,15 @@ again need a new address each time, or should be kept and reset instead.
   in KyIdentity when you add one, so that nobody can sign up with it.
 - **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
   KyPost still refuses them.
+- **Mail stopped after an address change** made before schema version 66. KyIdentity doesn't know
+  which address KyPost has and refuses every change (`mail_address_in_use`). Settle it by hand:
+  first look up the person's address in KyPost, and never take one from memory or from the
+  person. Then set `users.mailbox_address` of that account to exactly that address in
+  KyIdentity's database, and run **Resync directory** for KyPost.
+- **KyPost was set up again without its old mailboxes.** KyIdentity still keeps the addresses of
+  everybody the old one knew, because it can't tell. Stop KyIdentity, delete the rows of
+  `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no
+  record.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
   without recording their addresses.
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those

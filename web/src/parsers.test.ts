@@ -659,6 +659,7 @@ describe('inbound SCIM parsers', () => {
 
   it('marks upstream-owned users', () => {
     expect(parseUser({ id: 'u', username: 'x', role: 'user', status: 'disabled', sourceConnectorId: 'c1', externalId: 'e1', locallyDisabled: true }).locallyDisabled).toBe(true);
+    expect(parseUser({ id: 'u', username: 'x', role: 'user', status: 'active', emailUnsettled: true }).emailUnsettled).toBe(true);
   });
 });
 
