@@ -239,6 +239,17 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			return err
 		}
 		report.QueuedDeliveries = int(n)
+		// Of somebody deleted before the snapshot, only a deletion that is still to be sent
+		// keeps the profile: an attempt under way then had kept its own.
+		gone, err := scanStrings(tx.Query(`SELECT DISTINCT user_id FROM account_sync_events WHERE event_type LIKE 'user.%' AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=account_sync_events.user_id)`))
+		if err != nil {
+			return err
+		}
+		for _, id := range gone {
+			if _, err := tx.Exec(`UPDATE account_sync_events SET payload_json=? WHERE user_id=? AND event_type LIKE 'user.%' AND (status='delivered' OR event_type NOT IN ('user.deleted','user.erased'))`, string(scimInactivePayload(id)), id); err != nil {
+				return err
+			}
+		}
 		// Sealed directory passwords in the capsule are old passwords: none may reach AD.
 		res, err = tx.Exec(`UPDATE ad_passwords SET ciphertext='',signature='',expires_at=NULL,last_error='restored' WHERE ciphertext<>''`)
 		if err != nil {

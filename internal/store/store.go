@@ -1827,27 +1827,48 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	if err != nil {
 		return nil, err
 	}
-	for i := range events {
-		if err := renewOvertakenTx(tx, &events[i]); err != nil {
+	picked := events
+	events = events[:0]
+	appliesByVersion := map[string]bool{}
+	for _, ev := range picked {
+		if ev.EventType == "user.mfa_reset" {
+			waiting, err := queuedForTx(tx, ev.SystemID, ev.UserID)
+			if err != nil {
+				return nil, err
+			}
+			at := slices.IndexFunc(waiting, func(w AccountSyncEvent) bool { return w.ID == ev.ID })
+			// The next claim takes the removal it now waits behind.
+			if moved, err := followRemovalTx(tx, ev, waiting[at+1:], now); err != nil {
+				return nil, err
+			} else if moved {
+				continue
+			}
+		}
+		if err := renewOvertakenTx(tx, &ev); err != nil {
 			return nil, err
 		}
 		// A receiver that applies by version may have applied an event that already has one, and
 		// refuses that version with other content. A change of roles queues its own update.
-		if events[i].DeliveryRevision != 0 {
-			var byVersion bool
-			if err := tx.QueryRow(`SELECT `+appliesByVersionSQL("?"), events[i].SystemID).Scan(&byVersion); err != nil {
-				return nil, err
+		if ev.DeliveryRevision != 0 {
+			byVersion, known := appliesByVersion[ev.SystemID]
+			if !known {
+				if err := tx.QueryRow(`SELECT `+appliesByVersionSQL("?"), ev.SystemID).Scan(&byVersion); err != nil {
+					return nil, err
+				}
+				appliesByVersion[ev.SystemID] = byVersion
 			}
 			if byVersion {
+				events = append(events, ev)
 				continue
 			}
 		}
-		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
+		if err := prepareSyncDeliveryTx(tx, &ev, dbNow); err != nil {
 			return nil, err
 		}
-		if err := refreshSyncEventRolesTx(tx, &events[i]); err != nil {
+		if err := refreshSyncEventRolesTx(tx, &ev); err != nil {
 			return nil, err
 		}
+		events = append(events, ev)
 	}
 
 	until := now.Add(lease)
