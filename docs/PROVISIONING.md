@@ -92,8 +92,46 @@ all-active-users policy keep their whole-directory scope until an administrator
 changes it. A user who gains access is created, or reactivated with `user.updated`
 and `active=true`, and a user who loses it is deactivated with `user.updated` and
 `active=false`; this is the same event a local disablement sends. Accounts are never
-deleted downstream. Generic SCIM never creates an account for an inactive state, and
-suite receivers may answer an inactive update for an unknown account with 404.
+deleted downstream. Generic SCIM never creates an account for an inactive state. A suite
+app confirms every update with 200, 201 or 204, also for an account it doesn't know. Any other
+answer is no confirmation. A 404 is tried again like an outage, unless the body names a
+permanent error code. The same holds for other software behind a `suite_webhook` connector: it
+has to answer a removal of an account it doesn't have with 200, 201 or 204, or the removal is
+tried again without end and the connector shows as failing. Generic SCIM targets may still
+answer 404 for an account that is gone.
+
+#### Why an account is inactive
+
+A signed suite webhook with `active: false` also carries `ky_reason`, in a `user.updated` and
+in a `user.mfa_reset` that finds the account inactive. Generic SCIM and Active Directory
+targets don't get it.
+
+| `ky_reason` | Cause | An app that knows it |
+|---|---|---|
+| `org_not_active` | the app was turned off, for the organisation or for everyone; the person would still have it otherwise | refuses the person with `403 org_not_active` and keeps their sessions and devices |
+| `access_ended` | the account was disabled or ended, or this person lost the app | revokes the person's sessions and devices |
+
+- If both hold, it is `access_ended`.
+- When the cause changes, the app gets another update with a higher `meta.version`. After
+  `access_ended`, revoke, even though the person was inactive already. After a change to
+  `org_not_active` (the person is back, the app is still off), what was revoked stays revoked;
+  the person signs in again once the app is on.
+- `active: true` lifts either one.
+- The update normally arrives before the logout with the same `ky_reason`, which waits for it up
+  to 10 seconds ([Back-channel logout](INTEGRATIONS.md)).
+- `user.deleted` and `user.erased` carry no `ky_reason`: they always end access.
+- A suspended organisation, or one whose deletion is scheduled, sends no update per person.
+  Read its status from `GET /api/suite/orgs`.
+- An update without `ky_reason`, or with a value the app doesn't know, means what it always did.
+  That includes every update queued before schema version 62. **Don't turn an app off during
+  the upgrade, or before the apps know the field:** they would treat everyone who had it as
+  having lost it.
+- **Update the apps first and KyIdentity last,** on a self-hosted install too.
+- Some receivers accept only one body per `meta.version`. If an older replica sends an update
+  without the field during the upgrade and gets no answer, they refuse the repeat with the field.
+  The person was already switched off by the first one. Resync the connector after the upgrade.
+- With several replicas, follow
+  [Upgrading to schema version 62](RUNBOOKS.md#upgrading-to-schema-version-62-with-several-replicas).
 
 The access policy preview reports how many users would gain or lose access, which is
 the number of downstream account changes a linked connector will receive. Mutation,
@@ -142,6 +180,10 @@ After upgrading from a release that numbered updates from 1, run one resync per 
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
 is delivered at up to 50 accounts every three seconds per server, oldest first, and other
 updates queue behind it: resync one connector at a time, at a quiet hour.
+While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
+every organisation of the install; sessions that exist go on working. On PostgreSQL each of them
+waits at most 5 seconds and then fails: people have to try again, and an app gets a 503 for a
+refresh and keeps its token. Queueing 10,000 people took about 9 seconds on a busy laptop.
 Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
@@ -149,7 +191,9 @@ Installers run the same resync from inside the container with
 For native KyPost recovery, `POST /api/admin/systems/{id}/recovery-evidence`
 (global admin, operation-bound step-up) returns a nonce-bound complete signed
 snapshot for 1–256 requested restored subjects, including explicit inactive
-entries and known sync revisions. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
+entries and known sync revisions. Version 2 of the same request signs up to 10,000 people in
+parts, each with a new number, and `POST /api/admin/systems/{id}/recovery-release` states whose
+updates KyPost has not confirmed. See the [wire and operator contract](KYPOST_RECOVERY_EVIDENCE.md).
 This does not release either restore hold; a held identity connection refuses export.
 
 ### Reconciliation

@@ -433,13 +433,16 @@ func (s *Store) ListFailingSyncEvents(systemID string) ([]FailingSyncEvent, erro
 	return out, rows.Err()
 }
 
+// uncertainOutcome is the last_error of an event whose attempt ended without a known outcome.
+const uncertainOutcome = "remote write outcome uncertain; operator recovery required"
+
 func (s *Store) MarkSyncDeliveryUncertain(ev AccountSyncEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`UPDATE account_sync_events SET last_error='remote write outcome uncertain; operator recovery required',updated_at=? WHERE id=? AND claim_token=?`, time.Now().UTC(), ev.ID, ev.ClaimToken)
+	_, err = tx.Exec(`UPDATE account_sync_events SET last_error='`+uncertainOutcome+`',updated_at=? WHERE id=? AND claim_token=?`, time.Now().UTC(), ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err
 	}
@@ -527,6 +530,11 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) erro
 			if _, exists := profile["status"]; exists {
 				profile["status"] = json.RawMessage(`"disabled"`)
 			}
+			reason, err := inactiveReasonTx(tx, ev.SystemID, ev.UserID)
+			if err != nil {
+				return err
+			}
+			profile["ky_reason"] = json.RawMessage(`"` + reason + `"`)
 		}
 		payload, err := json.Marshal(profile)
 		if err != nil {

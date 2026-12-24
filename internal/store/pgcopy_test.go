@@ -197,6 +197,9 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO opaque_login_failures (name_hash,domain,source,seen_at) VALUES('copy-failed','copy.test','copy-source',?)`, []any{time.Now().Unix()}},
 		{`INSERT INTO login_decoys (decoy_id,source,failures,last_failure_at) VALUES('copy-decoy','iph_0123456789abcdef',1,?)`, []any{time.Now().UTC()}},
 		{`INSERT INTO opaque_deferred_audits (handle_hash,body) VALUES('copy-moved','{"id":"copy-moved-event","action":"auth.login","ipAddress":"","userAgent":"","outcome":"failure","createdAt":"2026-12-01T00:00:00Z"}')`, nil},
+		// The kept link stays only for somebody who could use the app if it were on.
+		{`INSERT INTO app_user_assignments (app_id,user_id) SELECT id,? FROM app_registry WHERE client_id='client-2'`, []any{userID}},
+		{`INSERT INTO app_session_links (sid,client_id,user_id,ended_at) VALUES('copy-kept-sid','client-2',?,1700000000)`, []any{userID}},
 		{`INSERT INTO recovery_contacts (org_id,user_id,kind,id,sealed,digest,verified_at) VALUES(?,?,'email','copy-contact','sealed-contact','contact-digest',1700000000)`, []any{DefaultOrgID, userID}},
 		{`INSERT INTO recovery_proofs (id,org_id,user_id,purpose,kind,contact_id,sealed,digest,proof,attempts,expires_at,created_at) VALUES('copy-proof',?,?,'reset','email','copy-contact','sealed-proof','proof-digest','proof-mac',2,?,1700000000)`, []any{DefaultOrgID, userID, time.Now().Add(time.Minute).Unix()}},
 		{`INSERT INTO recovery_sends (id,channel,user_id,dest,source,prefix,notice,at) VALUES('copy-send','sms',?,'dest-digest','192.0.2.1','192.0.2.1',TRUE,?)`, []any{userID, time.Now().Unix()}},
@@ -209,6 +212,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		{`INSERT INTO org_office_network_evidence (network_id,user_id,day) VALUES('copy-office',?,'2026-12-19')`, []any{userID}},
 		{`INSERT INTO org_office_network_requests (network_id,support_ref,requested_by,staff_actor,staff_approver,holder_confirmed_at) VALUES('copy-office','TICKET-1',?,'staff-1','staff-2',?)`, []any{userID, time.Unix(1700000001, 0).UTC()}},
 		{`INSERT INTO retired_mailbox_addresses (hash,retired_at,user_id) VALUES('copy-address',1700000000,?)`, []any{userID}},
+		{`INSERT INTO mail_users (user_id) VALUES(?)`, []any{userID}},
 		{`INSERT INTO office_denylist (source,prefix) VALUES('aws','52.95.110.0/24')`, nil},
 		{`INSERT INTO office_denylist_sources (source,fetched_at,digest) VALUES('aws',?,'copy-digest')`, []any{time.Unix(1700000000, 0).UTC()}},
 		{`INSERT INTO recovery_outbox (id,channel,user_id,dest,notice,sealed,expires_at,next_at) VALUES('copy-message','email',?,'dest-digest',FALSE,'sealed-message',?,?)`, []any{userID, time.Now().Add(time.Hour).Unix(), time.Now().Unix()}},

@@ -165,29 +165,9 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 	}
 	for _, m := range members {
 		var expired bool
-		err := s.auditedTx(nil, func(tx *sql.Tx) error {
-			// The instant is checked again here: a renewal after the scan stands.
-			res, err := tx.Exec(`DELETE FROM group_memberships WHERE group_id=? AND user_id=? AND expires_at IS NOT NULL AND expires_at<=?`, m.a, m.b, unix)
-			if err != nil {
-				return err
-			}
-			if n, err := res.RowsAffected(); err != nil || n == 0 {
-				return err
-			}
-			expired = true
-			if err := groupRoleChangeTx(tx, m.a, []string{m.b}); err != nil {
-				return err
-			}
-			var required bool
-			if err := tx.QueryRow(`SELECT COALESCE((SELECT required FROM enrollment_policies WHERE group_id=?),FALSE)`, m.a).Scan(&required); err != nil {
-				return err
-			}
-			if required {
-				if err := invalidateUserEnrollmentTx(tx, m.b); err != nil {
-					return err
-				}
-			}
-			return expiryAudit(tx, now, "group.membership_expired", m.a, "group", "success", map[string]any{"userId": m.b})
+		err := s.auditedTx(nil, func(tx *sql.Tx) (err error) {
+			expired, err = expireMembershipTx(tx, now, m.a, m.b)
+			return err
 		})
 		if err != nil {
 			fail("group.membership_expiry_failed", m.a, "group", err)
@@ -246,6 +226,31 @@ func (p *PlatformStore) RunDueExpiries(now time.Time) (ExpiryRun, error) {
 		fail("access.expiry_reconcile_failed", "", "directory", err)
 	}
 	return run, errors.Join(errs...)
+}
+
+// expireMembershipTx ends one membership whose instant has passed, with everything that
+// follows from it. It reports false when there is none: a renewal after the caller's scan stands.
+func expireMembershipTx(tx *sql.Tx, now time.Time, groupID, userID string) (bool, error) {
+	res, err := tx.Exec(`DELETE FROM group_memberships WHERE group_id=? AND user_id=? AND expires_at IS NOT NULL AND expires_at<=?`, groupID, userID, now.Unix())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if err := groupRoleChangeTx(tx, groupID, []string{userID}); err != nil {
+		return false, err
+	}
+	var required bool
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT required FROM enrollment_policies WHERE group_id=?),FALSE)`, groupID).Scan(&required); err != nil {
+		return false, err
+	}
+	if required {
+		if err := invalidateUserEnrollmentTx(tx, userID); err != nil {
+			return false, err
+		}
+	}
+	return true, expiryAudit(tx, now, "group.membership_expired", groupID, "group", "success", map[string]any{"userId": userID})
 }
 
 func scanUsers(rows *sql.Rows, err error) ([]*User, error) {

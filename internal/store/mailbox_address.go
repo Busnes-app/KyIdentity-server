@@ -17,6 +17,16 @@ import (
 // MailboxEmailType is the SCIM emails[].type that carries it in signed suite webhooks.
 const MailboxEmailType = "mailbox"
 
+// UpdateOrgID is the org_id that what is signed for a connector says about somebody of org:
+// none in single-tenant mode and none for connectors that aren't suite apps. Where it is
+// empty, the mailbox address is left out as well (tenancy design D4).
+func UpdateOrgID(multiTenant bool, systemType, org string) string {
+	if !multiTenant || systemType == "scim" || systemType == "active_directory" {
+		return ""
+	}
+	return org
+}
+
 const msgMailboxCustomerOnly = "mailbox addresses belong to customer accounts only"
 
 var (
@@ -33,7 +43,7 @@ type DomainInUseError struct {
 }
 
 func (e *DomainInUseError) Error() string {
-	return fmt.Sprintf("%d mailbox addresses use %s; move them to another domain first", e.Count, e.Domain)
+	return fmt.Sprintf("%d mailbox addresses use %s; the domain stays while they do", e.Count, e.Domain)
 }
 
 // The mailbox check: lowercase, a customer org, and no clash with another account's
@@ -203,6 +213,11 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 	}
 	if old != "" && old != addr && !overwrite {
 		return nil, false, ErrMailboxAddressSet
+	}
+	if old != "" && old != addr {
+		if err := checkMailboxMoveTx(tx, org, userID); err != nil {
+			return nil, false, err
+		}
 	}
 	if err := s.checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
 		return nil, false, err

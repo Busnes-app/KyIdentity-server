@@ -931,12 +931,18 @@ func TestPostgresPairingMigrationDoesNotHoldUpSignIns(t *testing.T) {
 	migrationDoesNotHoldUpSignIns(t, 60, "mfa_challenges", "native_devices", "device_pairing_tokens")
 }
 
+// Migration 67 adds a column to the ledger that every recovery text reserves its place in.
+func TestPostgresRecoveryCountryMigrationDoesNotHoldUpSends(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 67, "recovery_sends")
+}
+
 func migrationDoesNotHoldUpSignIns(t *testing.T, version int, tables ...string) {
 	t.Helper()
 	requirePostgres(t)
 	saved, savedTimeout := migrations, pgMigration52LockTimeout
 	t.Cleanup(func() { migrations, pgMigration52LockTimeout = saved, savedTimeout })
 	migrations = slices.DeleteFunc(slices.Clone(saved), func(m migration) bool { return m.version >= version })
+	before := slices.MaxFunc(migrations, func(a, b migration) int { return a.version - b.version }).version
 	s, err := New(filepath.Join(t.TempDir(), "schema-before.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -986,7 +992,7 @@ func migrationDoesNotHoldUpSignIns(t *testing.T, version int, tables ...string) 
 			t.Fatalf("%s held: %v after %s", held, err, took)
 		}
 		var at int
-		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&at); err != nil || at != version-1 {
+		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&at); err != nil || at != before {
 			t.Fatalf("%s held: schema version %d (%v)", held, at, err)
 		}
 		if held != tables[len(tables)-1] {

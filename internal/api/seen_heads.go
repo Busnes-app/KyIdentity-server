@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
@@ -27,6 +29,7 @@ import (
 // is limited by the record key instead: every write is signed by the account's record key
 // (see seenOpMessage). Nothing about a body (its size included) is logged or audited.
 const (
+	seenHeadsClient        = "kydrive"
 	seenHeadsPath          = "/api/v1/drive/seen-heads"
 	seenHeadsPinsPath      = seenHeadsPath + "/pins/{device}"
 	seenHeadsKeyPath       = seenHeadsPath + "/record-key"
@@ -47,6 +50,8 @@ const (
 type seenHeadsHandler struct {
 	s         *Server
 	publisher *hybridsig.PrivateKey
+	verify    func(raw string) (sub, client, jti, org string, exportOnly, valid bool)
+	known     knownTokens
 }
 
 // seenHeadsPublisher derives the receipt key from the server encryption key, as the AD
@@ -61,18 +66,187 @@ func seenHeadsPublisher(encryptionKey []byte) *hybridsig.PrivateKey {
 }
 
 func (s *Server) registerSeenHeads(mux *http.ServeMux) {
-	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey)}
-	read := s.middleware.RateLimit("seen_heads_read", 120, 4)
-	write := s.middleware.RateLimit("seen_heads_write", 60, 2)
-	mux.Handle("GET "+seenHeadsPath, h.cors(read(h.authenticated(h.get))))
-	mux.Handle("PUT "+seenHeadsPath, h.cors(write(h.authenticated(h.put))))
-	mux.Handle("PUT "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.pin))))
-	mux.Handle("DELETE "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.unlink))))
-	mux.Handle("POST "+seenHeadsKeyPath, h.cors(write(h.authenticated(h.rotate))))
+	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey), verify: s.oauthEngine.ReadingAccessToken}
+	h.routes(mux)
+}
+
+func (h *seenHeadsHandler) routes(mux *http.ServeMux) {
+	read := h.rateLimit("seen_heads_read", 120, 4)
+	write := h.rateLimit("seen_heads_write", 60, 2)
+	handle := func(pattern string, next http.Handler) { mux.Handle(pattern, h.flood(next)) }
+	handle("GET "+seenHeadsPath, h.cors(read(h.authenticated(h.get))))
+	handle("PUT "+seenHeadsPath, h.cors(write(h.authenticated(h.put))))
+	handle("PUT "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.pin))))
+	handle("DELETE "+seenHeadsPinsPath, h.cors(write(h.authenticated(h.unlink))))
+	handle("POST "+seenHeadsKeyPath, h.cors(write(h.authenticated(h.rotate))))
 	for _, p := range []string{seenHeadsPath, seenHeadsPinsPath, seenHeadsKeyPath} {
-		mux.Handle("OPTIONS "+p, h.cors(http.HandlerFunc(preflightDone)))
+		handle("OPTIONS "+p, h.cors(http.HandlerFunc(preflightDone)))
 	}
-	mux.Handle("GET "+seenHeadsPublisherPath, read(http.HandlerFunc(h.publisherKey)))
+	handle("GET "+seenHeadsPublisherPath, read(http.HandlerFunc(h.publisherKey)))
+}
+
+// KyDrive's servers send every web user's calls from a few addresses, so such a call counts
+// against the person and then against the app; the address has only the flood limit.
+//
+// What the KyDrive page sends (its web/src/vault/client.ts and seen.ts, and the publish step in
+// pkg/vaultclient/vaulttest/device.go, December 2026). A check reads the record once and reports
+// a pin; one that appends reads the record again after it:
+//
+//	a new file (its version, then its place)   5 reads  2 appends + 3 pins = 5 writes
+//	a new version, a rename or a move          3 reads  1 append  + 2 pins = 3 writes
+//	opening or refreshing a workspace          1 read                1 pin = 1 write
+//
+// Reads and writes have the same limits, counted apart. A person may add 200 files at once
+// (1,000 reads and 1,000 writes) in about two minutes. The app's cap is sized for 5,000 people
+// who each add one file and open one workspace a minute, 500 reads and 500 writes a second, and
+// half as much again; its burst is all of them opening a workspace at once. It is apart from
+// allowApp, so saving files never uses up KyDrive's sign-ins and refreshes. The flood limit is
+// the app's reads and writes together and half as much again, so one node can carry everybody.
+//
+// The app's cap is a guard against a runaway client, not a promise of what the database can do.
+// Each replica counts on its own and the database carries the sum: a shared count would make
+// every call of every person wait for one row, and allowPerson is already shared.
+type seenLimit struct{ burst, refill float64 }
+
+var (
+	seenPerson = seenLimit{120, 8}
+	seenApp    = seenLimit{5000, 750}
+	seenFlood  = seenLimit{15000, 2250}
+)
+
+// flood bounds what one address may send at all, in memory only and before any lookup or token
+// check, so a flood is refused at next to no cost.
+func (h *seenHeadsHandler) flood(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := h.s.middleware
+		if !m.allowLocal("seen_heads_flood:"+m.rateLimitIP(r), seenFlood.burst, seenFlood.refill, m.now()) {
+			rateLimited(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// rateLimit counts a request whose token is validly signed for KyDrive against that token's
+// account, and any other request against its address (burst, refill). It runs before the token's
+// revocation and the device's signature are checked, so requests that fail either use up only
+// the account's own budget. The token authorizes nothing here.
+func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m := h.s.middleware
+			key, limit := m.rateLimitIP(r), seenLimit{burst, refill}
+			if raw, ok := seenBearer(r); ok {
+				token, valid, checked := h.checkToken(m.rateLimitIP(r), raw)
+				if !checked {
+					rateLimited(w)
+					return
+				}
+				if valid {
+					r = r.WithContext(context.WithValue(r.Context(), seenTokenKey{}, token))
+					if token.client == seenHeadsClient {
+						key, limit = token.sub, seenPerson
+					}
+				}
+			}
+			if !m.allowRateLimit(bucket+":"+key, limit.burst, limit.refill) {
+				rateLimited(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// seenToken is what a validly signed access token says; rateLimit leaves it in the request's
+// context, so each request's token is checked once.
+type seenToken struct {
+	raw, sub, client, jti, org string
+	exportOnly                 bool
+}
+
+type seenTokenKey struct{}
+
+// checkToken verifies a bearer token. An address has a budget of checks that did not end in a
+// KyDrive token (authenticateApp's numbers), looked at before the check and spent after a failed
+// one, so KyDrive's own calls, export-only ones included, never use it up. While it is spent only tokens that passed here
+// before are checked; for any other, checked is false. An expired KyDrive token costs nothing:
+// browsers that wake up send those, and they must not hold up the renewed ones.
+func (h *seenHeadsHandler) checkToken(address, raw string) (token seenToken, valid, checked bool) {
+	m, key, hash := h.s.middleware, "seen_heads_token_fail:"+address, sha256.Sum256([]byte(raw))
+	if !h.known.has(hash) && !m.peekLocal(key, appAuthFailBurst, appAuthFailRate) {
+		return seenToken{}, false, false
+	}
+	token.raw = raw
+	token.sub, token.client, token.jti, token.org, token.exportOnly, valid = h.verify(raw)
+	if valid && token.client == seenHeadsClient {
+		h.known.add(hash)
+		return token, true, true
+	}
+	h.known.drop(hash)
+	if h.s.oauthEngine.ExpiredAccessTokenClient(raw) != seenHeadsClient {
+		m.allowLocal(key, appAuthFailBurst, appAuthFailRate, m.now())
+	}
+	return token, valid, true
+}
+
+// knownTokensMax tokens or more are remembered: half an hour of 5,000 people's
+// renewals, twice as long as a token lives.
+const knownTokensMax = 10000
+
+// knownTokens holds the hashes of KyDrive tokens that passed the check in this process, at most
+// twice knownTokensMax. When recent is full it becomes older and what was older is forgotten; a
+// token in use moves back to recent. Being known only admits a token to the check.
+type knownTokens struct {
+	mu            sync.Mutex
+	recent, older map[[sha256.Size]byte]struct{}
+}
+
+func (k *knownTokens) has(hash [sha256.Size]byte) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	_, recent := k.recent[hash]
+	_, older := k.older[hash]
+	return recent || older
+}
+
+func (k *knownTokens) add(hash [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.recent[hash]; ok {
+		return
+	}
+	if k.recent == nil || len(k.recent) >= knownTokensMax {
+		k.recent, k.older = map[[sha256.Size]byte]struct{}{}, k.recent
+	}
+	k.recent[hash] = struct{}{}
+}
+
+func (k *knownTokens) drop(hash [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.recent, hash)
+	delete(k.older, hash)
+}
+
+// allowPerson spends from the account's budget, whatever the address, then from the app's.
+func (h *seenHeadsHandler) allowPerson(method, userID, client string) bool {
+	m := h.s.middleware
+	bucket := "write:"
+	if method == http.MethodGet {
+		bucket = "read:"
+	}
+	return m.allowRateLimit("seen_heads_user_"+bucket+userID, seenPerson.burst, seenPerson.refill) &&
+		m.allowLocal("seen_heads_app_"+bucket+client, seenApp.burst, seenApp.refill, m.now())
+}
+
+// seenBearer is the request's bearer token.
+func seenBearer(r *http.Request) (string, bool) {
+	auth := strings.Fields(r.Header.Get("Authorization"))
+	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || len(auth[1]) > 16384 {
+		return "", false
+	}
+	return auth[1], true
 }
 
 func preflightDone(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
@@ -85,7 +259,7 @@ func (h *seenHeadsHandler) cors(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Add("Vary", "Origin")
 		if origin := r.Header.Get("Origin"); origin != "" {
-			client, err := h.s.store.GetOAuthClientByID("kydrive")
+			client, err := h.s.store.GetOAuthClientByID(seenHeadsClient)
 			if err == nil && client != nil && client.Enabled && isRedirectOrigin(*client, strings.ToLower(origin)) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE")
@@ -196,22 +370,25 @@ func singleHeader(r *http.Request, name string) (string, bool) {
 // authenticated checks, in order: the bearer access token's signature and purpose, the
 // device's signature over the request and token, the nonce (once, across replicas), then
 // the token's account. The store transaction rechecks the session, the issued token and
-// app access. Every refusal before the store is the same 401.
+// app access. Every refusal before the store is the same 401, except another app's token
+// (403).
 func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Request, seenHeadsRequest)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
-		auth := strings.Fields(r.Header.Get("Authorization"))
-		if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || len(auth[1]) > 16384 {
+		// rateLimit checked the signature and the purpose. An export-only sign-in only reads.
+		t, ok := r.Context().Value(seenTokenKey{}).(seenToken)
+		if !ok || t.exportOnly && r.Method != http.MethodGet {
 			seenHeadsUnauthorized(w)
 			return
 		}
-		sub, client, jti, org, exportOnly, valid := h.s.oauthEngine.ReadingAccessToken(auth[1])
-		if !valid || exportOnly && r.Method != http.MethodGet {
-			seenHeadsUnauthorized(w)
-			return
-		}
+		token, sub, client, jti, org := t.raw, t.sub, t.client, t.jti, t.org
 		if revoked, err := h.s.store.IsTokenRevoked(jti); err != nil || revoked {
 			seenHeadsUnauthorized(w)
+			return
+		}
+		// Another app's token never gets as far as the account's KyDrive budget.
+		if client != seenHeadsClient {
+			writeAPIError(w, http.StatusForbidden, "access_denied", "")
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, seenHeadsMaxBody))
@@ -249,7 +426,7 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			seenHeadsUnauthorized(w)
 			return
 		}
-		msg, ok := SeenHeadsRequestMessage(seenHeadsOrigin(h.s.cfg.IssuerURL), r.Method, r.RequestURI, date, nonce, ifMatch, body, auth[1])
+		msg, ok := SeenHeadsRequestMessage(seenHeadsOrigin(h.s.cfg.IssuerURL), r.Method, r.RequestURI, date, nonce, ifMatch, body, token)
 		if !ok || !crypto.VerifyDeviceSignature(keyText, SeenHeadsRequestLabel, []byte(msg), sig) {
 			seenHeadsUnauthorized(w)
 			return
@@ -275,11 +452,7 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 			writeAPIError(w, http.StatusForbidden, "access_denied", "")
 			return
 		}
-		bucket, burst, refill := "seen_heads_user_write:", 30.0, 2.0
-		if r.Method == http.MethodGet {
-			bucket, burst, refill = "seen_heads_user_read:", 60, 2
-		}
-		if !h.s.middleware.allowRateLimit(bucket+user.ID, burst, refill) {
+		if !h.allowPerson(r.Method, user.ID, client) {
 			writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Try again shortly.")
 			return
 		}

@@ -342,6 +342,41 @@ func TestHostedWorkstationAbsoluteCap(t *testing.T) {
 	}
 }
 
+// Version 44 ends sessions on a database that version 61 has not touched yet: the logout of
+// each is queued all the same.
+func TestHostedSessionCeilingBeforeLogoutReceivers(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	seedLogoutClient(t, s, "app", "https://app.example/bc")
+	u := createTestUser(t, s)
+	now := time.Now().UTC()
+	stale := seedSession(t, s, u.ID, now.Add(23*time.Hour), now.Add(-25*time.Hour))
+	sid, err := s.EnsureClientSession("app", stale, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetting(sessionLimitsKey, `{"absolute":172800,"idle":43200}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	drop := []string{`DROP TRIGGER oidc_client_sessions_keep_link`, `DROP TRIGGER oauth_clients_receiver_insert`, `DROP TRIGGER oauth_clients_receiver_update`}
+	if s.postgres {
+		drop = []string{`DROP TRIGGER oidc_client_sessions_keep_link ON oidc_client_sessions`, `DROP TRIGGER oauth_clients_receiver_insert ON oauth_clients`, `DROP TRIGGER oauth_clients_receiver_update ON oauth_clients`}
+	}
+	for _, q := range append(drop, `DROP TABLE app_session_links`, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`) {
+		mustExec(t, s, q)
+	}
+	if err := s.inTx(migrateHostedSessionCeiling); err != nil {
+		t.Fatal(err)
+	}
+	if n := countDeliveries(t, s, `sid=? AND status='queued'`, sid); n != 1 {
+		t.Fatalf("%d logouts queued for the ended session, want 1", n)
+	}
+}
+
 func TestMigrateHostedSessionCeiling(t *testing.T) {
 	t.Parallel()
 	t.Run("multi clamps existing rows and enables kyvault refresh", func(t *testing.T) {

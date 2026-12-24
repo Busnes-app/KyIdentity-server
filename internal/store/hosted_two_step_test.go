@@ -172,12 +172,28 @@ func TestHostedTwoStepMigration(t *testing.T) {
 		if _, err := s.db.Exec(`ALTER TABLE account_sync_events ADD COLUMN refused_at ` + refusedType); err != nil {
 			t.Fatal(err)
 		}
+		takeBack := lendLogoutReason(t, s)
+		// Its access check reads app_session_links and had_logout_receiver (version 61) too:
+		// lend and drop them likewise.
+		if _, err := s.db.Exec(`ALTER TABLE oauth_clients ADD COLUMN had_logout_receiver BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.Org(conflict).SetGroupMembershipForSession("keys-"+c, grouped.ID, true, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`DROP TABLE app_session_links`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`ALTER TABLE account_sync_events DROP COLUMN refused_at`); err != nil {
 			t.Fatal(err)
 		}
+		takeBack()
 		if _, err := s.db.Exec(`UPDATE enrollment_policies SET allowed_mask=1 WHERE scope=?`, "org:"+conflict.String()); err != nil {
 			t.Fatal(err)
 		}

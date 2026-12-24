@@ -10,7 +10,7 @@ import (
 
 // TestRecoverySendBudgets checks the owner's SMS caps (#347 decision 4): one a minute and
 // three a day per number, three a day per account, ten a day per source IP and IPv6 /64,
-// and 100 a UTC day overall, of which unauthenticated requests may use only 90.
+// and the configured number a UTC day overall.
 func TestRecoverySendBudgets(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -20,7 +20,7 @@ func TestRecoverySendBudgets(t *testing.T) {
 		if m.Channel == "" {
 			m.Channel = "sms"
 		}
-		return s.recoveryWrite(func(tx *sql.Tx, _ time.Time) error { return reserveRecoverySendTx(tx, at, m) })
+		return s.recoveryWrite(func(tx *sql.Tx, _ time.Time) error { return s.reserveRecoverySendTx(tx, at, m) })
 	}
 	refused := func(name string, err error) {
 		t.Helper()
@@ -58,17 +58,21 @@ func TestRecoverySendBudgets(t *testing.T) {
 	// Email has its own global bound: SMS sends do not spend it.
 	ok("email", send(RecoverySend{Channel: "email", User: "e", Dest: "e", Source: "e"}))
 
-	// The UTC day so far holds 26 SMS rows; fill requests to 90.
+	// The UTC day so far holds 26 SMS rows; fill to one below the default of 500.
 	if _, err := s.db.Exec(`INSERT INTO recovery_sends(id,channel,user_id,dest,source,prefix,notice,at)
- SELECT 'fill-'||n, 'sms', 'fill-'||n, 'fill-'||n, 'fill-'||n, '', FALSE, ? FROM (SELECT 1 AS n`+fillRows(62)+`) f`, at.Unix()); err != nil {
+ SELECT 'fill-'||n, 'sms', 'fill-'||n, 'fill-'||n, 'fill-'||n, '', FALSE, ? FROM (SELECT 1 AS n`+fillRows(472)+`) f`, at.Unix()); err != nil {
 		t.Fatal(err)
 	}
-	ok("90th request", send(RecoverySend{User: "last", Dest: "last", Source: "last"}))
-	refused("91st request", send(RecoverySend{User: "late", Dest: "late", Source: "late"}))
-	for i := range 10 {
-		ok("notice", send(RecoverySend{User: fmt.Sprint("notice", i), Dest: fmt.Sprint("notice", i), Notice: true}))
-	}
-	refused("101st message", send(RecoverySend{User: "n", Dest: "n", Notice: true}))
+	ok("500th message", send(RecoverySend{User: "last", Dest: "last", Source: "last"}))
+	late := RecoverySend{User: "late", Dest: "late", Source: "late"}
+	refused("501st message", send(late))
+	refused("501st message, a notice", send(RecoverySend{User: "n", Dest: "n", Notice: true}))
+	s.SetRecoveryTextLimit(501)
+	ok("501st of 501", send(late))
+	refused("502nd of 501", send(RecoverySend{User: "later", Dest: "later", Source: "later"}))
+	s.SetRecoveryTextLimit(1)
+	refused("a lowered limit", send(RecoverySend{User: "later", Dest: "later", Source: "later"}))
+	ok("email beside a spent text limit", send(RecoverySend{Channel: "email", User: "later", Dest: "later", Source: "later"}))
 	at = at.Add(24 * time.Hour)
 	ok("next UTC day", send(RecoverySend{User: "late", Dest: "late", Source: "late"}))
 }
@@ -177,7 +181,9 @@ func TestEndingRecoveryDropsUnsentMessages(t *testing.T) {
 			}
 			return putOpaqueRecordTx(tx, DefaultOrgID, u.ID, 1, next, []byte("record"), time.Now().UTC())
 		},
-		"revoked access": func(tx *sql.Tx, u *User) error { return revokeUserAccessTx(tx, u.ID, time.Now().UTC()) },
+		"revoked access": func(tx *sql.Tx, u *User) error {
+			return revokeUserAccessTx(tx, u.ID, logoutAdminRevoke, time.Now().UTC())
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, cleanup := setupTestStore(t)

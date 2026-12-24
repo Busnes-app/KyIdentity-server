@@ -22,7 +22,7 @@ var (
 		"mfa_methods": "users", "mfa_challenges": "users", "mfa_tokens": "users", "recovery_codes": "users",
 		"authorization_codes": "users", "issued_tokens": "users", "step_up_tokens": "users", "webauthn_credentials": "users",
 		"webauthn_challenges": "users", "step_up_challenges": "users", "app_user_assignments": "users",
-		"app_group_assignments": "directory_groups", "oidc_client_sessions": "sessions", "account_tokens": "users",
+		"app_group_assignments": "directory_groups", "oidc_client_sessions": "sessions", "app_session_links": "users", "mail_users": "users", "account_tokens": "users",
 		"scim_connector_tokens": "scim_connectors", "app_role_user_assignments": "users",
 		"app_role_group_assignments": "directory_groups", "admin_delegations": "users", "access_requests": "users",
 		"enrollment_deadlines": "users", "alert_queue": "audit_events", "alert_deliveries": "alerts",
@@ -378,7 +378,7 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 	for _, table := range orgColumnTables {
 		tenancyExec(t, s, `ALTER TABLE `+table+` ADD COLUMN org_id TEXT DEFAULT '`+DefaultOrgID+`'`)
 	}
-	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN mailbox_address TEXT`, `ALTER TABLE oauth_clients ADD COLUMN id_token_signed_response_alg TEXT NOT NULL DEFAULT ''`, clientRegionOriginsSQL)
+	tenancyExec(t, s, `ALTER TABLE users ADD COLUMN mailbox_address TEXT`, `ALTER TABLE users ADD COLUMN email_unsettled BOOLEAN NOT NULL DEFAULT FALSE`, `ALTER TABLE users ADD COLUMN email_named TEXT NOT NULL DEFAULT ''`, `ALTER TABLE oauth_clients ADD COLUMN id_token_signed_response_alg TEXT NOT NULL DEFAULT ''`, clientRegionOriginsSQL)
 	stamp := "DATETIME"
 	if s.postgres {
 		stamp = "TIMESTAMPTZ"
@@ -389,12 +389,16 @@ func TestTenancyUpgradeKeepsEveryView(t *testing.T) {
 		`CREATE TABLE recovery_proofs (org_id TEXT, user_id TEXT)`, `CREATE TABLE recovery_outbox (user_id TEXT, notice BOOLEAN)`,
 		`ALTER TABLE account_sync_events ADD COLUMN refused_at `+stamp,
 		`ALTER TABLE account_tokens ADD COLUMN recipient TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE app_session_links (sid TEXT, client_id TEXT, user_id TEXT, ended_at BIGINT)`,
+		`ALTER TABLE oauth_clients ADD COLUMN had_logout_receiver BOOLEAN NOT NULL DEFAULT FALSE`,
 		`ALTER TABLE native_devices ADD COLUMN paired_at_ms BIGINT NOT NULL DEFAULT 0`,
 		`CREATE VIEW enrolled_factors_v2 AS SELECT * FROM enrolled_factors`,
 		`CREATE VIEW mfa_session_access_v2 AS SELECT * FROM mfa_session_access`)
+	takeBack := lendLogoutReason(t, s)
 	copyFixture(t, s)
-	tenancyExec(t, s, `DROP VIEW mfa_session_access_v2`, `DROP VIEW enrolled_factors_v2`, `ALTER TABLE native_devices DROP COLUMN paired_at_ms`,
-		`ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
+	takeBack()
+	tenancyExec(t, s, `DROP TABLE app_session_links`, `ALTER TABLE oauth_clients DROP COLUMN had_logout_receiver`, `DROP VIEW mfa_session_access_v2`, `DROP VIEW enrolled_factors_v2`, `ALTER TABLE native_devices DROP COLUMN paired_at_ms`,
+		`ALTER TABLE users DROP COLUMN mailbox_address`, `ALTER TABLE users DROP COLUMN email_unsettled`, `ALTER TABLE users DROP COLUMN email_named`, `ALTER TABLE oauth_clients DROP COLUMN id_token_signed_response_alg`, `DROP TABLE client_region_origins`, `DROP TABLE mfa_reset_requests`,
 		`ALTER TABLE users DROP COLUMN admin_since`, `ALTER TABLE webauthn_credentials DROP COLUMN self_enrolled`, `ALTER TABLE webauthn_credentials DROP COLUMN signed_in_at`,
 		`ALTER TABLE users DROP COLUMN credential_version`, `DROP TABLE user_authority`, `DROP TABLE session_authority`, `DROP TABLE opaque_records`, `DROP TABLE recovery_proofs`, `DROP TABLE recovery_outbox`,
 		`ALTER TABLE account_sync_events DROP COLUMN refused_at`, `ALTER TABLE account_tokens DROP COLUMN recipient`)

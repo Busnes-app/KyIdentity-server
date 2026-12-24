@@ -59,6 +59,10 @@ type Store struct {
 	// sealKey is the master key push_auth is sealed under (SetSealKey); nil refuses to
 	// store one.
 	sealKey []byte
+	// recoveryTexts is SetRecoveryTextLimit's daily limit; 0 is the default.
+	recoveryTexts int
+	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.
+	recoveryCountry int
 
 	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
 	bgMu     sync.Mutex
@@ -1106,7 +1110,19 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		return nil, err
 	}
 	u.ApplySourceState()
-	oldRole, oldStatus, oldEmail := current.Role, current.Status, current.Email
+	if err := checkMailEmailTx(tx, org, audit, current, u); err != nil {
+		return nil, err
+	}
+	moved := current.Email != u.Email && !sameAccountRecipient(current.Email, u.Email)
+	if moved || u.MailAddressConfirmed {
+		u.EmailUnsettled = false
+	}
+	if current.EmailUnsettled && !u.EmailUnsettled {
+		if err := addAuditDetail(audit, "emailSettled"); err != nil {
+			return nil, err
+		}
+	}
+	oldRole, oldStatus := current.Role, current.Status
 	// A newly set end date is a schedule: it must lie ahead, and scheduling the last
 	// administrator's end is refused like removing them would be. An end date the row
 	// already carries is left alone so the account stays editable.
@@ -1122,7 +1138,7 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		}
 	}
 	now := rowTime()
-	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, email_unsettled = ?, email_named = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), u.EmailUnsettled, u.EmailNamed, now, org, u.ID); err != nil {
 		if org != DefaultOrgID && isUniqueViolation(err) {
 			return nil, ErrUserConflict
 		}
@@ -1134,8 +1150,9 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, err
 		}
 	}
-	if oldEmail != u.Email && !sameAccountRecipient(oldEmail, u.Email) {
-		// A new address is unproven, and a link mailed to the old one must not act on it.
+	if moved || u.EmailUnsettled && !current.EmailUnsettled {
+		// A new address is unproven, and a link mailed to the old one must not act on it. One
+		// that the account may have left proves nothing any more either.
 		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL, email_verified_source='' WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
 			return nil, err
 		}
@@ -1159,7 +1176,7 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		// (and a demoted administrator's signed ID tokens keep "role":"admin"). Ending the
 		// links also covers one a delegate issued while the account was ordinary:
 		// delegates never act on administrators.
-		if err := revokeUserAccessTx(tx, u.ID, now); err != nil {
+		if err := revokeUserAccessTx(tx, u.ID, logoutRightsChanged, now); err != nil {
 			return nil, err
 		}
 	}
@@ -1696,6 +1713,9 @@ func (s *Store) DeletePairedSystem(systemID string, audit *AuditEvent) (bool, er
 	// Its attempts go with the delete_sync_delivery_system trigger; queued events
 	// could never be delivered and would otherwise be revived on every reconcile.
 	if _, err := tx.Exec(`DELETE FROM account_sync_events WHERE system_id = ?`, systemID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM system_settings WHERE key = ?`, recoveryResyncSetting+systemID); err != nil {
 		return false, err
 	}
 	if err := recordAuditTx(tx, audit); err != nil {
@@ -3133,6 +3153,9 @@ func (s *Store) EditOAuthClient(read, c *OAuthClient, revokeTokens bool, audit *
 		return err
 	}
 	scopesReduced := ScopesReduced(prevScopes, c.AllowedScopesJSON)
+	// Switching a client on needs no access repair here. Whoever lost access while it was off
+	// had the logout queued by that change (onlyClientOffSQL), and it goes out from this commit
+	// on. The logins that are left belong to people who may use the app again.
 	if _, err := tx.Exec(`UPDATE oauth_clients SET client_name = ?, client_type = ?, client_secret_hash = ?, redirect_uris_json = ?, allowed_scopes_json = ?, launch_url = ?, description = ?, icon_name = ?, enabled = ?, post_logout_redirect_uris_json = ?, backchannel_logout_uri = ?, launcher_name = ?, launcher_audience = ?, id_token_signed_response_alg = ? WHERE id = ?`,
 		c.ClientName, c.ClientType, c.ClientSecretHash, c.RedirectURIsJSON, c.AllowedScopesJSON, c.LaunchURL, c.Description, c.IconName, c.Enabled, c.PostLogoutRedirectURIsJSON, c.BackchannelLogoutURI, c.LauncherName, c.LauncherAudience, c.IDTokenSignedResponseAlg, c.ID); err != nil {
 		return err
@@ -3252,6 +3275,11 @@ func (s *Store) DeleteOAuthClient(id string, audit *AuditEvent) (bool, error) {
 	}
 	if n == 0 {
 		return false, nil
+	}
+	// After the client and the sign-ins that go with it: a new client with this id must not
+	// be told of the old one's logins.
+	if _, err := tx.Exec(`DELETE FROM app_session_links WHERE client_id = ?`, id); err != nil {
+		return false, err
 	}
 	if err := revokeClientTokensTx(tx, id, time.Now().UTC()); err != nil {
 		return false, err
@@ -3874,7 +3902,7 @@ func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx 
 	if _, err := tx.Exec(`UPDATE native_devices SET is_mfa_approver = FALSE, can_sign_on = FALSE WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
-	if err := revokeUserAccessTx(tx, userID, now); err != nil {
+	if err := revokeUserAccessTx(tx, userID, logoutMFAReset, now); err != nil {
 		return err
 	}
 	if u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, o.org, userID)); err != nil {
@@ -3899,12 +3927,18 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return revokeUserAccessTx(tx, userID, time.Now().UTC())
+		now := time.Now().UTC()
+		return revokeUserAccessTx(tx, userID, logoutAdminRevoke, now)
 	})
 }
 
-func revokeUserAccessTx(tx *sql.Tx, userID string, now time.Time) error {
-	if _, err := revokeSessionsTx(tx, now, `user_id=?`, userID); err != nil {
+func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.Time) error {
+	if event.reason() == "" {
+		if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+			return err
+		}
+	}
+	if _, err := revokeSessionsTx(tx, now, event, keptLinksOf(userID), `user_id=?`, userID); err != nil {
 		return err
 	}
 	// Revoked access also ends every reset link, code and ticket.

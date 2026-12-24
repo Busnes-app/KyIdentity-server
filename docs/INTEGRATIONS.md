@@ -93,7 +93,9 @@ use `GET /api/admin/users/{id}/sessions`, `DELETE /api/admin/users/{id}/sessions
 codes while the browser session survives). Revoking a session removes its authorization
 codes, tokens, step-up grants and pending authorization interactions in the same
 transaction as the audit event. These routes need CSRF but no step-up, like the emergency
-button. The app list is derived from issued tokens: it shows which apps can still call
+button. Revoking all of an account's sessions also ends the app sessions opened from
+earlier sign-ins and disconnects the computers and phones linked to KyDrive, which must then
+be linked again. The app list is derived from issued tokens: it shows which apps can still call
 KyIdentity, not whether the app's own login is alive. The "Sign-out notifications" list
 below it shows, per app, whether the back-channel logout for an ended login is pending,
 acknowledged or failed; apps without a receiver never appear there.
@@ -124,7 +126,64 @@ A client may register one back-channel logout URI (public HTTPS, same guard as
 provisioning callbacks). Whenever a login ends, whether by the logout button, RP-initiated
 logout, "sign out other sessions", an administrator revoking a session or an app's tokens,
 or an account being disabled, KyIdentity queues one delivery per client that saw that login
-and has a receiver, in the same transaction as the revocation. A worker POSTs
+and has or once had a receiver, in the same transaction as the revocation.
+
+An app's own session may last longer than the browser session it was opened from. When a
+browser session expires, KyIdentity tells the app nothing, but remembers which login the app
+saw for another 33 days: only the `sid`, the client, the account and the time. "Sign out other
+sessions", an administrator revoking sessions, a password change or reset, an MFA reset,
+revoking one app, a change of role, delegated permissions or account holder, and disabling or
+deleting the account end those logins too. Signing out of one browser ends only that browser's
+login. End every app session, and every device paired from one, at most 32 days after its last
+sign-in with KyIdentity, so that a logout can still reach it.
+
+**Sign out everywhere.** After "sign out other sessions", an administrator's revoke sessions, or
+a password change or reset, three apps also get a marker: a logout token that names no login. Its
+`sid` is `<name>.<unix seconds>.<random>`. An ID token's `sid` never contains a dot.
+
+| `sid` starts with | Sent only to | What ends |
+|---|---|---|
+| `devices.` | `kydrive` | the computers and phones `sub` linked, and the service tokens `sub` made, before that time; files on a computer stay |
+| `agents.` | `kypost` | the AI agent tokens of `sub` created at or before that time |
+| `agents.` | `kymessages` or `kymessage`, whichever is registered | the bot tokens of `sub` created at or before that time |
+
+Each app gets its own delivery. An app that is not registered, is off or takes no logout does not
+stop the others.
+
+For example, the claims sent to KyPost:
+
+```json
+{"iss": "https://id.example.com", "aud": "kypost", "sub": "7c1f0c0e-6a55-4f3c-9d2e-0b8f1c2d3e4f",
+ "sid": "agents.1787520000.<64 hex digits>", "iat": 1787520003, "exp": 1787520123, "jti": "<UUID>",
+ "events": {"http://schemas.openid.net/event/backchannel-logout": {}}}
+```
+
+A receiver of a marker:
+
+- Ends only what the table names. Web sessions, paired phones and their data stay.
+- Compares creation times with the time in the `sid`, or with `iat` if that is earlier, and never
+  with the time of arrival. A late or repeated marker then ends nothing newer. An `agents.`
+  marker compares whole seconds, and a token of the same second ends.
+- Answers 200 when there was nothing to end, and 400 to a marker it cannot read.
+
+The time comes from KyIdentity's clock (UTC). There is no allowance for a difference, so keep both
+servers on network time. The marker goes to every account the event is about, also one that never
+opened the app. No other event sends one: not an ordinary sign-out, and not suspending or resuming
+an organisation.
+
+**Update order.** Update KyMessages, and every KyDrive replica, before a KyIdentity release that
+sends the markers. This holds for self-hosted installs too. KyPost can be updated before or after.
+A release without its part answers 200, and:
+
+- KyMessages ends the account's sessions that carry no `sid`, and no bot token.
+- KyDrive disconnects nothing and ends no token. A computer or phone linked through an older
+  KyDrive replica can also stay linked after a later notice.
+- KyPost ends nothing.
+
+With several KyIdentity replicas, stop those on an older release before the first new one starts
+([upgrade notes](UPGRADES-AND-RECOVERY.md#sign-out-everywhere)).
+
+A worker POSTs
 `logout_token=<JWT>` as a form body with no redirects followed, a ten-second timeout and a
 fresh token per attempt; 200 or 204 acknowledges, anything else retries with exponential
 backoff (30 s doubling, 30 min cap) up to five attempts, then the delivery is marked failed.
@@ -133,7 +192,18 @@ which restores the attempt budget; the retry is audited as `admin.logout_retry`.
 administrators see the transport error text, since it can name the receiver's host.
 Deliveries run on four workers with at most one in flight per client, so a receiver that
 never answers delays only its own queue. Delivered rows are pruned after seven days; a failed delivery stays until it succeeds
-or an administrator retries it, because its absence would read as success.
+or an administrator retries it, because its absence would read as success. One delivered with a
+`ky_reason` (below) is kept for 90 days.
+
+Nothing is sent to an app whose OAuth client is disabled, or whose logout URI was removed. Its
+deliveries stay pending, spend no attempt and go out once the app can be told again; until then the
+Sessions view shows them as "Waiting until the app is on again" and the
+offboarding view of a removed account stays open. After 90 days they are dropped: nothing from
+before the logout lasts that long. An app that never had a logout URI is owed nothing.
+Disabling the client signs nobody out of the app by itself. Deleting an app drops the deliveries it has not received, and its
+receiver is no longer known: end the app's sessions first, and wait until the deliveries are
+acknowledged. That includes sessions it kept because of `ky_reason`: it hears nothing more about them.
+
 A session that reaches its idle or absolute limit is dropped without a logout token:
 expiry is not a sign-out action, and apps rely on their own session lifetimes for it.
 
@@ -149,7 +219,34 @@ reject a `jti` it has already seen; it should then end every local session tied 
 no-store`. An acknowledgement means the receiver accepted the token, not that it proved it
 ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-wide logout
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
-login.
+login or is a marker.
+
+`ky_reason` says that the person is not the cause:
+
+| Value | Cause | An app that knows it |
+|---|---|---|
+| `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
+| `sign_in_again` | KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+
+A sign-out, a disabled or removed account, one person losing the app, a reset and a deleted
+organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
+schema version 62.
+
+- When an app with a suite connector is turned off, its `org_not_active` logout waits up to
+  10 seconds until the app has confirmed the person's account update, so normally the update is
+  there first. If the app confirms none in that time (it was unreachable, its connector is on
+  hold, or many people are concerned), the logout goes alone. Every other logout goes at once.
+- An app that doesn't know the claim or its value ends the session, as before.
+- An app that keeps a session because of `org_not_active` refuses its requests with
+  `403 org_not_active` while the organisation isn't active (`GET /api/suite/orgs`) or the
+  person's last account update says `org_not_active`
+  ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)), and
+  acknowledges the token. If it can't read the organisation's status it answers 503, and the
+  token is sent again.
+- If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
+  when the first token was acknowledged. End the session then.
+- After a restore of KyIdentity the same `sid` is sent again with `sign_in_again`. End the kept
+  session as expired then.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

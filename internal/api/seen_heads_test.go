@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -405,6 +406,7 @@ func TestSeenHeadsExportOnlyReads(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
+	freeze(srv)
 	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
 	c := newSeenHTTP(t, srv, db, "kydrive")
 	dev := p256Device(t)
@@ -446,13 +448,18 @@ func TestSeenHeadsExportOnlyReads(t *testing.T) {
 		export.want(export.do(dev, w.method, w.target, w.ifMatch, body), 401)
 	}
 	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body), 403)
-	export.want(export.do(dev, "GET", get, "", nil), 200)
+	// An export's reads are KyDrive's own calls: they use up nothing that a new token needs.
+	for range 100 {
+		export.want(export.do(dev, "GET", get, "", nil), 200)
+	}
 	set(`UPDATE orgs SET status_reason='abuse'`)
 	export.want(export.do(dev, "GET", get, "", nil), 401)
 	// The refused append was a good one: an ordinary session of the active plan makes it.
 	set(`UPDATE orgs SET status='active',status_reason=''`)
 	set(`UPDATE sessions SET export_only=FALSE`)
 	c.want(c.do(dev, "PUT", seenHeadsPath, store.SeenHeadsZero, body), 200)
+	fresh := newSeenHTTP(t, srv, db, "kydrive")
+	fresh.want(fresh.do(dev, "GET", get, "", nil), 200)
 }
 
 func TestSeenHeadsCORSOnlyForKyDrive(t *testing.T) {
@@ -790,5 +797,366 @@ func TestKyDriveSeenResetOpVerifies(t *testing.T) {
 	}
 	if pub.Verify(SeenHeadsOpDomain, SeenOpMessage("reset", v.Origin, v.Sub, v.Generation+1, hexSHA256(key)), sig) == nil {
 		t.Fatal("KyDrive's reset verifies at another generation")
+	}
+}
+
+// KyDrive's servers send everybody's calls from one address. Each person has their own limit
+// there and the app one of its own, which a request that fails the device proof never spends.
+// Without a token of a confidential client the address is limited.
+func TestSeenHeadsAreLimitedPerPersonAndApp(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	freeze(srv)
+	if err := db.CreateOAuthClient(&store.OAuthClient{ID: "kydrive", ClientName: "Drive", ClientType: "confidential", ClientSecretHash: hexSHA256([]byte("s")),
+		RedirectURIsJSON: `["https://drive.example/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	allowTestAppAccess(t, db, "kydrive")
+	if err := db.CreateOAuthClient(&store.OAuthClient{ID: "kynotes", ClientName: "Notes", ClientType: "confidential", ClientSecretHash: hexSHA256([]byte("n")),
+		RedirectURIsJSON: `["https://notes.example/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	allowTestAppAccess(t, db, "kynotes")
+	newClient(t, db, "drive-phone", []string{"https://phone.example/cb"}, []string{"openid"})
+	const read = seenHeadsPath + "?log=0&after=0"
+	at := func(ip string) seenOpt {
+		return func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = ip + ":41000" }
+	}
+	node, other := at("10.42.0.7"), at("10.42.0.8")
+	dev, served := p256Device(t), 0
+	get := func(c *seenHTTP, from seenOpt) int {
+		code := c.do(dev, "GET", read, "", nil, from).Code
+		if code == http.StatusOK {
+			served++
+		}
+		return code
+	}
+
+	// Many people through one node, far past what one address may do.
+	for i := range 50 {
+		c := newSeenHTTP(t, srv, db, "kydrive")
+		for range 3 {
+			if code := get(c, node); code != http.StatusOK {
+				t.Fatalf("person %d behind the node got %d", i+1, code)
+			}
+		}
+	}
+	// One person past their own limit is refused; the next is not.
+	busy, calm := newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kydrive")
+	for i := range 120 {
+		if code := get(busy, node); code != http.StatusOK {
+			t.Fatalf("read %d within the person's limit got %d", i+1, code)
+		}
+	}
+	if code := get(busy, node); code != http.StatusTooManyRequests {
+		t.Fatalf("a person past their limit got %d", code)
+	}
+	// Requests without the device's proof use up that person's budget and nobody else's.
+	broken := newSeenHTTP(t, srv, db, "kydrive")
+	for i := range 120 {
+		if code := broken.do(nil, "GET", read, "", nil, node).Code; code != http.StatusUnauthorized {
+			t.Fatalf("unproven read %d got %d", i+1, code)
+		}
+	}
+	if code := broken.do(nil, "GET", read, "", nil, node).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("unproven reads past the budget got %d", code)
+	}
+	// A person may send more writes at once than an address.
+	for i := range 120 {
+		if code := broken.do(nil, "PUT", seenHeadsPath, "{}", nil, node).Code; code != http.StatusUnauthorized {
+			t.Fatalf("unproven write %d got %d", i+1, code)
+		}
+	}
+	if code := get(calm, node); code != http.StatusOK {
+		t.Fatalf("somebody else behind the node got %d", code)
+	}
+
+	// A revoked token counts against its own account too.
+	revoked := newSeenHTTP(t, srv, db, "kydrive")
+	if err := db.RevokeToken(revoked.jti); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 120 {
+		if code := revoked.do(dev, "GET", read, "", nil, node).Code; code != http.StatusUnauthorized {
+			t.Fatalf("read %d with a revoked token got %d", i+1, code)
+		}
+	}
+	if code := revoked.do(dev, "GET", read, "", nil, other).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("a revoked token past the person's limit, at another address, got %d", code)
+	}
+	if code := get(calm, node); code != http.StatusOK {
+		t.Fatalf("somebody else after a revoked token got %d", code)
+	}
+
+	// Without a valid token, or with another client's, the address is limited.
+	forged, phone := *calm, newSeenHTTP(t, srv, db, "drive-phone")
+	forged.token += "x"
+	notes := newSeenHTTP(t, srv, db, "kynotes")
+	none := *calm
+	none.token = ""
+	for i := range 118 {
+		c := &none
+		if i < 20 {
+			c = &forged
+		}
+		if code := c.do(nil, "GET", read, "", nil, other).Code; code != http.StatusUnauthorized {
+			t.Fatalf("read %d without a valid token got %d", i+1, code)
+		}
+	}
+	for name, c := range map[string]*seenHTTP{"public": phone, "confidential": notes} {
+		if code := c.do(dev, "GET", read, "", nil, other).Code; code == http.StatusTooManyRequests {
+			t.Fatalf("another %s client's first call was refused", name)
+		}
+	}
+	for name, c := range map[string]*seenHTTP{"public": phone, "confidential": notes} {
+		if code := c.do(dev, "GET", read, "", nil, other).Code; code != http.StatusTooManyRequests {
+			t.Fatalf("another %s client's token past the address's limit got %d", name, code)
+		}
+	}
+	if code := forged.do(dev, "GET", read, "", nil, other).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("a forged token past the address's limit got %d", code)
+	}
+	if code := get(calm, other); code != http.StatusOK {
+		t.Fatalf("KyDrive at a used-up address got %d", code)
+	}
+
+	// The app's cap counts only what passed, and is apart from its sign-ins and from writes.
+	h, spent := &seenHeadsHandler{s: srv}, 0
+	for i := 0; h.allowPerson("GET", fmt.Sprintf("person-%d", i/100), "kydrive"); i++ {
+		spent++
+	}
+	if want := int(seenApp.burst) - served; spent != want {
+		t.Fatalf("the app had %d reads left, want %d", spent, want)
+	}
+	if !h.allowPerson("PUT", "writer", "kydrive") || !srv.middleware.allowApp("kydrive") || !h.allowPerson("GET", "reader", "drive-phone") {
+		t.Fatal("the app's read cap limited something else")
+	}
+	// A person's own limit holds whatever the address, and for each kind of request.
+	for _, method := range []string{"GET", "PUT"} {
+		for i := range 120 {
+			if !h.allowPerson(method, "roaming", "drive-phone") {
+				t.Fatalf("%s %d within the person's limit was refused", method, i+1)
+			}
+		}
+		if h.allowPerson(method, "roaming", "drive-phone") {
+			t.Fatalf("%s past the person's limit passed", method)
+		}
+	}
+}
+
+// What another app sends with a person's token, device proof included, leaves that person's
+// KyDrive budget alone.
+func TestSeenHeadsAnotherAppLeavesTheBudget(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	freeze(srv)
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	newClient(t, db, "kynotes", []string{"https://notes.example/cb"}, []string{"openid"})
+	u, dev := newUser(t, db, "user"), p256Device(t)
+	drive, notes := seenHTTPFor(t, srv, db, u, "kydrive"), seenHTTPFor(t, srv, db, u, "kynotes")
+	for n, method := range []string{"GET", "PUT"} {
+		target := seenHeadsPath
+		if method == "GET" {
+			target += "?log=0&after=0"
+		}
+		// Five addresses for each, so that none reaches its own limits.
+		for i := range 121 {
+			from := func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = fmt.Sprintf("10.42.%d.%d:41000", n, i%5) }
+			if code := notes.do(dev, method, target, "", nil, from).Code; code != http.StatusForbidden {
+				t.Fatalf("%s %d with another app's token got %d", method, i+1, code)
+			}
+		}
+		if code := drive.do(dev, method, target, "", nil).Code; code == http.StatusTooManyRequests {
+			t.Fatalf("the person's own %s was refused", method)
+		}
+	}
+}
+
+// One person may add 200 files at once: 1,000 reads and 1,000 writes.
+func TestSeenHeadsLetOnePersonAdd200Files(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	c, dev := newSeenHTTP(t, srv, db, "kydrive"), p256Device(t)
+	now, waited := time.Now(), time.Duration(0)
+	srv.middleware.now = func() time.Time { return now.Add(waited) }
+	for range 1000 {
+		// The write has no If-Match: refused with 428, but only after both limits.
+		for _, call := range []struct {
+			method, target string
+			body           []byte
+			want           int
+		}{{"GET", seenHeadsPath + "?log=0&after=0", nil, http.StatusOK}, {"PUT", seenHeadsPath, []byte("{}"), http.StatusPreconditionRequired}} {
+			for {
+				code := c.do(dev, call.method, call.target, "", call.body).Code
+				if code == call.want {
+					break
+				}
+				if code != http.StatusTooManyRequests {
+					t.Fatalf("%s got %d", call.method, code)
+				}
+				waited += time.Second
+			}
+		}
+	}
+	if waited > 2*time.Minute {
+		t.Fatalf("200 new files took %s", waited)
+	}
+}
+
+// One address has a limit of its own in front of every route, before the Origin's client
+// lookup and before a token is read. It leaves room for everybody behind one KyDrive node.
+func TestSeenHeadsRefuseAFloodFirst(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	freeze(srv)
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	if seenFlood.burst < 2*seenApp.burst || seenFlood.refill < 2*seenApp.refill {
+		t.Fatal("the flood limit is below what the app may send")
+	}
+	c, dev := newSeenHTTP(t, srv, db, "kydrive"), p256Device(t)
+	origin := func(r *http.Request, _, _ *string, _ bool) { r.Header.Set("Origin", "https://drive.example") }
+	from := func(ip string) seenOpt {
+		return func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = ip + ":41000" }
+	}
+	const read = seenHeadsPath + "?log=0&after=0"
+	flooding, calm := from("10.42.0.7"), from("10.42.0.8")
+	if w := c.do(nil, "OPTIONS", seenHeadsPath, "", nil, flooding, origin); w.Code != http.StatusNoContent {
+		t.Fatalf("preflight got %d", w.Code)
+	}
+	req := httptest.NewRequest("GET", read, nil)
+	flooding(req, nil, nil, true)
+	key := "seen_heads_flood:" + srv.middleware.rateLimitIP(req)
+	for range int(seenFlood.burst) - 1 {
+		if !srv.middleware.allowLocal(key, seenFlood.burst, seenFlood.refill, srv.middleware.now()) {
+			t.Fatal("the flood limit was spent early")
+		}
+	}
+	device := strings.Replace(seenHeadsPinsPath, "{device}", strings.Repeat("a", 32), 1)
+	for _, route := range [][2]string{{"GET", read}, {"PUT", seenHeadsPath}, {"PUT", device}, {"DELETE", device}, {"POST", seenHeadsKeyPath},
+		{"OPTIONS", seenHeadsPath}, {"OPTIONS", device}, {"OPTIONS", seenHeadsKeyPath}, {"GET", seenHeadsPublisherPath}} {
+		w := c.do(dev, route[0], route[1], "", nil, flooding, origin)
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("%s %s past the flood limit got %d, Allow-Origin %q", route[0], route[1], w.Code, w.Header().Get("Access-Control-Allow-Origin"))
+		}
+	}
+	// What the flood limit refused was not counted against the person.
+	for range 130 {
+		c.do(dev, "GET", read, "", nil, flooding)
+	}
+	for i := range 120 {
+		if code := c.do(dev, "GET", read, "", nil, calm).Code; code != http.StatusOK {
+			t.Fatalf("read %d from another address got %d", i+1, code)
+		}
+	}
+}
+
+// An address may cause only so many checks that end without a KyDrive token. After that an
+// unknown token is refused unchecked, and people whose tokens passed before go on.
+func TestSeenHeadsTokenChecksAreBounded(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	freeze(srv)
+	newClient(t, db, "kydrive", []string{"https://drive.example/cb"}, []string{"openid"})
+	newClient(t, db, "kynotes", []string{"https://notes.example/cb"}, []string{"openid"})
+	checks, mux := 0, http.NewServeMux()
+	h := &seenHeadsHandler{s: srv, verify: func(raw string) (string, string, string, string, bool, bool) {
+		checks++
+		return srv.oauthEngine.ReadingAccessToken(raw)
+	}}
+	h.routes(mux)
+	srv.httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		mux.ServeHTTP(w, r)
+	})
+	const read = seenHeadsPath + "?log=0&after=0"
+	from := func(ip string) seenOpt {
+		return func(r *http.Request, _, _ *string, _ bool) { r.RemoteAddr = ip + ":41000" }
+	}
+	office, elsewhere := from("10.42.0.7"), from("10.42.0.8")
+	dev := p256Device(t)
+	get := func(c *seenHTTP, at seenOpt, code, checked int) {
+		t.Helper()
+		checks = 0
+		if got := c.do(dev, "GET", read, "", nil, at).Code; got != code || checks != checked {
+			t.Fatalf("got %d after %d checks, want %d after %d", got, checks, code, checked)
+		}
+	}
+	worker, late, notes := newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kydrive"), newSeenHTTP(t, srv, db, "kynotes")
+	// KyDrive's own calls never use up the budget, and each costs one check.
+	for range 2 * appAuthFailBurst {
+		get(worker, office, http.StatusOK, 1)
+	}
+	// Nor does KyDrive's expired token.
+	signed := func(c *seenHTTP, client string, left time.Duration) *seenHTTP {
+		t.Helper()
+		other := *c
+		var err error
+		other.token, err = srv.keyManager.SignJWT(map[string]any{"iss": srv.cfg.IssuerURL, "sub": c.sub, "aud": client,
+			"exp": time.Now().Add(left).Unix(), "token_use": "access_token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &other
+	}
+	expired := signed(late, "kydrive", -time.Minute)
+	for range 2 * appAuthFailBurst {
+		get(expired, office, http.StatusUnauthorized, 1)
+	}
+	// Forged tokens and another app's share one budget, expired ones included.
+	get(signed(notes, "kynotes", -time.Minute), office, http.StatusUnauthorized, 1)
+	get(signed(late, "kydrive", time.Minute), office, http.StatusUnauthorized, 1) // has no jti
+	forged := *expired
+	forged.token = expired.token[:len(expired.token)-6] + "999999"
+	get(&forged, office, http.StatusUnauthorized, 1)
+	for i := range appAuthFailBurst - 4 {
+		forged.token = late.token[:len(late.token)-6] + fmt.Sprintf("%06d", i)
+		get(&forged, office, http.StatusUnauthorized, 1)
+	}
+	get(notes, office, http.StatusForbidden, 1)
+	forged.token = late.token[:len(late.token)-6] + "999999"
+	for range 50 {
+		get(&forged, office, http.StatusTooManyRequests, 0)
+		get(notes, office, http.StatusTooManyRequests, 0)
+		get(expired, office, http.StatusTooManyRequests, 0)
+	}
+	// Whoever was working goes on; a token not seen before waits, but only at that address.
+	get(worker, office, http.StatusOK, 1)
+	get(late, office, http.StatusTooManyRequests, 0)
+	get(late, elsewhere, http.StatusOK, 1)
+	get(late, office, http.StatusOK, 1)
+	// A known token that no longer passes loses its place.
+	h.known.add(sha256.Sum256([]byte(forged.token)))
+	get(&forged, office, http.StatusUnauthorized, 1)
+	get(&forged, office, http.StatusTooManyRequests, 0)
+	// The budget comes back.
+	now := srv.middleware.now().Add(2 * time.Second)
+	srv.middleware.now = func() time.Time { return now }
+	fresh := newSeenHTTP(t, srv, db, "kydrive")
+	get(fresh, office, http.StatusOK, 1)
+}
+
+func TestKnownTokensAreBounded(t *testing.T) {
+	t.Parallel()
+	var k knownTokens
+	hash := func(i int) [sha256.Size]byte { return sha256.Sum256([]byte(strconv.Itoa(i))) }
+	for i := range 5 * knownTokensMax {
+		k.add(hash(i))
+		k.add(hash(0))
+		if len(k.recent) > knownTokensMax || len(k.older) > knownTokensMax {
+			t.Fatalf("%d and %d tokens are kept", len(k.recent), len(k.older))
+		}
+	}
+	if !k.has(hash(0)) || !k.has(hash(5*knownTokensMax-1)) || k.has(hash(1)) {
+		t.Fatal("a token in use or a new one was forgotten, or an old one kept")
+	}
+	k.drop(hash(0))
+	if k.has(hash(0)) {
+		t.Fatal("a dropped token is still known")
 	}
 }

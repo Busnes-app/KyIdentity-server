@@ -10,6 +10,7 @@ import type { AccountLink, MemberApp } from '../types';
 import { SessionList } from './SessionList';
 import { OffboardingView } from './OffboardingView';
 import { PageHead } from './PageHead';
+import { names } from '../brand';
 import { Users, Search, Plus, RefreshCw, KeyRound, LogOut, Trash2, Edit, CheckCircle, Monitor, UserX, Link, Clock, UserCog, MoreHorizontal, Mail } from 'lucide-react';
 
 export interface UserFilter { query: string; role: 'all' | 'admin' | 'user'; status: 'all' | 'active' | 'pending' | 'disabled' }
@@ -74,6 +75,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [withheld, setWithheld] = useState<string[]>([]);
   const [mailboxUser, setMailboxUser] = useState<User | null>(null);
   const [mailboxValue, setMailboxValue] = useState('');
+  // Mail can't move a mailbox yet, so the server refuses a new sign-in email for somebody who
+  // uses Mail. Offered is true once it said that this can be confirmed; confirmed is the checkbox.
+  const [mailOffered, setMailOffered] = useState(false);
+  const [mailConfirmed, setMailConfirmed] = useState(false);
   const [filter, setFilter] = useState<UserFilter>(NO_FILTER);
   const shown = users ? filterUsers(users, filter) : [];
 
@@ -176,7 +181,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
         `Changing '${selectedUser.username}' can alter their role or access.`, `PUT /api/admin/users/${selectedUser.id}`);
       await apiRequest(`/api/admin/users/${selectedUser.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '' }),
+        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '', mailAddressConfirmed: mailConfirmed }),
         stepUpToken: grant,
       });
       setShowEditModal(false);
@@ -184,6 +189,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       fetchUsers();
     } catch (err) {
       if (isCancelled(err)) return;
+      if (err instanceof ApiError && err.code === 'mail_address_in_use') setMailOffered(true);
       setFormError(errorMessage(err, 'Failed to update user'));
     } finally {
       setSubmitting(false);
@@ -203,6 +209,9 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
 
   const openEditModal = (u: User) => {
     setSelectedUser(u);
+    // The page can't change an upstream email otherwise; SCIM is refused with the same reason.
+    setMailOffered(Boolean(u.sourceConnectorId) && !mailboxDomains || Boolean(u.emailUnsettled));
+    setMailConfirmed(false);
     setUsername(u.username);
     setDisplayName(u.displayName || u.username);
     setEmail(u.email);
@@ -289,7 +298,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleRevokeSessions = async (u: User) => {
-    if (!confirm(`Revoke all active sessions for '${u.username}'?`)) return;
+    if (!confirm(`Revoke all active sessions for '${u.username}'? Their apps close too. Computers and phones they linked to ${names.drive} must be linked again. Their tokens for AI agents, bots and services stop working.`)) return;
 
     await rowAction(u.id, 'Failed to revoke sessions', async () => {
       await apiRequest(`/api/admin/users/${u.id}/revoke-sessions`, { method: 'POST' });
@@ -595,9 +604,15 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                 className="form-input"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                readOnly={Boolean(selectedUser.sourceConnectorId)}
+                readOnly={Boolean(selectedUser.sourceConnectorId) && !mailConfirmed}
                 required
               />
+              {mailOffered && <label>
+                <input type="checkbox" checked={mailConfirmed} onChange={(e) => setMailConfirmed(e.target.checked)} />
+                <span>{selectedUser.emailUnsettled
+                  ? 'Another email was given for this person, and this one was kept for Mail. No links are mailed to it until you tick this: the email above is theirs.'
+                  : "Change the email of somebody who uses Mail: Mail doesn't host this mailbox, or it already has the new address."}</span>
+              </label>}
             </div>
 
             <div className="form-row">

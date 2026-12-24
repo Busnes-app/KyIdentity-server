@@ -83,12 +83,7 @@ func scimUserPayloadWithRoles(u *User, active bool, roles []scim.MultiValue) ([]
 		DisplayName: u.DisplayName, Name: &scim.Name{Formatted: u.DisplayName}, Active: active,
 		Meta: &scim.Meta{ResourceType: "User", Created: &u.CreatedAt, LastModified: &u.UpdatedAt},
 	}
-	if u.Email != "" {
-		res.Emails = []scim.MultiValue{{Value: u.Email, Type: "work", Primary: true}}
-	}
-	if u.MailboxAddress != "" {
-		res.Emails = append(res.Emails, scim.MultiValue{Value: u.MailboxAddress, Type: MailboxEmailType})
-	}
+	res.Emails = scimEmails(u)
 	if roles == nil {
 		roles = []scim.MultiValue{}
 	}
@@ -96,6 +91,17 @@ func scimUserPayloadWithRoles(u *User, active bool, roles []scim.MultiValue) ([]
 		scim.User
 		Roles []scim.MultiValue `json:"roles"`
 	}{res, roles})
+}
+
+// scimEmails is the sign-in email, then the hosted mailbox.
+func scimEmails(u *User) (emails []scim.MultiValue) {
+	if u.Email != "" {
+		emails = append(emails, scim.MultiValue{Value: u.Email, Type: "work", Primary: true})
+	}
+	if u.MailboxAddress != "" {
+		emails = append(emails, scim.MultiValue{Value: u.MailboxAddress, Type: MailboxEmailType})
+	}
+	return emails
 }
 
 // A deleted or unknown user still needs a body the receiver can act on.
@@ -109,7 +115,7 @@ func scimGroupPayload(groupID string) []byte {
 	return b
 }
 
-const userColumns = `id, username, display_name, email, password_hash, role, status, pending, password_change_required, email_verified_at, source_connector_id, external_id, source_active, locally_disabled, ends_at, created_at, updated_at, org_id, mailbox_address,
+const userColumns = `id, username, display_name, email, password_hash, role, status, pending, password_change_required, email_verified_at, source_connector_id, external_id, source_active, locally_disabled, ends_at, created_at, updated_at, org_id, mailbox_address, email_unsettled, email_named,
  credential_version, COALESCE((SELECT a.version FROM user_authority a WHERE a.user_id=users.id), 0), (password_hash<>'' OR EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id))`
 
 // scanUser reads a user row. An account past its end date reads as disabled, so every
@@ -119,7 +125,7 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var verified sql.NullTime
 	var source, external, mailbox sql.NullString
 	var endsAt sql.NullInt64
-	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.Pending, &u.PasswordChangeRequired, &verified, &source, &external, &u.SourceActive, &u.LocallyDisabled, &endsAt, &u.CreatedAt, &u.UpdatedAt, &u.orgID, &mailbox, &u.CredentialVersion, &u.AuthorityVersion, &u.HasPassword)
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.Pending, &u.PasswordChangeRequired, &verified, &source, &external, &u.SourceActive, &u.LocallyDisabled, &endsAt, &u.CreatedAt, &u.UpdatedAt, &u.orgID, &mailbox, &u.EmailUnsettled, &u.EmailNamed, &u.CredentialVersion, &u.AuthorityVersion, &u.HasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -147,6 +153,30 @@ type desiredState struct {
 	// erased, with deleted, announces Delete everything: the receiver deletes the
 	// person's data (user.erased). Suite webhooks only.
 	erased bool
+}
+
+// UpdateAccessEnded is the reason of an inactive account update when the person's own access
+// ended: the account is disabled, or this person lost the app. It wins over
+// LogoutOrgNotActive when both hold.
+const UpdateAccessEnded = "access_ended"
+
+// inactiveReasonTx says why the connector's account is inactive now.
+func inactiveReasonTx(tx *sql.Tx, systemID, userID string) (string, error) {
+	var own bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&own)
+	if own {
+		return LogoutOrgNotActive, err
+	}
+	return UpdateAccessEnded, err
+}
+
+func withReason(payload []byte, reason string) ([]byte, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return nil, err
+	}
+	body["ky_reason"], _ = json.Marshal(reason)
+	return json.Marshal(body)
 }
 
 // queueDesiredStateTx records the new desired state and the outbox work that delivers it.
@@ -193,10 +223,19 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	reason := ""
+	if d.kind == "user" && !d.active && !d.deleted {
+		if reason, err = inactiveReasonTx(tx, d.systemID, d.resourceID); err != nil {
+			return err
+		}
+		if d.payload, err = withReason(d.payload, reason); err != nil {
+			return err
+		}
+	}
 	var revision int
-	if err := tx.QueryRow(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,members) VALUES(?,?,?,?,?,1,?)
- ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,offboarded_at=NULL RETURNING revision`,
-		org, d.systemID, d.resourceID, d.kind, d.active, d.members).Scan(&revision); err != nil {
+	if err := tx.QueryRow(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,revision,members,reason) VALUES(?,?,?,?,?,1,?,?)
+ ON CONFLICT(system_id,resource_id) DO UPDATE SET active=excluded.active,revision=sync_resource_state.revision+1,members=excluded.members,reason=excluded.reason,offboarded_at=NULL RETURNING revision`,
+		org, d.systemID, d.resourceID, d.kind, d.active, d.members, reason).Scan(&revision); err != nil {
 		return err
 	}
 	eventType := "user.updated"
@@ -380,26 +419,40 @@ const provisioningLossesSQL = `FROM sync_resource_state st JOIN paired_systems s
  WHERE st.kind='user' AND st.active AND s.status<>'disabled'
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
 
+// provisioningRecauseSQL finds inactive accounts whose last update named another cause than
+// the one that holds now. One without a reason (from before version 62) stays as it was told.
+const provisioningRecauseSQL = `FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id JOIN users u ON u.id=st.resource_id
+ WHERE st.kind='user' AND NOT st.active AND st.reason<>'' AND s.status<>'disabled' AND s.system_type NOT IN ('scim','active_directory')
+ AND (st.reason='` + LogoutOrgNotActive + `')<>EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)
+ AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
+
 const failedUnfencedSQL = `status='failed' AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.org_id=account_sync_events.org_id AND a.event_id=account_sync_events.id)`
 
 const retryableProvisioningSQL = failedUnfencedSQL + ` AND refused_at IS NULL`
 
 func reconcileOrgProvisioningTx(tx *sql.Tx, now time.Time, org string) error {
-	return reconcileResourcesTx(tx, now, org, nil)
+	return reconcileResourcesTx(tx, now, org, "", nil)
 }
 
-func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []string) error {
+// reconcileResourcesTx limits the work to one org, one connector or some resources; empty or
+// nil is all of them.
+func reconcileResourcesTx(tx *sql.Tx, now time.Time, org, system string, resources []string) error {
 	reconcileRuns.Add(1)
 	scope, args := repairScopeSQL("u.id", resources)
-	gains, err := scanPairs(tx.Query(`SELECT s.id,u.id `+provisioningGainsSQL+` AND (?='' OR u.org_id=?)`+scope+` ORDER BY s.id,u.id`, append([]any{org, org}, args...)...))
+	gains, err := scanPairs(tx.Query(`SELECT s.id,u.id `+provisioningGainsSQL+` AND (?='' OR u.org_id=?) AND (?='' OR s.id=?)`+scope+` ORDER BY s.id,u.id`, append([]any{org, org, system, system}, args...)...))
 	if err != nil {
 		return err
 	}
 	scope, args = repairScopeSQL("st.resource_id", resources)
-	losses, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLossesSQL+` AND (?='' OR st.org_id=?)`+scope+` ORDER BY st.system_id,st.resource_id`, append([]any{org, org}, args...)...))
+	losses, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLossesSQL+` AND (?='' OR st.org_id=?) AND (?='' OR s.id=?)`+scope+` ORDER BY st.system_id,st.resource_id`, append([]any{org, org, system, system}, args...)...))
 	if err != nil {
 		return err
 	}
+	recaused, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningRecauseSQL+` AND (?='' OR st.org_id=?) AND (?='' OR s.id=?)`+scope+` ORDER BY st.system_id,st.resource_id`, append([]any{org, org, system, system}, args...)...))
+	if err != nil {
+		return err
+	}
+	losses = append(losses, recaused...)
 	for _, p := range gains {
 		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=? AND (?='' OR org_id=?)`, p.resourceID, org, org))
 		if err != nil || u == nil {
@@ -428,7 +481,7 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []str
 			return err
 		}
 	}
-	if err := reconcileGroupsTx(tx, now, org, resources); err != nil {
+	if err := reconcileGroupsTx(tx, now, org, system, resources); err != nil {
 		return err
 	}
 	// Exhausted work that still describes current desired state re-enters backoff: desired
@@ -438,11 +491,11 @@ func reconcileResourcesTx(tx *sql.Tx, now time.Time, org string, resources []str
 	// later disable. Deletion and MFA reset carry no desired state and always retry.
 	current := `(SELECT st.revision FROM sync_resource_state st WHERE st.org_id=account_sync_events.org_id AND st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id)`
 	scope, args = repairScopeSQL("user_id", resources)
-	args = append([]any{org, org}, args...)
-	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND `+failedUnfencedSQL+` AND NOT `+statelessEventSQL+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
+	args = append([]any{org, org, system, system}, args...)
+	if _, err = tx.Exec(`DELETE FROM account_sync_events WHERE (?='' OR org_id=?) AND (?='' OR system_id=?) AND `+failedUnfencedSQL+` AND NOT `+statelessEventSQL+` AND revision<>COALESCE(`+current+`,-1)`+scope, args...); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND `+retryableProvisioningSQL+` AND (`+statelessEventSQL+` OR revision=`+current+`)
+	_, err = tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=?,updated_at=? WHERE (?='' OR org_id=?) AND (?='' OR system_id=?) AND `+retryableProvisioningSQL+` AND (`+statelessEventSQL+` OR revision=`+current+`)
  AND EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id)`+scope, append([]any{now.Add(30 * time.Minute), now}, args...)...)
 	return err
 }
@@ -496,8 +549,8 @@ func groupMembersHashTx(tx *sql.Tx, g desiredGroup) (string, error) {
 
 // Group delivery is limited to generic SCIM connectors that opted in. Turning the flag
 // off leaves remote groups alone; only unassignment or deletion removes one.
-func reconcileGroupsTx(tx *sql.Tx, now time.Time, org string, resources []string) error {
-	desired, err := desiredGroupsForResourcesTx(tx, "", org, resources)
+func reconcileGroupsTx(tx *sql.Tx, now time.Time, org, system string, resources []string) error {
+	desired, err := desiredGroupsForResourcesTx(tx, system, org, resources)
 	if err != nil {
 		return err
 	}
@@ -519,7 +572,7 @@ func reconcileGroupsTx(tx *sql.Tx, now time.Time, org string, resources []string
 		}
 	}
 	scope, args := repairScopeSQL("st.resource_id", resources)
-	lost, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLostGroupsSQL+` AND (?='' OR st.org_id=?)`+scope, append([]any{org, org}, args...)...))
+	lost, err := scanPairs(tx.Query(`SELECT st.system_id,st.resource_id `+provisioningLostGroupsSQL+` AND (?='' OR st.org_id=?) AND (?='' OR s.id=?)`+scope, append([]any{org, org, system, system}, args...)...))
 	if err != nil {
 		return err
 	}
@@ -644,6 +697,11 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
 // whose attempt is under way gets a repeat behind it. The audit row commits with the queued
 // work.
 func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
+	return s.resyncSystem(systemID, audit, nil)
+}
+
+// resyncSystem calls queued once all the work is queued, in the same transaction.
+func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sql.Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -730,6 +788,11 @@ func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
 			return err
 		}
 		if err := queueDesiredStateTx(tx, desiredState{systemID: g.systemID, resourceID: g.groupID, kind: "group", active: true, payload: scimGroupPayload(g.groupID), members: hash, force: true}, now); err != nil {
+			return err
+		}
+	}
+	if queued != nil {
+		if err := queued(tx); err != nil {
 			return err
 		}
 	}

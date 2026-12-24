@@ -103,6 +103,11 @@ func (s *Store) pollHasWork(query string, args ...any) (bool, error) {
 	if !s.postgres {
 		return true, nil
 	}
+	return s.hasWork(query, args...)
+}
+
+// hasWork is that probe on SQLite too, for a queue several workers of one process poll.
+func (s *Store) hasWork(query string, args ...any) (bool, error) {
 	var ready bool
 	err := s.rdb.QueryRow(query, args...).Scan(&ready)
 	return ready, err

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -220,6 +221,8 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		// EndsAt schedules the account's end: absent keeps the current schedule, an
 		// empty string clears it, an instant sets it.
 		EndsAt *string `json:"endsAt"`
+		// MailAddressConfirmed changes the email of an account Mail has (store.checkMailEmailTx).
+		MailAddressConfirmed bool `json:"mailAddressConfirmed"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -241,7 +244,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		if customer && req.Email != "" && req.Email != user.Email {
 			return false, errCustomerCredentialsProtected
 		}
-		if user.SourceConnectorID != "" && ((req.DisplayName != "" && req.DisplayName != user.DisplayName) || (req.Email != "" && !strings.EqualFold(req.Email, user.Email))) {
+		if user.SourceConnectorID != "" && ((req.DisplayName != "" && req.DisplayName != user.DisplayName) || (req.Email != "" && !strings.EqualFold(req.Email, user.Email) && (h.multiTenant || !req.MailAddressConfirmed))) {
 			return false, errSourceOwned
 		}
 		if req.DisplayName != "" {
@@ -250,6 +253,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		if req.Email != "" {
 			user.Email = req.Email
 		}
+		user.MailAddressConfirmed = req.MailAddressConfirmed
 		wasAdmin, wasRole := user.Role == "admin", user.Role
 		if req.Role == "user" || req.Role == "admin" {
 			user.Role = req.Role
@@ -301,8 +305,10 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"user_not_found"}`, http.StatusNotFound)
 		case errors.Is(err, errCustomerCredentialsProtected):
 			writeCustomerCredentialsProtected(w)
-		case errors.Is(err, errSourceOwned):
+		case errors.Is(err, errSourceOwned), errors.Is(err, store.ErrMailDoesNotUseEmail):
 			http.Error(w, `{"error":"source_owned","error_description":"Name and email of this account are managed by its SCIM connector"}`, http.StatusBadRequest)
+		case errors.Is(err, store.ErrMailAddressInUse):
+			writeAPIError(w, http.StatusConflict, "mail_address_in_use", "Nothing was changed. This person already uses Mail. If Mail hosts their mailbox at this email address, it can't move it to another one yet: they would get no mail and could not open it.")
 		case errors.Is(err, errAccountPending):
 			http.Error(w, `{"error":"account_pending","error_description":"A pending account activates through its link"}`, http.StatusBadRequest)
 		case errors.Is(err, store.ErrEnrollmentPolicy):
@@ -527,13 +533,30 @@ func (h *AdminHandler) ListPairedSystems(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(map[string]any{"systems": systems})
 }
 
-// ResyncSystem triggers manual full directory replication.
+// ResyncSystem triggers manual full directory replication. The body is optional: with the nonce
+// of a recovery run, the run's statement says that this resync was queued.
 func (h *AdminHandler) ResyncSystem(w http.ResponseWriter, r *http.Request) {
 	admin := GetUserFromContext(r.Context())
 	systemID := r.PathValue("id")
+	var req struct {
+		Nonce json.RawMessage `json:"nonce"` // a null is refused, not taken for an ordinary resync
+	}
+	var nonce string
+	if _, err := readRecoveryRequest(w, r, 1<<10, &req); err != nil && err != io.EOF || req.Nonce != nil && (json.Unmarshal(req.Nonce, &nonce) != nil || !lowerHex32(nonce)) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "Send no body, or the 64-character lowercase hex challenge of a recovery run as nonce")
+		return
+	}
 
 	resynced := h.audit.Prepare("admin.system_resynced", admin.ID, admin.Username, systemID, "system", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	if err := h.syncEngine.ResyncAllAccounts(systemID, resynced.Row); err != nil {
+	resync := h.syncEngine.ResyncAllAccounts
+	if req.Nonce != nil {
+		resync = func(id string, row *store.AuditEvent) error { return h.store.ResyncForRecovery(id, nonce, row) }
+	}
+	if err := resync(systemID, resynced.Row); err != nil {
+		if errors.Is(err, store.ErrRecoveryEvidenceUnavailable) {
+			http.Error(w, recoveryUnavailable, http.StatusConflict)
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "system_not_found", "")
 			return

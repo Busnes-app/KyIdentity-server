@@ -24,6 +24,8 @@ export interface User {
   /** Invited but no password yet; stays disabled until an activation link sets one. */
   pending?: boolean;
   emailVerifiedAt?: string;
+  /** The directory or an administrator named another email; this one gets no links until settled. */
+  emailUnsettled?: boolean;
   /** Set when an inbound SCIM connector owns the profile; name and email are then read-only here. */
   sourceConnectorId?: string;
   externalId?: string;
@@ -137,6 +139,8 @@ export interface LogoutDelivery {
   clientId: string;
   clientName: string;
   status: 'queued' | 'delivered' | 'failed';
+  /** Queued until the app is on again: no due time and nothing to retry. */
+  waiting: boolean;
   attempts: number;
   lastError: string;
   nextAttemptAt: string;
