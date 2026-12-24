@@ -61,8 +61,10 @@ func TestStaffNameLookalikes(t *testing.T) {
 		}
 	}
 	for _, value := range separated {
-		if got, _ := hit(customer, nameSendAs, value+"@shared.example"); !got {
-			t.Errorf("send-as %+q passed", value)
+		for _, field := range []string{nameLogin, nameSendAs} {
+			if got, _ := hit(customer, field, value+"@shared.example"); !got {
+				t.Errorf("%s %+q passed", field, value)
+			}
 		}
 	}
 	for _, value := range free {
@@ -72,10 +74,19 @@ func TestStaffNameLookalikes(t *testing.T) {
 			}
 		}
 	}
-	// On another domain it counts for signing in only.
-	for field, want := range map[string]bool{nameLogin: true, nameSendAs: false} {
-		if got, _ := hit(customer, field, "adm_sam@example.net"); got != want {
-			t.Errorf("%s on another domain: matched=%v", field, got)
+	// On another domain it counts for signing in only, and another separator is somebody's own
+	// address there.
+	for _, value := range same {
+		if got, operatorOnly := hit(customer, nameLogin, value+"@outside.example"); !got || !operatorOnly {
+			t.Errorf("sign-in %+q on another domain: matched=%v operatorOnly=%v", value, got, operatorOnly)
+		}
+		if got, _ := hit(customer, nameSendAs, value+"@outside.example"); got {
+			t.Errorf("send-as %+q on another domain refused", value)
+		}
+	}
+	for _, value := range append(separated, free...) {
+		if got, _ := hit(customer, nameLogin, value+"@outside.example"); got {
+			t.Errorf("sign-in %+q on another domain refused", value)
 		}
 	}
 	if got, _ := hit(staff, nameLogin, "adm_sam@example.net"); got {
@@ -105,6 +116,21 @@ func TestStaffNamesAreRefusedForCustomers(t *testing.T) {
 	}
 	if err := add(org, "admiral", "admiral@outside.example", "Adm. Smith"); err != nil {
 		t.Errorf("an ordinary customer name: %v", err)
+	}
+	// A member's user name is their sign-in address.
+	for _, email := range []string{"adm.smith@outside.example", "adm-office@outside.example"} {
+		if ok, err := s.Platform().EmailAvailable(email); err != nil || !ok {
+			t.Errorf("sign-up refuses %s: %v %v", email, ok, err)
+		}
+		if err := add(org, email, email, "Ann Smith"); err != nil {
+			t.Errorf("%s: %v", email, err)
+		}
+	}
+	if err := add(org, "adm_smith@outside.example", "adm_smith@outside.example", "Ann Smith"); !errors.Is(err, ErrEmailInUse) {
+		t.Errorf("adm_smith@outside.example: %v", err)
+	}
+	if err := add(org, "adm.smith", "ann@outside.example", "Ann Smith"); !errors.Is(err, ErrReservedName) {
+		t.Errorf("a user name that is no address: %v", err)
 	}
 	if err := add(staff, "adm_bob", "adm_bob@outside.example", "Bob"); err != nil {
 		t.Errorf("staff: %v", err)

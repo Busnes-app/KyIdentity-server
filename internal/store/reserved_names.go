@@ -146,9 +146,11 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 			if c.Field == nameNative || c.Field == nameMailbox {
 				return nil, false, ErrMailboxDomain
 			}
-			// A sign-in address is also the account's name here, so the staff rule counts
-			// on every domain; a send-as address elsewhere stays its owner's business.
-			if c.Field == nameLogin && !p.staff && staffNameClaimed(c, value[:at]) {
+			// A sign-in address is also the account's user name here, so the staff rule
+			// counts on every domain. Elsewhere only the underscore does, as in free text:
+			// "adm.smith" at another provider is somebody's own address and shown as one.
+			// A send-as address elsewhere stays its owner's business.
+			if c.Field == nameLogin && !p.staff && looksLikeStaffName(value[:at], true) {
 				return []string{staffNameRule}, true, nil
 			}
 			return nil, false, nil

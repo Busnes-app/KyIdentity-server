@@ -29,8 +29,8 @@ func IsStaffName(username string) bool {
 // looksLikeStaffName reports whether value starts with StaffNamePrefix or a form that looks
 // the same: other capitals, look-alike letters, invisible characters. In a free text (freeText)
 // only an underscore or its look-alikes follow the letters, because ADM is an ordinary company
-// name and title ("ADM-Bau", "ADM GmbH", "Adm. Smith"); in an address or a user name any
-// separator does. reservedKeys drops separators, so it can't tell "adm_iral" from "admiral".
+// name and title ("ADM-Bau", "ADM GmbH", "Adm. Smith"); in a user name or an address on a
+// hosted domain any separator does. reservedKeys drops separators, so it can't tell "adm_iral" from "admiral".
 func looksLikeStaffName(value string, freeText bool) bool {
 	// The confusables table writes m as "rn".
 	const letters = "adrn"
@@ -62,8 +62,8 @@ func looksLikeStaffName(value string, freeText bool) bool {
 	return false
 }
 
-// staffNameClaimed reports whether a customer's claim looks like a staff account's name.
-// Addresses count on every domain where the caller asks; local is the part before the "@".
+// staffNameClaimed reports whether a customer's claim looks like a staff account's name. An
+// address is one on a hosted domain; local is the part before the "@".
 func staffNameClaimed(c NameClaim, local string) bool {
 	switch c.Field {
 	case nameOrg, nameDisplay, nameSender, nameGuest:
