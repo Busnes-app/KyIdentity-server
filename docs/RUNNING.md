@@ -564,6 +564,9 @@ server-side lock wait alone. Background workers report as `alerts` and `logout_d
 under `shared_and_user`: the barrier and one key of their own. A `global` count that
 rises steadily under `other` is a writer that still drains every sign-in. No label contains an org, user, SQL string or credential.
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
+`kyidentity_name_answers_total` counts the answers of sign-in, recovery and link requests,
+which take at least 250 ms each, and `kyidentity_name_answers_late_total` those that took
+longer. A late share that stays above about 1% means the database is slow or the replica overloaded.
 It also reports `kyidentity_directory_refused_removals`, the number of removals a
 connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); alert on any
 value above zero.
