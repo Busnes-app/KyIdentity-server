@@ -15,8 +15,9 @@ import (
 // An administrator's deletion closes the account at once and erases it later (schema version
 // 70). Until users.erase_after the row stays, disabled, with everything it holds, and can be
 // given back; its username and addresses stay taken. The apps are told only that access ended.
-// user.erased, which they treat as final, goes out when nobody can give the account back any
-// more: EraseDueUsers, or an administrator's "Erase now".
+// What they treat as final goes out when nobody can give the account back any more:
+// EraseDueUsers, or an administrator's "Erase now". On a hosted server that is user.erased, and
+// on a self-hosted one user.deleted, because there the apps know no user.erased.
 
 const (
 	userErasureDelay = 30 * 24 * time.Hour
@@ -98,13 +99,11 @@ func eraseNoSooner(table, now string) string {
 	return fmt.Sprintf(`UPDATE %s SET erase_after=%s+%d WHERE erase_after<%s+%d`, table, now, int64(userErasureFloor/time.Second), now, int64(userErasureFloor/time.Second))
 }
 
-// earlier_deletions are the people earlier releases deleted: their accounts are gone, but the
-// apps were only told to close them and still hold their data. approved says it may be erased:
-// a self-hosted administrator was never told that it would be, so there it takes their word
-// (EraseEarlierDeletions).
+// earlier_deletions are the people earlier releases deleted on a hosted server: their accounts
+// are gone, but the apps were only told to close them and still hold their data.
 func earlierDeletionsSQL(num string) string {
 	return `CREATE TABLE IF NOT EXISTS earlier_deletions (subject TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id),
- erase_after ` + num + ` NOT NULL, approved BOOLEAN NOT NULL);
+ erase_after ` + num + ` NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_users_erase_after ON users(org_id, erase_after) WHERE erase_after IS NOT NULL;
 `
 }
@@ -118,9 +117,9 @@ func userDeletionTriggers() []tenancyTrigger {
 }
 
 func fillEarlierDeletions(tx *sql.Tx) error {
-	_, err := tx.Exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after,approved)
- SELECT DISTINCT st.resource_id,st.org_id,unixepoch()+?,`+orgEnrollmentEnabled+` FROM sync_resource_state st JOIN orgs o ON o.id=st.org_id
- WHERE st.kind='user' AND o.status<>'deleted' AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=st.resource_id)
+	_, err := tx.Exec(`INSERT INTO earlier_deletions(subject,org_id,erase_after)
+ SELECT DISTINCT st.resource_id,st.org_id,unixepoch()+? FROM sync_resource_state st JOIN orgs o ON o.id=st.org_id
+ WHERE st.kind='user' AND o.status<>'deleted' AND o.kind<>'default' AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=st.resource_id)
  AND NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=st.resource_id) ON CONFLICT DO NOTHING`, int64(userErasureDelay/time.Second))
 	return err
 }
@@ -301,20 +300,17 @@ type DeletedUser struct {
 	EraseAfter  time.Time `json:"eraseAfter"`
 }
 
-// DeletedUsers lists the org's accounts that wait for their erasure, the next one first, and
-// counts the people earlier releases deleted whose data nobody has said to erase.
-func (o *OrgStore) DeletedUsers() ([]DeletedUser, int, error) {
+// DeletedUsers lists the org's accounts that wait for their erasure, the next one first.
+func (o *OrgStore) DeletedUsers() ([]DeletedUser, error) {
 	users, err := scanUsers(o.s.db.Query(`SELECT `+userColumns+` FROM users WHERE org_id=? AND erase_after IS NOT NULL ORDER BY erase_after,id`, o.org))
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	out := make([]DeletedUser, len(users))
 	for i, u := range users {
 		out[i] = DeletedUser{u.ID, u.Username, u.DisplayName, u.Email, u.Role, *u.DeletedAt, *u.EraseAfter}
 	}
-	var earlier int
-	err = o.s.db.QueryRow(`SELECT COUNT(*) FROM earlier_deletions WHERE org_id=? AND NOT approved`, o.org).Scan(&earlier)
-	return out, earlier, err
+	return out, nil
 }
 
 // DeletedAccountHolds reports whether one of the org's deleted accounts still has username or email.
@@ -323,24 +319,6 @@ func (o *OrgStore) DeletedAccountHolds(username, email string) (bool, error) {
 	err := o.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE org_id=? AND erase_after IS NOT NULL AND (username IN (?,?) OR email<>'' AND email IN (?,?)))`,
 		o.org, username, email, username, email).Scan(&held)
 	return held, err
-}
-
-// EraseEarlierDeletions says that the data of the people earlier releases deleted may go; the
-// next pass erases it. It returns how many there are.
-func (o *OrgStore) EraseEarlierDeletions(audit *AuditEvent) (int, error) {
-	var n int64
-	err := o.auditedTx(audit, func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE earlier_deletions SET approved=TRUE,erase_after=unixepoch() WHERE org_id=? AND NOT approved`, o.org)
-		if err != nil {
-			return err
-		}
-		if n, err = res.RowsAffected(); err == nil && n == 0 {
-			err = ErrNotFound
-		}
-		setAuditDetails(audit, map[string]any{"count": n})
-		return err
-	})
-	return int(n), err
 }
 
 // EraseDueUsers erases the accounts whose wait is over, at most erasuresPerPass at a time. One
@@ -362,7 +340,7 @@ func (p *PlatformStore) eraseDueUsers(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	const due = ` FROM users WHERE erase_after<=unixepoch()`
-	const earlier = ` FROM earlier_deletions WHERE approved AND erase_after<=unixepoch()`
+	const earlier = ` FROM earlier_deletions WHERE erase_after<=unixepoch()`
 	orgs, err := scanStrings(p.s.rdb.QueryContext(ctx, `SELECT id FROM orgs WHERE status='active' AND id IN (SELECT org_id`+due+` UNION SELECT org_id`+earlier+`) ORDER BY id`))
 	if err != nil {
 		return 0, err
@@ -431,7 +409,7 @@ func (p *PlatformStore) eraseDueIn(ctx context.Context, org string, limit int) (
 	for done < limit && ctx.Err() == nil {
 		var n int
 		if err := o.dueErasure(func(tx *sql.Tx, now time.Time) error {
-			gone, err := scanStrings(tx.Query(`SELECT subject FROM earlier_deletions WHERE org_id=? AND approved AND erase_after<=unixepoch() ORDER BY subject LIMIT ?`, org, min(erasureBatch, limit-done)))
+			gone, err := scanStrings(tx.Query(`SELECT subject FROM earlier_deletions WHERE org_id=? AND erase_after<=unixepoch() ORDER BY subject LIMIT ?`, org, min(erasureBatch, limit-done)))
 			if err != nil || len(gone) == 0 {
 				return err
 			}

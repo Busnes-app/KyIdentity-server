@@ -1,19 +1,20 @@
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeletedUser } from '../types';
-import { hookHarness } from '../hookHarness';
 
-const h = hookHarness();
+const h = await vi.hoisted(async () => (await import('../hookHarness')).hookHarness());
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
   return { ...actual, useState: h.useState, useRef: h.useRef, useEffect: h.useEffect, default: { ...actual, useState: h.useState, useRef: h.useRef, useEffect: h.useEffect } };
 });
-const requestGrant = vi.fn(async (_reason: string, _operation: string) => 'grant');
+const { requestGrant, apiRequest } = vi.hoisted(() => ({
+  requestGrant: vi.fn(async (_reason: string, _operation: string) => 'grant'),
+  apiRequest: vi.fn(async (_path: string, _options?: unknown): Promise<unknown> => ({})),
+}));
 vi.mock('./StepUpPrompt', () => ({ useStepUp: () => ({ requestGrant, stepUpPrompt: null }), isCancelled: (e: unknown) => e === 'cancelled' }));
-const apiRequest = vi.fn(async (_path: string, _options?: unknown): Promise<unknown> => ({}));
-vi.mock('../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../api')>(), apiRequest: (path: string, options?: unknown) => apiRequest(path, options) }));
+vi.mock('../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../api')>(), apiRequest }));
 
-import { DeletedUsers, EarlierDeletions, deletionQuestion } from './DeletedUsers';
+import { DeletedUsers, deletionQuestion } from './DeletedUsers';
 import { ApiError } from '../api';
 
 const gone: DeletedUser = { id: 'g1', username: 'gone', displayName: 'Gone Person', email: 'gone@x.test', role: 'user', eraseAfter: '2027-01-23T12:00:00Z' };
@@ -21,9 +22,9 @@ type El = ReactElement<Record<string, unknown> & { children?: ReactNode }>;
 const flat = (n: ReactNode): El[] => Array.isArray(n) ? n.flatMap(flat) : n && typeof n === 'object' && 'props' in n ? [n as El, ...flat((n as El).props.children)] : [];
 const words = (n: ReactNode): string => Array.isArray(n) ? n.map(words).join('') : n && typeof n === 'object' && 'props' in n ? words((n as El).props.children) : n === null || n === undefined || typeof n === 'boolean' ? '' : String(n);
 const changed = vi.fn();
-const show = (users: DeletedUser[] = [gone]) => {
+const show = (users: DeletedUser[] = [gone], appsErase = true) => {
   h.beginRender();
-  const out = (DeletedUsers as (p: object) => ReactNode)({ users, onChanged: changed });
+  const out = (DeletedUsers as (p: object) => ReactNode)({ users, appsErase, onChanged: changed });
   h.commitEffects();
   return out;
 };
@@ -32,24 +33,20 @@ const click = (n: ReactNode, name: string) => (button(n, name).props.onClick as 
 
 describe('the deletion dialog', () => {
   it('names the day the data goes and what waits until then', () => {
-    const text = deletionQuestion('gone', false, new Date(2026, 11, 24, 12));
+    const text = deletionQuestion('gone', false, true, new Date(2026, 11, 24, 12));
     expect(text).toContain(`On ${new Date(2027, 0, 23, 12).toLocaleDateString(undefined, { dateStyle: 'long' })} the data in all apps is erased.`);
     expect(text).toContain('Access ends now.');
     expect(text).toContain('Until then you can restore the account.');
     expect(text).toContain('nobody can take over what only this person manages');
   });
-  it('says that an invitation is gone at once', () => {
-    expect(deletionQuestion('new', true)).toContain('erased at once');
-    expect(deletionQuestion('new', true)).not.toContain('restore');
+  it('promises no erasure in the apps of a self-hosted server', () => {
+    const text = deletionQuestion('gone', false, false);
+    expect(text).not.toContain('all apps');
+    expect(text).toMatch(/the account is erased\. .+ then deletes this person's files and .+ their personal calendars; their data in the other apps stays closed\. Until then/);
   });
-});
-
-describe('people deleted with an earlier version', () => {
-  const box = (count: number) => (EarlierDeletions as (p: object) => ReactNode)({ count, busy: false, onErase: changed });
-  it('are named by their number, and not at all without any', () => {
-    expect(box(0)).toBeNull();
-    expect(words(box(1))).toContain('data of 1 person deleted');
-    expect(words(box(4))).toContain('data of 4 people deleted');
+  it('says that an invitation is gone at once', () => {
+    expect(deletionQuestion('new', true, true)).toContain('erased at once');
+    expect(deletionQuestion('new', true, true)).not.toContain('restore');
   });
 });
 
@@ -83,7 +80,8 @@ describe('the deleted accounts', () => {
   it('are erased only after their name is typed', async () => {
     click(show(), 'Erase gone now');
     const dialog = show();
-    expect(words(dialog)).toContain("It can't be undone.");
+    expect(words(dialog)).toContain("Now the data in all apps is erased. This can't be undone.");
+    expect(words(show([gone], false))).toContain('Now the account is erased.');
     expect(button(dialog, 'Erase now').props.disabled).toBe(true);
     const type = (value: string) => (flat(show()).find(e => e.type === 'input')!.props.onChange as (e: unknown) => void)({ target: { value } });
     type('gon');

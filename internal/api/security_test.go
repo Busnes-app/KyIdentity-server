@@ -852,8 +852,8 @@ func TestDeletingUserQueuesDeletionSyncEvent(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("deleting user returned %d: %s", rr.Code, rr.Body.String())
 	}
-	for _, want := range []string{"user.updated", "user.erased"} {
-		if want == "user.erased" {
+	for _, want := range []string{"user.updated", "user.deleted"} {
+		if want == "user.deleted" {
 			if rr := adminRequest(t, srv, "POST", "/api/admin/users/"+victim.ID+"/erase", cookie, `{"confirm":"`+victim.Username+`"}`); rr.Code != http.StatusOK {
 				t.Fatalf("erasing the user returned %d: %s", rr.Code, rr.Body.String())
 			}

@@ -21,16 +21,16 @@ func writeUserDeleted(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// DeletedUsers lists the accounts that wait for their erasure, and counts the people an
-// earlier release deleted whose data is still in the apps.
+// DeletedUsers lists the accounts that wait for their erasure. appsErase tells the page what an
+// erasure removes: on a hosted server every app deletes the person's data.
 func (h *AdminHandler) DeletedUsers(w http.ResponseWriter, r *http.Request) {
-	users, earlier, err := orgStore(r).DeletedUsers()
+	users, err := orgStore(r).DeletedUsers()
 	if err != nil {
 		log.Printf("deleted users: %v", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users, "earlier": earlier})
+	writeJSON(w, http.StatusOK, map[string]any{"users": users, "appsErase": h.multiTenant})
 }
 
 // RestoreUser gives a deleted account back.
@@ -70,19 +70,6 @@ func (h *AdminHandler) EraseUser(w http.ResponseWriter, r *http.Request) {
 	}
 	erased.Committed()
 	writeJSON(w, http.StatusOK, map[string]any{"erased": true})
-}
-
-// EraseEarlierDeletions says that the data of the people an earlier release deleted may go.
-func (h *AdminHandler) EraseEarlierDeletions(w http.ResponseWriter, r *http.Request) {
-	admin := GetUserFromContext(r.Context())
-	asked := h.audit.Prepare("admin.earlier_deletions_erased", admin.ID, admin.Username, "", "", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	n, err := orgStore(r).EraseEarlierDeletions(asked.Row)
-	if err != nil {
-		writeDeletionError(w, "erase earlier deletions", err)
-		return
-	}
-	asked.Committed()
-	writeJSON(w, http.StatusOK, map[string]any{"count": n})
 }
 
 func writeDeletionError(w http.ResponseWriter, what string, err error) {

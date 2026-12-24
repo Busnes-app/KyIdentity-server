@@ -1,30 +1,25 @@
 import React, { useState } from 'react';
 import { apiRequest, errorMessage } from '../api';
+import { names } from '../brand';
 import { describeInstant } from '../instant';
 import type { DeletedUser } from '../types';
 import { Modal } from './Modal';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 
-const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`;
-
 /** What the confirmation says before a deletion; days is the server's wait. */
-export function deletionQuestion(username: string, pending: boolean, now = new Date()): string {
+export function deletionQuestion(username: string, pending: boolean, appsErase: boolean, now = new Date()): string {
   if (pending) return `Delete '${username}'? This account was never activated. It is erased at once, and this can't be undone.`;
   const date = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString(undefined, { dateStyle: 'long' });
-  return `Delete account '${username}'? Access ends now. On ${date} the data in all apps is erased. Until then you can restore the account.\n\n` +
+  return `Delete account '${username}'? Access ends now. On ${date} ${erasure(appsErase)}. Until then you can restore the account.\n\n` +
     'Until then the username and email stay taken, and nobody can take over what only this person manages, such as a notebook they alone own. "Erase now" ends the wait.';
 }
 
-/** People an earlier version deleted, whose data nobody has said to erase yet. */
-export const EarlierDeletions: React.FC<{ count: number; busy: boolean; onErase: () => void }> = ({ count, busy, onErase }) => count === 0 ? null : (
-  <div className="alert-box warn" role="note">
-    <span>The apps still hold the data of {people(count)} deleted with an earlier version. These accounts can't be restored.</span>
-    <button type="button" className="secondary-btn sm" disabled={busy} onClick={onErase}>Erase this data</button>
-  </div>
-);
+/** What an erasure does; apps on a self-hosted server know only a deletion (docs/PROVISIONING.md). */
+const erasure = (appsErase: boolean) => appsErase ? 'the data in all apps is erased' :
+  `the account is erased. ${names.drive} then deletes this person's files and ${names.calendar} their personal calendars; their data in the other apps stays closed`;
 
 /** The accounts that wait for their erasure: give one back, or erase it before the date. */
-export const DeletedUsers: React.FC<{ users: readonly DeletedUser[]; onChanged: () => void }> = ({ users, onChanged }) => {
+export const DeletedUsers: React.FC<{ users: readonly DeletedUser[]; appsErase: boolean; onChanged: () => void }> = ({ users, appsErase, onChanged }) => {
   const [busy, setBusy] = useState(false);
   const [erasing, setErasing] = useState<DeletedUser | null>(null);
   const [typed, setTyped] = useState('');
@@ -53,7 +48,7 @@ export const DeletedUsers: React.FC<{ users: readonly DeletedUser[]; onChanged: 
     setBusy(true);
     setError(null);
     try {
-      const grant = await requestGrant(`Erasing '${erasing.username}' deletes their data in all apps. This can't be undone.`, `POST ${path}`);
+      const grant = await requestGrant(`Erasing '${erasing.username}' can't be undone.`, `POST ${path}`);
       await apiRequest(path, { method: 'POST', body: JSON.stringify({ confirm: typed }), stepUpToken: grant });
       setErasing(null);
       onChanged();
@@ -103,7 +98,7 @@ export const DeletedUsers: React.FC<{ users: readonly DeletedUser[]; onChanged: 
           <form onSubmit={erase}>
             <div className="modal-body">
               {error && <div className="alert-box error" role="alert">{error}</div>}
-              <p>This deletes the account and its data in all apps. It can't be undone.</p>
+              <p>Now {erasure(appsErase)}. This can't be undone.</p>
               <div className="form-group">
                 <label className="form-label" htmlFor="erase-confirm">Type the username {erasing.username} to confirm</label>
                 <input id="erase-confirm" className="form-input" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />

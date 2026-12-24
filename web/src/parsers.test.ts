@@ -109,8 +109,8 @@ describe('parseUser', () => {
 
   it('reads the deleted accounts, and refuses one without its date', () => {
     const deleted = { id: 'd1', username: 'gone', displayName: '', email: 'gone@x.test', role: 'admin', deletedAt: '2026-12-01T00:00:00Z', eraseAfter: '2026-12-31T00:00:00Z' };
-    expect(parseDeletedUsers({ users: [deleted], earlier: 3 })).toEqual({ users: [{ id: 'd1', username: 'gone', displayName: '', email: 'gone@x.test', role: 'admin', eraseAfter: '2026-12-31T00:00:00Z' }], earlier: 3 });
-    expect(parseDeletedUsers({ users: null })).toEqual({ users: [], earlier: 0 });
+    expect(parseDeletedUsers({ users: [deleted], appsErase: true })).toEqual({ users: [{ id: 'd1', username: 'gone', displayName: '', email: 'gone@x.test', role: 'admin', eraseAfter: '2026-12-31T00:00:00Z' }], appsErase: true });
+    expect(parseDeletedUsers({ users: null })).toEqual({ users: [], appsErase: false });
     expect(() => parseDeletedUsers({ users: [{ ...deleted, eraseAfter: undefined }] })).toThrow(/eraseAfter/);
   });
 

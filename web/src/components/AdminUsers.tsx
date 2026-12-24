@@ -7,7 +7,7 @@ import { Modal } from './Modal';
 import { describeInstant, instantFromLocal, localInputValue, localZone } from '../instant';
 import { parseAccountLink, parseDeletedUsers, parseMailSettings, parseSessionInventory, parseUserDirectory, parseUsers } from '../parsers';
 import type { AccountLink, DeletedUser, MemberApp } from '../types';
-import { DeletedUsers, EarlierDeletions, deletionQuestion } from './DeletedUsers';
+import { DeletedUsers, deletionQuestion } from './DeletedUsers';
 import { SessionList } from './SessionList';
 import { OffboardingView } from './OffboardingView';
 import { PageHead } from './PageHead';
@@ -90,7 +90,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [mailConfirmed, setMailConfirmed] = useState(false);
   const [filter, setFilter] = useState<UserFilter>(NO_FILTER);
   const shown = users ? filterUsers(users, filter) : [];
-  const [deleted, setDeleted] = useState<{ users: DeletedUser[]; earlier: number }>({ users: [], earlier: 0 });
+  const [deleted, setDeleted] = useState<{ users: DeletedUser[]; appsErase: boolean }>({ users: [], appsErase: false });
   const showDeleted = filter.status === 'deleted';
   const shownDeleted = deleted.users.filter(u => matches(u, filter));
 
@@ -322,24 +322,13 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleDeleteUser = async (u: User) => {
-    if (!confirm(deletionQuestion(u.username, Boolean(u.pending)))) return;
+    if (!confirm(deletionQuestion(u.username, Boolean(u.pending), deleted.appsErase))) return;
 
     await rowAction(u.id, 'Failed to delete user', async () => {
       const grant = await requestGrant(`Deleting '${u.username}' ends their access to every app now.`, `DELETE /api/admin/users/${u.id}`);
       await apiRequest(`/api/admin/users/${u.id}`, { method: 'DELETE', stepUpToken: grant });
       fetchUsers();
       setOffboarding({ id: u.id, username: u.username });
-    });
-  };
-
-  const eraseEarlier = async () => {
-    if (!confirm('Erase the data of everybody who was deleted with an earlier version, in all apps? This can\'t be undone.')) return;
-
-    await rowAction('earlier', 'Failed to erase the data', async () => {
-      const path = '/api/admin/deleted-users/erase-earlier';
-      const grant = await requestGrant('Erasing the data of deleted people cannot be undone.', `POST ${path}`);
-      await apiRequest(path, { method: 'POST', stepUpToken: grant });
-      fetchUsers();
     });
   };
 
@@ -384,8 +373,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
         {users && <p className="list-toolbar-count" aria-live="polite">{showDeleted ? `${shownDeleted.length} of ${deleted.users.length} deleted accounts` : shown.length === users.length ? `${users.length} users` : `${shown.length} of ${users.length} users`}</p>}
       </div>
 
-      <EarlierDeletions count={deleted.earlier} busy={busyIds.has('earlier')} onErase={eraseEarlier} />
-      {showDeleted ? <DeletedUsers users={shownDeleted} onChanged={fetchUsers} /> : <div className="table-card">
+      {showDeleted ? <DeletedUsers users={shownDeleted} appsErase={deleted.appsErase} onChanged={fetchUsers} /> : <div className="table-card">
         <table className="admin-table users-table">
           <thead>
             <tr>

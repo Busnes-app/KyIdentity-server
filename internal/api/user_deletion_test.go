@@ -49,7 +49,6 @@ func TestDeletedUsersOverHTTP(t *testing.T) {
 	call(409, "user_not_deleted", "POST", path+"/restore", "")
 	call(409, "user_not_deleted", "POST", path+"/erase", `{"confirm":"`+u.Username+`"}`)
 	call(404, "user_not_found", "POST", "/api/admin/users/"+uuid.NewString()+"/restore", "")
-	call(404, "user_not_found", "POST", "/api/admin/deleted-users/erase-earlier", "")
 
 	at, err := time.Parse(time.RFC3339, call(200, "", "DELETE", path, "")["eraseAfter"].(string))
 	if left := time.Until(at); err != nil || left < 29*24*time.Hour || left > 31*24*time.Hour {
@@ -73,7 +72,7 @@ func TestDeletedUsersOverHTTP(t *testing.T) {
 	call(409, "deleted_user_exists", "POST", "/api/admin/users", `{"username":"`+u.Username+`","displayName":"X","email":"other@x.test","role":"user"}`)
 
 	// Each write needs a grant of its own.
-	for _, p := range []string{path + "/restore", path + "/erase", "/api/admin/deleted-users/erase-earlier"} {
+	for _, p := range []string{path + "/restore", path + "/erase"} {
 		if w := adminRequestNoStepUp(t, srv, "POST", p, cookie, `{}`); w.Code != 403 || !strings.Contains(w.Body.String(), "step_up_required") {
 			t.Errorf("%s without a grant: %d %s", p, w.Code, w.Body)
 		}
@@ -322,6 +321,7 @@ func TestStaffAndACustomersDeletedMember(t *testing.T) {
 		{"DELETE", path, "", 200, "eraseAfter"},
 		{"POST", path + "/erase", `{"confirm":"` + u.Username + `"}`, 403, "account_holder_only"},
 		{"GET", "/api/admin/deleted-users", "", 200, u.ID},
+		{"GET", "/api/admin/deleted-users", "", 200, `"appsErase":true`},
 		{"POST", path + "/restore", "", 200, "active"},
 	} {
 		if w := staffRequest(t, srv, c.method, c.path, staff, customer.String(), c.body, true); w.Code != c.want || !strings.Contains(w.Body.String(), c.code) {

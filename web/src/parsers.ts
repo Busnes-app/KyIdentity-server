@@ -165,15 +165,15 @@ export function parseUserDirectory(value: unknown): { users: User[]; mailboxDoma
   };
 }
 
-/** /api/admin/deleted-users: the accounts that can still be restored, and how many people an earlier version deleted. */
-export function parseDeletedUsers(value: unknown): { users: DeletedUser[]; earlier: number } {
+/** /api/admin/deleted-users: the accounts that can still be restored, and whether the apps erase their data at the end. */
+export function parseDeletedUsers(value: unknown): { users: DeletedUser[]; appsErase: boolean } {
   const o = obj(value, 'a deleted users response');
   return {
     users: list(o.users, (v) => {
       const u = obj(v, 'a deleted user');
       return { id: str(u, 'id'), username: str(u, 'username'), displayName: optStr(u, 'displayName') ?? '', email: optStr(u, 'email') ?? '', role: u.role === 'admin' ? 'admin' : 'user', eraseAfter: str(u, 'eraseAfter') };
     }),
-    earlier: typeof o.earlier === 'number' ? o.earlier : 0,
+    appsErase: o.appsErase === true,
   };
 }
 

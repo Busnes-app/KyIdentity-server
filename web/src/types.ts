@@ -10,7 +10,7 @@ export function canAdminister(a: Access | undefined): boolean {
   return Boolean(a && (a.admin || a.helpdesk || a.auditor || a.appOwner.length > 0));
 }
 
-/** A deleted account that can still be restored; its data is erased at eraseAfter. */
+/** A deleted account that can still be restored; it is erased at eraseAfter. */
 export interface DeletedUser { id: string; username: string; displayName: string; email: string; role: 'admin' | 'user'; eraseAfter: string }
 
 export interface User {

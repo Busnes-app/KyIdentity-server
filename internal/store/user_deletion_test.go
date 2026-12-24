@@ -45,7 +45,12 @@ func endErasureWait(t *testing.T, s *Store) {
 
 func deleteUser(t *testing.T, s *Store, u *User) time.Time {
 	t.Helper()
-	at, err := s.DefaultOrg().DeleteUser(u.ID, &AuditEvent{ID: uuid.NewString(), ActorID: "the-admin", Action: "admin.user_deleted", TargetID: u.ID, TargetType: "user", Outcome: "success"})
+	return deleteUserIn(t, s.DefaultOrg(), u)
+}
+
+func deleteUserIn(t *testing.T, o *OrgStore, u *User) time.Time {
+	t.Helper()
+	at, err := o.DeleteUser(u.ID, &AuditEvent{ID: uuid.NewString(), ActorID: "the-admin", Action: "admin.user_deleted", TargetID: u.ID, TargetType: "user", Outcome: "success"})
 	if err != nil || at == nil {
 		t.Fatal(at, err)
 	}
@@ -57,22 +62,39 @@ func deleteUser(t *testing.T, s *Store, u *User) time.Time {
 // when nobody can give the account back any more: they treat that one as final.
 func TestDeletedAccountWaitsForItsErasure(t *testing.T) {
 	t.Parallel()
-	for _, end := range []string{"given back", "the wait ends", "erased now"} {
-		t.Run(end, func(t *testing.T) {
+	for _, name := range []string{"given back", "the wait ends", "erased now", "hosted, given back", "hosted, the wait ends", "hosted, erased now"} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			end, hosted := strings.CutPrefix(name, "hosted, ")
 			s, cleanup := setupTestStore(t)
 			defer cleanup()
 			o := s.DefaultOrg()
+			if hosted {
+				erasureOrg(t, s, "home", nil)
+				o = s.Org(OrgID{"home"})
+			}
 			apps := map[string]string{} // system -> what it hears at an erasure
-			u := createTestUserNamed(t, s, "leaver")
+			create := func(id string) (*User, error) {
+				u := &User{ID: id, Username: "leaver", DisplayName: "Leaver", Email: "leaver@test.invalid", PasswordHash: "x", Role: "user", Status: "active"}
+				return u, o.CreateUser(u)
+			}
+			u, err := create(uuid.NewString())
+			if err != nil {
+				t.Fatal(err)
+			}
 			for system, kind := range map[string]string{"post": "kypost", "hr": "scim", "ad": "active_directory"} {
 				app := webhookSystem(t, s, system, kind)
+				if hosted {
+					mustExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) VALUES('home',?,TRUE)`, app)
+				}
 				if err := o.SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
 					t.Fatal(err)
 				}
 				apps[system] = "user.deleted" // it disables the account there
 			}
-			apps["post"] = "user.erased"
+			if hosted {
+				apps["post"] = "user.erased" // a self-hosted app knows only a deletion
+			}
 			group := &Group{ID: uuid.NewString(), Name: "staff"}
 			if err := o.CreateGroup(group, nil); err != nil {
 				t.Fatal(err)
@@ -100,7 +122,7 @@ func TestDeletedAccountWaitsForItsErasure(t *testing.T) {
 			}
 			closed := map[string]string{"post": "user.updated", "hr": "user.updated", "ad": "user.updated"}
 
-			until := deleteUser(t, s, u)
+			until := deleteUserIn(t, o, u)
 			if left := time.Until(until); left < userErasureDelay-time.Minute || left > userErasureDelay+time.Minute {
 				t.Errorf("erased in %v", left)
 			}
@@ -177,8 +199,13 @@ func TestDeletedAccountWaitsForItsErasure(t *testing.T) {
 			if n := count(t, s, `SELECT COUNT(*) FROM users WHERE id=?`, u.ID) + count(t, s, `SELECT COUNT(*) FROM group_memberships WHERE user_id=?`, u.ID); n != 0 {
 				t.Errorf("%d rows left", n)
 			}
-			if n := count(t, s, `SELECT COUNT(*) FROM erased_subjects WHERE subject=?`, u.ID); n != 1 {
-				t.Error("not listed as erased")
+			if n := count(t, s, `SELECT COUNT(*) FROM erased_subjects WHERE subject=?`, u.ID); (n == 1) != hosted {
+				t.Errorf("listed as erased %d times", n)
+			}
+			deliverAll(t, s)
+			resync(t, s, "post")
+			if got := eventTypes(t, s, "post", u.ID); !slices.Equal(got, []string{apps["post"]}) {
+				t.Errorf("a resync after the erasure: %v", got)
 			}
 			if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erased' AND target_id=?`, u.ID); n != 1 {
 				t.Errorf("%d audit rows of the erasure", n)
@@ -186,7 +213,9 @@ func TestDeletedAccountWaitsForItsErasure(t *testing.T) {
 			if _, err := o.RestoreUser(u.ID, nil); !errors.Is(err, ErrNotFound) {
 				t.Errorf("given back after the erasure: %v", err)
 			}
-			createTestUserNamed(t, s, "leaver") // the name is free again
+			if _, err := create(uuid.NewString()); err != nil { // the name is free again
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -318,7 +347,7 @@ func TestErasureWaitsForTheOrg(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			mustExec(t, s, `INSERT INTO earlier_deletions(subject,org_id,erase_after,approved) VALUES('long-gone','home',1,TRUE)`)
+			mustExec(t, s, `INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES('long-gone','home',1)`)
 			mustExec(t, s, `UPDATE users SET erase_after=1 WHERE id='home-soon'`)
 			mustExec(t, s, `UPDATE orgs SET status=?,delete_after=? WHERE id='home'`, status, time.Now().Add(time.Hour).Unix())
 			if n := erasurePass(t, s); n != 0 {
@@ -441,70 +470,68 @@ func TestDirectoryAndADeletedAccount(t *testing.T) {
 	}
 }
 
-// People earlier releases deleted: their data goes after the same wait on a hosted server, and
-// on a self-hosted one only when the administrator says so.
+// People earlier releases deleted on a hosted server: their data goes after the same wait. A
+// self-hosted server's apps know nothing they could still erase for them.
 func TestEarlierDeletions(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"single", "multi"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		t.Run(fmt.Sprint("hosted ", hosted), func(t *testing.T) {
 			t.Parallel()
 			s, cleanup := setupTestStore(t)
 			defer cleanup()
+			erasureOrg(t, s, "home", nil)
+			o := s.DefaultOrg()
+			if hosted {
+				o = s.Org(OrgID{"home"})
+			}
 			app := webhookSystem(t, s, "post", "kypost")
-			gone, erased, here := createTestUser(t, s), createTestUser(t, s), createTestUser(t, s)
-			for _, u := range []*User{gone, erased, here} {
-				if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
+			mustExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) VALUES('home',?,TRUE)`, app)
+			people := map[string]string{}
+			for _, name := range []string{"gone", "erased", "here"} {
+				u := &User{ID: uuid.NewString(), Username: name, DisplayName: name, Email: name + "@test.invalid", Role: "user", Status: "active"}
+				if err := o.CreateUser(u); err != nil {
+					t.Fatal(err)
+				}
+				people[name] = u.ID
+				if err := o.SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
 			deliverAll(t, s)
-			for _, u := range []*User{gone, erased} {
-				if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
+			for _, name := range []string{"gone", "erased"} {
+				if err := o.DeleteUserAtOnceForTest(people[name], nil); err != nil {
 					t.Fatal(err)
 				}
 			}
 			deliverAll(t, s)
-			mustExec(t, s, `INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES(?,?,9000,?)`, erased.ID, DefaultOrgID, rowTime())
-			mustExec(t, s, `UPDATE system_settings SET value=? WHERE key='tenancy_mode'`, mode)
+			mustExec(t, s, `INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES(?,'home',9000,?)`, people["erased"], rowTime())
 			if err := s.auditedTx(nil, fillEarlierDeletions); err != nil {
 				t.Fatal(err)
 			}
-			if n := count(t, s, `SELECT COUNT(*) FROM earlier_deletions WHERE subject=? AND erase_after-unixepoch()>?`, gone.ID, int64(userErasureDelay.Seconds())-120); n != 1 || count(t, s, `SELECT COUNT(*) FROM earlier_deletions`) != 1 {
+			want := 0
+			if hosted {
+				want = 1
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM earlier_deletions WHERE subject=? AND erase_after-unixepoch()>?`, people["gone"], int64(userErasureDelay.Seconds())-120); n != want || count(t, s, `SELECT COUNT(*) FROM earlier_deletions`) != want {
 				t.Fatal("the wrong people are recorded")
 			}
 			if n := erasurePass(t, s); n != 0 {
 				t.Fatalf("%d erased at the update", n)
 			}
 			mustExec(t, s, `UPDATE earlier_deletions SET erase_after=1`)
-			_, waiting, err := s.DefaultOrg().DeletedUsers()
-			if err != nil {
-				t.Fatal(err)
-			}
-			n := erasurePass(t, s)
-			if mode == "single" {
-				if waiting != 1 || n != 0 {
-					t.Fatalf("%d waiting, %d erased without a word", waiting, n)
-				}
-				if n, err := s.DefaultOrg().EraseEarlierDeletions(nil); err != nil || n != 1 {
-					t.Fatal(n, err)
-				}
-				if _, err := s.DefaultOrg().EraseEarlierDeletions(nil); !errors.Is(err, ErrNotFound) {
-					t.Errorf("asked twice: %v", err)
-				}
-				n = erasurePass(t, s)
-			} else if waiting != 0 {
-				t.Errorf("%d wait for a word", waiting)
-			}
-			if n != 1 || count(t, s, `SELECT COUNT(*) FROM earlier_deletions`) != 0 {
+			if n := erasurePass(t, s); n != want || count(t, s, `SELECT COUNT(*) FROM earlier_deletions`) != 0 {
 				t.Errorf("%d erased", n)
 			}
-			if got := eventTypes(t, s, "post", gone.ID); !slices.Equal(got, []string{"user.erased"}) {
-				t.Errorf("the app hears %v", got)
-			}
-			if got := eventTypes(t, s, "post", here.ID); len(got) != 0 {
+			if got := eventTypes(t, s, "post", people["here"]); len(got) != 0 {
 				t.Errorf("the app hears %v of somebody who is here", got)
 			}
-			if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erased' AND target_id=? AND actor_id='system'`, gone.ID); n != 1 {
+			if !hosted {
+				return
+			}
+			if got := eventTypes(t, s, "post", people["gone"]); !slices.Equal(got, []string{"user.erased"}) {
+				t.Errorf("the app hears %v", got)
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erased' AND target_id=? AND actor_id='system'`, people["gone"]); n != 1 {
 				t.Errorf("%d audit rows", n)
 			}
 		})
@@ -552,8 +579,13 @@ func TestErasurePassRunsOnceAnHour(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
-	u := createTestUser(t, s)
-	deleteUser(t, s, u)
+	erasureOrg(t, s, "home", nil)
+	o := s.Org(OrgID{"home"})
+	u := &User{ID: uuid.NewString(), Username: "leaver", DisplayName: "Leaver", Email: "leaver@test.invalid", Role: "user", Status: "active"}
+	if err := o.CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	deleteUserIn(t, o, u)
 	mustExec(t, s, `UPDATE users SET erase_after=1 WHERE id=?`, u.ID)
 	trustErasureClock(t, s)
 	mustExec(t, s, `ALTER TABLE erased_subjects RENAME TO away`)
@@ -581,7 +613,7 @@ func TestRestoreLeavesTimeBeforeAnErasure(t *testing.T) {
 	deleteUser(t, s, late)
 	mustExec(t, s, `UPDATE users SET erase_after=1 WHERE id=?`, soon.ID)
 	mustExec(t, s, `UPDATE users SET erase_after=unixepoch()+20*86400 WHERE id=?`, late.ID)
-	mustExec(t, s, `INSERT INTO earlier_deletions(subject,org_id,erase_after,approved) VALUES('long-gone',?,1,TRUE)`, DefaultOrgID)
+	mustExec(t, s, `INSERT INTO earlier_deletions(subject,org_id,erase_after) VALUES('long-gone',?,1)`, DefaultOrgID)
 	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +642,8 @@ func TestRestoreAndErasureAtTheSameMoment(t *testing.T) {
 		if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, true, nil); err != nil {
 			t.Fatal(err)
 		}
-		deliverAll(t, s)
+		for len(deliverAll(t, s)) > 0 { // a deletion before this one goes first
+		}
 		deleteUser(t, s, u)
 		deliverAll(t, s)
 		mustExec(t, s, `UPDATE users SET erase_after=1 WHERE id=?`, u.ID)
@@ -624,10 +657,10 @@ func TestRestoreAndErasureAtTheSameMoment(t *testing.T) {
 			t.Fatal(err)
 		}
 		err, here := <-restored, count(t, s, `SELECT COUNT(*) FROM users WHERE id=? AND status='active' AND erase_after IS NULL`, u.ID)
-		gone, got := count(t, s, `SELECT COUNT(*) FROM erased_subjects WHERE subject=?`, u.ID), eventTypes(t, s, "post", u.ID)
+		gone, got := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erased' AND target_id=?`, u.ID), eventTypes(t, s, "post", u.ID)
 		switch {
 		case err == nil && here == 1 && gone == 0 && slices.Equal(got, []string{"active user.updated"}):
-		case errors.Is(err, ErrNotFound) && here == 0 && gone == 1 && slices.Equal(got, []string{"user.erased"}):
+		case errors.Is(err, ErrNotFound) && here == 0 && gone == 1 && slices.Equal(got, []string{"user.deleted"}):
 		default:
 			t.Fatalf("restore %v, account %d, erased %d, the app hears %v", err, here, gone, got)
 		}
@@ -663,7 +696,7 @@ func TestDeletedAccountCannotBeChanged(t *testing.T) {
 	if err != nil || slices.ContainsFunc(users, func(x User) bool { return x.ID == u.ID }) {
 		t.Errorf("listed among the accounts (%v)", err)
 	}
-	deleted, _, err := o.DeletedUsers()
+	deleted, err := o.DeletedUsers()
 	if err != nil || len(deleted) != 1 || deleted[0].ID != u.ID || deleted[0].Username != u.Username || deleted[0].EraseAfter.Sub(deleted[0].DeletedAt) != userErasureDelay {
 		t.Errorf("%+v %v", deleted, err)
 	}
@@ -691,10 +724,11 @@ func TestManyErasuresOnOneDay(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
 	webhookSystem(t, s, "post", "kypost")
+	erasureOrg(t, s, "home", nil)
 	const people = erasuresPerPass + 20
 	mustExec(t, s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
  INSERT INTO users(id,username,display_name,email,password_hash,role,status,org_id,deleted_at,erase_after,deleted_status)
- SELECT 'p'||i,'p'||i,'P','p'||i||'@test.invalid','','user','disabled',?,1,i,'active' FROM n`, people, DefaultOrgID)
+ SELECT 'p'||i,'p'||i,'P','p'||i||'@test.invalid','','user','disabled',?,1,i,'active' FROM n`, people, "home")
 	mustExec(t, s, `INSERT INTO sync_resource_state(system_id,resource_id,kind,active,provisioned,revision,org_id) SELECT 'post',id,'user',FALSE,TRUE,1,org_id FROM users WHERE id LIKE 'p%'`)
 	mustExec(t, s, `INSERT INTO audit_events(id,org_id,actor_id,actor_username,action,target_id,target_type,ip_address,user_agent,outcome,details_json,created_at)
  SELECT 'a-'||id,org_id,'x','','group.shared','g','','','','success','{"userId":"'||id||'"}',? FROM users WHERE id LIKE 'p%'`, rowTime())

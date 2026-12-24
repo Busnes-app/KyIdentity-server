@@ -401,7 +401,7 @@ func (p *PlatformStore) DeletedMembers(org string) ([]DeletedMember, error) {
 	if _, _, err := customerOrgTx(p.s.db, org); err != nil {
 		return nil, err
 	}
-	users, _, err := p.s.Org(OrgID{org}).DeletedUsers()
+	users, err := p.s.Org(OrgID{org}).DeletedUsers()
 	out := []DeletedMember{}
 	for _, u := range users {
 		if u.Role == "user" {

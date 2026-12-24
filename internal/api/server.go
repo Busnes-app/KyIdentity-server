@@ -519,7 +519,6 @@ func (s *Server) routes() *http.ServeMux {
 		{"GET", "/api/admin/deleted-users", permAdmin, orgRoute, false, http.HandlerFunc(adminH.DeletedUsers)},
 		{"POST", "/api/admin/users/{id}/restore", permAdmin, orgRoute, true, http.HandlerFunc(adminH.RestoreUser)},
 		{"POST", "/api/admin/users/{id}/erase", permAdmin, orgRoute, true, http.HandlerFunc(adminH.EraseUser)},
-		{"POST", "/api/admin/deleted-users/erase-earlier", permAdmin, orgRoute, true, http.HandlerFunc(adminH.EraseEarlierDeletions)},
 		{"GET", "/api/admin/systems/{id}/deliveries", permRead, platformRoute, false, http.HandlerFunc(adminH.ListSyncDeliveries)},
 		{"GET", "/api/admin/systems/{id}/deliveries/failing", permRead, platformRoute, false, http.HandlerFunc(adminH.ListFailingSyncDeliveries)},
 		{"GET", "/api/admin/directory-tasks", permRead, platformRoute, false, http.HandlerFunc(adminH.ListRefusedRemovals)},

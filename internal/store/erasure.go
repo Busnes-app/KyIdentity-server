@@ -354,7 +354,8 @@ func namedPeople(details string, who map[string]string) []string {
 }
 
 // offboardErasedTx ends the access of each of users, queuing the back-channel logouts owed, and tells
-// every connector, then tombstones the subjects. The provisioning and logout rows stay, as
+// every connector, then tombstones the subjects. A self-hosted server's apps know no erasure
+// (docs/PROVISIONING.md): they get user.deleted, and nobody is listed. The provisioning and logout rows stay, as
 // for any deleted user, so delivery and its evidence outlive the account.
 func (s *Store) offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) error {
 	if err := revokeUsersAccessTx(tx, users, logoutAccountDeleted, now); err != nil {
@@ -377,18 +378,24 @@ func (s *Store) offboardErasedTx(tx *sql.Tx, org string, users []string, now tim
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	var hosted bool
+	if err := tx.QueryRow(`SELECT kind<>'default' FROM orgs WHERE id=?`, org).Scan(&hosted); err != nil {
+		return err
+	}
 	for _, sys := range systems {
 		states := make([]desiredState, len(users))
 		for i, id := range users {
 			states[i] = desiredState{systemID: sys.id, resourceID: id, kind: "user", payload: scimInactivePayload(id), deleted: true,
-				erased: sys.kind != "scim" && sys.kind != "active_directory"}
+				erased: hosted && sys.kind != "scim" && sys.kind != "active_directory"}
 		}
 		if err := queueDesiredStatesTx(tx, states, now); err != nil {
 			return err
 		}
 	}
-	if err := s.tombstoneTx(tx, org, users, now); err != nil {
-		return err
+	if hosted {
+		if err := s.tombstoneTx(tx, org, users, now); err != nil {
+			return err
+		}
 	}
 	theirs, ids := inListSQL(`user_id`, users)
 	// Delivered profiles hold the name and email. An attempt in flight keeps its payload:
