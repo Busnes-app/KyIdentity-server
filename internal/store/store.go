@@ -1787,7 +1787,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 		  AND (lease_until IS NULL OR lease_until <= ?)`
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
- SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`) OR EXISTS(
+ SELECT 1 FROM account_sync_events WHERE id IN (`+expiredAttemptsSQL+`) AND `+s.removalSQL()+`) OR EXISTS(
  SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
@@ -1834,13 +1834,8 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	appliesByVersion := map[string]bool{}
 	for _, ev := range picked {
 		if ev.EventType == "user.mfa_reset" {
-			waiting, err := queuedForTx(tx, ev.SystemID, ev.UserID)
-			if err != nil {
-				return nil, err
-			}
-			at := slices.IndexFunc(waiting, func(w AccountSyncEvent) bool { return w.ID == ev.ID })
 			// The next claim takes the removal it now waits behind.
-			if moved, err := followRemovalTx(tx, ev, waiting[at+1:], now); err != nil {
+			if moved, err := letRemovalGoFirstTx(tx, ev, now); err != nil {
 				return nil, err
 			} else if moved {
 				continue
