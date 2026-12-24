@@ -133,7 +133,7 @@ func TestDeletedAccountWaitsForItsErasure(t *testing.T) {
 			if n := count(t, s, `SELECT COUNT(*) FROM sessions WHERE user_id=?`, u.ID); n != 0 {
 				t.Errorf("%d sessions", n)
 			}
-			if n := count(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE user_id=? AND status='queued' AND reason=''`, u.ID); n != 1 {
+			if n := count(t, s, `SELECT COUNT(*) FROM logout_deliveries WHERE user_id=? AND status='queued' AND reason=?`, u.ID, LogoutAccessRevoked); n != 1 {
 				t.Errorf("%d logouts", n)
 			}
 			if _, err := o.DeleteUser(u.ID, nil); !errors.Is(err, ErrUserDeleted) {

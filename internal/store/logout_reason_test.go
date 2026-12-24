@@ -490,15 +490,18 @@ func TestTheRepairLeavesARevokedLogoutAlone(t *testing.T) {
 	f.want("app", "delivered:"+LogoutAccessRevoked)
 }
 
-// The same login queued twice: the first row is revoked, so the second is too.
+// The same login queued twice: the second logout keeps the first one's stronger reason.
 func TestLogoutQueuedTwiceStaysRevoked(t *testing.T) {
 	t.Parallel()
-	f := newReasonFixture(t)
-	f.ok(f.s.inTx(func(tx *sql.Tx) error {
-		return enqueueLogoutTx(tx, time.Now().UTC(), logoutSessionRevoked, `cs.user_id=?`, f.member.ID)
-	}))
-	f.suspend()
-	f.want("app", "queued:"+LogoutAccessRevoked, "queued:"+LogoutAccessRevoked)
+	for _, first := range []string{"", LogoutSignInAgain, LogoutAccessRevoked} {
+		f := newReasonFixture(t)
+		f.ok(f.s.inTx(func(tx *sql.Tx) error {
+			return enqueueLogoutTx(tx, time.Now().UTC(), logoutSessionRevoked, `cs.user_id=?`, f.member.ID)
+		}))
+		tenancyExec(t, f.s, `UPDATE logout_deliveries SET reason='`+first+`'`)
+		f.suspend()
+		f.want("app", "queued:"+first, "queued:"+first)
+	}
 }
 
 // The cause changes while a worker is telling the app: it goes out again with the new one,
