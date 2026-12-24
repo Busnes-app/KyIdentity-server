@@ -159,8 +159,12 @@ func TestCrossOrgMatrix(t *testing.T) {
 
 	covered := 0
 	for _, rt := range srv.adminRoutes {
+		status, answer := http.StatusForbidden, `"error":"forbidden"`
+		if rt.scope == selfHostedRoute {
+			status, answer = http.StatusNotFound, `"error":"not_found"`
+		}
 		for name, cookie := range customers {
-			if code, body := call(rt, fill(rt, "users", userB.ID, groupB.ID, req, connB.ID), cookie); code != http.StatusForbidden || !strings.Contains(body, `"error":"forbidden"`) {
+			if code, body := call(rt, fill(rt, "users", userB.ID, groupB.ID, req, connB.ID), cookie); code != status || !strings.Contains(body, answer) {
 				t.Errorf("%s %s as A's %s: %d %s", rt.method, rt.path, name, code, body)
 			}
 		}
