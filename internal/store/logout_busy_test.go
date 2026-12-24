@@ -115,6 +115,11 @@ func TestLogoutIsTriedUntilTheAppTakesIt(t *testing.T) {
 					t.Fatalf("attempt %d: %+v, next in %s, queue paused %s", attempt, got, time.Until(got.NextAttemptAt), paused)
 				}
 			}
+			// Its pause over, it still waits for its own time and keeps the app's answer.
+			tenancyExec(t, f.s, `UPDATE logout_deliveries SET lease_until=created_at WHERE lease_until IS NOT NULL`)
+			if early, got := f.next(), f.appLogout(); early != nil || got.LastError != tc.err.Error() || !near(time.Until(got.NextAttemptAt), tc.wait) {
+				t.Fatalf("after the pause: claimed %+v, now %+v", early, got)
+			}
 			f.refused(d.ID, tc.old)
 			f.finish(f.next(), nil)
 			if got, _ := f.row(d.ID); got.Status != "delivered" {
