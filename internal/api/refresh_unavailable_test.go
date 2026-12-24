@@ -209,25 +209,35 @@ func databaseOutage(t *testing.T, srv *Server, tables string) (release func()) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
+	end := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if store.OnPostgresTest() {
+		tx, err := raw.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback() })
+		if _, err := tx.Exec(`LOCK TABLE ` + tables + ` IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		return func() { t.Helper(); end(tx.Rollback()) }
+	}
 	conn, err := raw.Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	begin := []string{`BEGIN IMMEDIATE`}
-	if store.OnPostgresTest() {
-		begin = []string{`BEGIN`, `LOCK TABLE ` + tables + ` IN ACCESS EXCLUSIVE MODE`}
-	}
-	for _, q := range begin {
-		if _, err := conn.ExecContext(t.Context(), q); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := conn.ExecContext(t.Context(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := conn.ExecContext(t.Context(), `ROLLBACK`); err != nil {
-			t.Fatal(err)
-		}
+		_, err := conn.ExecContext(t.Context(), `ROLLBACK`)
+		end(err)
 	}
 }
 
