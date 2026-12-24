@@ -252,6 +252,31 @@ func TestEraseTakesTheAddressThePageShows(t *testing.T) {
 	}
 }
 
+// Without an address nothing can be typed, so the page offers nothing and the button refuses.
+func TestEraseWithoutAnAddress(t *testing.T) {
+	t.Parallel()
+	srv, db, orgA, _, cleanup := multiSuite(t)
+	defer cleanup()
+	holder, _ := eraseMember(t, srv, db, orgA, "a-holder")
+	if err := store.SetAccountHolderForTest(db, orgA, holder.ID); err != nil {
+		t.Fatal(err)
+	}
+	kid := &store.User{ID: "a-kid", Username: "a-kid", DisplayName: "Kid", PasswordHash: "x", Role: "user", Status: "active"}
+	if err := db.Org(orgA).CreateUser(kid); err != nil {
+		t.Fatal(err)
+	}
+	cookie := newSession(t, db, kid, time.Now().UTC().Add(time.Hour))
+	if rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/erase", cookie, ""); rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), `"not_found"`) {
+		t.Fatalf("options: %d %s", rr.Code, rr.Body.String())
+	}
+	if code, out := erasePost(t, srv, cookie, "", eraseGrant(t, srv, cookie, "totp")); code != 400 || out["error"] != "address_mismatch" {
+		t.Fatalf("erase: %d %v", code, out)
+	}
+	if u, err := db.Org(orgA).GetUserByID(kid.ID); err != nil || u == nil {
+		t.Fatalf("account after the refusal: %v %v", u, err)
+	}
+}
+
 func TestEraseConfirmsTheMailboxAddress(t *testing.T) {
 	t.Parallel()
 	srv, db, orgA, _, cleanup := multiSuite(t)

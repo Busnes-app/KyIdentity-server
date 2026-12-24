@@ -42,8 +42,10 @@ func (h *EraseHandler) Options(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := GetUserFromContext(r.Context())
+	address := eraseAddress(user)
 	scope, err := orgStore(r).ErasureScope(user.ID)
-	if errors.Is(err, store.ErrErasureRefused) {
+	// Without an address there is nothing to type, and Erase refuses.
+	if errors.Is(err, store.ErrErasureRefused) || (err == nil && address == "") {
 		writeAPIError(w, http.StatusNotFound, "not_found", "")
 		return
 	}
@@ -55,7 +57,7 @@ func (h *EraseHandler) Options(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		*store.ErasureScope
 		Address string `json:"address"`
-	}{scope, eraseAddress(user)})
+	}{scope, address})
 }
 
 // Erase is the button. POST /api/user/erase {"address"} with a step-up grant that proved a

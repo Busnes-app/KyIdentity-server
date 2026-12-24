@@ -8,7 +8,7 @@ describe('Delete everything', () => {
   it('parses the options answer and refuses anything else', () => {
     const scope = { holder: true, otherMembers: 2, address: 'alex@mail.example' };
     expect(parseEraseScope(scope)).toEqual(scope);
-    for (const bad of [null, {}, { ...scope, holder: 'yes' }, { holder: false, address: '' }, { holder: true, otherMembers: 2 }]) {
+    for (const bad of [null, {}, { ...scope, holder: 'yes' }, { holder: true, otherMembers: 2 }, { ...scope, address: '' }]) {
       expect(() => parseEraseScope(bad)).toThrow();
     }
   });

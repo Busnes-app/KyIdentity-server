@@ -896,7 +896,9 @@ cannot click.
 - `address` must equal the account's mailbox address, or its sign-in email when it has none,
   compared after trimming and case folding. A mismatch is
   `400 address_mismatch` and changes nothing. `GET /api/user/erase` returns it as `address`,
-  and the page asks for exactly that.
+  and the page asks for exactly that; an
+  account without one gets `404`. The page reads it again when the dialog opens and after a
+  mismatch.
 - The account page shows the dialog. It lists each app the account can open, with a link to
   that app's export, before the address field. Nothing can be recovered afterwards.
 - A replay changes nothing: the grant is single-use, and the clicker's sessions end with the
