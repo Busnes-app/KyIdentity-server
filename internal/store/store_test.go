@@ -106,7 +106,7 @@ func TestDeleteUserWithSyncEventsMigratesLegacyForeignKey(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO sync_resource_state(org_id, system_id,resource_id,active,provisioned,revision) VALUES('00000000-0000-0000-0000-000000000001', 'system','deleted-user',TRUE,TRUE,1)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents("deleted-user", nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest("deleted-user", nil); err != nil {
 		t.Fatal(err)
 	}
 

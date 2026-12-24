@@ -363,7 +363,7 @@ func TestAccessTakenAwayAfterAResetReachesEveryApp(t *testing.T) {
 		for then, end := range map[string]func(f *reasonFixture) error{
 			"revoked":  func(f *reasonFixture) error { return f.o.RevokeUserAccess(f.member.ID, nil) },
 			"disabled": func(f *reasonFixture) error { f.disable(); return nil },
-			"deleted":  func(f *reasonFixture) error { return f.o.DeleteUserWithSyncEvents(f.member.ID, nil) },
+			"deleted":  func(f *reasonFixture) error { return f.o.DeleteUserAtOnceForTest(f.member.ID, nil) },
 		} {
 			t.Run(name+", then "+then, func(t *testing.T) {
 				t.Parallel()

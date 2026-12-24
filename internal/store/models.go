@@ -55,6 +55,9 @@ type User struct {
 	// EmailNamed is the other email EmailUnsettled was last set for. An upstream sends it with
 	// every full update, so once an administrator has decided, only another one unsettles Email.
 	EmailNamed string `json:"-"`
+	// EraseAfter is set while a deleted account waits for its erasure (user_deletion.go). It is
+	// disabled, whatever an upstream says, until an administrator gives it back.
+	DeletedAt, EraseAfter *time.Time `json:"-"`
 	// emailRefused is the email an upstream's update named and lost to the stored one.
 	emailRefused string
 	// MailAddressConfirmed is set by an administrator's edit to change Email although Mail has

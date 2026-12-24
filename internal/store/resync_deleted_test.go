@@ -70,7 +70,7 @@ func TestOnlySomebodyWithoutAnAccountIsSentAsDeleted(t *testing.T) {
 			if err := s.ReconcileProvisioning(); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(people["deleted"].ID, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(people["deleted"].ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			first := deliverAll(t, s)
@@ -143,7 +143,7 @@ func TestResyncDoesNotDoubleAWaitingDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			deliverAll(t, s)
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			want := []string{"user.deleted"}
@@ -207,7 +207,7 @@ func TestResyncKeepsErasuresAndTheirOrg(t *testing.T) {
 	if err := s.ReconcileProvisioning(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Org(OrgID{"home"}).DeleteUserWithSyncEvents("home-left", nil); err != nil {
+	if err := s.Org(OrgID{"home"}).DeleteUserAtOnceForTest("home-left", nil); err != nil {
 		t.Fatal(err)
 	}
 	deliverAll(t, s)
@@ -251,7 +251,7 @@ func TestResyncAfterAnOlderBackupNamesNobodyItDoesNotKnow(t *testing.T) {
 	}
 	deletedBefore, deletedSince := assigned(live), assigned(live)
 	deliverAll(t, live)
-	if err := live.DefaultOrg().DeleteUserWithSyncEvents(deletedBefore.ID, nil); err != nil {
+	if err := live.DefaultOrg().DeleteUserAtOnceForTest(deletedBefore.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	deliverAll(t, live)
@@ -260,7 +260,7 @@ func TestResyncAfterAnOlderBackupNamesNobodyItDoesNotKnow(t *testing.T) {
 		t.Fatal(err)
 	}
 	since := assigned(live)
-	if err := live.DefaultOrg().DeleteUserWithSyncEvents(deletedSince.ID, nil); err != nil {
+	if err := live.DefaultOrg().DeleteUserAtOnceForTest(deletedSince.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := deliverAll(t, live); !slices.ContainsFunc(got, func(ev AccountSyncEvent) bool { return ev.UserID == since.ID }) {
@@ -328,7 +328,7 @@ func TestResyncOfADeletionGoesAboveTheEvidence(t *testing.T) {
 						if _, err := erase(t, s, "home", "home-kid", "totp"); err != nil {
 							t.Fatal(err)
 						}
-					} else if err := s.Org(OrgID{"home"}).DeleteUserWithSyncEvents("home-kid", nil); err != nil {
+					} else if err := s.Org(OrgID{"home"}).DeleteUserAtOnceForTest("home-kid", nil); err != nil {
 						t.Fatal(err)
 					}
 					var first AccountSyncEvent

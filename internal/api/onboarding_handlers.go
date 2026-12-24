@@ -143,6 +143,10 @@ func (h *OnboardingHandler) AdminIssueLink(kind string) http.HandlerFunc {
 			http.Error(w, `{"error":"user_not_found"}`, http.StatusNotFound)
 			return
 		}
+		if u.EraseAfter != nil { // it is disabled, so no link would be issued anyway
+			writeUserDeleted(w, store.ErrUserDeleted)
+			return
+		}
 		var req struct {
 			Send bool `json:"send"`
 		}

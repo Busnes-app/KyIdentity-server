@@ -217,7 +217,7 @@ func TestNewerStateReplacesAnUnansweredUpdate(t *testing.T) {
 		}, "user.updated", false},
 		"disabled": {func(t *testing.T, s *Store, _ string, u *User) error { userStatus(t, s, u, "disabled"); return nil }, "user.updated", false},
 		"deleted": {func(t *testing.T, s *Store, _ string, u *User) error {
-			return s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil)
+			return s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil)
 		}, "user.deleted", false},
 		"renamed": {func(t *testing.T, s *Store, _ string, u *User) error { rename(t, s, u, "Newest"); return nil }, "user.updated", true},
 	} {
@@ -609,7 +609,7 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 				t.Parallel()
 				s, app, u := resendFixture(t, "kypost")
 				if eventType == "user.deleted" {
-					if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+					if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 						t.Fatal(err)
 					}
 				} else if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
@@ -935,13 +935,13 @@ func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
 	removals := map[string]func(t *testing.T, s *Store, u *User){
 		"disabled": func(t *testing.T, s *Store, u *User) { userStatus(t, s, u, "disabled") },
 		"deleted": func(t *testing.T, s *Store, u *User) {
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"erased": func(t *testing.T, s *Store, u *User) {
 			if err := s.inTx(func(tx *sql.Tx) error {
-				if err := offboardErasedTx(tx, s.DefaultOrg().org, []string{u.ID}, time.Now().UTC()); err != nil {
+				if err := s.offboardErasedTx(tx, s.DefaultOrg().org, []string{u.ID}, time.Now().UTC()); err != nil {
 					return err
 				}
 				_, err := tx.Exec(`DELETE FROM users WHERE id=?`, u.ID)
@@ -1080,7 +1080,7 @@ func TestRemovalDoesNotWaitForAResetPutOff(t *testing.T) {
 		"none":     func(*testing.T, *Store, *User) {},
 		"disabled": func(t *testing.T, s *Store, u *User) { userStatus(t, s, u, "disabled") },
 		"deleted": func(t *testing.T, s *Store, u *User) {
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -1200,7 +1200,7 @@ func TestWaitingResetOfADeletedPersonIsForgotten(t *testing.T) {
 		if refused {
 			refuseOne(t, s, "user.mfa_reset")
 		}
-		if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+		if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		checkForgotten(t, s, u, "deleted")
@@ -1217,7 +1217,7 @@ func TestResetOfADeletedPersonIsForgottenWhereNoDeletionFollows(t *testing.T) {
 	}
 	first := unanswered(t, s)
 	mustExec(t, s, `UPDATE paired_systems SET status='disabled'`)
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	mustExec(t, s, `UPDATE paired_systems SET status='active'`)
@@ -1287,7 +1287,7 @@ func TestUpdateOfADeletedPersonIsForgotten(t *testing.T) {
 				if ok, err := s.BeginSyncDelivery(update, time.Minute); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
-				if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+				if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 					t.Fatal(err)
 				}
 				if status > 0 {

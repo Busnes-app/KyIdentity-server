@@ -805,7 +805,7 @@ func TestResyncDeactivatesAccountsARestoredTargetReadmits(t *testing.T) {
 	if err := s.DefaultOrg().SetAppAssignment(app.ID, "users", u.ID, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(gone.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, e)

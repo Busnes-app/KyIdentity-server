@@ -1059,8 +1059,10 @@ func (s *Store) GetUserByEmail(email string) (*User, error) {
 	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE email = ?`, email))
 }
 
+// ListUsers is the org's directory, without the accounts that wait for their erasure
+// (DeletedUsers).
 func (o *OrgStore) ListUsers() ([]User, error) {
-	rows, err := o.s.db.Query(`SELECT `+userColumns+` FROM users WHERE org_id = ? ORDER BY username ASC`, o.org)
+	rows, err := o.s.db.Query(`SELECT `+userColumns+` FROM users WHERE org_id = ? AND erase_after IS NULL ORDER BY username ASC`, o.org)
 	if err != nil {
 		return nil, err
 	}
@@ -1081,7 +1083,12 @@ func (o *OrgStore) ListUsers() ([]User, error) {
 // field the request does not touch keeps whatever a concurrent write left there. edit
 // may refuse; it reports whether the change must revoke the account's access.
 func (o *OrgStore) EditUser(id string, audit *AuditEvent, edit func(u *User) (revokeAccess bool, err error)) (*User, error) {
-	return o.updateUser(o.beginCustomerWrite, id, audit, func(_ *sql.Tx, u *User) (bool, error) { return edit(u) })
+	return o.updateUser(o.beginCustomerWrite, id, audit, func(_ *sql.Tx, u *User) (bool, error) {
+		if u.EraseAfter != nil {
+			return false, ErrUserDeleted
+		}
+		return edit(u)
+	})
 }
 
 // updateUser is the one account-update transaction. edit changes a copy of the row read
@@ -1225,67 +1232,6 @@ func (p *PlatformStore) CountAdmins() (int, error) {
 	var count int
 	err := p.s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE ` + activeAdminSQL).Scan(&count)
 	return count, err
-}
-
-// DeleteUserWithSyncEvents atomically offboards a user and removes the directory row.
-// Every connector that holds the account gets a deletion through its desired state, so
-// completion stays visible afterwards; connectors with no recorded account get a bare
-// deletion in case they hold one from whole-directory delivery that predates tracking.
-func (o *OrgStore) DeleteUserWithSyncEvents(userID string, audit *AuditEvent) error {
-	tx, err := o.beginCustomerWrite()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE org_id=? AND id=?`, o.org, userID))
-	if err != nil {
-		return err
-	}
-	if u == nil {
-		return sql.ErrNoRows
-	}
-	if err := o.s.deleteUserTx(tx, o.org, u, time.Now().UTC()); err != nil {
-		return err
-	}
-	if err := recordAuditInOrgTx(tx, o.org, audit); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// deleteUserTx is DeleteUserWithSyncEvents' deletion of u, read in tx.
-func (s *Store) deleteUserTx(tx *sql.Tx, org string, u *User, now time.Time) error {
-	userID := u.ID
-	if u.Role == "admin" && u.Status == "active" {
-		if err := requirePermanentAdminTx(tx, `id<>?`, userID); err != nil {
-			return err
-		}
-	}
-	if err := offboardUserTx(tx, u, true, now); err != nil {
-		return err
-	}
-	strangers, err := scanStrings(tx.Query(`SELECT s.id FROM paired_systems s WHERE s.status<>'disabled'
- AND NOT EXISTS(SELECT 1 FROM sync_resource_state st WHERE st.system_id=s.id AND st.resource_id=? AND st.kind='user') ORDER BY s.id`, userID))
-	if err != nil {
-		return err
-	}
-	// The bare deletion is recorded as a target too, so the completion view cannot claim
-	// every connector is done while it is still queued.
-	for _, sys := range strangers {
-		if _, err := tx.Exec(`INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,?,?,'user',FALSE,FALSE,0)`, org, sys, userID); err != nil {
-			return err
-		}
-		if err := insertResourceEventTx(tx, sys, userID, "user.deleted", scimInactivePayload(userID), 0, now); err != nil {
-			return err
-		}
-	}
-	if err := s.retireAccountAddressesTx(tx, org, userID, now); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM users WHERE org_id = ? AND id = ?`, org, userID); err != nil {
-		return err
-	}
-	return reconcileOrgProvisioningTx(tx, now, org)
 }
 
 // Session Management
@@ -3969,6 +3915,9 @@ func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx 
 	}
 	defer tx.Rollback()
 	if err := requireOrgUserTx(tx, o.org, userID); err != nil {
+		return err
+	}
+	if err := requireUndeletedTx(tx, o.org, userID); err != nil {
 		return err
 	}
 	if check != nil {

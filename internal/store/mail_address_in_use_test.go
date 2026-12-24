@@ -256,7 +256,7 @@ func TestMailAddressStaysWithoutTheConnector(t *testing.T) {
 			if _, _, err := org.SetMailboxAddress(unknown.ID, "free@example.com", true, moveAudit(unknown)); err != nil {
 				t.Fatalf("somebody Mail does not know: %v", err)
 			}
-			if err := org.DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			if err := org.DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			if n := count(t, s, `SELECT COUNT(*) FROM mail_users`); n != 0 {
@@ -608,7 +608,7 @@ func TestHeldNoticesWaitForASettledEmail(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM held_notices`); n != 1 {
 		t.Fatalf("%d notices left, want the one still held", n)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(gone.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM held_notices`); n != 0 {

@@ -814,7 +814,8 @@ func TestDisablingUserRevokesOutstandingTokens(t *testing.T) {
 	}
 }
 
-// Deletion must reach every paired product even though the source user no longer exists.
+// A deletion ends access in every paired product at once, and its erasure reaches them even
+// though the source user no longer exists.
 func TestDeletingUserQueuesDeletionSyncEvent(t *testing.T) {
 	t.Parallel()
 	srv, db, syncEngine, _, _, cleanup := setupTestServer(t)
@@ -851,15 +852,22 @@ func TestDeletingUserQueuesDeletionSyncEvent(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("deleting user returned %d: %s", rr.Code, rr.Body.String())
 	}
-	if user, err := db.DefaultOrg().GetUserByID(victim.ID); err != nil || user != nil {
-		t.Fatalf("deleted user still present: user=%+v err=%v", user, err)
-	}
-	pending, err := db.GetPendingSyncEvents(10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pending) != 1 || pending[0].UserID != victim.ID || pending[0].EventType != "user.deleted" {
-		t.Fatalf("expected one queued deletion event for %s, got %+v", victim.ID, pending)
+	for _, want := range []string{"user.updated", "user.erased"} {
+		if want == "user.erased" {
+			if rr := adminRequest(t, srv, "POST", "/api/admin/users/"+victim.ID+"/erase", cookie, `{"confirm":"`+victim.Username+`"}`); rr.Code != http.StatusOK {
+				t.Fatalf("erasing the user returned %d: %s", rr.Code, rr.Body.String())
+			}
+			if user, err := db.DefaultOrg().GetUserByID(victim.ID); err != nil || user != nil {
+				t.Fatalf("erased user still present: user=%+v err=%v", user, err)
+			}
+		}
+		pending, err := db.GetPendingSyncEvents(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) != 1 || pending[0].UserID != victim.ID || pending[0].EventType != want || !strings.Contains(pending[0].PayloadJSON, `"active":false`) {
+			t.Fatalf("expected one queued %s for %s, got %+v", want, victim.ID, pending)
+		}
 	}
 }
 

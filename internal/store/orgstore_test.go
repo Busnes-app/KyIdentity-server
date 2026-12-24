@@ -102,7 +102,7 @@ func TestOrgStoreRefusesAnotherOrgsIDs(t *testing.T) {
 	}
 	_, err = a.EditUser(userB.ID, nil, func(u *User) (bool, error) { u.DisplayName = "taken"; u.Status = "disabled"; return true, nil })
 	missing("EditUser", err, sql.ErrNoRows)
-	missing("DeleteUserWithSyncEvents", a.DeleteUserWithSyncEvents(userB.ID, nil), sql.ErrNoRows)
+	missing("DeleteUserAtOnceForTest", a.DeleteUserAtOnceForTest(userB.ID, nil), sql.ErrNoRows)
 	missing("UpdateGroup", a.UpdateGroup(&Group{ID: groupB.ID, Name: "taken"}, nil), ErrGroupTargetMissing)
 	missing("DeleteGroup", a.DeleteGroup(groupB.ID, nil), ErrGroupTargetMissing)
 	for _, pair := range [][2]string{{groupB.ID, userB.ID}, {groupA.ID, userB.ID}, {groupB.ID, userA.ID}} {

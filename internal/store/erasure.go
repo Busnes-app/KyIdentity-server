@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
 )
 
 // Delete everything (tenancy design, amendment 2026-11-21). Multi-tenant only: the API
@@ -166,7 +168,14 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 	out := &Erasure{Holder: holder == userID}
 	if !out.Holder {
 		setAuditDetails(audit, map[string]any{"scope": "self"})
-		if err := o.s.eraseUserTx(tx, o.org, u, audit, now); err != nil {
+		naming, err := auditNaming(context.Background(), tx, o.org, []*User{u}, time.Time{})
+		if err != nil {
+			return nil, err
+		}
+		if err := o.s.eraseUsersTx(tx, o.org, []*User{u}, naming, false, []*AuditEvent{audit}, now); err != nil {
+			return nil, err
+		}
+		if err := queuePlatformEventTx(tx, o.org, "org.member_changed", u.ID, "removed", now); err != nil {
 			return nil, err
 		}
 		out.Deleted = true
@@ -254,115 +263,100 @@ func (o *OrgStore) ErasureScope(userID string) (*ErasureScope, error) {
 	return &ErasureScope{Holder: true, OtherMembers: others}, nil
 }
 
-// eraseUserTx deletes one member and tells every app to delete their data: user.erased
+// eraseUsersTx deletes accounts of org and tells every app to delete their data: user.erased
 // to every enabled suite webhook, held or not (as deletion's fan-out), and user.deleted to
 // generic SCIM and AD, which only disable. Every payload is the bare inactive user.
-func (s *Store) eraseUserTx(tx *sql.Tx, org string, u *User, audit *AuditEvent, now time.Time) error {
-	if err := offboardErasedTx(tx, org, []string{u.ID}, now); err != nil {
+//
+// Audit rows and alerts that name them go too: as actor or target, or in an audit row's
+// details (naming, from auditNaming), and alerts keyed by them, whose text names them.
+// keepActs leaves what administrators did. audits are written while the users still name the org.
+func (s *Store) eraseUsersTx(tx *sql.Tx, org string, users []*User, naming map[string][]string, keepActs bool, audits []*AuditEvent, now time.Time) error {
+	var ids, names, rows []string
+	for _, u := range users {
+		ids, names, rows = append(ids, u.ID), append(names, personNames(u)...), append(rows, naming[u.ID]...)
+	}
+	if err := s.offboardErasedTx(tx, org, ids, now); err != nil {
 		return err
 	}
-	// Audit rows and alerts that name them go too: as actor or target, or in an audit row's
-	// details as the exact value of a key that names a person (a group change records its
-	// members' usernames), and alerts keyed by them, whose text names them. Case-sensitive,
-	// whole values under personKeys only, so a username such as "user" never takes other
-	// people's rows; the display name is never matched.
-	names := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values([]string{u.ID, u.Username, u.Email}))), func(n string) bool { return n == "" })
-	for _, name := range names {
-		if _, err := tx.Exec(`DELETE FROM audit_events WHERE org_id=? AND (actor_id=? OR target_id=?)`, org, name, name); err != nil {
+	acts := ``
+	if keepActs {
+		acts = ` AND NOT ` + administrativeAct
+	}
+	for _, column := range []string{"actor_id", "target_id"} {
+		theirs, list := inListSQL(column, names)
+		if _, err := tx.Exec(`DELETE FROM audit_events WHERE org_id=? AND `+theirs+acts, org, list); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM alerts WHERE org_id=? AND key=?`, org, name); err != nil {
+	}
+	for chunk := range slices.Chunk(rows, 500) {
+		theirs, list := inListSQL(`id`, chunk)
+		if _, err := tx.Exec(`DELETE FROM audit_events WHERE org_id=? AND `+theirs+acts, org, list); err != nil {
 			return err
 		}
 	}
-	if err := deleteAuditNamingTx(tx, org, names); err != nil {
+	theirs, list := inListSQL(`key`, names)
+	if _, err := tx.Exec(`DELETE FROM alerts WHERE org_id=? AND `+theirs, org, list); err != nil {
 		return err
 	}
-	// The audit row is written while the user still names the org.
-	if err := recordAuditTx(tx, audit); err != nil {
+	for _, audit := range audits {
+		if err := recordAuditInOrgTx(tx, org, audit); err != nil {
+			return err
+		}
+	}
+	theirs, list = inListSQL(`target`, ids)
+	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND `+theirs, org, list); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM reserved_name_exceptions WHERE org_id=? AND target=?`, org, u.ID); err != nil {
-		return err
+	for _, id := range ids {
+		if err := s.retireAccountAddressesTx(tx, org, id, now); err != nil {
+			return err
+		}
 	}
-	if err := s.retireAccountAddressesTx(tx, org, u.ID, now); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM users WHERE org_id=? AND id=?`, org, u.ID); err != nil {
+	theirs, list = inListSQL(`id`, ids)
+	if _, err := tx.Exec(`DELETE FROM users WHERE org_id=? AND `+theirs, org, list); err != nil {
 		return erasureError(err)
 	}
-	if err := queuePlatformEventTx(tx, org, "org.member_changed", u.ID, "removed", now); err != nil {
-		return err
-	}
-	return reconcileProvisioningTx(tx, now)
+	return reconcileOrgProvisioningTx(tx, now, org)
 }
 
 // personKeys are the audit detail keys whose values name a person.
 var personKeys = map[string]bool{"member": true, "members": true, "user": true, "users": true, "userId": true, "userIds": true,
 	"username": true, "usernames": true, "email": true, "emails": true, "recipients": true, "principalId": true}
 
-// deleteAuditNamingTx deletes the org's audit rows whose details name one of names under a
-// personKeys key. LIKE only narrows the rows (it folds case); namesPerson decides exactly.
-func deleteAuditNamingTx(tx *sql.Tx, org string, names []string) error {
-	var ids []string
-	for _, name := range names {
-		quoted, err := json.Marshal(name)
-		if err != nil {
-			return err
-		}
-		rows, err := tx.Query(`SELECT id,details_json FROM audit_events WHERE org_id=? AND details_json LIKE ? ESCAPE '\'`, org, "%"+likePrefix(string(quoted)))
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id, details string
-			if err := rows.Scan(&id, &details); err != nil {
-				rows.Close()
-				return err
-			}
-			var v any
-			if json.Unmarshal([]byte(details), &v) == nil && namesPerson(v, names, false) {
-				ids = append(ids, id)
-			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
+// namedPeople returns the users details names, once each: who maps a name to its user, and
+// only an exact value under a personKeys key counts, at any depth. So a username such as
+// "user" never takes other people's rows.
+func namedPeople(details string, who map[string]string) []string {
+	var v any
+	if json.Unmarshal([]byte(details), &v) != nil {
+		return nil
 	}
-	for _, id := range ids {
-		if _, err := tx.Exec(`DELETE FROM audit_events WHERE org_id=? AND id=?`, org, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// namesPerson reports whether v holds one of names as a string under a personKeys key, at
-// any depth; person says v is already such a key's value.
-func namesPerson(v any, names []string, person bool) bool {
-	switch v := v.(type) {
-	case string:
-		return person && slices.Contains(names, v)
-	case []any:
-		for _, e := range v {
-			if namesPerson(e, names, person) {
-				return true
+	var out []string
+	var walk func(v any, person bool)
+	walk = func(v any, person bool) {
+		switch v := v.(type) {
+		case string:
+			if user, ok := who[v]; ok && person && !slices.Contains(out, user) {
+				out = append(out, user)
 			}
-		}
-	case map[string]any:
-		for k, e := range v {
-			if namesPerson(e, names, personKeys[k]) {
-				return true
+		case []any:
+			for _, e := range v {
+				walk(e, person)
+			}
+		case map[string]any:
+			for k, e := range v {
+				walk(e, personKeys[k])
 			}
 		}
 	}
-	return false
+	walk(v, false)
+	return out
 }
 
 // offboardErasedTx ends the access of each of users, queuing the back-channel logouts owed, and tells
 // every connector, then tombstones the subjects. The provisioning and logout rows stay, as
 // for any deleted user, so delivery and its evidence outlive the account.
-func offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) error {
+func (s *Store) offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) error {
 	if err := revokeUsersAccessTx(tx, users, logoutAccountDeleted, now); err != nil {
 		return err
 	}
@@ -383,17 +377,17 @@ func offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) err
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	for _, s := range systems {
+	for _, sys := range systems {
 		states := make([]desiredState, len(users))
 		for i, id := range users {
-			states[i] = desiredState{systemID: s.id, resourceID: id, kind: "user", payload: scimInactivePayload(id), deleted: true,
-				erased: s.kind != "scim" && s.kind != "active_directory"}
+			states[i] = desiredState{systemID: sys.id, resourceID: id, kind: "user", payload: scimInactivePayload(id), deleted: true,
+				erased: sys.kind != "scim" && sys.kind != "active_directory"}
 		}
 		if err := queueDesiredStatesTx(tx, states, now); err != nil {
 			return err
 		}
 	}
-	if err := tombstoneTx(tx, org, users, now); err != nil {
+	if err := s.tombstoneTx(tx, org, users, now); err != nil {
 		return err
 	}
 	theirs, ids := inListSQL(`user_id`, users)
@@ -403,8 +397,16 @@ func offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) err
 	return err
 }
 
-// tombstoneTx lists each of subjects as erased, once, with a revision of its own.
-func tombstoneTx(tx *sql.Tx, org string, subjects []string, now time.Time) error {
+// tombstoneTx lists each of subjects as erased, once, with a revision of its own. Two orgs may
+// erase side by side on Postgres, so the list has a lock of its own: a reader that has seen a
+// revision never misses a lower one.
+func (s *Store) tombstoneTx(tx *sql.Tx, org string, subjects []string, now time.Time) error {
+	if s.postgres {
+		hi, lo := pgdialect.RequestLockKey(s.writerKey, "", "erased_subjects")
+		if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(?, ?)`, hi, lo); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(`INSERT INTO erased_subjects(subject,org_id,revision,erased_at)
  SELECT r.value,?,(SELECT COALESCE(MAX(revision),0) FROM erased_subjects)+ROW_NUMBER() OVER (ORDER BY r.value),?
  FROM json_each(?) r WHERE NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=r.value)`, org, now, idList(subjects))
@@ -417,7 +419,7 @@ func tombstoneTx(tx *sql.Tx, org string, subjects []string, now time.Time) error
 // opaque IDs and bare payloads only. TestDeleteOrgEmptiesEveryOrgTable holds both lists to
 // the classification.
 var (
-	orgRowTables = []string{"erase_notices", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
+	orgRowTables = []string{"erase_notices", "earlier_deletions", "termination_grants", "group_memberships", "suite_groups", "directory_groups", "scim_connectors",
 		"alerts", "audit_events", "org_apps", "org_storage", "keyring_transfers", "keyring_transfer_ledger", "keyring_app_keys", "keyring_wrappers", "keyrings", "reserved_name_rules", "reserved_name_exceptions", "opaque_records", "org_domain_overrides", "org_domains", "org_office_networks", "users"}
 	orgKeptTables = []string{"sync_delivery_attempts", "account_sync_events", "sync_resource_state", "scim_user_links", "logout_deliveries"}
 )
@@ -426,11 +428,11 @@ var (
 // platform audit row (the org's own log goes with it). The org must be deletable: the
 // orgs triggers refuse otherwise.
 func (s *Store) deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.Time) error {
-	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? ORDER BY id`, org))
+	ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? UNION SELECT subject FROM earlier_deletions WHERE org_id=? ORDER BY id`, org, org))
 	if err != nil {
 		return err
 	}
-	if err := offboardErasedTx(tx, org, ids, now); err != nil {
+	if err := s.offboardErasedTx(tx, org, ids, now); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {

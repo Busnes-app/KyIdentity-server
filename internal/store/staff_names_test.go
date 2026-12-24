@@ -449,7 +449,7 @@ func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
 		t.Fatalf("%d entries hold something else", n)
 	}
 	// The account's deletion doesn't free the name.
-	ok("delete", f.o.DeleteUserWithSyncEvents(carol.ID, nil))
+	ok("delete", f.o.DeleteUserAtOnceForTest(carol.ID, nil))
 	refused("after the deletion", create("adm_carol"))
 	refused("the name it was deleted with", create("adm_last"))
 	ok("an account nobody activated", create("adm_typo"))
@@ -457,19 +457,19 @@ func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
 	if err := f.s.db.QueryRow(`SELECT id FROM users WHERE username='adm_typo'`).Scan(&typo); err != nil {
 		t.Fatal(err)
 	}
-	ok("its deletion", f.o.DeleteUserWithSyncEvents(typo, nil))
+	ok("its deletion", f.o.DeleteUserAtOnceForTest(typo, nil))
 	ok("its name again", create("adm_typo"))
 	if err := f.s.db.QueryRow(`SELECT id FROM users WHERE username='adm_typo'`).Scan(&typo); err != nil {
 		t.Fatal(err)
 	}
 	ok("a rename before the activation", rename(typo, "adm_fixed"))
 	ok("the name nobody was known by", create("adm_typo"))
-	ok("the deletion after it", f.o.DeleteUserWithSyncEvents(typo, nil))
+	ok("the deletion after it", f.o.DeleteUserAtOnceForTest(typo, nil))
 	ok("the second name", create("adm_fixed"))
 	before := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`)
 	plain := &User{ID: uuid.NewString(), Username: "erin", Email: "erin@outside.example", DisplayName: "Erin", Role: "user", Status: "active"}
 	ok("an ordinary staff account", f.o.CreateUser(plain))
-	ok("its deletion", f.o.DeleteUserWithSyncEvents(plain.ID, nil))
+	ok("its deletion", f.o.DeleteUserAtOnceForTest(plain.ID, nil))
 	entries(before)
 	age := func(d time.Duration) {
 		t.Helper()

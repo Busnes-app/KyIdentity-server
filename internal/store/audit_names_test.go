@@ -132,7 +132,7 @@ func TestAuditNamesAreLookedUpLive(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := o.DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	for action := range want {

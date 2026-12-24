@@ -119,6 +119,9 @@ func (o *OrgStore) RequestMFAReset(userID, staffID string, audit *AuditEvent) (s
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
+		if err := requireUndeletedTx(tx, o.org, userID); err != nil {
+			return err
+		}
 		if err := refuseOnlyPasskeyTx(tx, userID); err != nil {
 			return err
 		}

@@ -75,7 +75,7 @@ func TestSyncDeliveryOrderingAndCrashRecovery(t *testing.T) {
 		t.Fatal("restart or fixture reset the delivery counter", deliveryRevision, err)
 	}
 	// Local deletion removes the old event but not its in-flight resource fence.
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The write holds the deletion back even past its recovery time; only its known

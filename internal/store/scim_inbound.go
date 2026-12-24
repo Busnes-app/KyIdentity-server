@@ -70,8 +70,12 @@ func (s *Store) migrateInboundSCIM() error {
 
 // ApplySourceState derives the effective status of an upstream-owned account: active
 // only while the upstream says so, no local override is in force, and a password has
-// been set. Local accounts are untouched.
+// been set. Local accounts are untouched; a deleted one stays disabled whoever owns it.
 func (u *User) ApplySourceState() {
+	if u.EraseAfter != nil {
+		u.Status = "disabled"
+		return
+	}
 	if u.SourceConnectorID == "" {
 		return
 	}
@@ -561,7 +565,8 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 		}
 		// An account past its end date is recorded as disabled, as scanUser reads it.
 		if _, err := tx.Exec(`UPDATE users SET source_connector_id=NULL, external_id=NULL, source_active=TRUE, locally_disabled=FALSE, updated_at=?,
- status=CASE WHEN ? OR ends_at<=unixepoch() THEN 'disabled' ELSE status END WHERE source_connector_id=?`, now, disableUsers, id); err != nil {
+ deleted_status=CASE WHEN erase_after IS NULL THEN NULL WHEN ? OR NOT source_active OR locally_disabled THEN 'disabled' ELSE 'active' END,
+ status=CASE WHEN ? OR ends_at<=unixepoch() THEN 'disabled' ELSE status END WHERE source_connector_id=?`, now, disableUsers, disableUsers, id); err != nil {
 			return err
 		}
 		affected = len(owned)

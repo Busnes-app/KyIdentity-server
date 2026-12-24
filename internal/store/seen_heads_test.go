@@ -481,7 +481,7 @@ func TestSeenHeadsAccountDeletionRemovesLogs(t *testing.T) {
 	if err := f.pin(dev(1), 1, 1, 1, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.org.DeleteUserWithSyncEvents(f.user.ID, nil); err != nil {
+	if err := f.org.DeleteUserAtOnceForTest(f.user.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"seen_head_accounts", "seen_head_logs", "seen_head_entries", "seen_head_devices"} {

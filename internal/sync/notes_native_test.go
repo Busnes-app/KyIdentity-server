@@ -200,7 +200,7 @@ func TestKyNotesNativeDirectorySender(t *testing.T) {
 		t.Fatal(err)
 	}
 	phase("reactivated")
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(day.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(day.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	phase("deleted")

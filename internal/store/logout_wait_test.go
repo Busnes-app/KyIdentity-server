@@ -90,7 +90,7 @@ func TestOtherLogoutsDoNotWait(t *testing.T) {
 		reason string
 	}{
 		"disabled":                 {(*reasonFixture).disable, ""},
-		"removed":                  {func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ""},
+		"removed":                  {func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, ""},
 		"signed out everywhere":    {func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, ""},
 		"assigned people only":     {func(f *reasonFixture) { f.appPolicy("assigned_only", true) }, ""},
 		"app off and disabled":     {func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}); f.disable() }, ""},

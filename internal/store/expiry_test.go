@@ -442,7 +442,7 @@ func TestEndDatedAdministratorIsNoCoverForTheLast(t *testing.T) {
 			t.Fatalf("%s the only administrator without an end date: %v", name, err)
 		}
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(permanent.ID, nil); !errors.Is(err, ErrLastActiveAdmin) {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(permanent.ID, nil); !errors.Is(err, ErrLastActiveAdmin) {
 		t.Fatalf("deleting the only administrator without an end date: %v", err)
 	}
 	if _, err := s.DefaultOrg().DeleteSCIMConnector(c.ID, true, nil); !errors.Is(err, ErrLastActiveAdmin) {

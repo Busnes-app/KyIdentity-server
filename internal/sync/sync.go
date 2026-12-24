@@ -87,12 +87,6 @@ func (e *Engine) ResetUserMFAAndRevoke(org *store.OrgStore, userID string, audit
 	return org.ResetUserMFA(userID, audit)
 }
 
-// DeleteUserAndQueueSyncEvents removes a user and queues its deletion atomically, so a
-// downstream product cannot retain an account when the source deletion succeeds.
-func (e *Engine) DeleteUserAndQueueSyncEvents(org *store.OrgStore, userID string, audit *store.AuditEvent) error {
-	return org.DeleteUserWithSyncEvents(userID, audit)
-}
-
 // SCIM Schema URIs and standard types (RFC 7643 / RFC 7644)
 const (
 	SCIMUserSchema = "urn:ietf:params:scim:schemas:core:2.0:User"
@@ -851,6 +845,11 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 		if _, err := e.store.Platform().FinishDueErasures(); err != nil && ctx.Err() == nil {
 			log.Printf("erasure follow-up failed: %v", err)
 		}
+	}
+	if n, err := e.store.Platform().EraseDueUsers(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("erasure of deleted accounts failed: %v", err)
+	} else if n > 0 {
+		log.Printf("erased %d deleted accounts", n)
 	}
 	if err := e.store.ScheduleReconcileJobs(time.Now().UTC()); err != nil && ctx.Err() == nil {
 		log.Printf("reconciliation scheduling failed: %v", err)

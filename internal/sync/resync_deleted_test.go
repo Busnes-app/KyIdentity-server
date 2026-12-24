@@ -79,7 +79,7 @@ func TestResyncTellsAHostedAppAgainOfADeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	dispatch(t, e)
-	if err := org.DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := org.DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	dispatch(t, e)
@@ -116,7 +116,7 @@ func TestADResyncOnlyDisablesDeletedPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	drain(t, e)
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, e)

@@ -59,7 +59,7 @@ func TestAListLeavesWhatOnePersonAtATimeLeaves(t *testing.T) {
 		"disabled":                offboard(false),
 		"deleted":                 offboard(true),
 		"erased": func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
-			return offboardErasedTx(tx, f.org.ID, ids, now)
+			return f.s.offboardErasedTx(tx, f.org.ID, ids, now)
 		},
 		// Of those whose account is gone, some were erased. The second time, the deletions of the
 		// first wait already.

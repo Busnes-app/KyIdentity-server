@@ -109,7 +109,7 @@ func TestRecoveryPartStates(t *testing.T) {
 	if err := o.SetAppAssignment(app, "users", person["unassigned"].ID, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.DeleteUserWithSyncEvents(person["deleted"].ID, nil); err != nil {
+	if err := o.DeleteUserAtOnceForTest(person["deleted"].ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The end passed and no worker has seen it yet.
@@ -184,7 +184,7 @@ func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
 		{"app for assigned people only", func(f *reasonFixture) { f.appPolicy("assigned_only", true) }, ended},
 		{"disabled", (*reasonFixture).disable, ended},
 		{"disabled, app off", func(f *reasonFixture) { f.disable(); f.setApps(map[string]bool{"app": false}) }, ended},
-		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ended},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, ended},
 	} {
 		for _, evidenceFirst := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, evidence first %v", tc.name, evidenceFirst), func(t *testing.T) {
@@ -268,7 +268,7 @@ func TestRecoveryPartHasTheMailboxAddressAndTheOrg(t *testing.T) {
 		}
 	}
 	deliverAll(t, s)
-	if err := org.DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
+	if err := org.DeleteUserAtOnceForTest(gone.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	ids := []string{u.ID, gone.ID, "zz-unknown"}

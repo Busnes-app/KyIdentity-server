@@ -320,7 +320,7 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 			name: "delete 422",
 			code: 422,
 			trigger: func(t *testing.T, s *store.Store, _ *store.PairedSystem, a *store.User) {
-				if err := s.DefaultOrg().DeleteUserWithSyncEvents(a.ID, nil); err != nil {
+				if err := s.DefaultOrg().DeleteUserAtOnceForTest(a.ID, nil); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -332,7 +332,7 @@ func TestPermanentRefusalStopsRetryingAndSupportsOperatorRetry(t *testing.T) {
 			name: "erase 410",
 			code: 410,
 			trigger: func(t *testing.T, s *store.Store, sys *store.PairedSystem, a *store.User) {
-				if err := s.DefaultOrg().DeleteUserWithSyncEvents(a.ID, nil); err != nil {
+				if err := s.DefaultOrg().DeleteUserAtOnceForTest(a.ID, nil); err != nil {
 					t.Fatal(err)
 				}
 				execRaw(t, s, `UPDATE account_sync_events SET event_type='user.erased' WHERE system_id=? AND user_id=? AND status='pending'`, sys.ID, a.ID)
