@@ -1452,6 +1452,7 @@ func purgeExpired(s *store.Store, now time.Time) error {
 		{"audit events", func() error { return s.DeleteAuditEventsOlderThan(now.Add(-auditRetention)) }},
 		{"alerts", func() error { return s.DeleteAlertsOlderThan(now.Add(-auditRetention)) }},
 		{"held notices", func() error { return s.DeleteHeldNoticesOlderThan(now.Add(-30 * 24 * time.Hour)) }},
+		{"organisations no app reports any more", func() error { return s.Platform().DeleteOldUnknownOrgs(now.Add(-store.UnknownOrgLife)) }},
 		{"platform API answers", func() error { return s.Platform().DeleteExpiredPlatformRequests(now) }},
 		{"delivered platform events", func() error { return s.Platform().DeleteDeliveredPlatformEvents(now.Add(-7 * 24 * time.Hour)) }},
 		{"orphaned launcher icons", func() error { _, err := s.DeleteOrphanedLauncherIcons(time.Hour); return err }},

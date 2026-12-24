@@ -261,11 +261,14 @@ type HeldOrg struct {
 	StatusReason string `json:"status_reason"`
 }
 
-// RestoreHolds is how many organisations a restore still holds, and the first maxHeldOrgs.
+// RestoreHolds is how many organisations a restore still holds, and the first maxHeldOrgs; and
+// the same for those that apps have data of and this directory doesn't have (unknown_orgs.go).
 type RestoreHolds struct {
-	RestoreGeneration string    `json:"restore_generation"`
-	Held              int       `json:"held"`
-	Orgs              []HeldOrg `json:"orgs"`
+	RestoreGeneration string       `json:"restore_generation"`
+	Held              int          `json:"held"`
+	Orgs              []HeldOrg    `json:"orgs"`
+	Unknown           int          `json:"unknown"`
+	UnknownOrgs       []UnknownOrg `json:"unknown_orgs"`
 }
 
 func (p *PlatformStore) RestoreHolds() (*RestoreHolds, error) {
@@ -276,6 +279,9 @@ func (p *PlatformStore) RestoreHolds() (*RestoreHolds, error) {
 	defer tx.Rollback()
 	out := &RestoreHolds{Orgs: []HeldOrg{}}
 	if err := tx.QueryRow(`SELECT COALESCE((SELECT value FROM system_settings WHERE key=?),''),(SELECT COUNT(*) FROM orgs WHERE restore_hold<>'')`, RestoreGenerationSetting).Scan(&out.RestoreGeneration, &out.Held); err != nil {
+		return nil, err
+	}
+	if out.Unknown, out.UnknownOrgs, err = unknownOrgsTx(tx, maxHeldOrgs); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(`SELECT id,name,status,status_reason FROM orgs WHERE restore_hold<>'' ORDER BY name,id LIMIT ?`, maxHeldOrgs)

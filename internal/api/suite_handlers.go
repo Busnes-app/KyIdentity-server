@@ -507,10 +507,14 @@ func (h *SuiteHandler) Storage(w http.ResponseWriter, r *http.Request, caller *s
 		suiteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
-	results, err := h.store.Platform().ReportStorage(r.Context(), caller.ID, reports, time.Now().UTC())
+	now := time.Now().UTC()
+	results, err := h.store.Platform().ReportStorage(r.Context(), caller.ID, reports, now)
 	if err != nil {
 		suiteUnavailable(w, err)
 		return
+	}
+	if err := h.store.Platform().NoteUnknownOrgs(r.Context(), caller.ID, reports, results, now); err != nil {
+		log.Printf("[SUITE] noting the unknown organisations in a report of %s failed: %v", caller.ID, err)
 	}
 	suiteJSON(w, http.StatusOK, map[string]any{"results": results})
 }

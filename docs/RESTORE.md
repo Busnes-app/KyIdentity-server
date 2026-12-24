@@ -377,7 +377,9 @@ Before you start, know four things:
 - **An organisation created after the capsule is unknown to the restored server,** and creating
   it again gives it a new ID. Its data in the apps stays under the old one. Compare billing's
   list with the restored one, and keep the apps' data of a missing organisation: missing
-  doesn't mean deleted.
+  doesn't mean deleted. The apps' storage reports name such organisations, and the staff
+  organisation page lists them. An app that hasn't reported since the restore, or
+  that stores nothing for one, can't name it, so billing's list decides.
 
 A restore holds every customer organisation that isn't deleted. An active one becomes
 `suspended` with `status_reason: restore_reconciliation`; an existing suspension, deletion

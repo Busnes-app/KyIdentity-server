@@ -25,14 +25,19 @@ export function parseStaffOrgs(value: unknown): StaffOrg[] {
   });
 }
 
-/** What the last restore still holds (GET /api/admin/restore-holds); orgs is a first part of held. */
+/**
+ * What the last restore still holds, and the organisations apps report that this server doesn't
+ * have (GET /api/admin/restore-holds). Each list is a first part of its number.
+ */
 export interface RestoreHolds {
   held: number;
   orgs: { id: string; name: string; status: string; reason: string }[];
+  unknown: number;
+  unknownOrgs: { id: string; app: string; usedBytes: number; lastSeen: number }[];
 }
 
 export function parseRestoreHolds(value: unknown): RestoreHolds {
-  if (!isRecord(value) || typeof value.held !== 'number' || !Array.isArray(value.orgs)) throw new Error('Restore list is malformed');
+  if (!isRecord(value) || typeof value.held !== 'number' || !Array.isArray(value.orgs) || typeof value.unknown !== 'number' || !Array.isArray(value.unknown_orgs)) throw new Error('Restore list is malformed');
   return {
     held: value.held,
     orgs: value.orgs.map(o => {
@@ -40,6 +45,13 @@ export function parseRestoreHolds(value: unknown): RestoreHolds {
         throw new Error('Restore list is malformed');
       }
       return { id: o.id, name: o.name, status: o.status, reason: o.status_reason };
+    }),
+    unknown: value.unknown,
+    unknownOrgs: value.unknown_orgs.map(o => {
+      if (!isRecord(o) || typeof o.id !== 'string' || typeof o.app !== 'string' || typeof o.used_bytes !== 'number' || typeof o.last_seen !== 'number') {
+        throw new Error('Restore list is malformed');
+      }
+      return { id: o.id, app: o.app, usedBytes: o.used_bytes, lastSeen: o.last_seen };
     }),
   };
 }
@@ -61,17 +73,23 @@ const heldState = (o: RestoreHolds['orgs'][number]) =>
         : o.reason === 'operator' ? 'was already suspended by an operator'
           : 'held by the restore only';
 
-/** Every organisation the last restore still holds. Nothing here opens one. */
+/** Every organisation the last restore still holds or lost. Nothing here changes one. */
 export function RestoreHoldsNotice({ holds, error }: { holds: RestoreHolds | null; error: string | null }) {
   if (error) return <div className="alert-box error" role="alert">{error}</div>;
-  if (!holds || holds.held === 0) return null;
+  if (!holds || holds.held + holds.unknown === 0) return null;
   return (
-    <section className="settings-card" aria-label="Held after a restore">
-      <p role="status"><strong>{holds.held} {holds.held === 1 ? 'organisation is' : 'organisations are'} held after a restore.</strong> Each stays closed until billing settles it. Nothing in it is deleted meanwhile.</p>
+    <section className="settings-card" aria-label="Organisations after a restore">
+      {holds.held > 0 && <><p role="status"><strong>{holds.held} {holds.held === 1 ? 'organisation is' : 'organisations are'} held after a restore.</strong> Each stays closed until billing settles it. Nothing in it is deleted meanwhile.</p>
       <details className="policy-note">
         <summary>{holds.orgs.length < holds.held ? `First ${holds.orgs.length} of ${holds.held} held organisations` : 'Held organisations'}</summary>
         <ul>{holds.orgs.map(o => <li key={o.id}>{o.name} <code>{o.id}</code>: {heldState(o)}</li>)}</ul>
-      </details>
+      </details></>}
+      {holds.unknown > 0 && <details className="policy-note">
+        <summary>Apps report {holds.unknown} {holds.unknown === 1 ? 'organisation' : 'organisations'} this server doesn’t know</summary>
+        <p>They were probably created after the backup. Compare the IDs with billing’s list, and keep their data in the apps: missing here doesn’t mean deleted. Creating one again gives it a new ID.</p>
+        <ul>{holds.unknownOrgs.map(o => <li key={`${o.id} ${o.app}`}><code>{o.id}</code> · {o.app}: {o.usedBytes.toLocaleString()} bytes · last reported {new Date(o.lastSeen * 1000).toLocaleString()}</li>)}</ul>
+        {new Set(holds.unknownOrgs.map(o => o.id)).size < holds.unknown && <p>Only the first {holds.unknownOrgs.length} reports are shown.</p>}
+      </details>}
     </section>
   );
 }
