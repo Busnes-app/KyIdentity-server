@@ -128,6 +128,8 @@ organisation wasn't active (`org_not_active`) ends too, as `sign_in_again`. Expe
 deliveries to go out shortly after the start; a client that is down raises the usual
 failed-delivery alert.
 
+A notice that waited for a settled email address when the capsule was made can go out a second time.
+
 **These logouts erase phones.** They carry `ky_reason: "sign_in_again"`, which tells an app to
 end the session as expired. An app that doesn't know that value yet ends it as revoked, and its
 phone app then erases its copy of the person's data. See *Before you start* in

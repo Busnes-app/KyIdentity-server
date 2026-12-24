@@ -237,6 +237,13 @@ func (s *Store) DeliverHeldNotices(ctx context.Context, now time.Time, send func
 	return nil
 }
 
+// DeleteHeldNoticesOlderThan drops the notices nobody settled an email for: they hold what an
+// approver wrote in plain text.
+func (s *Store) DeleteHeldNoticesOlderThan(cutoff time.Time) error {
+	return s.deleteExpiredBatched(`DELETE FROM held_notices WHERE held_at<?`,
+		`DELETE FROM held_notices WHERE ctid IN (SELECT ctid FROM held_notices WHERE held_at<? LIMIT 1000)`, cutoff.Unix())
+}
+
 // mailCase is email with the one difference Mail does not see removed: the case of ASCII
 // letters. Unicode folding would also take "ſam" for "sam".
 func mailCase(email string) string {

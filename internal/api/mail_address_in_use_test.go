@@ -941,6 +941,10 @@ func TestUnsettledEmailGetsNoOtherMail(t *testing.T) {
 	check("settled", 1, http.StatusBadGateway) // no relay listens
 	execRaw(t, srv, `UPDATE users SET email_unsettled=TRUE`)
 	check("unsettled", 0, http.StatusConflict)
+	settings := `{"loginFailureThreshold":10,"loginFailureWindowSeconds":600,"recipients":["` + admin.Username + `"]}`
+	if res := adminRequest(t, srv, "PUT", "/api/admin/alerts/settings", cookie, settings); res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "email_unsettled") {
+		t.Errorf("as a new alert recipient: %d %s", res.Code, res.Body)
+	}
 	wantHeld(t, srv, db, admin.Email, "Your sign-in was upgraded", "Your password now signs you in")
 }
 

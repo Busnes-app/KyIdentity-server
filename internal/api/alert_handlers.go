@@ -124,6 +124,9 @@ func (h *AlertHandler) PutSettings(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrAlertRecipient):
 		http.Error(w, `{"error":"alert_recipient","error_description":"Recipients must be administrators or auditors"}`, http.StatusBadRequest)
 		return
+	case errors.Is(err, store.ErrEmailUnsettled):
+		writeAPIError(w, http.StatusConflict, "email_unsettled", "The email of a new recipient may not be theirs any more. Confirm it or enter the right one in Edit user first.")
+		return
 	case errors.Is(err, store.ErrAlertSettings):
 		http.Error(w, `{"error":"invalid_settings","error_description":"Failures must be 1 to 1000 and spray accounts 5 to 10000 (0 for the default), each within 1 minute to 1 day"}`, http.StatusBadRequest)
 		return
