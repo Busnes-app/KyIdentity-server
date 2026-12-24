@@ -316,3 +316,88 @@ func TestChangedRightsReachAKeptLoginWithoutItsBrowser(t *testing.T) {
 	f.ok(f.setRole(f.s, "user"))
 	f.want("app", "queued:"+LogoutSignInAgain)
 }
+
+// A changed role in an app asks its holders to sign in again. Nobody else is signed out, not
+// even when the app gets its first role or loses its last: their tokens say the same as before.
+func TestOnlyPeopleWhoseAppRolesChangeSignInAgain(t *testing.T) {
+	t.Parallel()
+	const again = "queued:" + LogoutSignInAgain
+	type step func(f *reasonFixture, app string, role *AppRole)
+	create := func(f *reasonFixture, app, name string) *AppRole {
+		role, err := f.s.CreateAppRole(app, name, "", nil)
+		f.ok(err)
+		return role
+	}
+	assign := func(kind string, on bool) step {
+		return func(f *reasonFixture, app string, role *AppRole) {
+			who := map[string]string{"users": f.member.ID, "groups": "team"}[kind]
+			f.ok(f.o.SetAppRoleAssignment(app, role.ID, kind, who, on, nil))
+		}
+	}
+	join := func(on bool) step {
+		return func(f *reasonFixture, _ string, _ *AppRole) {
+			f.ok(f.o.SetGroupMembership("team", f.member.ID, on, nil))
+		}
+	}
+	remove := func(f *reasonFixture, app string, role *AppRole) { f.ok(f.s.DeleteAppRole(app, role.ID, nil)) }
+	for name, tc := range map[string]struct {
+		before []step // what the member has when they sign in
+		change step
+		want   []string
+	}{
+		"first role defined":                {nil, func(f *reasonFixture, app string, _ *AppRole) { create(f, app, "first") }, nil},
+		"last role removed, held":           {[]step{assign("users", true)}, remove, []string{again}},
+		"last role removed, held by nobody": {[]step{func(*reasonFixture, string, *AppRole) {}}, remove, nil},
+		"one of two roles removed": {[]step{assign("users", true), func(f *reasonFixture, app string, _ *AppRole) { create(f, app, "second") }},
+			remove, []string{again}},
+		"role renamed (removed and defined again)": {[]step{assign("users", true)}, func(f *reasonFixture, app string, role *AppRole) {
+			remove(f, app, role)
+			assign("users", true)(f, app, create(f, app, "renamed"))
+		}, []string{again}},
+		"given to the person":        {[]step{}, assign("users", true), []string{again}},
+		"taken from the person":      {[]step{assign("users", true)}, assign("users", false), []string{again}},
+		"given to their group":       {[]step{join(true)}, assign("groups", true), []string{again}},
+		"taken from their group":     {[]step{join(true), assign("groups", true)}, assign("groups", false), []string{again}},
+		"joined a group with a role": {[]step{assign("groups", true)}, join(true), []string{again}},
+		"left a group with a role":   {[]step{join(true), assign("groups", true)}, join(false), []string{again}},
+		"removed from their group":   {[]step{join(true), assign("groups", true)}, remove, []string{again}},
+		"membership ended": {[]step{join(true), assign("groups", true)}, func(f *reasonFixture, _ string, _ *AppRole) {
+			tenancyExec(f.t, f.s, `UPDATE group_memberships SET expires_at=unixepoch()-1`)
+			f.runExpiries()
+		}, []string{again}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRightsFixture(t)
+			var app string
+			f.ok(f.s.db.QueryRow(`SELECT id FROM app_registry WHERE client_id='app'`).Scan(&app))
+			f.ok(f.o.CreateGroup(&Group{ID: "team", Name: "Team"}, nil))
+			var role *AppRole
+			if tc.before != nil {
+				role = create(f, app, "role")
+			}
+			for _, b := range tc.before {
+				b(f, app, role)
+			}
+			tenancyExec(t, f.s, `DELETE FROM logout_deliveries`)
+			tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions`) // the fixture's own login, and its kept link
+			tenancyExec(t, f.s, `DELETE FROM app_session_links`)
+			f.session = f.signIn(f.member.ID)
+			theirs := f.signIn(f.holder.ID) // somebody without a role
+			for user, session := range map[string]string{f.member.ID: f.session, f.holder.ID: theirs} {
+				f.ok(f.s.RecordIssuedToken(&IssuedToken{JTI: user, UserID: user, ClientID: "app", SessionID: session, ExpiresAt: time.Now().UTC().Add(time.Hour)}))
+			}
+			tc.change(f, app, role)
+			f.want("app", tc.want...)
+			f.want("other")
+			if n := countDeliveries(t, f.s, `user_id='`+f.holder.ID+`'`); n != 0 {
+				t.Errorf("somebody without a role was signed out (%d logouts)", n)
+			}
+			for user, want := range map[string]bool{f.member.ID: tc.want != nil, f.holder.ID: false} {
+				if revoked, err := f.s.IsTokenRevoked(user); err != nil || revoked != want {
+					t.Errorf("token of the member=%v: revoked %v, want %v (%v)", user == f.member.ID, revoked, want, err)
+				}
+			}
+		})
+	}
+}

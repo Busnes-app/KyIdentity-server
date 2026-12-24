@@ -389,7 +389,7 @@ var orgSQLAllowlist = map[string]string{
 	"sendAgainTx":                                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"releaseFencesByVersionTx":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"requirePermanentAdminTx":                       "the last-administrator rule counts every org: only the default or staff org has administrators (D8)",
-	"roleChangeTx":                                  "keyed by user IDs its caller resolved in the org",
+	"resendRolesTx":                                 "keyed by user IDs its caller resolved in the org",
 	"uniqueSuiteSlugTx":                             "slugs stay unique across orgs: SQLite keeps the global unique (D2), and whether apps use the slug globally is unverified",
 	"upstreamGroupColumns":                          "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 }

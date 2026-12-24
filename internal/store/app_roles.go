@@ -216,6 +216,13 @@ func roleChangeTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) erro
 				return err
 			}
 		}
+	}
+	return resendRolesTx(tx, app, users, now)
+}
+
+// resendRolesTx sends the users' current roles to the app's provisioning connection.
+func resendRolesTx(tx *sql.Tx, app AppRecord, users []string, now time.Time) error {
+	for _, uid := range users {
 		if app.SystemID != "" {
 			var desired bool
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id WHERE st.system_id=? AND st.resource_id=? AND st.kind='user' AND st.active AND s.status<>'disabled')
@@ -283,25 +290,23 @@ func (s *Store) CreateAppRole(appID, name, description string, audit *AuditEvent
 	return role, nil
 }
 
-// appRoleShapeChangeTx runs the role follow-up for every user with access to the app
-// when its role count has just become boundary: the payload shape changed for all of
-// them, not only for role holders.
+// appRoleShapeChangeTx sends the profile of every user with access to the app again when its
+// role count has just become boundary. It signs nobody out and keeps the role revision: the
+// role has no holders yet, or roleChangeTx has dealt with them, and everybody else's token
+// says the same as before (an empty roles list).
 func appRoleShapeChangeTx(tx *sql.Tx, app AppRecord, boundary int, now time.Time) error {
 	var count int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id=?`, app.ID).Scan(&count); err != nil {
 		return err
 	}
-	if count != boundary {
-		if _, err := tx.Exec(`UPDATE app_registry SET revision=revision+1 WHERE id=?`, app.ID); err != nil {
-			return err
-		}
-		return nil
+	if _, err := tx.Exec(`UPDATE app_registry SET revision=revision+1 WHERE id=?`, app.ID); err != nil || count != boundary {
+		return err
 	}
 	users, err := scanStrings(tx.Query(`SELECT DISTINCT user_id FROM effective_app_access WHERE app_id=?`, app.ID))
 	if err != nil {
 		return err
 	}
-	return roleChangeTx(tx, app, users, now)
+	return resendRolesTx(tx, app, users, now)
 }
 
 // roleHoldersTx lists every user who holds the role directly or through a group.
