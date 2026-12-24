@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"runtime"
 	"slices"
@@ -1777,14 +1778,15 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
             WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
           AND NOT EXISTS (SELECT 1 FROM account_sync_events older
             WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
+            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<account_sync_events.rowid)
           AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
             AND (p.status='disabled' OR p.provisioning_hold
              OR p.system_type NOT IN ` + deliverableTypes + `))
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 		  AND (lease_until IS NULL OR lease_until <= ?)`
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
- SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`)`, now, now, now); err != nil || !ready {
+ SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`) OR EXISTS(
+ SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1794,6 +1796,19 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	defer tx.Rollback()
 	if err := s.releaseFencesForRemovalsTx(tx, now); err != nil {
 		return nil, err
+	}
+	released, audited, err := releaseFencesByVersionTx(tx, now)
+	if err != nil {
+		return nil, err
+	}
+	commit := func() error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if released > 0 {
+			log.Printf(`{"level":"INFO","component":"sync","event":"unanswered_updates_released","count":%d,"audited":%d}`, released, audited)
+		}
+		return nil
 	}
 
 	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
@@ -1806,13 +1821,27 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil, err
 	}
 	if len(events) == 0 {
-		return nil, tx.Commit()
+		return nil, commit()
 	}
 	dbNow, err := s.databaseClock(tx)
 	if err != nil {
 		return nil, err
 	}
 	for i := range events {
+		if err := renewOvertakenTx(tx, &events[i]); err != nil {
+			return nil, err
+		}
+		// A receiver that applies by version may have applied an event that already has one, and
+		// refuses that version with other content. A change of roles queues its own update.
+		if events[i].DeliveryRevision != 0 {
+			var byVersion bool
+			if err := tx.QueryRow(`SELECT `+appliesByVersionSQL("?"), events[i].SystemID).Scan(&byVersion); err != nil {
+				return nil, err
+			}
+			if byVersion {
+				continue
+			}
+		}
 		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
 			return nil, err
 		}
@@ -1841,7 +1870,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 			claimed = append(claimed, ev)
 		}
 	}
-	return claimed, tx.Commit()
+	return claimed, commit()
 }
 
 // GetDueSyncEvents returns pending events whose backoff has elapsed, without claiming them.

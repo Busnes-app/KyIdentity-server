@@ -388,7 +388,7 @@ const recoveryDueRolesSQL = `SELECT m.group_id,m.user_id FROM group_memberships 
 // or its time is over; one whose event is gone has no outcome any more. Two open updates of one
 // person are unknown: no single state describes them.
 const recoveryOpenSQL = `SELECT id,CASE WHEN COUNT(*)>1 THEN 'unknown' ELSE MIN(state) END FROM (
- SELECT e.user_id AS id,CASE WHEN a.token IS NOT NULL AND (a.recover_after<=? OR e.last_error='` + uncertainOutcome + `') THEN 'unknown'
+ SELECT e.user_id AS id,CASE WHEN a.token IS NOT NULL AND (a.recover_after<=? OR e.last_error IN ('` + uncertainOutcome + `','` + unansweredOutcome + `')) THEN 'unknown'
   WHEN e.refused_at IS NOT NULL THEN 'refused' WHEN e.status='failed' OR e.last_error<>'' THEN 'failing' ELSE 'waiting' END AS state
   FROM account_sync_events e LEFT JOIN sync_delivery_attempts a ON a.event_id=e.id
   WHERE e.system_id=? AND e.status<>'delivered' AND e.event_type LIKE 'user.%'

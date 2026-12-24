@@ -75,7 +75,10 @@ else: the audit details behind it, and any recovery code or credential, never re
 alert, the mail or the page. Recipients (`PUT /api/admin/alerts/settings`, administrators
 with step-up, usernames on the wire) must be administrators or auditors when configured
 and are checked again before each message; anyone who has since lost that access is
-skipped and the skip is shown. Mail goes through the existing relay when one is
+skipped and the skip is shown. A new install has no recipients. On a multi-tenant server
+staff administrators see a standing notice on Applications until one of them gets the mail,
+and `kyidentity_alert_recipients` on the metrics listener counts those who do; nothing is
+refused meanwhile. Mail goes through the existing relay when one is
 configured, with growing retry delays and a visible failure after eight attempts, so a
 broken relay or a missing configuration shows on the alert rather than silently
 dropping it. Administrators and auditors read the inbox (`GET /api/admin/alerts`), only
