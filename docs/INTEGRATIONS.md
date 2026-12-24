@@ -55,8 +55,9 @@ whole family and every access token it minted (audited `oauth.refresh_reuse`). A
 lasts no longer than the browser session that signed in, the app's refresh lifetime
 (15 minutes to 7 days), its re-authentication ages and the user's access; each token must
 be used within the app's refresh idle limit (5 minutes to 24 hours). Logout, session
-revocation, disabling the user, SCIM deprovisioning, access or role changes, policy edits
-and client-secret rotation end it, as they end access tokens. A refresh counts as session
+revocation, disabling the user, SCIM deprovisioning, a change of the person's access
+or their own roles in the app, its claim settings, policy edits and client-secret rotation end
+it, as they end access tokens. Somebody else's role change doesn't. A refresh counts as session
 activity, so a user working in one app stays signed in for the others. Refreshed ID tokens
 keep the original `auth_time`, `amr` and `acr` and carry no `nonce`; `scope` may narrow but
 never widen. Tokens are stored hashed. `POST /oauth/revoke` accepts a refresh token and

@@ -438,16 +438,15 @@ const expiredAttemptsSQL = `SELECT a.event_id FROM sync_delivery_attempts a WHER
 // an expired deadline does not prove that write cannot still land after the removal.
 // releaseFencesByVersionTx releases it where that does no harm.
 func (s *Store) releaseFencesForRemovalsTx(tx *sql.Tx, now time.Time) error {
-	released, err := scanStrings(tx.Query(`UPDATE account_sync_events SET status='pending',next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=?
- WHERE id IN (`+expiredAttemptsSQL+`) AND `+s.removalSQL()+` RETURNING id`, now, now))
+	released, err := scanStrings(tx.Query(`DELETE FROM sync_delivery_attempts WHERE event_id IN (`+expiredAttemptsSQL+`)
+ AND event_id IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`) RETURNING event_id`, now))
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM sync_delivery_attempts WHERE event_id IN (`+expiredAttemptsSQL+`)
- AND event_id IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`)`, now); err != nil {
-		return err
-	}
 	for _, id := range released {
+		if _, err := tx.Exec(`UPDATE account_sync_events SET status='pending',next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=? WHERE id=?`, now, id); err != nil {
+			return err
+		}
 		if err := forgetProfileTx(tx, id, false); err != nil {
 			return err
 		}

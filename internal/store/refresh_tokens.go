@@ -28,6 +28,10 @@ type RefreshFamily struct {
 	// Idle is how long each rotated token stays usable; ExpiresAt is the family's end.
 	Idle      time.Duration
 	ExpiresAt time.Time
+	// User and Claims are what a rotation read in its own transaction: whom the new tokens
+	// describe, and with which roles. Set by a rotation only.
+	User   *User
+	Claims AppClaims
 }
 
 func (s *Store) migrateRefreshTokens() error {
@@ -127,8 +131,10 @@ func insertRefreshTokenTx(tx *sql.Tx, f *RefreshFamily, tokenHash string, now ti
 	return err
 }
 
+// A family follows its app's role revision: a refresh reads the roles again, and a change of the
+// person's own roles revokes the family. The authentication revision stays the login's.
 const (
-	refreshFamilyColumns = `SELECT f.jti,t.user_id,t.client_id,COALESCE(t.session_id,''),t.expires_at,f.scope,f.primary_authenticated_at,f.factor_authenticated_at,f.factor_method,f.auth_app_id,f.auth_revision,f.role_revision,f.idle_seconds`
+	refreshFamilyColumns = `SELECT f.jti,t.user_id,t.client_id,COALESCE(t.session_id,''),t.expires_at,f.scope,f.primary_authenticated_at,f.factor_authenticated_at,f.factor_method,f.auth_app_id,f.auth_revision,COALESCE((SELECT a.role_revision FROM app_registry a WHERE a.id=f.auth_app_id),-1),f.idle_seconds`
 	refreshFamilyFrom    = ` FROM refresh_tokens r JOIN refresh_families f ON f.jti=r.family_jti JOIN issued_tokens t ON t.jti=f.jti WHERE r.token_hash=?`
 )
 
@@ -154,7 +160,7 @@ func (s *Store) LookupRefreshFamily(tokenHash string) (*RefreshFamily, error) {
 
 // RotateRefreshToken spends one token and, in the same transaction, registers the new
 // access token through the issuance guard, stores the next token and counts the refresh
-// as session activity. A spent token, or one presented by another client, revokes the
+// as session activity. It reads whom the tokens describe there too. A spent token, or one presented by another client, revokes the
 // family and every access token it minted and returns ErrRefreshReuse.
 func (s *Store) RotateRefreshToken(oldHash, clientID, newHash string, access *IssuedToken) (*RefreshFamily, error) {
 	return s.rotateRefreshToken(oldHash, clientID, newHash, access, time.Time{})
@@ -264,6 +270,12 @@ func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *Is
 		if errors.Is(err, ErrAppAccessDenied) {
 			return nil, ErrRefreshInvalid
 		}
+		return nil, err
+	}
+	if f.User, err = scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, f.UserID)); err != nil {
+		return nil, err
+	}
+	if f.Claims, err = appClaimsTx(tx, f.UserID, f.Policy.AppID); err != nil {
 		return nil, err
 	}
 	if err = insertRefreshTokenTx(tx, f, newHash, now); err != nil {
