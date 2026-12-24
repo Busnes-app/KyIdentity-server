@@ -209,12 +209,13 @@ func TestUpstreamEnablesAnAccountWhoseEmailWasKept(t *testing.T) {
 }
 
 // A directory often sends the email as the user name. When both belong to somebody else, an
-// update that disables the account still does so and leaves out what is refused.
+// update that disables the account still does so and leaves out what is refused, and nothing
+// else: a new email that can be taken is. Enabled again, the account gets no reset at the old one.
 func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 	t.Parallel()
 	const taken = "taken@new.test"
 	for _, tc := range []struct {
-		name, userName, email         string
+		name, userName, email         string // the display name is refused if wantKept says so
 		mail, admin                   bool
 		wantUser, wantEmail, wantKept string
 	}{
@@ -225,6 +226,10 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 		{"an administrator's, with Mail", "free", "free@new.test", true, true, "upstream", "old@old.test", "email username"},
 		{"an administrator's", "free", "free@new.test", false, true, "upstream", "old@old.test", "email username"},
 		{"both free", "free", "free@new.test", false, false, "free", "free@new.test", ""},
+		{"display name refused", "free", "free@new.test", false, false, "free", "free@new.test", "displayName"},
+		{"display name refused, user name taken", taken, "free@new.test", false, false, "upstream", "free@new.test", "username displayName"},
+		{"display name refused, email taken", "free", taken, false, false, "free", "old@old.test", "email displayName"},
+		{"all refused", taken, taken, false, false, "upstream", "old@old.test", "email username displayName"},
 	} {
 		for _, method := range []string{"PUT", "PATCH"} {
 			t.Run(tc.name+" "+method, func(t *testing.T) {
@@ -235,15 +240,22 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 				_, token := connectorWithToken(t, srv, db, cookie, "write")
 				other := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
 				execRaw(t, srv, `UPDATE users SET username='`+taken+`',email='`+taken+`' WHERE id='`+other.ID+`'`)
-				account := func(userName, email, active string) string {
-					return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"` + userName + `","displayName":"Alex","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+				displayName, wantDisplay := "Alexis", "Alexis"
+				if strings.Contains(tc.wantKept, "displayName") {
+					// No rule refuses a display name on a single-tenant install, so the write does.
+					execRaw(t, srv, `UPDATE users SET display_name='Sam' WHERE id='`+other.ID+`'`)
+					execRaw(t, srv, `CREATE UNIQUE INDEX one_sam ON users(display_name) WHERE display_name='Sam'`)
+					displayName, wantDisplay = "Sam", "Alex"
 				}
-				made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("upstream", "old@old.test", "true"))
+				account := func(userName, displayName, email, active string) string {
+					return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"` + userName + `","displayName":"` + displayName + `","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+				}
+				made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("upstream", "Alex", "old@old.test", "true"))
 				if made.Code != http.StatusCreated {
 					t.Fatalf("create: %d %s", made.Code, made.Body)
 				}
 				id := scimUser(t, made.Body.Bytes())["id"].(string)
-				execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+id+`'`)
+				execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active',email_verified_at=CURRENT_TIMESTAMP WHERE id='`+id+`'`)
 				if tc.mail {
 					execRaw(t, srv, `INSERT INTO paired_systems(id,name,system_type,callback_url,hmac_secret_encrypted,status) VALUES('mail','Mail','kypost','https://mail.test/cb','x','active')`)
 					execRaw(t, srv, `UPDATE app_registry SET access_mode='all_active_users' WHERE system_id='mail'`)
@@ -255,9 +267,9 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 					execRaw(t, srv, `UPDATE users SET role='admin' WHERE id='`+id+`'`)
 				}
 				send := func(active string) (int, string) {
-					body := account(tc.userName, tc.email, active)
+					body := account(tc.userName, displayName, tc.email, active)
 					if method == "PATCH" {
-						body = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"userName","value":"` + tc.userName + `"},{"op":"replace","path":"emails","value":[{"value":"` + tc.email + `","primary":true}]},{"op":"replace","path":"active","value":` + active + `}]}`
+						body = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"userName","value":"` + tc.userName + `"},{"op":"replace","path":"displayName","value":"` + displayName + `"},{"op":"replace","path":"emails","value":[{"value":"` + tc.email + `","primary":true}]},{"op":"replace","path":"active","value":` + active + `}]}`
 					}
 					res := scimCall(t, srv, token, method, "/scim/v2/Users/"+id, body)
 					return res.Code, res.Body.String()
@@ -270,7 +282,7 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 				for _, what := range []string{"disabled", "the same again"} {
 					code, body := send("false")
 					u, err := db.DefaultOrg().GetUserByID(id)
-					if err != nil || code != http.StatusOK || u.Status != "disabled" || u.SourceActive || u.Username != tc.wantUser || u.Email != tc.wantEmail || u.EmailUnsettled != (tc.mail && strings.Contains(tc.wantKept, "email")) {
+					if err != nil || code != http.StatusOK || u.Status != "disabled" || u.SourceActive || u.Username != tc.wantUser || u.DisplayName != wantDisplay || u.Email != tc.wantEmail || u.EmailVerifiedAt != nil || u.EmailUnsettled != strings.Contains(tc.wantKept, "email") {
 						t.Fatalf("%s: %d %s, stored %+v %v", what, code, body, u, err)
 					}
 					if answer := scimUser(t, []byte(body)); answer["userName"] != tc.wantUser || answer["active"] != false || !strings.Contains(body, tc.wantEmail) || (tc.wantEmail != tc.email && strings.Contains(body, tc.email)) {
@@ -291,7 +303,7 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 						continue
 					}
 					n++
-					for _, field := range []string{"email", "username"} {
+					for _, field := range []string{"email", "username", "displayName"} {
 						if want := strings.Contains(tc.wantKept, field); strings.Contains(e.DetailsJSON, `"`+field+`Kept":true`) != want {
 							t.Errorf("audit %s, want %sKept %v", e.DetailsJSON, field, want)
 						}
@@ -300,8 +312,17 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 				if n != 2 {
 					t.Errorf("%d audit entries, want 2", n)
 				}
-				if (unsettled == 1) != tc.mail || unsettled > 1 {
-					t.Errorf("%d entries for the email refused while active, with Mail: %v", unsettled, tc.mail)
+				if (unsettled == 1) != (tc.wantKept != "") || unsettled > 1 {
+					t.Errorf("%d entries for the email refused while active", unsettled)
+				}
+				if res := scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":true}]}`); res.Code != http.StatusOK {
+					t.Fatalf("enabled again: %d %s", res.Code, res.Body)
+				}
+				if u, err := db.DefaultOrg().GetUserByID(id); err != nil || u.Status != "active" || u.Email != tc.wantEmail || u.EmailVerifiedAt != nil {
+					t.Errorf("enabled again: stored %+v %v", u, err)
+				}
+				if _, _, err := db.DefaultOrg().IssueVerifiedResetTokenToEmail(id, "old@old.test", time.Hour, nil); err == nil {
+					t.Error("a reset goes to the old email")
 				}
 				if tc.userName == taken || tc.email == taken {
 					if code, body := send("true"); code != http.StatusConflict {
@@ -444,8 +465,8 @@ func TestUpstreamCannotDisableTheLastAdministrator(t *testing.T) {
 	}
 }
 
-// The confirmation speaks of Mail, so it changes an upstream directory's email only for an
-// account Mail has, and the audit log mentions it only for a change it allowed.
+// The confirmation speaks of Mail, so it changes an upstream directory's settled email only for
+// an account Mail has, and the audit log mentions it only for a change it allowed.
 func TestMailConfirmationCountsOnlyWithMail(t *testing.T) {
 	t.Parallel()
 	srv, db, _, _, _, cleanup := setupTestServer(t)
@@ -496,9 +517,24 @@ func TestMailConfirmationCountsOnlyWithMail(t *testing.T) {
 	noted(0)
 	edit(upstream, `{"email":"moved@new.test","mailAddressConfirmed":true}`, http.StatusOK, "moved@new.test")
 	noted(1)
+
+	// Without Mail it counts for an unsettled email: the directory named one it can't have.
+	made = scimCall(t, srv, token, "POST", "/scim/v2/Users", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"second","externalId":"ext-2","active":true,"emails":[{"value":"second@old.test","primary":true}]}`)
+	second := scimUser(t, made.Body.Bytes())["id"].(string)
+	execRaw(t, srv, `DELETE FROM sync_resource_state WHERE resource_id='`+second+`'`)
+	execRaw(t, srv, `DELETE FROM mail_users WHERE user_id='`+second+`'`)
+	if res := scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+second, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"emails","value":[{"value":"local@new.test","primary":true}]}]}`); res.Code != http.StatusConflict {
+		t.Fatalf("a taken email: %d %s", res.Code, res.Body)
+	}
+	edit(second, `{"email":"second@new.test"}`, http.StatusBadRequest, "source_owned")
+	edit(second, `{"email":"second@new.test","mailAddressConfirmed":true}`, http.StatusOK, "second@new.test")
+	noted(2)
+	if u, err := db.DefaultOrg().GetUserByID(second); err != nil || u.Email != "second@new.test" || u.EmailUnsettled {
+		t.Errorf("settled with the right one: %+v %v", u, err)
+	}
 }
 
-// An upstream that names another email says that the one kept for Mail may be somebody else's
+// An upstream that names another email says that the one kept may be somebody else's
 // by now. The account can be used again, but nothing that opens it goes there until the
 // upstream or an administrator settles the email.
 func TestKeptEmailGetsNoLinks(t *testing.T) {
@@ -665,7 +701,7 @@ func TestEveryRefusedEmailLeavesTheKeptOneUnsettled(t *testing.T) {
 		{"the same email", "PUT", put + `"userName":"taken",` + email("old@old.test") + `}`, "", "", 409, "already in use", false},
 		{"the same email in other letters", "PUT", put + `"userName":"taken",` + email("Old@Old.test") + `}`, "", "", 409, "already in use", false},
 		{"no email", "PUT", put + `"userName":"taken"}`, "", "", 409, "already in use", false},
-		{"no Mail", "PUT", put + `"userName":"taken",` + email("free@new.test") + `}`, `DELETE FROM mail_users`, "", 409, "already in use", false},
+		{"no Mail", "PUT", put + `"userName":"taken",` + email("free@new.test") + `}`, `DELETE FROM mail_users`, "", 409, "already in use", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -373,8 +373,9 @@ func (s *Store) ListUpstreamUsers(connectorID, attribute, value string, startInd
 //
 // Switching an account off always applies. When its new email, username or display name is
 // refused, the update is made again with the stored one, and the audit entry says which was
-// kept. Any other refused update changes nothing but this: when it names another email, for
-// whatever reason it is refused, the one Mail has is unsettled (unsettleRefusedEmailTx).
+// kept: only what has to be, the email last, because one that is kept is unsettled. Any other
+// refused update changes nothing but this: when it names another email, for whatever reason it
+// is refused, the stored one is unsettled (unsettleRefusedEmailTx).
 func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	details := ""
 	if audit != nil {
@@ -382,7 +383,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	}
 	var stored *User
 	var err error
-	for _, keep := range []struct{ email, username, displayName bool }{{}, {email: true}, {username: true}, {email: true, username: true}, {true, true, true}} {
+	for kept := range 8 { // one bit for each field
 		if audit != nil {
 			audit.DetailsJSON = details
 		}
@@ -397,7 +398,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 				keep       bool
 				value      *string
 				was, audit string
-			}{{keep.email, &u.Email, current.Email, "emailKept"}, {keep.username, &u.Username, current.Username, "usernameKept"}, {keep.displayName, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
+			}{{kept&4 != 0, &u.Email, current.Email, "emailKept"}, {kept&2 != 0, &u.Username, current.Username, "usernameKept"}, {kept&1 != 0, &u.DisplayName, current.DisplayName, "displayNameKept"}} {
 				if f.keep && *f.value != f.was {
 					if f.audit == "emailKept" {
 						u.emailRefused = u.Email
@@ -417,7 +418,7 @@ func (s *Store) UpdateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 	return stored, err
 }
 
-// updateUpstreamUser makes one attempt. An email refused for Mail's sake is recorded in the same
+// updateUpstreamUser makes one attempt. A refused email is recorded in the same
 // transaction (User.EmailUnsettled), and the refusal is returned after the commit.
 func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, edit func(u *User) error) (*User, error) {
 	org, err := connectorOrgTx(s.db, connectorID)

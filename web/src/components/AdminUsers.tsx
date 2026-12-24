@@ -610,7 +610,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               {mailOffered && <label>
                 <input type="checkbox" checked={mailConfirmed} onChange={(e) => setMailConfirmed(e.target.checked)} />
                 <span>{selectedUser.emailUnsettled
-                  ? 'Another email was given for this person, and this one was kept for Mail. No links are mailed to it until you tick this: the email above is theirs.'
+                  ? 'Another email was given for this person, and this one was kept. No links are mailed to it until you tick this: the email above is theirs.'
                   : "Change the email of somebody who uses Mail: Mail doesn't host this mailbox, or it already has the new address."}</span>
               </label>}
             </div>

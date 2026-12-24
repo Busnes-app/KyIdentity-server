@@ -22,7 +22,7 @@ var (
 	ErrMailAddressInUse = errors.New("Mail already uses the account's address")
 	// ErrEmailUnsettled refuses mailing a link to an address the account may have left.
 	ErrEmailUnsettled = errors.New("the account's email is not settled")
-	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's email when
+	// ErrMailDoesNotUseEmail refuses a confirmed change of an upstream directory's settled email when
 	// Mail has no record of the account: the email then stays the upstream's.
 	ErrMailDoesNotUseEmail = errors.New("the email is the upstream directory's and Mail does not use it")
 )
@@ -125,13 +125,23 @@ func checkMailboxMoveTx(tx *sql.Tx, org, userID string) error {
 // person would be locked out of Mail once the account is enabled again. An upstream sends the
 // whole account each time, so its update of a disabled one is not refused either, whether it
 // repeats that or enables the account again. An email left out this way leaves the one kept
-// unsettled (User.EmailUnsettled).
+// unsettled (User.EmailUnsettled), and so does one refused for any other reason, whether or not
+// Mail has the account: a password reset would go to the one kept.
 func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *User) error {
 	named, refused := next.Email, next.emailRefused != ""
 	if refused {
 		named = next.emailRefused
 	}
-	if org != DefaultOrgID || mailCase(current.Email) == mailCase(named) {
+	if mailCase(current.Email) == mailCase(named) {
+		return nil
+	}
+	if refused {
+		if current.Email != "" {
+			next.keepEmail(current, named)
+		}
+		return nil
+	}
+	if org != DefaultOrgID {
 		return nil
 	}
 	upstream := current.SourceConnectorID != ""
@@ -139,14 +149,11 @@ func checkMailEmailTx(tx *sql.Tx, org string, audit *AuditEvent, current, next *
 	switch {
 	case err != nil:
 		return err
-	case next.MailAddressConfirmed && has:
+	case next.MailAddressConfirmed && (has || current.EmailUnsettled):
 		return addAuditDetail(audit, "mailAddressConfirmed")
 	case next.MailAddressConfirmed && upstream:
 		return ErrMailDoesNotUseEmail
 	case !has || current.Email == "":
-		return nil
-	case refused:
-		next.keepEmail(current, named)
 		return nil
 	case current.Status == "active" && next.Status == "disabled", upstream && current.Status == "disabled":
 		next.keepEmail(current, named)
@@ -172,11 +179,8 @@ func (u *User) keepEmail(current *User, named string) {
 // unsettleRefusedEmailTx records what a refused update says about the email kept, and reports
 // whether it had to: an upstream repeats a refused update, and that says nothing new.
 func (s *Store) unsettleRefusedEmailTx(tx *sql.Tx, org, id, named string, audit *AuditEvent) (bool, error) {
-	if org != DefaultOrgID || named == "" {
+	if named == "" {
 		return false, nil
-	}
-	if has, err := mailHasUserTx(tx, org, id); err != nil || !has {
-		return false, err
 	}
 	nothing := errors.New("nothing to record")
 	_, err := s.updateUserTx(tx, org, id, audit, func(_ *sql.Tx, u *User) (bool, error) {
