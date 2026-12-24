@@ -268,3 +268,95 @@ func TestUpdatesOfSeveralOrganisations(t *testing.T) {
 		t.Errorf("queue %q, want %q", queue, want)
 	}
 }
+
+// A group that no attempt ever sent is forgotten, but one whose first attempt is under way may
+// exist downstream, so its deletion is sent.
+func TestGroupOnItsWayIsDeleted(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.pair("suite_webhook")
+	now := time.Now().UTC()
+	var states []desiredState
+	for _, id := range []string{"never", "underway"} {
+		f.ok(f.o.CreateGroup(&Group{ID: id, Name: id}, nil))
+		mustExec(t, f.s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,'sys-app',?,'group',TRUE,FALSE,1)`, f.org.ID, id)
+		states = append(states, desiredState{systemID: "sys-app", resourceID: id, kind: "group", payload: []byte(`{}`)})
+	}
+	mustExec(t, f.s, `INSERT INTO sync_delivery_attempts(org_id,system_id,user_id,token,event_id,event_type,started_at,recover_after) VALUES(?,'sys-app','underway','token','event','group.updated',?,?)`, f.org.ID, now, now.Add(time.Hour))
+	tx, err := f.s.db.Begin()
+	f.ok(err)
+	f.ok(queueDesiredStatesTx(tx, states, now))
+	f.ok(tx.Commit())
+	got, err := scanStrings(f.s.db.Query(`SELECT st.resource_id||' '||COALESCE(e.event_type,'') FROM sync_resource_state st LEFT JOIN account_sync_events e ON e.system_id=st.system_id AND e.user_id=st.resource_id WHERE st.kind='group' ORDER BY 1`))
+	f.ok(err)
+	if want := []string{"underway group.deleted"}; !slices.Equal(got, want) {
+		t.Errorf("groups %q, want %q", got, want)
+	}
+}
+
+// Only whoever a list changes is affected: a member who stays one keeps their logins, and roles
+// aren't sent for somebody whose access has gone.
+func TestAListLeavesTheUnchangedAlone(t *testing.T) {
+	t.Parallel()
+	f := newBulkFixture(t, 0)
+	member, joins, lost := f.people["held"], f.people["no role"], f.people["mapped only"]
+	mustExec(t, f.s, `DELETE FROM account_sync_events`)
+	in := func(do func(tx *sql.Tx) error) {
+		t.Helper()
+		tx, err := f.s.db.Begin()
+		f.ok(err)
+		f.ok(do(tx))
+		f.ok(tx.Commit())
+	}
+	queued := func(want ...string) {
+		t.Helper()
+		got, err := scanStrings(f.s.db.Query(`SELECT user_id FROM account_sync_events WHERE system_id='sys-app' AND status='pending' ORDER BY user_id`))
+		f.ok(err)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("updates for %s, want %s", f.plain(strings.Join(got, " ")), f.plain(strings.Join(want, " ")))
+		}
+	}
+	in(func(tx *sql.Tx) error {
+		_, _, err := applyGroupMembersTx(tx, f.org.ID, "team", []string{member, joins}, true, nil, "")
+		return err
+	})
+	queued(joins)
+	logins := func(id string) int {
+		return count(t, f.s, `SELECT COUNT(*) FROM oidc_client_sessions WHERE client_id='app' AND user_id=?`, id)
+	}
+	if logins(member) != 1 || logins(joins) != 0 {
+		t.Errorf("logins left: %d of the member, %d of the new one", logins(member), logins(joins))
+	}
+	mustExec(t, f.s, `DELETE FROM account_sync_events`)
+	mustExec(t, f.s, `INSERT INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision) VALUES(?,'sys-app',?,'user',TRUE,TRUE,1)`, f.org.ID, lost)
+	mustExec(t, f.s, `UPDATE users SET ends_at=1700000000 WHERE id=?`, lost)
+	in(func(tx *sql.Tx) error {
+		return resendRolesTx(tx, AppRecord{ID: f.app, SystemID: "sys-app"}, []string{member, lost}, time.Now().UTC())
+	})
+	queued(member)
+}
+
+// Once its directory is gone, an account past its end date stays disabled, and one that is still
+// pending keeps its link only if nobody had shut it out.
+func TestDisconnectKeepsAccountsShut(t *testing.T) {
+	t.Parallel()
+	f := newBulkFixture(t, 2)
+	source := f.directory("ended", "held", "plain 0", "plain 1")
+	mustExec(t, f.s, `UPDATE users SET pending=TRUE,status='disabled' WHERE id IN (?,?)`, f.people["plain 0"], f.people["plain 1"])
+	mustExec(t, f.s, `UPDATE users SET locally_disabled=TRUE WHERE id=?`, f.people["plain 0"])
+	_, err := f.o.DeleteSCIMConnector(source, false, nil)
+	f.ok(err)
+	for kind, want := range map[string]string{"ended": "disabled", "held": "active"} {
+		var status string
+		f.ok(f.s.db.QueryRow(`SELECT status FROM users WHERE id=? AND source_connector_id IS NULL`, f.people[kind]).Scan(&status))
+		if status != want {
+			t.Errorf("%s: %s, want %s", kind, status, want)
+		}
+	}
+	for kind, want := range map[string]int{"plain 0": 0, "plain 1": 1} {
+		if n := count(t, f.s, `SELECT COUNT(*) FROM account_tokens WHERE user_id=? AND expires_at>?`, f.people[kind], time.Now().UTC()); n != want {
+			t.Errorf("%s: %d live links, want %d", kind, n, want)
+		}
+	}
+}
