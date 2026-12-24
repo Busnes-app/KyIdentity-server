@@ -133,7 +133,8 @@ jobs:
               go test -race -count=1 -timeout 25m ./internal/api/...
               ;;
             rest)
-              mapfile -t rest < <(go list ./... | grep -vxE 'github\.com/Busnes-app/kyidentity-server/internal/(store|api)(/.*)?')
+              # Exclude only the two sharded/dedicated exact packages so subpackages like internal/store/pgdialect stay raced.
+              mapfile -t rest < <(go list ./... | grep -vxE 'github\.com/Busnes-app/kyidentity-server/internal/(store|api)$')
               [ "${#rest[@]}" -gt 0 ] || { echo "no rest packages found"; exit 1; }
               go test -race -count=1 -timeout 25m "${rest[@]}"
               ;;
@@ -189,7 +190,7 @@ jobs:
           - suite: store-2
             packages: shard:./internal/store:2:2
           - suite: store-sub
-            packages: ./internal/store/pgdialect/...
+            packages: store-subpackages
           - suite: api
             packages: ./internal/api/...
           - suite: integration
@@ -226,6 +227,11 @@ jobs:
           if [[ "$PACKAGE_PATTERNS" == shard:* ]]; then
             IFS=: read -r _ pkg shard shards <<< "$PACKAGE_PATTERNS"
             scripts/test-pkg-shard.sh "$pkg" "$shard" "$shards" -timeout 40m -p 2 -parallel 4
+          elif [[ "$PACKAGE_PATTERNS" == "store-subpackages" ]]; then
+            mapfile -t packages < <(go list ./internal/store/... | grep -vx 'github\.com/Busnes-app/kyidentity-server/internal/store')
+            if [ "${#packages[@]}" -gt 0 ]; then
+              go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
+            fi
           else
             read -r -a packages <<< "$PACKAGE_PATTERNS"
             go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
