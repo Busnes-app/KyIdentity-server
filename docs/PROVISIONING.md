@@ -215,7 +215,8 @@ inactive update and nothing more; so does everybody on generic SCIM and Active D
 nothing is ever deleted. Retrying somebody follows the same rule. Repeating a resync queues
 nothing extra.
 Removals go out first. Everybody else waits until the app has answered each removal queued before
-theirs once, in the same organisation; no answer counts too. So an app that still holds a deleted
+theirs once, in the same organisation. No answer within the time of the request (5 seconds for a suite
+app, 20 for SCIM and Active Directory) counts too. So an app that still holds a deleted
 person's username gives it up before it hears of the person who has it now. The same order holds for
 every other update. It costs a new person one round of about three seconds at most: the queue goes
 oldest first anyway, at 50 updates per round and server. If the app answers a create or update with 409 while a removal of

@@ -26,6 +26,8 @@ type nameApp struct {
 	// deletion, if set, answers a deletion instead of applying it.
 	deletion func(w http.ResponseWriter) bool
 	slow     time.Duration
+	// silent, if set, leaves a deletion without an answer until it is closed.
+	silent chan struct{}
 }
 
 func (a *nameApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +39,10 @@ func (a *nameApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deletion := r.Header.Get(syncauth.HeaderEventType) == "user.deleted"
 	if deletion {
 		time.Sleep(a.slow)
+		if a.silent != nil {
+			<-a.silent
+			return
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -140,6 +146,37 @@ func TestANameThatStaysTakenIsRefusedInTheEnd(t *testing.T) {
 	}
 	if app.conflicts != store.SyncAttemptBudget {
 		t.Errorf("%d attempts, want %d", app.conflicts, store.SyncAttemptBudget)
+	}
+}
+
+// An app that never answers the first deletion costs the others the time of that one request.
+func TestAnUnansweredRemovalHoldsOthersForOneRequest(t *testing.T) {
+	e, s, sys, app, _, _ := restoredNameApp(t, 1)
+	app.silent = make(chan struct{})
+	t.Cleanup(func() { close(app.silent) }) // before the server closes
+	e.httpClient.Timeout = 2 * time.Second
+	newcomer := func(name string) string {
+		t.Helper()
+		u := &store.User{ID: uuid.NewString(), Username: name, DisplayName: name, Email: name + "@example.com", PasswordHash: "x", Role: "user", Status: "active"}
+		if err := s.DefaultOrg().CreateUser(u); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DefaultOrg().SetAppAssignment(appRecordFor(t, s, sys.ID).ID, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		return u.ID
+	}
+	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	second := newcomer("second")
+	dispatch(t, e) // the deletion, until its time is up
+	if len(app.order) != 0 {
+		t.Fatalf("sent beside the deletion: %v", app.order)
+	}
+	dispatch(t, e)
+	if app.holds("second") != second {
+		t.Fatal("somebody new still waits after the deletion's time was up")
 	}
 }
 
