@@ -281,6 +281,8 @@ func TestRefusedDeliveryTerminalAndStartupReconcile(t *testing.T) {
 	if err := s.DefaultOrg().SetAppAssignment(app, "users", scimUser.ID, true, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The removals above are left alone, so nothing new waits for them.
+	mustExec(t, s, `UPDATE account_sync_events SET next_attempt_at=? WHERE status='pending' AND user_id<>?`, time.Now().UTC().Add(time.Hour), scimUser.ID)
 	for attempt := 1; attempt < SyncAttemptBudget; attempt++ {
 		due, err := s.ClaimDueSyncEvents(10, time.Minute)
 		if err != nil {

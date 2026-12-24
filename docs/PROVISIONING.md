@@ -213,7 +213,14 @@ its files, and KyCalendar the personal calendars**, if a restore of the app had 
 Everybody who still has an account here, also disabled, out of scope or not yet activated, gets an
 inactive update and nothing more; so does everybody on generic SCIM and Active Directory, where
 nothing is ever deleted. Retrying somebody follows the same rule. Repeating a resync queues
-nothing extra. A deletion or
+nothing extra.
+Removals go out first. Everybody else waits until the app has answered each removal queued before
+theirs once, in the same organisation; no answer counts too. So an app that still holds a deleted
+person's username gives it up before it hears of the person who has it now. The same order holds for
+every other update. If the app answers a create or update with 409 while a removal of
+somebody else is still not delivered, the update is tried again within the five attempts instead of
+being given up at once.
+A deletion or
 MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
 a new event with a new version.
 One that is being sent at that moment is left alone, and its repeat waits behind it: the
@@ -221,7 +228,7 @@ repeat goes out if the app refuses the first, and is dropped if the app accepts 
 A refusal stays in the connector's failing deliveries until a newer one is delivered.
 After upgrading from a release that numbered updates from 1, run one resync per suite
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
-is delivered at up to 50 accounts every three seconds per server, oldest first, and other
+is delivered at up to 50 accounts every three seconds per server, removals first, and other
 updates queue behind it: resync one connector at a time, at a quiet hour.
 While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
 every organisation of the install; sessions that exist go on working. On PostgreSQL each of them

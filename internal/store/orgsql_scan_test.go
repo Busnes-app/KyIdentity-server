@@ -376,6 +376,7 @@ var orgSQLAllowlist = map[string]string{
 	"provisionedTx":                                 "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"accountGoneTx":                                 "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"queueDesiredStateTx":                           "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"firstOfItsPersonSQL":                           "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"queuedForTx":                                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"queueUserNotificationTx":                       "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"refuseLinkThatDropsRowsTx":                     "platform: staff link two app records; what any org has under the one that goes refuses the link",

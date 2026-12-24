@@ -873,21 +873,21 @@ func TestRecoveryResyncNamesPeopleTheBackupLacks(t *testing.T) {
 	// Evidence signed before or after the resync is older than its updates, as long as they
 	// were not tried yet.
 	after := *readPart(t, s, u.ID).Subjects[0].Revision
-	events, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(events) != 2 {
-		t.Fatal(events, err)
-	}
-	for _, ev := range events {
-		if ev.UserID == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
+	// Named until confirmed, also when the receiver answers with an error.
+	next := time.Now().UTC().Add(time.Hour)
+	for _, who := range []string{"gone", u.ID} { // the removal goes first
+		events, err := s.ClaimDueSyncEvents(50, time.Minute)
+		if err != nil || len(events) != 1 || events[0].UserID != who {
+			t.Fatal(events, err)
+		}
+		ev := events[0]
+		if who == u.ID && (after <= before || int64(ev.DeliveryRevision) <= after) {
 			t.Fatalf("evidence %d and %d, update %d", before, after, ev.DeliveryRevision)
 		}
 		if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-	}
-	// Named until confirmed, also when the receiver answers with an error.
-	for _, ev := range events {
-		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, nil); err != nil {
+		if err := s.FinishSyncDelivery(ev, "pending", "receiver answered 503", ev.Attempts+1, &next); err != nil {
 			t.Fatal(err)
 		}
 	}

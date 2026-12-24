@@ -129,6 +129,46 @@ func (s *Store) removalSQL() string {
  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.active') END IS 0))`
 }
 
+// firstOfItsPersonSQL is true of an event of account_sync_events, as alias, that waits behind nothing
+// of its own person: no attempt is under way and nothing older is undelivered.
+func firstOfItsPersonSQL(alias string) string {
+	return strings.ReplaceAll(`NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.system_id=@.system_id AND a.user_id=@.user_id)
+ AND NOT EXISTS(SELECT 1 FROM account_sync_events older WHERE older.system_id=@.system_id AND older.user_id=@.user_id
+  AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<@.rowid)`, "@", alias)
+}
+
+// waitingRemovalsSQL is a WITH clause: per connector and organisation, the oldest removal of a
+// person the receiver hasn't answered for the first time, or whose attempt is under way. An
+// attempt without an answer counts as one, so an app that is down doesn't hold
+// others back for long. A removal that itself waits for something else of its person holds nobody
+// back. Read once per claim: a check per event would compare every update with every removal. Arguments: now, now.
+func (s *Store) waitingRemovalsSQL() string {
+	return `WITH waiting_removals AS MATERIALIZED (SELECT r.org_id,r.system_id,MIN(r.rowid) AS first FROM account_sync_events r
+ WHERE r.status='pending' AND r.event_type IN ('user.deleted','user.erased','user.updated')
+ AND ` + s.removalSQL() + `
+ AND (r.lease_until>? OR EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=r.id)
+  OR (r.attempts=0 AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?)
+   AND ` + firstOfItsPersonSQL("r") + `))
+ GROUP BY r.org_id,r.system_id) `
+}
+
+// behindRemovalSQL is true of a create or update that waits for a removal in waitingRemovalsSQL
+// queued before it. The removal may free the username or address the update brings.
+func (s *Store) behindRemovalSQL() string {
+	return `(event_type IN ('user.created','user.updated','group.updated') AND NOT ` + s.removalSQL() + `
+ AND EXISTS(SELECT 1 FROM waiting_removals w WHERE w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id AND w.first<account_sync_events.rowid))`
+}
+
+// NameMayBeFreed reports whether a conflict the receiver answered to a create or update may end by
+// itself: it hasn't taken an earlier removal of somebody else in the organisation, who may hold
+// the name there.
+func (s *Store) NameMayBeFreed(ev AccountSyncEvent) (bool, error) {
+	var may bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE org_id=? AND system_id=? AND user_id<>? AND status IN ('pending','failed')
+ AND event_type LIKE 'user.%' AND `+s.removalSQL()+`)`, ev.OrgID, ev.SystemID, ev.UserID).Scan(&may)
+	return may, err
+}
+
 // BeginSyncDelivery turns a valid unsent claim into a durable resource fence.
 // Expiration is a diagnostic/recovery threshold, never permission to send again, except for a
 // removal and for a receiver that applies by version.

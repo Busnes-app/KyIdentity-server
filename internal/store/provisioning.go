@@ -862,35 +862,11 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 	if err := renewStatelessEventsTx(tx, systemID, now); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID)
-	if err != nil {
-		return err
-	}
-	var users []*User
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			rows.Close()
-			return err
-		}
-		users = append(users, u)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, u := range users {
-		payload, err := scimUserPayloadTx(tx, u, true, systemID)
-		if err != nil {
-			return err
-		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: u.ID, kind: "user", active: true, payload: payload}, now); err != nil {
-			return err
-		}
-	}
 	// Replay every removal too, or a target restored from an older backup readmits the
 	// account: every out-of-scope account the connector was ever meant to hold, through a
 	// state row or a remote mapping, delivered or not. The replay is an inactive update, or
-	// a deletion for somebody whose account is gone (accountGoneTx).
+	// a deletion for somebody whose account is gone (accountGoneTx). Removals go before
+	// everybody else: a name they free may already belong to somebody new.
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision)
  SELECT l.org_id,l.system_id,l.local_id,'user',FALSE,TRUE,0 FROM scim_user_links l WHERE l.system_id=? AND l.kind='user' AND l.remote_id<>''
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=l.system_id AND e.user_id=l.local_id)`, systemID); err != nil {
@@ -916,6 +892,31 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 			}
 		}
 		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: id, kind: "user", active: false, payload: payload}, now); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID)
+	if err != nil {
+		return err
+	}
+	var users []*User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range users {
+		payload, err := scimUserPayloadTx(tx, u, true, systemID)
+		if err != nil {
+			return err
+		}
+		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: u.ID, kind: "user", active: true, payload: payload}, now); err != nil {
 			return err
 		}
 	}

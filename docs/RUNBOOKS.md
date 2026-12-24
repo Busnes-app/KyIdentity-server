@@ -170,6 +170,11 @@ organisation wasn't active (`org_not_active`) ends too, as `sign_in_again`. Expe
 deliveries to go out shortly after the start; a client that is down raises the usual
 failed-delivery alert.
 
+After restoring KyIdentity itself, somebody deleted since the capsule was made is active here again,
+but a deletion is final in the apps: they never open that account again. Before you resume the
+connectors, delete these people again. Somebody who should have access after all needs a new account;
+deleting the old one first frees the username.
+
 A notice that waited for a settled email address when the capsule was made can go out a second time.
 
 **These logouts erase phones.** They carry `ky_reason: "sign_in_again"`, which tells an app to
