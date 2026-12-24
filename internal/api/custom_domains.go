@@ -113,8 +113,9 @@ func (h *CustomDomainHandler) Add(w http.ResponseWriter, r *http.Request) {
 func (h *CustomDomainHandler) Verify(w http.ResponseWriter, r *http.Request) {
 	u := GetUserFromContext(r.Context())
 	org, id := u.Org().String(), r.PathValue("id")
-	// The org's budget first, so made-up IDs cannot mint buckets.
-	if len(id) > 64 || !h.middleware.allowRateLimit("org_domain_checks:"+org, 60, 1.0/60) || !h.middleware.allowRateLimit("org_domain_check:"+id, 1, 0.1) {
+	// The org's budget first, so made-up IDs cannot mint buckets, and its own key per domain,
+	// so another org's checks never spend it.
+	if len(id) > 64 || !h.middleware.allowRateLimit("org_domain_checks:"+org, 60, 1.0/60) || !h.middleware.allowRateLimit("org_domain_check:"+org+":"+id, 1, 0.1) {
 		writeAPIError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "")
 		return
 	}
