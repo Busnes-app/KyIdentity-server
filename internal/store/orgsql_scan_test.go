@@ -198,6 +198,7 @@ var orgSQLAllowlist = map[string]string{
 
 	"Store.HostedPasskeyHolder": "pre-org signup: the live browser grant identifies its pending holder",
 	"Store.HostedPasskeyUser":   "pre-org sign-in: lookup by unique hosted address before the passkey assertion",
+	"Store.HostedPasskeyInUse":  "pre-org sign-in page: whether any account on the server signs in with a passkey alone, names none",
 
 	"pairedAgainSQL":                                "pre-org registration: the spent code names its own user; the text also requires that user's organisation to be active",
 	"Store.CreateWebAuthnCredential":                "pre-org: the caller's own passkey, flagged from the caller's own users row by id",

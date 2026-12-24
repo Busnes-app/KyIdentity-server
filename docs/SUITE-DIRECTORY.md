@@ -543,8 +543,8 @@ org feed and retain their existing sending behavior.
 Billing reports `first_payment_completed_at` on the existing private, authenticated
 `POST /platform/v1/orgs` or `PATCH /platform/v1/orgs/{id}` (`orgs:write`). It must verify
 Paddle's completed transaction; an active subscription or `transaction.paid` is not
-sufficient. Identity accepts a positive Unix second no later than now, persists the
-first value only, and commits the audit and globally ordered revision with it.
+sufficient. Identity accepts a positive Unix second at most 60 seconds ahead of its own
+clock, which counts as paid now, persists the first value only, and commits the audit and globally ordered revision with it.
 Omitted or null values preserve it; subsequent payments never change it. The optional
 create field is omitted from the create hash when absent, preserving old retries.
 The platform org read returns the stored timestamp when present.

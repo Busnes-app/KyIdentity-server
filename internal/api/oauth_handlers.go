@@ -330,6 +330,10 @@ func (h *OAuthHandler) deviceSignOn(w http.ResponseWriter, r *http.Request, asse
 	if err != nil {
 		// The precise reason is audit-only; pre-signature failures stay generic.
 		h.audit.Observe("device.signon", who.UserID, who.Username, who.DeviceID, "device", ip, r.UserAgent(), "failure", map[string]any{"clientId": clientID, "origin": who.Origin, "error": err.Error()})
+		if store.IsUnavailable(err) {
+			oauthUnavailable(w, err, "The server could not complete the sign-in. Try again shortly with a new assertion.")
+			return
+		}
 		description := "The device assertion is invalid"
 		// Both reasons arise only after the signature verified, so only the key holder learns them.
 		if errors.Is(err, oauth.ErrDeviceSignOnDisabled) {

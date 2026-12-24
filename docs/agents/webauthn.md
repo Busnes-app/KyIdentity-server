@@ -21,7 +21,8 @@ Hosted passkey signup (multi-tenant only) uses the platform's
 holder's sign-in and mailbox address match on a configured suite mail domain. The
 `/enroll-passkey` page enrolls a discoverable, user-verified credential by spending
 the grant, and `/api/auth/hosted-passkey/login/*` signs in through a separate verified
-assertion. Email activation and reset exclude these users. A hosted holder can confirm
+assertion. The sign-in page shows its button only while some account signs in that way
+(`inUse` of `GET /api/auth/hosted-passkey/enabled`, read at most once a minute). Email activation and reset exclude these users. A hosted holder can confirm
 actions and enroll another passkey with user-verified step-up. The last credential
 cannot be removed while it is the account's only sign-in method. The platform
 `expire-hosted` and `resume-hosted` writes bind lifecycle changes to the confirmed
