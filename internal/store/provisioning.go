@@ -665,8 +665,10 @@ const provisioningLossesSQL = `FROM sync_resource_state st JOIN paired_systems s
 
 // provisioningRecauseSQL finds inactive accounts whose last update named another cause than
 // the one that holds now. One without a reason (from before version 62) stays as it was told.
-const provisioningRecauseSQL = `FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id JOIN users u ON u.id=st.resource_id
- WHERE st.kind='user' AND NOT st.active AND st.reason<>'' AND s.status<>'disabled' AND s.system_type NOT IN ('scim','active_directory')
+// The person is looked up by ID: as a join, PostgreSQL read all users again for each account
+// that had just become inactive.
+const provisioningRecauseSQL = `FROM sync_resource_state st JOIN paired_systems s ON s.id=st.system_id
+ WHERE st.kind='user' AND (SELECT u.id FROM users u WHERE u.id=st.resource_id) IS NOT NULL AND NOT st.active AND st.reason<>'' AND s.status<>'disabled' AND s.system_type NOT IN ('scim','active_directory')
  AND (st.reason='` + LogoutOrgNotActive + `')<>EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=st.system_id AND e.user_id=st.resource_id)`
 

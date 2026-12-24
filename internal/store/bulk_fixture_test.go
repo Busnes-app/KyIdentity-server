@@ -56,6 +56,9 @@ func newBulkFixture(t *testing.T, plain int) *bulkFixture {
 		if kind != "signed out" {
 			f.seedGrants(u.ID, fmt.Sprint(i))
 		}
+		if kind == "held" || kind == "direct role" {
+			f.workstation(u.ID, fmt.Sprint(i))
+		}
 	}
 	mustExec(t, f.s, `UPDATE account_sync_events SET status='delivered' WHERE user_id<>?`, f.people["never created"])
 	mustExec(t, f.s, `UPDATE sync_resource_state SET provisioned=TRUE WHERE resource_id<>?`, f.people["never created"])
@@ -116,6 +119,16 @@ func (f *bulkFixture) seedGrants(user, n string) {
 	mustExec(f.t, f.s, `INSERT INTO account_tokens(id,user_id,kind,token_hash,delivery,recipient,expires_at,created_at) VALUES(?,?,'reset',?,'email',(SELECT email FROM users WHERE id=?),?,?)`, "at-"+n, user, "ath-"+n, user, soon, now)
 	mustExec(f.t, f.s, `INSERT INTO device_pairing_tokens(id,user_id,token_hash,pin_hash,expires_at) VALUES(?,?,?,'pin',?)`, "dpt-"+n, user, "dpth-"+n, soon)
 	mustExec(f.t, f.s, `INSERT INTO recovery_proofs(id,org_id,user_id,purpose,kind,proof,expires_at,created_at) VALUES(?,?,?,'reset','email',?,?,?)`, "rp-"+n, f.org.ID, user, "proof-"+n, soon.Unix(), now.Unix())
+}
+
+// workstation signs user in to a computer through the app.
+func (f *bulkFixture) workstation(user, n string) {
+	f.t.Helper()
+	now := time.Now().UTC()
+	soon := now.Add(time.Hour)
+	mustExec(f.t, f.s, `INSERT INTO sessions(id,user_id,session_token_hash,ip_address,user_agent,expires_at,created_at,last_active_at,workstation_client_id) VALUES(?,?,?,'','',?,?,?,'app')`, "ws-"+n, user, "wsh-"+n, soon, now, now)
+	mustExec(f.t, f.s, `INSERT INTO oidc_client_sessions(sid,client_id,session_id,user_id,created_at) VALUES(?,'app',?,?,?)`, "sid-ws-"+n, "ws-"+n, user, now)
+	mustExec(f.t, f.s, `INSERT INTO issued_tokens(jti,user_id,client_id,expires_at,session_id) VALUES(?,?,'app',?,?)`, "jti-ws-"+n, user, soon, "ws-"+n)
 }
 
 // bulkTables are the tables that ending access, provisioning or a deletion writes.

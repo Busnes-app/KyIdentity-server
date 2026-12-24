@@ -160,7 +160,7 @@ func endUserClientTx(tx *sql.Tx, users []string, clientID string, event logoutEv
 	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE `+theirs+` AND client_id=? AND revoked_at IS NULL`, now, ids, clientID); err != nil {
 		return err
 	}
-	if _, err := revokeSessionsTx(tx, now, event, noKeptLinks, theirs+` AND workstation_client_id=?`, ids, clientID); err != nil {
+	if err := endWorkstationsTx(tx, now, event, theirs+` AND workstation_client_id=?`, ids, clientID); err != nil {
 		return err
 	}
 	if err := denyApprovedDeviceCodesTx(tx, users, clientID); err != nil {
@@ -177,6 +177,17 @@ func endUserClientTx(tx *sql.Tx, users []string, clientID string, event logoutEv
 // It reports how many sessions were removed.
 func revokeSessionsTx(tx *sql.Tx, now time.Time, event logoutEvent, kept keptLinks, sessionWhere string, args ...any) (int64, error) {
 	return revokeSessionsPipelineTx(tx, false, now, event, kept, sessionWhere, args...)
+}
+
+// endWorkstationsTx is revokeSessionsTx for workstation sessions. Few apps have any, so it
+// looks first: a change for many people asks this for each app and pass.
+func endWorkstationsTx(tx *sql.Tx, now time.Time, event logoutEvent, sessionWhere string, args ...any) error {
+	var found bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE `+sessionWhere+`)`, args...).Scan(&found); err != nil || !found {
+		return err
+	}
+	_, err := revokeSessionsTx(tx, now, event, noKeptLinks, sessionWhere, args...)
+	return err
 }
 
 // revokeSessionsPipelineTx is revokeSessionsTx; with pipeline (Postgres only) the grant

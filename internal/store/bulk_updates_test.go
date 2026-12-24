@@ -325,7 +325,7 @@ func TestAListLeavesTheUnchangedAlone(t *testing.T) {
 	logins := func(id string) int {
 		return count(t, f.s, `SELECT COUNT(*) FROM oidc_client_sessions WHERE client_id='app' AND user_id=?`, id)
 	}
-	if logins(member) != 1 || logins(joins) != 0 {
+	if logins(member) != 2 || logins(joins) != 0 { // the member's browser and workstation
 		t.Errorf("logins left: %d of the member, %d of the new one", logins(member), logins(joins))
 	}
 	mustExec(t, f.s, `DELETE FROM account_sync_events`)
@@ -381,5 +381,22 @@ func TestDisablingRecordsWhomATargetHolds(t *testing.T) {
 		if n := count(t, f.s, `SELECT COUNT(*) FROM sync_resource_state WHERE system_id='sys-app' AND resource_id=? AND provisioned AND NOT active`, id); n != want {
 			t.Errorf("%s: %d held, want %d", f.plain(id), n, want)
 		}
+	}
+}
+
+// Disconnecting with "disable" sends each removal once, already with its cause.
+func TestDisconnectNamesTheCauseAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newBulkFixture(t, 1)
+	source := f.directory("plain 0")
+	state := func() (revision int, reason string) {
+		f.ok(f.s.db.QueryRow(`SELECT revision,reason FROM sync_resource_state WHERE system_id='sys-app' AND resource_id=?`, f.people["plain 0"]).Scan(&revision, &reason))
+		return revision, reason
+	}
+	before, _ := state()
+	_, err := f.o.DeleteSCIMConnector(source, true, nil)
+	f.ok(err)
+	if revision, reason := state(); revision != before+1 || reason != UpdateAccessEnded {
+		t.Errorf("number %d and cause %q, want %d and %q", revision, reason, before+1, UpdateAccessEnded)
 	}
 }

@@ -550,11 +550,6 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 				shut = append(shut, u.ID)
 			}
 		}
-		if len(active) > 0 {
-			if err := offboardUsersTx(tx, active, false, now); err != nil {
-				return err
-			}
-		}
 		if len(shut) > 0 {
 			theirs, ids := inListSQL(`user_id`, shut)
 			if err := expireAccountTokensTx(tx, now, theirs, ids); err != nil {
@@ -567,6 +562,12 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 			return err
 		}
 		affected = len(owned)
+		// Once they are recorded as disabled, so that each update names its cause at once.
+		if len(active) > 0 {
+			if err := offboardUsersTx(tx, active, false, now); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`UPDATE directory_groups SET source_connector_id=NULL, external_id=NULL, updated_at=? WHERE source_connector_id=?`, now, id); err != nil {
 			return err
 		}
