@@ -566,7 +566,9 @@ rises steadily under `other` is a writer that still drains every sign-in. No lab
 The same listener reports the proof-of-work counters ([Proof of work](PROOF-OF-WORK.md#metrics)).
 It also reports `kyidentity_directory_refused_removals`, the number of removals a
 connector definitively refused (an operator task, [Runbooks](RUNBOOKS.md)); alert on any
-value above zero.
+value above zero. `kyidentity_alert_recipients` is the number of accounts that get
+[alert mail](AUDIT-AND-ALERTS.md) right now; alert on zero, because then nobody is mailed
+about anything, a held connector included.
 
 ### Backups on Postgres
 

@@ -37,6 +37,8 @@ export interface User {
   /** The password was given, not chosen: every session is limited to replacing it. */
   passwordChangeRequired?: boolean;
   keyringEligible?: boolean;
+  /** Hosted staff administrators only: no account is mailed when an alert opens. */
+  alertsUnmailed?: boolean;
   /** A hosted member's mailbox, separate from the sign-in email (multi-tenant only). */
   mailboxAddress?: string;
   /** Server release, sent only by /api/auth/me. */

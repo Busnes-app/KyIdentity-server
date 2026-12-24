@@ -195,17 +195,17 @@ func TestBulkSyncDeliveryResumeKeepsEveryGate(t *testing.T) {
 			continue
 		}
 		var details struct {
-			SystemName    string
-			Reason        string
-			AttemptTokens []string
+			SystemName       string
+			Reason           string
+			ReleasedAttempts []string
 		}
 		if err := json.Unmarshal([]byte(a.DetailsJSON), &details); err != nil || details.SystemName != "bulk-target" || a.ActorID != admin.ID {
 			t.Fatalf("incomplete audit: %+v", a)
 		}
 		if a.Outcome == "success" {
 			successes++
-			if len(details.AttemptTokens) != 2 {
-				t.Fatal("audit tokens", details.AttemptTokens)
+			if len(details.ReleasedAttempts) != 2 {
+				t.Fatal("audit tokens", details.ReleasedAttempts)
 			}
 		} else {
 			failures[details.Reason]++
