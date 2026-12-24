@@ -87,8 +87,9 @@ const logoutWaitsSQL = `(reason='` + LogoutOrgNotActive + `' AND created_at>? AN
 // organisation's status.
 const LogoutOrgNotActive = "org_not_active"
 
-// LogoutSignInAgain is the reason of a logout a restore queued: the login is over, but
-// nobody's access was taken away, so an app ends its session as expired, not as revoked.
+// LogoutSignInAgain is the reason of a logout that a restore, a change of rights or a limit
+// caused (logoutEvent.reason): the login is over, but nobody's access was taken away, so an app
+// ends its session as expired, not as revoked.
 const LogoutSignInAgain = "sign_in_again"
 
 // logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
@@ -161,6 +162,23 @@ func dropLogoutReasonSQL(where string) string {
  WHERE reason<>'' AND ` + where
 }
 
+// settleLogoutReasonSQL gives the earlier logouts matching where the reason of an event that ends
+// their logins too, with dropLogoutReasonSQL's arguments. LogoutSignInAgain replaces only
+// LogoutOrgNotActive, for which an app may have kept the login: a logout without a reason never
+// gets one. Not for an event with LogoutOrgNotActive, which changes no earlier logout.
+func settleLogoutReasonSQL(event logoutEvent, where string) string {
+	if event.reason() != LogoutSignInAgain {
+		return dropLogoutReasonSQL(where)
+	}
+	return `UPDATE logout_deliveries SET reason='` + LogoutSignInAgain + `', status='queued', attempts=0, last_error='', next_attempt_at=?, created_at=?, updated_at=?
+ WHERE reason='` + LogoutOrgNotActive + `' AND ` + where
+}
+
+func settleLogoutReasonTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, args ...any) error {
+	_, err := tx.Exec(settleLogoutReasonSQL(event, where), append([]any{now, now, now}, args...)...)
+	return err
+}
+
 func dropLogoutReasonTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
 	_, err := tx.Exec(dropLogoutReasonSQL(where), append([]any{now, now, now}, args...)...)
 	return err
@@ -180,9 +198,10 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 // ClaimLogoutDelivery leases a due delivery whose client has nothing in flight and is not
 // paused (LogoutBusy: the refused row keeps a lease without a claim), or returns nil, so one
 // unresponsive receiver never holds more than one worker. Logouts without a reason go first: a
-// suspended organisation can queue thousands, and a sign-out must not wait behind them. Then
-// those not tried yet go before those an app refused. Now and then (logoutLongestDueTurn) the longest due
-// goes first instead, so that a steady flow of new logouts keeps none waiting for ever.
+// suspended organisation can queue thousands, and a sign-out must not wait behind them. Those
+// with LogoutOrgNotActive go last, since an app may keep these logins. Then those not tried yet
+// go before those an app refused. Now and then (logoutLongestDueTurn) the longest due goes first
+// instead, so that a steady flow of new logouts keeps none waiting for ever.
 // The first attempt starts the time a delivery is refused (logoutFreshSQL). A lapsed
 // lease is claimable again; after logoutLeaseRetries attempts it waits logoutRetryMax first.
 // The UPDATE's own WHERE repeats the subquery's test, so a row is only taken while it is
@@ -212,7 +231,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
  WHERE status='queued' AND `+logoutInterruptedSQL, now.Add(logoutRetryMax), now, logoutLeaseRetries); err != nil {
 		return nil, err
 	}
-	order := `(reason<>''), (last_error<>''), created_at`
+	order := `(reason<>''), (reason='` + LogoutOrgNotActive + `'), (last_error<>''), created_at`
 	if s.logoutLongestDueTurn() {
 		order = `next_attempt_at`
 	}
@@ -241,8 +260,8 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 // FinishLogoutDelivery records an attempt's outcome under the worker's claim token. Whatever the
 // failure, the delivery is tried again, ever more slowly, until the app takes it or
 // logoutWaitLimit has passed (GiveUpOldLogouts). LogoutBusy pauses the app's queue too. If
-// the delivery lost its reason while it was in flight, the app has been told the wrong cause:
-// it stays due at once, as dropLogoutReasonSQL left it.
+// the delivery's reason changed while it was in flight, the app has been told the wrong cause:
+// it stays due at once, as settleLogoutReasonSQL left it.
 func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error) error {
 	s := p.s
 	now := time.Now().UTC()

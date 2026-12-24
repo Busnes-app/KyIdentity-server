@@ -82,13 +82,16 @@ func (e logoutEvent) everywhere() bool {
 	return false
 }
 
-// reason is what the event's logout tokens say about the cause (ky_reason), or empty when the
-// person is the cause. Losing an app starts as the organisation's doing;
+// reason is what the event's logout tokens say about the cause (ky_reason), or empty when
+// somebody ended the login on purpose or the person's access is gone: apps then erase what the
+// login's phone keeps. Losing an app starts as the organisation's doing;
 // revokeUsersLostAppAccessTx takes the reason from everyone whose own access is gone.
 func (e logoutEvent) reason() string {
 	switch e {
 	case logoutOrgNotActive, logoutAppAccessLost:
 		return LogoutOrgNotActive
+	case logoutRightsChanged, logoutAppRole, logoutSessionLimits, logoutLinkLimit:
+		return LogoutSignInAgain
 	}
 	return ""
 }

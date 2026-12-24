@@ -3950,8 +3950,8 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 }
 
 func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.Time) error {
-	if event.reason() == "" {
-		if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+	if event.reason() != LogoutOrgNotActive {
+		if err := settleLogoutReasonTx(tx, now, event, `user_id=?`, userID); err != nil {
 			return err
 		}
 	}

@@ -170,7 +170,7 @@ func (f *reasonFixture) deliver() map[string]string {
 // Only the organisation's own end gives a logout its reason.
 func TestLogoutReasonByCause(t *testing.T) {
 	t.Parallel()
-	const org, person = "queued:" + LogoutOrgNotActive, "queued:"
+	const org, person, again = "queued:" + LogoutOrgNotActive, "queued:", "queued:" + LogoutSignInAgain
 	for _, tc := range []struct {
 		name       string
 		end        func(f *reasonFixture)
@@ -202,6 +202,7 @@ func TestLogoutReasonByCause(t *testing.T) {
 		}, person, ""},
 		{"one app's grants revoked", func(f *reasonFixture) { f.ok(f.o.RevokeUserClientAccess(f.member.ID, "app", nil)) }, person, ""},
 		{"organisation deleted", func(f *reasonFixture) { f.scheduleDeletion(); f.deleteOrg() }, person, person},
+		{"account holder changed", func(f *reasonFixture) { f.holderChange(f.member.ID) }, again, again},
 		{"app off, and the person had lost it already", func(f *reasonFixture) {
 			tenancyExec(f.t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
 			f.setApps(map[string]bool{"app": false})
@@ -289,8 +290,8 @@ func TestLogoutReasonIsWithdrawnAfterDelivery(t *testing.T) {
 	}
 }
 
-// Every other way a login ends for a cause of the person's own, or by a policy edit, also takes
-// the reason from the earlier logout an app may have ignored. First while the login itself is
+// Every other way a login ends for a cause of the person's own, or by a policy edit, also settles
+// the reason of the earlier logout an app may have ignored. First while the login itself is
 // still there, then with only its logout left.
 func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 	t.Parallel()
@@ -305,12 +306,13 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 	for name, tc := range map[string]struct {
 		end      func(f *reasonFixture, keep string)
 		liveOnly bool // ends logins, not what is left of earlier ones
+		reason   string
 	}{
-		"signs out": {func(f *reasonFixture, _ string) { f.ok(f.o.RevokeSession(f.member.ID, f.session, nil)) }, true},
+		"signs out": {func(f *reasonFixture, _ string) { f.ok(f.o.RevokeSession(f.member.ID, f.session, nil)) }, true, ""},
 		"password change": {func(f *reasonFixture, keep string) {
 			tenancyExec(f.t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+f.member.ID+`'`)
 			f.ok(f.o.ChangePassword(f.member.ID, keep, 1, 0, []byte("record"), nil))
-		}, false},
+		}, false, ""},
 		"lost browser removed": {func(f *reasonFixture, keep string) {
 			p, device := KeyringSession{UserID: f.member.ID, SessionID: keep}, keyringTestWrapper("device")
 			grant := func(op string) KeyringGrant {
@@ -320,10 +322,10 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 			}
 			f.ok(f.o.InitializeKeyring(p, uuid.NewString(), device, keyringTestWrapper("recovery"), grant("init"), nil))
 			f.ok(f.o.RevokeKeyringWrapper(p, device.ID, true, grant("revoke"), nil))
-		}, false},
+		}, false, ""},
 		"sign-ins ended": {func(f *reasonFixture, _ string) {
 			tx(f, func(tx *sql.Tx) error { return endSignInsTx(tx, f.member.ID, time.Now().UTC()) })
-		}, false},
+		}, false, LogoutSignInAgain},
 		"history key reset": {func(f *reasonFixture, _ string) {
 			// The reset is KyDrive's; here "app" stands in for it.
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='`+seenHeadsClient+`' WHERE client_id='app'`)
@@ -331,10 +333,10 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 				return endUserClientTx(tx, f.member.ID, seenHeadsClient, logoutAppReset, time.Now().UTC())
 			})
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='app' WHERE client_id='`+seenHeadsClient+`'`)
-		}, false},
+		}, false, ""},
 		"policy edit": {func(f *reasonFixture, _ string) {
 			tx(f, func(tx *sql.Tx) error { return invalidateAppGrantsTx(tx, "app") })
-		}, false},
+		}, false, ""},
 	} {
 		for _, gone := range []bool{false, true} {
 			if gone && tc.liveOnly {
@@ -353,7 +355,7 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 				}
 				now := time.Now().UTC()
 				tc.end(f, seedSession(t, f.s, f.member.ID, now.Add(time.Hour), now))
-				f.want("app", "queued:")
+				f.want("app", "queued:"+tc.reason)
 			})
 		}
 	}

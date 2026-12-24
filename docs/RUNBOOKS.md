@@ -55,6 +55,21 @@ and the server deletes it once that account has signed in.
 Enrollment policy still applies: an administrator who owes a second factor is restricted
 to enrolling one until they do, which is deliberate and not a lockout.
 
+## Making someone's phones erase their copies
+
+An app decides from the logout it is sent whether a phone keeps its copy of the person's data
+(`docs/INTEGRATIONS.md`, Back-channel logout).
+
+- **"Revoke sessions" (Users) or disabling the account** tells every app to end the sign-ins as
+  revoked, and phone apps then erase their copies. Use one of them when a phone is lost, or when
+  someone must not keep what they had.
+- **Taking away administrator rights alone no longer does that.** It signs the person out
+  everywhere, as before, but asks them to sign in again (`ky_reason: "sign_in_again"`), and phones
+  keep their data. The same goes for changed delegated permissions, a changed role in an app, a
+  new account holder and tighter session limits. If the phones have to be erased too, use "Revoke
+  sessions" as well. The order does not matter, and it also works after the apps were told.
+- An app that doesn't know `sign_in_again` erases in both cases.
+
 ## An offboarding that did not reach a connector
 
 Access was removed here but the far end still has the account.
