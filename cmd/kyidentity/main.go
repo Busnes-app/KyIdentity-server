@@ -57,7 +57,7 @@ const attestationSweepInterval = 24 * time.Hour
 // healthcheck (the image HEALTHCHECK) opens nothing: it only asks /readyz on loopback.
 // The backup commands are missing: a hosted server is backed up outside this program.
 var hostedCommands = []string{"backfill-holder-apps", "platform-events", "platform-token", "bootstrap-admin",
-	"accept-replica-config", "healthcheck"}
+	"accept-replica-config", "fence-restored-database", "healthcheck"}
 
 func checkHostedCommand(args []string) error {
 	if config.HostedBuild && len(args) > 0 && !slices.Contains(hostedCommands, args[0]) {
@@ -135,6 +135,11 @@ func main() {
 				log.Fatal(err)
 			}
 			return
+		case "fence-restored-database":
+			if err := runFenceRestoredDatabase(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "migrate-to-postgres":
 			if err := migrateToPostgres(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 				log.Fatal(err)
@@ -180,6 +185,9 @@ func main() {
 	// Before anything else reads or writes shared state: a replica configured unlike the
 	// others would split the identity.
 	keys, err := replicaKeys(keyManager, unifiedPush)
+	if err == nil {
+		err = checkDatabaseMark(dbStore, log.Printf)
+	}
 	if err == nil {
 		err = checkReplicaConfig(cfg, dbStore, keys)
 	}
@@ -389,6 +397,19 @@ func main() {
 				return
 			case <-ticker.C:
 				housekeep()
+			}
+		}
+	}()
+
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				watchDatabaseMark(dbStore, time.Now().UTC(), log.Printf)
 			}
 		}
 	}()

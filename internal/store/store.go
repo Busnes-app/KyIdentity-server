@@ -35,6 +35,8 @@ type Store struct {
 	limitsAt   atomic.Int64
 	// provisioningRepairs counts provisioning repair passes (ProvisioningRepairsForTest).
 	provisioningRepairs atomic.Int64
+	// lastMark is the time of the last databaseMark this process wrote (MarkDatabase).
+	lastMark atomic.Int64
 	// postgres is set on the shared Postgres backend (NewPostgres); migrationKey is its
 	// schema migration advisory lock and onlineIndexKey is its separate advisory lock for
 	// non-transactional CONCURRENTLY index builds.

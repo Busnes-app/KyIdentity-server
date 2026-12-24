@@ -743,7 +743,8 @@ The private platform org response exposes `hosted_holder_activated_at` when pres
 - `POST /platform/v1/orgs/{id}/resume-hosted` (`orgs:write`) carries the same
   `delete_after` plus a new revision. It can complete an accepted conversion after
   the previous deadline while the org still exists. It applies only to the exact
-  hosted expiry, respects restore and erasure holds, and queues `org.resumed`.
+  hosted expiry, respects erasure holds, and queues `org.resumed`. After a restore it needs
+  the present `restore_generation`, as `resume` does.
 
 **Email availability before checkout** (*amended 29 Nov 2026, owner*; billing design
 question 7 (b)). Billing's worker asks before it mails a buyer, so a taken address gets

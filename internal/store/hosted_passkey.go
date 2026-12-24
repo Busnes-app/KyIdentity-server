@@ -192,15 +192,16 @@ func checkPasskeyExpiry(tx *sql.Tx, now time.Time, o *PlatformOrg, activatedAt *
 }
 
 // ResumeHostedOrg can finish a conversion already accepted by the provisioning caller
-// across the deletion deadline. The exact previous deadline binds it to that expiry.
-func (p *PlatformStore) ResumeHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision, deadline int64) (*PlatformOrg, error) {
+// across the deletion deadline. The exact previous deadline binds it to that expiry. After a
+// restore the caller names the present generation, as in ResumeOrg.
+func (p *PlatformStore) ResumeHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision, deadline int64, generation ...string) (*PlatformOrg, error) {
 	var expiry sql.NullInt64
-	var generation string
+	var current string
 	if err := tx.QueryRow(`SELECT hosted_expiry_at,
- COALESCE((SELECT value FROM system_settings WHERE key=?),'') FROM orgs WHERE id=?`, RestoreGenerationSetting, id).Scan(&expiry, &generation); err != nil {
+ COALESCE((SELECT value FROM system_settings WHERE key=?),'') FROM orgs WHERE id=?`, RestoreGenerationSetting, id).Scan(&expiry, &current); err != nil {
 		return nil, err
 	}
-	if generation != "" {
+	if current != "" && (len(generation) != 1 || generation[0] != current) {
 		return nil, ErrRestoreReconciliation
 	}
 	o, err := lifecycleOrgTx(tx, id, revision)

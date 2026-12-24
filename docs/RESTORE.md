@@ -312,6 +312,51 @@ before, and start.
 4. Check the audit log: the last events before the restore are there, followed by your
    sign-in.
 
+## If PostgreSQL was restored with its own tools
+
+A point-in-time restore, a snapshot or a loaded dump brings back old sessions, links and queued
+updates without KyIdentity being told. One command does then what a start does after
+`kyidentity restore`: it ends sessions and pending links, holds the connectors, holds the customer
+organisations of a multi-tenant install, and numbers the lists for the apps anew.
+
+1. Stop every KyIdentity server, restore the database, and leave the servers stopped.
+2. Look at what the command would do. It changes nothing and ends with an error:
+
+   ```bash
+   kyidentity fence-restored-database
+   ```
+
+3. Do it. `--confirm` takes the host name of `KYIDENTITY_ISSUER_URL`; the reason goes to the
+   audit log, so put a ticket number there and no names:
+
+   ```bash
+   kyidentity fence-restored-database --confirm id.example.com --reason "restore, ticket 1234"
+   ```
+
+4. Start the servers and go on with the sections below, as after a capsule.
+
+It needs the servers' full environment, and refuses when another session of the same database role
+is open, when the configuration isn't the one recorded in the database, and when the schema isn't
+this release's. A connection pooler keeps sessions of stopped servers for its idle time. Run a
+second time, it says that this restore was done already; after one more restore, add `--again`.
+
+**A server notices most restores by itself.** PostgreSQL starts a new timeline at every restore, and
+the servers note the timeline each minute. A server that starts on a new timeline, on a database
+server started after the last note, refuses to run and names the command. A server that is running
+at that moment goes on, opens the alert "The database looks restored", and leaves the note for the
+next start. Such an alert also opens when an app has read the list of organisations further than
+the database goes.
+
+- **It can be a false alarm.** A failover to a running standby is fine, and so is a restart while a
+  KyIdentity server keeps running. But when every KyIdentity server and the database were down, and
+  the database came back through a promotion, it looks the same as a restore. If you are sure
+  nothing was restored, accept it: `--not-a-restore`, with `--confirm` and `--reason`. It changes
+  nothing else.
+- **It can miss one:** a dump loaded into the same database server, a database last used by a
+  release from before this check, and a managed PostgreSQL that doesn't tell its timeline (the
+  server logs that at start). SQLite has no timelines either. So run the command after every restore
+  that wasn't made with `kyidentity restore`.
+
 ## Multi-tenant restore: reconcile organisations before reopening
 
 Multi-tenant mode remains test-only (`kye2e`); release builds still refuse it.

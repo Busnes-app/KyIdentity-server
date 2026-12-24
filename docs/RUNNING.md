@@ -631,6 +631,9 @@ the servers with its `data` directory (or its keys in the Secret).
 A database that holds any row is refused. `-replace-database` empties every table first,
 inside the same transaction: if the load fails, the old rows are still there.
 
+After restoring PostgreSQL with its own tools, run `kyidentity fence-restored-database` before any
+server starts: [RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools).
+
 ### Keys
 
 Several replicas behind one load balancer must be one identity: the same four keys in each.
@@ -858,6 +861,9 @@ action is audited. To retire a bootstrap administrator once another exists, use
 Restoring from a `.kycap` backup is `kyidentity restore`, with the capsule's digest from
 KyRecovery's deposit record as `-expect-digest` and k custodian shares typed on stdin. The full procedure, including putting the result back into service and proving it,
 is [docs/RESTORE.md](RESTORE.md).
+
+After a database was restored with other tools, `kyidentity fence-restored-database` makes it safe to
+start on ([RESTORE.md](RESTORE.md#if-postgresql-was-restored-with-its-own-tools)).
 
 On PostgreSQL replicas, `kyidentity accept-replica-config` records a deliberate change to a
 shared setting once every replica has it; see

@@ -191,7 +191,16 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 	if status, _, output := ps.call(ps.billing, "POST", resume, "wrong-deadline", fmt.Sprintf(`{"revision":3,"delete_after":%d}`, deadline+1)); status != http.StatusConflict {
 		t.Fatalf("resume with wrong deadline: %d %s", status, output)
 	}
-	if status, _, output := ps.call(ps.billing, "POST", resume, "right-deadline", fmt.Sprintf(`{"revision":3,"delete_after":%d}`, deadline)); status != http.StatusOK {
+	// After a restore billing names the present generation, as in every other resume.
+	if err := ps.db.SetSetting(store.RestoreGenerationSetting, "now"); err != nil {
+		t.Fatal(err)
+	}
+	for key, generation := range map[string]string{"no-generation": "", "old-generation": `,"restore_generation":"old"`} {
+		if status, _, output := ps.call(ps.billing, "POST", resume, key, fmt.Sprintf(`{"revision":3,"delete_after":%d%s}`, deadline, generation)); status != http.StatusConflict || !strings.Contains(output, "restore_reconciliation_required") {
+			t.Fatalf("resume with %s: %d %s", key, status, output)
+		}
+	}
+	if status, _, output := ps.call(ps.billing, "POST", resume, "right-deadline", fmt.Sprintf(`{"revision":3,"delete_after":%d,"restore_generation":"now"}`, deadline)); status != http.StatusOK {
 		t.Fatalf("resume: %d %s", status, output)
 	}
 }
