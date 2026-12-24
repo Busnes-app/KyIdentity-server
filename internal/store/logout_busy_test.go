@@ -115,6 +115,11 @@ func TestLogoutIsTriedUntilTheAppTakesIt(t *testing.T) {
 					t.Fatalf("attempt %d: %+v, next in %s, queue paused %s", attempt, got, time.Until(got.NextAttemptAt), paused)
 				}
 			}
+			// Its pause over, it still waits for its own time and keeps the app's answer.
+			tenancyExec(t, f.s, `UPDATE logout_deliveries SET lease_until=created_at WHERE lease_until IS NOT NULL`)
+			if early, got := f.next(), f.appLogout(); early != nil || got.LastError != tc.err.Error() || !near(time.Until(got.NextAttemptAt), tc.wait) {
+				t.Fatalf("after the pause: claimed %+v, now %+v", early, got)
+			}
 			f.refused(d.ID, tc.old)
 			f.finish(f.next(), nil)
 			if got, _ := f.row(d.ID); got.Status != "delivered" {
@@ -396,7 +401,7 @@ func TestOldLogoutsAreGivenUp(t *testing.T) {
 			}
 			now := time.Now().UTC()
 			age := func(d time.Duration) {
-				_, err := f.s.db.Exec(`UPDATE logout_deliveries SET status=?, created_at=? WHERE client_id='app'`, status, now.Add(-d))
+				_, err := f.s.db.Exec(`UPDATE logout_deliveries SET status=CASE client_id WHEN 'app' THEN ? ELSE status END, created_at=?`, status, now.Add(-d))
 				f.ok(err)
 				f.ok(f.s.Platform().GiveUpOldLogouts(now))
 			}
@@ -437,6 +442,37 @@ func TestOldLogoutsAreGivenUp(t *testing.T) {
 			f.ok(err)
 			if off.Acknowledged || off.Verified || len(off.GivenUp) != 1 || off.GivenUp[0].App == "" || off.GivenUp[0].Count != 2 {
 				t.Fatalf("the completion view: %+v", off)
+			}
+		})
+	}
+}
+
+// The audit row stays with the organisation of a deleted person, and goes to the platform once
+// the organisation is deleted too.
+func TestGivenUpLogoutOfADeletedPerson(t *testing.T) {
+	t.Parallel()
+	for name, whole := range map[string]bool{"person": false, "organisation": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newReasonFixture(t)
+			f.disable()
+			want := f.holder.orgID
+			if whole {
+				f.scheduleDeletion()
+				f.deleteOrg()
+				want = ""
+			} else {
+				f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil))
+			}
+			now := time.Now().UTC()
+			_, err := f.s.db.Exec(`UPDATE logout_deliveries SET created_at=?`, now.Add(-logoutWaitLimit-time.Hour))
+			f.ok(err)
+			f.ok(f.s.Platform().GiveUpOldLogouts(now))
+			var n int
+			var org string
+			f.ok(f.s.db.QueryRow(`SELECT COUNT(*),COALESCE(MAX(org_id),'') FROM audit_events WHERE action=? AND target_id=?`, logoutGivenUpAction, f.member.ID).Scan(&n, &org))
+			if n != 2 || org != want {
+				t.Fatalf("%d audit rows in %q, want 2 in %q", n, org, want)
 			}
 		})
 	}
