@@ -215,7 +215,24 @@ func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, 
 // answer (status 0: none) and a bounded sanitised body. A delivery sets the connector
 // active only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
 // hide a refused or overdue removal.
+//
+// While the database is unavailable, as behind another writer's lock, it tries again: the
+// receiver has already answered, and a lost answer would hold the person's next update at a
+// receiver that does not count versions.
 func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, ans DeliveryAnswer) error {
+	for deadline := time.Now().Add(finishBusyWait); ; time.Sleep(100 * time.Millisecond) {
+		err := s.finishSyncDelivery(ev, status, message, attempts, next, ans)
+		if !IsUnavailable(err) || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+// finishBusyWait may outlast the attempt's 60 s after a slow request. The attempt's token then
+// refuses the late answer. A stopping server does not wait for it (gracefulStop).
+const finishBusyWait = 30 * time.Second
+
+func (s *Store) finishSyncDelivery(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, ans DeliveryAnswer) error {
 	if status == "pending" && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
 		status, next = "failed", nil
 	} else if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {

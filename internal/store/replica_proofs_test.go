@@ -74,13 +74,15 @@ func exactlyOne(t *testing.T, what string, results []once) {
 }
 
 // claimAll drains claim from every handle at once and fails if any row is claimed twice.
+// On a slow machine a writer can wait for the lock past its 5 s limit, on SQLite also because
+// the lock goes round in no order; a claim refused that way took nothing, and the next goes on.
 func claimAll(t *testing.T, stores []*Store, claim func(s *Store) ([]string, error)) map[string]int {
 	t.Helper()
 	var mu sync.Mutex
 	seen := map[string]int{}
 	errs := race(stores, proofPerHandle, func(_ int, s *Store) error {
 		for empty := 0; empty < 3; {
-			ids, err := claim(s)
+			ids, err := onceUnlocked(func() ([]string, error) { return claim(s) })
 			if err != nil {
 				return err
 			}
