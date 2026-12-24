@@ -78,7 +78,7 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 				t.Fatal("resync did not replay the loss", got)
 			}
 			sent := map[string]int{}
-			for _, ev := range deliverAll(t, s) {
+			for _, ev := range append(deliverAll(t, s), deliverAll(t, s)...) { // the removal goes first
 				sent[ev.UserID] = ev.DeliveryRevision
 			}
 			e := readRecovery(t, s, current.ID, lost.ID, unknown.ID, "never-existed")
