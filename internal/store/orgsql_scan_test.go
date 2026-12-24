@@ -245,7 +245,7 @@ var orgSQLAllowlist = map[string]string{
 	"provisioningGroupsSQL":                         "fragment: shared by platform repair discovery and the org/resource-scoped writer",
 	"provisioningLostGroupsSQL":                     "fragment: shared by platform repair discovery and the org/resource-scoped writer",
 	"Store.deleteUserAtOnceTx":                      "keyed by the user its caller found in the org; its provisioning rows are the worker's",
-	"PlatformStore.eraseDueUsers":                   "platform worker: finds the orgs with an erasure due; each erasure then runs inside its own org",
+	"PlatformStore.EarlierDeletions":                "platform worker: one number for the start log, names nobody",
 	"migrateUserDeletion":                           "migration: adds the deletion columns for every org",
 	"migrateUserDeletionPostgres":                   "migration: adds the deletion columns for every org",
 	"PlatformStore.EmailAvailable":                  "an email is unique across orgs (D5): availability is a question about every org",
