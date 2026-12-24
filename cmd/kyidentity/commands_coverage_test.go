@@ -284,37 +284,51 @@ func TestBackupLoopStopsOnShutdown(t *testing.T) {
 	}
 }
 
-// A hosted server's operator backs it up from outside: the scheduler ends at once, and the log
-// names settings an earlier version stored, never their values.
+// With a recovery key, a pairing and a due schedule stored, a self-hosted server sends its
+// backup. A hosted one, on the same settings, ends the scheduler without a single attempt and
+// logs which settings it ignores, never their values.
 func TestBackupLoopDoesNotRunOnAHostedServer(t *testing.T) {
-	cfg, _ := commandInstance(t, true)
-	cfg.Tenancy = "multi"
-	s, err := store.NewTest(cfg.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if err := s.SetSetting("kyrecovery_url", "https://recovery.example.test"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetSetting("backup_interval_sec", "900"); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	log.SetOutput(&out)
-	defer log.SetOutput(os.Stderr)
-	done := make(chan struct{})
-	go func() {
-		backupLoop(context.Background(), context.Background(), cfg, s, nil, audit.NewLogger(s), time.Millisecond)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the scheduler runs on a hosted server")
-	}
-	if got := out.String(); !strings.Contains(got, "kyrecovery_url") || !strings.Contains(got, "backup_interval_sec") || strings.Contains(got, "recovery.example") {
-		t.Fatalf("log: %q", got)
+	for _, tenancy := range []string{"single", "multi"} {
+		t.Run(tenancy, func(t *testing.T) {
+			cfg, _ := commandInstance(t, true)
+			cfg.Tenancy = tenancy
+			s := handles(t, cfg.DBPath, 1)[0]
+			if err := backup.StorePairing(s, cfg.EncryptionKey, "https://recovery.example.test", "token"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetSetting("backup_interval_sec", "900"); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			log.SetOutput(&out)
+			defer log.SetOutput(os.Stderr)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			deposits, done := newBlocker(), make(chan struct{})
+			go func() {
+				defer close(done)
+				backupLoop(ctx, ctx, cfg, s, deposits, audit.NewLogger(s), time.Millisecond)
+			}()
+			if tenancy == "single" {
+				deposits.wait(t, "the scheduled deposit")
+				stop()
+				<-done
+				return
+			}
+			select {
+			case <-done:
+			case <-deposits.entered:
+				t.Fatal("a hosted server sent a backup")
+			case <-time.After(10 * time.Second):
+				t.Fatal("the scheduler runs on a hosted server")
+			}
+			if len(deposits.entered) != 0 {
+				t.Fatal("a hosted server sent a backup")
+			}
+			if got := out.String(); !strings.Contains(got, "kyrecovery_url") || !strings.Contains(got, "backup_interval_sec") || strings.Contains(got, "recovery.example") {
+				t.Fatalf("log: %q", got)
+			}
+		})
 	}
 }
 
