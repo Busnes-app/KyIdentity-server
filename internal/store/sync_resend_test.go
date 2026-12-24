@@ -617,16 +617,7 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 					}
 					later(again)
 				}
-				var number int64
-				if err := s.inTx(func(tx *sql.Tx) error {
-					people, err := recoveryPeopleTx(tx, &PairedSystem{ID: "target"}, app, false, []string{u.ID}, time.Now().UTC())
-					if err == nil {
-						number = *people[0].Revision
-					}
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
+				number := evidenceNumber(t, s, app, u)
 				if refused {
 					if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
 						t.Fatal(err)
@@ -638,6 +629,57 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// evidenceNumber is the version that recovery evidence reserves for the person.
+func evidenceNumber(t *testing.T, s *Store, app string, u *User) (number int64) {
+	t.Helper()
+	if err := s.inTx(func(tx *sql.Tx) error {
+		people, err := recoveryPeopleTx(tx, &PairedSystem{ID: "target"}, app, false, []string{u.ID}, time.Now().UTC())
+		if err == nil {
+			number = *people[0].Revision
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return number
+}
+
+// A resync puts a repeat behind an unanswered reset. If the reset itself goes out as a new event,
+// that is the repeat, and the app is told once.
+func TestAnOvertakenEventIsItsOwnRepeat(t *testing.T) {
+	t.Parallel()
+	s, app, u := resendFixture(t, "kypost")
+	if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := unanswered(t, s)
+	if err := s.ResyncSystem("target", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE event_type='user.mfa_reset'`); n != 2 {
+		t.Fatalf("%d resets, want the unanswered one and its repeat", n)
+	}
+	number := evidenceNumber(t, s, app, u)
+	resets := 0
+	for range 5 {
+		allDue(t, s)
+		for _, ev := range deliverAll(t, s) {
+			if ev.EventType != "user.mfa_reset" {
+				continue
+			}
+			if resets++; ev.ID == first.ID || int64(ev.DeliveryRevision) <= number {
+				t.Errorf("sent %+v after number %d", ev, number)
+			}
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); n != 0 {
+		t.Errorf("%d events still wait", n)
+	}
+	if resets != 1 {
+		t.Errorf("%d resets sent, want 1", resets)
 	}
 }
 
