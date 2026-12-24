@@ -57,6 +57,29 @@ func TestStaffNameRoutes(t *testing.T) {
 			t.Errorf("%s %s: %d %s", g.method, g.path, code, body)
 		}
 	}
+	// A connected directory gets a refusal it can show, not a server error it would repeat.
+	source, err := db.Org(staffOrg).CreateSCIMConnector("upstream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := db.Org(staffOrg).IssueSCIMToken(source.ID, "write", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synced := &store.Group{Name: "Synced", SourceConnectorID: source.ID}
+	dora := &store.User{Username: "dora", Email: "dora@upstream.test", ExternalID: "d", SourceConnectorID: source.ID, SourceActive: true}
+	if err := db.CreateUpstreamUser(dora, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateUpstreamGroup(synced, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Org(staffOrg).SetAppRoleAssignment(apps[0].ID, role.ID, "groups", synced.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if res := scimCall(t, srv, token, "PUT", "/scim/v2/Groups/"+synced.ID, `{"displayName":"Synced","members":[{"value":"`+dora.ID+`"}]}`); res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "starts with adm_") {
+		t.Errorf("synced group: %d %s", res.Code, res.Body)
+	}
 	if code, body := call("PUT", user, `{"username":"adm_carol"}`); code != http.StatusOK {
 		t.Fatalf("rename: %d %s", code, body)
 	}

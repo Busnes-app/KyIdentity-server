@@ -323,6 +323,54 @@ func TestStaffRightsWithAnOlderName(t *testing.T) {
 	}
 }
 
+// A connected directory that puts an account into an administrators' group gives rights too:
+// the whole write is refused without a staff name.
+func TestStaffRightsThroughAConnectedDirectory(t *testing.T) {
+	t.Parallel()
+	f, _, _ := staffRightsFixture(t, "staff")
+	source, err := f.o.CreateSCIMConnector("upstream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := func(name string) *User {
+		u := &User{Username: name, Email: name + "@upstream.example", ExternalID: name, SourceConnectorID: source.ID, SourceActive: true}
+		if err := f.s.CreateUpstreamUser(u, nil); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	dora, admDora := account("dora"), account("adm_dora")
+	g := &Group{Name: "Upstream", SourceConnectorID: source.ID}
+	if err := f.s.CreateUpstreamGroup(g, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.o.SetAppRoleAssignment(f.app.ID, f.admin.ID, "groups", g.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceGroup(f.s, source.ID, g, []string{admDora.ID, dora.ID}, nil); !errors.Is(err, ErrStaffName) {
+		t.Fatalf("dora joins: %v", err)
+	}
+	if got, err := f.s.GetUpstreamGroup(source.ID, g.ID); err != nil || len(got.Members) != 0 {
+		t.Fatalf("a refused change left members: %+v %v", got, err)
+	}
+	if err := replaceGroup(f.s, source.ID, g, []string{admDora.ID}, nil); err != nil {
+		t.Fatalf("adm_dora joins: %v", err)
+	}
+	// The directory can't rename away from it either, but it can always switch the account off.
+	update := func(active bool) (*User, error) {
+		return f.s.UpdateUpstreamUser(source.ID, admDora.ID, nil, func(u *User) error {
+			u.Username, u.SourceActive = "dorothy", active
+			return nil
+		})
+	}
+	if _, err := update(true); !errors.Is(err, ErrStaffName) {
+		t.Fatalf("renamed away while holding rights: %v", err)
+	}
+	if got, err := update(false); err != nil || got.SourceActive || got.Username != "adm_dora" {
+		t.Fatalf("switched off with another name: %+v %v", got, err)
+	}
+}
+
 // A staff name somebody was renamed from stays theirs for a while: nobody else gets it, by
 // any capitals, and the answer is the one for a taken name.
 func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
