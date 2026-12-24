@@ -151,6 +151,10 @@ targets don't get it.
 - The update normally arrives before the logout with the same `ky_reason`, which waits for it up
   to 10 seconds ([Back-channel logout](INTEGRATIONS.md)).
 - `user.deleted` and `user.erased` carry no `ky_reason`: they always end access.
+- After `user.deleted` or `user.erased` the username is free: it can come back under a new
+  `id`, for example when the same person is invited again. Match accounts by `id`, never by
+  username, and release the username at such a removal. Keep it on every other
+  `active: false`: that account still holds it.
 - A suspended organisation, or one whose deletion is scheduled, sends no update per person.
   Read its status from `GET /api/suite/orgs`.
 - An update without `ky_reason`, or with a value the app doesn't know, means what it always did.
