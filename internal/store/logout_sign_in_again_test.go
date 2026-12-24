@@ -335,13 +335,21 @@ func TestRightsChangedTwiceTellTheAppOnce(t *testing.T) {
 // The app may have kept a login longer than the browser session lasted.
 func TestChangedRightsReachAKeptLoginWithoutItsBrowser(t *testing.T) {
 	t.Parallel()
-	f := newRightsFixture(t)
-	f.offForEveryone()
-	f.deliverUpdates()
-	f.deliver()
-	purgeBrowserSessions(t, f.s, f.session)
-	f.ok(f.setRole(f.s, "user"))
-	f.want("app", "queued:"+LogoutSignInAgain)
+	for _, tc := range rightsChanges {
+		if tc.name == "tighter session limits" { // they end browser sessions, and this one is gone
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRightsFixture(t)
+			f.offForEveryone()
+			f.deliverUpdates()
+			f.deliver()
+			purgeBrowserSessions(t, f.s, f.session)
+			tc.end(f)
+			f.want("app", "queued:"+LogoutSignInAgain)
+		})
+	}
 }
 
 // A changed role in an app asks its holders to sign in again. Nobody else is signed out, not
