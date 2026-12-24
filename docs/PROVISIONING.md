@@ -44,7 +44,7 @@ whose answer was lost is resent rather than blocked. A removal queued behind ano
 write that is blocked waits with it, even past its recovery time: that write may still
 land and restore access, so it needs the operator recovery below. The alert stays open
 meanwhile. A removal goes ahead of an undelivered MFA reset for that connector, and the
-reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back.
+reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back. **Retry** and **Resync directory** then send it as a new event with a new version and the person's data of that moment, since later updates have passed it; a refused deletion or erasure goes out as a new event too. One that only waits for its next try keeps its event ID and version, unless a higher version was given out for the person meanwhile.
 
 #### Sent again without an answer
 
@@ -53,7 +53,9 @@ the person, also after a removal or an erasure. An unanswered update changes not
 arrives twice or late, so KyIdentity sends it again by itself: same event ID, version and content,
 after the attempt's 60 seconds and with the usual pauses and attempt budget. If something newer for
 the person waits by then, that goes out in its place; an MFA reset follows a waiting removal as a
-new event. These connectors are treated so:
+new event. A role that has expired can still go out with such a repeat until the next expiry pass,
+at most a minute, like every expiry. A disabled connector, or one held after a restore, keeps its
+attempts until it is delivered to again. These connectors are treated so:
 
 - type `kypost` or `kynotes`
 - type `suite_webhook`, linked to the app `kydrive`, `kypost`, `kymessage`, `kymessages` or

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -353,12 +354,13 @@ func TestHoldsFromBeforeAreReleasedWithAnAuditRow(t *testing.T) {
 		held := unanswered(t, s)
 		attemptsOver(t, s)
 		claimNone(t, s)
-		var details string
-		if err := s.db.QueryRow(`SELECT details_json FROM audit_events WHERE action='system.sync_holds_released'`).Scan(&details); err != nil {
-			t.Fatal(err)
+		rows, _, err := s.DefaultOrg().SearchAuditEvents(AuditFilter{Action: "system.sync_holds_released", Limit: 10})
+		if err != nil || len(rows) != 1 || rows[0].ActorID != "system" || rows[0].ActorUsername != "system" {
+			t.Fatalf("audit %+v %v", rows, err)
 		}
-		if want := `{"attemptTokens":{"target":["` + ev.ClaimToken + `"]}}`; details != want {
-			t.Fatalf("audit %s, want %s", details, want)
+		want := `{"releasedAttempts":{"target":["` + ev.ClaimToken + `"]}}`
+		if got := rows[0].DetailsJSON; got != want || RedactAuditDetails(got) != want {
+			t.Fatalf("audit %s, exported as %s, want %s", got, RedactAuditDetails(got), want)
 		}
 		if left, err := s.ListSyncDeliveryAttempts("directory"); err != nil || len(left) != 1 || left[0].Token != held.ClaimToken {
 			t.Fatalf("the other connector's hold: %+v %v", left, err)
@@ -418,6 +420,329 @@ func TestRefusedResetDoesNotHoldLaterUpdates(t *testing.T) {
 	}
 }
 
+// modelReceiver is what an app knows of one person after the updates it got.
+type modelReceiver struct {
+	byVersion            bool // applies only what is newer than the last it applied
+	version              int
+	active, role, erased bool
+	name                 string
+	resets               int
+}
+
+func (r *modelReceiver) apply(t *testing.T, events ...AccountSyncEvent) {
+	t.Helper()
+	for _, ev := range events {
+		if r.byVersion && ev.DeliveryRevision <= r.version {
+			continue
+		}
+		var body struct {
+			Active      bool              `json:"active"`
+			DisplayName string            `json:"displayName"`
+			Roles       []json.RawMessage `json:"roles"`
+		}
+		if err := json.Unmarshal([]byte(ev.PayloadJSON), &body); err != nil {
+			t.Fatal(err)
+		}
+		r.version, r.active, r.role, r.name = ev.DeliveryRevision, body.Active, len(body.Roles) > 0, body.DisplayName
+		if ev.EventType == "user.mfa_reset" {
+			r.resets++
+		}
+		r.erased = r.erased || ev.EventType == "user.deleted"
+	}
+}
+
+// refuseOne answers the one event that is due with a refusal for good.
+func refuseOne(t *testing.T, s *Store, eventType string) AccountSyncEvent {
+	t.Helper()
+	ev := claimOne(t, s)
+	if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok || ev.EventType != eventType {
+		t.Fatal(ev.EventType, ok, err)
+	}
+	if err := s.FinishSyncDeliveryAnswer(ev, "pending", "HTTP 400", 1, nil, DeliveryAnswer{HTTPStatus: 400}); err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+// A refused reset no longer holds back what comes after it. Sent again later, by Retry or a
+// resync, it still takes effect, and it says nothing that has stopped being true since.
+func TestRefusedResetSentAgainLaterSaysWhatIsTrueNow(t *testing.T) {
+	t.Parallel()
+	for _, byVersion := range []bool{true, false} {
+		for name, tc := range map[string]struct {
+			change       func(t *testing.T, s *Store, app, role string, u *User)
+			active, role bool
+			name         string
+		}{
+			"disabled": {func(t *testing.T, s *Store, _, _ string, u *User) { userStatus(t, s, u, "disabled") }, false, false, ""},
+			"access removed": {func(t *testing.T, s *Store, app, _ string, u *User) {
+				if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
+					t.Fatal(err)
+				}
+			}, false, false, ""},
+			"role taken away": {func(t *testing.T, s *Store, app, role string, u *User) {
+				if err := s.DefaultOrg().SetAppRoleAssignment(app, role, "users", u.ID, false, nil); err != nil {
+					t.Fatal(err)
+				}
+			}, true, false, ""},
+			"renamed": {func(t *testing.T, s *Store, _, _ string, u *User) { rename(t, s, u, "New Name") }, true, true, "New Name"},
+			"disabled and enabled": {func(t *testing.T, s *Store, _, _ string, u *User) {
+				userStatus(t, s, u, "disabled")
+				deliverAll(t, s)
+				userStatus(t, s, u, "active")
+			}, true, true, ""},
+		} {
+			for again, send := range map[string]func(s *Store, u *User) error{
+				"retry":  func(s *Store, u *User) error { return s.RetryProvisioning("target", u.ID, nil) },
+				"resync": func(s *Store, _ *User) error { return s.ResyncSystem("target", nil) },
+			} {
+				t.Run(fmt.Sprintf("%s, %s, by version %v", name, again, byVersion), func(t *testing.T) {
+					t.Parallel()
+					kind := "suite_webhook"
+					if byVersion {
+						kind = "kynotes"
+					}
+					s, app, u := resendFixture(t, kind)
+					role, err := s.CreateAppRole(app, "app.editor", "", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := s.DefaultOrg().SetAppRoleAssignment(app, role.ID, "users", u.ID, true, nil); err != nil {
+						t.Fatal(err)
+					}
+					r := modelReceiver{byVersion: byVersion}
+					r.apply(t, deliverAll(t, s)...)
+					if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+						t.Fatal(err)
+					}
+					first := refuseOne(t, s, "user.mfa_reset")
+					tc.change(t, s, app, role.ID, u)
+					for range 3 {
+						r.apply(t, deliverAll(t, s)...)
+					}
+					if err := send(s, u); err != nil {
+						t.Fatal(err)
+					}
+					for range 3 {
+						events := deliverAll(t, s)
+						for _, ev := range events {
+							if ev.ID == first.ID || !tc.active && !strings.Contains(ev.PayloadJSON, `"active":false`) ||
+								tc.active && ev.EventType == "user.mfa_reset" && !strings.Contains(ev.PayloadJSON, `"active":true`) {
+								t.Fatalf("sent %+v", ev)
+							}
+						}
+						r.apply(t, events...)
+					}
+					if r.resets != 1 || r.active != tc.active || tc.active && r.role != tc.role || tc.name != "" && r.name != tc.name {
+						t.Fatalf("the app ends with %+v", r)
+					}
+					if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); n != 0 {
+						t.Fatalf("%d left", n)
+					}
+				})
+			}
+		}
+	}
+}
+
+// After a restore nothing need follow such a reset, so it speaks for itself: somebody enabled
+// again before the backup stays enabled.
+func TestRefusedResetAfterARestoreSaysWhatIsTrueNow(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"active", "disabled"} {
+		s, _, u := resendFixture(t, "kynotes")
+		if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		refuseOne(t, s, "user.mfa_reset")
+		for _, next := range []string{"disabled", "active", status} {
+			userStatus(t, s, u, next)
+			deliverAll(t, s)
+		}
+		rename(t, s, u, "New Name")
+		deliverAll(t, s)
+		if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ResumeProvisioning("target", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReconcileProvisioning(); err != nil {
+			t.Fatal(err)
+		}
+		allDue(t, s)
+		got := deliverAll(t, s)
+		if len(got) != 1 || got[0].EventType != "user.mfa_reset" || got[0].Attempts != 0 ||
+			strings.Contains(got[0].PayloadJSON, `"active":true`) != (status == "active") || !strings.Contains(got[0].PayloadJSON, "New Name") {
+			t.Fatalf("%s: sent %+v", status, got)
+		}
+	}
+}
+
+// A deletion and a reset keep their event and version while nothing newer has one, and become new
+// events once a number was given out after theirs: the evidence of a recovery reserves one.
+func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"user.deleted", "user.mfa_reset"} {
+		for _, refused := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, refused %v", eventType, refused), func(t *testing.T) {
+				t.Parallel()
+				s, app, u := resendFixture(t, "kypost")
+				if eventType == "user.deleted" {
+					if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+				later := func(ev AccountSyncEvent) {
+					t.Helper()
+					if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
+						t.Fatal(ok, err)
+					}
+					next := time.Now().UTC().Add(-time.Second)
+					if err := s.FinishSyncDeliveryAnswer(ev, "pending", "HTTP 503", ev.Attempts+1, &next, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var first AccountSyncEvent
+				if refused {
+					first = refuseOne(t, s, eventType)
+				} else {
+					first = claimOne(t, s)
+					later(first)
+					again := claimOne(t, s)
+					if again.ID != first.ID || again.DeliveryRevision != first.DeliveryRevision || again.EventType != eventType {
+						t.Fatalf("sent again as %+v, first %+v", again, first)
+					}
+					later(again)
+				}
+				var number int64
+				if err := s.inTx(func(tx *sql.Tx) error {
+					people, err := recoveryPeopleTx(tx, &PairedSystem{ID: "target"}, app, false, []string{u.ID}, time.Now().UTC())
+					if err == nil {
+						number = *people[0].Revision
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if refused {
+					if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got := claimOne(t, s)
+				if got.EventType != eventType || got.ID == first.ID || int64(got.DeliveryRevision) <= number {
+					t.Fatalf("sent %+v after number %d", got, number)
+				}
+			})
+		}
+	}
+}
+
+// Resumed by an operator, a reset stays the same event for an app that applies by version: it
+// refuses a known ID with another version. Any other app gets a new version, as before.
+func TestResumedResetKeepsItsVersionWhereItCounts(t *testing.T) {
+	t.Parallel()
+	for kind, same := range map[string]bool{"kynotes": true, "suite_webhook": false} {
+		s, _, u := resendFixture(t, kind)
+		if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		first := unanswered(t, s)
+		attemptsOver(t, s)
+		if err := s.ResumeSyncDelivery("target", first.ClaimToken, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if again := claimOne(t, s); again.ID != first.ID || (again.DeliveryRevision == first.DeliveryRevision) != same {
+			t.Fatalf("%s: resumed as %+v, first %+v", kind, again, first)
+		}
+	}
+}
+
+// A resend carries today's roles, except where the app would refuse a known version with other
+// content.
+func TestResendRefreshesRolesWhereVersionsDoNotCount(t *testing.T) {
+	t.Parallel()
+	for kind, refreshed := range map[string]bool{"suite_webhook": true, "kynotes": false} {
+		s, app, u := resendFixture(t, kind)
+		role, err := s.CreateAppRole(app, "app.editor", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DefaultOrg().SetAppRoleAssignment(app, role.ID, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		ev := claimOne(t, s)
+		if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok || !strings.Contains(ev.PayloadJSON, "app.editor") {
+			t.Fatal(ev.PayloadJSON, ok, err)
+		}
+		next := time.Now().UTC().Add(-time.Second)
+		if err := s.FinishSyncDeliveryAnswer(ev, "pending", "HTTP 503", 1, &next, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `DELETE FROM app_role_user_assignments`) // as an expiry does before its pass has run
+		if again := claimOne(t, s); again.ID != ev.ID || strings.Contains(again.PayloadJSON, "app.editor") == refreshed {
+			t.Fatalf("%s: sent again as %+v", kind, again)
+		}
+	}
+}
+
+// A connector that gets nothing now keeps its attempts until it is delivered to again, and so
+// does an update of a group.
+func TestPausedConnectorKeepsItsAttempts(t *testing.T) {
+	t.Parallel()
+	for name, column := range map[string][3]string{
+		"disabled": {"status", "'disabled'", "'active'"},
+		"held":     {"provisioning_hold", "TRUE", "FALSE"},
+	} {
+		s, _, u := resendFixture(t, "kynotes")
+		rename(t, s, u, "New Name")
+		ev := unanswered(t, s)
+		mustExec(t, s, `UPDATE paired_systems SET `+column[0]+`=`+column[1])
+		attemptsOver(t, s)
+		left := func() int {
+			return count(t, s, `SELECT COUNT(*) FROM sync_delivery_attempts a WHERE a.token=?`, ev.ClaimToken)
+		}
+		due := func() int {
+			return count(t, s, `SELECT COUNT(*) FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL(), time.Now().UTC())
+		}
+		claimNone(t, s)
+		if left() != 1 || due() != 0 {
+			t.Fatalf("%s: %d attempts left, %d to release", name, left(), due())
+		}
+		mustExec(t, s, `UPDATE paired_systems SET `+column[0]+`=`+column[2])
+		mustExec(t, s, `UPDATE sync_delivery_attempts SET event_type='group.updated'`)
+		if claimNone(t, s); left() != 1 || due() != 0 {
+			t.Fatalf("%s: a group's attempt is released", name)
+		}
+		mustExec(t, s, `UPDATE sync_delivery_attempts SET event_type=?`, ev.EventType)
+		if n := due(); n != 1 {
+			t.Fatalf("%s: %d to release", name, n)
+		}
+		if claimNone(t, s); left() != 0 {
+			t.Fatalf("%s: the attempt stays", name)
+		}
+	}
+}
+
+// An unanswered update gives way only to something newer that will be sent.
+func TestUnansweredUpdateStaysWhenTheNewerOneFailed(t *testing.T) {
+	t.Parallel()
+	s, _, u := resendFixture(t, "kynotes")
+	rename(t, s, u, "New Name")
+	ev := unanswered(t, s)
+	rename(t, s, u, "Newest")
+	mustExec(t, s, `UPDATE account_sync_events SET status='failed',refused_at=? WHERE status='pending' AND id<>?`, time.Now().UTC(), ev.ID)
+	attemptsOver(t, s)
+	claimNone(t, s)
+	allDue(t, s)
+	if again := claimOne(t, s); again.ID != ev.ID {
+		t.Fatalf("sent %+v", again)
+	}
+}
+
 // The alert of a connector that holds updates says how many, and follows the number without
 // another mail.
 func TestOutageAlertCountsHeldUpdates(t *testing.T) {
@@ -445,6 +770,9 @@ func TestOutageAlertCountsHeldUpdates(t *testing.T) {
 		if want := fmt.Sprintf("resumes them: %d accounts", i+1); !strings.Contains(alerts[0].Summary, want) {
 			t.Fatalf("alert %q, want %q", alerts[0].Summary, want)
 		}
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM alert_deliveries`); n != 1 {
+		t.Fatalf("%d mails about one alert", n)
 	}
 	mustExec(t, s, `UPDATE paired_systems SET system_type='kynotes'`)
 	if err := s.EvaluateAlerts(time.Now().UTC()); err != nil {

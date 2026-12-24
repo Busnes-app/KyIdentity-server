@@ -108,16 +108,17 @@ Access was removed here but the far end still has the account.
    not silently:** each pass writes one `system.sync_holds_released` audit row with the released
    attempts per connector, and the log line `unanswered_updates_released` with their number. The
    held update is then sent again, or what is newer for that person instead. To look at the holds
-   first, open Deliveries before the upgrade. A connector you want to keep still during the
-   upgrade has to be disabled before it.
+   first, open Deliveries before the upgrade, and settle there what must not be sent again by
+   itself. No switch keeps a single connector still during the upgrade.
    When a stopped worker or outage left many expired attempts on one connector,
    `POST /api/admin/systems/{id}/deliveries/resume` with `{"confirmedQuiescent": true}`
    releases all of them under one step-up and one `admin.sync_deliveries_resumed` audit
    listing the released tokens. It refuses `allowCreateRetry` and never clears an
    uncertain-create guard; resume those one attempt at a time after a read-back.
-5. If the connector is broken rather than slow, disable it. Delivery stops, the
-   directory keeps recording what should happen, and a repair reconciliation catches up
-   when it is fixed.
+5. If the connector is broken rather than slow, repair the far end. No switch pauses a single
+   connector, and none is needed: tries get rarer, the directory keeps recording what should
+   happen, and a repair reconciliation or **Resync directory** catches up. **Disconnect** is only
+   for an app that is gone: it also drops what was not delivered yet.
 
 Removing the user here is not enough on its own: the far end is only converged by a
 delivery or a reconciliation.
