@@ -61,8 +61,13 @@ func TestPostgresSessionSettings(t *testing.T) {
 			if name == "reader" {
 				want["default_transaction_read_only"] = "on"
 			}
-			last := 0
-			for i := range 3 { // behind a pooler each gets the session of the one before, reset
+			// Behind a pooler (scripts/test-pgbouncer.sh) one of them must have a session used
+			// before. The pooler gives it back once it has reset it, so that may take a few.
+			seen, reused := map[int]bool{}, os.Getenv("KYIDENTITY_TEST_POOLED") == ""
+			for i := 0; i < 3 || !reused; i++ {
+				if i == 200 {
+					t.Fatal("the pooler gave no session a second time")
+				}
 				db := sessionPool(t, u, open)
 				var pid int
 				if err := db.QueryRow(`SELECT pg_backend_pid()`).Scan(&pid); err != nil {
@@ -80,10 +85,9 @@ func TestPostgresSessionSettings(t *testing.T) {
 					t.Errorf("%d other startup parameters, %v", others, err)
 				}
 				db.Close()
-				if os.Getenv("KYIDENTITY_TEST_POOLED") != "" && i > 0 && pid != last { // scripts/test-pgbouncer.sh
-					t.Errorf("the pooler gave connection %d another session", i)
-				}
-				last = pid
+				reused = reused || seen[pid]
+				seen[pid] = true
+				time.Sleep(20 * time.Millisecond)
 			}
 		})
 	}
