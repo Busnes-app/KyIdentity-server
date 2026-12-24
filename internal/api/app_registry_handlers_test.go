@@ -67,6 +67,21 @@ func TestAppRegistryAdminAPI(t *testing.T) {
 	if r := adminRequestWithStepUp(t, srv, "POST", linkPath, cookie, string(payload), wrong); r.Code != 403 {
 		t.Fatal("cross-operation grant allowed")
 	}
+	// A refusal names its reason, and a stale selection has none to name.
+	if err := db.SetAppPolicy(source.ID, "all_active_users", true, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := adminRequest(t, srv, "POST", linkPath, cookie, string(payload)); r.Code != 409 || !strings.Contains(r.Body.String(), `"link_conflict"`) || !strings.Contains(r.Body.String(), "the selection is stale") {
+		t.Fatalf("stale selection: %d %s", r.Code, r.Body)
+	}
+	payload, _ = json.Marshal(map[string]any{"sourceId": source.ID, "targetRevision": 1, "sourceRevision": 2})
+	if r := adminRequest(t, srv, "POST", linkPath, cookie, string(payload)); r.Code != 409 || !strings.Contains(r.Body.String(), "Nothing was changed: one app is open to all active users, the other to assigned people only.") {
+		t.Fatalf("other access mode: %d %s", r.Code, r.Body)
+	}
+	if err := db.SetAppPolicy(source.ID, "assigned_only", true, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ = json.Marshal(map[string]any{"sourceId": source.ID, "targetRevision": 1, "sourceRevision": 3})
 	if r := adminRequest(t, srv, "POST", linkPath, cookie, string(payload)); r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}

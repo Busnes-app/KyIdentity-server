@@ -371,18 +371,30 @@ func (o *OrgStore) ListAppAccessGroups(id, query string, limit, offset int) ([]A
 	return result, total, tx.Commit()
 }
 
+// ensureAppLinkPoliciesTx refuses a link that would change who may use either app, or how.
+// A record that holds only a provisioning system may join a client's: nobody signs in through
+// it, so the client keeps its assignments and its own sign-in settings, which such a record
+// can't be given. The system then follows the client's assignments.
 func ensureAppLinkPoliciesTx(tx *sql.Tx, target, source AppRecord) error {
-	if target.AccessMode != source.AccessMode || target.Enabled != source.Enabled || target.Authentication != source.Authentication {
+	joinsClient := target.ClientID != "" && source.SystemID != "" && source.ClientID == "" && source.LauncherID == ""
+	if target.AccessMode != source.AccessMode {
+		return fmt.Errorf("%w: one app is open to all active users, the other to assigned people only", ErrAppLinkConflict)
+	}
+	if target.Enabled != source.Enabled || target.Authentication != source.Authentication && !joinsClient {
 		return fmt.Errorf("%w: access settings differ", ErrAppLinkConflict)
 	}
+	granted := target.ID
+	if joinsClient {
+		granted = source.ID
+	}
 	var count int
-	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM app_user_assignments WHERE app_id IN (?,?))+(SELECT COUNT(*) FROM app_group_assignments WHERE app_id IN (?,?))`, target.ID, source.ID, target.ID, source.ID).Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM app_user_assignments WHERE app_id IN (?,?))+(SELECT COUNT(*) FROM app_group_assignments WHERE app_id IN (?,?))`, granted, source.ID, granted, source.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
 		return fmt.Errorf("%w: remove assignments before linking", ErrAppLinkConflict)
 	}
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id IN (?,?)`, target.ID, source.ID).Scan(&count); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM app_roles WHERE app_id IN (?,?)`, granted, source.ID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {

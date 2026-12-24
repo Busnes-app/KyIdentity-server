@@ -13,6 +13,28 @@ connection again. Each app has at most one connection of each type; overlapping 
 stale selections are rejected. Linking/unlinking commits with its audit record. Linking requires matching access and authentication settings
 and no assignments on either app; unlinking copies both policies and assignments.
 
+A provisioning system can also be linked to an app whose people are already assigned. Choose
+the app with the OAuth client as the one to keep. Its assignments, their end dates, its
+roles and its authentication settings stay as they are, and nobody is signed out. The system's
+own record must hold nothing else, have no assignments or roles, and match the app's access
+mode, enabled state and claim settings; its authentication settings don't count, because nobody signs in through
+it. The link queues one account creation at the system for everybody who has access to the
+app, with the person's roles in it. From then on the system hears of every change. It doesn't
+hear of anybody who lost access before the link.
+
+If an organisation is suspended or scheduled for deletion at that moment, its people are
+announced like everybody else: a suspension reaches the apps through the organisation list,
+not through accounts. If the app is turned off for an organisation, its people are announced
+when it is turned on again; unlike a system that was linked all along, this one doesn't hear
+of somebody who is disabled before that.
+
+Before you link an app that people already use, give its administrators their role in
+KyIdentity: the system is told everybody's roles in the app, also that somebody has none.
+
+Link a new system before anybody gets the app. The link queues all accounts at once and holds
+the database's write lock meanwhile, on PostgreSQL about 2 ms per person: about 1,900 people
+reach 4 seconds, in which every other change waits. Link a larger app in a quiet moment.
+
 Existing connections initially receive separate stable app IDs, even when their names or
 URLs match. Linking retains the selected app ID and all original connection IDs, client
 secrets, callback URLs, launcher cards and sync settings. New connections automatically
