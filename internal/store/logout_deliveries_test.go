@@ -127,7 +127,7 @@ func TestRevokingOneClientQueuesLogoutOnlyForThatClient(t *testing.T) {
 	}
 }
 
-func TestLogoutDeliveryClaimRetryAndTerminalFailure(t *testing.T) {
+func TestLogoutDeliveryClaimAndRetry(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -171,23 +171,20 @@ func TestLogoutDeliveryClaimRetryAndTerminalFailure(t *testing.T) {
 		t.Fatalf("a delivery waiting for its backoff was claimed: %+v %v", d, err)
 	}
 
-	// Exhaust the attempts: the job ends failed and is never claimed again.
-	if _, err := s.db.Exec(`UPDATE logout_deliveries SET next_attempt_at=?, attempts=4`, now.Add(-time.Second)); err != nil {
+	// No number of attempts ends it.
+	if _, err := s.db.Exec(`UPDATE logout_deliveries SET next_attempt_at=?, attempts=400`, now.Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	d, err = s.Platform().ClaimLogoutDelivery(time.Minute)
-	if err != nil || d == nil || d.Attempts != 5 {
-		t.Fatalf("fifth claim: %+v %v", d, err)
+	if err != nil || d == nil || d.Attempts != 401 {
+		t.Fatalf("claim after many: %+v %v", d, err)
 	}
 	if err := s.Platform().FinishLogoutDelivery(d, errors.New("still down")); err != nil {
 		t.Fatal(err)
 	}
 	rows, _ = s.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
-	if rows[0].Status != "failed" {
-		t.Fatalf("status = %q, want failed", rows[0].Status)
-	}
-	if d, _ := s.Platform().ClaimLogoutDelivery(time.Minute); d != nil {
-		t.Fatal("a failed delivery was claimed")
+	if rows[0].Status != "queued" || !rows[0].NextAttemptAt.After(now) {
+		t.Fatalf("after many failures: %+v", rows[0])
 	}
 }
 
@@ -225,7 +222,7 @@ func TestLogoutDeliverySuccessAndExpiredLeaseReclaim(t *testing.T) {
 	}
 }
 
-func TestExpiredFinalLogoutLeaseFailsWithoutAnotherDueDelivery(t *testing.T) {
+func TestRepeatedlyInterruptedLogoutWaitsWithoutAnotherDueDelivery(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -239,18 +236,18 @@ func TestExpiredFinalLogoutLeaseFailsWithoutAnotherDueDelivery(t *testing.T) {
 	if err := s.DefaultOrg().RevokeSession(u.ID, sess, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE logout_deliveries SET attempts=?, lease_until=?, claim_token='lapsed'`, logoutDeliveryAttempts, now.Add(-time.Minute)); err != nil {
+	if _, err := s.db.Exec(`UPDATE logout_deliveries SET attempts=?, lease_until=?, claim_token='lapsed'`, logoutLeaseRetries, now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if d, err := s.Platform().ClaimLogoutDelivery(time.Minute); err != nil || d != nil {
-		t.Fatalf("exhausted delivery was claimable: %+v, %v", d, err)
+		t.Fatalf("interrupted delivery was claimable at once: %+v, %v", d, err)
 	}
 	rows, err := s.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
-	if err != nil || len(rows) != 1 || rows[0].Status != "failed" || rows[0].ClaimToken != "" {
-		t.Fatalf("expired final attempt was not marked failed: %+v, %v", rows, err)
+	if err != nil || len(rows) != 1 || rows[0].Status != "queued" || rows[0].LastError == "" || rows[0].ClaimToken != "" || !near(time.Until(rows[0].NextAttemptAt), logoutRetryMax) {
+		t.Fatalf("interrupted attempt was not settled: %+v, %v", rows, err)
 	}
 	if err := s.Platform().FinishLogoutDelivery(&LogoutDelivery{ID: rows[0].ID, ClaimToken: "lapsed"}, nil); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("lapsed worker could finish the failed delivery: %v", err)
+		t.Fatalf("lapsed worker could finish the settled delivery: %v", err)
 	}
 }
 

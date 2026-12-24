@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"time"
 )
 
@@ -78,8 +79,40 @@ type Offboarding struct {
 	Deleted      bool                `json:"deleted"`
 	Targets      []OffboardingTarget `json:"targets"`
 	Logouts      []LogoutDelivery    `json:"logouts"`
+	GivenUp      []LogoutGivenUp     `json:"logoutsGivenUp"` // never taken by the app, and too old to be tried on
 	Acknowledged bool                `json:"acknowledged"`
 	Verified     bool                `json:"verified"`
+}
+
+// LogoutGivenUp is what GiveUpOldLogouts left of an app's deliveries for one person.
+type LogoutGivenUp struct {
+	App   string    `json:"app"`
+	Count int       `json:"count"`
+	At    time.Time `json:"at"`
+}
+
+// logoutsGivenUp reads them from the person's audit rows.
+func (o *OrgStore) logoutsGivenUp(userID string) ([]LogoutGivenUp, error) {
+	rows, err := o.s.db.Query(`SELECT details_json,created_at FROM audit_events WHERE org_id=? AND target_id=? AND action=? ORDER BY created_at DESC,id DESC LIMIT 50`, o.org, userID, logoutGivenUpAction)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LogoutGivenUp{}
+	for rows.Next() {
+		var details string
+		var d logoutGivenUpDetails
+		var g LogoutGivenUp
+		if err := rows.Scan(&details, &g.At); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(details), &d); err != nil {
+			return nil, err
+		}
+		g.App, g.Count = d.App, d.Count
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 // UserOffboarding reads the completion view. It works after the directory row is gone
@@ -159,9 +192,12 @@ func (o *OrgStore) UserOffboarding(userID string) (*Offboarding, error) {
 	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE org_id=? AND user_id=? AND status<>'delivered')`, o.org, userID).Scan(&outstanding); err != nil {
 		return nil, err
 	}
-	off.Acknowledged = off.Acknowledged && !outstanding
+	if off.GivenUp, err = o.logoutsGivenUp(userID); err != nil {
+		return nil, err
+	}
+	off.Acknowledged = off.Acknowledged && !outstanding && len(off.GivenUp) == 0
 	off.Verified = off.Verified && off.Acknowledged && !off.Active
-	if off.Deleted && len(off.Targets) == 0 && len(off.Logouts) == 0 {
+	if off.Deleted && len(off.Targets) == 0 && len(off.Logouts) == 0 && len(off.GivenUp) == 0 {
 		return nil, sql.ErrNoRows
 	}
 	return off, nil

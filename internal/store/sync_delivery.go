@@ -215,6 +215,12 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	if err = settleRepeatsTx(tx, ev.ID, status); err != nil {
 		return err
 	}
+	if status == "pending" && ev.EventType == "user.mfa_reset" {
+		// A removal queued during the attempt is due now, not when the reset is.
+		if _, err = letRemovalGoFirstTx(tx, ev, now); err != nil {
+			return err
+		}
+	}
 	if status == "delivered" {
 		if err = provisionedTx(tx, ev, now); err != nil {
 			return err
@@ -424,22 +430,27 @@ func (s *Store) ResumeSyncDeliveries(systemID string, audit *AuditEvent) (int, e
 	return len(tokens), tx.Commit()
 }
 
+// receivingSQL is true of an attempt a whose connector is sent something now: one that is disabled, or
+// held after a restore, keeps its attempts.
+const receivingSQL = `NOT EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=a.system_id AND (p.status='disabled' OR p.provisioning_hold))`
+
+// expiredAttemptsSQL selects the events whose attempt is past its recovery time. Argument: now.
+const expiredAttemptsSQL = `SELECT a.event_id FROM sync_delivery_attempts a WHERE a.recover_after<=? AND ` + receivingSQL
+
 // releaseFencesForRemovalsTx releases a removal's own fence past its recovery time, so
 // a removal never waits on an operator for itself. A fence on any other write stays:
 // an expired deadline does not prove that write cannot still land after the removal.
 // releaseFencesByVersionTx releases it where that does no harm.
 func (s *Store) releaseFencesForRemovalsTx(tx *sql.Tx, now time.Time) error {
-	expired := `SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?`
-	released, err := scanStrings(tx.Query(`UPDATE account_sync_events SET status='pending',next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=?
- WHERE id IN (`+expired+`) AND `+s.removalSQL()+` RETURNING id`, now, now))
+	released, err := scanStrings(tx.Query(`DELETE FROM sync_delivery_attempts WHERE event_id IN (`+expiredAttemptsSQL+`)
+ AND event_id IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`) RETURNING event_id`, now))
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM sync_delivery_attempts WHERE recover_after<=?
- AND event_id IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`)`, now); err != nil {
-		return err
-	}
 	for _, id := range released {
+		if _, err := tx.Exec(`UPDATE account_sync_events SET status='pending',next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=? WHERE id=?`, now, id); err != nil {
+			return err
+		}
 		if err := forgetProfileTx(tx, id, false); err != nil {
 			return err
 		}
@@ -542,12 +553,10 @@ func RetryDelay(attempts int) time.Duration {
 // "token", and these are opaque IDs.
 const releasedAttempts = "releasedAttempts"
 
-// releasableByVersionSQL matches the attempts a that releaseFencesByVersionTx releases. A
-// connector that gets nothing now, being disabled or held after a restore, keeps its own.
+// releasableByVersionSQL matches the attempts a that releaseFencesByVersionTx releases.
 // Argument: now.
 func releasableByVersionSQL() string {
-	return `a.recover_after<=? AND a.event_type LIKE 'user.%' AND ` + appliesByVersionSQL("a.system_id") + `
- AND NOT EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=a.system_id AND (p.status='disabled' OR p.provisioning_hold))`
+	return `a.recover_after<=? AND a.event_type LIKE 'user.%' AND ` + appliesByVersionSQL("a.system_id") + ` AND ` + receivingSQL
 }
 
 // maxVersionReleases bounds the fences one claim releases; the next one takes the rest.
@@ -638,6 +647,16 @@ func newestState(events []AccountSyncEvent) *AccountSyncEvent {
 		}
 	}
 	return nil
+}
+
+// letRemovalGoFirstTx is followRemovalTx with what waits behind the reset now.
+func letRemovalGoFirstTx(tx *sql.Tx, reset AccountSyncEvent, now time.Time) (bool, error) {
+	waiting, err := queuedForTx(tx, reset.SystemID, reset.UserID)
+	if err != nil {
+		return false, err
+	}
+	at := slices.IndexFunc(waiting, func(ev AccountSyncEvent) bool { return ev.ID == reset.ID })
+	return followRemovalTx(tx, reset, waiting[at+1:], now)
 }
 
 // followRemovalTx puts an MFA reset that no attempt holds behind the removal that waits among newer,

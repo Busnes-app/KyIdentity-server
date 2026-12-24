@@ -899,6 +899,10 @@ export function parseOffboarding(value: unknown): Offboarding {
   return {
     userId: str(o, 'userId'), active: requiredBool(o, 'active'), deleted: requiredBool(o, 'deleted'), acknowledged: requiredBool(o, 'acknowledged'), verified: requiredBool(o, 'verified'),
     logouts: list(o.logouts, parseLogoutDelivery),
+    logoutsGivenUp: list(o.logoutsGivenUp, item => {
+      const g = obj(item, 'a sign-out that was given up');
+      return { app: str(g, 'app'), count: directoryCount(g, 'count'), at: str(g, 'at') };
+    }),
     targets: list(o.targets, item => {
       const t = obj(item, 'an offboarding target');
       return { systemId: str(t, 'systemId'), systemName: optStr(t, 'systemName') ?? str(t, 'systemId'), systemType: optStr(t, 'systemType') ?? '', systemStatus: optStr(t, 'systemStatus') ?? '',

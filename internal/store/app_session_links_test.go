@@ -435,7 +435,7 @@ func TestLogoutsWaitNinetyDays(t *testing.T) {
 	age := func(d time.Duration) int {
 		t.Helper()
 		mustExec(t, f.s, `UPDATE logout_deliveries SET created_at=?, updated_at=?`, time.Now().UTC().Add(-d), time.Now().UTC().Add(-d))
-		if err := f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(-7 * 24 * time.Hour)); err != nil {
+		if err := f.s.Platform().GiveUpOldLogouts(time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
 		return countDeliveries(t, f.s, `status='queued' AND attempts=0`)
@@ -449,9 +449,6 @@ func TestLogoutsWaitNinetyDays(t *testing.T) {
 			t.Fatalf("%s: %d left before the limit, want 1", off, n)
 		}
 		mustExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE, backchannel_logout_uri='https://post.example/bc' WHERE id='kypost'`)
-		if n := age(logoutWaitLimit + time.Hour); n != 1 {
-			t.Fatalf("%d left past the limit at an app that can be told, want 1", n)
-		}
 	}
 	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
 	if n := age(logoutWaitLimit + time.Hour); n != 0 {

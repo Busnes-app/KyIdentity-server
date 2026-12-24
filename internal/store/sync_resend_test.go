@@ -1072,6 +1072,97 @@ func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
 	}
 }
 
+// A reset is on its way when the person is disabled or deleted, and the app says "later". The reset
+// waits its half hour behind the removal, which is due at once.
+func TestRemovalDoesNotWaitForAResetPutOff(t *testing.T) {
+	t.Parallel()
+	removals := map[string]func(t *testing.T, s *Store, u *User){
+		"none":     func(*testing.T, *Store, *User) {},
+		"disabled": func(t *testing.T, s *Store, u *User) { userStatus(t, s, u, "disabled") },
+		"deleted": func(t *testing.T, s *Store, u *User) {
+			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, removal := range removals {
+		for _, kind := range []string{"kypost", "suite_webhook"} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				s, _, u := resendFixture(t, kind)
+				if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+				reset := claimOne(t, s)
+				if ok, err := s.BeginSyncDelivery(reset, time.Minute); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				removal(t, s, u)
+				next := time.Now().UTC().Add(30 * time.Minute)
+				if err := s.FinishSyncDeliveryAnswer(reset, "pending", "HTTP 503", 9, &next, DeliveryAnswer{HTTPStatus: 503}); err != nil {
+					t.Fatal(err)
+				}
+				if name == "none" {
+					claimNone(t, s)
+					return
+				}
+				first := claimOne(t, s)
+				if !first.Removal() || first.DeliveryRevision <= reset.DeliveryRevision {
+					t.Fatalf("sent %+v after version %d", first, reset.DeliveryRevision)
+				}
+				answerOne(t, s, first, 200)
+				if again := claimOne(t, s); again.EventType != "user.mfa_reset" || again.ID == reset.ID || again.DeliveryRevision <= first.DeliveryRevision {
+					t.Fatalf("sent %+v after version %d", again, first.DeliveryRevision)
+				}
+			})
+		}
+	}
+}
+
+// A connector that is disabled, or held after a restore, is sent nothing, so a removal without an
+// answer keeps its attempt until the connector is sent to again.
+func TestUnansweredRemovalWaitsWithItsConnector(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ stop, start string }{
+		"disabled": {`status='disabled'`, `status='active'`},
+		"held":     {`provisioning_hold=TRUE`, `provisioning_hold=FALSE`},
+	} {
+		for _, kind := range []string{"kypost", "scim"} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				s, _, u := resendFixture(t, kind)
+				userStatus(t, s, u, "disabled")
+				removal := unanswered(t, s)
+				attemptsOver(t, s)
+				mustExec(t, s, `UPDATE paired_systems SET `+tc.stop+` WHERE id='target'`)
+				claimNone(t, s)
+				if n := count(t, s, `SELECT COUNT(*) FROM sync_delivery_attempts`); n != 1 {
+					t.Fatalf("%d attempts left, want 1", n)
+				}
+				// The claim for another connector's work releases its own attempts only.
+				tx, err := s.db.Begin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if err := s.releaseFencesForRemovalsTx(tx, time.Now().UTC()); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				if n := count(t, s, `SELECT COUNT(*) FROM sync_delivery_attempts`); n != 1 {
+					t.Fatal("the attempt was released")
+				}
+				mustExec(t, s, `UPDATE paired_systems SET `+tc.start+` WHERE id='target'`)
+				if again := claimOne(t, s); again.ID != removal.ID {
+					t.Fatalf("sent %+v", again)
+				}
+			})
+		}
+	}
+}
+
 const resumed = -1 // no answer, and an operator resumes
 
 func namesUser(payload string, u *User) bool {
