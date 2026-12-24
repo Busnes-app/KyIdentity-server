@@ -269,7 +269,7 @@ any other and on a single-tenant install.
   ```
   `proof_name` and `proof` are included only on `verified` rows and omitted on `pending`,
   `lapsed`, `releasing` and `removed` rows. `revision` rises on every state change, not on a recheck that changes nothing, and is
-  never reused, even after an org is erased. `lapsed_at` and `release_at` (unix seconds)
+  never reused, even after an org is erased. A KyIdentity restore raises all of them. `lapsed_at` and `release_at` (unix seconds)
   are present once set, so a cache rebuilt from `since=0` can enforce the receiving window.
   `org_id=<id>` limits the list to one org. Read it from `since=0` when `/api/suite/orgs`
   first shows an org enabled for KyPost: bindings made before then carry revisions your
@@ -766,7 +766,9 @@ person of an organisation deleted after its account holder asked. Same authentic
 limit and `no-store`. `404 {"error":"not_found"}` in a single-tenant install.
 
 - Listed: erased subjects of the organisations `/api/suite/orgs` tells the caller about.
-  A subject is never reused, and the list never shrinks.
+  A subject is never reused, and the list never shrinks. After a KyIdentity restore the whole
+  list comes again with higher revisions; an entry's revision doesn't identify it.
+- `revision` is a 64-bit number. After a restore it is at least the time in Unix milliseconds.
 - `since=<revision>` lists what was erased after it, in `revision` order. `limit` 1 to 500,
   default 100. A full page carries `next`, the last revision, to pass back as `since`.
 
@@ -818,8 +820,10 @@ access to absent orgs. Include `restore_generation=<value>` with every subsequen
 `since` or `cursor` request (including pages of that replacement). An incremental request
 with an absent or different value returns `409 org_resync_required` and the current
 `restore_generation`; restart the replacement. An unchanged install that has never been
-restored keeps its existing response. Reset the erased-subject cursor and reconcile
-external billing/erasure records too. See [RESTORE.md](RESTORE.md#multi-tenant-restore-reconcile-organisations-before-reopening).
+restored keeps its existing response. `/api/suite/erased` and `/api/suite/v1/org-domains`
+take the cursor you have: a restore gives everything they hold a new revision, in the same
+order and above any given out before, so the next read lists all of it again. Applying an
+entry twice must change nothing. Reconcile external billing/erasure records too. See [RESTORE.md](RESTORE.md#multi-tenant-restore-reconcile-organisations-before-reopening).
 
 Platform org reads also expose `restore_generation` after a restore. Billing must
 include it in the body of every subsequent resume; a missing/old value is

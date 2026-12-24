@@ -631,8 +631,8 @@ func (p *PlatformStore) SuiteErased(clientID string, since int64, limit int) ([]
 	if err != nil || app == "" {
 		return out, err
 	}
-	rows, err := p.s.rdb.Query(`SELECT e.subject,e.org_id,e.revision FROM erased_subjects e JOIN orgs o ON o.id=e.org_id
- WHERE `+suiteOrgVisibleSQL+` AND e.revision>? ORDER BY e.revision LIMIT ?`, app, since, limit)
+	rows, err := p.s.rdb.Query(`SELECT e.subject,e.org_id,e.revision+`+erasedFeedBaseSQL+` FROM erased_subjects e JOIN orgs o ON o.id=e.org_id
+ WHERE `+suiteOrgVisibleSQL+` AND e.revision+`+erasedFeedBaseSQL+`>? ORDER BY e.revision LIMIT ?`, app, since, limit)
 	if err != nil {
 		return nil, err
 	}
