@@ -200,6 +200,37 @@ func TestRefusedRefreshIsNeverRetryable(t *testing.T) {
 	refused("a token another client presented", r, body)
 }
 
+// databaseOutage lets the database answer nobody until the returned function is called: on
+// PostgreSQL about these tables, on SQLite no write.
+func databaseOutage(t *testing.T, srv *Server, tables string) (release func()) {
+	t.Helper()
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	conn, err := raw.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	begin := []string{`BEGIN IMMEDIATE`}
+	if store.OnPostgresTest() {
+		begin = []string{`BEGIN`, `LOCK TABLE ` + tables + ` IN ACCESS EXCLUSIVE MODE`}
+	}
+	for _, q := range begin {
+		if _, err := conn.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if _, err := conn.ExecContext(t.Context(), `ROLLBACK`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // While the database doesn't answer, the code exchange, userinfo and revocation answer 503
 // with Retry-After too, never the refusal that makes an app end a session that is fine. The
 // same requests then succeed.
@@ -236,36 +267,12 @@ func TestOAuthOutageIsNotARefusal(t *testing.T) {
 		srv.httpServer.Handler.ServeHTTP(w, calls[name]())
 		return w
 	}
-	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
 	// SQLite's writer lock holds only writes back, so userinfo is checked on PostgreSQL.
 	blocked := []string{"exchange", "revoke"}
-	var release func() error
 	if store.OnPostgresTest() {
 		blocked = append(blocked, "userinfo")
-		tx, err := raw.BeginTx(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(t.Context(), `LOCK TABLE issued_tokens, authorization_codes IN ACCESS EXCLUSIVE MODE`); err != nil {
-			t.Fatal(err)
-		}
-		release = tx.Rollback
-	} else {
-		conn, err := raw.Conn(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		if _, err := conn.ExecContext(t.Context(), `BEGIN IMMEDIATE`); err != nil {
-			t.Fatal(err)
-		}
-		release = func() error { _, err := conn.ExecContext(t.Context(), `ROLLBACK`); return err }
 	}
+	release := databaseOutage(t, srv, "issued_tokens, authorization_codes")
 	var asked sync.WaitGroup
 	for _, name := range blocked {
 		asked.Go(func() {
@@ -278,9 +285,7 @@ func TestOAuthOutageIsNotARefusal(t *testing.T) {
 		})
 	}
 	asked.Wait()
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	for _, name := range []string{"userinfo", "exchange", "revoke"} {
 		if w := send(name); w.Code != http.StatusOK {
 			t.Errorf("%s after the outage: %d %s", name, w.Code, w.Body)

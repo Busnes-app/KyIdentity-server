@@ -366,6 +366,31 @@ func TestDeviceSignOnNotPermittedIsNamed(t *testing.T) {
 	}
 }
 
+// While the database doesn't answer, a sign-in is no refused one, also when KyIdentity can't even
+// look the device up. The phone then signs again.
+func TestDeviceSignOnOutageIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	e := newSignOnEnv(t)
+	c := e.client(t, "public", "")
+	tables := []string{"device_signon_jtis"}
+	if store.OnPostgresTest() { // SQLite's writer lock holds no lookup back
+		tables = append(tables, "native_devices")
+	}
+	for _, table := range tables {
+		release := databaseOutage(t, e.server, table)
+		w := e.post(e.assertion(t, c.ID), c.ID, "")
+		var body map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != http.StatusServiceUnavailable || body["error"] != "temporarily_unavailable" || w.Header().Get("Retry-After") != "5" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d %v %s", table, w.Code, w.Header(), w.Body)
+		}
+		release()
+	}
+	if w := e.post(e.assertion(t, c.ID), c.ID, ""); w.Code != http.StatusOK {
+		t.Errorf("after the outage: %d %s", w.Code, w.Body)
+	}
+}
+
 // An MFA reset landing after the engine validated the device but before the token is
 // recorded must answer device_signon_disabled. The api package cannot reach the
 // engine's hook, so a trigger on the device login session's insert applies the reset's
