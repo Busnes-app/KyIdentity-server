@@ -533,7 +533,8 @@ client input. KyDrive entries carry the same two fields, but KyDrive uses only t
 it opens public links once its own waiting time after `external_send_since` has passed, and
 without that date it offers none. `external_send` describes outside mail, so neither `ramp`
 nor `plan` says that an organisation may make public links. KyDrive gets none of the mail
-limits below. Other apps receive neither field. An unpaid or unknown hosted org is `none`,
+limits below. For both apps `external_send` is on every entry, `none` and deleted
+organisations included; only `external_send_since` is left out. Other apps receive neither field. An unpaid or unknown hosted org is `none`,
 regardless of its plan or a card on file. Self-hosted installations have no org feed and
 retain their existing sending behavior.
 

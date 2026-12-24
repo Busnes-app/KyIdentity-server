@@ -113,6 +113,54 @@ func TestExternalSendPayment(t *testing.T) {
 	}
 }
 
+// Every entry names external_send, whatever the org is and wherever it stands: KyDrive
+// takes a missing one for an older server and reads the whole list again.
+func TestExternalSendIsOnEveryEntry(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	for _, id := range []string{"kypost", "kydrive"} {
+		if err := s.CreateOAuthClient(&OAuthClient{ID: id, ClientName: id, ClientType: "confidential", RedirectURIsJSON: `["https://app.example.test/cb"]`, AllowedScopesJSON: `["openid"]`, Enabled: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{}
+	add := func(kind, set string) {
+		t.Helper()
+		org, err := CreateOrgForTest(s, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE orgs SET all_apps=TRUE`+set+` WHERE id=?`, org.String()); err != nil {
+			t.Fatal(kind, set, err)
+		}
+		want[org.String()] = kind + set
+	}
+	add("staff", "")
+	add(customerKind, "")
+	add(customerKind, `,status='suspended',status_reason='payment'`)
+	add(customerKind, `,status='deletion_scheduled'`)
+	add(customerKind, `,status='deletion_scheduled',delete_after=1`)
+	if _, err := s.db.Exec(`UPDATE orgs SET status='deleted' WHERE delete_after=1`); err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range []string{"kypost", "kydrive"} {
+		orgs, err := s.Platform().SuiteOrgs(client, 0, "", 100)
+		if err != nil || len(orgs) != len(want) {
+			t.Fatalf("%s: %d entries, want %d, %v", client, len(orgs), len(want), err)
+		}
+		for _, o := range orgs {
+			raw, err := json.Marshal(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw, []byte(`"external_send":"none"`)) || bytes.Contains(raw, []byte("external_send_since")) {
+				t.Errorf("%s, %s: %s", client, want[o.ID], raw)
+			}
+		}
+	}
+}
+
 func TestExternalSendReplayOnUpgrade(t *testing.T) {
 	saved := migrations
 	t.Cleanup(func() { migrations = saved })
