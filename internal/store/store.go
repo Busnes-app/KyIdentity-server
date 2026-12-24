@@ -3976,6 +3976,9 @@ func (o *OrgStore) resetUserMFA(userID string, audit *AuditEvent, check func(tx 
 			return err
 		}
 	}
+	if err := refuseOnlyPasskeyTx(tx, userID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM mfa_reset_requests WHERE user_id=?`, userID); err != nil {
 		return err
 	}

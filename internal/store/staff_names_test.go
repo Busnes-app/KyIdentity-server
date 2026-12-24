@@ -559,8 +559,8 @@ func TestEveryPathThatNamesAnAccountIsKnown(t *testing.T) {
 		"addPendingMember":         "customers only",
 		"ApplyInstallerSetup":      "single-tenant only",
 	}
-	// The last form is a list of columns behind an optional one.
-	names := regexp.MustCompile(`(?is)INSERT\s+INTO\s+users\b|\bUPDATE\s+users\s+SET\b.*\busername\s*=\s*\?|^\s*username\s*=\s*\?\s*,`)
+	// The last form is a list of columns behind an optional one; its first character is the quote.
+	names := regexp.MustCompile(`(?is)INSERT\s+INTO\s+users\b|\bUPDATE\s+users\s+SET\b.*\busername\s*=\s*\?|^.\s*username\s*=\s*\?\s*,`)
 	files, err := filepath.Glob("../../*/*/*.go")
 	if err != nil || len(files) < 100 {
 		t.Fatalf("%d files, %v", len(files), err)

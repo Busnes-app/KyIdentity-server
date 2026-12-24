@@ -406,6 +406,10 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = h.syncEngine.ResetUserMFAAndRevoke(orgStore(r), user.ID, reset.Row)
 	}
+	if errors.Is(err, store.ErrOnlyPasskey) {
+		h.refuseOnlyPasskey(w, r, "admin.user_mfa_reset", admin, user)
+		return
+	}
 	if errors.Is(err, store.ErrSecondApprover) {
 		writeAPIError(w, http.StatusConflict, "second_approver_required", "The request expired or was approved meanwhile; ask again.")
 		return
@@ -441,6 +445,10 @@ func (h *AdminHandler) ResetUserMFA(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) requestMFAReset(w http.ResponseWriter, r *http.Request, admin, user *store.User) {
 	requested := h.audit.Prepare("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", map[string]any{"userId": user.ID})
 	if _, err := orgStore(r).RequestMFAReset(user.ID, admin.ID, requested.Row); err != nil {
+		if errors.Is(err, store.ErrOnlyPasskey) {
+			h.refuseOnlyPasskey(w, r, "admin.user_mfa_reset_requested", admin, user)
+			return
+		}
 		if errors.Is(err, store.ErrRequesterNotEligible) {
 			h.audit.Observe("admin.user_mfa_reset_requested", admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "requester_not_eligible"})
 			writeAPIError(w, http.StatusForbidden, "requester_not_eligible", "To request a reset, you need a passkey you enrolled yourself and have signed in with, and both it and your administrator role must be at least 72 hours old.")
@@ -454,6 +462,11 @@ func (h *AdminHandler) requestMFAReset(w http.ResponseWriter, r *http.Request, a
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": "approval_required", "expires_in": int(store.MFAResetApprovalTTL.Seconds())})
+}
+
+func (h *AdminHandler) refuseOnlyPasskey(w http.ResponseWriter, r *http.Request, action string, admin, user *store.User) {
+	h.audit.Observe(action, admin.ID, admin.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"userId": user.ID, "reason": "only_passkey"})
+	writeAPIError(w, http.StatusConflict, "only_passkey", "Nothing was changed. This account has no password and signs in only with its passkey, so a reset would lock the person out. They can recover it themselves with \"Forgot your password?\" on the sign-in page.")
 }
 
 // RevokeUserSessions revokes all sessions for a user.

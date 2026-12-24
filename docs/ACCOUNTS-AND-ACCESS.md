@@ -159,6 +159,8 @@ the account exists or mail is configured, is limited per address and per account
 mails a 30-minute reset link when it can. Redeeming a reset link signs the account out
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
+Hosted, an MFA reset is refused (`409 only_passkey`) for an account that has no password:
+its passkey is all it signs in with. That person recovers the account with the same link.
 
 On a hosted server the same link opens a form for the sign-in address and the recovery
 contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
