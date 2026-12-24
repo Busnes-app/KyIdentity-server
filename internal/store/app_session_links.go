@@ -90,7 +90,7 @@ func (e logoutEvent) reason() string {
 	switch e {
 	case logoutOrgNotActive, logoutAppAccessLost:
 		return LogoutOrgNotActive
-	case logoutRightsChanged, logoutAppRole, logoutSessionLimits, logoutLinkLimit:
+	case logoutRightsChanged, logoutAppRole, logoutMFAReset, logoutSessionLimits, logoutLinkLimit:
 		return LogoutSignInAgain
 	}
 	return ""

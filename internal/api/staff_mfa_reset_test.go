@@ -39,6 +39,30 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	}
 	factor(victim)
 	path := "/api/admin/users/" + victim.ID + "/reset-mfa"
+	newClient(t, db, "kynotes", []string{"https://notes.example.com/callback"}, []string{"openid"})
+	c, _ := db.GetOAuthClientByID("kynotes")
+	c.BackchannelLogoutURI = "https://notes.example.com/backchannel"
+	if err := db.UpdateOAuthClient(c); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(u *store.User) {
+		t.Helper()
+		if _, err := db.EnsureClientSession("kynotes", sessionIDFor(t, db, newSession(t, db, u, exp)), u.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Either reset signs the person out of the app, which keeps what their phones hold.
+	signedOut := func(u *store.User) {
+		t.Helper()
+		d, err := db.Platform().ClaimLogoutDelivery(time.Minute)
+		if err != nil || d == nil || d.UserID != u.ID || d.Reason != store.LogoutSignInAgain {
+			t.Fatalf("logout %+v, %v", d, err)
+		}
+		if err := db.Platform().FinishLogoutDelivery(d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signIn(victim)
 
 	for _, who := range []string{first, first} {
 		if rr := staffCall(t, srv, http.MethodPost, path, who, customer.String(), ""); rr.Code != http.StatusAccepted {
@@ -54,6 +78,7 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	if factors(victim) != 0 {
 		t.Fatal("the approved reset left a factor")
 	}
+	signedOut(victim)
 	done := staffAudit(t, db, customer, "admin.user_mfa_reset")
 	if len(done) != 1 || !strings.Contains(done[0].DetailsJSON, `"requested_by"`) {
 		t.Fatalf("reset audit: %+v", done)
@@ -70,9 +95,11 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	// A staff member's own MFA reset stays one-person.
 	colleague := newOrgUser(t, db, staff, "user")
 	factor(colleague)
+	signIn(colleague)
 	if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users/"+colleague.ID+"/reset-mfa", first, staff.String(), ""); rr.Code != http.StatusOK || factors(colleague) != 0 {
 		t.Fatalf("staff reset: %d", rr.Code)
 	}
+	signedOut(colleague)
 }
 
 func TestStaffMFAResetRequesterEligibility(t *testing.T) {

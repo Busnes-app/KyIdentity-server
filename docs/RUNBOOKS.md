@@ -66,8 +66,11 @@ An app decides from the logout it is sent whether a phone keeps its copy of the 
 - **Taking away administrator rights alone no longer does that.** It signs the person out
   everywhere, as before, but asks them to sign in again (`ky_reason: "sign_in_again"`), and phones
   keep their data. The same goes for changed delegated permissions, a changed role in an app, a
-  new account holder and tighter session limits. If the phones have to be erased too, use "Revoke
-  sessions" as well. The order does not matter, and it also works after the apps were told.
+  new account holder and tighter session limits.
+- **"Reset MFA" doesn't do it either.** The person signs in again and sets up a second factor, and
+  phones keep their data. After a lost phone you need both.
+- If the phones have to be erased too, use "Revoke sessions" as well. The order does not matter,
+  and it also works after the apps were told.
 - An app that doesn't know `sign_in_again` erases in both cases.
 
 ## An offboarding that did not reach a connector

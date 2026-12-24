@@ -250,10 +250,10 @@ login or is a marker.
 | Value | Cause | An app that knows it |
 |---|---|---|
 | `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
-| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, their second factors were reset, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
 
 A sign-out, "Revoke sessions", a removed browser, a password change, a disabled or removed
-account, one person losing the app, a reset and a deleted organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
+account, one person losing the app, a password reset and a deleted organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
 schema version 62.
 
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to
