@@ -15,6 +15,13 @@ func (f *reasonFixture) appID(client string) (id string) {
 	return id
 }
 
+// resetByRecovery ends the member's sign-ins as a password reset through recovery does.
+func (f *reasonFixture) resetByRecovery() error {
+	return f.s.inTx(func(tx *sql.Tx) error {
+		return revokeUserAccessTx(tx, f.member.ID, logoutPasswordReset, time.Now().UTC())
+	})
+}
+
 // teamWithRole puts the member in a group that holds a role in "app", with a token for it.
 func (f *reasonFixture) teamWithRole() (role *AppRole) {
 	f.t.Helper()
@@ -94,13 +101,17 @@ func TestNoSignInAgainOnceTheAccessIsOver(t *testing.T) {
 				_, err := f.s.ApplyRestoredState(time.Now().UTC(), nil)
 				f.ok(err)
 			},
+			"password reset": func(f *reasonFixture) { f.ok(f.resetByRecovery()) },
 		} {
 			for _, kept := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s, %s, kept %v", end, change, kept), func(t *testing.T) {
 					t.Parallel()
 					f := newRightsFixture(t)
-					f.ok(f.o.SetAppAssignment(f.appID("app"), "users", f.member.ID, true, nil))
-					tenancyExec(t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
+					seedLogoutClient(t, f.s, "kydrive", "https://kydrive.example/bc") // has linked devices
+					for _, app := range []string{"app", "kydrive"} {
+						f.ok(f.o.SetAppAssignment(f.appID(app), "users", f.member.ID, true, nil))
+					}
+					tenancyExec(t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id IN ('app','kydrive')`)
 					f.want("app")
 					if kept {
 						f.offForEveryone()
@@ -111,6 +122,9 @@ func TestNoSignInAgainOnceTheAccessIsOver(t *testing.T) {
 					do(f)
 					f.want("app", tc.app)
 					f.want("other", tc.other)
+					if change == "password reset" {
+						f.want("kydrive", tc.app)
+					}
 				})
 			}
 		}
@@ -287,12 +301,8 @@ func TestNewPasswordKeepsThePhonesData(t *testing.T) {
 	for name, renew := range map[string]func(f *reasonFixture) error{
 		"reset by an administrator's link": func(f *reasonFixture) error { return f.resetPassword(false) },
 		"reset by a mailed link":           func(f *reasonFixture) error { return f.resetPassword(true) },
-		"reset by recovery": func(f *reasonFixture) error {
-			return f.s.inTx(func(tx *sql.Tx) error { // what RedeemRecoveryTicket runs
-				return revokeUserAccessTx(tx, f.member.ID, logoutPasswordReset, time.Now().UTC())
-			})
-		},
-		"changed by the person": func(f *reasonFixture) error { return f.changePassword() },
+		"reset by recovery":                func(f *reasonFixture) error { return f.resetByRecovery() },
+		"changed by the person":            func(f *reasonFixture) error { return f.changePassword() },
 	} {
 		for then, end := range map[string]func(f *reasonFixture) error{
 			"":         nil,
@@ -334,6 +344,86 @@ func TestNewPasswordKeepsThePhonesData(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// A phone may keep its data after a new password or a reset of the factors. What takes the
+// person's access away later still reaches every app that was told then, although no sign-in is
+// left here: a login that had its browser session, one that had only its kept link, and the
+// apps with linked devices and tokens. Weeks may lie in between.
+func TestAccessTakenAwayAfterAResetReachesEveryApp(t *testing.T) {
+	t.Parallel()
+	markers := []string{"kydrive", "kypost", "kymessages"}
+	for name, reset := range map[string]func(f *reasonFixture) error{
+		"password reset":   func(f *reasonFixture) error { return f.resetPassword(false) },
+		"password changed": func(f *reasonFixture) error { return f.changePassword() },
+		"factors reset":    func(f *reasonFixture) error { return f.o.ResetUserMFA(f.member.ID, nil) },
+	} {
+		for then, end := range map[string]func(f *reasonFixture) error{
+			"revoked":  func(f *reasonFixture) error { return f.o.RevokeUserAccess(f.member.ID, nil) },
+			"disabled": func(f *reasonFixture) error { f.disable(); return nil },
+			"deleted":  func(f *reasonFixture) error { return f.o.DeleteUserWithSyncEvents(f.member.ID, nil) },
+		} {
+			t.Run(name+", then "+then, func(t *testing.T) {
+				t.Parallel()
+				f := newRightsFixture(t)
+				for _, app := range markers {
+					seedLogoutClient(t, f.s, app, "https://"+app+".example/bc")
+				}
+				tenancyExec(t, f.s, `UPDATE app_registry SET access_mode='all_active_users'`)
+				purgeBrowserSessions(t, f.s, f.signIn(f.member.ID)) // only its kept links are left
+				f.ok(reset(f))
+				for app, reason := range f.deliver() {
+					if reason != LogoutSignInAgain {
+						t.Fatalf("%s was told %q", app, reason)
+					}
+				}
+				const kept = 80 * 24 * time.Hour
+				if _, err := f.s.db.Exec(`UPDATE logout_deliveries SET created_at=?, updated_at=?`, time.Now().UTC().Add(-kept), time.Now().UTC().Add(-kept)); err != nil {
+					t.Fatal(err)
+				}
+				f.ok(f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(-7 * 24 * time.Hour)))
+				if _, err := f.s.db.Exec(`DELETE FROM sessions WHERE user_id=?`, f.member.ID); err != nil { // the browser a change keeps
+					t.Fatal(err)
+				}
+				f.ok(end(f))
+				for _, app := range []string{"app", "other"} {
+					if n := countDeliveries(t, f.s, `client_id=? AND reason='' AND status='queued'`, app); n != 2 {
+						t.Errorf("%s: %d logouts, want its two logins", app, n)
+					}
+				}
+				told := f.deliver()
+				for _, app := range append([]string{"app", "other"}, markers...) {
+					if reason, ok := told[app]; !ok || reason != "" {
+						t.Errorf("%s: told %v with reason %q", app, ok, reason)
+					}
+				}
+				if n := countDeliveries(t, f.s, `reason<>'' OR status<>'delivered'`); n != 0 {
+					t.Errorf("%d logouts were not told again", n)
+				}
+			})
+		}
+	}
+}
+
+// Whoever changes the password stays signed in in that browser. An app that kept its login for
+// the installation's sake is told nothing new about it, only about the person's other logins.
+func TestPasswordChangeLeavesItsOwnBrowserAlone(t *testing.T) {
+	t.Parallel()
+	f := newRightsFixture(t)
+	other := f.signIn(f.member.ID)
+	for _, on := range []string{"FALSE", "TRUE"} {
+		tenancyExec(t, f.s, `UPDATE app_registry SET enabled=`+on+` WHERE client_id='app'`)
+		f.runExpiries()
+	}
+	f.deliverUpdates()
+	f.deliver()
+	tenancyExec(t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+f.member.ID+`'`)
+	f.ok(f.o.ChangePassword(f.member.ID, f.session, 1, 0, []byte("record"), nil))
+	for session, want := range map[string]string{f.session: "delivered:" + LogoutOrgNotActive, other: "queued:" + LogoutSignInAgain} {
+		if n := countDeliveries(t, f.s, `client_id='app' AND session_id=? AND status||':'||reason=?`, session, want); n != 1 {
+			t.Errorf("%d logouts are %s, want one", n, want)
 		}
 	}
 }
