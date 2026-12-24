@@ -10,10 +10,13 @@ import { isCancelled, useStepUp } from './StepUpPrompt';
 export function deletionQuestion(username: string, pending: boolean, appsErase: boolean, now = new Date()): string {
   if (pending) return `Delete '${username}'? This account was never activated. It is erased at once, and this can't be undone.`;
   const date = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString(undefined, { dateStyle: 'long' });
-  return `Delete account '${username}'? Access ends now. You can undo this for 30 days: until then nothing is erased, and you can restore the account.\n\n` +
+  return `Delete account '${username}'? Access ends now. You can undo this for 30 days: until then the apps keep this person's data, and you can restore the account. ${lost}\n\n` +
     `On ${date} ${erasure(appsErase)}.\n\n` +
     'Until then the username and email stay taken, and nobody can take over what only this person manages, such as a notebook they alone own. "Erase now" ends the wait.';
 }
+
+/** What the apps end for good with the access, also for somebody who comes back. */
+const lost = `Links to files in ${names.drive} that this person gave out stop working now for good.`;
 
 /** What an erasure does in each app; on a self-hosted server they know only a deletion (docs/PROVISIONING.md). */
 const erasure = (appsErase: boolean) => appsErase ?
@@ -35,7 +38,7 @@ export const DeletedUsers: React.FC<{ users: readonly DeletedUser[]; appsErase: 
       const grant = await requestGrant(`Restoring '${u.username}' gives this person their access back.`, `POST ${path}`);
       await apiRequest(path, { method: 'POST', stepUpToken: grant });
       onChanged();
-      alert(`${u.username} is restored. They have to sign in again everywhere. Data that was only on their phone is gone.`);
+      alert(`${u.username} is restored. They have to sign in again everywhere, connect computers and apps again, and give out links to files in ${names.drive} again. Data that was only on their phone is gone.`);
     } catch (err) {
       if (!isCancelled(err)) alert(errorMessage(err, 'Failed to restore the account'));
     } finally {

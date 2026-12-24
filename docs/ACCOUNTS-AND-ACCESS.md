@@ -380,7 +380,10 @@ question before it names the day and what each app does then.
 
 - **Users → status *Deleted*** lists the accounts with their day. *Restore* gives an account
   back as it was, if the organisation has a free seat. The person signs in anew everywhere;
-  data that was only on their phone, app tokens and connected computers don't come back.
+  data that was only on their phone, app tokens and connected computers don't come back. Neither do
+  KyDrive's public and guest links, which KyDrive ends for good with any loss of access; the person
+  gives out new ones. Files, folders shared with colleagues, calendars, their shares, mail, notes
+  and chats are as they were.
 - ***Erase now*** ends the wait: use it when somebody else needs the name. It asks for the
   username and can't be undone. Both actions need a step-up. On the hosted platform only the
   account holder erases a member early; staff can restore one.

@@ -38,6 +38,7 @@ describe('the deletion dialog', () => {
     expect(text).toContain(`On ${new Date(2027, 0, 23, 12).toLocaleDateString(undefined, { dateStyle: 'long' })} the account is erased, and `);
     expect(text).toContain('Access ends now.');
     expect(text).toContain('You can undo this for 30 days');
+    expect(text).toContain(`Links to files in ${names.drive} that this person gave out stop working now for good.`);
     for (const app of [names.mail, names.notes, names.drive, names.calendar, names.chat, names.vault]) expect(text).toContain(app);
     expect(text).toContain('nobody can take over what only this person manages');
   });
@@ -66,7 +67,7 @@ describe('the deleted accounts', () => {
     expect(requestGrant).toHaveBeenCalledWith(expect.any(String), 'POST /api/admin/users/g1/restore');
     expect(apiRequest).toHaveBeenCalledWith('/api/admin/users/g1/restore', { method: 'POST', stepUpToken: 'grant' });
     expect(changed).toHaveBeenCalledOnce();
-    expect(alert).toHaveBeenCalledWith(expect.stringMatching(/sign in again.*only on their phone is gone/));
+    expect(alert).toHaveBeenCalledWith(expect.stringMatching(/sign in again.*links to files in .* again.*only on their phone is gone/));
   });
 
   it('say why one could not come back, and nothing when the prompt was closed', async () => {
