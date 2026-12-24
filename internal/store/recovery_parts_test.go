@@ -147,11 +147,87 @@ func TestRecoveryPartStates(t *testing.T) {
 			t.Errorf("%s: deleted %v", name, x.Deleted)
 		}
 		if name != "active" {
-			assertRecoveryInactive(t, RecoverySubject{ID: x.ID, Profile: x.Profile})
+			profile := string(x.Profile)
+			if x.Revision != nil {
+				profile = strings.Replace(profile, `"ky_reason":"`+UpdateAccessEnded+`",`, "", 1)
+				if profile == string(x.Profile) {
+					t.Errorf("%s: no reason in %s", name, profile)
+				}
+			}
+			assertRecoveryInactive(t, RecoverySubject{ID: x.ID, Profile: json.RawMessage(profile)})
 		}
 	}
 	if x := got["never-existed"]; x.Revision != nil || x.Deleted {
 		t.Errorf("unknown: %+v", x)
+	}
+}
+
+// The evidence says of everybody what their update says, and why, whichever is signed first.
+func TestRecoveryPartSaysWhyAsTheUpdateDoes(t *testing.T) {
+	t.Parallel()
+	type said struct {
+		Active bool   `json:"active"`
+		Reason string `json:"ky_reason"`
+	}
+	active, off, ended := said{Active: true}, said{Reason: LogoutOrgNotActive}, said{Reason: UpdateAccessEnded}
+	for _, tc := range []struct {
+		name   string
+		change func(f *reasonFixture)
+		want   said
+	}{
+		{"nothing", func(*reasonFixture) {}, active},
+		{"organisation suspended", (*reasonFixture).suspend, active},
+		{"organisation scheduled for deletion", (*reasonFixture).scheduleDeletion, active},
+		{"app off for the organisation", func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}) }, off},
+		{"app off for everyone", func(f *reasonFixture) { f.appPolicy("all_active_users", false) }, off},
+		{"app off, organisation suspended", func(f *reasonFixture) { f.setApps(map[string]bool{"app": false}); f.suspend() }, off},
+		{"app for assigned people only", func(f *reasonFixture) { f.appPolicy("assigned_only", true) }, ended},
+		{"disabled", (*reasonFixture).disable, ended},
+		{"disabled, app off", func(f *reasonFixture) { f.disable(); f.setApps(map[string]bool{"app": false}) }, ended},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ended},
+	} {
+		for _, evidenceFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, evidence first %v", tc.name, evidenceFirst), func(t *testing.T) {
+				t.Parallel()
+				f := newReasonFixture(t)
+				f.pair("kypost")
+				tc.change(f)
+				if deliverAll(t, f.s); tc.name == "removed" {
+					deliverAll(t, f.s)
+				}
+				evidence := func() (said, int64) {
+					b, err := f.s.ExportRecoveryPart("sys-app", "https://identity.test", true, strings.Repeat("a", 64), RecoveryPart{1, 1, 1, strings.Repeat("b", 64)}, []string{f.member.ID}, nil, unsigned)
+					f.ok(err)
+					var e RecoveryPartEvidence
+					f.ok(json.Unmarshal(b, &e))
+					var s said
+					f.ok(json.Unmarshal(e.Subjects[0].Profile, &s))
+					return s, *e.Subjects[0].Revision
+				}
+				update := func() (said, int64) {
+					f.ok(f.s.ResyncSystem("sys-app", nil))
+					for _, ev := range deliverAll(t, f.s) {
+						if ev.SystemID != "sys-app" || ev.UserID != f.member.ID {
+							continue
+						}
+						var s said
+						f.ok(json.Unmarshal([]byte(ev.PayloadJSON), &s))
+						return s, int64(ev.DeliveryRevision)
+					}
+					t.Fatal("no update")
+					return said{}, 0
+				}
+				first, second := evidence, update
+				if !evidenceFirst {
+					first, second = update, evidence
+				}
+				one, n := first()
+				two, m := second()
+				if one != tc.want || two != tc.want || m <= n {
+					t.Fatalf("%+v (%d), then %+v (%d), want %+v twice", one, n, two, m, tc.want)
+				}
+			})
+		}
 	}
 }
 
