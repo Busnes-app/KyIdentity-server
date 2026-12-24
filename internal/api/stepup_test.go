@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,7 +107,15 @@ func (f *stepUpFixture) post(t *testing.T, path string, body any, stepUp string)
 
 func (f *stepUpFixture) grant(t *testing.T, operation string) string {
 	t.Helper()
-	w := f.post(t, "/api/auth/step-up", map[string]string{"password": f.pass, "operation": operation}, "")
+	return f.grantWith(t, operation, nil)
+}
+
+// grantWith adds a second factor to the password: its method and code.
+func (f *stepUpFixture) grantWith(t *testing.T, operation string, factor map[string]string) string {
+	t.Helper()
+	proof := map[string]string{"password": f.pass, "operation": operation}
+	maps.Copy(proof, factor)
+	w := f.post(t, "/api/auth/step-up", proof, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("step-up request failed: %d %s", w.Code, w.Body.String())
 	}

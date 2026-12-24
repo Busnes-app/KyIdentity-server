@@ -199,14 +199,22 @@ func NewServer(
 	return srv
 }
 
-// maxRequestBody caps any single request body. Every handler here decodes small JSON
-// documents; nothing legitimate approaches this.
+// maxRequestBody caps any single request body but one (requestBodyLimit). Every other handler
+// here decodes small JSON documents; nothing legitimate approaches this.
 const maxRequestBody = 256 << 10 // 256 KiB
+
+// requestBodyLimit is larger for exactly one request: a sealed KyDrive record entry.
+func requestBodyLimit(r *http.Request) int64 {
+	if r.Method == http.MethodPut && r.URL.Path == seenHeadsPath {
+		return seenHeadsMaxBody
+	}
+	return maxRequestBody
+}
 
 func limitRequestBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+			r.Body = http.MaxBytesReader(w, r.Body, requestBodyLimit(r))
 		}
 		next.ServeHTTP(w, r)
 	})

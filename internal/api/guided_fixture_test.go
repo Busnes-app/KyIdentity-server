@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -261,6 +262,46 @@ func TestGuidedBrowserFixture(t *testing.T) {
 		}
 		ps.srv.audit.Observe("auth.password_reset", u.ID, u.Username, u.ID, "user", "", "", "success", nil)
 		w.WriteHeader(http.StatusNoContent)
+	}))
+	// A first sign-in to an app, by somebody without a keyring yet. The app is a callback here
+	// that trades the code and keeps what the ID token says of the keyring.
+	callback := origin + "/first-app/callback"
+	var handoff atomic.Value
+	mux.HandleFunc("POST /__fixture/first-app", fixture(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("keyring") == "none" {
+			for _, table := range []string{"keyring_app_keys", "keyring_wrappers", "keyrings"} {
+				if _, err := db.Exec(`DELETE FROM `+table+` WHERE org_id=?`, org["id"]); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		if c, _ := ps.db.GetOAuthClientByID("kyvault"); c == nil {
+			newClient(t, ps.db, "kyvault", []string{callback}, []string{"openid"})
+			if _, err := db.Exec(`UPDATE app_registry SET access_mode='all_active_users' WHERE client_id='kyvault'`); err != nil {
+				t.Error(err)
+			}
+			if _, err := db.Exec(`INSERT INTO org_apps (org_id,app_id,enabled) SELECT ?,id,TRUE FROM app_registry WHERE client_id='kyvault' ON CONFLICT (org_id,app_id) DO UPDATE SET enabled=TRUE`, org["id"]); err != nil {
+				t.Error(err)
+			}
+		}
+		q, _ := testHandoffQuery("kyvault", callback, testHandoffPoint(t))
+		handoff.Store(map[string]any{})
+		writePlatformJSON(w, http.StatusOK, map[string]string{"url": origin + "/oauth/authorize?" + q.Encode()})
+	}))
+	mux.HandleFunc("GET /first-app/callback", func(w http.ResponseWriter, r *http.Request) {
+		tokens, err := ps.srv.oauthEngine.ExchangeAuthorizationCode(r.URL.Query().Get("code"), "kyvault", "", callback, strings.Repeat("k", 43))
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "no token: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		claim, _ := idTokenClaims(t, tokens.IDToken)["keyring_handoff"].(map[string]any)
+		handoff.Store(claim)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html><title>App</title><p>Signed in to the app"))
+	})
+	mux.HandleFunc("GET /__fixture/first-app", fixture(func(w http.ResponseWriter, _ *http.Request) {
+		writePlatformJSON(w, http.StatusOK, handoff.Load())
 	}))
 	mux.HandleFunc("GET /__fixture/done", fixture(func(w http.ResponseWriter, _ *http.Request) {
 		var completed, wrappers int
