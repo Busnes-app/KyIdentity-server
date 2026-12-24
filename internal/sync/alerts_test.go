@@ -67,3 +67,29 @@ func TestAlertPassReturnsAtItsBudget(t *testing.T) {
 		t.Fatalf("cancellation must leave the remaining mail pending: sent=%d delivered=%d pending=%d", sent, delivered, pending)
 	}
 }
+
+// The same pass sends the notices held back for an unsettled email, and keeps them while
+// there is no relay.
+func TestAlertPassSendsHeldNotices(t *testing.T) {
+	e, db, admin, cleanup := setupSync(t)
+	defer cleanup()
+	if err := db.HoldNotice(admin.ID, "Subject", "Body.", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	oldSender := alertSender
+	defer func() { alertSender = oldSender }()
+	sent := 0
+	alertSender = func(*mail.Settings) func(string, string, string) error {
+		return func(string, string, string) error { sent++; return nil }
+	}
+	for _, step := range []struct {
+		settings *mail.Settings
+		want     int
+	}{{nil, 0}, {&mail.Settings{}, 1}, {&mail.Settings{}, 1}} {
+		e.mailSource = func() (*mail.Settings, error) { return step.settings, nil }
+		e.runAlerts(t.Context())
+		if sent != step.want {
+			t.Fatalf("%d sent, want %d", sent, step.want)
+		}
+	}
+}
