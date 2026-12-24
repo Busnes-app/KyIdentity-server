@@ -31,6 +31,7 @@ func TestAuditNamesLeaveOldRows(t *testing.T) {
 		{"admin.other", "", `{"to":"b", "from":"a"}`, `{"to":"b", "from":"a"}`, ""},
 		{"auth.password_reset_delivery", "", `{"error":"550 leaver@example.test unknown","kind":"reset"}`, `{"kind":"reset"}`, ""},
 		{"auth.password_reset_delivery", "", `{"error":"timeout"}`, `{"error":"timeout"}`, ""},
+		{"auth.login", "", `{"error":"timeout","username":"leaver"}`, `{"error":"timeout"}`, ""},
 		{"admin.audit_exported", "", `{"rows":2,"filter":{"actor":"leaver","target":"x","action":"auth."}}`, `{"filter":{"action":"auth."},"rows":2}`, ""},
 		{"admin.odd", "", `["username"]`, `["username"]`, ""},
 		{"admin.broken", "", `{"username"`, `{"username"`, ""},
