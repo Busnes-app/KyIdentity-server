@@ -71,6 +71,12 @@ func TestSuiteConditionalPolls(t *testing.T) {
 			if _, err := db.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
 				t.Fatal(err)
 			}
+			if feed == "orgs" { // renumbered by the restore, so an old position gets them all
+				if again := get(query, etag, "cal-secret", http.StatusOK); again.Body.String() != get("since=0", "", "cal-secret", http.StatusOK).Body.String() {
+					t.Fatal(again.Body.String())
+				}
+				query += "&restore_generation=old"
+			}
 			get(query, etag, "cal-secret", http.StatusConflict)
 		})
 	}

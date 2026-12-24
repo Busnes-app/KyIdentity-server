@@ -166,3 +166,89 @@ func TestRestoreRaisesEmptySuiteFeeds(t *testing.T) {
 		t.Fatalf("revision %d %v, want above %d", revision, err, now.UnixMilli())
 	}
 }
+
+// Every organisation gets a new number at a restore, in the order it had and above every number
+// given out before, and later changes go on from there.
+func TestRestoreRenumbersOrganisations(t *testing.T) {
+	t.Parallel()
+	f := newDomainFixture(t)
+	s := f.s
+	if err := s.SetSetting(TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, name := range []string{"one", "two", "three"} {
+		id, _ := f.org(name)
+		ids = append(ids, id)
+	}
+	order := func() (got []string, lowest, highest int64) {
+		t.Helper()
+		rows, err := s.db.Query(`SELECT id,revision FROM orgs ORDER BY revision,id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var revision int64
+			if err := rows.Scan(&id, &revision); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) == 0 {
+				lowest = revision
+			} else if revision <= highest {
+				t.Fatalf("%s has %d after %d", id, revision, highest)
+			}
+			got, highest = append(got, id), revision
+		}
+		return got, lowest, highest
+	}
+	change := func(id string) {
+		t.Helper()
+		if _, err := s.db.Exec(`UPDATE orgs SET revision=`+nextOrgRevisionSQL+` WHERE id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Suspended already, so the restore itself changes no organisation and must keep the order.
+	if _, err := s.db.Exec(`UPDATE orgs SET status='suspended' WHERE kind='customer'`); err != nil {
+		t.Fatal(err)
+	}
+	change(ids[1])
+	change(ids[0])
+	want, _, given := order()
+	backup := map[string]int64{}
+	for i, id := range want {
+		backup[id] = int64(i + 1)
+	}
+	now := time.Now().UTC()
+	for _, restore := range []struct {
+		when string
+		at   time.Time
+		old  bool // of the backup from before every restore
+	}{
+		{"first", now, false},
+		{"again, a minute later", now.Add(time.Minute), true},
+		{"in the same millisecond", now.Add(time.Minute + time.Microsecond), false},
+		{"clock behind", now.Add(-time.Hour), false},
+	} {
+		if restore.old {
+			for id, revision := range backup {
+				if _, err := s.db.Exec(`UPDATE orgs SET revision=? WHERE id=?`, revision, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want = slices.SortedFunc(slices.Values(want), func(a, b string) int { return int(backup[a] - backup[b]) })
+		}
+		if _, err := s.ApplyRestoredState(restore.at, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, lowest, highest := order()
+		if !slices.Equal(got, want) || lowest <= given || lowest <= restore.at.UnixMilli() || highest >= 1<<43 {
+			t.Fatalf("%s: %v from %d to %d after %d, want %v", restore.when, got, lowest, highest, given, want)
+		}
+		change(ids[2])
+		if want, _, given = order(); want[len(want)-1] != ids[2] || given != highest+1 {
+			t.Fatalf("%s: a change after it has %d, want %d", restore.when, given, highest+1)
+		}
+	}
+}

@@ -159,8 +159,8 @@ rules as the per-organisation list, tombstones included.
 - Ordered by `revision`, then `id`. `limit` 1 to 500, default 100. A full page carries
   `next`; pass it back as `cursor`. Apps move their stored position only after a page is
   reconciled, so a failed or refused call changes nothing.
-- `restore_generation` works as on `/api/suite/orgs` (see Org cache reset after a
-  KyIdentity restore), with the same `409 org_resync_required`: a restored directory's
+- After a KyIdentity restore the answer has a `restore_generation`, and `since` or `cursor`
+  without it, or with another, is `409 org_resync_required`: a restored directory's group
   revisions are not the ones a cursor counted, so resync from `since=0`.
 - A single-tenant install answers `404 {"error":"not_found"}` to `since` or `cursor`
   without `org_id`, and keeps the answer above otherwise. Client: `ky-primitives/suitedir`
@@ -814,16 +814,21 @@ Clients that do not send the header continue to receive `200` with an empty list
 
 ### Org cache reset after a KyIdentity restore
 
-A restored multi-tenant directory returns `restore_generation` from `/api/suite/orgs`.
-Replace the complete org cache from an unfiltered, fully paginated listing, disabling
-access to absent orgs. Include `restore_generation=<value>` with every subsequent
-`since` or `cursor` request (including pages of that replacement). An incremental request
-with an absent or different value returns `409 org_resync_required` and the current
-`restore_generation`; restart the replacement. An unchanged install that has never been
-restored keeps its existing response. `/api/suite/erased` and `/api/suite/v1/org-domains`
-take the cursor you have: a restore gives everything they hold a new revision, in the same
-order and above any given out before, so the next read lists all of it again. Applying an
-entry twice must change nothing. Reconcile external billing/erasure records too. See [RESTORE.md](RESTORE.md#multi-tenant-restore-reconcile-organisations-before-reopening).
+A restore gives every entry of `/api/suite/orgs`, `/api/suite/erased` and
+`/api/suite/v1/org-domains` a new revision, in the same order and above any given out
+before. Go on with the cursor you have: the next read lists all of them again, and an
+organisation's entry is newer than the one you hold. Applying an entry twice must change
+nothing. Revisions stay far below 2^53.
+
+A restored directory also returns `restore_generation` from `/api/suite/orgs`. An app that
+wants to notice organisations the restored directory no longer knows replaces its cache
+from an unfiltered, fully paginated listing when that value changes, and sends
+`restore_generation=<value>` with every later `since` or `cursor` request (including pages of
+that replacement). A request that sends a different value gets `409 org_resync_required` and
+the current one: restart the replacement. A request without one is served. Missing doesn't
+mean deleted: disable access, keep the data. `/api/suite/groups` with `since` or `cursor`
+always needs the value after a restore and answers `409` without it. An install that has
+never been restored returns none. Reconcile external billing/erasure records too. See [RESTORE.md](RESTORE.md#multi-tenant-restore-reconcile-organisations-before-reopening).
 
 Platform org reads also expose `restore_generation` after a restore. Billing must
 include it in the body of every subsequent resume; a missing/old value is

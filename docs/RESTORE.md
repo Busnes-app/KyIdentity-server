@@ -322,12 +322,10 @@ which organisations or subjects were cancelled or erased after it was taken.
 Before you start, know three things:
 
 - **The server's clock must be right.** Versions sent to the apps after a restore, and the
-  revisions of the erased-subject and mail domain lists, start from the current time. With a
+  revisions of the organisation, erased-subject and mail domain lists, start from the current time. With a
   clock that is behind, an app can take a new update or entry for an old one. Going back to a
   KyIdentity release from before the renumbering of those lists has the same effect.
-- **Apps don't replace their organisation cache on their own yet** (step 2). Until an app does,
-  its organisation polls answer `409 org_resync_required` and it learns of no change, so its
-  stored position has to be reset before you reopen it. Most apps have no setting for that.
+- **Apps catch up on their own** (step 2). There is no position to reset in any app.
 - **An organisation created after the capsule is unknown to the restored server,** and creating
   it again gives it a new ID. Its data in the apps stays under the old one. Compare billing's
   list with the restored one, and keep the apps' data of a missing organisation: missing
@@ -345,15 +343,14 @@ all customer organisations, including deleted ones.
    changes after the capsule, in the order of [What you reapply by hand](#what-you-reapply-by-hand). Reapply cancellations, erasures, limits, entitlements and
    membership removals before admitting any restored customer. A restore cannot recover
    a post-capsule erasure record; replay it from the authoritative external record.
-2. Read `/api/suite/orgs` from the beginning for each app and replace its entire org cache,
-   treating an absent organisation as unavailable. Do not merely merge restored rows
-   into an old cache. The erased-subject list and KyPost's mail domain list need no reset:
-   the restore numbers every entry above what an app has read, so its next read lists all of
-   them again, and new ones after them. The org response includes a new `restore_generation`; subsequent
-   `since`/`cursor` requests must send that generation. A missing or old generation answers
-   `409 org_resync_required`, even if the old cursor is beyond the restored revision.
-   Apps must finish that full replacement before customer traffic returns. This is an
-   operator gate; the generation response alone does not prove an app has reconciled.
+2. Start each app and let it read its lists once. The restore numbers every organisation,
+   erased subject and mail domain above what an app has read, so the next read lists all of
+   them again, and new ones after them. In the app you then see each customer organisation as
+   suspended until step 4. An app that still shows one as active hasn't read the list: check
+   its connection to KyIdentity, and keep customer traffic closed until it has.
+   An organisation the restored server doesn't know is not in the list, and an app keeps what
+   it had for it, also its access: close it in the app yourself, and keep its data.
+   KyDrive reads its group list from the beginning by itself.
 3. Apps report current storage with sequences above the retained values. A stale sequence
    is still refused; an equal-sequence replay cannot recover cleared headroom. Allow up
    to the old grant TTL (15 minutes) to pass before reopening writes.
