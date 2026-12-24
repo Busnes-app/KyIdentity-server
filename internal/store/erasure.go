@@ -199,17 +199,9 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 		out.Deleted = true
 		return out, tx.Commit()
 	}
-	// The notices are owed in this transaction, so a restart or a mail outage cannot lose them.
-	res, err = tx.Exec(`INSERT INTO erase_notices(org_id,user_id,next_attempt_at) SELECT org_id,id,? FROM users
- WHERE org_id=? AND id<>? AND status='active' AND NOT pending AND ends_at IS NULL AND email<>''`, now, o.org, userID)
-	if err != nil {
+	if out.Notices, err = queueDeletionNoticesTx(tx, o.org, userID, now); err != nil {
 		return nil, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	out.Notices = int(n)
 	// The org stops as a suspension does: every grant of every member ends now.
 	if err := endOrgAccessTx(tx, o.org, now); err != nil {
 		return nil, err
@@ -551,25 +543,70 @@ func (p *PlatformStore) FinishDueErasures() (int, error) {
 type EraseNotice struct {
 	Email, Name string
 	DeleteAfter time.Time
+	// PlanEnded: billing scheduled the deletion, not the account holder's Delete everything.
+	PlanEnded bool
+	// Reminder: the second mail, exportReminder before the date.
+	Reminder bool
+	// RecoveryID and RecoverySealed are the verified recovery email to use instead of Email,
+	// which is a mailbox here and gets no mail any more.
+	RecoveryID, RecoverySealed string
+}
+
+// exportReminder is how long before the deletion the members are told again.
+const exportReminder = 7 * 24 * time.Hour
+
+func migrateExportReminder(tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('erase_notices') WHERE name='reminder')`).Scan(&exists); err != nil || exists {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE erase_notices ADD COLUMN reminder BOOLEAN NOT NULL DEFAULT FALSE`)
+	return err
+}
+
+func migrateExportReminderPostgres(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE erase_notices ADD COLUMN IF NOT EXISTS reminder BOOLEAN NOT NULL DEFAULT FALSE`)
+	return err
+}
+
+// queueDeletionNoticesTx owes every activated member of org but except a mail that it will be
+// deleted, in the transaction that schedules it, so a restart or a mail outage cannot lose
+// one. Notices left from an earlier date go.
+func queueDeletionNoticesTx(tx *sql.Tx, org, except string, now time.Time) (int, error) {
+	if _, err := tx.Exec(`DELETE FROM erase_notices WHERE org_id=?`, org); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`INSERT INTO erase_notices(org_id,user_id,next_attempt_at) SELECT org_id,id,? FROM users
+ WHERE org_id=? AND id<>? AND status='active' AND NOT pending AND ends_at IS NULL AND email<>''`, now, org, except)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 // eraseNoticeLease is how long a claimed notice waits before another pass may retry it.
 const eraseNoticeLease = 10 * time.Minute
 
-// SendEraseNotices mails the owed notices of orgs still in their export window, at least
-// once each. A notice is claimed before send is called and deleted after it succeeds; a
-// failure backs off (1 minute doubling, at most an hour) until the org is deleted. The
-// first failure of each notice is audited in the org's log, with no address. It stops
-// claiming once ctx is done; the rest wait for the next pass.
+// SendEraseNotices mails the owed notices of orgs open for exports, at least once each: one
+// blocked for abuse gets none. A notice is claimed before send is called. After it succeeds
+// it waits for the reminder, exportReminder before the date, or is deleted if that is less
+// than a day away or was the reminder. A failure backs off (1 minute doubling, at most an
+// hour) until the org is deleted. The first failure of each notice is audited in the org's
+// log, with no address. A member whose sign-in email is a mailbox here is mailed at the
+// recovery email; without one the notice is audited and dropped. It stops claiming once ctx
+// is done; the rest wait for the next pass.
 func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, send func(EraseNotice) error) (int, error) {
 	type due struct {
 		org, user, holder string
 		attempts          int
 		n                 EraseNotice
 	}
-	rows, err := p.s.db.Query(`SELECT n.org_id,n.user_id,COALESCE(o.account_holder_user_id,''),n.attempts,u.email,u.display_name,o.delete_after
+	rows, err := p.s.db.Query(`SELECT n.org_id,n.user_id,COALESCE(o.account_holder_user_id,''),n.attempts,n.reminder,u.email,u.display_name,o.delete_after,
+ NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id),COALESCE(c.id,''),COALESCE(c.sealed,'')
  FROM erase_notices n JOIN users u ON u.id=n.user_id JOIN orgs o ON o.id=n.org_id
- WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND o.delete_after>? AND n.next_attempt_at<=? ORDER BY n.org_id,n.user_id LIMIT 50`, now.Unix(), now)
+ LEFT JOIN recovery_contacts c ON c.org_id=u.org_id AND c.user_id=u.id AND c.kind='email'
+ WHERE o.status='deletion_scheduled' AND o.restore_hold='' AND `+orgExportSQL("o")+` AND o.delete_after>? AND u.status='active' AND n.next_attempt_at<=? ORDER BY n.org_id,n.user_id LIMIT 50`, now.Unix(), now)
 	if err != nil {
 		return 0, err
 	}
@@ -577,7 +614,8 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 	for rows.Next() {
 		var d due
 		var at int64
-		if err := rows.Scan(&d.org, &d.user, &d.holder, &d.attempts, &d.n.Email, &d.n.Name, &at); err != nil {
+		if err := rows.Scan(&d.org, &d.user, &d.holder, &d.attempts, &d.n.Reminder, &d.n.Email, &d.n.Name, &at,
+			&d.n.PlanEnded, &d.n.RecoveryID, &d.n.RecoverySealed); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -602,8 +640,23 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			continue // another pass claimed it
 		}
-		if send(d.n) == nil {
-			if _, err := p.s.db.Exec(`DELETE FROM erase_notices WHERE org_id=? AND user_id=?`, d.org, d.user); err != nil {
+		hosted, err := recoveryEmailBlocked(p.s.db, d.n.Email)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !hosted {
+			d.n.RecoveryID, d.n.RecoverySealed = "", ""
+		}
+		unreachable := hosted && d.n.RecoveryID == ""
+		if !unreachable && send(d.n) == nil {
+			err := error(nil)
+			if again := d.n.DeleteAfter.Add(-exportReminder); !d.n.Reminder && again.After(now.Add(24*time.Hour)) {
+				_, err = p.s.db.Exec(`UPDATE erase_notices SET reminder=TRUE,attempts=0,next_attempt_at=? WHERE org_id=? AND user_id=?`, again, d.org, d.user)
+			} else {
+				_, err = p.s.db.Exec(`DELETE FROM erase_notices WHERE org_id=? AND user_id=?`, d.org, d.user)
+			}
+			if err != nil {
 				errs = append(errs, err)
 			}
 			sent++
@@ -611,13 +664,19 @@ func (p *PlatformStore) SendEraseNotices(ctx context.Context, now time.Time, sen
 		}
 		backoff := min(time.Minute<<min(d.attempts, 6), time.Hour)
 		err = p.s.auditedTx(nil, func(tx *sql.Tx) error {
-			if _, err := tx.Exec(`UPDATE erase_notices SET attempts=attempts+1,next_attempt_at=? WHERE org_id=? AND user_id=?`, now.Add(backoff), d.org, d.user); err != nil {
+			missed := map[string]any{"member": d.user}
+			if unreachable {
+				missed["reason"] = "no_address"
+				if _, err := tx.Exec(`DELETE FROM erase_notices WHERE org_id=? AND user_id=?`, d.org, d.user); err != nil {
+					return err
+				}
+			} else if _, err := tx.Exec(`UPDATE erase_notices SET attempts=attempts+1,next_attempt_at=? WHERE org_id=? AND user_id=?`, now.Add(backoff), d.org, d.user); err != nil {
 				return err
 			}
 			if d.attempts > 0 || d.holder == "" {
 				return nil
 			}
-			details, _ := json.Marshal(map[string]any{"member": d.user})
+			details, _ := json.Marshal(missed)
 			return recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), ActorID: d.holder, Action: "account.erase_notice", TargetID: d.org, TargetType: "org",
 				Outcome: "failure", DetailsJSON: string(details), CreatedAt: now})
 		})

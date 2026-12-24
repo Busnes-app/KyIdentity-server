@@ -747,6 +747,11 @@ func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCall
 			return nil, err
 		}
 	}
+	if status == "deletion_scheduled" {
+		if _, err := queueDeletionNoticesTx(tx, o.ID, "", now); err != nil {
+			return nil, err
+		}
+	}
 	if err := queuePlatformEventTx(tx, o.ID, event, "", "", now); err != nil {
 		return nil, err
 	}

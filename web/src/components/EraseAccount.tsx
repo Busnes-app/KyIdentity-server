@@ -3,7 +3,7 @@ import { Trash2 } from 'lucide-react';
 import { ApiError, apiJson, apiRequest, errorMessage, isRecord, isStepUpRequired } from '../api';
 import { cancelStepUp } from '../stepUp';
 import { parseLauncher } from '../parsers';
-import { Application } from '../types';
+import { Application, EnrollmentStatus } from '../types';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
@@ -195,18 +195,26 @@ export const EraseAccount: React.FC = () => {
  * and on its own page.
  */
 export const EXPORT_PAUSED = 'Your plan is paused because of an open payment. You can export your data or settle the payment.';
-export const EXPORT_DELETION = 'Your organisation is being deleted. Until then you can export your data.';
+
+export function exportReason(e: Pick<EnrollmentStatus, 'paymentPaused' | 'exportUntil' | 'planEnded'>): string {
+  if (e.paymentPaused) return EXPORT_PAUSED;
+  const why = e.planEnded ? 'Your plan has ended.' : 'Your organisation is being deleted.';
+  if (!e.exportUntil) return why + ' Until then you can export your data.';
+  // The date the mail gives, whatever the browser's time zone.
+  const until = new Date(e.exportUntil * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return `${why} You can export your data until ${until}. After that it is deleted.`;
+}
 
 /**
  * The export-only session (an organisation being deleted, or its plan paused for an open
  * payment): each app to export from, and sign out. The server refuses everything else for this session.
  */
-export const ExportOnly: React.FC<{ paused: boolean; onLogout: () => void }> = ({ paused, onLogout }) => {
+export const ExportOnly: React.FC<{ enrollment: EnrollmentStatus; onLogout: () => void }> = ({ enrollment, onLogout }) => {
+  const paused = enrollment.paymentPaused === true;
   const [apps, retry] = useExportApps(true);
   return (
     <>
-      {paused ? <PageHead title="Your plan is paused" lede={EXPORT_PAUSED} />
-        : <PageHead title="Your organisation is being deleted" lede="Export your own data from each app below before your organisation and its data are deleted." />}
+      <PageHead title={paused ? 'Your plan is paused' : enrollment.planEnded ? 'Your plan has ended' : 'Your organisation is being deleted'} lede={exportReason(enrollment)} />
       <div className="settings-page security-page"><div className="settings-section">
         <div className="section-header">
           <div className="section-title-wrap"><h2>Export your data</h2></div>

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"maps"
 	"slices"
@@ -427,5 +428,111 @@ func TestEraseMemberKeepsRowsThatOnlyShareAValue(t *testing.T) {
 		if n := rowCount(t, s, `SELECT COUNT(*) FROM audit_events WHERE id='`+id+`'`); n != want {
 			t.Errorf("%s: %d rows, want %d", id, n, want)
 		}
+	}
+}
+
+// Every activated member hears at the start of the export time and once more a week before its
+// end, the account holder too: billing writes only about the plan. Somebody whose sign-in email
+// is a mailbox here is told at the recovery email.
+func TestMembersAreToldTwiceThatThePlanEnded(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	platformTestTokenRow(t, s)
+	p := s.Platform()
+	if _, _, err := s.SetSuiteEmailDomains([]string{"mail.example.test"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	erasureOrg(t, s, "home", map[string]string{"kid": "active", "hosted": "active", "unreached": "active", "invited": "pending", "left": "disabled"})
+	tenancyExec(t, s, `UPDATE users SET email=id||'@mail.example.test' WHERE id IN ('home-hosted','home-unreached')`,
+		`INSERT INTO recovery_contacts(org_id,user_id,kind,id,sealed,digest,verified_at) VALUES('home','home-hosted','email','contact','sealed','d',1),
+ ('home','home-unreached','sms','phone','sealed-phone','p',1),('home','home-kid','email','unused','sealed-kid','k',1)`)
+	billing := int64(1)
+	write := func(fn func(tx *sql.Tx, now time.Time) (*PlatformOrg, error)) *PlatformOrg {
+		t.Helper()
+		billing++
+		o, err := lifecycle(s, uuid.NewString(), fn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	schedule := func(days int) time.Time {
+		return time.Unix(*write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ScheduleDeletion(tx, now, testCaller, "home", days, billing)
+		}).DeleteAfter, 0).UTC()
+	}
+	resume := func() {
+		write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.ResumeOrg(tx, now, testCaller, "home", billing)
+		})
+	}
+	mailed := func(at time.Time) []EraseNotice {
+		t.Helper()
+		got := []EraseNotice{}
+		n, err := p.SendEraseNotices(context.Background(), at, func(n EraseNotice) error { got = append(got, n); return nil })
+		if err != nil || n != len(got) {
+			t.Fatalf("%d sent, %d counted, %v", len(got), n, err)
+		}
+		return got
+	}
+	want := func(when string, got []EraseNotice, date time.Time, reminder bool) {
+		t.Helper()
+		all := []EraseNotice{
+			{Email: "home-holder@test.invalid", Name: "home-holder"},
+			{Email: "home-hosted@mail.example.test", Name: "home-hosted", RecoveryID: "contact", RecoverySealed: "sealed"},
+			{Email: "home-kid@test.invalid", Name: "home-kid"},
+		}
+		for i := range all {
+			all[i].DeleteAfter, all[i].PlanEnded, all[i].Reminder = date, true, reminder
+		}
+		if !slices.Equal(got, all) {
+			t.Errorf("%s: %+v", when, got)
+		}
+	}
+	missed := func(n int) {
+		t.Helper()
+		if got := rowCount(t, s, `SELECT COUNT(*) FROM audit_events WHERE org_id='home' AND action='account.erase_notice' AND details_json LIKE '%home-unreached%no_address%'`); got != n {
+			t.Errorf("%d audited as not reached, want %d", got, n)
+		}
+	}
+
+	now := time.Now().UTC()
+	date := schedule(30)
+	want("at the start", mailed(now.Add(time.Second)), date, false)
+	missed(1)
+	if got := mailed(date.Add(-exportReminder - time.Minute)); len(got) != 0 {
+		t.Errorf("told again too early: %+v", got)
+	}
+	want("a week before", mailed(date.Add(-exportReminder)), date, true)
+	if got := mailed(date.Add(-time.Hour)); len(got) != 0 {
+		t.Errorf("told a third time: %+v", got)
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM erase_notices`); n != 0 {
+		t.Errorf("%d notices still owed", n)
+	}
+
+	// The plan goes on: nobody is reminded. The next end starts from the beginning, and one a
+	// week away needs no reminder.
+	resume()
+	date = schedule(30)
+	want("the second end", mailed(now.Add(time.Second)), date, false)
+	resume()
+	if got := mailed(date.Add(-exportReminder)); len(got) != 0 {
+		t.Errorf("reminded although the plan goes on: %+v", got)
+	}
+	date = schedule(7)
+	want("a short export time", mailed(now.Add(time.Second)), date, false)
+	missed(3)
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM erase_notices`); n != 0 {
+		t.Errorf("%d reminders owed within the same week", n)
+	}
+
+	// No export, no mail: blocked for abuse before.
+	resume()
+	schedule(30)
+	tenancyExec(t, s, `UPDATE orgs SET status_reason='abuse' WHERE id='home'`)
+	if got := mailed(now.Add(time.Second)); len(got) != 0 {
+		t.Errorf("a blocked organisation is told to export: %+v", got)
 	}
 }

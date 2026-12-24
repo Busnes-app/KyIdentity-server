@@ -30,7 +30,7 @@ function parseLegacyStep(value: unknown) {
   if (isRecord(value) && value.codeRequired === true && typeof value.upgrade === 'string') return { codeRequired: true as const, upgrade: value.upgrade };
   return { codeRequired: false as const, step: parseAuthStep(value) };
 }
-import { EXPORT_DELETION, EXPORT_PAUSED } from './EraseAccount';
+import { exportReason } from './EraseAccount';
 import { PoWCheck, heldButton } from './PoWCheck';
 import { names, suite } from '../brand';
 import { ForgotPassword } from './ForgotPassword';
@@ -239,7 +239,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     }
     const next = interaction ? '/oauth/authorize?interaction=' + encodeURIComponent(interaction) : returnTo;
     if (!next) onLoginSuccess(user);
-    else if (user.enrollment?.exportOnly) setExportNotice({ text: user.enrollment.paymentPaused ? EXPORT_PAUSED : EXPORT_DELETION, next });
+    else if (user.enrollment?.exportOnly) setExportNotice({ text: exportReason(user.enrollment), next });
     else window.location.href = next;
   };
 

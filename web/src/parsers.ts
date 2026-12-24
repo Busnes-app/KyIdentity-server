@@ -813,7 +813,7 @@ function enrollmentMethods(value: unknown): string[] {
  return methods;
 }
 export function parseEnrollmentStatus(value: unknown): EnrollmentStatus {
- const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{}),...(o.paymentPaused===true?{paymentPaused:true}:{})};
+ const o=obj(value,'enrollment status');return {required:requiredBool(o,'required'),allowedMethods:enrollmentMethods(o.allowedMethods),deadline:directoryCount(o,'deadline'),enrolled:requiredBool(o,'enrolled'),restricted:requiredBool(o,'restricted'),...(o.exportOnly===true?{exportOnly:true}:{}),...(o.paymentPaused===true?{paymentPaused:true}:{}),...(typeof o.exportUntil==='number'&&Number.isSafeInteger(o.exportUntil)&&o.exportUntil>0?{exportUntil:o.exportUntil}:{}),...(o.planEnded===true?{planEnded:true}:{})};
 }
 function enrollmentScope(o: Record<string, unknown>): EnrollmentPolicy['scope'] {
  const scope = str(o, 'scope');

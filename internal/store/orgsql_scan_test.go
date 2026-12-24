@@ -179,6 +179,8 @@ var orgSQLAllowlist = map[string]string{
 	"scaleIndexesSQL":                "migration: adds scale index on opaque_records(user_id) across every org",
 	"pgOnlineIndexes":                "migration: adds online scale index on opaque_records(user_id) across every org",
 	"Store.CredentialVersion":        "pre-org registration: the version of the account a link or session already names, by its unique id",
+	"migrateExportReminder":          "migration: adds the reminder column",
+	"migrateExportReminderPostgres":  "migration: adds the reminder column",
 	"migrateOpaque":                  "migration: adds users.credential_version for every org",
 	"migrateOpaquePostgres":          "migration: adds users.credential_version for every org",
 	"authorityTriggers":              "trigger body: names only the users the triggering row names, by unique id",

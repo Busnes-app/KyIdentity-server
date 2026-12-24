@@ -92,6 +92,7 @@ var migrations = []migration{
 	{version: 66, name: "mail_users", up: migrateMailUsers, pgUp: migrateMailUsersPostgres},
 	{version: 67, name: "recovery_send_country", up: migrateRecoverySendCountry, pgUp: migrateRecoverySendCountryPostgres},
 	{version: 68, name: "audit_names", up: migrateAuditNames},
+	{version: 69, name: "export_reminder", up: migrateExportReminder, pgUp: migrateExportReminderPostgres},
 	{version: 70, name: "user_deletion", up: migrateUserDeletion, pgUp: migrateUserDeletionPostgres},
 	{version: 71, name: "restore_holds", up: migrateRestoreHolds, pgUp: migrateRestoreHoldsPostgres},
 	{version: 72, name: "unknown_orgs", up: migrateUnknownOrgs},

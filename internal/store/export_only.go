@@ -67,6 +67,14 @@ func paymentPausedSQL(s string) string {
 	return `EXISTS(SELECT 1 FROM users pu JOIN orgs po ON po.id=pu.org_id WHERE pu.id=` + s + `.user_id AND po.status='suspended')`
 }
 
+// exportUntilSQL and planEndedSQL: when the org of session xs is deleted, and whether billing
+// scheduled that. Neither for an org that isn't waiting for its deletion.
+const (
+	exportUntilSQL = `(SELECT po.delete_after FROM users pu JOIN orgs po ON po.id=pu.org_id WHERE pu.id=xs.user_id AND po.status='deletion_scheduled')`
+	planEndedSQL   = `EXISTS(SELECT 1 FROM users pu JOIN orgs po ON po.id=pu.org_id WHERE pu.id=xs.user_id AND po.status='deletion_scheduled'
+ AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=po.id))`
+)
+
 // exportOnlyAgeSQL enforces the 1-hour absolute cap on active export-only sessions.
 func exportOnlyAgeSQL(s string) string {
 	return `(NOT ` + exportOnlyNowSQL(s) + ` OR ` + s + `.created_at > ?)`

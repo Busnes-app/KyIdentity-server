@@ -134,10 +134,12 @@ describe('the sign-in page after a phone approval that could not finish', () => 
     afterAll(() => { search = ''; });
 
     it.each([
-      [true, 'Your plan is paused because of an open payment. You can export your data or settle the payment.'],
-      [undefined, 'Your organisation is being deleted. Until then you can export your data.'],
-    ])('tells an export-only sign-in why before it goes on (payment open: %s)', async (paymentPaused, text) => {
-      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { exportOnly: true, paymentPaused } } });
+      [{ paymentPaused: true }, 'Your plan is paused because of an open payment. You can export your data or settle the payment.'],
+      [{ exportUntil: 1800000000, planEnded: true }, 'Your plan has ended. You can export your data until 15 January 2027. After that it is deleted.'],
+      [{ exportUntil: 1800000000 }, 'Your organisation is being deleted. You can export your data until 15 January 2027. After that it is deleted.'],
+      [{}, 'Your organisation is being deleted. Until then you can export your data.'],
+    ])('tells an export-only sign-in why before it goes on (%o)', async (why, text) => {
+      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { exportOnly: true, ...why } } });
       await vi.advanceTimersByTimeAsync(2000);
       expect(html()).toContain(text);
       expect(html()).toContain('href="/oauth/authorize?client_id=kypost"');
