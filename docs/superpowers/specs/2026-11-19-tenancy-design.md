@@ -895,7 +895,8 @@ cannot click.
   erasure spends nothing and a replayed grant erases nothing.
 - `address` must equal the account's mailbox address, or its sign-in email when it has none,
   compared after trimming and case folding. A mismatch is
-  `400 address_mismatch` and changes nothing.
+  `400 address_mismatch` and changes nothing. `GET /api/user/erase` returns it as `address`,
+  and the page asks for exactly that.
 - The account page shows the dialog. It lists each app the account can open, with a link to
   that app's export, before the address field. Nothing can be recovered afterwards.
 - A replay changes nothing: the grant is single-use, and the clicker's sessions end with the

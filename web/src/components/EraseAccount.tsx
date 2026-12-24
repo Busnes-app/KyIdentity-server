@@ -2,22 +2,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { ApiError, apiJson, apiRequest, errorMessage, isRecord, isStepUpRequired } from '../api';
 import { parseLauncher } from '../parsers';
-import { Application, User } from '../types';
+import { Application } from '../types';
 import { Modal } from './Modal';
 import { PageHead } from './PageHead';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { names, profile } from '../brand';
 
-export interface EraseScope { holder: boolean; otherMembers: number }
+/** What the button deletes, and the address the server asks to be typed. */
+export interface EraseScope { holder: boolean; otherMembers: number; address: string }
 
 export function parseEraseScope(value: unknown): EraseScope {
-  if (!isRecord(value) || typeof value.holder !== 'boolean' || typeof value.otherMembers !== 'number') throw new Error('Unexpected erase options');
-  return { holder: value.holder, otherMembers: value.otherMembers };
-}
-
-/** What the clicker types, as the server checks it: the mailbox address, else the sign-in email. */
-export function eraseAddress(user: Pick<User, 'email' | 'mailboxAddress'>): string {
-  return user.mailboxAddress || user.email;
+  if (!isRecord(value) || typeof value.holder !== 'boolean' || typeof value.otherMembers !== 'number' || typeof value.address !== 'string') throw new Error('Unexpected erase options');
+  return { holder: value.holder, otherMembers: value.otherMembers, address: value.address };
 }
 
 /** The typed address confirms only a non-empty address, ignoring case and outer spaces. */
@@ -26,7 +22,7 @@ export function confirmsAddress(typed: string, address: string): boolean {
 }
 
 /** What the button deletes, in the clicker's words. */
-export function eraseSummary(scope: EraseScope): string {
+export function eraseSummary(scope: Pick<EraseScope, 'holder' | 'otherMembers'>): string {
   if (!scope.holder) return 'Deletes your account and everything you keep in every app. Everyone else in your organisation keeps their data.';
   if (scope.otherMembers === 0) return 'Deletes your account and everything in it, in every app.';
   const others = scope.otherMembers === 1 ? 'The other member has' : `The other ${scope.otherMembers} members have`;
@@ -85,7 +81,7 @@ export const ExportLinks: React.FC<{ apps: AppList; retry: () => void }> = ({ ap
  * Delete everything (multi-tenant only). The server answers 404 elsewhere, and then this
  * renders nothing. Exports come first, then the typed address and a step-up with a second factor.
  */
-export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
+export const EraseAccount: React.FC = () => {
   const [scope, setScope] = useState<EraseScope | null>(null);
   const [open, setOpen] = useState(false);
   const [apps, retryApps] = useExportApps(open);
@@ -102,7 +98,7 @@ export const EraseAccount: React.FC<{ user: User }> = ({ user }) => {
   }, []);
 
   if (!scope) return null;
-  const address = eraseAddress(user);
+  const { address } = scope;
   const matches = confirmsAddress(typed, address);
   const scheduled = scope.holder && scope.otherMembers > 0;
 
