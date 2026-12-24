@@ -28,7 +28,7 @@ func migrateExternalSendPaymentPostgres(tx *sql.Tx) error {
 }
 
 func validFirstPayment(at *int64, now time.Time) error {
-	if at != nil && (*at <= 0 || *at > now.Unix()) {
+	if at != nil && (*at <= 0 || *at > now.Add(billingClockSkew).Unix()) {
 		return InputError("first_payment_completed_at must be a completed payment time, not in the future")
 	}
 	return nil
@@ -48,7 +48,7 @@ func recordFirstPaymentTx(tx *sql.Tx, org string, at *int64, now time.Time) erro
 }
 
 func externalSendState(at sql.NullInt64, now time.Time) (string, *int64) {
-	if !at.Valid || at.Int64 <= 0 || at.Int64 > now.Unix() {
+	if !at.Valid || at.Int64 <= 0 || at.Int64 > now.Add(billingClockSkew).Unix() {
 		return "none", nil
 	}
 	if now.Sub(time.Unix(at.Int64, 0)) < externalSendRamp {
