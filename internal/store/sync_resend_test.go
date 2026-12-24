@@ -82,7 +82,8 @@ func userStatus(t *testing.T, s *Store, u *User, status string) {
 }
 
 // Exactly these connectors are sent an unanswered update again. Any other one holds it, a type
-// nobody has listed included.
+// nobody has listed included. A new one belongs here only once its receiver has passed the tests in
+// docs/PROVISIONING.md, Sent again without an answer.
 func TestOnlyReceiversThatApplyByVersionAreSentAgain(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)

@@ -62,6 +62,17 @@ new event. These connectors are treated so:
 
 Every other connector holds the update for an operator, as described above: generic SCIM, Active
 Directory, other webhooks, and a self-hosted KyCalendar, which doesn't compare versions.
+A connector is added to that list (`versionedReceivers` in `internal/store/sync_delivery.go`,
+pinned by `TestOnlyReceiversThatApplyByVersionAreSentAgain`) only after tests in the receiver's own
+repository have shown, through its real sync route, that:
+
+1. the same event sent twice is answered as delivered and changes nothing the second time;
+2. after a removal, an older or equal version doesn't make the person active again, also for
+   somebody the receiver has never seen, and also with a new event ID;
+3. after an erasure, an older version brings nobody back;
+4. an MFA reset with a new event ID after a removal leaves the person inactive;
+5. when an old update, its repeat and a newer one arrive at the same time, the newer one stands.
+
 **Self-hosted: update the apps before KyIdentity.** The rule needs KyDrive 0.6.1.1, KyPost 0.4.2,
 KyNotes 0.4.2 and a KyMessages from October 2026 or later.
 
