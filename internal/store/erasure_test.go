@@ -403,8 +403,8 @@ func TestEraseNoticesAreRetriedUntilSent(t *testing.T) {
 // A member whose username is a common detail value takes only the rows that name them as a
 // person, matched exactly.
 func TestEraseMemberKeepsRowsThatOnlyShareAValue(t *testing.T) {
-	s, cleanup := setupTestStore(t)
-	defer cleanup()
+	s, _ := setupTestStore(t) // the rows are of the kind earlier releases wrote, with names
+	defer s.Close()
 	erasureOrg(t, s, "home", map[string]string{"kid": "active"})
 	tenancyExec(t, s, `UPDATE users SET username='user' WHERE id='home-kid'`)
 	row := func(id, details string) string {

@@ -3,11 +3,13 @@ package store
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -134,4 +136,82 @@ var sqliteTemplate = sync.OnceValues(func() ([]byte, error) {
 func LeaseTicksForTest(t testing.TB, ticks <-chan time.Time) {
 	leaseTicks.Store(&ticks)
 	t.Cleanup(func() { leaseTicks.Store(nil) })
+}
+
+// fixedWordKeys are audit fields holding one of the server's own words. A test account may
+// be called "admin" or "reset" as well.
+var fixedWordKeys = map[string]bool{"role": true, "kind": true, "reason": true, "status": true}
+
+// namingKeys are audit fields that could only hold a person's name or address.
+var namingKeys = map[string]bool{"username": true, "displayname": true, "email": true, "mailboxaddress": true, "devicename": true}
+
+// AuditDetailsNamingPeopleForTest lists the audit fields that hold the username, display
+// name or address of an account of this database, whatever the field is called, and the
+// fields whose name alone says so (the account may be gone by now). IDs are no names, also
+// where a fixture uses the same word for both.
+func (s *Store) AuditDetailsNamingPeopleForTest() ([]string, error) {
+	names, ids := map[string]bool{}, map[string]bool{}
+	rows, err := s.db.Query(`SELECT id,username,display_name,email,COALESCE(mailbox_address,'') FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		var name [4]string
+		if err := rows.Scan(&id, &name[0], &name[1], &name[2], &name[3]); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids[id] = true
+		for _, n := range name {
+			names[strings.ToLower(n)] = n != ""
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if rows, err = s.db.Query(`SELECT action,COALESCE(details_json,'') FROM audit_events`); err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []string
+	for rows.Next() {
+		var action, details string
+		if err := rows.Scan(&action, &details); err != nil {
+			return nil, err
+		}
+		var v any
+		if json.Unmarshal([]byte(details), &v) != nil {
+			continue
+		}
+		var walk func(key, path string, v any)
+		walk = func(key, path string, v any) {
+			switch v := v.(type) {
+			case map[string]any:
+				for k, inner := range v {
+					walk(k, path+"."+k, inner)
+				}
+			case []any:
+				for _, inner := range v {
+					walk(key, path+"[]", inner)
+				}
+			case string:
+				if v == "" || ids[v] {
+					return
+				}
+				if namingKeys[strings.ToLower(key)] || names[strings.ToLower(v)] && !fixedWordKeys[key] {
+					found = append(found, action+" "+path+" = "+v)
+					return
+				}
+				for n := range names {
+					if strings.Contains(n, "@") && strings.Contains(strings.ToLower(v), n) {
+						found = append(found, action+" "+path+" = "+v)
+						return
+					}
+				}
+			}
+		}
+		walk("", "", v)
+	}
+	return found, rows.Err()
 }

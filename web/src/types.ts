@@ -212,6 +212,7 @@ export interface AuditEvent {
   id: string;
   actorId?: string;
   actorUsername?: string;
+  personUsername?: string;
   action: string;
   targetId?: string;
   targetType?: string;

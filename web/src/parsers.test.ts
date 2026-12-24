@@ -232,6 +232,11 @@ describe('parseAuditPage', () => {
     );
   });
 
+  it('keeps who the event is about', () => {
+    expect(parseAuditPage({ auditEvents: [{ ...event, personUsername: 'mika' }] }).events[0].personUsername).toBe('mika');
+    expect(parseAuditPage({ auditEvents: [event] }).events[0].personUsername).toBeUndefined();
+  });
+
   it('falls back to the event count when total is missing', () => {
     expect(parseAuditPage({ auditEvents: [event] }).total).toBe(1);
   });

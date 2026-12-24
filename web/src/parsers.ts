@@ -478,6 +478,7 @@ export function parseAuditPage(value: unknown): AuditPage {
       id: str(e, 'id'),
       actorId: optStr(e, 'actorId'),
       actorUsername: optStr(e, 'actorUsername'),
+      personUsername: optStr(e, 'personUsername'),
       action: str(e, 'action'),
       targetId: optStr(e, 'targetId'),
       targetType: optStr(e, 'targetType'),

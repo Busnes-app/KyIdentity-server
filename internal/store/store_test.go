@@ -20,7 +20,13 @@ func setupTestStore(t *testing.T) (*Store, func()) {
 		t.Fatalf("store.New: %v", err)
 	}
 	s.logoutTurn = func() bool { return false }
-	return s, func() { _ = s.Close() }
+	return s, func() {
+		// A test may have closed or broken the database by now: nothing to read then.
+		if found, err := s.AuditDetailsNamingPeopleForTest(); err == nil && len(found) > 0 {
+			t.Errorf("audit rows name people: %q", found)
+		}
+		_ = s.Close()
+	}
 }
 
 func createTestUser(t *testing.T, s *Store) *User {
