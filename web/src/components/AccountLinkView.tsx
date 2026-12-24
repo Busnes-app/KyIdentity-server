@@ -15,21 +15,22 @@ export function parseRegistration(value: unknown) {
 }
 
 /**
- * The page an activation or reset link opens, and the guided signup's password step (the
- * onboarding grant). Opening it spends nothing; only submitting the form redeems the token,
+ * The page an activation or reset link opens, the guided signup's password step (the
+ * onboarding grant) and a hosted recovery's new password (its ticket). Opening it spends nothing; only submitting the form redeems the token,
  * so a mail scanner that follows the link changes nothing.
  */
-export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboarding_grant'; token?: string; onDone?: () => void }> = ({
-  kind, token = new URLSearchParams(window.location.search).get('token') ?? '', onDone,
+export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboarding_grant' | 'recovery_ticket'; token?: string; notice?: string; onDone?: () => void }> = ({
+  kind, token = new URLSearchParams(window.location.search).get('token') ?? '', notice, onDone,
 }) => {
+  const resets = kind === 'reset' || kind === 'recovery_ticket';
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   // Solved while the user chooses a password (pow.ts).
-  const pow = usePoW(kind === 'reset' ? 'reset' : 'activate', Boolean(token) && !done);
-  const title = kind === 'reset' ? 'Choose a new password' : 'Choose your password';
+  const pow = usePoW(resets ? 'reset' : 'activate', Boolean(token) && !done);
+  const title = resets ? 'Choose a new password' : 'Choose your password';
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +72,8 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
       ) : (
         <form onSubmit={submit} aria-busy={busy || pow.blocked}>
           <h2>{title}</h2>
-          <p className="ky-auth-note">At least 12 characters. Your password never leaves this device. {kind === 'reset' ? 'Your second factor stays as it is.' : ''}</p>
+          <p className="ky-auth-note">At least 12 characters. Your password never leaves this device. {resets ? 'Your second factor stays as it is.' : ''}</p>
+          {notice && <p className="ky-auth-note">{notice}</p>}
           <div className="ky-auth-field">
             <label htmlFor="new-password">New password</label>
             <input id="new-password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={12} autoFocus required />
@@ -81,7 +83,8 @@ export const AccountLinkView: React.FC<{ kind: 'activation' | 'reset' | 'onboard
             <input id="confirm-password" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} minLength={12} required />
           </div>
           <PoWCheck state={pow.state} onRetry={pow.retry} />
-          <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(pow.blocked)}>{kind === 'reset' ? 'Set new password' : kind === 'activation' ? 'Activate account' : 'Set password'}</button>
+          <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(pow.blocked)}>{resets ? 'Set new password' : kind === 'activation' ? 'Activate account' : 'Set password'}</button>
+          {kind === 'recovery_ticket' && <a className="ky-auth-link" href="/">Back to sign in</a>}
         </form>
       )}
     </AuthFrame>

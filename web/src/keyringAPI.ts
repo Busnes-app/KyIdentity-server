@@ -157,14 +157,15 @@ export function loadHandoff(id: string) {
   });
 }
 
-// The capability proves this browser holds an active device wrapper; the server, not the
-// browser, decides from it whether the key was delivered.
-export function completeHandoff(id: string, capability?: string) {
+// The capability proves this browser holds an active device wrapper, and a step-up for this
+// request proves the user where there is none; the server, not the browser, decides from
+// them whether the key was delivered.
+export function completeHandoff(id: string, capability?: string, stepUpToken?: string) {
   return apiJson(ringPaths.handoffComplete(id), (value): KeyringHandoffCompletion => ({
     redirect_uri: field(value, 'redirect_uri'),
     code: field(value, 'code'),
     state: field(value, 'state'),
-  }), { method: 'POST', headers: capability ? { 'X-Ky-Keyring-Device': capability } : undefined });
+  }), { method: 'POST', headers: capability ? { 'X-Ky-Keyring-Device': capability } : undefined, stepUpToken });
 }
 
 /** Creates the app's first key (v1) with no prompt. 403: no proof of delivery; 409: a key or revoked slot exists. */

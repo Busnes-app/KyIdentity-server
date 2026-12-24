@@ -25,6 +25,10 @@ const guidedCookie = "__Host-kyidentity_onboarding"
 // through store.ApplyGuidedSetupStep: same origin, the setup credential and its bound
 // CSRF token, then the step and the completion check in one write. A step that does not
 // complete onboarding rotates the setup credential.
+//
+// A holder who comes back with the password after proving a second factor holds a credential
+// that only the four confirming routes and status accept. A fresh proof of that factor
+// trades it for a setup credential (store.ConfirmGuidedFactor).
 type guidedHandler struct {
 	s  *Server
 	wh *WebAuthnHandler
@@ -43,18 +47,22 @@ func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
 	mux.Handle("GET /api/onboarding/status", s.middleware.RateLimit("guided_status", 30, 0.5)(http.HandlerFunc(g.status)))
 	step := s.middleware.RateLimit("guided_step", 30, 0.5)
 	for path, fn := range map[string]func(http.ResponseWriter, *http.Request, string, *store.GuidedState){
-		"recovery/start":        g.recoveryOpen(g.recoveryStart),
-		"recovery/verify":       g.recoveryOpen(g.recoveryVerify),
-		"passkey/begin":         g.factorOpen(g.extending(g.passkeyBegin)),
-		"passkey/finish":        g.factorOpen(g.passkeyFinish),
+		"recovery/start":  g.recoveryOpen(g.recoveryStart),
+		"recovery/verify": g.recoveryOpen(g.recoveryVerify),
+		"passkey/begin":   g.factorOpen(g.extending(g.passkeyBegin)),
+		"passkey/finish":  g.factorOpen(g.passkeyFinish),
+		"kyauth/pair":     g.factorOpen(g.extending(g.kyauthPair)),
+		"keyring":         g.keyring,
+	} {
+		mux.Handle("POST /api/onboarding/"+path, step(g.setup(false, fn)))
+	}
+	for path, fn := range map[string]guidedStep{
 		"passkey/assert/begin":  g.extending(g.assertBegin),
 		"passkey/assert/finish": g.assertFinish,
-		"kyauth/pair":           g.factorOpen(g.extending(g.kyauthPair)),
 		"kyauth/challenge":      g.extending(g.kyauthChallenge),
 		"kyauth/finish":         g.kyauthFinish,
-		"keyring":               g.keyring,
 	} {
-		mux.Handle("POST /api/onboarding/"+path, step(g.setup(fn)))
+		mux.Handle("POST /api/onboarding/"+path, step(g.setup(true, fn)))
 	}
 }
 
@@ -78,13 +86,19 @@ func (g guidedHandler) status(w http.ResponseWriter, r *http.Request) {
 	if err := g.s.store.ExtendGuidedSession(r.Context(), cookie.Value); err == nil {
 		http.SetCookie(w, guidedSetupCookie(cookie.Value))
 	}
-	st, err := g.s.store.GuidedSetupState(r.Context(), cookie.Value)
+	st, err := g.state(r, cookie.Value, true)
 	if err != nil {
 		stepUpInternalError(w)
 		return
 	}
 	if st == nil {
 		writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
+		return
+	}
+	if st.Confirm != "" {
+		writePlatformJSON(w, http.StatusOK, map[string]any{
+			"state": "confirm_factor", "csrfToken": g.csrf(cookie.Value), "factor": st.Confirm, "address": st.Address,
+		})
 		return
 	}
 	writePlatformJSON(w, http.StatusOK, map[string]any{
@@ -101,8 +115,19 @@ func (g guidedHandler) countries() []string {
 	return g.s.cfg.Verify.Countries
 }
 
+// state is the holder a guided cookie names: by a setup credential or, where confirming is
+// allowed, by one that still has to prove the factor. nil means neither is live.
+func (g guidedHandler) state(r *http.Request, raw string, confirming bool) (*store.GuidedState, error) {
+	st, err := g.s.store.GuidedSetupState(r.Context(), raw)
+	if st == nil && err == nil && confirming {
+		return g.s.store.GuidedConfirmState(r.Context(), raw)
+	}
+	return st, err
+}
+
 // setup admits a step: same origin, a live setup credential and its bound CSRF token.
-func (g guidedHandler) setup(fn func(http.ResponseWriter, *http.Request, string, *store.GuidedState)) http.Handler {
+// confirming also admits a credential that only proves the factor already set up.
+func (g guidedHandler) setup(confirming bool, fn guidedStep) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		cookie, err := r.Cookie(guidedCookie)
@@ -111,7 +136,7 @@ func (g guidedHandler) setup(fn func(http.ResponseWriter, *http.Request, string,
 			writeAPIError(w, http.StatusUnauthorized, "invalid_setup", "")
 			return
 		}
-		st, err := g.s.store.GuidedSetupState(r.Context(), cookie.Value)
+		st, err := g.state(r, cookie.Value, confirming)
 		if err != nil {
 			stepUpInternalError(w)
 			return
@@ -151,8 +176,13 @@ func (g guidedHandler) factorOpen(fn guidedStep) guidedStep {
 
 // extending slides the setup credential's expiry before a step that creates a challenge
 // (a passkey ceremony, the pairing code, the approval push) and refreshes the cookie.
-func (g guidedHandler) extending(fn func(http.ResponseWriter, *http.Request, string, *store.GuidedState)) func(http.ResponseWriter, *http.Request, string, *store.GuidedState) {
+// A confirming credential keeps its own ten minutes.
+func (g guidedHandler) extending(fn guidedStep) guidedStep {
 	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+		if st.Confirm != "" {
+			fn(w, r, setup, st)
+			return
+		}
 		if err := g.s.store.ExtendGuidedSession(r.Context(), setup); !guidedStepError(w, err) {
 			return
 		}
@@ -173,12 +203,20 @@ func guidedJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
 
 // apply runs one step for st's holder and answers. extra is merged into the answer.
 func (g guidedHandler) apply(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState, step func(*sql.Tx, time.Time, store.OrgID) error, extra map[string]any) bool {
-	completed, next, err := g.s.store.ApplyGuidedSetupStep(r.Context(), setup, func(tx *sql.Tx, now time.Time, org store.OrgID, user string) error {
+	run := func(tx *sql.Tx, now time.Time, org store.OrgID, user string) error {
 		if user != st.UserID {
 			return store.ErrNotFound
 		}
 		return step(tx, now, org)
-	})
+	}
+	var completed bool
+	var next string
+	var err error
+	if st.Confirm != "" {
+		next, err = g.s.store.ConfirmGuidedFactor(r.Context(), setup, run)
+	} else {
+		completed, next, err = g.s.store.ApplyGuidedSetupStep(r.Context(), setup, run)
+	}
 	if !guidedStepError(w, err) {
 		return false
 	}
@@ -366,7 +404,9 @@ func (g guidedHandler) assertBegin(w http.ResponseWriter, _ *http.Request, _ str
 	}
 	allow := []string{}
 	for _, c := range creds {
-		allow = append(allow, c.CredentialID)
+		if st.FactorID == "" || c.ID == st.FactorID {
+			allow = append(allow, c.CredentialID)
+		}
 	}
 	challenge, err := g.wh.issueChallenge(st.UserID, guidedAssertion)
 	if err != nil {
@@ -417,6 +457,11 @@ func (g guidedHandler) kyauthChallenge(w http.ResponseWriter, _ *http.Request, _
 	}
 	if !paired {
 		writeAPIError(w, http.StatusConflict, "not_paired", "Pair KyAuth first.")
+		return
+	}
+	// Only the password is proved here, so these count as the sign-in pushes they stand for.
+	if st.Confirm != "" && !g.s.middleware.allowRateLimit("login_push:"+st.UserID, loginPushesPerHour, loginPushesPerHour/3600.0) {
+		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests were sent to your phone. Wait a few minutes, then try again.")
 		return
 	}
 	challenge, err := g.s.mfaEngine.CreatePushChallenge(st.UserID, "step_up")
