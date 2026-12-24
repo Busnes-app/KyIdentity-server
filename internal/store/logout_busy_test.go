@@ -474,6 +474,15 @@ func TestGivenUpLogoutOfADeletedPerson(t *testing.T) {
 			if n != 2 || org != want {
 				t.Fatalf("%d audit rows in %q, want 2 in %q", n, org, want)
 			}
+			if whole {
+				return
+			}
+			// Nothing else is left of the person, and the completion view still says so.
+			off, err := f.o.UserOffboarding(f.member.ID)
+			f.ok(err)
+			if !off.Deleted || len(off.Logouts) != 0 || len(off.GivenUp) != 2 || off.Acknowledged || off.Verified {
+				t.Fatalf("the completion view: %+v", off)
+			}
 		})
 	}
 }
