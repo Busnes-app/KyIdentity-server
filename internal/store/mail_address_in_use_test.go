@@ -498,9 +498,6 @@ func TestAlertsWaitForASettledEmail(t *testing.T) {
 			t.Fatalf("%s is not %s", u.Username, want)
 		}
 	}
-	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, Recipients: []string{unsettled.ID}}, nil); !errors.Is(err, ErrAlertRecipient) {
-		t.Fatalf("an unsettled recipient: %v", err)
-	}
 	const held = `status='pending' AND attempts=0 AND lease_until_ms=0 AND last_error LIKE '%not settled%'`
 	pass(0, settled.Email)
 	state(unsettled, held)
@@ -513,6 +510,35 @@ func TestAlertsWaitForASettledEmail(t *testing.T) {
 	pass(3*time.Hour+time.Minute, unsettled.Email)
 	state(unsettled, `status='delivered' AND last_error=''`)
 	pass(9 * time.Hour)
+}
+
+// An unsettled email refuses only a new recipient, not a change beside one already listed.
+func TestUnsettledEmailRefusesOnlyANewAlertRecipient(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	listed, added, demoted := alertAdmin(t, s, "listed"), alertAdmin(t, s, "added"), alertAdmin(t, s, "demoted")
+	set := func(threshold int, want error, recipients ...*User) {
+		t.Helper()
+		a := AlertSettings{LoginFailureThreshold: threshold, LoginFailureWindowSeconds: 600}
+		for _, u := range recipients {
+			a.Recipients = append(a.Recipients, u.ID)
+		}
+		if err := s.SetAlertSettings(a, nil); !errors.Is(err, want) {
+			t.Fatalf("threshold %d: %v, want %v", threshold, err, want)
+		}
+		if got, err := s.AlertSettings(); err != nil || want == nil && got.LoginFailureThreshold != threshold || want != nil && got.LoginFailureThreshold == threshold {
+			t.Fatalf("threshold %d stored as %+v: %v", threshold, got, err)
+		}
+	}
+	set(10, nil, listed, demoted)
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=TRUE`, `UPDATE users SET role='user' WHERE username='demoted'`)
+	set(11, ErrAlertRecipient, listed, demoted) // who may no longer read alerts, listed or not
+	set(12, nil, listed)
+	set(13, ErrEmailUnsettled, listed, added)
+	set(14, ErrAlertRecipient, listed, demoted)
+	set(15, nil)
+	set(16, ErrEmailUnsettled, listed) // taken off the list, it is new again
 }
 
 // A notice held back for an unsettled email goes out once, to the email settled on.

@@ -118,9 +118,11 @@ func (s *Store) migrateAlerts() error {
 	return err
 }
 
-func (s *Store) AlertSettings() (AlertSettings, error) {
+func (s *Store) AlertSettings() (AlertSettings, error) { return readAlertSettings(s.db) }
+
+func readAlertSettings(q settingsQuerier) (AlertSettings, error) {
 	out := AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, LoginSprayAccounts: defaultSprayAccounts, LoginSprayWindowSeconds: defaultSprayWindow, Recipients: []string{}}
-	raw, err := s.GetSetting(alertSettingsKey)
+	raw, err := getSetting(q, alertSettingsKey)
 	if errors.Is(err, ErrNotFound) {
 		return out, nil
 	}
@@ -169,11 +171,19 @@ func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
 	}
 	a.Recipients = recipients
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
+		// An unsettled email refuses only a new recipient: one already listed gets the alerts
+		// once it is settled, and must not hold up every other change.
+		before, err := readAlertSettings(tx)
+		if err != nil {
+			return err
+		}
 		for _, id := range a.Recipients {
 			if _, ok, unsettled, err := alertReaderTx(tx, id); err != nil {
 				return err
-			} else if !ok || unsettled {
+			} else if !ok {
 				return ErrAlertRecipient
+			} else if unsettled && !slices.Contains(before.Recipients, id) {
+				return ErrEmailUnsettled
 			}
 		}
 		raw, err := json.Marshal(a)
