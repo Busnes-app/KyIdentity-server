@@ -303,6 +303,13 @@ type NewOrg struct {
 	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at,omitempty"`
 }
 
+// Billing sets a guided holder's deadline guidedSetupTime from its own clock, which may run a
+// little ahead of this server's.
+const (
+	guidedSetupTime = 30 * time.Minute
+	guidedClockSkew = time.Minute
+)
+
 type NewGuidedOrg struct {
 	NewOrg
 	OnboardingGrantHash string `json:"onboarding_grant_hash"`
@@ -358,7 +365,7 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	}
 	if guided != nil {
 		if req.PasskeyGrantHash != "" || req.HolderMailboxAddress != email || !validPasskeyGrant(guided.OnboardingGrantHash) ||
-			guided.OnboardingDeadline <= now.Unix() || guided.OnboardingDeadline > now.Add(30*time.Minute).Unix() {
+			guided.OnboardingDeadline <= now.Unix() || guided.OnboardingDeadline > now.Add(guidedSetupTime+guidedClockSkew).Unix() {
 			return 0, nil, nil, ErrInvalidOrg
 		}
 		switch req.Plan {
