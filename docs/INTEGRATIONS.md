@@ -102,8 +102,8 @@ codes while the browser session survives). Revoking a session removes its author
 codes, tokens, step-up grants and pending authorization interactions in the same
 transaction as the audit event. These routes need CSRF but no step-up, like the emergency
 button. Revoking all of an account's sessions also ends the app sessions opened from
-earlier sign-ins and disconnects the computers and phones linked to KyDrive, which must then
-be linked again. The app list is derived from issued tokens: it shows which apps can still call
+earlier sign-ins and disconnects the computers and phones linked to KyDrive, which delete what
+they synced and must then be linked again. The app list is derived from issued tokens: it shows which apps can still call
 KyIdentity, not whether the app's own login is alive. The "Sign-out notifications" list
 below it shows, per app, whether the back-channel logout for an ended login is pending,
 acknowledged or failed; apps without a receiver never appear there.
@@ -153,7 +153,7 @@ no login. Its
 
 | `sid` starts with | Sent only to | What ends |
 |---|---|---|
-| `devices.` | `kydrive` | the computers and phones `sub` linked, and the service tokens `sub` made, before that time; files on a computer stay |
+| `devices.` | `kydrive` | the computers and phones `sub` linked, and the service tokens `sub` made, before that time. With `access_revoked` they delete the files they synced; what was never uploaded stays |
 | `agents.` | `kypost` | the AI agent tokens of `sub` created at or before that time |
 | `agents.` | `kymessages` or `kymessage`, whichever is registered | the bot tokens of `sub` created at or before that time |
 
@@ -183,9 +183,7 @@ an organisation, scheduling its deletion or lifting that, not switching an app o
 
 A disabled account's devices and tokens stay ended after the account is enabled again: the person
 links the devices and makes the tokens anew. A marker after a password
-change or reset carries `ky_reason: "sign_in_again"`, any other none. If it reaches KyDrive
-before the update that disables the account, KyDrive answers the person's phones as for that
-update.
+change or reset carries `ky_reason: "sign_in_again"`, any other `access_revoked`.
 
 **Update order.** Update KyMessages, and every KyDrive replica, before a KyIdentity release that
 sends the markers. This holds for self-hosted installs too. KyPost can be updated before or after.
@@ -206,8 +204,8 @@ is tried again until the app takes it: after a minute, then ever more slowly, up
 minutes. 429, any 5xx and no answer also pause that app's queue for its `Retry-After` (at most
 five minutes; 30 seconds without one).
 
-In one app's queue, logouts without a `ky_reason` go before those with one, so a sign-out doesn't
-wait behind a suspended organisation, and logouts not tried yet go before those the app refused.
+In one app's queue, logouts with `access_revoked` go first, so that a lost phone doesn't wait, and
+those with `org_not_active` last. Logouts not tried yet go before those the app refused.
 One delivery in four, on average, is the one that has been due longest, so none waits for ever.
 Deliveries run on four workers with at most one in flight per client, so a receiver that
 never answers delays only its own queue.
@@ -222,7 +220,8 @@ receiver's host.
 token from before the logout lasts longer. The audit log of the person's organisation then says so
 once per app (`system.logout_given_up`, with the app and the number of logouts), and the offboarding view
 says that the app was never told instead of showing the sign-out as acknowledged. Delivered rows are pruned after seven days; one
-delivered with a `ky_reason` (below) is kept for 90 days.
+delivered with `sign_in_again` or `org_not_active` (below) is kept for 90 days more, because a later
+event can still send it again with a stronger reason.
 
 Deliveries that an earlier release gave up after five attempts are tried again after the update,
 spread over some minutes for each app. After going back to such a release, retry the pending ones
@@ -253,17 +252,36 @@ ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
 login or is a marker.
 
-`ky_reason` says that nothing was taken from the person:
+`ky_reason` says why the login ended:
 
 | Value | Cause | An app that knows it |
 |---|---|---|
+| `access_revoked` | "Revoke sessions", "Sign out other sessions", one other session ended by the person or an administrator, a removed browser, one app revoked for the person, the account disabled, deleted or erased, the person's own access to the app over, or a computer's sign-in code used twice | ends the session as revoked; a phone or computer deletes what it keeps |
+| `sign_in_again` | the person signed out, or used the app's own sign-out through `/oauth/logout`; their administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, their password was changed or reset, their second factors were reset, they replaced their authenticator app, the session limits were tightened, a computer app's sign-in rules changed, their KyDrive record was reset, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
 | `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
-| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, their password was changed or reset, their second factors were reset, they replaced their authenticator app, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+| none | a KyIdentity server from before this value existed: anything but the causes above that it knew | ends the session as it did before |
 
-A sign-out, "Revoke sessions", a removed browser, a disabled or removed account, one person
-losing the app and a deleted organisation carry no `ky_reason`. Nor does any logout of somebody
-whose own access is over, for whatever cause it is sent, and neither does a token from a
-KyIdentity server older than schema version 62.
+What a device does with its copy follows from this:
+
+- **A phone or computer deletes its data only on a revocation:** `access_revoked`, or an account
+  update that ends the access ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)).
+- **A browser clears what it holds after any logout except `org_not_active`,** keys included. It keeps
+  it when its session merely ran out by time, for which KyIdentity sends nothing.
+- `access_revoked` for one `sid` is about that one login. Delete only on the device that was signed in
+  with it, never on the person's others. The markers above are what reaches all of them.
+- A marker carries `access_revoked`, or `sign_in_again` after a password change or reset, also for
+  somebody who has lost the app. An earlier marker can arrive after a later one: a device that was
+  revoked stays revoked.
+
+The same `sid` can come again with a stronger reason, also when the first token was acknowledged:
+
+- `access_revoked` replaces every other and is never replaced. Delete then, also on a device you have
+  only signed out. An app that keeps data on phones therefore has to remember the `sid` of each one.
+- `sign_in_again` replaces only `org_not_active`. End the kept session as expired then.
+- A logout of somebody whose own access is over always says `access_revoked`, for whatever cause it
+  is sent.
+
+And in general:
 
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to
   10 seconds until the app has confirmed the person's account update, so normally the update is
@@ -276,11 +294,11 @@ KyIdentity server older than schema version 62.
   ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)), and
   acknowledges the token. If it can't read the organisation's status it answers 503, and the
   token is sent again.
-- If the person's own access ends later, or somebody signs them out, the same `sid` is sent again
-  without `ky_reason`, also when the first token was acknowledged. End the session as revoked
-  then, also one you have ended as expired. A `sid` once sent without `ky_reason` never gets one.
-- When one of the causes of `sign_in_again` follows an `org_not_active`, the same `sid` is sent
-  again with `sign_in_again`. End the kept session as expired then.
+
+**Update the apps before KyIdentity,** on a self-hosted install too. An older KyCalendar takes
+`access_revoked` for a value it doesn't know: it ends the session, but no longer tells a phone to
+delete its copy. A lost phone then keeps its calendar, also after KyCalendar is updated, because
+nothing is sent twice for the same login.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

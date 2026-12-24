@@ -61,7 +61,8 @@ An app decides from the logout it is sent whether a phone keeps its copy of the 
 (`docs/INTEGRATIONS.md`, Back-channel logout).
 
 - **"Revoke sessions" (Users) or disabling the account** tells every app to end the sign-ins as
-  revoked, and phone apps then erase their copies. Use one of them when a phone is lost, or when
+  revoked (`ky_reason: "access_revoked"`). Phone apps then erase their copies, and computers linked
+  to KyDrive the files they synced; what was never uploaded stays. Use one of them when a phone is lost, or when
   someone must not keep what they had.
 - **Taking away administrator rights alone no longer does that.** It signs the person out
   everywhere, as before, but asks them to sign in again (`ky_reason: "sign_in_again"`), and phones
@@ -71,9 +72,13 @@ An app decides from the logout it is sent whether a phone keeps its copy of the 
   phones keep their data. After a lost phone you need both.
 - **Nor does a new password,** whether the person changes it, uses a reset link or recovers the
   account. Every other sign-in, linked device and agent token ends, and phones ask to sign in again.
+- **Nor does signing out** in the app or here. Ending one session in somebody's list erases only the
+  phone that was signed in with it.
 - If the phones have to be erased too, use "Revoke sessions" as well. The order does not matter,
   and it also works after the apps were told.
-- An app that doesn't know `sign_in_again` erases in all these cases.
+- An app that doesn't know `sign_in_again` erases in all these cases. One that doesn't know
+  `access_revoked` yet may erase in none: update the apps first
+  ([INTEGRATIONS.md](INTEGRATIONS.md), Back-channel logout).
 
 ## An offboarding that did not reach a connector
 
@@ -232,25 +237,29 @@ connected app to a release that knows `ky_reason` first; a single server needs t
 Startup does not always stop an older replica from coming back: a build that has schema version
 67 but not 62 (67 came out first) still starts on the new schema. So check that none is left.
 
-Don't delete an app's client while people's logouts with a reason are kept for it, up to 90
-days: they go with it, also if you make the client again, and the app then isn't told when such
+Don't delete an app's client while people's logouts with `org_not_active` or `sign_in_again` are kept
+for it, up to 90 days: they go with it, also if you make the client again, and the app then isn't told when such
 a person's own access ends. Turn the app off instead. This lists the clients concerned:
 
 ```sql
-SELECT client_id, COUNT(*) FROM logout_deliveries WHERE reason <> '' GROUP BY client_id;
+SELECT client_id, COUNT(*) FROM logout_deliveries
+  WHERE reason NOT IN ('', 'access_revoked') GROUP BY client_id;
 ```
 
 ### Going back to an older release
 
-This is for a single server too. **The way back closes with the first suspended organisation,
-scheduled deletion, app turned off or restore on this release. From then on, only go forward.**
+This is for a single server too. **The way back closes with the first sign-out, password
+change, suspended organisation, scheduled deletion, app turned off or restore on this release. From
+then on, only go forward.**
 
 1. Stop every server on this release, and start none until step 3 or 4.
-2. Ask the database whether anything carries a reason:
+2. Ask the database whether anything carries a reason the older release would lose
+   (`access_revoked` means what a logout without a reason meant):
 
    ```sql
    SELECT
-     (SELECT COUNT(*) FROM logout_deliveries WHERE reason <> '') AS logouts,
+     (SELECT COUNT(*) FROM logout_deliveries
+       WHERE reason NOT IN ('', 'access_revoked')) AS logouts,
      (SELECT COUNT(*) FROM sync_resource_state WHERE reason = 'org_not_active'
        AND system_id NOT IN (SELECT id FROM paired_systems
          WHERE system_type IN ('scim', 'active_directory'))) AS updates;
@@ -273,8 +282,7 @@ Deleting these rows doesn't open the way back. The older release doesn't know th
 A backup from before the upgrade is no way round this for phones: an older release that restores
 it signs everyone out without a reason.
 
-To keep the way back open until you are sure of this release, follow step 2 of the next part for
-that long. An expired plan or an account holder's own *Delete everything* can still close it.
+You can't hold the way back open while people use the server: an ordinary sign-out closes it.
 
 ### If you roll the replicas anyway
 

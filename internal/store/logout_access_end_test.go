@@ -71,7 +71,7 @@ func TestMembershipEndSaysWhetherTheAccessIsOver(t *testing.T) {
 				if reason, ok := told["app"]; !ok || reason != LogoutSignInAgain || len(told) != 1 {
 					t.Fatalf("told %q", told)
 				}
-			} else if app, ok := told["app"]; !ok || app != "" || told["other"] != "" || len(told) != 2 {
+			} else if app, ok := told["app"]; !ok || app != LogoutAccessRevoked || told["other"] != LogoutAccessRevoked || len(told) != 2 {
 				t.Fatalf("told %q", told)
 			}
 			f.runExpiries()
@@ -86,7 +86,7 @@ func TestMembershipEndSaysWhetherTheAccessIsOver(t *testing.T) {
 // the person has no access to any more, not even about a login that app may have kept.
 func TestNoSignInAgainOnceTheAccessIsOver(t *testing.T) {
 	t.Parallel()
-	const again, over = "queued:" + LogoutSignInAgain, "queued:"
+	const again, over = "queued:" + LogoutSignInAgain, "queued:" + LogoutAccessRevoked
 	for end, tc := range map[string]struct {
 		query      string
 		app, other string
@@ -123,7 +123,7 @@ func TestNoSignInAgainOnceTheAccessIsOver(t *testing.T) {
 					f.want("app", tc.app)
 					f.want("other", tc.other)
 					if change == "password reset" {
-						f.want("kydrive", tc.app)
+						f.want("kydrive", again) // a marker: a new password erases no phone or computer
 					}
 				})
 			}

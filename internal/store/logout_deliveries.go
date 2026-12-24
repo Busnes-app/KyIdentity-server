@@ -17,7 +17,7 @@ import (
 type LogoutDelivery struct {
 	ID, ClientID, ClientName, BackchannelLogoutURI, UserID, SID string
 	OrgID                                                       string // the user's org when queued; the logout token carries it in multi-tenant mode
-	Reason                                                      string // LogoutOrgNotActive, LogoutSignInAgain or empty; the logout token carries it
+	Reason                                                      string // one of the Logout… reasons, or empty in a row from before LogoutAccessRevoked; the logout token carries it
 	Status                                                      string // queued or delivered; failed only from a release that gave up (RequeueFailedLogouts)
 	Waiting                                                     bool   // queued until its client is on again
 	Attempts                                                    int
@@ -88,9 +88,15 @@ const logoutWaitsSQL = `(reason='` + LogoutOrgNotActive + `' AND created_at>? AN
 const LogoutOrgNotActive = "org_not_active"
 
 // LogoutSignInAgain is the reason of a logout that a restore, a new password, a reset of the
-// factors, a change of rights or a limit caused (logoutEvent.reason): the login is over, but
-// nobody's access was taken away, so an app ends its session as expired, not as revoked.
+// factors, a change of rights, a limit or an ordinary sign-out caused (logoutEvent.reason): the
+// login is over, but nobody's access was taken away, so an app ends its session as expired, not
+// as revoked.
 const LogoutSignInAgain = "sign_in_again"
+
+// LogoutAccessRevoked is the reason of a logout that somebody ordered to end a login elsewhere, or
+// whose person has lost their own access: a phone then deletes what it keeps. It is final.
+// Rows from before it existed have no reason and say either.
+const LogoutAccessRevoked = "access_revoked"
 
 // logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
 // administrators retry them under their own locks; the row predicates keep both safe.
@@ -130,17 +136,20 @@ func enqueueLogoutTx(tx *sql.Tx, now time.Time, event logoutEvent, where string,
 }
 
 // enqueueLogoutFromTx queues the logouts of the rows of one link table matching where, for a
-// named event, with that event's reason. A login that was already told to an app without a
-// reason gets none, nor does one of somebody whose own access is over: it may have ended a
-// moment ago, before anything has cleaned up after it.
+// named event, with that event's reason. A login that an app was already told to end for a
+// stronger one keeps that, and one of somebody whose own access is over gets
+// LogoutAccessRevoked: it may have ended a moment ago, before anything has cleaned up after it.
 func enqueueLogoutFromTx(tx *sql.Tx, now time.Time, event logoutEvent, table, where string, args ...any) error {
 	if event == 0 {
 		return errors.New("a logout must name its event")
 	}
-	reason, session := `''`, `''`
-	if r := event.reason(); r != "" {
-		reason = `CASE WHEN EXISTS(SELECT 1 FROM logout_deliveries p WHERE p.user_id=cs.user_id AND p.client_id=cs.client_id AND p.sid=cs.sid AND p.reason='')
- OR NOT ` + ownAppAccessSQL("cs.user_id", "cs.client_id") + ` THEN '' ELSE '` + r + `' END`
+	reason, session := `'`+event.reason()+`'`, `''`
+	if event.reason() != LogoutAccessRevoked {
+		told := func(earlier string) string {
+			return `EXISTS(SELECT 1 FROM logout_deliveries p WHERE p.user_id=cs.user_id AND p.client_id=cs.client_id AND p.sid=cs.sid AND p.reason='` + earlier + `')`
+		}
+		reason = `CASE WHEN NOT ` + ownAppAccessSQL("cs.user_id", "cs.client_id") + ` OR ` + told(LogoutAccessRevoked) + ` THEN '` + LogoutAccessRevoked + `'
+ WHEN ` + told("") + ` THEN '' WHEN ` + told(LogoutSignInAgain) + ` THEN '` + LogoutSignInAgain + `' ELSE ` + reason + ` END`
 		if table == "oidc_client_sessions" { // a kept link's session is gone
 			session = `cs.session_id`
 		}
@@ -153,42 +162,47 @@ func enqueueLogoutFromTx(tx *sql.Tx, now time.Time, event logoutEvent, table, wh
 	return err
 }
 
-// dropLogoutReasonSQL takes the reason from the logouts matching where (over
-// logout_deliveries) because the person's own access has ended too. Each is due at once with
-// its whole logoutWaitLimit, also one already delivered (the app may have kept that login). One
-// in flight is sent again by FinishLogoutDelivery, or once its lease lapses. While the app is
-// off, it waits like any other logout (ClaimLogoutDelivery).
-// Arguments: now, now, now, then where's.
-func dropLogoutReasonSQL(where string) string {
-	return `UPDATE logout_deliveries SET reason='', session_id='', status='queued', attempts=0, last_error='', next_attempt_at=?, created_at=?, updated_at=?
- WHERE reason<>'' AND ` + where
-}
-
-// settleLogoutReasonSQL gives the earlier logouts matching where the reason of an event that ends
-// their logins too, with dropLogoutReasonSQL's arguments. LogoutSignInAgain replaces only
-// LogoutOrgNotActive, for which an app may have kept the login: a logout without a reason never
-// gets one, and somebody whose own access is over loses theirs. Not for an event with
-// LogoutOrgNotActive, which changes no earlier logout.
+// settleLogoutReasonSQL gives the earlier logouts matching where (over logout_deliveries) the
+// reason of an event that ends their logins too, if it is a stronger one: LogoutAccessRevoked
+// replaces every other and none, LogoutSignInAgain only LogoutOrgNotActive, and
+// LogoutOrgNotActive nothing. Each is due at once with its whole logoutWaitLimit, also one
+// already delivered (the app may have kept that login). One in flight is sent again by
+// FinishLogoutDelivery, or once its lease lapses. While the app is off, it waits like any other
+// logout (ClaimLogoutDelivery). A marker changes only with an event that means "everywhere":
+// ending one login or one app must not reach every computer. Arguments: now, now, now, then where's.
 func settleLogoutReasonSQL(event logoutEvent, where string) string {
-	if event.reason() != LogoutSignInAgain {
-		return dropLogoutReasonSQL(where)
+	set := `UPDATE logout_deliveries SET reason='` + LogoutAccessRevoked + `', session_id=''`
+	from := `reason<>'` + LogoutAccessRevoked + `'`
+	switch event.reason() {
+	case LogoutSignInAgain:
+		set = `UPDATE logout_deliveries SET reason=` + signInAgainSQL("logout_deliveries.user_id", "logout_deliveries.client_id")
+		from = `reason='` + LogoutOrgNotActive + `'`
+	case LogoutOrgNotActive:
+		from = `FALSE`
+	default:
+		if !event.everywhere() {
+			from += ` AND ` + loginSIDSQL
+		}
 	}
-	return `UPDATE logout_deliveries SET reason=` + signInAgainSQL("logout_deliveries.user_id", "logout_deliveries.client_id") + `, status='queued', attempts=0, last_error='', next_attempt_at=?, created_at=?, updated_at=?
- WHERE reason='` + LogoutOrgNotActive + `' AND ` + where
+	return set + `, status='queued', attempts=0, last_error='', next_attempt_at=?, created_at=?, updated_at=?
+ WHERE ` + from + ` AND ` + where
 }
 
-// signInAgainSQL is LogoutSignInAgain, or no reason once the user's own access is over.
+// weakLogoutReasonSQL holds for a logout that must change when the person's own access ends. It
+// begins with the column, for an alias before it, and names each value, so that
+// idx_logout_deliveries_reason serves it.
+const weakLogoutReasonSQL = `reason IN ('` + LogoutOrgNotActive + `','` + LogoutSignInAgain + `')`
+
+// loginSIDSQL holds for a login's sid; a marker's has a dot (DevicesSIDPrefix).
+const loginSIDSQL = `sid NOT LIKE '%.%'`
+
+// signInAgainSQL is LogoutSignInAgain, or LogoutAccessRevoked once the user's own access is over.
 func signInAgainSQL(user, client string) string {
-	return `CASE WHEN ` + ownAppAccessSQL(user, client) + ` THEN '` + LogoutSignInAgain + `' ELSE '' END`
+	return `CASE WHEN ` + ownAppAccessSQL(user, client) + ` THEN '` + LogoutSignInAgain + `' ELSE '` + LogoutAccessRevoked + `' END`
 }
 
 func settleLogoutReasonTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, args ...any) error {
 	_, err := tx.Exec(settleLogoutReasonSQL(event, where), append([]any{now, now, now}, args...)...)
-	return err
-}
-
-func dropLogoutReasonTx(tx *sql.Tx, now time.Time, where string, args ...any) error {
-	_, err := tx.Exec(dropLogoutReasonSQL(where), append([]any{now, now, now}, args...)...)
 	return err
 }
 
@@ -205,10 +219,10 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 
 // ClaimLogoutDelivery leases a due delivery whose client has nothing in flight and is not
 // paused (LogoutBusy: the refused row keeps a lease without a claim), or returns nil, so one
-// unresponsive receiver never holds more than one worker. Logouts without a reason go first: a
-// suspended organisation can queue thousands, and a sign-out must not wait behind them. Those
-// with LogoutOrgNotActive go last, since an app may keep these logins. Then those not tried yet
-// go before those an app refused. Now and then (logoutLongestDueTurn) the longest due goes first
+// unresponsive receiver never holds more than one worker. Logouts with LogoutAccessRevoked go
+// first, with those from before it existed: a lost phone must not wait behind the thousands that
+// a suspended organisation can queue. Those with LogoutOrgNotActive go last, since an app may
+// keep these logins. Then those not tried yet go before those an app refused. Now and then (logoutLongestDueTurn) the longest due goes first
 // instead, so that a steady flow of new logouts keeps none waiting for ever.
 // The first attempt starts the time a delivery is refused (logoutFreshSQL). A lapsed
 // lease is claimable again; after logoutLeaseRetries attempts it waits logoutRetryMax first.
@@ -247,7 +261,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
  WHERE id IN (SELECT id FROM logout_deliveries WHERE status='queued' AND `+logoutInterruptedSQL+skipLocked+`)`, now.Add(logoutRetryMax), now, logoutLeaseRetries); err != nil {
 		return nil, err
 	}
-	order := `(reason<>''), (reason='` + LogoutOrgNotActive + `'), (last_error<>''), created_at`
+	order := `(reason NOT IN ('','` + LogoutAccessRevoked + `')), (reason='` + LogoutOrgNotActive + `'), (last_error<>''), created_at`
 	if s.logoutLongestDueTurn() {
 		order = `next_attempt_at`
 	}
@@ -365,12 +379,12 @@ func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) 
 }
 
 // DeleteLogoutDeliveriesOlderThan prunes delivered rows last touched before cutoff. Every other
-// one stays: the completion view must never read absence as success. One
-// delivered with a reason stays for logoutReasonKept: the app may have kept that login, and
-// this row is what tells it when the person's own access ends. A row that is being changed just
-// then is left for the next pass.
+// one stays: the completion view must never read absence as success. One delivered with a weaker
+// reason than LogoutAccessRevoked stays for logoutReasonKept: the app, or a phone, may have kept
+// what the login opened, and this row is what tells it when that must go. A row that is being
+// changed just then is left for the next pass.
 func (p *PlatformStore) DeleteLogoutDeliveriesOlderThan(cutoff time.Time) error {
-	const old = `status='delivered' AND updated_at<? AND (reason='' OR updated_at<?)`
+	const old = `status='delivered' AND updated_at<? AND (reason='` + LogoutAccessRevoked + `' OR updated_at<?)`
 	return p.s.deleteExpiredBatched(`DELETE FROM logout_deliveries WHERE `+old,
 		`DELETE FROM logout_deliveries WHERE id IN (SELECT id FROM logout_deliveries WHERE `+old+` LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
 		cutoff, cutoff.Add(-logoutReasonKept))

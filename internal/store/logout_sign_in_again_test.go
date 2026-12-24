@@ -216,17 +216,23 @@ func TestHolderChangeAsksBothToSignInAgain(t *testing.T) {
 	}
 }
 
-// A sign-out without a reason wins over a change of rights, whichever comes first, whichever
+// A revocation wins over a change of rights and an ordinary sign-out, whichever comes first, whichever
 // server handles it, and whether or not the app was told in between.
-func TestSignOutWinsOverChangedRights(t *testing.T) {
+func TestARevocationWins(t *testing.T) {
 	t.Parallel()
 	type step func(f *reasonFixture, s *Store) error
 	changes := map[string]step{
 		"demoted":       func(f *reasonFixture, s *Store) error { return f.setRole(s, "user") },
 		"factors reset": func(f *reasonFixture, s *Store) error { return s.DefaultOrg().ResetUserMFA(f.member.ID, nil) },
+		"signed out": func(f *reasonFixture, s *Store) error {
+			if err := s.DefaultOrg().SignOut(f.member.ID, f.session, nil); !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			return nil // the revocation has ended the session
+		},
 	}
 	for changed, demote := range changes {
-		for name, signOut := range map[string]step{
+		for name, revoke := range map[string]step{
 			"revoked": func(f *reasonFixture, s *Store) error { return s.DefaultOrg().RevokeUserAccess(f.member.ID, nil) },
 			"disabled": func(f *reasonFixture, s *Store) error {
 				_, err := s.DefaultOrg().EditUser(f.member.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil })
@@ -241,28 +247,30 @@ func TestSignOutWinsOverChangedRights(t *testing.T) {
 					f.ok(err)
 					t.Cleanup(func() { _ = b.Close() })
 					fn(t, f, f.s, b)
-					// The last word an app hears is the one without a reason.
-					if told := f.deliver(); told["app"] != "" || told["other"] != "" {
-						t.Fatalf("told %q", told)
+					// The last word an app hears is the revocation.
+					for app, reason := range f.deliver() {
+						if reason != LogoutAccessRevoked {
+							t.Fatalf("%s told %q", app, reason)
+						}
 					}
-					f.want("app", "delivered:")
-					f.want("other", "delivered:")
+					f.want("app", "delivered:"+LogoutAccessRevoked)
+					f.want("other", "delivered:"+LogoutAccessRevoked)
 				})
 			}
-			for order, steps := range map[string][]step{"rights first": {demote, signOut}, "sign-out first": {signOut, demote}} {
+			for order, steps := range map[string][]step{"rights first": {demote, revoke}, "revoked first": {revoke, demote}} {
 				run(order, func(t *testing.T, f *reasonFixture, a, b *Store) {
 					f.ok(steps[0](f, a))
 					f.ok(steps[1](f, b))
-					f.want("app", "queued:")
-					f.want("other", "queued:")
+					f.want("app", "queued:"+LogoutAccessRevoked)
+					f.want("other", "queued:"+LogoutAccessRevoked)
 				})
 				run(order+", told in between", func(t *testing.T, f *reasonFixture, a, b *Store) {
 					f.ok(steps[0](f, a))
 					f.deliver()
 					f.ok(steps[1](f, b))
-					state := "queued:"
-					if order == "sign-out first" {
-						state = "delivered:" // it said all there is
+					state := "queued:" + LogoutAccessRevoked
+					if order == "revoked first" {
+						state = "delivered:" + LogoutAccessRevoked // it said all there is
 					}
 					f.want("app", state)
 					f.want("other", state)
@@ -279,16 +287,16 @@ func TestSignOutWinsOverChangedRights(t *testing.T) {
 				})
 			}
 			run("at the same time", func(t *testing.T, f *reasonFixture, a, b *Store) {
-				together(t, []*Store{a, b}, func(i int, s *Store) error { return []step{demote, signOut}[i](f, s) })
-				f.want("app", "queued:")
-				f.want("other", "queued:")
+				together(t, []*Store{a, b}, func(i int, s *Store) error { return []step{demote, revoke}[i](f, s) })
+				f.want("app", "queued:"+LogoutAccessRevoked)
+				f.want("other", "queued:"+LogoutAccessRevoked)
 			})
 		}
 	}
 }
 
-// Changed rights add nothing to a logout that had no reason, and do not repeat it.
-func TestChangedRightsLeaveASignOutAlone(t *testing.T) {
+// Changed rights add nothing to a logout that said the app was revoked, and do not repeat it.
+func TestChangedRightsLeaveARevocationAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range rightsChanges {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +305,7 @@ func TestChangedRightsLeaveASignOutAlone(t *testing.T) {
 			f.ok(f.o.RevokeUserClientAccess(f.member.ID, "app", nil))
 			f.deliver()
 			tc.end(f)
-			f.want("app", "delivered:")
+			f.want("app", "delivered:"+LogoutAccessRevoked)
 		})
 	}
 }
@@ -309,7 +317,7 @@ func TestLogoutsGoOutByHowMuchTheyEnd(t *testing.T) {
 	f := newRightsFixture(t)
 	f.ok(f.setRole(f.s, "user"))
 	tenancyExec(t, f.s, `UPDATE oauth_clients SET backchannel_logout_uri='' WHERE id='other'`)
-	for i, reason := range []string{LogoutOrgNotActive, LogoutSignInAgain, ""} { // oldest first
+	for i, reason := range []string{LogoutOrgNotActive, LogoutSignInAgain, "", LogoutAccessRevoked} { // oldest first
 		_, err := f.s.db.Exec(`INSERT INTO logout_deliveries (org_id,id,client_id,user_id,sid,reason,status,next_attempt_at,created_at,updated_at)
  SELECT org_id,?,client_id,'someone',?,?,'queued',next_attempt_at,?,updated_at FROM logout_deliveries WHERE client_id='app' AND user_id=?`,
 			reason+"-row", reason+"-sid", reason, time.Now().UTC().Add(time.Duration(i-9)*time.Hour), f.member.ID)
@@ -325,7 +333,7 @@ func TestLogoutsGoOutByHowMuchTheyEnd(t *testing.T) {
 		got = append(got, d.Reason)
 		f.ok(f.s.Platform().FinishLogoutDelivery(d, nil))
 	}
-	if want := []string{"", LogoutSignInAgain, LogoutSignInAgain, LogoutOrgNotActive}; !slices.Equal(got, want) {
+	if want := []string{"", LogoutAccessRevoked, LogoutSignInAgain, LogoutSignInAgain, LogoutOrgNotActive}; !slices.Equal(got, want) {
 		t.Fatalf("order %q, want %q", got, want)
 	}
 }
@@ -375,16 +383,20 @@ func TestReplacingAnAuthenticatorAppKeepsItsOwnBrowser(t *testing.T) {
 	}
 }
 
-// The full list of what asks to sign in again. A browser somebody removed is not on it.
-func TestOnlyTheseEventsAskToSignInAgain(t *testing.T) {
+// The full list of what each event tells the apps.
+func TestEveryLogoutEventHasItsReason(t *testing.T) {
 	t.Parallel()
 	want := map[logoutEvent]string{
+		logoutSignOut: LogoutSignInAgain, logoutActivation: LogoutSignInAgain, logoutAppPolicy: LogoutSignInAgain, logoutAppReset: LogoutSignInAgain,
 		logoutPasswordChange: LogoutSignInAgain, logoutPasswordReset: LogoutSignInAgain,
 		logoutRightsChanged: LogoutSignInAgain, logoutAppRole: LogoutSignInAgain,
 		logoutMFAReset: LogoutSignInAgain, logoutTOTPReplaced: LogoutSignInAgain, logoutSessionLimits: LogoutSignInAgain, logoutLinkLimit: LogoutSignInAgain,
 		logoutOrgNotActive: LogoutOrgNotActive, logoutAppAccessLost: LogoutOrgNotActive,
+		logoutSessionRevoked: LogoutAccessRevoked, logoutOtherSessions: LogoutAccessRevoked, logoutAdminRevoke: LogoutAccessRevoked,
+		logoutBrowserRemoved: LogoutAccessRevoked, logoutAppRevoked: LogoutAccessRevoked, logoutReplayedCode: LogoutAccessRevoked,
+		logoutAccountDisabled: LogoutAccessRevoked, logoutAccountDeleted: LogoutAccessRevoked,
 	}
-	for e := logoutEvent(0); e <= logoutLinkLimit+1; e++ {
+	for e := logoutSignOut; e <= logoutLinkLimit; e++ {
 		if e.reason() != want[e] {
 			t.Errorf("event %d has the reason %q, want %q", e, e.reason(), want[e])
 		}

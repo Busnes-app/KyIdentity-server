@@ -14,6 +14,7 @@ import {
 import { createPasskey, isPasskeySupported } from '../webauthn';
 import QRCode from 'qrcode';
 import { useStepUp, isCancelled } from './StepUpPrompt';
+import { DEVICES_ERASE, ENDING_ONE } from '../erasing';
 import { parseRegistration } from './AccountLinkView';
 import { opaqueRegister } from '../opaque';
 import { passwordProblem } from '../passwordPolicy';
@@ -122,7 +123,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
   };
 
   const handleRevokeSession = async (id: string, current: boolean) => {
-    if (!confirm(current ? 'Sign out of this browser?' : 'Sign out that session?')) return;
+    if (!confirm(current ? 'Sign out of this browser?' : ENDING_ONE)) return;
     try {
       await apiRequest(`/api/user/sessions/${id}`, { method: 'DELETE' });
       // The server cleared this browser's cookies; the app must stop treating it as signed in.
@@ -134,7 +135,7 @@ export const DeviceSettings: React.FC<DeviceSettingsProps> = ({ user, onUserUpda
   };
 
   const handleRevokeOthers = async () => {
-    if (!confirm(`Sign out everywhere else? This browser stays signed in. Apps you opened from another sign-in close. Computers and phones linked to ${names.drive} must be linked again. Tokens for AI agents, bots and services stop working.`)) return;
+    if (!confirm(`Sign out everywhere else? This browser stays signed in. Apps you opened from another sign-in close. ${DEVICES_ERASE} Computers and phones must then be linked to ${names.drive} again. Tokens for AI agents, bots and services stop working.`)) return;
     try {
       await apiRequest('/api/user/sessions/revoke-others', { method: 'POST' });
       loadSessions();

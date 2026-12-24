@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { apiRequest, errorMessage } from '../api';
 import { names } from '../brand';
+import { DEVICES_ERASE } from '../erasing';
 import { describeInstant } from '../instant';
 import type { DeletedUser } from '../types';
 import { Modal } from './Modal';
@@ -10,7 +11,7 @@ import { isCancelled, useStepUp } from './StepUpPrompt';
 export function deletionQuestion(username: string, pending: boolean, appsErase: boolean, now = new Date()): string {
   if (pending) return `Delete '${username}'? This account was never activated. It is erased at once, and this can't be undone.`;
   const date = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString(undefined, { dateStyle: 'long' });
-  return `Delete account '${username}'? Access ends now. You can undo this for 30 days: until then the apps keep this person's data, and you can restore the account. ${lost}\n\n` +
+  return `Delete account '${username}'? Access ends now. You can undo this for 30 days: until then the apps keep this person's data, and you can restore the account. ${lost} ${DEVICES_ERASE}\n\n` +
     `On ${date} ${erasure(appsErase)}.\n\n` +
     'Until then the username and email stay taken, and nobody can take over what only this person manages, such as a notebook they alone own. "Erase now" ends the wait.';
 }
