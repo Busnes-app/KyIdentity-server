@@ -131,12 +131,12 @@ describe('the sign-in page after a phone approval that could not finish', () => 
 
 describe('the way to a forgotten password', () => {
   const link = () => find(tree, el => el.type === 'button' && el.props.children === 'Forgot your password?');
-  const open = async (search: string, hosted: boolean) => {
+  const open = async (search: string, hosted: boolean, inUse = false) => {
     vi.useFakeTimers();
-    vi.stubGlobal('window', { location: { search, href: '/' } });
+    vi.stubGlobal('window', { location: { search, href: '/' }, PublicKeyCredential: class {} });
     hooks.reset();
-    apiJson.mockReset().mockImplementation(async (path: string) => {
-      if (path === '/api/auth/hosted-passkey/enabled' && hosted) return {};
+    apiJson.mockReset().mockImplementation(async (path: string, parse: (value: unknown) => unknown) => {
+      if (path === '/api/auth/hosted-passkey/enabled' && hosted) return parse({ success: true, inUse });
       throw new ApiError(404, { error: 'not_found' });
     });
     hooks.setRerender(render);
@@ -158,6 +158,15 @@ describe('the way to a forgotten password', () => {
     (find(tree, el => el.type === ForgotPassword)!.props.onBack as () => void)();
     await settle();
     expect(html()).toContain('id="password"');
+  });
+
+  it('leaves out the passkey button until an account signs in with a passkey alone', async () => {
+    const button = () => find(tree, el => el.type === 'button' && el.props.children === 'Sign in with a passkey');
+    await open('', true);
+    expect(link()).toBeDefined();
+    expect(button()).toBeUndefined();
+    await open('', true, true);
+    expect(button()).toBeDefined();
   });
 
   it('stays the emailed link on a server without recovery contacts', async () => {
