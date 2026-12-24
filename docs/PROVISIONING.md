@@ -207,7 +207,7 @@ user outside scope. It also replays every removal: each account the connector ev
 or was meant to hold (a state row, delivered or not, or a remote ID mapping) that is now
 disabled, unassigned or deleted is sent as inactive again, so a target restored from an older
 backup cannot readmit it. A signed webhook hears of somebody whose account is gone as
-`user.deleted` (`user.erased` after "Delete everything"), as it did the first time, because an app
+`user.deleted` (`user.erased` if that was sent), as it did the first time, because an app
 gives a username back only then. **On a self-hosted install KyDrive then removes the account with
 its files, and KyCalendar the personal calendars**, if a restore of the app had brought them back.
 Everybody who still has an account here, also disabled, out of scope or not yet activated, gets an
@@ -299,14 +299,16 @@ Disabling an account, deleting it, and (when it ships) an account end date all r
 same transaction: every browser session ends and its back-channel logout is queued,
 every token, code and step-up grant is revoked, and an inactive desired state is
 recorded for every connector that holds the account, including a connector that only
-knows the user through a remote ID mapping and never had a tracked grant. Deletion sends
-`user.deleted` instead of an inactive profile and then removes the directory row; the
+knows the user through a remote ID mapping and never had a tracked grant. **A deleted account waits 30 days**
+([Deleting an account](ACCOUNTS-AND-ACCESS.md#deleting-an-account)): the apps hear an inactive
+profile with `access_ended`, and an ordinary active update if it is restored. Only its erasure,
+which nobody can take back, sends what apps treat as final, `user.erased` on the hosted platform and
+`user.deleted` on a self-hosted install, and then removes the directory row; the
 completion state, the remote ID mappings and the audit trail outlive it so retries and
 reconciliation still work. A connector with no recorded account still receives a bare
 deletion, in case it holds one from whole-directory delivery that predates tracking, and
 it appears in the completion view like any other target. Disabling does not send to such
-a connector: nothing shows it holds the account, and nothing is hidden from the view. Products are told to deactivate; nothing erases mail, notes
-or vaults. Re-enabling records a new desired-state revision, so a deactivation still in
+a connector: nothing shows it holds the account, and nothing is hidden from the view. Re-enabling records a new desired-state revision, so a deactivation still in
 flight cannot land after the reactivation, and the user must sign in again.
 
 **Users → Offboarding status** (also opened automatically after a delete) shows, per

@@ -770,7 +770,9 @@ rest.
 
 ### `GET /api/suite/erased`
 
-The people who used Delete everything (tenancy design, amendment 2026-11-21), and every
+The people who used Delete everything (tenancy design, amendment 2026-11-21), those whose
+account was deleted and whose 30 days are over
+([Deleting an account](ACCOUNTS-AND-ACCESS.md#deleting-an-account)), and every
 person of an organisation deleted after its account holder asked. Same authentication, rate
 limit and `no-store`. `404 {"error":"not_found"}` in a single-tenant install.
 
@@ -789,9 +791,11 @@ Delete the data of each listed subject. Re-read the list from `since=0`, with
 ### `user.erased`
 
 A signed suite webhook, sent to every enabled suite app when a member deletes their own
-account. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
+account, or when an account somebody else deleted is erased at the end of its 30 days. Until then
+the person is only inactive (`access_ended`) and can come back; after it, never under this ID. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
 `org_id`, covered by the `ky-primitives/syncauth` signature with the event type. It means
-"delete this person's data"; `user.deleted` keeps meaning "disable". Apply it idempotently
+"delete this person's data"; `user.deleted` keeps meaning "disable for good". The hosted platform
+sends that only to repeat an older one; a self-hosted install sends it instead of `user.erased`. Apply it idempotently
 and answer `2xx` (or `404` for a person you never held); it is retried until then. Generic
 SCIM and Active Directory targets get `user.deleted` instead.
 

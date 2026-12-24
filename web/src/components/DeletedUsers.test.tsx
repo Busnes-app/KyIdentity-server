@@ -28,7 +28,7 @@ const show = (users: DeletedUser[] = [gone], appsErase = true) => {
   h.commitEffects();
   return out;
 };
-const button = (n: ReactNode, name: string) => flat(n).find(e => e.type === 'button' && (e.props['aria-label'] === name || words(e) === name))!;
+const button = (n: ReactNode, name: string) => flat(n).find(e => e.type === 'button' && (e.props['aria-label'] ?? words(e)) === name)!;
 const click = (n: ReactNode, name: string) => (button(n, name).props.onClick as () => unknown)();
 
 describe('the deletion dialog', () => {

@@ -24,6 +24,14 @@
   case, as the token refresh already did. Before, they answered as if the code or the token were
   no longer good, and an app could end a session that was fine. Apps repeat the same request.
   The limit on checking a hosted mail domain now counts for each organisation.
+- **A deleted account can be restored for 30 days (schema version 70; changed behaviour).** Deleting
+  an account ends its access at once, as before, but the account is erased only 30 days later.
+  Users → status "Deleted" lists these accounts with their day, and offers Restore and "Erase now".
+  Until then the username and email stay taken. On the hosted platform every app then deletes the
+  person's data, and the billing service can list, restore and erase removed members. On a
+  self-hosted server KyDrive then deletes the person's files and KyCalendar their personal calendars,
+  as they did at once until now; Mail, Notes and Chat keep the closed account. Stop every old
+  server before the first new one starts: an old one would still delete at once.
 - **The audit log names people by ID only (schema version 68).** Giving or taking an app or an
   app role, and choosing who gets alert mails, still wrote usernames into the event. They no
   longer do, and the upgrade takes usernames, device names and mail addresses out of older events. The events themselves

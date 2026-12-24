@@ -364,6 +364,43 @@ neither be scheduled to end nor ended by the follow-up: the schedule is refused 
 cleared and audited as `account.end_refused`. Over the API, omitting `endsAt` keeps the
 current schedule; an empty string clears it.
 
+## Deleting an account
+
+**Users → Delete** ends the account's access at once and erases the account 30 days later. The
+question before it names the day.
+
+| | At the deletion | For 30 days | At the end, or with *Erase now* |
+|---|---|---|---|
+| Sign-ins, tokens, links | end | none | none |
+| Account, keys, two-step methods, roles, groups | stay | stay | gone |
+| Username, email, mailbox address | taken | taken | free; a hosted mailbox address stays retired |
+| Suite apps are told | access ended | nothing | hosted: erase this person's data; self-hosted: the account is deleted |
+| Generic SCIM, Active Directory | disabled | nothing | stays disabled |
+| Seat (hosted) | free | free | free |
+
+- **Users → status *Deleted*** lists the accounts with their day. *Restore* gives an account
+  back as it was, if the organisation has a free seat. The person signs in anew everywhere;
+  data that was only on their phone, app tokens and connected computers don't come back.
+- ***Erase now*** ends the wait: use it when somebody else needs the name. It asks for the
+  username and can't be undone. Both actions need a step-up. On the hosted platform only the
+  account holder erases a member early; staff can restore one.
+- Nobody signs in to a waiting account, resets it, or reads its keys, and nothing about it can be
+  changed. It counts as no administrator. An upstream directory can't bring it back either.
+- **What only that person manages stays without a manager until then,** for example a notebook they
+  alone own. The apps settle that at the end.
+- An account that was never activated is erased at once.
+- Nothing is erased while an organisation is suspended or waits for its own deletion, and
+  7 days are left at least when it comes back, or after this server is restored from a backup.
+- The log keeps what administrators did, by ID. `account.erased` names who deleted the account.
+- The clock is the database's. When it jumps by more than a day, or the server was off that long,
+  erasures wait another day.
+
+**What a self-hosted erasure removes in the apps.** They know no erasure yet and are told
+`user.deleted`: KyDrive deletes the person's files, KyCalendar their personal calendars. KyPost,
+KyNotes and KyMessages close the account for good and keep its data. People deleted before schema
+version 70 were announced that way at the time; nothing more is sent about them. On the hosted
+platform the apps kept their data, and it is erased 30 days after the update.
+
 ## Access requests and approvals
 
 An administrator opens an assigned-only app to requests with *Users may request access*

@@ -752,3 +752,46 @@ func TestManyErasuresOnOneDay(t *testing.T) {
 		}
 	}
 }
+
+// Orgs erase side by side, and each erased person still gets a revision of their own: an app
+// that read up to one must never miss a lower one.
+func TestErasuresOfTwoOrgsAtOnce(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	const people = 12
+	users := map[string][]*User{}
+	for _, org := range []string{"one", "two"} {
+		erasureOrg(t, s, org, nil)
+		for i := range people {
+			u := &User{ID: uuid.NewString(), Username: fmt.Sprint(org, i), DisplayName: "P", Email: fmt.Sprint(org, i, "@test.invalid"), Role: "user", Status: "active"}
+			if err := s.Org(OrgID{org}).CreateUser(u); err != nil {
+				t.Fatal(err)
+			}
+			deleteUserIn(t, s.Org(OrgID{org}), u)
+			users[org] = append(users[org], u)
+		}
+	}
+	errs := make(chan error, 2)
+	for org, theirs := range users {
+		go func() {
+			var err error
+			for _, u := range theirs {
+				if _, err = onceUnlocked(func() (bool, error) {
+					return true, s.Org(OrgID{org}).EraseDeletedUser(u.ID, u.Username, erasureAudit(u.ID, nil))
+				}); err != nil {
+					break
+				}
+			}
+			errs <- err
+		}()
+	}
+	for range users {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := count(t, s, `SELECT COUNT(DISTINCT revision) FROM erased_subjects`); n != 2*people || count(t, s, `SELECT MAX(revision) FROM erased_subjects`) != n {
+		t.Errorf("%d revisions", n)
+	}
+}

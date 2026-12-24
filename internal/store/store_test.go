@@ -47,7 +47,7 @@ func createTestUserNamed(t *testing.T, s *Store, username string) *User {
 	return u
 }
 
-func TestDeleteUserWithSyncEventsMigratesLegacyForeignKey(t *testing.T) {
+func TestDeleteUserAtOnceMigratesLegacyForeignKey(t *testing.T) {
 	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy.db")

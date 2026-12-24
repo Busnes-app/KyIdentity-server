@@ -224,7 +224,7 @@ func TestResetUserMFARemovesEveryFactor(t *testing.T) {
 
 // Guards account deletion: a missing account is sql.ErrNoRows, the last permanent admin
 // cannot be deleted, and a deletion queues user.deleted for every live connector.
-func TestDeleteUserWithSyncEventsRules(t *testing.T) {
+func TestDeleteUserAtOnceRules(t *testing.T) {
 	t.Parallel()
 	s, admin := newStoreWithUser(t, "admin")
 	if err := s.DefaultOrg().DeleteUserAtOnceForTest("missing", nil); !errors.Is(err, sql.ErrNoRows) {

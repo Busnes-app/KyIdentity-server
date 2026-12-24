@@ -170,10 +170,11 @@ organisation wasn't active (`org_not_active`) ends too, as `sign_in_again`. Expe
 deliveries to go out shortly after the start; a client that is down raises the usual
 failed-delivery alert.
 
-After restoring KyIdentity itself, somebody deleted since the capsule was made is active here again,
-but a deletion is final in the apps: they never open that account again. Before you resume the
-connectors, delete these people again. Somebody who should have access after all needs a new account;
-deleting the old one first frees the username.
+After restoring KyIdentity itself, somebody deleted since the capsule was made is active here again.
+Before you resume the connectors, delete these people again. If they were **erased** since then, that is
+final in the apps: they never open that account again. Delete it and use *Erase now* (Users → status
+*Deleted*). Somebody who should have access after all needs a new account; *Erase now* first frees the
+username. For 7 days after a restore nothing is erased by itself, so there is time to compare.
 
 A notice that waited for a settled email address when the capsule was made can go out a second time.
 
@@ -420,7 +421,7 @@ again need a new address each time, or should be kept and reset instead.
   `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no
   record.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
-  without recording their addresses.
+  without recording their addresses, and at once instead of after 30 days (schema version 70).
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those
   addresses, so nobody receives another person's mail, but a new account could be given one
   and get no mailbox. Reapplying the deletions, as a restore asks for anyway, records them again.

@@ -932,6 +932,17 @@ func finishOne(t *testing.T, s *Store, ev AccountSyncEvent, status int) {
 // nothing that is stored once the attempt is over says more.
 func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
 	t.Parallel()
+	erase := func(t *testing.T, s *Store, org string, u *User) {
+		if err := s.inTx(func(tx *sql.Tx) error {
+			if err := s.offboardErasedTx(tx, org, []string{u.ID}, time.Now().UTC()); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`DELETE FROM users WHERE id=?`, u.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	removals := map[string]func(t *testing.T, s *Store, u *User){
 		"disabled": func(t *testing.T, s *Store, u *User) { userStatus(t, s, u, "disabled") },
 		"deleted": func(t *testing.T, s *Store, u *User) {
@@ -939,17 +950,8 @@ func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"erased": func(t *testing.T, s *Store, u *User) {
-			if err := s.inTx(func(tx *sql.Tx) error {
-				if err := s.offboardErasedTx(tx, s.DefaultOrg().org, []string{u.ID}, time.Now().UTC()); err != nil {
-					return err
-				}
-				_, err := tx.Exec(`DELETE FROM users WHERE id=?`, u.ID)
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-		},
+		"erased":              func(t *testing.T, s *Store, u *User) { erasureOrg(t, s, "home", nil); erase(t, s, "home", u) },
+		"erased, self-hosted": func(t *testing.T, s *Store, u *User) { erase(t, s, DefaultOrgID, u) },
 	}
 	none := func(*testing.T, *Store, string, *User) {}
 	retry := func(t *testing.T, s *Store, _ string, u *User) {
@@ -1055,8 +1057,8 @@ func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
 						if strings.Contains(ev.PayloadJSON, `"active":true`) {
 							t.Errorf("sent %+v", ev)
 						}
-						// A deletion stays as the apps know it.
-						if name != "disabled" && namesUser(ev.PayloadJSON, u) != (ev.EventType == "user.deleted") {
+						// A deletion as older servers sent it names the person; an erasure never does.
+						if name != "disabled" && namesUser(ev.PayloadJSON, u) != (name == "deleted" && ev.EventType == "user.deleted") {
 							t.Errorf("sent of somebody deleted: %+v", ev)
 						}
 					}
