@@ -189,35 +189,50 @@ func (o *OrgStore) Erase(userID, sessionID, grantHash, operation string, audit *
 		audit.TargetID, audit.TargetType = o.org, "org"
 	}
 	setAuditDetails(audit, map[string]any{"scope": "org", "orgId": o.org, "immediate": !others})
-	if _, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,?,?)`, o.org, userID, !others, now); err != nil {
-		return nil, erasureError(err)
-	}
 	if !others {
+		if err := askErasureTx(tx, o.org, userID, true, now); err != nil {
+			return nil, err
+		}
 		if err := o.s.deleteOrgTx(tx, o.org, audit, now); err != nil {
 			return nil, err
 		}
 		out.Deleted = true
 		return out, tx.Commit()
 	}
-	if out.Notices, err = queueDeletionNoticesTx(tx, o.org, userID, now); err != nil {
-		return nil, err
-	}
-	// The org stops as a suspension does: every grant of every member ends now.
-	if err := endOrgAccessTx(tx, o.org, now); err != nil {
-		return nil, err
-	}
-	out.DeleteAfter = now.Add(erasureGrace).Truncate(time.Second)
-	if _, err := tx.Exec(`UPDATE orgs SET status='deletion_scheduled',status_reason='',delete_after=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
-		out.DeleteAfter.Unix(), now, o.org); err != nil {
-		return nil, erasureError(err)
-	}
-	if err := queuePlatformEventTx(tx, o.org, "org.deletion_scheduled", "", "", now); err != nil {
+	if out.Notices, out.DeleteAfter, err = scheduleErasureTx(tx, o.org, userID, now); err != nil {
 		return nil, err
 	}
 	if err := recordAuditTx(tx, audit); err != nil {
 		return nil, err
 	}
 	return out, tx.Commit()
+}
+
+// askErasureTx records that holder asked for the erasure of org.
+func askErasureTx(tx *sql.Tx, org, holder string, immediate bool, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,?,?)`, org, holder, immediate, now)
+	return erasureError(err)
+}
+
+// scheduleErasureTx is holder's request while org has other members: they are owed a notice
+// and may export for erasureGrace, and FinishDueErasures then deletes the org. The org stops
+// as a suspension does: every grant of every member ends now.
+func scheduleErasureTx(tx *sql.Tx, org, holder string, now time.Time) (notices int, after time.Time, err error) {
+	if err := askErasureTx(tx, org, holder, false, now); err != nil {
+		return 0, after, err
+	}
+	if notices, err = queueDeletionNoticesTx(tx, org, holder, now); err != nil {
+		return 0, after, err
+	}
+	if err := endOrgAccessTx(tx, org, now); err != nil {
+		return 0, after, err
+	}
+	after = now.Add(erasureGrace).Truncate(time.Second)
+	if _, err := tx.Exec(`UPDATE orgs SET status='deletion_scheduled',status_reason='',delete_after=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`,
+		after.Unix(), now, org); err != nil {
+		return 0, after, erasureError(err)
+	}
+	return notices, after, queuePlatformEventTx(tx, org, "org.deletion_scheduled", "", "", now)
 }
 
 func setAuditDetails(audit *AuditEvent, details map[string]any) {

@@ -602,7 +602,7 @@ holder's name and email on create.
 | `POST /orgs/{id}/suspend` | `orgs:write` | `{reason: payment\|abuse, revision}`. Semantics below. `abuse` replaces `payment`, never the other way round: an org suspended for abuse keeps that reason until it is resumed. |
 | `POST /orgs/{id}/resume` | `orgs:write` | `{revision}`. From `suspended`, or from `deletion_scheduled` before `delete_after`. Sign-in works again. Sessions do not come back. |
 | `POST /orgs/{id}/schedule-deletion` | `orgs:write` | `{grace_days 7–90, revision}`. Suspends the org and sets `delete_after`. Its members can still sign in to a restricted, export-only session until then, unless the org was suspended for abuse (the `active_principals` exception under Views). *Amended 24 Dec 2026:* every activated member, the account holder included, is mailed the date at once and again 7 days before it (Export notices). |
-| `POST /orgs/{id}/terminate` | `orgs:delete` | *Amended 29 Nov 2026 (owner).* No body and no `revision`. Needs the account holder's token. Deletes the org at once, members included: see Immediate termination. |
+| `POST /orgs/{id}/terminate` | `orgs:delete` | *Amended 29 Nov 2026 (owner).* No body and no `revision`. Needs the account holder's token. Deletes the org at once, or in 7 days while another activated member could still export: see Immediate termination. |
 | `DELETE /orgs/{id}` | `orgs:delete` | No `revision`: the state gate replaces it. Only for `deletion_scheduled` once `delete_after` has passed, otherwise `409`, so a late `DELETE` after a resume does nothing. Deletes every org-owned and derived row in one transaction and leaves the tombstone. That includes the org's `audit_events`. This is a second, named audit-deletion path beside `DeleteAuditEventsOlderThan`, and the audit retention contract in `AGENTS.md` must be amended to say so. The org's audit is in the account holder's export. In the same transaction, a platform audit row (`org_id` NULL), `platform.org_deleted`, records the org ID, the token and row counts per table, with no content. If it cannot be written, nothing is deleted (fail closed). A test proves both. |
 
 **Member endpoints.** A customer org (a household or a business) still invites and removes
@@ -838,6 +838,13 @@ holder alone, and the billing API only after a grace of at least 7 days.
   holder, sign-in address and org revision must still match at redemption. A restore clears
   it. Redemption requires a suspended customer org and consumes the grant in the same
   transaction that deletes the org. No sign-in, member operation, read, or resume accepts it.
+- **Other members wait (*amended 24 Dec 2026, owner*, schema version 73).** If another
+  activated member could still export (the org is active or suspended for `payment`), the
+  termination is Delete everything with members: `deletion_scheduled` 7 days on, notices to
+  the members, the holder never signs in again, and nobody can take it back. The answer is
+  `status: deletion_scheduled` with `delete_after`, and `org.deletion_scheduled` is queued;
+  `org.deleted` follows from the sweep. `org_erasures_holder` then admits a suspended org with
+  a consumed grant also without `immediate`. The rest of this list is for every other org.
 - One transaction, Delete everything's holder-alone path: the other members are disabled
   first so that none is live, an `org_erasures` row with `immediate` set records the
   holder's request, then every member is offboarded (`user.erased`, `user.deleted`,
@@ -851,8 +858,8 @@ holder alone, and the billing API only after a grace of at least 7 days.
   returns the stored receipt, not a second redemption or a live read. After success a new
   call cannot pass the holder check. Billing can also read the outcome from `org.deleted`
   or `GET /orgs/{id}`.
-- Members get no notice mail: their addresses go in the same transaction. The portal warns
-  the holder before it asks.
+- There, members get no notice mail: their addresses go in the same transaction. The portal
+  warns the holder before it asks.
 
 **Self-service activation resend** (*amended 29 Nov 2026, owner*; billing design question
 ZB-Q1). A holder who never activated has no token, so the portal cannot resend their invite.

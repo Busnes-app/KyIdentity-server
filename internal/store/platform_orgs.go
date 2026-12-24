@@ -786,7 +786,9 @@ func (p *PlatformStore) DeleteOrg(tx *sql.Tx, now time.Time, c PlatformCaller, i
 }
 
 // TerminateOrg is the holder's immediate termination through billing (tenancy design,
-// "Immediate termination"): Delete everything's holder-alone transaction, members or not.
+// "Immediate termination"): Delete everything. Other activated members keep its 7 days to
+// export, unless the org is suspended for a reason that closes exports too (abuse); else it
+// is deleted now.
 // Suspended orgs redeem a kyt_ grant; active orgs verify fresh real-factor step-up on the
 // holder's live portal token inside tx.
 func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, grant string, holder *HolderTokenProof) (*PlatformOrg, error) {
@@ -811,15 +813,29 @@ func (p *PlatformStore) TerminateOrg(tx *sql.Tx, now time.Time, c PlatformCaller
 	if o.Status != wantStatus || o.AccountHolderUserID == "" {
 		return nil, ErrOrgState
 	}
+	audit := c.audit("platform.org_terminated", id, "org", now)
+	var wait bool
+	if err := tx.QueryRow(`SELECT (o.status='active' OR `+orgExportSQL("o")+`) AND EXISTS(SELECT 1 FROM users u WHERE u.org_id=o.id AND u.id<>o.account_holder_user_id AND NOT u.pending AND `+liveHolder("u")+`)
+ FROM orgs o WHERE o.id=?`, id).Scan(&wait); err != nil {
+		return nil, err
+	}
+	if wait {
+		if _, _, err := scheduleErasureTx(tx, id, o.AccountHolderUserID, now); err != nil {
+			return nil, err
+		}
+		if err := orgAuditTx(tx, id, audit, map[string]any{"org_id": id, "immediate": false}, now); err != nil {
+			return nil, err
+		}
+		return platformOrgTx(tx, id)
+	}
 	// The other members stop being live first, so the holder-alone path applies; they are
 	// offboarded and deleted with the org below. One who never activated leaves no address.
 	if _, err := tx.Exec(`UPDATE users SET mailbox_address=CASE WHEN pending THEN NULL ELSE mailbox_address END,status='disabled',pending=FALSE WHERE org_id=? AND id<>?`, id, o.AccountHolderUserID); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`INSERT INTO org_erasures(org_id,holder_user_id,immediate,requested_at) VALUES(?,?,TRUE,?)`, id, o.AccountHolderUserID, now); err != nil {
-		return nil, erasureError(err)
+	if err := askErasureTx(tx, id, o.AccountHolderUserID, true, now); err != nil {
+		return nil, err
 	}
-	audit := c.audit("platform.org_terminated", id, "org", now)
 	setAuditDetails(audit, map[string]any{"org_id": id})
 	if err := p.s.deleteOrgTx(tx, id, audit, now); err != nil {
 		return nil, err
