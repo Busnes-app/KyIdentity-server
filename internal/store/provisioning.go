@@ -284,9 +284,13 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 	if err := insertResourceEventTx(tx, d.systemID, d.resourceID, eventType, d.payload, revision, now); err != nil {
 		return err
 	}
+	resetPayload := d.payload
+	if d.deleted {
+		resetPayload = scimInactivePayload(d.resourceID)
+	}
 	for _, r := range resets {
 		if _, err := tx.Exec(`INSERT INTO account_sync_events (`+syncEventColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			r.ID, r.UserID, r.SystemID, r.EventType, string(d.payload), r.Attempts, r.Status, r.LastError, r.NextAttempt, r.CreatedAt, now, "", revision, 0, org); err != nil {
+			r.ID, r.UserID, r.SystemID, r.EventType, string(resetPayload), r.Attempts, r.Status, r.LastError, r.NextAttempt, r.CreatedAt, now, "", revision, 0, org); err != nil {
 			return err
 		}
 	}
@@ -664,6 +668,11 @@ func (s *Store) ProvisioningRepairsForTest() int64 {
 // statelessEventSQL matches the events that the desired state does not replace.
 const statelessEventSQL = `event_type IN ('user.deleted','user.erased','user.mfa_reset')`
 
+// stateless is statelessEventSQL for one event.
+func (ev AccountSyncEvent) stateless() bool {
+	return ev.EventType == "user.deleted" || ev.EventType == "user.erased" || ev.EventType == "user.mfa_reset"
+}
+
 // sameWaitingSQL: another event of the same kind for the same account waits to be sent.
 const sameWaitingSQL = `EXISTS(SELECT 1 FROM account_sync_events w WHERE w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id
  AND w.user_id=account_sync_events.user_id AND w.event_type=account_sync_events.event_type AND w.id<>account_sync_events.id AND w.status='pending')`
@@ -711,7 +720,7 @@ func renewEventTx(tx *sql.Tx, id string) (string, error) {
 	}
 	var err error
 	if eventType == "user.mfa_reset" {
-		if payload, err = resetPayloadTx(tx, systemID, userID, payload); err != nil {
+		if payload, err = resetPayloadTx(tx, systemID, userID); err != nil {
 			return "", err
 		}
 	}
@@ -720,12 +729,14 @@ func renewEventTx(tx *sql.Tx, id string) (string, error) {
 	return renewed, err
 }
 
-// resetPayloadTx is what an MFA reset says about the person now. A deleted person's keeps old, which
-// prepareSyncDeliveryTx makes inactive.
-func resetPayloadTx(tx *sql.Tx, systemID, userID, old string) (string, error) {
+// resetPayloadTx is what an MFA reset says about the person now: of a deleted person, only the ID.
+func resetPayloadTx(tx *sql.Tx, systemID, userID string) (string, error) {
 	u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, userID))
-	if err != nil || u == nil {
-		return old, err
+	if err != nil {
+		return "", err
+	}
+	if u == nil {
+		return string(scimInactivePayload(userID)), nil
 	}
 	var desired bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&desired); err != nil {
@@ -748,7 +759,7 @@ func overtakenTx(tx *sql.Tx, eventID string) (overtaken bool, err error) {
 // number that ExportRecoveryPart reserves. A create or update needs none of this: whatever has a
 // higher version says at least as much.
 func renewOvertakenTx(tx *sql.Tx, ev *AccountSyncEvent) error {
-	if ev.DeliveryRevision == 0 {
+	if ev.DeliveryRevision == 0 || !ev.stateless() {
 		return nil
 	}
 	if overtaken, err := overtakenTx(tx, ev.ID); err != nil || !overtaken {
@@ -811,6 +822,9 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision)
  SELECT org_id,?,user_id,system_id,event_type,payload_json,0,'pending',created_at,updated_at,revision FROM account_sync_events WHERE id=? AND NOT `+sameWaitingSQL, repeatID(id), id); err != nil {
+			return err
+		}
+		if err := forgetProfileTx(tx, repeatID(id), false); err != nil {
 			return err
 		}
 	}

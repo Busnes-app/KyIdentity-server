@@ -92,13 +92,19 @@ func TestAReleaseThatFailsIsNotLogged(t *testing.T) {
 	dispatch(t, e)
 	elapse(t, s)
 	execRaw(t, s, `UPDATE account_sync_events SET last_error=''`) // so that it is audited
-	execRaw(t, s, `CREATE TRIGGER reject_release_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'audit failed'); END`)
+	// Everything in the transaction succeeds, and its commit fails.
+	if store.OnPostgresTest() {
+		execRaw(t, s, `ALTER TABLE audit_events ADD CONSTRAINT refuse_commit FOREIGN KEY (id) REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED NOT VALID`)
+	} else {
+		execRaw(t, s, `CREATE TABLE refuse_commit(id TEXT REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED)`)
+		execRaw(t, s, `CREATE TRIGGER refuse_release_commit AFTER INSERT ON audit_events BEGIN INSERT INTO refuse_commit VALUES('nobody'); END`)
+	}
 	var logs bytes.Buffer
 	before := log.Writer()
 	log.SetOutput(&logs)
 	_, err := s.ClaimDueSyncEvents(50, time.Minute)
 	log.SetOutput(before)
-	if err == nil || strings.Contains(logs.String(), "unanswered_updates_released") {
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") || strings.Contains(logs.String(), "unanswered_updates_released") {
 		t.Fatalf("%v, logged %s", err, logs.String())
 	}
 }

@@ -391,6 +391,8 @@ var orgSQLAllowlist = map[string]string{
 	"resetRefusalsTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"settleRepeatsTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"releaseAttemptEventTx":                         "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"followRemovalTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
+	"forgetProfileTx":                               "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"sendAgainTx":                                   "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"releaseFencesByVersionTx":                      "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"requirePermanentAdminTx":                       "the last-administrator rule counts every org: only the default or staff org has administrators (D8)",

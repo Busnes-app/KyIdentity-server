@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -451,6 +452,23 @@ func (r *modelReceiver) apply(t *testing.T, events ...AccountSyncEvent) {
 	}
 }
 
+// checkReset checks what a reset says about the person.
+func checkReset(t *testing.T, ev AccountSyncEvent, active, role bool, name, reason string) {
+	t.Helper()
+	var body struct {
+		Active      bool              `json:"active"`
+		DisplayName string            `json:"displayName"`
+		Roles       []json.RawMessage `json:"roles"`
+		Reason      string            `json:"ky_reason"`
+	}
+	if err := json.Unmarshal([]byte(ev.PayloadJSON), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Active != active || len(body.Roles) > 0 != role || body.DisplayName != name || body.Reason != reason {
+		t.Fatalf("the reset says %s, want active %v, role %v, name %q, reason %q", ev.PayloadJSON, active, role, name, reason)
+	}
+}
+
 // refuseOne answers the one event that is due with a refusal for good.
 func refuseOne(t *testing.T, s *Store, eventType string) AccountSyncEvent {
 	t.Helper()
@@ -472,25 +490,25 @@ func TestRefusedResetSentAgainLaterSaysWhatIsTrueNow(t *testing.T) {
 		for name, tc := range map[string]struct {
 			change       func(t *testing.T, s *Store, app, role string, u *User)
 			active, role bool
-			name         string
+			name, reason string
 		}{
-			"disabled": {func(t *testing.T, s *Store, _, _ string, u *User) { userStatus(t, s, u, "disabled") }, false, false, ""},
+			"disabled": {func(t *testing.T, s *Store, _, _ string, u *User) { userStatus(t, s, u, "disabled") }, false, true, "", UpdateAccessEnded},
 			"access removed": {func(t *testing.T, s *Store, app, _ string, u *User) {
 				if err := s.DefaultOrg().SetAppAssignment(app, "users", u.ID, false, nil); err != nil {
 					t.Fatal(err)
 				}
-			}, false, false, ""},
+			}, false, true, "", UpdateAccessEnded},
 			"role taken away": {func(t *testing.T, s *Store, app, role string, u *User) {
 				if err := s.DefaultOrg().SetAppRoleAssignment(app, role, "users", u.ID, false, nil); err != nil {
 					t.Fatal(err)
 				}
-			}, true, false, ""},
-			"renamed": {func(t *testing.T, s *Store, _, _ string, u *User) { rename(t, s, u, "New Name") }, true, true, "New Name"},
+			}, true, false, "", ""},
+			"renamed": {func(t *testing.T, s *Store, _, _ string, u *User) { rename(t, s, u, "New Name") }, true, true, "New Name", ""},
 			"disabled and enabled": {func(t *testing.T, s *Store, _, _ string, u *User) {
 				userStatus(t, s, u, "disabled")
 				deliverAll(t, s)
 				userStatus(t, s, u, "active")
-			}, true, true, ""},
+			}, true, true, "", ""},
 		} {
 			for again, send := range map[string]func(s *Store, u *User) error{
 				"retry":  func(s *Store, u *User) error { return s.RetryProvisioning("target", u.ID, nil) },
@@ -526,9 +544,11 @@ func TestRefusedResetSentAgainLaterSaysWhatIsTrueNow(t *testing.T) {
 					for range 3 {
 						events := deliverAll(t, s)
 						for _, ev := range events {
-							if ev.ID == first.ID || !tc.active && !strings.Contains(ev.PayloadJSON, `"active":false`) ||
-								tc.active && ev.EventType == "user.mfa_reset" && !strings.Contains(ev.PayloadJSON, `"active":true`) {
+							if ev.ID == first.ID || !tc.active && !strings.Contains(ev.PayloadJSON, `"active":false`) {
 								t.Fatalf("sent %+v", ev)
+							}
+							if ev.EventType == "user.mfa_reset" {
+								checkReset(t, ev, tc.active, tc.role, cmp.Or(tc.name, u.DisplayName), tc.reason)
 							}
 						}
 						r.apply(t, events...)
@@ -618,6 +638,9 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 					later(again)
 				}
 				number := evidenceNumber(t, s, app, u)
+				if eventType == "user.mfa_reset" { // as if the update had gone out already
+					mustExec(t, s, `UPDATE users SET display_name='New Name' WHERE id=?`, u.ID)
+				}
 				if refused {
 					if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
 						t.Fatal(err)
@@ -627,8 +650,24 @@ func TestAnOvertakenEventIsSentAsANewOne(t *testing.T) {
 				if got.EventType != eventType || got.ID == first.ID || int64(got.DeliveryRevision) <= number {
 					t.Fatalf("sent %+v after number %d", got, number)
 				}
+				if eventType == "user.mfa_reset" {
+					checkReset(t, got, true, false, "New Name", "")
+				}
 			})
 		}
+	}
+}
+
+// An update keeps its event and version all the same: what passed it says as much.
+func TestAnOvertakenUpdateStaysTheSame(t *testing.T) {
+	t.Parallel()
+	s, app, u := resendFixture(t, "kypost")
+	rename(t, s, u, "New Name")
+	first := claimOne(t, s)
+	answerOne(t, s, first, 503)
+	evidenceNumber(t, s, app, u)
+	if again := claimOne(t, s); again.ID != first.ID || again.DeliveryRevision != first.DeliveryRevision {
+		t.Fatalf("sent again as %+v, first %+v", again, first)
 	}
 }
 
@@ -864,5 +903,333 @@ func TestOutageAlertCountsHeldUpdates(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM alerts WHERE summary LIKE '%resumes them%'`); n != 0 {
 		t.Fatal("an update that is sent again by itself is called held")
+	}
+}
+
+// answerOne begins ev and records the app's HTTP answer; anything but 200 leaves it waiting or refused.
+func answerOne(t *testing.T, s *Store, ev AccountSyncEvent, status int) {
+	t.Helper()
+	if ok, err := s.BeginSyncDelivery(ev, time.Minute); err != nil || !ok {
+		t.Fatal(ev.EventType, ok, err)
+	}
+	finishOne(t, s, ev, status)
+}
+
+func finishOne(t *testing.T, s *Store, ev AccountSyncEvent, status int) {
+	t.Helper()
+	outcome, message, next := "pending", fmt.Sprintf("HTTP %d", status), time.Now().UTC().Add(-time.Second)
+	if status == 200 {
+		outcome, message = "delivered", ""
+	}
+	if err := s.FinishSyncDeliveryAnswer(ev, outcome, message, ev.Attempts+1, &next, DeliveryAnswer{HTTPStatus: status}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A reset is on its way when the person is disabled, deleted or erased, so the removal is queued
+// behind it. However the attempt ends and whatever sends the reset again, the removal goes first and
+// no version falls behind one already sent. Of somebody deleted, the reset carries only the ID, and
+// nothing that is stored once the attempt is over says more.
+func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
+	t.Parallel()
+	removals := map[string]func(t *testing.T, s *Store, u *User){
+		"disabled": func(t *testing.T, s *Store, u *User) { userStatus(t, s, u, "disabled") },
+		"deleted": func(t *testing.T, s *Store, u *User) {
+			if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"erased": func(t *testing.T, s *Store, u *User) {
+			if err := s.inTx(func(tx *sql.Tx) error {
+				if err := offboardErasedTx(tx, s.DefaultOrg().org, u.ID, time.Now().UTC()); err != nil {
+					return err
+				}
+				_, err := tx.Exec(`DELETE FROM users WHERE id=?`, u.ID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	none := func(*testing.T, *Store, string, *User) {}
+	retry := func(t *testing.T, s *Store, _ string, u *User) {
+		if err := s.RetryProvisioning("target", u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resync := func(t *testing.T, s *Store, _ string, _ *User) {
+		if err := s.ResyncSystem("target", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore := func(t *testing.T, s *Store, _ string, _ *User) {
+		if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ResumeProvisioning("target", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReconcileProvisioning(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, removal := range removals {
+		for way, tc := range map[string]struct {
+			status  int                                               // the app's answer to the reset, 0: none
+			waiting bool                                              // the removal was tried before the reset is sent again
+			during  func(t *testing.T, s *Store, app string, u *User) // while the reset is on its way
+			again   func(t *testing.T, s *Store, app string, u *User)
+		}{
+			"refused, retry":           {400, true, none, retry},
+			"refused, resync":          {400, true, none, resync},
+			"refused, restore":         {400, true, none, restore},
+			"later":                    {503, false, none, none},
+			"later, overtaken":         {503, false, none, func(t *testing.T, s *Store, app string, u *User) { evidenceNumber(t, s, app, u) }},
+			"later, resync during":     {503, false, resync, none},
+			"refused, resync during":   {400, false, resync, none},
+			"no answer":                {0, false, none, none},
+			"no answer, resync during": {0, false, resync, none},
+			"no answer, operator": {0, false, none, func(t *testing.T, s *Store, _ string, _ *User) {
+				attemptsOver(t, s)
+				if _, err := s.ResumeSyncDeliveries("target", &AuditEvent{ID: "resumed", Action: "admin.sync_deliveries_resumed", ActorID: "a", ActorUsername: "a", TargetType: "system", Outcome: "success", DetailsJSON: `{}`}); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			"restored during": {0, false, none, restore},
+			"left behind by an old Retry": {400, true, none, func(t *testing.T, s *Store, _ string, _ *User) {
+				mustExec(t, s, `UPDATE account_sync_events SET status='pending',refused_at=NULL WHERE event_type='user.mfa_reset'`)
+			}},
+		} {
+			for _, kind := range []string{"kypost", "suite_webhook"} {
+				if kind == "suite_webhook" && way != "no answer, operator" && tc.status == 0 && !strings.HasPrefix(way, "restored") {
+					continue // it holds
+				}
+				t.Run(name+", "+way+", "+kind, func(t *testing.T) {
+					t.Parallel()
+					s, app, u := resendFixture(t, kind)
+					if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+						t.Fatal(err)
+					}
+					reset := claimOne(t, s)
+					if ok, err := s.BeginSyncDelivery(reset, time.Minute); err != nil || !ok {
+						t.Fatal(ok, err)
+					}
+					removal(t, s, u)
+					tc.during(t, s, app, u)
+					last := reset.DeliveryRevision
+					if tc.status != 0 {
+						finishOne(t, s, reset, tc.status)
+					} else if err := s.MarkSyncDeliveryUncertain(reset); err != nil {
+						t.Fatal(err)
+					}
+					if tc.waiting {
+						first := claimOne(t, s)
+						if !first.Removal() {
+							t.Fatalf("sent %+v", first)
+						}
+						answerOne(t, s, first, 503)
+					}
+					tc.again(t, s, app, u)
+					if !strings.HasPrefix(way, "no answer") {
+						checkForgotten(t, s, u, name)
+					}
+					var sent []AccountSyncEvent
+					for range 8 {
+						allDue(t, s)
+						for _, ev := range deliverAll(t, s) {
+							if ev.DeliveryRevision <= last && !tc.waiting || len(sent) > 0 && ev.DeliveryRevision <= sent[len(sent)-1].DeliveryRevision {
+								t.Errorf("version %d of %s after %d", ev.DeliveryRevision, ev.EventType, last)
+							}
+							sent = append(sent, ev)
+						}
+						checkForgotten(t, s, u, name)
+					}
+					if len(sent) < 2 || !sent[0].Removal() {
+						t.Fatalf("sent %+v", sent)
+					}
+					resets := 0
+					for _, ev := range sent {
+						if ev.EventType == "user.mfa_reset" {
+							resets++
+						}
+						if strings.Contains(ev.PayloadJSON, `"active":true`) {
+							t.Errorf("sent %+v", ev)
+						}
+						// A deletion stays as the apps know it.
+						if name != "disabled" && namesUser(ev.PayloadJSON, u) != (ev.EventType == "user.deleted") {
+							t.Errorf("sent of somebody deleted: %+v", ev)
+						}
+					}
+					if resets != 1 {
+						t.Errorf("%d resets sent, want 1", resets)
+					}
+					if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE status<>'delivered'`); n != 0 {
+						t.Errorf("%d events still wait", n)
+					}
+				})
+			}
+		}
+	}
+}
+
+const resumed = -1 // no answer, and an operator resumes
+
+func namesUser(payload string, u *User) bool {
+	return strings.Contains(payload, u.Username) || strings.Contains(payload, u.Email) || strings.Contains(payload, u.DisplayName)
+}
+
+// checkForgotten checks that no stored event names a deleted person, but for a deletion still to be
+// sent and an attempt under way.
+func checkForgotten(t *testing.T, s *Store, u *User, removal string) {
+	t.Helper()
+	if removal == "disabled" {
+		return
+	}
+	stored, err := scanStrings(s.db.Query(`SELECT payload_json FROM account_sync_events WHERE user_id=? AND (event_type<>'user.deleted' OR status='delivered')
+ AND created_at>=(SELECT MIN(created_at) FROM account_sync_events WHERE event_type='user.mfa_reset')
+ AND id NOT IN (SELECT event_id FROM sync_delivery_attempts)`, u.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range stored {
+		if namesUser(payload, u) {
+			t.Errorf("stored: %s", payload)
+		}
+	}
+}
+
+// A reset that waits, refused or never sent, follows the deletion with the ID only.
+func TestWaitingResetOfADeletedPersonIsForgotten(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{true, false} {
+		s, _, u := resendFixture(t, "kypost")
+		if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		if refused {
+			refuseOne(t, s, "user.mfa_reset")
+		}
+		if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		checkForgotten(t, s, u, "deleted")
+	}
+}
+
+// A connector that is off when the person is deleted gets no deletion. What was on its way there says
+// no more than the ID either once it is sent again.
+func TestResetOfADeletedPersonIsForgottenWhereNoDeletionFollows(t *testing.T) {
+	t.Parallel()
+	s, _, u := resendFixture(t, "kypost")
+	if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := unanswered(t, s)
+	mustExec(t, s, `UPDATE paired_systems SET status='disabled'`)
+	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE paired_systems SET status='active'`)
+	attemptsOver(t, s)
+	claimNone(t, s)
+	checkForgotten(t, s, u, "deleted")
+	allDue(t, s)
+	if ev := claimOne(t, s); ev.EventType != "user.mfa_reset" || ev.ID == first.ID || namesUser(ev.PayloadJSON, u) || !strings.Contains(ev.PayloadJSON, `"active":false`) {
+		t.Fatalf("sent %+v", ev)
+	}
+}
+
+// One pass sends to receivers of both kinds: only the one that doesn't compare versions gets the roles
+// of today with a repeat.
+func TestOnePassRefreshesRolesPerConnector(t *testing.T) {
+	t.Parallel()
+	s, app, u := resendFixture(t, "kynotes")
+	other := provisioningFixture(t, s, "other")
+	mustExec(t, s, `UPDATE paired_systems SET system_type='suite_webhook' WHERE id='other'`)
+	if err := s.DefaultOrg().SetAppAssignment(other, "users", u.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{app, other} {
+		role, err := s.CreateAppRole(id, "app.editor", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DefaultOrg().SetAppRoleAssignment(id, role.ID, "users", u.ID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func() []AccountSyncEvent {
+		t.Helper()
+		got, err := s.ClaimDueSyncEvents(50, time.Minute)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("claimed %+v %v", got, err)
+		}
+		return got
+	}
+	for _, ev := range claim() {
+		answerOne(t, s, ev, 503)
+	}
+	mustExec(t, s, `DELETE FROM app_role_user_assignments`)
+	for _, ev := range claim() {
+		if strings.Contains(ev.PayloadJSON, "app.editor") != (ev.SystemID == "target") {
+			t.Errorf("sent again: %+v", ev)
+		}
+	}
+}
+
+// The same for an update that was on its way: superseded, it isn't sent again, and delivered, it
+// keeps no profile.
+func TestUpdateOfADeletedPersonIsForgotten(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"New Name", "disabled"} {
+		for _, status := range []int{200, 400, 503, 0, resumed} {
+			t.Run(fmt.Sprintf("%s, %d", change, status), func(t *testing.T) {
+				t.Parallel()
+				s, _, u := resendFixture(t, "kypost")
+				if change == "disabled" {
+					userStatus(t, s, u, change)
+				} else {
+					rename(t, s, u, change)
+					u.DisplayName = change
+				}
+				update := claimOne(t, s)
+				if ok, err := s.BeginSyncDelivery(update, time.Minute); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+				if status > 0 {
+					finishOne(t, s, update, status)
+				} else if err := s.MarkSyncDeliveryUncertain(update); err != nil {
+					t.Fatal(err)
+				}
+				if status == resumed {
+					attemptsOver(t, s)
+					if err := s.ResumeSyncDelivery("target", update.ClaimToken, false, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				allDue(t, s)
+				if got := deliverAll(t, s); len(got) != 1 || got[0].EventType != "user.deleted" {
+					t.Fatalf("sent %+v", got)
+				}
+				if err := s.ReconcileProvisioning(); err != nil {
+					t.Fatal(err)
+				}
+				mustExec(t, s, `DELETE FROM account_sync_events WHERE event_type='user.created'`) // from before the deletion
+				for _, payload := range func() []string {
+					stored, err := scanStrings(s.db.Query(`SELECT payload_json FROM account_sync_events`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return stored
+				}() {
+					if namesUser(payload, u) {
+						t.Errorf("stored: %s", payload)
+					}
+				}
+			})
+		}
 	}
 }
