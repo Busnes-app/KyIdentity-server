@@ -376,6 +376,9 @@ func (o *OrgStore) ListAppAccessGroups(id, query string, limit, offset int) ([]A
 // it, so the client keeps its assignments and its own sign-in settings, which such a record
 // can't be given. The system then follows the client's assignments.
 func ensureAppLinkPoliciesTx(tx *sql.Tx, target, source AppRecord) error {
+	if err := refuseLinkThatDropsRowsTx(tx, target, source); err != nil {
+		return err
+	}
 	joinsClient := target.ClientID != "" && source.SystemID != "" && source.ClientID == "" && source.LauncherID == ""
 	if target.AccessMode != source.AccessMode {
 		return fmt.Errorf("%w: one app is open to all active users, the other to assigned people only", ErrAppLinkConflict)
@@ -402,6 +405,34 @@ func ensureAppLinkPoliciesTx(tx *sql.Tx, target, source AppRecord) error {
 	}
 	if target.LegacyRoleClaim != source.LegacyRoleClaim || target.GroupsClaim != source.GroupsClaim {
 		return fmt.Errorf("%w: claim settings differ", ErrAppLinkConflict)
+	}
+	return nil
+}
+
+// refuseLinkThatDropsRowsTx refuses a link that would lose what hangs on the source's record,
+// which goes with it. Which organisations have an app is kept under the client's record, so a
+// client that organisations use is never the source. A record without a client may still name
+// organisations (UnlinkAppRecord copies them); from the link on the target's own row for each
+// of them counts, so it must have one.
+func refuseLinkThatDropsRowsTx(tx *sql.Tx, target, source AppRecord) error {
+	for _, c := range []struct {
+		rows, why string
+		args      []any
+	}{
+		{`SELECT COUNT(*) FROM org_apps x WHERE x.app_id=? AND (?<>'' OR x.enabled AND NOT EXISTS(
+ SELECT 1 FROM org_apps y WHERE y.org_id=x.org_id AND y.app_id=?))`,
+			"organisations use the app that would be merged away, keep that one and link the other to it", []any{source.ID, source.ClientID, target.ID}},
+		{`SELECT COUNT(*) FROM org_storage WHERE app_id=?`, "the app that would be merged away holds organisations' storage figures, keep that one and link the other to it", []any{source.ID}},
+		{`SELECT COUNT(*) FROM admin_delegations WHERE app_id=?`, "the app that would be merged away has app owners, keep that one or remove its owners before linking", []any{source.ID}},
+		{`SELECT COUNT(*) FROM access_requests WHERE app_id=? AND status='pending'`, "the app that would be merged away has pending access requests, keep that one or decide them before linking", []any{source.ID}},
+	} {
+		var n int
+		if err := tx.QueryRow(c.rows, c.args...).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %s", ErrAppLinkConflict, c.why)
+		}
 	}
 	return nil
 }
