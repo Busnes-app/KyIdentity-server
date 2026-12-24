@@ -269,8 +269,8 @@ function useApproval(run: ReturnType<typeof useRun>['run'], onDone: (completed: 
   return { digits, approve };
 }
 
-/** Back with the password only: setup goes on once the factor already set up is proved again. */
-function ConfirmStep({ factor, onDone }: { factor: ConfirmFactor['confirm']; onDone: (completed: boolean) => void }) {
+/** Signed in again during the set-up: setup goes on once the factor already set up is proved again. */
+export function ConfirmStep({ factor, onDone }: { factor: ConfirmFactor['confirm']; onDone: (completed: boolean) => void }) {
   const { busy, run, alert } = useRun();
   const { digits, approve } = useApproval(run, onDone);
   const passkey = () => run(async () => {

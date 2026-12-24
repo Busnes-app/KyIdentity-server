@@ -872,6 +872,16 @@ func TestGuidedProvedStepsStayAndResumeNeedsTheFactor(t *testing.T) {
 		t.Fatalf("a password ended the running setup: %d %s", w.Code, w.Body)
 	}
 	back.assert(a, 0x01, http.StatusUnauthorized) // no user verification
+	if _, err := rawDB(t, ps).Exec(`UPDATE users SET guided_factor_id='another-passkey' WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if w := back.post("passkey/assert/begin", map[string]any{}); w.Code != http.StatusOK || strings.Contains(w.Body.String(), a.credID) {
+		t.Fatalf("offered a passkey that is not the factor: %d %s", w.Code, w.Body)
+	}
+	back.assert(a, 0x01|0x04, http.StatusConflict)
+	if _, err := rawDB(t, ps).Exec(`UPDATE users SET guided_factor_id=(SELECT id FROM webauthn_credentials WHERE user_id=?) WHERE id=?`, u.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
 	waiting := back.setup
 	back.assert(a, 0x01|0x04, http.StatusOK)
 	if w := back.status(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"setting_up"`) {
@@ -919,32 +929,42 @@ func TestGuidedResumeWithKyAuth(t *testing.T) {
 	ps, sink := newGuidedSuite(t)
 	b := startGuided(t, ps, "kyback")
 	b.verifyContact(sink, "email", "alt@outside.example.org", "alt@outside.example.org")
-	pair := b.must("kyauth/pair", map[string]any{})
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	type phone struct {
+		id  string
+		key *ecdsa.PrivateKey
 	}
-	der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	w := anonPost(t, ps.srv, "/api/notifications/native/register", map[string]string{"pairingToken": pair["pairingToken"].(string),
-		"deviceName": "phone", "deviceIdentifier": "phone-1", "platform": "android", "publicKey": base64.StdEncoding.EncodeToString(der), "pushToken": "fcm-token"})
-	var reg struct{ DeviceID string }
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reg) != nil {
-		t.Fatalf("pair: %d %s", w.Code, w.Body)
+	pairPhone := func(name string) phone {
+		t.Helper()
+		pair := b.must("kyauth/pair", map[string]any{})
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		w := anonPost(t, ps.srv, "/api/notifications/native/register", map[string]string{"pairingToken": pair["pairingToken"].(string),
+			"deviceName": name, "deviceIdentifier": name, "platform": "android", "publicKey": base64.StdEncoding.EncodeToString(der), "pushToken": "fcm-" + name})
+		var reg struct{ DeviceID string }
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reg) != nil {
+			t.Fatalf("pair: %d %s", w.Code, w.Body)
+		}
+		return phone{reg.DeviceID, key}
 	}
-	approve := func(ch map[string]any) map[string]string {
+	mine, other := pairPhone("mine"), pairPhone("other")
+	approve := func(ch map[string]any, by phone) map[string]string {
 		t.Helper()
 		id, digits := ch["challengeId"].(string), ch["matchDigits"].(string)
 		pc, err := ps.db.GetMFAChallenge(id)
 		if err != nil || pc == nil {
 			t.Fatal(err)
 		}
-		if w := anonPost(t, ps.srv, "/api/mfa/push/respond", map[string]any{"challengeId": id, "deviceId": reg.DeviceID, "selectedDigits": digits, "approve": true,
-			"signature": signPush(t, key, reg.DeviceID, pc, ps.srv.cfg.Origin, true, digits)}); w.Code != http.StatusOK {
+		if w := anonPost(t, ps.srv, "/api/mfa/push/respond", map[string]any{"challengeId": id, "deviceId": by.id, "selectedDigits": digits, "approve": true,
+			"signature": signPush(t, by.key, by.id, pc, ps.srv.cfg.Origin, true, digits)}); w.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", w.Code, w.Body)
 		}
 		return map[string]string{"challengeId": id}
 	}
-	b.must("kyauth/finish", approve(b.must("kyauth/challenge", map[string]any{})))
+	// The phone that approves is the factor, not the one paired last.
+	b.must("kyauth/finish", approve(b.must("kyauth/challenge", map[string]any{}), mine))
 
 	password := "first chosen phrase for kyback"
 	back := b.signIn(password)
@@ -955,13 +975,16 @@ func TestGuidedResumeWithKyAuth(t *testing.T) {
 	if w := back.post("kyauth/finish", map[string]string{"challengeId": ch["challengeId"].(string)}); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "proof_rejected") {
 		t.Fatalf("an unanswered request resumed: %d %s", w.Code, w.Body)
 	}
-	back.must("kyauth/finish", approve(ch))
+	if w := back.post("kyauth/finish", approve(back.must("kyauth/challenge", map[string]any{}), other)); w.Code != http.StatusConflict {
+		t.Fatalf("another phone resumed: %d %s", w.Code, w.Body)
+	}
+	back.must("kyauth/finish", approve(ch, mine))
 	if w := back.status(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"setting_up"`) {
 		t.Fatalf("status after the factor: %d %s", w.Code, w.Body)
 	}
 
 	again := b.signIn(password)
-	for range loginPushesPerHour - 1 {
+	for range loginPushesPerHour - 2 {
 		again.must("kyauth/challenge", map[string]any{})
 	}
 	if w := again.post("kyauth/challenge", map[string]any{}); w.Code != http.StatusTooManyRequests {

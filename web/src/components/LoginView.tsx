@@ -489,7 +489,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             <button type="button" className="ky-auth-link" onClick={signInWithHostedPasskey}
               disabled={loading || Boolean(interaction && !interactionDetails)}>Sign in with a passkey</button>
           )}
-          {!interaction && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
+          {(!interaction || hostedPasskey) && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
         </form>
       )}
 

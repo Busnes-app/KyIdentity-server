@@ -246,6 +246,20 @@ func TestGuidedBrowserFixture(t *testing.T) {
 		}
 		writePlatformJSON(w, http.StatusOK, map[string]any{"code": code, "messages": len(messages)})
 	}))
+	// The link of a password reset that real mail would carry.
+	mux.HandleFunc("GET /__fixture/link", fixture(func(w http.ResponseWriter, r *http.Request) {
+		ps.srv.onboarding.background.Wait()
+		ps.srv.deliverRecovery(r.Context())
+		ps.mu.Lock()
+		defer ps.mu.Unlock()
+		link := ""
+		for _, m := range ps.mail {
+			if _, token, ok := strings.Cut(m.body, "/recover#token="); ok && m.to == r.URL.Query().Get("to") {
+				link = origin + "/recover#token=" + strings.Fields(token)[0]
+			}
+		}
+		writePlatformJSON(w, http.StatusOK, map[string]string{"link": link})
+	}))
 	db := rawDB(t, ps)
 	mux.HandleFunc("POST /__fixture/cooldown", fixture(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := db.Exec(`UPDATE recovery_sends SET at=at-120`); err != nil {
