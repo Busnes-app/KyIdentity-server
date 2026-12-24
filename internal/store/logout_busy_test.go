@@ -67,7 +67,7 @@ func TestBusyAppWhileTheReasonGoes(t *testing.T) {
 	f.disable()
 	f.finish(d, &LogoutBusy{Err: errBusy})
 	got, _ := f.row(d.ID)
-	if got.Status != "queued" || got.Attempts != 0 || time.Until(got.NextAttemptAt) > 0 {
+	if got.Status != "queued" || got.Attempts != 0 || time.Until(got.NextAttemptAt) > 0 || time.Since(got.UpdatedAt) > time.Minute {
 		t.Fatalf("%+v", got)
 	}
 	// The time it is refused starts again.

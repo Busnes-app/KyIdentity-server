@@ -231,7 +231,7 @@ Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
 
-For native KyPost recovery, `POST /api/admin/systems/{id}/recovery-evidence`
+For KyPost recovery (type `kypost`, or a suite webhook linked to the client `kypost`), `POST /api/admin/systems/{id}/recovery-evidence`
 (global admin, operation-bound step-up) returns a nonce-bound complete signed
 snapshot for 1–256 requested restored subjects, including explicit inactive
 entries and known sync revisions. Version 2 of the same request signs up to 10,000 people in

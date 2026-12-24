@@ -31,8 +31,10 @@ JSON and bodies exceeding 64 KiB are rejected with 400. The whole set is one
 snapshot: do not split a larger recovery into independently trusted pages. Version 2 is
 the way to do that, because its parts name the set they belong to.
 
-The connection must have type `kypost`, status `active`, no provisioning hold and
-a decryptable pairing secret accepted by syncauth. Disabled/failing, restored/held,
+The connection must be KyPost's: type `kypost`, or a `suite_webhook` linked to the app with
+the client ID `kypost`, which is how hosted installs and installers connect it. A suite webhook
+linked to another app, or to none, is refused. It must have status `active`, no provisioning
+hold and a decryptable pairing secret accepted by syncauth. Disabled/failing, restored/held,
 generic SCIM and other connection types are refused with 409. A missing connection
 returns 404. Missing linkage, storage or audit failures fail without evidence.
 A missing linkage currently returns 404 too. Complete output over 256 KiB returns

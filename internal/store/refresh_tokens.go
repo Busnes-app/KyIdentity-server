@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,10 +30,12 @@ type RefreshFamily struct {
 	// Idle is how long each rotated token stays usable; ExpiresAt is the family's end.
 	Idle      time.Duration
 	ExpiresAt time.Time
-	// User and Claims are what a rotation read in its own transaction: whom the new tokens
-	// describe, and with which roles. Set by a rotation only.
+	// User, Claims and SID are what a rotation read in its own transaction: whom the new tokens
+	// describe, with which roles, and the sid a logout names once those change. SID is empty
+	// without the openid scope. Set by a rotation only.
 	User   *User
 	Claims AppClaims
+	SID    string
 }
 
 func (s *Store) migrateRefreshTokens() error {
@@ -277,6 +281,11 @@ func (s *Store) rotateRefreshToken(oldHash, clientID, newHash string, access *Is
 	}
 	if f.Claims, err = appClaimsTx(tx, f.UserID, f.Policy.AppID); err != nil {
 		return nil, err
+	}
+	if slices.Contains(strings.Fields(f.Scope), "openid") {
+		if f.SID, err = ensureClientSessionTx(tx, f.ClientID, f.SessionID, f.UserID); err != nil {
+			return nil, err
+		}
 	}
 	if err = insertRefreshTokenTx(tx, f, newHash, now); err != nil {
 		return nil, err

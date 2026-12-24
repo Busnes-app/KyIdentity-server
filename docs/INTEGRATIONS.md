@@ -175,7 +175,8 @@ opened the app. No other event sends one: not an ordinary sign-out, not suspendi
 an organisation, scheduling its deletion or lifting that, not switching an app off, and not a restore.
 
 A disabled account's devices and tokens stay ended after the account is enabled again: the person
-links the devices and makes the tokens anew. A marker carries no `ky_reason`. If it reaches KyDrive
+links the devices and makes the tokens anew. A marker after a password
+change or reset carries `ky_reason: "sign_in_again"`, any other none. If it reaches KyDrive
 before the update that disables the account, KyDrive answers the person's phones as for that
 update.
 
@@ -250,11 +251,12 @@ login or is a marker.
 | Value | Cause | An app that knows it |
 |---|---|---|
 | `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
-| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, their password was changed or reset, their second factors were reset, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
 
-A sign-out, "Revoke sessions", a removed browser, a password change, a disabled or removed
-account, one person losing the app, a reset and a deleted organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
-schema version 62.
+A sign-out, "Revoke sessions", a removed browser, a disabled or removed account, one person
+losing the app and a deleted organisation carry no `ky_reason`. Nor does any logout of somebody
+whose own access is over, for whatever cause it is sent, and neither does a token from a
+KyIdentity server older than schema version 62.
 
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to
   10 seconds until the app has confirmed the person's account update, so normally the update is
