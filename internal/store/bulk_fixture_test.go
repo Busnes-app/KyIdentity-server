@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -24,7 +25,8 @@ type bulkFixture struct {
 var bulkKinds = []string{"held", "never created", "removal waits", "reset waits", "reset sent", "reset refused", "two resets",
 	"under way", "reset under way", "no role", "direct role", "disabled", "ended", "mapped only", "pending", "signed out"}
 
-func newBulkFixture(t *testing.T) *bulkFixture {
+// newBulkFixture has one person of each kind, and plain more like "ended" but without the end.
+func newBulkFixture(t *testing.T, plain int) *bulkFixture {
 	t.Helper()
 	f := &bulkFixture{reasonFixture: newReasonFixture(t), people: map[string]string{}, names: map[string]string{}}
 	f.names[f.org.ID], f.names[f.holder.ID], f.names[f.member.ID] = "<org>", "<holder>", "<member>"
@@ -36,7 +38,11 @@ func newBulkFixture(t *testing.T) *bulkFixture {
 	f.ok(err)
 	f.role = role.ID
 	f.ok(f.o.SetAppRoleAssignment(f.app, f.role, "groups", "team", true, nil))
-	for i, kind := range bulkKinds {
+	kinds := slices.Clone(bulkKinds)
+	for i := range plain {
+		kinds = append(kinds, fmt.Sprint("plain ", i))
+	}
+	for i, kind := range kinds {
 		u := testOrgUser(t, f.o, "user")
 		f.people[kind], f.names[u.ID] = u.ID, "<"+kind+">"
 		mustExec(t, f.s, `UPDATE users SET username=?,display_name=?,email=? WHERE id=?`, fmt.Sprint("person", i), fmt.Sprint("Person ", i), fmt.Sprint("person", i, "@test.invalid"), u.ID)
@@ -267,16 +273,8 @@ func (f *bulkFixture) administrator() string {
 	return "admin-session"
 }
 
-func (f *bulkFixture) ids(leave ...string) []string {
-	var out []string
-	for kind, id := range f.people {
-		if !slices.Contains(leave, kind) {
-			out = append(out, id)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
+// ids are everybody's, in order.
+func (f *bulkFixture) ids() []string { return slices.Sorted(maps.Values(f.people)) }
 
 func bulkAudit() *AuditEvent {
 	return &AuditEvent{ID: uuid.NewString(), ActorID: "actor", Action: "admin.bulk", TargetID: "target", TargetType: "app", Outcome: "success"}
@@ -284,13 +282,7 @@ func bulkAudit() *AuditEvent {
 
 func bulkActions() []bulkAction {
 	var source, other, group string
-	all := func(f *bulkFixture) []string {
-		kinds := []string{}
-		for k := range f.people {
-			kinds = append(kinds, k)
-		}
-		return kinds
-	}
+	all := func(f *bulkFixture) []string { return slices.Collect(maps.Keys(f.people)) }
 	members := func(f *bulkFixture, ids []string) {
 		f.ok(f.s.ReplaceUpstreamGroup(source, group, bulkAudit(), func(g *UpstreamGroup) error { g.Members = ids; return nil }))
 	}
@@ -356,7 +348,7 @@ func bulkActions() []bulkAction {
 			f.ok(f.s.CreateUpstreamGroup(&Group{Name: "Upstream", SourceConnectorID: source, ExternalID: "ext-group"}, f.ids(), bulkAudit()))
 		}},
 		{"a directory adds people to a group with a role", func(f *bulkFixture) { upstreamGroup(f, nil) }, func(f *bulkFixture) { members(f, f.ids()) }},
-		{"a directory removes people from a group with a role", func(f *bulkFixture) { upstreamGroup(f, f.ids()) }, func(f *bulkFixture) { members(f, f.ids(bulkKinds[2:]...)) }},
+		{"a directory removes people from a group with a role", func(f *bulkFixture) { upstreamGroup(f, f.ids()) }, func(f *bulkFixture) { members(f, []string{f.people["held"], f.people["never created"]}) }},
 		{"repair a target that lost everybody", scim, func(f *bulkFixture) { repair(f, RemoteListing{Supported: true, Complete: true}) }},
 		{"repair a target that has everybody active", func(f *bulkFixture) { scim(f); f.policy("assigned_only", true) }, func(f *bulkFixture) {
 			l := RemoteListing{Supported: true, Complete: true}

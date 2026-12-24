@@ -1,0 +1,214 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store/pgdialect"
+)
+
+// A change for many people leaves what the same change leaves when it is made for one after
+// the other: queue rows, their order and versions, reasons, resets, logouts and grants.
+func TestAListLeavesWhatOnePersonAtATimeLeaves(t *testing.T) {
+	t.Parallel()
+	type change func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error
+	revoke := func(event logoutEvent) change {
+		return func(_ *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
+			return revokeUsersAccessTx(tx, ids, event, now)
+		}
+	}
+	endApp := func(event logoutEvent) change {
+		return func(_ *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
+			return endUserClientTx(tx, ids, "app", event, now)
+		}
+	}
+	queue := func(active bool) change {
+		return func(_ *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
+			return queueUserStatesTx(tx, "sys-app", ids, active, now)
+		}
+	}
+	offboard := func(deleted bool) change {
+		return func(_ *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
+			theirs, list := inListSQL(`id`, ids)
+			users, err := scanUsers(tx.Query(`SELECT `+userColumns+` FROM users WHERE `+theirs, list))
+			if err != nil {
+				return err
+			}
+			return offboardUsersTx(tx, users, deleted, now)
+		}
+	}
+	for name, do := range map[string]change{
+		"active":   queue(true),
+		"inactive": queue(false),
+		"roles": func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
+			return resendRolesTx(tx, AppRecord{ID: f.app, SystemID: "sys-app"}, ids, now)
+		},
+		"revoked sessions":        revoke(logoutAdminRevoke),
+		"organisation not active": revoke(logoutOrgNotActive),
+		"changed rights":          revoke(logoutRightsChanged),
+		"one app revoked":         endApp(logoutAppRevoked),
+		"one app lost":            endApp(logoutAppAccessLost),
+		"disabled":                offboard(false),
+		"deleted":                 offboard(true),
+		"erased": func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
+			return offboardErasedTx(tx, f.org.ID, ids, now)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run := func(size int) (changed, after []string) {
+				f := newBulkFixture(t, 0)
+				before := f.dump()
+				tx, err := f.s.db.Begin()
+				f.ok(err)
+				defer tx.Rollback()
+				for ids := range slices.Chunk(f.ids(), size) {
+					f.ok(do(f, tx, ids, time.Now().UTC()))
+				}
+				f.ok(tx.Commit())
+				after = f.dump()
+				return differ(before, after), after
+			}
+			_, one := run(1)
+			for _, size := range []int{5, 1000} {
+				changed, list := run(size)
+				if len(changed) == 0 {
+					t.Fatal("the change does nothing")
+				}
+				if d := differ(one, list); len(d) > 0 {
+					t.Errorf("%d at a time (-one by one, +list):\n%s", size, strings.Join(d, "\n"))
+				}
+			}
+		})
+	}
+}
+
+// Each action that reaches many people takes the same number of statements for any number of
+// them: hosted, a statement costs a round trip, and all of them wait for the write lock.
+func TestPostgresBulkActionsTakeTheSameStatementsForAnyNumber(t *testing.T) {
+	t.Parallel()
+	if !OnPostgresTest() {
+		t.Skip("counts what PostgreSQL gets")
+	}
+	const more = 12 // with the others within one pass of the worker (32)
+	// Repairing a generic SCIM or Active Directory target still takes each person on their own:
+	// it observes, links and holds the account before it queues anything. The suite's apps have
+	// no such connector, so only self-hosted installs do this.
+	perPerson := map[string]int{"repair a target that lost everybody": 9, "repair a target that has everybody active": 18}
+	for _, a := range bulkActions() {
+		t.Run(a.name, func(t *testing.T) {
+			t.Parallel()
+			count := func(plain int) int {
+				f := newBulkFixture(t, plain)
+				if a.before != nil {
+					a.before(f)
+				}
+				dsn, err := PostgresURLForTest(f.s.path)
+				f.ok(err)
+				base, err := pgdialect.NewConnector(dsn, false)
+				f.ok(err)
+				counter := &statementCounter{Connector: base}
+				db := f.s.db
+				f.s.db = sql.OpenDB(counter)
+				defer func() { _ = f.s.db.Close(); f.s.db = db }()
+				a.do(f)
+				return counter.n
+			}
+			few, many := count(0), count(more)
+			t.Logf("%d statements for %d people, %d for %d", few, len(bulkKinds), many, len(bulkKinds)+more)
+			if want := few + more*perPerson[a.name]; many != want {
+				t.Errorf("%d statements for %d more people, want %d", many-few, more, want-few)
+			}
+		})
+	}
+}
+
+// One person's change beside a change for everybody loses nothing: whichever comes later has
+// the higher version, and the last update says what holds in the end.
+func TestPostgresOnePersonChangesBesideEverybody(t *testing.T) {
+	t.Parallel()
+	if !OnPostgresTest() {
+		t.Skip("SQLite has one writer")
+	}
+	f := newBulkFixture(t, 8)
+	person := f.people["held"]
+	var wg sync.WaitGroup
+	failed := make(chan error, 2)
+	beside := func(steps ...func(round int) error) {
+		wg.Go(func() {
+			for i := range 12 {
+				for _, step := range steps {
+					if err := step(i); err != nil {
+						failed <- err
+						return
+					}
+				}
+			}
+		})
+	}
+	role := func(on bool) func(int) error {
+		return func(int) error {
+			return f.o.SetAppRoleAssignment(f.app, f.role, "groups", "team", on, bulkAudit())
+		}
+	}
+	edit := func(status string) func(int) error {
+		return func(round int) error {
+			_, err := f.o.EditUser(person, nil, func(u *User) (bool, error) {
+				u.Status, u.DisplayName = status, "Round "+strconv.Itoa(round)
+				return status != "active", nil
+			})
+			return err
+		}
+	}
+	beside(role(false), func(int) error { return f.s.ResyncSystem("sys-app", bulkAudit()) }, role(true))
+	beside(edit("disabled"), edit("active"))
+	wg.Wait()
+	close(failed)
+	for err := range failed {
+		t.Fatal(err)
+	}
+	for kind, id := range f.people {
+		var active, wanted bool
+		var state, revision int
+		var reason, payload string
+		f.ok(f.s.db.QueryRow(`SELECT st.active,st.revision,st.reason,EXISTS(SELECT 1 FROM effective_app_access e WHERE e.user_id=st.resource_id AND e.app_id=?)
+ FROM sync_resource_state st WHERE st.system_id='sys-app' AND st.resource_id=?`, f.app, id).Scan(&active, &state, &reason, &wanted))
+		f.ok(f.s.db.QueryRow(`SELECT revision,payload_json FROM account_sync_events WHERE system_id='sys-app' AND user_id=? AND event_type IN ('user.created','user.updated') ORDER BY rowid DESC LIMIT 1`, id).Scan(&revision, &payload))
+		if active != wanted || revision != state {
+			t.Errorf("%s: active %v, want %v; the last update has version %d, the state %d", kind, active, wanted, revision, state)
+		}
+		tx, err := f.s.db.Begin()
+		f.ok(err)
+		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, id))
+		f.ok(err)
+		want, err := scimUserPayloadTx(tx, u, active, "sys-app")
+		f.ok(err)
+		f.ok(tx.Rollback())
+		if !active {
+			want, err = withReason(want, reason)
+			f.ok(err)
+		}
+		var a, b map[string]any
+		f.ok(json.Unmarshal([]byte(payload), &a))
+		f.ok(json.Unmarshal(want, &b))
+		if !active { // a change of roles isn't sent for somebody inactive
+			delete(a, "roles")
+			delete(b, "roles")
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Errorf("%s: the last update says\n%s, want\n%s", kind, payload, want)
+		}
+	}
+	var doubled int
+	f.ok(f.s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 AS one FROM account_sync_events WHERE event_type<>'user.mfa_reset' AND status<>'delivered' GROUP BY system_id,user_id,revision HAVING COUNT(*)>1) d`).Scan(&doubled))
+	if doubled > 0 {
+		t.Errorf("%d versions were given twice", doubled)
+	}
+}
