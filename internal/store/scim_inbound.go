@@ -466,8 +466,11 @@ func (s *Store) updateUpstreamUser(connectorID, id string, audit *AuditEvent, ed
 				return false, ErrPrivilegedIdentity
 			}
 		}
-		if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
-			return false, err
+		// A clash from before this check never holds up a switch-off that keeps both names.
+		if u.SourceActive || u.Username != current.Username || u.Email != current.Email {
+			if err := rejectCrossIdentityTx(tx, u.ID, u.Username, u.Email); err != nil {
+				return false, err
+			}
 		}
 		u.SourceConnectorID, u.Role, u.LocallyDisabled, u.PasswordHash, u.Pending, u.EndsAt = current.SourceConnectorID, current.Role, current.LocallyDisabled, current.PasswordHash, current.Pending, current.EndsAt
 		return false, nil

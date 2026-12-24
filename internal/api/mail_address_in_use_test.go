@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -308,6 +309,100 @@ func TestUpstreamOffboardingIgnoresRefusedNames(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// What the account already has never holds up a switch-off either: a name another account uses
+// from before the check for it, or two-step rules that share no factor.
+func TestUpstreamOffboardingIgnoresWhatTheAccountHas(t *testing.T) {
+	t.Parallel()
+	const email = "upstream@old.test"
+	account := func(active string) string {
+		return `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"login@old.test","displayName":"Alex","externalId":"ext-1","active":` + active + `,"emails":[{"value":"` + email + `","primary":true}]}`
+	}
+	patch := func(active string) string {
+		return `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":` + active + `}]}`
+	}
+	for name, seed := range map[string]string{
+		"another's user name is the email": `UPDATE users SET username='` + email + `' WHERE id='%s'`,
+		"another's email is the user name": `UPDATE users SET email='login@old.test' WHERE id='%s'`,
+		"two-step rules without a common factor": `UPDATE enrollment_policies SET required=TRUE,allowed_mask=CASE scope WHEN 'organization' THEN 1 ELSE 4 END WHERE scope IN ('organization','group:keys') AND '%s'<>'';
+ INSERT INTO group_memberships(org_id,group_id,user_id) SELECT org_id,'keys',id FROM users WHERE username='login@old.test'`,
+	} {
+		for method, off := range map[string]string{"PUT": account("false"), "PATCH": patch("false"), "DELETE": "",
+			"PATCH with a taken email": strings.Replace(patch("false"), `[{`, `[{"op":"replace","path":"emails","value":[{"value":"taken@old.test"}]},{`, 1)} {
+			t.Run(name+" "+method, func(t *testing.T) {
+				t.Parallel()
+				srv, db, _, _, _, cleanup := setupTestServer(t)
+				defer cleanup()
+				_, token := connectorWithToken(t, srv, db, newSessionFor(t, db, newOrgUser(t, db, db.DefaultOrg().ID(), "admin")), "write")
+				other := newOrgUser(t, db, db.DefaultOrg().ID(), "user")
+				execRaw(t, srv, `UPDATE users SET email='taken@old.test' WHERE id='`+newOrgUser(t, db, db.DefaultOrg().ID(), "user").ID+`'`)
+				made := scimCall(t, srv, token, "POST", "/scim/v2/Users", account("true"))
+				if made.Code != http.StatusCreated {
+					t.Fatalf("create: %d %s", made.Code, made.Body)
+				}
+				id := scimUser(t, made.Body.Bytes())["id"].(string)
+				if err := db.DefaultOrg().CreateGroup(&store.Group{ID: "keys", Name: "Keys"}, nil); err != nil {
+					t.Fatal(err)
+				}
+				execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+id+`'`)
+				execRaw(t, srv, fmt.Sprintf(seed, other.ID))
+				newSessionFor(t, db, mustUser(t, db, id))
+				execRaw(t, srv, `INSERT INTO issued_tokens(jti,user_id,client_id,expires_at) VALUES('token','`+id+`','app',CURRENT_TIMESTAMP)`)
+
+				res := scimCall(t, srv, token, strings.Fields(method)[0], "/scim/v2/Users/"+id, off)
+				if res.Code != http.StatusOK && res.Code != http.StatusNoContent {
+					t.Fatalf("switch off: %d %s", res.Code, res.Body)
+				}
+				if u := mustUser(t, db, id); u.Status != "disabled" || u.SourceActive || u.Username != "login@old.test" || u.Email != email {
+					t.Fatalf("stored %+v", u)
+				}
+				raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer raw.Close()
+				var live int
+				if err := raw.QueryRow(`SELECT (SELECT COUNT(*) FROM sessions WHERE user_id=?)+(SELECT COUNT(*) FROM issued_tokens WHERE user_id=? AND revoked_at IS NULL)`, id, id).Scan(&live); err != nil || live != 0 {
+					t.Fatalf("%d sessions and tokens live, %v", live, err)
+				}
+				if strings.HasPrefix(name, "two-step") {
+					return
+				}
+				for back, body := range map[string]string{"PUT": account("true"), "PATCH": patch("true")} {
+					res := scimCall(t, srv, token, back, "/scim/v2/Users/"+id, body)
+					if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "userName or email is already in use") {
+						t.Errorf("switch on with %s: %d %s", back, res.Code, res.Body)
+					}
+				}
+				if u := mustUser(t, db, id); u.Status != "disabled" || u.SourceActive {
+					t.Errorf("switched on: %+v", u)
+				}
+			})
+		}
+	}
+}
+
+// A switch-off can't bring in a clash either: a user name that is another account's email, or
+// the reverse, is kept out while the account is switched off.
+func TestUpstreamOffboardingBringsNoClash(t *testing.T) {
+	t.Parallel()
+	srv, db, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	_, token := connectorWithToken(t, srv, db, newSessionFor(t, db, newOrgUser(t, db, db.DefaultOrg().ID(), "admin")), "write")
+	execRaw(t, srv, `UPDATE users SET username='name@other.test',email='mail@other.test' WHERE id='`+newOrgUser(t, db, db.DefaultOrg().ID(), "user").ID+`'`)
+	for path, value := range map[string]string{"userName": "mail@other.test", "emails.value": "name@other.test"} {
+		made := scimCall(t, srv, token, "POST", "/scim/v2/Users", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"`+path+`","externalId":"`+path+`","active":true,"emails":[{"value":"`+path+`@old.test","primary":true}]}`)
+		if made.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s", made.Code, made.Body)
+		}
+		id := scimUser(t, made.Body.Bytes())["id"].(string)
+		execRaw(t, srv, `UPDATE users SET pending=FALSE,status='active' WHERE id='`+id+`'`)
+		res := scimCall(t, srv, token, "PATCH", "/scim/v2/Users/"+id, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"`+path+`","value":"`+value+`"},{"op":"replace","path":"active","value":false}]}`)
+		if u := mustUser(t, db, id); res.Code != http.StatusOK || u.Status != "disabled" || u.Username != path || u.Email != path+"@old.test" {
+			t.Errorf("%s: %d %s, stored %+v", path, res.Code, res.Body, u)
 		}
 	}
 }

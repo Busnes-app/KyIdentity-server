@@ -146,6 +146,17 @@ func TestGroupEnrollmentMembershipConflictAndAdministrator(t *testing.T) {
 	if err := s.UpdateUserWithSyncEvents(u, false, nil); err == nil {
 		t.Fatal("promotion accepted conflicting factor masks")
 	}
+	// Rules that already share no factor don't hold up a disable, and still refuse a new role.
+	if _, err := s.db.Exec(`UPDATE enrollment_policies SET required=TRUE,allowed_mask=CASE scope WHEN 'organization' THEN 4 ELSE 1 END WHERE scope IN ('organization','group:a')`); err != nil {
+		t.Fatal(err)
+	}
+	requireFactorOnly(t, s, u.ID, 0)
+	if got, err := s.DefaultOrg().EditUser(u.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil }); err != nil || got.Status != "disabled" {
+		t.Fatalf("disable: %+v %v", got, err)
+	}
+	if _, err := s.DefaultOrg().EditUser(u.ID, nil, func(u *User) (bool, error) { u.Role = "admin"; return true, nil }); !errors.Is(err, ErrEnrollmentPolicy) {
+		t.Fatalf("a new role: %v", err)
+	}
 }
 
 func TestGroupEnrollmentMutationRevokesAndNeverRevives(t *testing.T) {
