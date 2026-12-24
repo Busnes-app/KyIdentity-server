@@ -183,7 +183,7 @@ func TestResyncSystemReportsAbandonedAttempt(t *testing.T) {
 	t.Setenv("KYIDENTITY_DB_PATH", "")
 	resyncPoll = 5 * time.Millisecond
 	dbPath := filepath.Join(dir, "kyidentity.db")
-	s, _, systemID, appID := syncTarget(t, dbPath, "https://d.test/scim")
+	s, _, systemID, appID := syncTarget(t, dbPath, "another-app", "https://d.test/scim")
 	assignUser(t, s, appID, "fenced")
 	// The stopped process: delivery begun, no outcome recorded.
 	events, err := s.ClaimDueSyncEvents(50, time.Minute)
@@ -194,7 +194,7 @@ func TestResyncSystemReportsAbandonedAttempt(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	var out bytes.Buffer
-	if err := runResyncSystem([]string{"--client", "kydrive"}, &out); err != nil {
+	if err := runResyncSystem([]string{"--client", "another-app"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := store.OpenRawForTest(dbPath)
@@ -206,7 +206,7 @@ func TestResyncSystemReportsAbandonedAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	err = runResyncSystem([]string{"--client", "kydrive", "--wait", "300ms"}, &out)
+	err = runResyncSystem([]string{"--client", "another-app", "--wait", "300ms"}, &out)
 	var r resyncResult
 	if jerr := json.Unmarshal(out.Bytes(), &r); jerr != nil || err == nil || r.Status != "failed" || r.Failed == 0 {
 		t.Fatalf("resync = %+v, %v; want failed", r, err)
