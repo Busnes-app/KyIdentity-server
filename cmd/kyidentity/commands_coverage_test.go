@@ -292,6 +292,9 @@ func TestBackupLoopDoesNotRunOnAHostedServer(t *testing.T) {
 		t.Run(tenancy, func(t *testing.T) {
 			cfg, _ := commandInstance(t, true)
 			cfg.Tenancy = tenancy
+			if _, err := loadSigningKeys(cfg); err != nil { // a capsule needs the key a start makes
+				t.Fatal(err)
+			}
 			s := handles(t, cfg.DBPath, 1)[0]
 			if err := backup.StorePairing(s, cfg.EncryptionKey, "https://recovery.example.test", "token"); err != nil {
 				t.Fatal(err)
@@ -305,6 +308,12 @@ func TestBackupLoopDoesNotRunOnAHostedServer(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
 			deposits, done := newBlocker(), make(chan struct{})
+			defer func() {
+				if stop(); t.Failed() {
+					<-done
+					t.Logf("log: %s", out.String())
+				}
+			}()
 			go func() {
 				defer close(done)
 				backupLoop(ctx, ctx, cfg, s, deposits, audit.NewLogger(s), time.Millisecond)
