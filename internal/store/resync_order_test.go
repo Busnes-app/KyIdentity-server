@@ -162,6 +162,34 @@ func TestARetriedRemovalHoldsOthersOnlyMeanwhile(t *testing.T) {
 	f.want("a removal that isn't due", "third")
 }
 
+// Only an undelivered removal at the same app and in the same organisation may free a name.
+func TestWhoseRemovalMayFreeAName(t *testing.T) {
+	t.Parallel()
+	f := newOrderFixture(t)
+	org, err := CreateOrgForTest(f.s, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, want bool) {
+		t.Helper()
+		if got, err := f.s.NameMayBeFreed(AccountSyncEvent{OrgID: DefaultOrgID, SystemID: "one", UserID: "new"}); err != nil || got != want {
+			t.Errorf("%s: %v, %v", when, got, err)
+		}
+	}
+	f.queue("one", "changed", "user.updated", true)
+	f.queue("one", "group", "group.deleted", false)
+	f.queue("two", "gone", "user.deleted", false)
+	f.org = org.String()
+	f.queue("one", "gone", "user.deleted", false)
+	check("removals elsewhere", false)
+	f.org = DefaultOrgID
+	id := f.queue("one", "left", "user.deleted", false)
+	for status, want := range map[string]bool{"pending": true, "failed": true, "delivered": false} {
+		mustExec(t, f.s, `UPDATE account_sync_events SET status=? WHERE id=?`, status, id)
+		check(status, want)
+	}
+}
+
 // Whether a removal waits is read once per claim, so a claim among many stays quick.
 func TestClaimAmongManyRemovalsIsQuick(t *testing.T) {
 	f := newOrderFixture(t)

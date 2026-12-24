@@ -160,12 +160,11 @@ func (s *Store) behindRemovalSQL() string {
 }
 
 // NameMayBeFreed reports whether a conflict the receiver answered to a create or update may end by
-// itself: it hasn't taken an earlier removal of somebody else in the organisation, who may hold
-// the name there.
+// itself: it hasn't taken a removal in the organisation, of somebody who may hold the name there.
 func (s *Store) NameMayBeFreed(ev AccountSyncEvent) (bool, error) {
 	var may bool
-	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE org_id=? AND system_id=? AND user_id<>? AND status IN ('pending','failed')
- AND event_type LIKE 'user.%' AND `+s.removalSQL()+`)`, ev.OrgID, ev.SystemID, ev.UserID).Scan(&may)
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE org_id=? AND system_id=? AND status IN ('pending','failed')
+ AND event_type LIKE 'user.%' AND `+s.removalSQL()+`)`, ev.OrgID, ev.SystemID).Scan(&may)
 	return may, err
 }
 

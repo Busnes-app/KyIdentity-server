@@ -116,6 +116,33 @@ func restoredNameApp(t *testing.T, names int) (e *Engine, s *store.Store, sys *s
 	return e, s, sys, app, former, holders
 }
 
+// A name that stays taken is a refusal in the end, as for any other conflict.
+func TestANameThatStaysTakenIsRefusedInTheEnd(t *testing.T) {
+	e, s, sys, app, _, holders := restoredNameApp(t, 1)
+	app.deletion = func(w http.ResponseWriter) bool { w.WriteHeader(http.StatusUnprocessableEntity); return true }
+	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e) // the removal
+	for i := range store.SyncAttemptBudget {
+		dispatch(t, e)
+		elapse(t, s)
+		failing, err := s.ListFailingSyncEvents(sys.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := slices.ContainsFunc(failing, func(ev store.FailingSyncEvent) bool {
+			return ev.UserID == holders["name0"] && ev.Status == "failed" && ev.RefusedAt != nil && ev.HTTPStatus == http.StatusConflict
+		})
+		if last := i == store.SyncAttemptBudget-1; refused != last {
+			t.Fatalf("attempt %d: refused %v: %+v", i+1, refused, failing)
+		}
+	}
+	if app.conflicts != store.SyncAttemptBudget {
+		t.Errorf("%d attempts, want %d", app.conflicts, store.SyncAttemptBudget)
+	}
+}
+
 // settle dispatches from every engine at once until nothing waits.
 func settle(t *testing.T, s *store.Store, system string, engines ...*Engine) {
 	t.Helper()
