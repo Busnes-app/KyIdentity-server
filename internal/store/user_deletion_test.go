@@ -27,7 +27,7 @@ func trustErasureClock(t *testing.T, s *Store) {
 func erasurePass(t *testing.T, s *Store) int {
 	t.Helper()
 	trustErasureClock(t, s)
-	n, err := onceUnlocked(func() (int, error) { return s.Platform().eraseDueUsers(context.Background()) })
+	n, err := onceUnlocked(func() (int, error) { return s.Platform().eraseDueUsers(context.Background(), true) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestErasureWaitsForTheOrg(t *testing.T) {
 				t.Fatalf("%d erased", n)
 			}
 			// The org may stop being active between the pass's look and its write.
-			if n, err := s.Platform().eraseDueIn(context.Background(), "home", 10); n != 0 || err != nil {
+			if n, err := s.Platform().eraseDueIn(context.Background(), "home", 10, true); n != 0 || err != nil {
 				t.Fatalf("%d erased, %v", n, err)
 			}
 			if _, err := o.RestoreUser("home-soon", nil); !errors.Is(err, ErrOrgNotActive) {
@@ -534,6 +534,13 @@ func TestEarlierDeletions(t *testing.T) {
 				t.Fatalf("%d erased at the update", n)
 			}
 			mustExec(t, s, `UPDATE earlier_deletions SET erase_after=1`)
+			trustErasureClock(t, s)
+			if n, err := s.Platform().eraseDueUsers(context.Background(), false); n != 0 || err != nil {
+				t.Fatalf("%d erased before the operator allowed it, %v", n, err)
+			}
+			if n, err := s.Platform().EarlierDeletions(); n != want || err != nil {
+				t.Fatalf("%d still wait, %v", n, err)
+			}
 			if n := erasurePass(t, s); n != want || count(t, s, `SELECT COUNT(*) FROM earlier_deletions`) != 0 {
 				t.Errorf("%d erased", n)
 			}
@@ -584,7 +591,7 @@ func TestErasureClock(t *testing.T) {
 	deleteUser(t, s, u)
 	mustExec(t, s, `UPDATE users SET erase_after=1 WHERE id=?`, u.ID)
 	mustExec(t, s, `DELETE FROM system_settings WHERE key=?`, erasureClockSetting)
-	if n, err := s.Platform().EraseDueUsers(context.Background()); n != 0 || err != nil {
+	if n, err := s.Platform().EraseDueUsers(context.Background(), true); n != 0 || err != nil {
 		t.Errorf("%d erased by a clock nobody has seen before, %v", n, err)
 	}
 	mustExec(t, s, `DELETE FROM system_settings WHERE key=?`, erasureClockSetting)
@@ -611,16 +618,16 @@ func TestErasurePassRunsOnceAnHour(t *testing.T) {
 	mustExec(t, s, `UPDATE users SET erase_after=1 WHERE id=?`, u.ID)
 	trustErasureClock(t, s)
 	mustExec(t, s, `ALTER TABLE erased_subjects RENAME TO away`)
-	if n, err := s.Platform().EraseDueUsers(context.Background()); err == nil || n != 0 {
+	if n, err := s.Platform().EraseDueUsers(context.Background(), true); err == nil || n != 0 {
 		t.Fatalf("%d %v", n, err)
 	}
 	mustExec(t, s, `ALTER TABLE away RENAME TO erased_subjects`)
-	if n, err := s.Platform().EraseDueUsers(context.Background()); err != nil || n != 1 {
+	if n, err := s.Platform().EraseDueUsers(context.Background(), true); err != nil || n != 1 {
 		t.Fatalf("after a failure: %d %v", n, err)
 	}
 	deleteUser(t, s, createTestUser(t, s))
 	mustExec(t, s, `UPDATE users SET erase_after=1 WHERE erase_after IS NOT NULL`)
-	if n, err := s.Platform().EraseDueUsers(context.Background()); err != nil || n != 0 {
+	if n, err := s.Platform().EraseDueUsers(context.Background(), true); err != nil || n != 0 {
 		t.Fatalf("a second pass in the same hour: %d %v", n, err)
 	}
 }
@@ -675,7 +682,7 @@ func TestRestoreAndErasureAtTheSameMoment(t *testing.T) {
 			_, err := onceUnlocked(func() (*User, error) { return s.DefaultOrg().RestoreUser(u.ID, nil) })
 			restored <- err
 		}()
-		if _, err := onceUnlocked(func() (int, error) { return s.Platform().eraseDueUsers(context.Background()) }); err != nil {
+		if _, err := onceUnlocked(func() (int, error) { return s.Platform().eraseDueUsers(context.Background(), true) }); err != nil {
 			t.Fatal(err)
 		}
 		err, here := <-restored, count(t, s, `SELECT COUNT(*) FROM users WHERE id=? AND status='active' AND erase_after IS NULL`, u.ID)

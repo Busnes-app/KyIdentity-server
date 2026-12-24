@@ -16,6 +16,7 @@ vi.mock('../api', async (importOriginal) => ({ ...await importOriginal<typeof im
 
 import { DeletedUsers, deletionQuestion } from './DeletedUsers';
 import { ApiError } from '../api';
+import { names } from '../brand';
 
 const gone: DeletedUser = { id: 'g1', username: 'gone', displayName: 'Gone Person', email: 'gone@x.test', role: 'user', eraseAfter: '2027-01-23T12:00:00Z' };
 type El = ReactElement<Record<string, unknown> & { children?: ReactNode }>;
@@ -34,15 +35,16 @@ const click = (n: ReactNode, name: string) => (button(n, name).props.onClick as 
 describe('the deletion dialog', () => {
   it('names the day the data goes and what waits until then', () => {
     const text = deletionQuestion('gone', false, true, new Date(2026, 11, 24, 12));
-    expect(text).toContain(`On ${new Date(2027, 0, 23, 12).toLocaleDateString(undefined, { dateStyle: 'long' })} the data in all apps is erased.`);
+    expect(text).toContain(`On ${new Date(2027, 0, 23, 12).toLocaleDateString(undefined, { dateStyle: 'long' })} the account is erased, and `);
     expect(text).toContain('Access ends now.');
-    expect(text).toContain('Until then you can restore the account.');
+    expect(text).toContain('You can undo this for 30 days');
+    for (const app of [names.mail, names.notes, names.drive, names.calendar, names.chat, names.vault]) expect(text).toContain(app);
     expect(text).toContain('nobody can take over what only this person manages');
   });
   it('promises no erasure in the apps of a self-hosted server', () => {
     const text = deletionQuestion('gone', false, false);
-    expect(text).not.toContain('all apps');
-    expect(text).toMatch(/the account is erased\. .+ then deletes this person's files and .+ their personal calendars; their data in the other apps stays closed\. Until then/);
+    expect(text).toContain(`${names.drive} deletes this person's files and ${names.calendar} their personal calendars. ${names.mail}, ${names.notes} and ${names.chat} keep their data`);
+    expect(text).toContain('You can undo this for 30 days');
   });
   it('says that an invitation is gone at once', () => {
     expect(deletionQuestion('new', true, true)).toContain('erased at once');
@@ -80,7 +82,7 @@ describe('the deleted accounts', () => {
   it('are erased only after their name is typed', async () => {
     click(show(), 'Erase gone now');
     const dialog = show();
-    expect(words(dialog)).toContain("Now the data in all apps is erased. This can't be undone.");
+    expect(words(dialog)).toContain("erase this person's data. This can't be undone.");
     expect(words(show([gone], false))).toContain('Now the account is erased.');
     expect(button(dialog, 'Erase now').props.disabled).toBe(true);
     const type = (value: string) => (flat(show()).find(e => e.type === 'input')!.props.onChange as (e: unknown) => void)({ target: { value } });

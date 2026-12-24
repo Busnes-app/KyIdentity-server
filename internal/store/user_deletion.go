@@ -322,33 +322,42 @@ func (o *OrgStore) DeletedAccountHolds(username, email string) (bool, error) {
 }
 
 // EraseDueUsers erases the accounts whose wait is over, at most erasuresPerPass at a time. One
-// replica runs it once an hour (a lease that is kept). A failed org is tried again.
-func (p *PlatformStore) EraseDueUsers(ctx context.Context) (int, error) {
+// replica runs it once an hour (a lease that is kept). A failed org is tried again. The people
+// earlier releases deleted wait until the operator allows it (earlier).
+func (p *PlatformStore) EraseDueUsers(ctx context.Context, earlier bool) (int, error) {
 	release, ok, err := p.s.AcquireLease("user-erasures", erasureEvery)
 	if err != nil || !ok {
 		return 0, err
 	}
-	n, err := p.eraseDueUsers(ctx)
+	n, err := p.eraseDueUsers(ctx, earlier)
 	if err != nil || n >= erasuresPerPass {
 		release() // the next tick goes on
 	}
 	return n, err
 }
 
-func (p *PlatformStore) eraseDueUsers(ctx context.Context) (int, error) {
+// EarlierDeletions counts the people earlier releases deleted whose data the apps still hold.
+func (p *PlatformStore) EarlierDeletions() (n int, err error) {
+	err = p.s.rdb.QueryRow(`SELECT COUNT(*) FROM earlier_deletions`).Scan(&n)
+	return n, err
+}
+
+func (p *PlatformStore) eraseDueUsers(ctx context.Context, earlier bool) (int, error) {
 	if ok, err := p.erasureClock(); err != nil || !ok {
 		return 0, err
 	}
-	const due = ` FROM users WHERE erase_after<=unixepoch()`
-	const earlier = ` FROM earlier_deletions WHERE erase_after<=unixepoch()`
-	orgs, err := scanStrings(p.s.rdb.QueryContext(ctx, `SELECT id FROM orgs WHERE status='active' AND id IN (SELECT org_id`+due+` UNION SELECT org_id`+earlier+`) ORDER BY id`))
+	due := `SELECT org_id FROM users WHERE erase_after<=unixepoch()`
+	if earlier {
+		due += ` UNION SELECT org_id FROM earlier_deletions WHERE erase_after<=unixepoch()`
+	}
+	orgs, err := scanStrings(p.s.rdb.QueryContext(ctx, `SELECT id FROM orgs WHERE status='active' AND id IN (`+due+`) ORDER BY id`))
 	if err != nil {
 		return 0, err
 	}
 	done := 0
 	var errs []error
 	for _, org := range orgs {
-		n, err := p.eraseDueIn(ctx, org, erasuresPerPass-done)
+		n, err := p.eraseDueIn(ctx, org, erasuresPerPass-done, earlier)
 		done += n
 		if err != nil {
 			errs = append(errs, err)
@@ -362,7 +371,7 @@ func (p *PlatformStore) eraseDueUsers(ctx context.Context) (int, error) {
 
 // eraseDueIn erases up to limit people of org. The search for the audit rows that name them
 // reads the whole log, so it runs once, before the transactions and their locks.
-func (p *PlatformStore) eraseDueIn(ctx context.Context, org string, limit int) (int, error) {
+func (p *PlatformStore) eraseDueIn(ctx context.Context, org string, limit int, earlier bool) (int, error) {
 	const due = `SELECT ` + userColumns + ` FROM users WHERE org_id=? AND erase_after<=unixepoch() ORDER BY erase_after,id LIMIT ?`
 	from := time.Now().UTC()
 	users, err := scanUsers(p.s.rdb.QueryContext(ctx, due, org, limit))
@@ -406,7 +415,7 @@ func (p *PlatformStore) eraseDueIn(ctx context.Context, org string, limit int) (
 		}
 		done += n
 	}
-	for done < limit && ctx.Err() == nil {
+	for earlier && done < limit && ctx.Err() == nil {
 		var n int
 		if err := o.dueErasure(func(tx *sql.Tx, now time.Time) error {
 			gone, err := scanStrings(tx.Query(`SELECT subject FROM earlier_deletions WHERE org_id=? AND erase_after<=unixepoch() ORDER BY subject LIMIT ?`, org, min(erasureBatch, limit-done)))

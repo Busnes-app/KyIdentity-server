@@ -10,13 +10,15 @@ import { isCancelled, useStepUp } from './StepUpPrompt';
 export function deletionQuestion(username: string, pending: boolean, appsErase: boolean, now = new Date()): string {
   if (pending) return `Delete '${username}'? This account was never activated. It is erased at once, and this can't be undone.`;
   const date = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString(undefined, { dateStyle: 'long' });
-  return `Delete account '${username}'? Access ends now. On ${date} ${erasure(appsErase)}. Until then you can restore the account.\n\n` +
+  return `Delete account '${username}'? Access ends now. You can undo this for 30 days: until then nothing is erased, and you can restore the account.\n\n` +
+    `On ${date} ${erasure(appsErase)}.\n\n` +
     'Until then the username and email stay taken, and nobody can take over what only this person manages, such as a notebook they alone own. "Erase now" ends the wait.';
 }
 
-/** What an erasure does; apps on a self-hosted server know only a deletion (docs/PROVISIONING.md). */
-const erasure = (appsErase: boolean) => appsErase ? 'the data in all apps is erased' :
-  `the account is erased. ${names.drive} then deletes this person's files and ${names.calendar} their personal calendars; their data in the other apps stays closed`;
+/** What an erasure does in each app; on a self-hosted server they know only a deletion (docs/PROVISIONING.md). */
+const erasure = (appsErase: boolean) => appsErase ?
+  `the account is erased, and ${names.mail}, ${names.notes}, ${names.drive}, ${names.calendar}, ${names.chat} and ${names.vault} erase this person's data` :
+  `the account is erased. ${names.drive} deletes this person's files and ${names.calendar} their personal calendars. ${names.mail}, ${names.notes} and ${names.chat} keep their data, but the account there stays closed`;
 
 /** The accounts that wait for their erasure: give one back, or erase it before the date. */
 export const DeletedUsers: React.FC<{ users: readonly DeletedUser[]; appsErase: boolean; onChanged: () => void }> = ({ users, appsErase, onChanged }) => {

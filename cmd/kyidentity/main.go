@@ -236,6 +236,12 @@ func main() {
 	}
 	syncEngine := sync.NewEngine(dbStore, cfg.EncryptionKey)
 	syncEngine.SetMultiTenant(cfg.Tenancy == "multi")
+	syncEngine.SetEraseEarlierDeletions(cfg.EraseEarlierDeletions)
+	if n, err := dbStore.Platform().EarlierDeletions(); err != nil {
+		log.Fatalf("Reading the earlier deletions failed: %v", err)
+	} else if n > 0 && !cfg.EraseEarlierDeletions {
+		log.Printf("%d people deleted before schema version 70 still have data in the apps; KYIDENTITY_ERASE_EARLIER_DELETIONS=true erases it", n)
+	}
 	syncEngine.SetMailSource(kymail.RuntimeSource(dbStore, cfg.EncryptionKey, cfg.Tenancy == "multi", cfg.HostedSMTP, email))
 	syncEngine.SetIssuerURL(cfg.IssuerURL)
 	if cfg.PlatformEventsURL != "" {

@@ -32,6 +32,8 @@ type Engine struct {
 	mailSource    mail.Source
 	// multiTenant adds org_id to signed suite webhook bodies; see SetMultiTenant.
 	multiTenant bool
+	// eraseEarlier also erases people deleted before schema version 70; see SetEraseEarlierDeletions.
+	eraseEarlier bool
 	// issuerURL is where an erase notice tells members to sign in; see SetIssuerURL.
 	issuerURL string
 	// platformEventsURL receives the events to billing; see SetPlatformEventsURL.
@@ -44,6 +46,10 @@ func (e *Engine) SetIssuerURL(u string) { e.issuerURL = u }
 
 // SetMultiTenant turns on org_id in signed suite webhook bodies. Call it before the worker.
 func (e *Engine) SetMultiTenant(on bool) { e.multiTenant = on }
+
+// SetEraseEarlierDeletions allows the erasure of people deleted before schema version 70. Call it
+// before the worker.
+func (e *Engine) SetEraseEarlierDeletions(on bool) { e.eraseEarlier = on }
 
 // SetMailSource must run before starting the worker.
 func (e *Engine) SetMailSource(source mail.Source) { e.mailSource = source }
@@ -846,7 +852,7 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 			log.Printf("erasure follow-up failed: %v", err)
 		}
 	}
-	if n, err := e.store.Platform().EraseDueUsers(ctx); err != nil && ctx.Err() == nil {
+	if n, err := e.store.Platform().EraseDueUsers(ctx, e.eraseEarlier); err != nil && ctx.Err() == nil {
 		log.Printf("erasure of deleted accounts failed: %v", err)
 	} else if n > 0 {
 		log.Printf("erased %d deleted accounts", n)
