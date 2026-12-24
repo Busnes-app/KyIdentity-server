@@ -33,6 +33,7 @@ func newBulkFixture(t *testing.T, plain int) *bulkFixture {
 	tenancyExec(t, f.s, `UPDATE orgs SET max_seats=1000 WHERE id='`+f.org.ID+`'`)
 	f.ok(f.o.CreateGroup(&Group{ID: "team", Name: "Team"}, nil))
 	f.pair("suite_webhook")
+	seedLogoutClient(t, f.s, "kydrive", "https://drive.example/bc") // gets the markers
 	f.ok(f.s.db.QueryRow(`SELECT id FROM app_registry WHERE client_id='app'`).Scan(&f.app))
 	role, err := f.s.CreateAppRole(f.app, "editor", "", nil)
 	f.ok(err)

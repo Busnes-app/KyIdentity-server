@@ -240,3 +240,31 @@ func TestUpdatesPastOneBatch(t *testing.T) {
 		}
 	}
 }
+
+// One list may hold people of several organisations, and each update names its own one's. Resets
+// that wait behind the removal keep their order.
+func TestUpdatesOfSeveralOrganisations(t *testing.T) {
+	t.Parallel()
+	f := newBulkFixture(t, 0)
+	people := []string{f.people["two resets"], f.people["held"], f.member.ID}
+	for range 4 {
+		people = append(people, testOrgUser(t, f.s.DefaultOrg(), "user").ID)
+	}
+	tx, err := f.s.db.Begin()
+	f.ok(err)
+	f.ok(queueUserStatesTx(tx, "sys-app", people, false, time.Now().UTC()))
+	f.ok(tx.Commit())
+	for _, id := range people {
+		var own int
+		f.ok(f.s.db.QueryRow(`SELECT COUNT(*) FROM users u JOIN sync_resource_state st ON st.resource_id=u.id AND st.org_id=u.org_id JOIN account_sync_events e ON e.user_id=u.id AND e.org_id=u.org_id AND e.system_id=st.system_id AND e.revision=st.revision
+ WHERE u.id=? AND st.system_id='sys-app' AND e.event_type='user.updated' AND e.status='pending'`, id).Scan(&own))
+		if own != 1 {
+			t.Errorf("%s: %d updates with the person's organisation, want 1", f.plain(id), own)
+		}
+	}
+	queue, err := scanStrings(f.s.db.Query(`SELECT event_type||' '||attempts||' '||COALESCE(last_http_status,0) FROM account_sync_events WHERE user_id=? AND system_id='sys-app' AND status='pending' ORDER BY rowid`, people[0]))
+	f.ok(err)
+	if want := []string{"user.updated 0 0", "user.mfa_reset 0 0", "user.mfa_reset 3 500"}; !slices.Equal(queue, want) {
+		t.Errorf("queue %q, want %q", queue, want)
+	}
+}
