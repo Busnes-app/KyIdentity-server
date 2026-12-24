@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -210,5 +211,32 @@ func TestPostgresOnePersonChangesBesideEverybody(t *testing.T) {
 	f.ok(f.s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 AS one FROM account_sync_events WHERE event_type<>'user.mfa_reset' AND status<>'delivered' GROUP BY system_id,user_id,revision HAVING COUNT(*)>1) d`).Scan(&doubled))
 	if doubled > 0 {
 		t.Errorf("%d versions were given twice", doubled)
+	}
+}
+
+// More people than one batch each get their own update and version, whatever order they come in.
+func TestUpdatesPastOneBatch(t *testing.T) {
+	t.Parallel()
+	f := newReasonFixture(t)
+	f.pair("suite_webhook")
+	n := 2*desiredStateBatch + 1
+	states := make([]desiredState, 0, 2*n)
+	for i := range n {
+		for _, system := range []string{"sys-other", "sys-app"} {
+			id := fmt.Sprintf("gone-%05d", n-i)
+			states = append(states, desiredState{systemID: system, resourceID: id, kind: "user", payload: scimInactivePayload(id)})
+		}
+	}
+	for round := 1; round <= 2; round++ {
+		tx, err := f.s.db.Begin()
+		f.ok(err)
+		f.ok(queueDesiredStatesTx(tx, states, time.Now().UTC()))
+		f.ok(tx.Commit())
+		var events, own, wrong int
+		f.ok(f.s.db.QueryRow(`SELECT COUNT(*),COUNT(DISTINCT system_id||user_id),COALESCE(SUM(CASE WHEN revision<>? OR event_type<>'user.updated' OR payload_json NOT LIKE '%'||user_id||'%' THEN 1 ELSE 0 END),0)
+ FROM account_sync_events WHERE user_id LIKE 'gone-%'`, round).Scan(&events, &own, &wrong))
+		if events != 2*n || own != 2*n || wrong != 0 {
+			t.Fatalf("round %d: %d updates for %d, %d of them wrong, want %d", round, events, own, wrong, 2*n)
+		}
 	}
 }
