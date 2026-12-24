@@ -229,6 +229,7 @@ var orgSQLAllowlist = map[string]string{
 	"PlatformStore.RequeueFailedLogouts":            "platform: makes deliveries due again over every org",
 	"accessRepairSQL":                               "platform: the periodic repair, over every org; it returns user IDs only",
 	"dropLogoutReasonSQL":                           "keyed by the user, login or app its callers' own transactions end; it only takes a reason away",
+	"settleLogoutReasonSQL":                         "keyed by the user, login or app its callers' own transactions end; it only replaces a reason",
 	"enqueueLogoutFromTx":                           "keyed by the login being ended; the row it queues carries the user's org_id",
 	"logoutReasonIndex":                             "migration: index over every org",
 	"OrgStore.DecideAccessRequest":                  "the actor's own authority, read by the actor's ID; the request is found in the org first",

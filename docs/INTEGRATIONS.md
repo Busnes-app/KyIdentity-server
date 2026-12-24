@@ -244,15 +244,15 @@ ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
 login or is a marker.
 
-`ky_reason` says that the person is not the cause:
+`ky_reason` says that nothing was taken from the person:
 
 | Value | Cause | An app that knows it |
 |---|---|---|
 | `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
-| `sign_in_again` | KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
 
-A sign-out, a disabled or removed account, one person losing the app, a reset and a deleted
-organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
+A sign-out, "Revoke sessions", a removed browser, a password change, a disabled or removed
+account, one person losing the app, a reset and a deleted organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
 schema version 62.
 
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to
@@ -266,10 +266,11 @@ schema version 62.
   ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)), and
   acknowledges the token. If it can't read the organisation's status it answers 503, and the
   token is sent again.
-- If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
-  when the first token was acknowledged. End the session then.
-- After a restore of KyIdentity the same `sid` is sent again with `sign_in_again`. End the kept
-  session as expired then.
+- If the person's own access ends later, or somebody signs them out, the same `sid` is sent again
+  without `ky_reason`, also when the first token was acknowledged. End the session as revoked
+  then, also one you have ended as expired. A `sid` once sent without `ky_reason` never gets one.
+- When one of the causes of `sign_in_again` follows an `org_not_active`, the same `sid` is sent
+  again with `sign_in_again`. End the kept session as expired then.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),
