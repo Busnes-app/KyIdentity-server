@@ -41,7 +41,7 @@ describe('the "Delete everything" dialog', () => {
   let answers: (() => unknown)[];
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
   const scope = (address: string, otherMembers = 0) => () => ({ holder: true, otherMembers, address });
-  const render = () => { hooks.beginRender(); tree = EraseAccount({}) as ReactNode; hooks.commitEffects(); };
+  const render = () => { hooks.beginRender(); tree = (EraseAccount as () => ReactNode)(); hooks.commitEffects(); };
   const input = () => find(tree, el => el.props.id === 'erase-address');
   const submit = () => find(tree, el => el.props.type === 'submit')!;
   const shown = () => find(tree, el => el.type === 'strong')!.props.children;
