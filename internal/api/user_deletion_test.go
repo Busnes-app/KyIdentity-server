@@ -54,6 +54,9 @@ func TestDeletedUsersOverHTTP(t *testing.T) {
 	if left := time.Until(at); err != nil || left < 29*24*time.Hour || left > 31*24*time.Hour {
 		t.Fatalf("erased at %v (%v)", at, err)
 	}
+	if got := call(200, "", "GET", "/api/admin/deleted-users", "")["appsErase"]; got != false {
+		t.Errorf("the page would promise an erasure in every app of a self-hosted server: %v", got)
+	}
 	if got := listed(); len(got) != 1 || got[0].(map[string]any)["username"] != u.Username {
 		t.Fatalf("listed: %v", got)
 	}

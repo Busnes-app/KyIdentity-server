@@ -207,7 +207,11 @@ func TestDeletedAccountWaitsForItsErasure(t *testing.T) {
 			if got := eventTypes(t, s, "post", u.ID); !slices.Equal(got, []string{apps["post"]}) {
 				t.Errorf("a resync after the erasure: %v", got)
 			}
-			if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erased' AND target_id=?`, u.ID); n != 1 {
+			by := `actor_id='the-admin'`
+			if end == "the wait ends" {
+				by = `actor_id='system' AND details_json LIKE '%"deletedBy":"the-admin"%'`
+			}
+			if n := count(t, s, `SELECT COUNT(*) FROM audit_events WHERE action='account.erased' AND target_id=? AND `+by, u.ID); n != 1 {
 				t.Errorf("%d audit rows of the erasure", n)
 			}
 			if _, err := o.RestoreUser(u.ID, nil); !errors.Is(err, ErrNotFound) {
@@ -353,6 +357,10 @@ func TestErasureWaitsForTheOrg(t *testing.T) {
 			if n := erasurePass(t, s); n != 0 {
 				t.Fatalf("%d erased", n)
 			}
+			// The org may stop being active between the pass's look and its write.
+			if n, err := s.Platform().eraseDueIn(context.Background(), "home", 10); n != 0 || err != nil {
+				t.Fatalf("%d erased, %v", n, err)
+			}
 			if _, err := o.RestoreUser("home-soon", nil); !errors.Is(err, ErrOrgNotActive) {
 				t.Errorf("given back in an org that isn't active: %v", err)
 			}
@@ -433,6 +441,11 @@ func TestDirectoryAndADeletedAccount(t *testing.T) {
 	if got := status(u.ID); got != "disabled" {
 		t.Errorf("the directory brought it back: %s", got)
 	}
+	guard := createTestUser(t, s)
+	mustExec(t, s, `UPDATE users SET role='admin' WHERE id=?`, guard.ID)
+	if changed, err := s.DisableUserByName(u.Username, guard.Username, disableAudit()); err != nil || changed {
+		t.Errorf("the command line changed it: %v %v", changed, err)
+	}
 	says(c, u, false)
 	if got, err := o.RestoreUser(u.ID, nil); err != nil || got.Status != "disabled" {
 		t.Errorf("given back although the directory says no: %+v %v", got, err)
@@ -505,6 +518,8 @@ func TestEarlierDeletions(t *testing.T) {
 			}
 			deliverAll(t, s)
 			mustExec(t, s, `INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES(?,'home',9000,?)`, people["erased"], rowTime())
+			newTestOrg(t, s, "ended", "deleted")
+			mustExec(t, s, `INSERT INTO sync_resource_state(system_id,resource_id,kind,active,provisioned,revision,org_id) VALUES('post','with-the-org','user',FALSE,TRUE,1,'ended')`)
 			if err := s.auditedTx(nil, fillEarlierDeletions); err != nil {
 				t.Fatal(err)
 			}
@@ -564,6 +579,13 @@ func TestErasureClock(t *testing.T) {
 		if ok, err := s.Platform().erasureClock(); err != nil || ok != c.ok {
 			t.Errorf("%s: %v %v, want %v", name, ok, err, c.ok)
 		}
+	}
+	u := createTestUser(t, s)
+	deleteUser(t, s, u)
+	mustExec(t, s, `UPDATE users SET erase_after=1 WHERE id=?`, u.ID)
+	mustExec(t, s, `DELETE FROM system_settings WHERE key=?`, erasureClockSetting)
+	if n, err := s.Platform().EraseDueUsers(context.Background()); n != 0 || err != nil {
+		t.Errorf("%d erased by a clock nobody has seen before, %v", n, err)
 	}
 	mustExec(t, s, `DELETE FROM system_settings WHERE key=?`, erasureClockSetting)
 	for i := range 2 { // the hold it starts is kept
@@ -679,8 +701,16 @@ func TestDeletedAccountCannotBeChanged(t *testing.T) {
 			_, err := o.EditUser(u.ID, nil, func(u *User) (bool, error) { u.Status = "active"; return false, nil })
 			return err
 		}(),
-		"a two-step reset": o.ResetUserMFA(u.ID, nil),
-		"a delegation":     o.SetDelegations(u.ID, Delegations{Helpdesk: true}, nil),
+		"a two-step reset":            o.ResetUserMFA(u.ID, nil),
+		"a delegation":                o.SetDelegations(u.ID, Delegations{Helpdesk: true}, nil),
+		"a request to reset two-step": func() error { _, err := o.RequestMFAReset(u.ID, "staff", nil); return err }(),
+		"a mailbox address": func() error {
+			if _, _, err := s.SetSuiteEmailDomains([]string{"example.com"}, disableAudit()); err != nil {
+				return err
+			}
+			_, _, err := o.SetMailboxAddress(u.ID, "leaver@example.com", true, nil)
+			return err
+		}(),
 	} {
 		if !errors.Is(err, ErrUserDeleted) {
 			t.Errorf("%s: %v", name, err)
@@ -793,5 +823,22 @@ func TestErasuresOfTwoOrgsAtOnce(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT COUNT(DISTINCT revision) FROM erased_subjects`); n != 2*people || count(t, s, `SELECT MAX(revision) FROM erased_subjects`) != n {
 		t.Errorf("%d revisions", n)
+	}
+}
+
+// An account that was disabled before its deletion comes back disabled, and one without an
+// email isn't erased by an empty confirmation.
+func TestDeletedAccountThatWasDisabled(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	u := createTestUser(t, s)
+	mustExec(t, s, `UPDATE users SET status='disabled',email='' WHERE id=?`, u.ID)
+	deleteUser(t, s, u)
+	if err := s.DefaultOrg().EraseDeletedUser(u.ID, " ", nil); !errors.Is(err, ErrEraseConfirm) {
+		t.Errorf("an empty confirmation: %v", err)
+	}
+	if got, err := s.DefaultOrg().RestoreUser(u.ID, nil); err != nil || got.Status != "disabled" {
+		t.Errorf("%+v %v", got, err)
 	}
 }
