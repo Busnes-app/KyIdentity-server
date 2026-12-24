@@ -190,6 +190,34 @@ func TestWhoseRemovalMayFreeAName(t *testing.T) {
 	}
 }
 
+// The queue goes oldest first anyway, so many removals, of a deleted group for example, hold somebody
+// new for one round more at most, also when the app refuses them all for now.
+func TestManyRemovalsHoldNewPeopleOneRoundMore(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"delivered", "pending"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			f := newOrderFixture(t)
+			const removals = 60 // one full claim and a part of the next
+			for i := range removals {
+				f.queue("one", fmt.Sprintf("gone%d", i), "user.updated", false)
+			}
+			f.queue("one", "new", "user.created", true)
+			for _, want := range []int{50, removals - 50} {
+				users, events := f.claim()
+				if len(users) != want || slices.Contains(users, "new") {
+					t.Fatalf("claimed %v, want %d removals", users, want)
+				}
+				for _, ev := range events {
+					f.begin(ev)
+					f.finish(ev, answer)
+				}
+			}
+			f.want("the round after", "new")
+		})
+	}
+}
+
 // Whether a removal waits is read once per claim, so a claim among many stays quick.
 func TestClaimAmongManyRemovalsIsQuick(t *testing.T) {
 	f := newOrderFixture(t)

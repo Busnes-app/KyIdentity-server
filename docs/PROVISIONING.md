@@ -217,7 +217,8 @@ nothing extra.
 Removals go out first. Everybody else waits until the app has answered each removal queued before
 theirs once, in the same organisation; no answer counts too. So an app that still holds a deleted
 person's username gives it up before it hears of the person who has it now. The same order holds for
-every other update. If the app answers a create or update with 409 while a removal of
+every other update. It costs a new person one round of about three seconds at most: the queue goes
+oldest first anyway, at 50 updates per round and server. If the app answers a create or update with 409 while a removal of
 somebody else is still not delivered, the update is tried again within the five attempts instead of
 being given up at once.
 A deletion or
