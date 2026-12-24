@@ -487,6 +487,9 @@ func TestAlertsWaitForASettledEmail(t *testing.T) {
 			t.Fatalf("%s is not %s", u.Username, want)
 		}
 	}
+	if err := s.SetAlertSettings(AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, Recipients: []string{unsettled.ID}}, nil); !errors.Is(err, ErrAlertRecipient) {
+		t.Fatalf("an unsettled recipient: %v", err)
+	}
 	const held = `status='pending' AND attempts=0 AND lease_until_ms=0 AND last_error LIKE '%not settled%'`
 	pass(0, settled.Email)
 	state(unsettled, held)
@@ -531,7 +534,8 @@ func TestHeldNoticesWaitForASettledEmail(t *testing.T) {
 		}
 	}
 	pass(24*time.Hour, nil, 0)
-	tenancyExec(t, s, `UPDATE users SET email_unsettled=FALSE, email='new@test.invalid' WHERE username='person'`)
+	tenancyExec(t, s, `UPDATE users SET email_unsettled=FALSE, email='new@test.invalid' WHERE username='person'`,
+		`UPDATE users SET email_unsettled=FALSE, email='' WHERE username='gone'`) // nowhere to send it: it stays
 	refused := errors.New("the relay is away")
 	pass(48*time.Hour, refused, 2)
 	pass(48*time.Hour+59*time.Minute, nil, 0)

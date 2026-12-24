@@ -34,7 +34,7 @@ var (
 const (
 	mailUsersTableSQL = `CREATE TABLE IF NOT EXISTS mail_users (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS held_notices (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
- subject TEXT NOT NULL, body TEXT NOT NULL, held_at BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
+ subject TEXT NOT NULL, body TEXT NOT NULL, held_at BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS held_notices_user ON held_notices(user_id);
 `
 	mailUsersOfSQL = `INSERT INTO mail_users(user_id) SELECT u.id FROM sync_resource_state st JOIN users u ON u.org_id=st.org_id AND u.id=st.resource_id
