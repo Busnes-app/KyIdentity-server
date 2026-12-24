@@ -47,6 +47,9 @@ func (h *AdminHandler) SetDelegations(w http.ResponseWriter, r *http.Request) {
 		h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	err := orgStore(r).SetDelegations(userID, d, pending.Row)
 	switch {
+	case errors.Is(err, store.ErrStaffName):
+		writeNameError(w, err)
+		return
 	case errors.Is(err, store.ErrUserMissing):
 		http.Error(w, `{"error":"user_not_found"}`, http.StatusNotFound)
 		return

@@ -396,6 +396,7 @@ var preOrgCallers = map[string]string{
 	"internal/api/hosted_passkey.go:WebAuthnHandler.finishHostedPasskeyLogin": "verify the credential and its signed challenge before getting a session",
 
 	"cmd/kyidentity/main.go:bootstrapAdmin":                                      "operator bootstrap; default org in single-tenant mode, staff org in multi-tenant mode",
+	"cmd/kyidentity/main.go:checkBootstrapName":                                  "operator bootstrap: whether the first administrator exists already",
 	"cmd/kyidentity/main.go:clearFirstRunPasswordFile":                           "operator start-up: the first-run administrator, by username",
 	"internal/api/alert_handlers.go:AlertHandler.PutSettings":                    "a recipient named by username must be in the caller's org (checked)",
 	"internal/api/authorization_interactions.go:OAuthHandler.InteractionDetails": "the user bound to a pending authorization",

@@ -284,6 +284,40 @@ func TestBackupLoopStopsOnShutdown(t *testing.T) {
 	}
 }
 
+// A hosted server's operator backs it up from outside: the scheduler ends at once, and the log
+// names settings an earlier version stored, never their values.
+func TestBackupLoopDoesNotRunOnAHostedServer(t *testing.T) {
+	cfg, _ := commandInstance(t, true)
+	cfg.Tenancy = "multi"
+	s, err := store.NewTest(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetSetting("kyrecovery_url", "https://recovery.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetting("backup_interval_sec", "900"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	done := make(chan struct{})
+	go func() {
+		backupLoop(context.Background(), context.Background(), cfg, s, nil, audit.NewLogger(s), time.Millisecond)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scheduler runs on a hosted server")
+	}
+	if got := out.String(); !strings.Contains(got, "kyrecovery_url") || !strings.Contains(got, "backup_interval_sec") || strings.Contains(got, "recovery.example") {
+		t.Fatalf("log: %q", got)
+	}
+}
+
 // bootstrap-admin prints a one-time activation link on the operator's terminal, and is a
 // no-op that says so once the administrator is active.
 func TestBootstrapCommandPrintsLinkThenLeavesTheAdmin(t *testing.T) {

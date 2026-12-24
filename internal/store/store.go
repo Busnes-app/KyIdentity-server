@@ -1006,6 +1006,9 @@ func (o *OrgStore) createUserWithSyncEvents(u *User, audit *AuditEvent, bootstra
 		}
 		return staffOrgError(err)
 	}
+	if err := checkStaffNamesTx(tx, o.org, u.ID); err != nil {
+		return err
+	}
 	if apps != nil && u.Role == "user" {
 		granted := &AuditEvent{Action: "admin.user_apps_assigned", TargetID: u.ID, TargetType: "user"}
 		if audit != nil {
@@ -1143,6 +1146,11 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, ErrUserConflict
 		}
 		return nil, staffOrgError(enrollmentMutationError(err))
+	}
+	if oldRole != u.Role && u.Role == "admin" || current.Username != u.Username {
+		if err := checkStaffNamesTx(tx, org, u.ID); err != nil {
+			return nil, err
+		}
 	}
 	if oldRole != u.Role {
 		// An administrator's age counts from the promotion (MFA reset approvers, ApproverMinAge).

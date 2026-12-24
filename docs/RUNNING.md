@@ -37,6 +37,7 @@ TRUSTED_PROXY_CIDRS=<proxy-ip>/32
 
 # Name of the first administrator (it sets its password through a one-time link; there is
 # no BOOTSTRAP_ADMIN_PASS: KyIdentity never receives a password)
+# On a hosted server (KYIDENTITY_TENANCY=multi) it must start with adm_
 BOOTSTRAP_ADMIN_USER=admin
 
 # Optional: native-push relays for KyAuth on Android (FCM) and iOS (APNs). Unset uses
@@ -654,7 +655,8 @@ With the flag set the server also:
   the database refuses the request;
 - creates no administrator on its own: a link written inside one pod is one nobody finds,
   and a link in the log is a credential. Run `kyidentity bootstrap-admin` once with the
-  replica's configuration and open the link it prints.
+  replica's configuration and open the link it prints. On a hosted server name it with
+  `-username adm_<name>`.
 
 These hold with or without the flag, because they cost a single instance nothing:
 
@@ -835,7 +837,9 @@ docker compose exec kyidentity-server /usr/local/bin/kyidentity bootstrap-admin 
 `admin.user_created` in the audit log in the same transaction. `-email` defaults to
 `<username>@local.kysecurity`. If the name already belongs to an active administrator it
 changes nothing; if it belongs to anyone else (an ordinary or disabled account) it fails
-rather than promote or re-enable them. Change existing passwords from the admin UI, so the
+rather than promote or re-enable them. On a hosted server (`KYIDENTITY_TENANCY=multi`) the
+name must start with `adm_`, and a new server does not start with another
+`BOOTSTRAP_ADMIN_USER`; a server that has its staff organisation already is not affected. Change existing passwords from the admin UI, so the
 action is audited. To retire a bootstrap administrator once another exists, use
 `kyidentity disable-user --username admin --require-active-admin <other admin>`
 ([docs/INSTALLER-SETUP.md](INSTALLER-SETUP.md#retiring-the-bootstrap-administrator)).

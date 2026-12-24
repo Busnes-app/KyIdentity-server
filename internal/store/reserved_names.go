@@ -83,6 +83,8 @@ type namePolicy struct {
 	// custom are the org's verified custom domains: its own namespace, where roles are
 	// allowed and only its additions reserve local parts (design section 5).
 	custom []string
+	// staff: the org is the staff org, whose accounts carry StaffNamePrefix.
+	staff bool
 }
 
 func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
@@ -101,6 +103,9 @@ func loadNamePolicy(tx *sql.Tx, org string) (p namePolicy, err error) {
 		return p, err
 	}
 	if org != "" {
+		if p.staff, err = isStaffOrgTx(tx, org); err != nil {
+			return p, err
+		}
 		if p.custom, err = scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state='verified' ORDER BY domain LIMIT 64`, org)); err != nil {
 			return p, err
 		}
@@ -141,6 +146,11 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 			if c.Field == nameNative || c.Field == nameMailbox {
 				return nil, false, ErrMailboxDomain
 			}
+			// A sign-in address is also the account's name here, so the staff rule counts
+			// on every domain; a send-as address elsewhere stays its owner's business.
+			if c.Field == nameLogin && !p.staff && staffNameClaimed(c, value[:at]) {
+				return []string{staffNameRule}, true, nil
+			}
 			return nil, false, nil
 		}
 		value, _, _ = strings.Cut(value[:at], "+")
@@ -148,7 +158,12 @@ func (p namePolicy) matches(c NameClaim) (ids []string, operatorOnly bool, err e
 			return p.matchRules(value, [][]reservedRule{p.additions}, false)
 		}
 	}
-	return p.matchRules(value, [][]reservedRule{reservedDefaults, p.additions}, isAddress)
+	ids, operatorOnly, err = p.matchRules(value, [][]reservedRule{reservedDefaults, p.additions}, isAddress)
+	if err == nil && !p.staff && staffNameClaimed(c, value) {
+		// No exception: nobody but staff has such a name.
+		ids, operatorOnly = append(ids, staffNameRule), true
+	}
+	return ids, operatorOnly, err
 }
 
 func (p namePolicy) matchRules(value string, ruleSets [][]reservedRule, isAddress bool) (ids []string, operatorOnly bool, err error) {

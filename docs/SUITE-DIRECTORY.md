@@ -191,6 +191,15 @@ bounds mailbox addresses (below), and a domain a mailbox address uses cannot be 
 
 KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy. The local bootstrap command retains the built-in operator labels for the staff administrator; that exception is not available to API writes.
 
+User names that start with `adm_` belong to the platform's staff. A customer's name that starts with it, or looks the same (other capitals, look-alike letters), is refused like a taken one, without exceptions:
+
+| Claim | Refused |
+|---|---|
+| User name, sign-in address (any domain), mailbox address, alias, send-as address on a hosted domain | `adm` followed by `_`, `-`, `.` or a space, and what looks like them |
+| Organisation, display, sender and guest name | `adm_` and what looks like it; "ADM-Bau", "ADM GmbH" and "Adm. Smith" are allowed |
+
+"admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`); older staff accounts keep working, and the Users page marks them.
+
 ### Suite writers
 
 `POST /api/suite/v1/reserved-names/check` uses the same confidential-client Basic authentication. Only `kypost` can check address and sender claims; only `kymessage` can check a guest label. Send the org and its home cell from trusted tenant state and a fresh UUID from the receiving application's pending claim. The org must be active, entitled to the enabled app, and in a cell registered for the calling client. The supplied cell must equal the org’s recorded home region. The app still checks that the caller owns the address or may create the claim.

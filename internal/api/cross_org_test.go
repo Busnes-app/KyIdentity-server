@@ -18,6 +18,11 @@ import (
 func newOrgUser(t *testing.T, db *store.Store, org store.OrgID, role string) *store.User {
 	t.Helper()
 	name := "u" + uuid.NewString()[:8]
+	if staff, err := db.IsStaffOrg(org); err != nil {
+		t.Fatal(err)
+	} else if staff {
+		name = store.StaffNamePrefix + name
+	}
 	u := &store.User{ID: uuid.NewString(), Username: name, DisplayName: name, Email: name + "@x.test", PasswordHash: "x", Role: role, Status: "active"}
 	if err := db.Org(org).CreateUser(u); err != nil {
 		t.Fatalf("CreateUser: %v", err)

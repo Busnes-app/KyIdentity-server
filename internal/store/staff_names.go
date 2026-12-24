@@ -1,0 +1,137 @@
+package store
+
+import (
+	"database/sql"
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+)
+
+// Staff account names (hosted only): every account with administrator rights in the staff
+// org has a user name that starts with StaffNamePrefix, and no customer's name does.
+const (
+	StaffNamePrefix = "adm_"
+	staffNameRule   = "staff:adm_"
+)
+
+// ErrStaffName refuses administrator rights for a staff account whose user name does not
+// start with StaffNamePrefix, and a name without it for an account that has them.
+const ErrStaffName = InputError("An account with administrator rights needs a user name that starts with " + StaffNamePrefix)
+
+// IsStaffName reports whether a user name may hold administrator rights in the staff org.
+func IsStaffName(username string) bool {
+	return len(username) > len(StaffNamePrefix) && strings.EqualFold(username[:len(StaffNamePrefix)], StaffNamePrefix)
+}
+
+// looksLikeStaffName reports whether value starts with StaffNamePrefix or a form that looks
+// the same: other capitals, look-alike letters, invisible characters. In a free text (freeText)
+// only an underscore or its look-alikes follow the letters, because ADM is an ordinary company
+// name and title ("ADM-Bau", "ADM GmbH", "Adm. Smith"); in an address or a user name any
+// separator does. reservedKeys drops separators, so it can't tell "adm_iral" from "admiral".
+func looksLikeStaffName(value string, freeText bool) bool {
+	// The confusables table writes m as "rn".
+	const letters = "adrn"
+	seen := ""
+	for _, r := range norm.NFD.String(norm.NFKC.String(cases.Fold().String(norm.NFKC.String(value)))) {
+		same, mapped := confusables[r]
+		if !mapped {
+			same = string(r)
+		}
+		if seen == letters {
+			switch {
+			case unicode.Is(unicode.Pc, r), same == "_", strings.ContainsRune("\u02cd\u2581\u0332\u0333", r):
+				return true
+			case ignorables[r], unicode.Is(unicode.Mn, r):
+				continue
+			}
+			return !freeText && (unicode.IsSpace(r) || unicode.Is(unicode.Dash, r) || same == "-" || same == ".")
+		}
+		if ignorables[r] || unicode.Is(unicode.Mn, r) || seen == "" && unicode.IsSpace(r) {
+			continue
+		}
+		if r == '4' {
+			same = "a"
+		}
+		if seen += same; !strings.HasPrefix(letters, seen) {
+			return false
+		}
+	}
+	return false
+}
+
+// staffNameClaimed reports whether a customer's claim looks like a staff account's name.
+// Addresses count on every domain where the caller asks; local is the part before the "@".
+func staffNameClaimed(c NameClaim, local string) bool {
+	switch c.Field {
+	case nameOrg, nameDisplay, nameSender, nameGuest:
+		return looksLikeStaffName(c.Value, true)
+	case nameUsername:
+		return looksLikeStaffName(c.Value, false)
+	}
+	return looksLikeStaffName(local, false)
+}
+
+func isStaffOrgTx(tx *sql.Tx, org string) (staff bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='staff')`, org).Scan(&staff)
+	return staff, err
+}
+
+// adminAppRoleSQL is true for a role r that administers its app: flagged so, or named *.admin.
+const adminAppRoleSQL = `(r.administrator OR lower(r.name) LIKE '%.admin')`
+
+// staffRightsSQL is true for a user u with administrator rights here or in an app.
+const staffRightsSQL = `(u.role='admin' OR EXISTS(SELECT 1 FROM admin_delegations d WHERE d.user_id=u.id)
+ OR EXISTS(SELECT 1 FROM app_role_user_assignments a JOIN app_roles r ON r.id=a.role_id WHERE a.user_id=u.id AND ` + adminAppRoleSQL + `)
+ OR EXISTS(SELECT 1 FROM app_role_group_assignments a JOIN app_roles r ON r.id=a.role_id JOIN live_group_memberships m ON m.group_id=a.group_id
+  WHERE m.user_id=u.id AND ` + adminAppRoleSQL + `))`
+
+// checkStaffNamesTx is ErrStaffName if one of the users is a staff account with administrator
+// rights and another name. Call it after the change that gives rights or a name, for exactly
+// the accounts it gave them to: accounts that have both already keep working, and taking
+// rights away, disabling and deleting are never refused.
+func checkStaffNamesTx(tx *sql.Tx, org string, users ...string) error {
+	if staff, err := isStaffOrgTx(tx, org); err != nil || !staff {
+		return err
+	}
+	for _, id := range users {
+		var name string
+		var rights bool
+		if err := tx.QueryRow(`SELECT u.username,`+staffRightsSQL+` FROM users u WHERE u.org_id=? AND u.id=?`, org, id).Scan(&name, &rights); err != nil {
+			return err
+		}
+		if rights && !IsStaffName(name) {
+			return ErrStaffName
+		}
+	}
+	return nil
+}
+
+// checkStaffRoleTx is checkStaffNamesTx for users who just got the role; a role that doesn't
+// administer its app needs no staff name.
+func checkStaffRoleTx(tx *sql.Tx, org, roleID string, users ...string) error {
+	var admin bool
+	if err := tx.QueryRow(`SELECT `+adminAppRoleSQL+` FROM app_roles r WHERE r.id=?`, roleID).Scan(&admin); err != nil || !admin {
+		return err
+	}
+	return checkStaffNamesTx(tx, org, users...)
+}
+
+// checkStaffGroupTx is checkStaffNamesTx for a user who just joined the group, or stays in it
+// for longer; a group without an administrator's role needs no staff name.
+func checkStaffGroupTx(tx *sql.Tx, org, groupID, userID string) error {
+	var admin bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM app_role_group_assignments a JOIN app_roles r ON r.id=a.role_id
+ WHERE a.group_id=? AND `+adminAppRoleSQL+`)`, groupID).Scan(&admin); err != nil || !admin {
+		return err
+	}
+	return checkStaffNamesTx(tx, org, userID)
+}
+
+// StaffNamesToChange lists the staff org's accounts that have administrator rights and a name
+// from before the rule, by ID. An install without a staff org has none.
+func (p *PlatformStore) StaffNamesToChange() ([]string, error) {
+	return scanStrings(p.s.rdb.Query(`SELECT u.id FROM users u JOIN orgs o ON o.id=u.org_id
+ WHERE o.kind='staff' AND ` + staffRightsSQL + ` AND lower(substr(u.username,1,4))<>'adm_' ORDER BY u.id`))
+}

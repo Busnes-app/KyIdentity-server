@@ -107,6 +107,11 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 				return staffOrgError(enrollmentMutationError(err))
 			}
 		}
+		if slices.ContainsFunc(want, func(d string) bool { return !slices.Contains(before, d) }) {
+			if err := checkStaffNamesTx(tx, o.org, userID); err != nil {
+				return err
+			}
+		}
 		// A changed requirement set invalidates outstanding grants, as membership does.
 		if err := invalidateUserEnrollmentTx(tx, userID); err != nil {
 			return err

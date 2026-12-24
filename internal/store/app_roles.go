@@ -388,6 +388,11 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 			}
 		}
 		if changed, _ := res.RowsAffected(); changed > 0 {
+			if assigned {
+				if err := checkStaffRoleTx(tx, o.org, roleID, affected...); err != nil {
+					return err
+				}
+			}
 			if err := roleChangeTx(tx, app, affected, now); err != nil {
 				return err
 			}

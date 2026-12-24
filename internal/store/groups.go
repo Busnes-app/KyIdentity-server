@@ -254,6 +254,14 @@ func reconcileAccessTx(tx *sql.Tx) error {
 // is ErrGroupTargetMissing.
 func applyGroupMembershipTx(tx *sql.Tx, org, groupID, userID string, member bool, expiresAt *time.Time, sessionID string) (groupName, username string, err error) {
 	var result sql.Result
+	var shorter bool
+	if member && expiresAt != nil {
+		// An earlier end only takes rights away.
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM group_memberships WHERE org_id=? AND group_id=? AND user_id=? AND (expires_at IS NULL OR expires_at>?))`,
+			org, groupID, userID, expiresAt.Unix()).Scan(&shorter); err != nil {
+			return "", "", err
+		}
+	}
 	if member {
 		// A changed instant counts as a change: it re-runs the policy checks and the
 		// role follow-up like a fresh addition would.
@@ -295,6 +303,11 @@ func applyGroupMembershipTx(tx *sql.Tx, org, groupID, userID string, member bool
 			return "", "", ErrEmergencyAdministrator
 		}
 		if err = invalidateUserEnrollmentTx(tx, userID); err != nil {
+			return "", "", err
+		}
+	}
+	if member && changed > 0 && !shorter {
+		if err = checkStaffGroupTx(tx, org, groupID, userID); err != nil {
 			return "", "", err
 		}
 	}

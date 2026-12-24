@@ -37,6 +37,8 @@ func parseGroupPage(r *http.Request) (groupPage, error) {
 
 func writeGroupError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrStaffName):
+		writeNameError(w, err)
 	case errors.Is(err, store.ErrEnrollmentPolicy), errors.Is(err, store.ErrEmergencyAdministrator):
 		enrollmentError(w, err)
 	case errors.Is(err, store.ErrGroupSourceOwned):

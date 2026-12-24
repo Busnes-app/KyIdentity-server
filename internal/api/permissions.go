@@ -101,6 +101,10 @@ func (s *Server) require(p permission, scope routeScope, stepUp bool, h http.Han
 			writeForbidden(w)
 			return
 		}
+		if scope == selfHostedRoute && s.cfg.Tenancy == "multi" {
+			writeAPIError(w, http.StatusNotFound, "not_found", "")
+			return
+		}
 		if s.cfg.Tenancy == "multi" {
 			var ok bool
 			if r, ok = s.staffOrgRequest(w, r, user, scope); !ok {
@@ -154,6 +158,9 @@ const (
 	// crossOrgRoute reads across orgs for staff (the org finder) with no OrgStore of its
 	// own; multi-tenant only, every route of the class answers 404 in a single-tenant install.
 	crossOrgRoute
+	// selfHostedRoute manages what a hosted server's operator does on the server itself
+	// (backup): every route of the class answers 404 in a multi-tenant install.
+	selfHostedRoute
 )
 
 // OrgHeader names the org a staff member works in on an org route (multi-tenant).

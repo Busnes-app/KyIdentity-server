@@ -23,6 +23,11 @@ func testOrg(t *testing.T, s *Store, kind string) *OrgStore {
 func testOrgUser(t *testing.T, o *OrgStore, role string) *User {
 	t.Helper()
 	name := "u-" + uuid.NewString()[:8]
+	if staff, err := o.s.IsStaffOrg(o.ID()); err != nil {
+		t.Fatal(err)
+	} else if staff {
+		name = StaffNamePrefix + name
+	}
 	u := &User{ID: uuid.NewString(), Username: name, DisplayName: name, Email: name + "@test.invalid", Role: role, Status: "active"}
 	if err := o.CreateUser(u); err != nil {
 		t.Fatal(err)

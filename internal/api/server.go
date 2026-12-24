@@ -577,14 +577,14 @@ func (s *Server) routes() *http.ServeMux {
 		{"PUT", "/api/admin/session-settings", permAdmin, platformRoute, true, http.HandlerFunc(sessionSettingsH.Put)},
 		{"GET", "/api/admin/rate-limit-networks", permAdmin, platformRoute, false, http.HandlerFunc(networksH.Get)},
 		{"PUT", "/api/admin/rate-limit-networks", permAdmin, platformRoute, true, http.HandlerFunc(networksH.Put)},
-		{"POST", "/api/admin/backup/drill", permAdmin, platformRoute, false, http.HandlerFunc(backupH.RunDrill)},
-		{"GET", "/api/admin/backup/export-capsule", permAdmin, platformRoute, true, http.HandlerFunc(backupH.ExportCapsule)},
-		{"POST", "/api/admin/backup/pair-remote", permAdmin, platformRoute, true, http.HandlerFunc(backupH.PairRemote)},
-		{"POST", "/api/admin/backup/deposit", permAdmin, platformRoute, false, http.HandlerFunc(backupH.Deposit)},
-		{"DELETE", "/api/admin/backup/pairing", permAdmin, platformRoute, true, http.HandlerFunc(backupH.Unpair)},
-		{"POST", "/api/admin/backup/pin-key", permAdmin, platformRoute, true, http.HandlerFunc(backupH.PinKey)},
-		{"PUT", "/api/admin/backup/schedule", permAdmin, platformRoute, true, http.HandlerFunc(backupH.SetSchedule)},
-		{"GET", "/api/admin/backup/status", permRead, platformRoute, false, http.HandlerFunc(backupH.Status)},
+		{"POST", "/api/admin/backup/drill", permAdmin, selfHostedRoute, false, http.HandlerFunc(backupH.RunDrill)},
+		{"GET", "/api/admin/backup/export-capsule", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.ExportCapsule)},
+		{"POST", "/api/admin/backup/pair-remote", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.PairRemote)},
+		{"POST", "/api/admin/backup/deposit", permAdmin, selfHostedRoute, false, http.HandlerFunc(backupH.Deposit)},
+		{"DELETE", "/api/admin/backup/pairing", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.Unpair)},
+		{"POST", "/api/admin/backup/pin-key", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.PinKey)},
+		{"PUT", "/api/admin/backup/schedule", permAdmin, selfHostedRoute, true, http.HandlerFunc(backupH.SetSchedule)},
+		{"GET", "/api/admin/backup/status", permRead, selfHostedRoute, false, http.HandlerFunc(backupH.Status)},
 		{"GET", "/api/admin/users/{id}/delegations", permAdmin, platformRoute, false, http.HandlerFunc(adminH.GetDelegations)},
 		{"PUT", "/api/admin/users/{id}/delegations", permAdmin, platformRoute, true, http.HandlerFunc(adminH.SetDelegations)},
 		{"PUT", "/api/admin/app-registry/{id}/requestable", permAdmin, platformRoute, true, http.HandlerFunc(adminH.SetAppRequestable)},
@@ -610,7 +610,7 @@ func (s *Server) routes() *http.ServeMux {
 	}
 	scopeMux := http.NewServeMux()
 	for _, rt := range s.adminRoutes {
-		if rt.scope != orgRoute && rt.scope != staffOrgRoute && rt.scope != platformRoute && rt.scope != crossOrgRoute {
+		if rt.scope != orgRoute && rt.scope != staffOrgRoute && rt.scope != platformRoute && rt.scope != crossOrgRoute && rt.scope != selfHostedRoute {
 			panic("admin route " + rt.method + " " + rt.path + " has invalid scope")
 		}
 		mux.Handle(rt.method+" "+rt.path, s.require(rt.perm, rt.scope, rt.stepUp, rt.h))

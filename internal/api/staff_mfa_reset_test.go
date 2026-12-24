@@ -225,7 +225,7 @@ func TestStaffMFAResetApproverEligibility(t *testing.T) {
 	created := func() *store.User {
 		n++
 		email := fmt.Sprintf("made%d@x.test", n)
-		if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), fmt.Sprintf(`{"username":"made%d","email":%q,"role":"admin"}`, n, email)); rr.Code != http.StatusOK {
+		if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), fmt.Sprintf(`{"username":"adm_made%d","email":%q,"role":"admin"}`, n, email)); rr.Code != http.StatusOK {
 			t.Fatalf("create staff admin: %d %s", rr.Code, rr.Body.String())
 		}
 		u, err := db.GetUserByEmail(email)

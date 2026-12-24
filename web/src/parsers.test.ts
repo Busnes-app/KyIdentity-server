@@ -116,6 +116,8 @@ describe('parseUser', () => {
   });
 
   it('reads the apps for a new member only when a hosted customer org sends them', () => {
+    expect(parseUserDirectory({ users: [user] }).staffNamesToChange).toBeUndefined();
+    expect(parseUserDirectory({ users: [user], staffNamesToChange: ['u1'] }).staffNamesToChange).toEqual(['u1']);
     expect(parseUserDirectory({ users: [user] }).memberApps).toBeUndefined();
     expect(parseUserDirectory({ users: [], memberApps: [{ id: 'd', name: 'Drive', everyone: false }] }).memberApps).toEqual([{ id: 'd', name: 'Drive', everyone: false }]);
     expect(() => parseUserDirectory({ users: [], memberApps: [{ name: 'Drive' }] })).toThrow(/id/);

@@ -90,6 +90,16 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
 			return
 		}
+		// Present only for the staff org, whose user names can be edited.
+		if !staffCustomerOrg(r) {
+			ids, err := h.store.Platform().StaffNamesToChange()
+			if err != nil {
+				log.Printf("staff names: %v", err)
+				writeAPIError(w, http.StatusInternalServerError, "internal_error", "")
+				return
+			}
+			body["staffNamesToChange"] = append([]string{}, ids...)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
@@ -214,6 +224,8 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	userID := r.PathValue("id")
 
 	var req struct {
+		// Username is read only for a hosted server's staff org.
+		Username    string `json:"username"`
 		DisplayName string `json:"displayName"`
 		Email       string `json:"email"`
 		Role        string `json:"role"`
@@ -232,6 +244,9 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 
 	customer := staffCustomerOrg(r)
 	req.DisplayName, req.Email = strings.TrimSpace(req.DisplayName), strings.TrimSpace(req.Email)
+	if req.Username = strings.TrimSpace(req.Username); !h.multiTenant || customer {
+		req.Username = ""
+	}
 	var endsAt *time.Time
 	var endsAtErr error
 	if req.EndsAt != nil {
@@ -244,8 +259,12 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		if customer && req.Email != "" && req.Email != user.Email {
 			return false, errCustomerCredentialsProtected
 		}
-		if user.SourceConnectorID != "" && ((req.DisplayName != "" && req.DisplayName != user.DisplayName) || (req.Email != "" && !strings.EqualFold(req.Email, user.Email) && (h.multiTenant || !req.MailAddressConfirmed))) {
+		usernameChanged := req.Username != "" && req.Username != user.Username
+		if user.SourceConnectorID != "" && (usernameChanged || (req.DisplayName != "" && req.DisplayName != user.DisplayName) || (req.Email != "" && !strings.EqualFold(req.Email, user.Email) && (h.multiTenant || !req.MailAddressConfirmed))) {
 			return false, errSourceOwned
+		}
+		if usernameChanged {
+			user.Username = req.Username
 		}
 		if req.DisplayName != "" {
 			user.DisplayName = req.DisplayName
@@ -286,7 +305,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		// request, so a session opened before a promotion would carry it.
 		demoted := wasAdmin && user.Role != "admin"
 		revokeAccess := (wasActive && user.Status == "disabled") || user.Role != wasRole
-		details, _ := json.Marshal(map[string]any{
+		facts := map[string]any{
 			"userId":        user.ID,
 			"role":          user.Role,
 			"status":        user.Status,
@@ -295,7 +314,11 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			"demoted":       demoted,
 			"roleChanged":   user.Role != wasRole,
 			"accessRevoked": revokeAccess,
-		})
+		}
+		if usernameChanged {
+			facts["usernameChanged"] = true
+		}
+		details, _ := json.Marshal(facts)
 		updated.Row.DetailsJSON = string(details)
 		return revokeAccess, nil
 	})
