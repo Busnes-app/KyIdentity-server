@@ -1,13 +1,14 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ExportLinks, confirmsAddress, eraseAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
+import { ExportLinks, confirmsAddress, eraseSummary, erasedMessage, parseEraseScope } from './EraseAccount';
 import { parseEnrollmentStatus } from '../parsers';
 
 describe('Delete everything', () => {
   it('parses the options answer and refuses anything else', () => {
-    expect(parseEraseScope({ holder: true, otherMembers: 2 })).toEqual({ holder: true, otherMembers: 2 });
-    for (const bad of [null, {}, { holder: 'yes', otherMembers: 0 }, { holder: false }]) {
+    const scope = { holder: true, otherMembers: 2, address: 'alex@mail.example' };
+    expect(parseEraseScope(scope)).toEqual(scope);
+    for (const bad of [null, {}, { ...scope, holder: 'yes' }, { holder: true, otherMembers: 2 }, { ...scope, address: '' }]) {
       expect(() => parseEraseScope(bad)).toThrow();
     }
   });
@@ -45,11 +46,6 @@ describe('Delete everything', () => {
     expect(render([])).toContain('You have no apps to export from.');
     expect(render([{ id: 'kypost', key: 'client:kypost', name: 'KyPost', url: 'https://mail.example.test/', iconName: '', enabled: true }]))
       .toContain('<a href="https://mail.example.test/" target="_blank" rel="noopener noreferrer">Export from KyPost</a>');
-  });
-
-  it('asks for the mailbox address when there is one, else the sign-in email', () => {
-    expect(eraseAddress({ email: 'alex@home.example', mailboxAddress: 'alex@mail.example' })).toBe('alex@mail.example');
-    expect(eraseAddress({ email: 'alex@home.example' })).toBe('alex@home.example');
   });
 
   it('confirms only the exact address, and never an empty one', () => {
