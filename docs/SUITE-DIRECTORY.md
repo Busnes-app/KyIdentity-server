@@ -424,6 +424,35 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   by a change may take it back. An account that was never activated leaves nothing behind.
 - Absent means the member has none yet. A change arrives as `user.updated` with the new value.
   It is never cleared while the account exists.
+- **It stays while Mail has the member.** KyPost can't move a mailbox to another address yet:
+  after a change the member gets no mail and can't open Mail. So once KyPost's connector has a
+  record of the member, also a disabled one or one who lost the app, and also after that connector
+  was deleted or changed to another type (kept until the account is deleted), KyIdentity answers a change
+  with `409 mail_address_in_use`. Setting the first address and correcting one before that
+  works. The runbook says how to settle a change from before schema version 66.
+- KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
+  its connector has a record of the account, a new email is refused with `mail_address_in_use`
+  until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
+  KyPost hosts the mailbox or reads one at another provider. An inbound SCIM change gets
+  `409` until an administrator has made it. A change that also disables the account disables it and
+  keeps the present email, so the person can use Mail again if the account comes back; the answer
+  shows the account as stored, and the audit entry says `emailKept`. The same holds for an
+  upstream that disables an account and sends a new email or `userName` that is refused, because
+  another account has it or an administrator's is managed here: the refused value stays as it was
+  (`emailKept`, `usernameKept`, `displayNameKept`). An upstream may repeat that,
+  and its update that enables the account again is treated the same way. The next one that only
+  changes the email gets the `409`.
+  Whenever another email was named and the present one stays, for whatever reason the change was
+  refused (another account has the email, the account is an administrator's, or something else in
+  the same request can't be applied), the account
+  is `emailUnsettled`: `email_verified` turns false, mailed links end, and nothing is mailed until
+  the upstream names the present email again or an administrator confirms one
+  (`409 email_unsettled`, audited `emailSettled`). An upstream that goes on sending the email
+  the administrator decided against still gets the `409`, but only another email unsettles the
+  account again.
+  An administrator's confirmation changes an email that an upstream owns only if KyPost has the
+  account (else `source_owned`), and the audit entry mentions it only then.
+  The sign-in email of a hosted member is not their mailbox and stays free.
 - Never in single-tenant webhooks, generic SCIM or Active Directory bodies, tokens, UserInfo
   or `/api/suite/people`.
 

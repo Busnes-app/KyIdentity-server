@@ -392,7 +392,7 @@ func (h *AuthHandler) LegacyUpgrade(w http.ResponseWriter, r *http.Request, p *o
 		ip, ua := h.middleware.ClientIP(r), r.UserAgent()
 		goDB(r.Context(), func() {
 			outcome := "success"
-			if err := send(user.Email, "Your sign-in code",
+			if err := send(user.MailTo(), "Your sign-in code",
 				"Your one-time code to finish signing in is "+code+". It expires in 10 minutes.\n\nIf this wasn't you, change your password: someone knows it."); err != nil {
 				log.Printf("legacy upgrade: mailing the code to %s: %s", user.ID, mail.SafeError(err))
 				outcome = "failure"
@@ -506,12 +506,13 @@ func (h *AuthHandler) sessionAfterFactor(w http.ResponseWriter, r *http.Request,
 // legacyUpgraded tells the account it upgraded, after the session committed. Best effort.
 func (h *AuthHandler) legacyUpgraded(r *http.Request, user *store.User) {
 	h.audit.Observe("auth.legacy_upgraded", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	if user.Email == "" || h.legacy == nil {
+	to := user.MailTo()
+	if to == "" || h.legacy == nil {
 		return
 	}
 	if send, err := h.legacy.mailer(); err == nil && send != nil {
 		goDB(r.Context(), func() {
-			if err := send(user.Email, "Your sign-in was upgraded",
+			if err := send(to, "Your sign-in was upgraded",
 				"Your password now signs you in without KyIdentity ever receiving it. Nothing changes in how you sign in.\n\nIf this wasn't you, change your password and tell your administrator."); err != nil {
 				log.Printf("legacy upgrade: notice to %s: %s", user.ID, mail.SafeError(err))
 			}

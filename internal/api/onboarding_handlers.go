@@ -151,6 +151,8 @@ func (h *OnboardingHandler) AdminIssueLink(kind string) http.HandlerFunc {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(w, `{"error":"link_not_applicable","error_description":"Activation links are for pending accounts and reset links for active ones"}`, http.StatusConflict)
+		case errors.Is(err, store.ErrEmailUnsettled):
+			writeAPIError(w, http.StatusConflict, "email_unsettled", "This email may not be theirs any more, so nothing was sent to it. In Edit user, confirm it or enter the right one, or hand over the link yourself.")
 		case errors.Is(err, errMailNotConfigured):
 			http.Error(w, `{"error":"mail_not_configured"}`, http.StatusBadRequest)
 		case errors.Is(err, errMailFailed):
@@ -470,7 +472,11 @@ func (h *OnboardingHandler) TestMail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"mail_not_configured"}`, http.StatusBadRequest)
 		return
 	}
-	err = settings.Send(admin.Email, "KySignOn mail test", "This message confirms that KySignOn can send mail.\r\n")
+	if admin.EmailUnsettled {
+		writeAPIError(w, http.StatusConflict, "email_unsettled", "Your own email may not be yours any more, so nothing was sent to it. Confirm it or enter the right one in Edit user.")
+		return
+	}
+	err = settings.Send(admin.MailTo(), "KySignOn mail test", "This message confirms that KySignOn can send mail.\r\n")
 	outcome, details := "success", map[string]any{"recipientUserId": admin.ID}
 	if err != nil {
 		outcome, details["reason"] = "failure", mail.SafeError(err)

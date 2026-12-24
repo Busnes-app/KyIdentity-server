@@ -85,6 +85,23 @@ link (step-up required); it is shown once for hand-over, or mailed when mail del
 configured. Activation links last 24 hours, reset links 30 minutes, and a new link of
 the same kind retires the previous one. The token is stored as a hash; emailed links also
 retain their canonical recipient so they can only prove that same current primary.
+On a single-tenant install, changing the email of somebody who uses Mail needs a confirmation:
+if Mail hosts their mailbox at that address, it can't move it yet, and they are locked out of
+their mail until the old email is back. An upstream directory (SCIM) can't confirm, so its
+change is refused until an administrator makes the same change under Users › *Edit user*.
+This never holds up disabling the account: a new email in the same change is left out, and
+the account keeps the one Mail has. The same goes for an upstream's change that enables the
+account again.
+
+**An email kept this way is unsettled.** The other email says that the old address may be
+somebody else's by now. So it counts as unverified, links mailed to it before stop working, and
+no link, alert or notice goes there, also when only the upstream's change was refused, for
+whatever reason. The person can still sign in. It is settled when the upstream names the kept
+address again, or when an administrator ticks the box under the email in *Edit user* and saves
+it, or the right one.
+That decision lasts while the upstream goes on sending the same other email.
+Until then an administrator can hand a link over personally. After that, "forgot password" works
+again once the person has used a link mailed to the address.
 Changing the primary or moving a suite mailbox expires outstanding emailed links.
 Recipient canonicalization preserves local-part bytes and normalizes the domain.
 Domain case-only edits, including external plus addresses, retain verification and links.
@@ -214,7 +231,7 @@ duplicates); changing it asks for step-up, is audited as `admin.suite_email_doma
 and reaches apps only through the authenticated `GET /api/suite/email-domains`. KyIdentity
 does not refuse sign-in addresses outside the list. On the hosted (multi-tenant) platform the
 list also bounds members' mailbox addresses (below), and a domain one of them uses cannot be
-removed until staff move those addresses.
+removed.
 
 **Mailbox address (hosted platform only).** A member of a hosted customer org (any paid plan) may
 have a mailbox address: where KyPost delivers their hosted mail. It is separate from the
@@ -222,7 +239,12 @@ sign-in email, which still receives activation and reset mail. It must be on a s
 domain and unique across the platform, including against every other account's sign-in
 email. It is set once when the member is added; afterwards only staff change it, under
 Users › ⋯ › *Mailbox address*, with step-up, audited as `admin.user_mailbox_address_changed`
-(old and new domains only). It cannot be cleared. An address a member leaves, by deletion or
+(old and new domains only). It cannot be cleared. **Once the member uses Mail, the address
+stays:** Mail can't move a mailbox to another address yet, so a change would lock them out of
+their mail, and KyIdentity refuses it. If an earlier change did that, save the previous address
+and tick that they had it before. An address KyIdentity has no record of for this person is
+refused ([the runbook](RUNBOOKS.md#mailbox-addresses-that-stay-unavailable) covers changes from
+before schema version 63). An address a member leaves, by deletion or
 by a change, is not given out again; the page says it is in use. A single-tenant install never shows or
 stores one. Contract: `docs/SUITE-DIRECTORY.md`, "Mailbox address". *Default theme* picks the theme every app applies
 until a user picks their own; the user's choice always wins. It is display only, so no

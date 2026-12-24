@@ -24,6 +24,8 @@ export interface User {
   /** Invited but no password yet; stays disabled until an activation link sets one. */
   pending?: boolean;
   emailVerifiedAt?: string;
+  /** The directory or an administrator named another email; this one gets no links until settled. */
+  emailUnsettled?: boolean;
   /** Set when an inbound SCIM connector owns the profile; name and email are then read-only here. */
   sourceConnectorId?: string;
   externalId?: string;
