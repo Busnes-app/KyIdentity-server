@@ -194,8 +194,8 @@ func TestLogoutReasonByCause(t *testing.T) {
 		{"signed out", func(f *reasonFixture) { f.ok(f.o.RevokeSession(f.member.ID, f.session, nil)) }, person, person},
 		{"signed out everywhere", func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, person, person},
 		{"disabled", func(f *reasonFixture) { f.disable() }, person, person},
-		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, person, person},
-		{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, person, person},
+		{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, person, person},
+		{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, again, again},
 		{"one person loses the app", func(f *reasonFixture) {
 			tenancyExec(f.t, f.s, `UPDATE app_registry SET access_mode='assigned_only' WHERE client_id='app'`)
 			f.runExpiries()
@@ -230,10 +230,9 @@ var personEnds = []struct {
 	other string // what the untouched app still has
 }{
 	{"disabled", func(f *reasonFixture) { f.disable() }, ""},
-	{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil)) }, ""},
+	{"removed", func(f *reasonFixture) { f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil)) }, ""},
 	{"signed out everywhere", func(f *reasonFixture) { f.ok(f.o.RevokeUserAccess(f.member.ID, nil)) }, ""},
 	{"other sessions signed out", func(f *reasonFixture) { f.ok(f.o.RevokeOtherSessions(f.member.ID, uuid.NewString(), nil)) }, ""},
-	{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, ""},
 	{"account ends", func(f *reasonFixture) {
 		tenancyExec(f.t, f.s, `UPDATE users SET ends_at=1 WHERE id='`+f.member.ID+`'`)
 		f.runExpiries()
@@ -312,7 +311,7 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 		"password change": {func(f *reasonFixture, keep string) {
 			tenancyExec(f.t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+f.member.ID+`'`)
 			f.ok(f.o.ChangePassword(f.member.ID, keep, 1, 0, []byte("record"), nil))
-		}, false, ""},
+		}, false, LogoutSignInAgain},
 		"lost browser removed": {func(f *reasonFixture, keep string) {
 			p, device := KeyringSession{UserID: f.member.ID, SessionID: keep}, keyringTestWrapper("device")
 			grant := func(op string) KeyringGrant {
@@ -330,7 +329,7 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 			// The reset is KyDrive's; here "app" stands in for it.
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='`+seenHeadsClient+`' WHERE client_id='app'`)
 			tx(f, func(tx *sql.Tx) error {
-				return endUserClientTx(tx, f.member.ID, seenHeadsClient, logoutAppReset, time.Now().UTC())
+				return endUserClientTx(tx, []string{f.member.ID}, seenHeadsClient, logoutAppReset, time.Now().UTC())
 			})
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='app' WHERE client_id='`+seenHeadsClient+`'`)
 		}, false, ""},

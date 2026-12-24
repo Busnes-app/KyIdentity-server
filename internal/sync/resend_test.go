@@ -1,11 +1,15 @@
 package sync
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -37,7 +41,14 @@ func TestUnansweredUpdateReachesAnAppThatAppliesByVersion(t *testing.T) {
 		t.Fatalf("attempts %+v %v", held, err)
 	}
 	elapse(t, s)
+	var logs bytes.Buffer
+	before := log.Writer()
+	log.SetOutput(&logs)
 	dispatch(t, e) // released, and pauses
+	log.SetOutput(before)
+	if line := `"event":"unanswered_updates_released","count":1,"audited":0`; strings.Count(logs.String(), line) != 1 {
+		t.Fatalf("the release is not logged once: %s", logs.String())
+	}
 	elapse(t, s)
 	dispatch(t, e)
 	want := []hit{{"user.created", true}, {"user.mfa_reset", true}, {"user.mfa_reset", true}}
@@ -63,6 +74,38 @@ func TestUnansweredUpdateReachesAnAppThatAppliesByVersion(t *testing.T) {
 	}
 	if outageOpen(t, s, sys.ID) {
 		t.Fatal("the alert stays open")
+	}
+}
+
+// The log speaks of a release only once it is committed.
+func TestAReleaseThatFailsIsNotLogged(t *testing.T) {
+	e, s, u, _, recv := suiteFixture(t)
+	execRaw(t, s, `UPDATE paired_systems SET system_type='kynotes'`)
+	recv.fence = true
+	dispatch(t, e)
+	recv.mu.Lock()
+	recv.script = []int{500}
+	recv.mu.Unlock()
+	if err := e.ResetUserMFAAndRevoke(s.DefaultOrg(), u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	elapse(t, s)
+	execRaw(t, s, `UPDATE account_sync_events SET last_error=''`) // so that it is audited
+	// Everything in the transaction succeeds, and its commit fails.
+	if store.OnPostgresTest() {
+		execRaw(t, s, `ALTER TABLE audit_events ADD CONSTRAINT refuse_commit FOREIGN KEY (id) REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED NOT VALID`)
+	} else {
+		execRaw(t, s, `CREATE TABLE refuse_commit(id TEXT REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED)`)
+		execRaw(t, s, `CREATE TRIGGER refuse_release_commit AFTER INSERT ON audit_events BEGIN INSERT INTO refuse_commit VALUES('nobody'); END`)
+	}
+	var logs bytes.Buffer
+	before := log.Writer()
+	log.SetOutput(&logs)
+	_, err := s.ClaimDueSyncEvents(50, time.Minute)
+	log.SetOutput(before)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") || strings.Contains(logs.String(), "unanswered_updates_released") {
+		t.Fatalf("%v, logged %s", err, logs.String())
 	}
 }
 

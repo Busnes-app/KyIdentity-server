@@ -191,6 +191,15 @@ bounds mailbox addresses (below), and a domain a mailbox address uses cannot be 
 
 KyIdentity checks new hosted sign-in addresses on suite domains, mailbox addresses, user labels, and org names at the write boundary. Existing unchanged claims remain usable. A reserved hosted address gives the same `email_in_use` or `mailbox_address_taken` response as an occupied address. Billing's sealed email preflight returns `available: false` for both. It is advisory; approved exceptions are specific to the actual write, never to a preflight probe. New labels or org names can return `409 name_unavailable`. Single-tenant installs have no name policy. The local bootstrap command retains the built-in operator labels for the staff administrator; that exception is not available to API writes.
 
+User names that start with `adm_` belong to the platform's staff. A customer's name that starts with it, or looks the same (other capitals, look-alike letters), is refused without exceptions. A refused address gets the answer of a taken one; other names get `409 name_unavailable`, like every reserved name:
+
+| Claim | Refused |
+|---|---|
+| User name, mailbox address, alias; sign-in and send-as address on a hosted domain | `adm` followed by `_`, `-`, `.` or a space, and what looks like them |
+| Organisation, display, sender and guest name; sign-in address on another domain; every address on the organisation's own domain | `adm_` and what looks like it; "ADM-Bau", "ADM GmbH", "Adm. Smith" and `adm.smith@` on such a domain are allowed |
+
+"admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`; a connected directory's group change gets a 409); older staff accounts keep working, and the Users page marks them. After a rename the apps get the new name in an ordinary account update; sessions, passwords and second factors stay. Nobody else can take the earlier `adm_` name of an activated account, or that of a deleted one, for 180 days (`409 user_exists`).
+
 ### Suite writers
 
 `POST /api/suite/v1/reserved-names/check` uses the same confidential-client Basic authentication. Only `kypost` can check address and sender claims; only `kymessage` can check a guest label. Send the org and its home cell from trusted tenant state and a fresh UUID from the receiving application's pending claim. The org must be active, entitled to the enabled app, and in a cell registered for the calling client. The supplied cell must equal the org’s recorded home region. The app still checks that the caller owns the address or may create the claim.
@@ -231,7 +240,7 @@ owns which org a customer domain belongs to; KyPost owns the mail. Off until sta
 - **Holder.** The active account holder of an active customer org, signed in to
   KyIdentity: `GET /api/user/org-domains`; `POST /api/user/org-domains` `{"domain"}`
   (step-up for that exact operation); `POST /api/user/org-domains/{id}/verify` (one live
-  check, at most one per 10 s per domain and 60 an hour per org);
+  check, at most one per 10 s per domain of the org and 60 an hour per org);
   `DELETE /api/user/org-domains/{id}` (step-up). Anyone else, and every call while the
   switch is off or on a single-tenant install, gets `404`. A domain that cannot be added
   gets one answer, `409 domain_unavailable`, whatever the rule; the plan cap and add limits
@@ -534,8 +543,8 @@ org feed and retain their existing sending behavior.
 Billing reports `first_payment_completed_at` on the existing private, authenticated
 `POST /platform/v1/orgs` or `PATCH /platform/v1/orgs/{id}` (`orgs:write`). It must verify
 Paddle's completed transaction; an active subscription or `transaction.paid` is not
-sufficient. Identity accepts a positive Unix second no later than now, persists the
-first value only, and commits the audit and globally ordered revision with it.
+sufficient. Identity accepts a positive Unix second at most 60 seconds ahead of its own
+clock, which counts as paid now, persists the first value only, and commits the audit and globally ordered revision with it.
 Omitted or null values preserve it; subsequent payments never change it. The optional
 create field is omitted from the create hash when absent, preserving old retries.
 The platform org read returns the stored timestamp when present.
@@ -761,7 +770,9 @@ rest.
 
 ### `GET /api/suite/erased`
 
-The people who used Delete everything (tenancy design, amendment 2026-11-21), and every
+The people who used Delete everything (tenancy design, amendment 2026-11-21), those whose
+account was deleted and whose 30 days are over
+([Deleting an account](ACCOUNTS-AND-ACCESS.md#deleting-an-account)), and every
 person of an organisation deleted after its account holder asked. Same authentication, rate
 limit and `no-store`. `404 {"error":"not_found"}` in a single-tenant install.
 
@@ -782,9 +793,11 @@ Delete the data of each listed subject. Re-read the list from `since=0`, with
 ### `user.erased`
 
 A signed suite webhook, sent to every enabled suite app when a member deletes their own
-account. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
+account, or when an account somebody else deleted is erased at the end of its 30 days. Until then
+the person is only inactive (`access_ended`) and can come back; after it, never under this ID. The body is the bare inactive SCIM user (`id`, `externalId`, `active: false`) with
 `org_id`, covered by the `ky-primitives/syncauth` signature with the event type. It means
-"delete this person's data"; `user.deleted` keeps meaning "disable". Apply it idempotently
+"delete this person's data"; `user.deleted` keeps meaning "disable for good". The hosted platform
+sends that only to repeat an older one; a self-hosted install sends it instead of `user.erased`. Apply it idempotently
 and answer `2xx` (or `404` for a person you never held); it is retried until then. Generic
 SCIM and Active Directory targets get `user.deleted` instead.
 

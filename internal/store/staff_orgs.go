@@ -53,6 +53,12 @@ func (s *Store) EnsureStaffOrg() (OrgID, error) {
 	return OrgID{id}, nil
 }
 
+// HasStaffOrg reports whether the install has its staff org already.
+func (s *Store) HasStaffOrg() (yes bool, err error) {
+	err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE kind='staff' AND status<>'deleted')`).Scan(&yes)
+	return yes, err
+}
+
 // StaffOrg is the org a staff member selected (X-Ky-Org), checked against orgs: a customer
 // org or the staff org that is not deleted. It also reports whether the selection is
 // a customer org. The caller must already have proven the request comes from staff.

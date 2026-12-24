@@ -75,7 +75,7 @@ func TestSyncDeliveryOrderingAndCrashRecovery(t *testing.T) {
 		t.Fatal("restart or fixture reset the delivery counter", deliveryRevision, err)
 	}
 	// Local deletion removes the old event but not its in-flight resource fence.
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The write holds the deletion back even past its recovery time; only its known
@@ -278,10 +278,10 @@ func TestResumeSyncDeliveriesReleasesOnlyExpiredAttempts(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	var details struct {
-		SystemName    string
-		AttemptTokens []string
+		SystemName       string
+		ReleasedAttempts []string
 	}
-	if err := json.Unmarshal([]byte(audit.DetailsJSON), &details); err != nil || details.SystemName != "target" || len(details.AttemptTokens) != 2 {
+	if err := json.Unmarshal([]byte(audit.DetailsJSON), &details); err != nil || details.SystemName != "target" || len(details.ReleasedAttempts) != 2 {
 		t.Fatal(audit.DetailsJSON, err)
 	}
 	left := map[string]bool{}
@@ -345,5 +345,78 @@ func TestReadOnlyListingsDoNotWaitForWriter(t *testing.T) {
 	}
 	if _, err := s.rdb.Exec(`DELETE FROM audit_events`); err == nil {
 		t.Fatal("read pool accepted a write")
+	}
+}
+
+// A writer that keeps the database's lock past the 5 s limit costs neither a claim nor an answer:
+// a refused claim took nothing, so the next one takes the event, and an answer waits.
+func TestDeliveryWaitsOutABusyDatabase(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	other, err := NewTest(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	s.db.SetMaxOpenConns(1) // the limit below holds for one connection
+	limit := `PRAGMA busy_timeout=20`
+	if OnPostgresTest() {
+		limit = `SET lock_timeout='20ms'`
+	}
+	if _, err := s.db.Exec(limit); err != nil {
+		t.Fatal(err)
+	}
+	u := createTestUser(t, s)
+	if err := s.CreatePairedSystem(&PairedSystem{ID: "target", Name: "Target", SystemType: "scim", CallbackURL: "https://example.com/scim", Status: "active"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateAccountSyncEvent(&AccountSyncEvent{ID: "update", SystemID: "target", UserID: u.ID, EventType: "user.updated", PayloadJSON: `{}`, Status: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := other.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if events, err := s.ClaimDueSyncEvents(50, time.Minute); !IsUnavailable(err) || len(events) != 0 {
+		t.Fatalf("claimed %d events beside another writer: %v", len(events), err)
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("the next claim took %d events: %v", len(events), err)
+	}
+	if ok, err := s.BeginSyncDelivery(events[0], time.Minute); err != nil || !ok {
+		t.Fatalf("begin: %v %v", ok, err)
+	}
+
+	if lock, err = other.db.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.FinishSyncDeliveryAnswer(events[0], "delivered", "", 1, nil, DeliveryAnswer{HTTPStatus: 200})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the answer did not wait for the other writer: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM sync_delivery_attempts`); n != 0 {
+		t.Fatalf("%d attempts still held", n)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM account_sync_events WHERE id='update' AND status='delivered'`); n != 1 {
+		t.Fatal("the answer was not recorded")
 	}
 }

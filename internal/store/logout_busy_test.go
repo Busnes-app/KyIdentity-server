@@ -48,7 +48,13 @@ func (f *reasonFixture) refused(id string, old time.Duration) {
 // outages counts the client's open logout alerts.
 func (f *reasonFixture) outages(client string) (n int) {
 	f.t.Helper()
-	f.ok(f.s.EvaluateAlerts(time.Now().UTC()))
+	return f.outagesAt(client, time.Now().UTC())
+}
+
+// outagesAt evaluates them on a server whose clock shows now.
+func (f *reasonFixture) outagesAt(client string, now time.Time) (n int) {
+	f.t.Helper()
+	f.ok(f.s.EvaluateAlerts(now))
 	f.ok(f.s.db.QueryRow(`SELECT count(*) FROM alerts WHERE rule='logout_outage' AND key=? AND status<>'resolved'`, client).Scan(&n))
 	return n
 }
@@ -67,7 +73,7 @@ func TestBusyAppWhileTheReasonGoes(t *testing.T) {
 	f.disable()
 	f.finish(d, &LogoutBusy{Err: errBusy})
 	got, _ := f.row(d.ID)
-	if got.Status != "queued" || got.Attempts != 0 || time.Until(got.NextAttemptAt) > 0 {
+	if got.Status != "queued" || got.Attempts != 0 || time.Until(got.NextAttemptAt) > 0 || time.Since(got.UpdatedAt) > time.Minute {
 		t.Fatalf("%+v", got)
 	}
 	// The time it is refused starts again.
@@ -267,6 +273,33 @@ func TestLogoutSentAgainStartsAnew(t *testing.T) {
 	}
 }
 
+// How long an app has refused is measured by the database's clock, which wrote the times, not
+// by the clock of the server that looks.
+func TestOutageAlertIgnoresTheServersClock(t *testing.T) {
+	t.Parallel()
+	const off = 20 * time.Minute
+	f := newReasonFixture(t)
+	tenancyExec(t, f.s, `DELETE FROM oidc_client_sessions WHERE client_id='other'`)
+	f.ok(f.o.RevokeSession(f.member.ID, f.session, nil))
+	d := f.next()
+	f.finish(d, &LogoutBusy{Err: errBusy})
+	f.refused(d.ID, time.Minute)
+	if f.outagesAt(d.ClientID, time.Now().UTC().Add(off)) != 0 {
+		t.Fatal("alert for a short refusal on a server whose clock is fast")
+	}
+	f.refused(d.ID, logoutOutageAfter+time.Minute)
+	if f.outagesAt(d.ClientID, time.Now().UTC().Add(-off)) != 1 {
+		t.Fatal("no alert on a server whose clock is slow")
+	}
+	// Due for almost logoutUntried: from then on it counts as never tried, and no longer refused.
+	due := time.Now().UTC().Add(-logoutUntried + off/2)
+	_, err := f.s.db.Exec(`UPDATE logout_deliveries SET next_attempt_at=?,updated_at=? WHERE id=?`, due, due, d.ID)
+	f.ok(err)
+	if f.outagesAt(d.ClientID, time.Now().UTC().Add(off)) != 1 {
+		t.Fatal("the alert went too early on a server whose clock is fast")
+	}
+}
+
 // An app that refuses logouts shows in the alerts after a quarter of an hour.
 func TestRefusedLogoutRaisesTheOutageAlert(t *testing.T) {
 	t.Parallel()
@@ -347,7 +380,8 @@ func TestFailedLogoutsAreDueAgain(t *testing.T) {
 	if f.outages("app") != 1 {
 		t.Fatal("no alert for what was given up")
 	}
-	f.ok(f.s.Platform().RequeueFailedLogouts(now))
+	asked := time.Now().UTC()
+	f.ok(f.s.Platform().RequeueFailedLogouts())
 	if f.outages("app") != 1 {
 		t.Fatal("the alert went with the state")
 	}
@@ -359,7 +393,7 @@ func TestFailedLogoutsAreDueAgain(t *testing.T) {
 		var client string
 		var at time.Time
 		f.ok(rows.Scan(&client, &at))
-		due[client] = append(due[client], at.Sub(now).Round(time.Second))
+		due[client] = append(due[client], at.Sub(asked).Round(10*time.Second))
 	}
 	f.ok(rows.Err())
 	want := []time.Duration{logoutRequeueStep, 2 * logoutRequeueStep, 3 * logoutRequeueStep, 4 * logoutRequeueStep}
@@ -462,7 +496,7 @@ func TestGivenUpLogoutOfADeletedPerson(t *testing.T) {
 				f.deleteOrg()
 				want = ""
 			} else {
-				f.ok(f.o.DeleteUserWithSyncEvents(f.member.ID, nil))
+				f.ok(f.o.DeleteUserAtOnceForTest(f.member.ID, nil))
 			}
 			now := time.Now().UTC()
 			_, err := f.s.db.Exec(`UPDATE logout_deliveries SET created_at=?`, now.Add(-logoutWaitLimit-time.Hour))

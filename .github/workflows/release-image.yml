@@ -115,7 +115,9 @@ jobs:
             relay
             docker
             postgres
-            postgres-store
+            postgres-store-1
+            postgres-store-2
+            postgres-store-sub
             postgres-api
             postgres-integration
             samba-ad

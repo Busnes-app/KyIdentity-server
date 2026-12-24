@@ -599,7 +599,7 @@ func TestKeyringTransferRevocationRestoreAndDeletion(t *testing.T) {
 	if countRows(t, f.s, `SELECT count(*) FROM keyring_transfers`) != 0 {
 		t.Fatal("restore must delete requests")
 	}
-	if err := o.DeleteUserWithSyncEvents(f.user.ID, nil); err != nil {
+	if err := o.DeleteUserAtOnceForTest(f.user.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"keyrings", "keyring_wrappers", "keyring_transfer_ledger"} {

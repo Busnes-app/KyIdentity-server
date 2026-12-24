@@ -82,14 +82,14 @@ const logoutWaitsSQL = `(reason='` + LogoutOrgNotActive + `' AND created_at>? AN
 
 // LogoutOrgNotActive is the reason of a logout whose only cause is the organisation: it is
 // suspended, its deletion is scheduled, or the app is turned off for it or for everyone. An
-// inactive account update carries it too (inactiveReasonTx). The person did nothing
+// inactive account update carries it too (inactiveReason). The person did nothing
 // and lost nothing of their own, so an app may keep the login and answer it by the
 // organisation's status.
 const LogoutOrgNotActive = "org_not_active"
 
-// LogoutSignInAgain is the reason of a logout that a restore, a change of rights or a limit
-// caused (logoutEvent.reason): the login is over, but nobody's access was taken away, so an app
-// ends its session as expired, not as revoked.
+// LogoutSignInAgain is the reason of a logout that a restore, a new password, a reset of the
+// factors, a change of rights or a limit caused (logoutEvent.reason): the login is over, but
+// nobody's access was taken away, so an app ends its session as expired, not as revoked.
 const LogoutSignInAgain = "sign_in_again"
 
 // logoutScope covers the delivery worker's claims and outcomes. Revocations queue rows and
@@ -131,14 +131,16 @@ func enqueueLogoutTx(tx *sql.Tx, now time.Time, event logoutEvent, where string,
 
 // enqueueLogoutFromTx queues the logouts of the rows of one link table matching where, for a
 // named event, with that event's reason. A login that was already told to an app without a
-// reason gets none.
+// reason gets none, nor does one of somebody whose own access is over: it may have ended a
+// moment ago, before anything has cleaned up after it.
 func enqueueLogoutFromTx(tx *sql.Tx, now time.Time, event logoutEvent, table, where string, args ...any) error {
 	if event == 0 {
 		return errors.New("a logout must name its event")
 	}
 	reason, session := `''`, `''`
 	if r := event.reason(); r != "" {
-		reason = `CASE WHEN EXISTS(SELECT 1 FROM logout_deliveries p WHERE p.user_id=cs.user_id AND p.client_id=cs.client_id AND p.sid=cs.sid AND p.reason='') THEN '' ELSE '` + r + `' END`
+		reason = `CASE WHEN EXISTS(SELECT 1 FROM logout_deliveries p WHERE p.user_id=cs.user_id AND p.client_id=cs.client_id AND p.sid=cs.sid AND p.reason='')
+ OR NOT ` + ownAppAccessSQL("cs.user_id", "cs.client_id") + ` THEN '' ELSE '` + r + `' END`
 		if table == "oidc_client_sessions" { // a kept link's session is gone
 			session = `cs.session_id`
 		}
@@ -165,13 +167,19 @@ func dropLogoutReasonSQL(where string) string {
 // settleLogoutReasonSQL gives the earlier logouts matching where the reason of an event that ends
 // their logins too, with dropLogoutReasonSQL's arguments. LogoutSignInAgain replaces only
 // LogoutOrgNotActive, for which an app may have kept the login: a logout without a reason never
-// gets one. Not for an event with LogoutOrgNotActive, which changes no earlier logout.
+// gets one, and somebody whose own access is over loses theirs. Not for an event with
+// LogoutOrgNotActive, which changes no earlier logout.
 func settleLogoutReasonSQL(event logoutEvent, where string) string {
 	if event.reason() != LogoutSignInAgain {
 		return dropLogoutReasonSQL(where)
 	}
-	return `UPDATE logout_deliveries SET reason='` + LogoutSignInAgain + `', status='queued', attempts=0, last_error='', next_attempt_at=?, created_at=?, updated_at=?
+	return `UPDATE logout_deliveries SET reason=` + signInAgainSQL("logout_deliveries.user_id", "logout_deliveries.client_id") + `, status='queued', attempts=0, last_error='', next_attempt_at=?, created_at=?, updated_at=?
  WHERE reason='` + LogoutOrgNotActive + `' AND ` + where
+}
+
+// signInAgainSQL is LogoutSignInAgain, or no reason once the user's own access is over.
+func signInAgainSQL(user, client string) string {
+	return `CASE WHEN ` + ownAppAccessSQL(user, client) + ` THEN '` + LogoutSignInAgain + `' ELSE '' END`
 }
 
 func settleLogoutReasonTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, args ...any) error {
@@ -209,10 +217,17 @@ func scanLogoutDelivery(row interface{ Scan(...any) error }) (*LogoutDelivery, e
 // two replicas never lease two rows of one client; queueing and retries run beside them.
 // Nothing is sent to a client that is off or has no receiver: its rows wait, spending no
 // attempt, for logoutWaitLimit. One that waits for its account update (logoutWaitsSQL) is passed
-// over, so the client's other logouts go meanwhile.
+// over, so the client's other logouts go meanwhile. Leases and waits go by the database's clock,
+// wherever they are written or compared: a server whose own clock is wrong neither takes a live
+// lease nor ends a pause. On PostgreSQL a claim passes over a row that somebody's sign-out,
+// password change or loss of access is changing just then: waiting for it while holding another
+// could end that request as a deadlock.
 func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDelivery, error) {
 	s := p.s
-	now := time.Now().UTC()
+	now, err := s.logoutClock()
+	if err != nil {
+		return nil, err
+	}
 	waited, untried := now.Add(-logoutUpdateWait), now.Add(-logoutUntried)
 	// Interrupted attempts count as work even with no claimable deliveries: they must settle.
 	// A client with a delivery in flight or a paused queue is no work: idle workers taking the write
@@ -227,8 +242,9 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 		return nil, err
 	}
 	defer tx.Rollback()
+	skipLocked := s.skipLockedSQL()
 	if _, err := tx.Exec(`UPDATE logout_deliveries SET last_error='interrupted repeatedly', claim_token='', lease_until=NULL, next_attempt_at=?
- WHERE status='queued' AND `+logoutInterruptedSQL, now.Add(logoutRetryMax), now, logoutLeaseRetries); err != nil {
+ WHERE id IN (SELECT id FROM logout_deliveries WHERE status='queued' AND `+logoutInterruptedSQL+skipLocked+`)`, now.Add(logoutRetryMax), now, logoutLeaseRetries); err != nil {
 		return nil, err
 	}
 	order := `(reason<>''), (reason='` + LogoutOrgNotActive + `'), (last_error<>''), created_at`
@@ -240,7 +256,7 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
  AND ` + logoutClientOnSQL + ` AND NOT ` + logoutWaitsSQL + ` AND client_id NOT IN (SELECT client_id FROM logout_deliveries WHERE status='queued' AND lease_until>?)`
 	res, err := tx.Exec(`UPDATE logout_deliveries SET claim_token=?, lease_until=?, attempts=attempts+1,
  updated_at=CASE WHEN `+logoutFreshSQL+` THEN ? ELSE updated_at END
- WHERE id=(SELECT id FROM logout_deliveries WHERE `+claimable+` ORDER BY `+order+` LIMIT 1) AND `+claimable,
+ WHERE id=(SELECT id FROM logout_deliveries WHERE `+claimable+` ORDER BY `+order+` LIMIT 1`+skipLocked+`) AND `+claimable,
 		token, now.Add(lease), untried, now, now, now, waited, now, now, now, waited, now)
 	if err != nil {
 		return nil, err
@@ -257,14 +273,24 @@ func (p *PlatformStore) ClaimLogoutDelivery(lease time.Duration) (*LogoutDeliver
 	return d, tx.Commit()
 }
 
+// logoutClock is the database's clock, rounded up to the next millisecond, so that what was
+// queued in this one is due.
+func (s *Store) logoutClock() (time.Time, error) {
+	now, err := s.databaseClock(s.rdb)
+	return now.Add(time.Millisecond), err
+}
+
 // FinishLogoutDelivery records an attempt's outcome under the worker's claim token. Whatever the
 // failure, the delivery is tried again, ever more slowly, until the app takes it or
 // logoutWaitLimit has passed (GiveUpOldLogouts). LogoutBusy pauses the app's queue too. If
 // the delivery's reason changed while it was in flight, the app has been told the wrong cause:
-// it stays due at once, as settleLogoutReasonSQL left it.
+// it stays due at once and as if never tried, as settleLogoutReasonSQL left it.
 func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error) error {
 	s := p.s
-	now := time.Now().UTC()
+	now, err := s.logoutClock()
+	if err != nil {
+		return err
+	}
 	status, message, next, since := "delivered", "", now, now
 	paused := (*time.Time)(nil)
 	if attemptErr != nil {
@@ -286,8 +312,8 @@ func (p *PlatformStore) FinishLogoutDelivery(d *LogoutDelivery, attemptErr error
 		message = message[:200]
 	}
 	res, err := s.db.ExecContext(logoutScope, `UPDATE logout_deliveries SET status=CASE WHEN reason=? THEN ? ELSE 'queued' END,
- last_error=CASE WHEN reason=? THEN ? ELSE '' END, next_attempt_at=CASE WHEN reason=? THEN ? ELSE next_attempt_at END, claim_token='', lease_until=?, updated_at=? WHERE id=? AND claim_token=? AND claim_token<>''`,
-		d.Reason, status, d.Reason, message, d.Reason, next, paused, since, d.ID, d.ClaimToken)
+ last_error=CASE WHEN reason=? THEN ? ELSE '' END, next_attempt_at=CASE WHEN reason=? THEN ? ELSE next_attempt_at END, claim_token='', lease_until=?, updated_at=CASE WHEN reason=? THEN ? ELSE updated_at END WHERE id=? AND claim_token=? AND claim_token<>''`,
+		d.Reason, status, d.Reason, message, d.Reason, next, paused, d.Reason, since, d.ID, d.ClaimToken)
 	if err != nil {
 		return err
 	}
@@ -315,7 +341,10 @@ func (s *Store) logoutLongestDueTurn() bool {
 // RetryLogoutDeliveryNow makes one of userID's undelivered logouts due immediately, as if it
 // had never been tried; it reports whether a delivery was found.
 func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) (bool, error) {
-	now := time.Now().UTC()
+	now, err := o.s.logoutClock()
+	if err != nil {
+		return false, err
+	}
 	tx, err := o.beginWrite()
 	if err != nil {
 		return false, err
@@ -338,10 +367,13 @@ func (o *OrgStore) RetryLogoutDeliveryNow(userID, id string, audit *AuditEvent) 
 // DeleteLogoutDeliveriesOlderThan prunes delivered rows last touched before cutoff. Every other
 // one stays: the completion view must never read absence as success. One
 // delivered with a reason stays for logoutReasonKept: the app may have kept that login, and
-// this row is what tells it when the person's own access ends.
+// this row is what tells it when the person's own access ends. A row that is being changed just
+// then is left for the next pass.
 func (p *PlatformStore) DeleteLogoutDeliveriesOlderThan(cutoff time.Time) error {
-	_, err := p.s.db.Exec(`DELETE FROM logout_deliveries WHERE status='delivered' AND updated_at<? AND (reason='' OR updated_at<?)`, cutoff, cutoff.Add(-logoutReasonKept))
-	return err
+	const old = `status='delivered' AND updated_at<? AND (reason='' OR updated_at<?)`
+	return p.s.deleteExpiredBatched(`DELETE FROM logout_deliveries WHERE `+old,
+		`DELETE FROM logout_deliveries WHERE id IN (SELECT id FROM logout_deliveries WHERE `+old+` LIMIT 1000 FOR UPDATE SKIP LOCKED)`,
+		cutoff, cutoff.Add(-logoutReasonKept))
 }
 
 // logoutGivenUpAction names the audit row that takes the place of deliveries that were given up.
@@ -354,19 +386,36 @@ type logoutGivenUpDetails struct {
 	Reason   string `json:"reason"`
 }
 
+// logoutGiveUpBatch bounds what one transaction of GiveUpOldLogouts holds the writer lock for.
+const logoutGiveUpBatch = 200
+
 // GiveUpOldLogouts removes the deliveries an app didn't take within logoutWaitLimit: nothing
 // from before the logout is left there to end. One audit row per person and app says that the
 // app was never told, in the person's organisation, or on the platform once that is deleted.
 // UserOffboarding reads it, so that the missing delivery isn't taken for a delivered one.
 func (p *PlatformStore) GiveUpOldLogouts(now time.Time) error {
+	for {
+		if n, err := p.giveUpOldLogouts(now); err != nil || n < logoutGiveUpBatch {
+			return err
+		}
+	}
+}
+
+// giveUpOldLogouts is one transaction of it: the first logoutGiveUpBatch people and apps, with
+// all their old deliveries. It reports how many there were.
+func (p *PlatformStore) giveUpOldLogouts(now time.Time) (int, error) {
 	const old = `status<>'delivered' AND created_at<? AND (lease_until IS NULL OR lease_until<=?)`
 	limit := now.Add(-logoutWaitLimit)
+	now, err := p.s.logoutClock() // leases go by it
+	if err != nil {
+		return 0, err
+	}
 	if work, err := p.s.hasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE `+old+`)`, limit, now); err != nil || !work {
-		return err
+		return 0, err
 	}
 	tx, err := p.s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	type given struct {
@@ -374,41 +423,43 @@ func (p *PlatformStore) GiveUpOldLogouts(now time.Time) error {
 		count                  int
 	}
 	var all []given
+	// The writer lock keeps the queue as it is between the two statements that choose by this.
+	const batch = `FROM logout_deliveries WHERE ` + old + ` GROUP BY org_id, user_id, client_id ORDER BY org_id, user_id, client_id LIMIT ?`
 	rows, err := tx.Query(`SELECT CASE WHEN o.id IS NULL OR o.status='deleted' THEN '' ELSE d.org_id END, d.user_id, d.client_id, COALESCE(c.client_name, d.client_id), d.count
- FROM (SELECT org_id, user_id, client_id, COUNT(*) AS count FROM logout_deliveries WHERE `+old+` GROUP BY org_id, user_id, client_id) d
- LEFT JOIN orgs o ON o.id=d.org_id LEFT JOIN oauth_clients c ON c.id=d.client_id ORDER BY d.org_id, d.user_id, d.client_id`, limit, now)
+ FROM (SELECT org_id, user_id, client_id, COUNT(*) AS count `+batch+`) d
+ LEFT JOIN orgs o ON o.id=d.org_id LEFT JOIN oauth_clients c ON c.id=d.client_id ORDER BY d.org_id, d.user_id, d.client_id`, limit, now, logoutGiveUpBatch)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var g given
 		if err := rows.Scan(&g.org, &g.user, &g.client, &g.app, &g.count); err != nil {
-			return err
+			return 0, err
 		}
 		all = append(all, g)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	for _, g := range all {
 		details, err := json.Marshal(logoutGivenUpDetails{ClientID: g.client, App: g.app, Count: g.count, Reason: "the app was never told of this sign-out; given up after 90 days"})
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if err := recordAuditInOrgTx(tx, g.org, &AuditEvent{ID: uuid.NewString(), Action: logoutGivenUpAction, ActorUsername: "system",
 			TargetID: g.user, TargetType: "user", Outcome: "failure", DetailsJSON: string(details)}); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM logout_deliveries WHERE `+old, limit, now); err != nil {
-		return err
+	if _, err := tx.Exec(`DELETE FROM logout_deliveries WHERE `+old+` AND (org_id, user_id, client_id) IN (SELECT org_id, user_id, client_id `+batch+`)`, limit, now, limit, now, logoutGiveUpBatch); err != nil {
+		return 0, err
 	}
-	return tx.Commit()
+	return len(all), tx.Commit()
 }
 
 const (
-	logoutRequeueBatch = 1000
+	logoutRequeueBatch = 200              // one statement each, under the writer lock
 	logoutRequeueOver  = 15 * time.Minute // the pause between two housekeeping passes
 	logoutRequeueStep  = 10 * time.Second
 )
@@ -417,8 +468,12 @@ const (
 // replica on it still gives up during an update. Their first attempts are spread out, app by app and the
 // newest first, so that the start after an update is no burst at one app. They keep their error
 // and its time, so an alert about them stays open.
-func (p *PlatformStore) RequeueFailedLogouts(now time.Time) error {
+func (p *PlatformStore) RequeueFailedLogouts() error {
 	if work, err := p.s.hasWork(`SELECT EXISTS(SELECT 1 FROM logout_deliveries WHERE status='failed')`); err != nil || !work {
+		return err
+	}
+	now, err := p.s.logoutClock()
+	if err != nil {
 		return err
 	}
 	tx, err := p.s.db.Begin()

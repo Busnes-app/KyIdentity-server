@@ -74,6 +74,9 @@ func setupTestServer(t *testing.T) (*Server, *store.Store, *sync.Engine, *mfa.En
 	)
 
 	cleanup := func() {
+		if found, err := dbStore.AuditDetailsNamingPeopleForTest(); err == nil && len(found) > 0 {
+			t.Errorf("audit rows name people: %q", found)
+		}
 		_ = dbStore.Close()
 		_ = os.RemoveAll(tmpDir)
 	}
@@ -475,6 +478,9 @@ func setupTestServerWith(t *testing.T, opts ...func(*config.Config)) (*Server, *
 	server := NewServer(cfg, dbStore, km, syncEngine, mfaEngine, oauthEngine, auditLogger, nil)
 
 	return server, dbStore, syncEngine, mfaEngine, oauthEngine, func() {
+		if found, err := dbStore.AuditDetailsNamingPeopleForTest(); err == nil && len(found) > 0 {
+			t.Errorf("audit rows name people: %q", found)
+		}
 		_ = dbStore.Close()
 		_ = os.RemoveAll(tmpDir)
 	}

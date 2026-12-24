@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,20 +172,20 @@ func TestBootstrapMultiTenantUsesStaffOrg(t *testing.T) {
 	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
 		t.Fatal(err)
 	}
-	if err := bootstrapOnStart(db, "admin", "", t.TempDir(), "https://id.example.test", false); err != nil {
+	if err := bootstrapOnStart(db, "adm_first", "", t.TempDir(), "https://id.example.test", false); err != nil {
 		t.Fatal(err)
 	}
-	admin, _ := db.GetUserByUsername("admin")
+	admin, _ := db.GetUserByUsername("adm_first")
 	if admin == nil || admin.Org().String() == store.DefaultOrgID {
 		t.Fatalf("admin outside the staff org: %+v", admin)
 	}
 	if staff, err := db.IsStaffOrg(admin.Org()); err != nil || !staff {
 		t.Fatalf("IsStaffOrg = %v %v", staff, err)
 	}
-	if _, _, err := bootstrapAdmin(db, "rescue", "", "kyidentity-cli"); err != nil {
+	if _, _, err := bootstrapAdmin(db, "adm_rescue", "", "kyidentity-cli"); err != nil {
 		t.Fatal(err)
 	}
-	if rescue, _ := db.GetUserByUsername("rescue"); rescue == nil || rescue.Org() != admin.Org() {
+	if rescue, _ := db.GetUserByUsername("adm_rescue"); rescue == nil || rescue.Org() != admin.Org() {
 		t.Fatal("rescue administrator outside the staff org")
 	}
 	if orgs, err := db.Platform().FindOrgs(""); err != nil || len(orgs) != 1 || orgs[0].Kind != "staff" {
@@ -228,7 +230,7 @@ func TestConcurrentMultiTenantFirstStartsCreateOneStaffOrgAndAdmin(t *testing.T)
 	for i := range replicas {
 		wg.Go(func() {
 			<-start
-			errs[i] = bootstrapOnStart(stores[i], "admin", "", dir, "https://id.example.test", false)
+			errs[i] = bootstrapOnStart(stores[i], "adm_first", "", dir, "https://id.example.test", false)
 		})
 	}
 	close(start)
@@ -242,7 +244,7 @@ func TestConcurrentMultiTenantFirstStartsCreateOneStaffOrgAndAdmin(t *testing.T)
 	if err != nil || len(orgs) != 1 || orgs[0].Kind != "staff" {
 		t.Fatalf("FindOrgs = %+v %v", orgs, err)
 	}
-	admin, err := stores[0].GetUserByUsername("admin")
+	admin, err := stores[0].GetUserByUsername("adm_first")
 	if err != nil || admin == nil || admin.Org().String() != orgs[0].ID || !admin.Pending {
 		t.Fatalf("admin = %+v %v", admin, err)
 	}
@@ -261,12 +263,12 @@ func TestFreshMultiTenantPostgresBootstrapsStaffOrg(t *testing.T) {
 		t.Fatalf("checkTenancy: %v", err)
 	}
 	s.SetSealKey(bytes.Repeat([]byte{7}, 32))
-	if err := bootstrapOnStart(s, "admin", "", t.TempDir(), "https://id.example.test", false); err != nil {
+	if err := bootstrapOnStart(s, "adm_first", "", t.TempDir(), "https://id.example.test", false); err != nil {
 		t.Fatalf("bootstrapOnStart: %v", err)
 	}
-	admin, err := s.GetUserByUsername("admin")
+	admin, err := s.GetUserByUsername("adm_first")
 	if err != nil || admin == nil {
-		t.Fatalf("GetUserByUsername(admin): %v %v", admin, err)
+		t.Fatalf("GetUserByUsername: %v %v", admin, err)
 	}
 	if admin.Org().String() == store.DefaultOrgID {
 		t.Fatalf("multi-tenant Postgres bootstrap placed admin in default org %s", store.DefaultOrgID)
@@ -290,5 +292,77 @@ func TestFreshMultiTenantPostgresBootstrapsStaffOrg(t *testing.T) {
 	}
 	if !pinned {
 		t.Fatalf("administrators passkey policy was not pinned: %+v", policies)
+	}
+}
+
+// A new hosted server needs a staff name for its first administrator and says so; one that
+// has its staff org goes on serving, and a self-hosted server takes any name.
+func TestBootstrapHostedNeedsAStaffName(t *testing.T) {
+	for _, replicated := range []bool{false, true} {
+		db, dir := testStore(t), t.TempDir()
+		if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
+			t.Fatal(err)
+		}
+		start := func(name string) error {
+			return bootstrapOnStart(db, name, "", dir, "https://id.example.test", replicated)
+		}
+		for _, name := range []string{"admin", "adm-first", "adm_"} {
+			if err := start(name); !errors.Is(err, errBootstrapName) || !strings.Contains(err.Error(), "BOOTSTRAP_ADMIN_USER") {
+				t.Fatalf("replicated=%v: a new server started with %q: %v", replicated, name, err)
+			}
+			if _, _, err := bootstrapAdmin(db, name, "", "kyidentity-cli"); !errors.Is(err, errBootstrapName) {
+				t.Fatalf("bootstrap-admin with %q: %v", name, err)
+			}
+		}
+		if orgs, err := db.Platform().FindOrgs(""); err != nil || len(orgs) != 0 {
+			t.Fatalf("a refused start left orgs: %+v %v", orgs, err)
+		}
+		if err := start("adm_first"); err != nil {
+			t.Fatalf("replicated=%v: %v", replicated, err)
+		}
+		if _, err := db.EnsureStaffOrg(); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := db.GetUserByUsername("adm_first"); err != nil {
+			t.Fatal(err)
+		} else if u != nil {
+			if err := db.Org(u.Org()).DeleteUserAtOnceForTest(u.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := start("admin"); err != nil {
+			t.Fatalf("replicated=%v: a server with its staff org refused to start: %v", replicated, err)
+		}
+		if u, err := db.GetUserByUsername("admin"); err != nil || u != nil {
+			t.Fatalf("an administrator without a staff name was created: %+v %v", u, err)
+		}
+	}
+}
+
+// An administrator from before the rule still gets a fresh link.
+func TestBootstrapKeepsAnOlderPendingAdministrator(t *testing.T) {
+	db := testStore(t)
+	if err := db.SetSetting(store.TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	staff, err := db.EnsureStaffOrg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Org(staff).CreateUser(&store.User{ID: "old", Username: "admin", DisplayName: "Old", Email: "old@x.test", Role: "admin", Status: "disabled", Pending: true}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, org, err := bootstrapAdmin(db, "admin", "", "kyidentity-cli"); err != nil || raw == "" || org != staff {
+		t.Fatalf("bootstrap = %q %v %v", raw, org, err)
+	}
+	var lines []string
+	warn := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	warnStaffNames(db, warn)
+	if len(lines) != 1 || !strings.Contains(lines[0], ": old") || strings.Contains(lines[0], "old@x.test") {
+		t.Fatalf("the log misses the account or says too much: %q", lines)
+	}
+	lines = nil
+	if warnStaffNames(testStore(t), warn); len(lines) != 0 {
+		t.Fatalf("a self-hosted server: %q", lines)
 	}
 }

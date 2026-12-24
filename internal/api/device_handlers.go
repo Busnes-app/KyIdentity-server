@@ -457,8 +457,8 @@ type EnableTOTPRequest struct {
 
 // EnableTOTP validates the code and persists the TOTP secret.
 func (h *DeviceHandler) EnableTOTP(w http.ResponseWriter, r *http.Request) {
-	user := GetUserFromContext(r.Context())
-	if user == nil {
+	user, sess := GetUserFromContext(r.Context()), GetSessionFromContext(r.Context())
+	if user == nil || sess == nil {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
@@ -485,7 +485,10 @@ func (h *DeviceHandler) EnableTOTP(w http.ResponseWriter, r *http.Request) {
 	// gained an authenticator with no durable trail of where it came from is exactly the
 	// state an attacker who has borrowed a session wants to leave behind.
 	enabled := h.audit.Prepare("mfa.totp_enabled", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
-	if err := h.mfaEngine.SaveUserTOTP(user.ID, req.Secret, enabled.Row); err != nil {
+	// Replacing an authenticator app logs out every other session. If the replacement was an
+	// attacker with a stolen cookie, the legitimate user keeps nothing; if it was the
+	// legitimate user, the stolen cookie is what gets cut. A first one replaces nothing.
+	if err := h.mfaEngine.EnrollUserTOTP(user.Org(), user.ID, req.Secret, sess.ID, enabled.Row); err != nil {
 		http.Error(w, `{"error":"internal_error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -498,15 +501,6 @@ func (h *DeviceHandler) EnableTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issued.Committed()
-
-	// Replacing a factor logs out every other session. If this replacement was an attacker
-	// with a stolen cookie, the legitimate user keeps nothing; if it was the legitimate
-	// user, the stolen cookie is what gets cut.
-	if sess := GetSessionFromContext(r.Context()); sess != nil {
-		if err := h.store.Org(user.Org()).RevokeOtherSessions(user.ID, sess.ID, nil); err != nil {
-			log.Printf("failed to revoke sibling sessions after TOTP replacement for %s: %v", user.ID, err)
-		}
-	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{

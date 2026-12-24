@@ -373,6 +373,7 @@ export const AdminAudit: React.FC = () => {
                         <td className="font-mono font-bold text-cyan">{e.action}</td>
                         <td>{e.actorUsername || e.actorId || 'system'}</td>
                         <td className="text-muted text-sm">
+                          {e.personUsername && <strong style={{ display: 'block' }}>{e.personUsername}</strong>}
                           {e.targetType ? `${e.targetType}:${e.targetId}` : '—'}
                         </td>
                         <td className="font-mono text-sm text-muted">{e.ipAddress || '—'}</td>

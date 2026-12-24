@@ -29,6 +29,13 @@ describe('sidebar', () => {
     expect(html).not.toContain('<details');
   });
 
+  it('has no backup page on a hosted server', () => {
+    expect(render(admin, 'admin-mail')).toContain('Disaster recovery');
+    const hosted = render({ ...admin, keyringEligible: false }, 'admin-mail');
+    expect(hosted).not.toContain('Disaster recovery');
+    expect(sections(hosted)).toContain('System');
+  });
+
   it('keeps App connections current while managing launcher cards', () => {
     expect(render(admin, 'admin-launchers')).toMatch(item('App connections'));
   });

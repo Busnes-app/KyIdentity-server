@@ -76,6 +76,9 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 		if !exists {
 			return ErrUserMissing
 		}
+		if err := requireUndeletedTx(tx, o.org, userID); err != nil {
+			return err
+		}
 		// The same set, in any order or with repeats, changes nothing: no write, no
 		// revocation and no audit row.
 		before, err := delegationSetTx(tx, userID)
@@ -105,6 +108,11 @@ func (o *OrgStore) SetDelegations(userID string, d Delegations, audit *AuditEven
 			}
 			if _, err := tx.Exec(`INSERT INTO admin_delegations(user_id,kind,app_id,created_at) VALUES(?,'app_owner',?,?)`, userID, appID, now); err != nil {
 				return staffOrgError(enrollmentMutationError(err))
+			}
+		}
+		if slices.ContainsFunc(want, func(d string) bool { return !slices.Contains(before, d) }) {
+			if err := checkStaffNamesTx(tx, o.org, userID); err != nil {
+				return err
 			}
 		}
 		// A changed requirement set invalidates outstanding grants, as membership does.

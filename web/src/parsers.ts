@@ -7,7 +7,7 @@
  * server never sent.
  */
 import { isRecord } from './api';
-import type { AccountLink, MemberApp, AppRole, AppRolePrincipal, MailSettings, Offboarding, SCIMConnector, SCIMToken, Access, Delegations, AccessRequest, Alert, AlertSettings, AttestationSettings, SessionLimits, RateLimitNetworks, OwnAccessRequests, AccessExplanation, ProxyApp, SuiteGroupSettings, WorkstationApp, WorkstationApps, DeviceCodeView } from './types';
+import type { AccountLink, DeletedUser, MemberApp, AppRole, AppRolePrincipal, MailSettings, Offboarding, SCIMConnector, SCIMToken, Access, Delegations, AccessRequest, Alert, AlertSettings, AttestationSettings, SessionLimits, RateLimitNetworks, OwnAccessRequests, AccessExplanation, ProxyApp, SuiteGroupSettings, WorkstationApp, WorkstationApps, DeviceCodeView } from './types';
 import type {
   AppRecord, AppAccessPage, AppAccessGroup, AppAuthenticationPolicy, EnrollmentStatus, EnrollmentPolicy, EnrollmentPreview,
   DirectoryGroup,
@@ -151,7 +151,7 @@ export function parseUsers(value: unknown): User[] {
 
 /** The users list; a hosted customer org's also names the domains its mailbox addresses may use
  *  (mailboxDomains) and the apps a new member may open (memberApps; memberAppsUnavailable when the server cannot tell). */
-export function parseUserDirectory(value: unknown): { users: User[]; mailboxDomains?: string[]; memberApps?: MemberApp[]; memberAppsUnavailable: boolean } {
+export function parseUserDirectory(value: unknown): { users: User[]; mailboxDomains?: string[]; memberApps?: MemberApp[]; memberAppsUnavailable: boolean; staffNamesToChange?: string[] } {
   const o = obj(value, 'a users response');
   return {
     users: list(o.users, parseUser),
@@ -161,6 +161,19 @@ export function parseUserDirectory(value: unknown): { users: User[]; mailboxDoma
       return { id: str(a, 'id'), name: optStr(a, 'name') ?? '', everyone: bool(a, 'everyone') };
     }),
     memberAppsUnavailable: o.memberAppsUnavailable === true,
+    staffNamesToChange: o.staffNamesToChange === undefined ? undefined : strArray(o.staffNamesToChange),
+  };
+}
+
+/** /api/admin/deleted-users: the accounts that can still be restored, and whether the apps erase their data at the end. */
+export function parseDeletedUsers(value: unknown): { users: DeletedUser[]; appsErase: boolean } {
+  const o = obj(value, 'a deleted users response');
+  return {
+    users: list(o.users, (v) => {
+      const u = obj(v, 'a deleted user');
+      return { id: str(u, 'id'), username: str(u, 'username'), displayName: optStr(u, 'displayName') ?? '', email: optStr(u, 'email') ?? '', role: u.role === 'admin' ? 'admin' : 'user', eraseAfter: str(u, 'eraseAfter') };
+    }),
+    appsErase: o.appsErase === true,
   };
 }
 
@@ -477,6 +490,7 @@ export function parseAuditPage(value: unknown): AuditPage {
       id: str(e, 'id'),
       actorId: optStr(e, 'actorId'),
       actorUsername: optStr(e, 'actorUsername'),
+      personUsername: optStr(e, 'personUsername'),
       action: str(e, 'action'),
       targetId: optStr(e, 'targetId'),
       targetType: optStr(e, 'targetType'),

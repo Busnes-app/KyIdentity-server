@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
@@ -11,7 +12,12 @@ import (
 func writeAppRegistryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrAppLinkConflict):
-		http.Error(w, `{"error":"link_conflict","error_description":"Connections overlap, access settings differ, assignments exist, or the selection is stale. Remove assignments and match access settings before linking; refresh before trying again."}`, http.StatusConflict)
+		// A named reason is a fixed text of the store and carries no data of its own.
+		detail := "Connections overlap, or the selection is stale; refresh before trying again."
+		if reason, ok := strings.CutPrefix(err.Error(), store.ErrAppLinkConflict.Error()+": "); ok {
+			detail = "Nothing was changed: " + reason + "."
+		}
+		writeAPIError(w, http.StatusConflict, "link_conflict", detail)
 	case errors.Is(err, store.ErrAppRecordMissing):
 		http.Error(w, `{"error":"not_found","error_description":"Application record no longer exists"}`, http.StatusNotFound)
 	default:

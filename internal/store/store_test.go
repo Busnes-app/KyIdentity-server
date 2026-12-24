@@ -20,7 +20,13 @@ func setupTestStore(t *testing.T) (*Store, func()) {
 		t.Fatalf("store.New: %v", err)
 	}
 	s.logoutTurn = func() bool { return false }
-	return s, func() { _ = s.Close() }
+	return s, func() {
+		// A test may have closed or broken the database by now: nothing to read then.
+		if found, err := s.AuditDetailsNamingPeopleForTest(); err == nil && len(found) > 0 {
+			t.Errorf("audit rows name people: %q", found)
+		}
+		_ = s.Close()
+	}
 }
 
 func createTestUser(t *testing.T, s *Store) *User {
@@ -41,7 +47,7 @@ func createTestUserNamed(t *testing.T, s *Store, username string) *User {
 	return u
 }
 
-func TestDeleteUserWithSyncEventsMigratesLegacyForeignKey(t *testing.T) {
+func TestDeleteUserAtOnceMigratesLegacyForeignKey(t *testing.T) {
 	t.Parallel()
 	SkipOnPostgres(t, "exercises a SQLite legacy migration (pre-version schema, pragma_table_info or sqlite_master)")
 	path := filepath.Join(t.TempDir(), "legacy.db")
@@ -100,7 +106,7 @@ func TestDeleteUserWithSyncEventsMigratesLegacyForeignKey(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO sync_resource_state(org_id, system_id,resource_id,active,provisioned,revision) VALUES('00000000-0000-0000-0000-000000000001', 'system','deleted-user',TRUE,TRUE,1)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents("deleted-user", nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest("deleted-user", nil); err != nil {
 		t.Fatal(err)
 	}
 

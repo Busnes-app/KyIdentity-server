@@ -242,6 +242,7 @@ func (s *Server) addRecoveryRoutes(mux *http.ServeMux, preAuth func(http.Handler
 	route := func(path string, h http.Handler) {
 		mux.Handle("POST /api/auth/recovery/"+path, s.middleware.RateLimit("recovery_"+strings.ReplaceAll(path, "/", "_"), 10, 0.1)(preAuth(h)))
 	}
+	mux.Handle("GET /api/auth/recovery/options", s.middleware.RateLimit("recovery_options", 30, 0.5)(http.HandlerFunc(s.recoveryOptions)))
 	route("start", pow("forgot", "address")(http.HandlerFunc(s.recoveryStart)))
 	route("redeem", pow("recovery", "")(http.HandlerFunc(s.recoveryRedeem)))
 	route("passkey/begin", http.HandlerFunc(wh.beginRecoveryPasskey))
@@ -252,30 +253,56 @@ func (s *Server) addRecoveryRoutes(mux *http.ServeMux, preAuth func(http.Handler
 // or whether the day's texts are used up, only what to do when nothing comes.
 const recoveryStartMessage = "If those details match, we'll send reset instructions. If no text or call arrives, use your recovery email or another recovery method."
 
-// recoveryStart is step 1 of a forgotten password: every outcome reads the same, and a
-// message is queued only for a completed holder with that verified contact.
+// recoveryOptions says which ways to be reached this server offers, for the page to name
+// them. It is the same for everybody and says nothing about an account.
+func (s *Server) recoveryOptions(w http.ResponseWriter, _ *http.Request) {
+	writePlatformJSON(w, http.StatusOK, map[string]any{"sms": s.recoverySMSAvailable(), "voice": s.verify != nil, "countries": guidedHandler{s: s}.countries()})
+}
+
+type recoveryStartRequest struct{ Address, Kind, Contact, Delivery string }
+
+// recoveryStart is step 1 of a forgotten password. Every outcome reads the same, and the
+// answer is written before any lookup, so it doesn't take longer for an account that exists.
 func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Address, Kind, Contact, Delivery string }
+	var req recoveryStartRequest
 	if !readHostedCeremony(w, r, &req) {
 		return
 	}
-	defer writeGroupJSON(w, map[string]any{"success": true, "message": recoveryStartMessage})
-	address := strings.ToLower(strings.TrimSpace(powAccount(r, req.Address)))
+	req.Address = strings.TrimSpace(powAccount(r, req.Address))
+	writeGroupJSON(w, map[string]any{"success": true, "message": recoveryStartMessage})
+	// The source cap keys on the rotating address token (IPv6 by /64, #477), never the address.
+	ip, ua, source := s.middleware.ClientIP(r), r.UserAgent(), s.middleware.rateLimitIP(r)
+	s.onboarding.background.Add(1)
+	goDB(r.Context(), func() {
+		defer s.onboarding.background.Done()
+		if s.startRecovery(req, ip, ua, source) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			s.deliverRecovery(ctx)
+		}
+	})
+}
+
+// startRecovery queues a message for a completed holder with that verified contact and
+// reports whether it did. Anybody else whose verified sign-in email is the contact gets the
+// ordinary reset link: an invited member has no separate recovery contact.
+func (s *Server) startRecovery(req recoveryStartRequest, ip, ua, source string) bool {
+	address := strings.ToLower(req.Address)
 	var to string
-	var ok bool
+	var ok, blocked bool
 	switch req.Kind {
 	case "email":
-		// A contact verified before its domain became hosted gets nothing now.
 		if to, ok = canonicalRecoveryEmail(req.Contact); ok {
-			blocked, err := s.store.RecoveryEmailBlocked(to)
-			ok = err == nil && !blocked
+			var err error
+			blocked, err = s.store.RecoveryEmailBlocked(to)
+			ok = err == nil
 		}
 	case "sms":
 		to, ok = s.recoveryPhone(req.Contact)
 		ok = ok && s.recoverySMSAvailable() && validRecoveryDelivery(req.Delivery) && (req.Delivery != "call" || s.recoveryCallAllowed(to))
 	}
 	if !ok || address == "" {
-		return
+		return false
 	}
 	now := time.Now().UTC()
 	p := store.RecoveryProof{ID: uuid.NewString(), Kind: req.Kind}
@@ -283,7 +310,7 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 	if req.Kind == "email" {
 		link, err := crypto.GenerateRandomHex(32)
 		if err != nil {
-			return
+			return false
 		}
 		p.Proof, p.Expires = crypto.HashSHA256(link), now.Add(recoveryLinkTTL)
 		subject = "Reset your password"
@@ -293,7 +320,7 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 		var err error
 		code, err = crypto.GenerateRandomPIN(6)
 		if err != nil {
-			return
+			return false
 		}
 		p.Proof, p.Expires = s.recoveryCodeMAC(p.ID, code), now.Add(recoverySMSCodeTTL)
 		body = "Your password reset code is " + code + ". It expires in 5 minutes. Never share it."
@@ -301,18 +328,22 @@ func (s *Server) recoveryStart(w http.ResponseWriter, r *http.Request) {
 	m, err := s.sealRecoveryMessage(req.Kind, recoveryEnvelope{To: to, Subject: subject, Body: body, Code: code, ProofID: p.ID}, p.Expires)
 	m.Voice = req.Kind == "sms" && req.Delivery == "call"
 	if err != nil {
-		return
+		return false
 	}
-	// The source cap keys on the rotating address token (IPv6 by /64, #477), never the address.
-	source := s.middleware.rateLimitIP(r)
-	issued, err := s.store.StartRecoveryReset(address, s.recoveryDigest(req.Kind, to), p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source, Country: sms.Country(to)}, m)
+	// A contact verified before its domain became hosted gets nothing now.
+	var issued bool
+	if !blocked {
+		issued, err = s.store.StartRecoveryReset(address, s.recoveryDigest(req.Kind, to), p, store.RecoverySend{Channel: req.Kind, Dest: m.Dest, Source: source, Country: sms.Country(to)}, m)
+	}
 	if err != nil {
 		log.Print("recovery start: store error")
 	}
-	s.audit.Observe("auth.recovery_requested", "", "", "", "user", s.middleware.ClientIP(r), r.UserAgent(), map[bool]string{true: "success", false: "denied"}[issued], map[string]any{"kind": req.Kind})
-	if issued {
-		s.deliverRecoverySoon(r)
+	sent := issued
+	if !issued && err == nil && req.Kind == "email" {
+		sent = s.onboarding.forgot(req.Address, to, ip, ua)
 	}
+	s.audit.Observe("auth.recovery_requested", "", "", "", "user", ip, ua, map[bool]string{true: "success", false: "denied"}[sent], map[string]any{"kind": req.Kind})
+	return issued
 }
 
 // recoveryRedeem trades an emailed link, or an SMS code with its address, for a reset

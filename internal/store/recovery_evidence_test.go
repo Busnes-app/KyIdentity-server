@@ -60,7 +60,7 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 			}
 			var err error
 			if deleted {
-				err = s.DefaultOrg().DeleteUserWithSyncEvents(lost.ID, nil)
+				err = s.DefaultOrg().DeleteUserAtOnceForTest(lost.ID, nil)
 			} else {
 				err = s.DefaultOrg().SetAppAssignment(app, "users", lost.ID, false, nil)
 			}
@@ -73,11 +73,12 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 			if err := s.ResyncSystem("mail", nil); err != nil {
 				t.Fatal(err)
 			}
-			if got := pendingFor(t, s, "mail", lost.ID); len(got) != 1 || got[0] != (queued{"user.updated", 3, false}) {
+			again := map[bool]string{false: "user.updated", true: "user.deleted"}[deleted]
+			if got := pendingFor(t, s, "mail", lost.ID); len(got) != 1 || got[0] != (queued{again, 3, false}) {
 				t.Fatal("resync did not replay the loss", got)
 			}
 			sent := map[string]int{}
-			for _, ev := range deliverAll(t, s) {
+			for _, ev := range append(deliverAll(t, s), deliverAll(t, s)...) { // the removal goes first
 				sent[ev.UserID] = ev.DeliveryRevision
 			}
 			e := readRecovery(t, s, current.ID, lost.ID, unknown.ID, "never-existed")

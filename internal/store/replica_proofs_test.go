@@ -74,13 +74,15 @@ func exactlyOne(t *testing.T, what string, results []once) {
 }
 
 // claimAll drains claim from every handle at once and fails if any row is claimed twice.
+// On a slow machine a writer can wait for the lock past its 5 s limit, on SQLite also because
+// the lock goes round in no order; a claim refused that way took nothing, and the next goes on.
 func claimAll(t *testing.T, stores []*Store, claim func(s *Store) ([]string, error)) map[string]int {
 	t.Helper()
 	var mu sync.Mutex
 	seen := map[string]int{}
 	errs := race(stores, proofPerHandle, func(_ int, s *Store) error {
 		for empty := 0; empty < 3; {
-			ids, err := claim(s)
+			ids, err := onceUnlocked(func() ([]string, error) { return claim(s) })
 			if err != nil {
 				return err
 			}
@@ -473,7 +475,7 @@ func TestProofLastAdministratorSurvivesConcurrentRemovals(t *testing.T) {
 		}
 		// Demote or delete every administrator of earlier rounds first, so these four are all there are.
 		for _, row := range rows(t, s, `SELECT id FROM users WHERE role='admin' AND username NOT LIKE ?`, fmt.Sprintf("admin-%d-%%", round)) {
-			if err := s.DefaultOrg().DeleteUserWithSyncEvents(row, nil); err != nil {
+			if err := s.DefaultOrg().DeleteUserAtOnceForTest(row, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -481,7 +483,7 @@ func TestProofLastAdministratorSurvivesConcurrentRemovals(t *testing.T) {
 		race(stores, 1, func(i int, s *Store) error {
 			var err error
 			if i%2 == 0 {
-				err = s.DefaultOrg().DeleteUserWithSyncEvents(admins[i].ID, nil)
+				err = s.DefaultOrg().DeleteUserAtOnceForTest(admins[i].ID, nil)
 			} else {
 				_, err = s.DefaultOrg().EditUser(admins[i].ID, nil, func(u *User) (bool, error) { u.Role = "user"; return false, nil })
 			}

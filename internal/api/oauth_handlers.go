@@ -330,6 +330,10 @@ func (h *OAuthHandler) deviceSignOn(w http.ResponseWriter, r *http.Request, asse
 	if err != nil {
 		// The precise reason is audit-only; pre-signature failures stay generic.
 		h.audit.Observe("device.signon", who.UserID, who.Username, who.DeviceID, "device", ip, r.UserAgent(), "failure", map[string]any{"clientId": clientID, "origin": who.Origin, "error": err.Error()})
+		if store.IsUnavailable(err) {
+			oauthUnavailable(w, err, "The server could not complete the sign-in. Try again shortly with a new assertion.")
+			return
+		}
 		description := "The device assertion is invalid"
 		// Both reasons arise only after the signature verified, so only the key holder learns them.
 		if errors.Is(err, oauth.ErrDeviceSignOnDisabled) {
@@ -401,6 +405,10 @@ func (h *OAuthHandler) Token(w http.ResponseWriter, r *http.Request) {
 		h.audit.Observe("oauth.token_exchange", "", "", clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{
 			"error": err.Error(),
 		})
+		if store.IsUnavailable(err) {
+			oauthUnavailable(w, err, "The server could not complete the exchange. Try again shortly, or sign in again.")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusBadRequest)
@@ -440,10 +448,7 @@ func (h *OAuthHandler) refresh(w http.ResponseWriter, r *http.Request, token, cl
 		}
 		h.audit.Observe(action, userID, "", clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "failure", map[string]any{"error": err.Error()})
 		if errors.Is(err, oauth.ErrTemporarilyUnavailable) {
-			log.Printf("oauth refresh: server failure, answered 503: %v", err)
-			w.Header().Set("Retry-After", refreshRetryAfter)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable", "error_description": "The server could not complete the refresh. Keep the refresh token and try again shortly."})
+			oauthUnavailable(w, err, "The server could not complete the refresh. Keep the refresh token and try again shortly.")
 			return
 		}
 		w.WriteHeader(http.StatusBadRequest)
@@ -454,9 +459,20 @@ func (h *OAuthHandler) refresh(w http.ResponseWriter, r *http.Request, token, cl
 	_ = json.NewEncoder(w).Encode(tokenResp)
 }
 
-// refreshRetryAfter is the Retry-After, in seconds, of a refresh the server could not
+// oauthRetryAfter is the Retry-After, in seconds, of an OAuth request the server could not
 // complete (docs/refresh-tokens-and-reauth.md).
-const refreshRetryAfter = "5"
+const oauthRetryAfter = "5"
+
+// oauthUnavailable answers an OAuth request that failed on the server's side: 503, never the
+// refusal that makes an app end a session that is fine.
+func oauthUnavailable(w http.ResponseWriter, err error, description string) {
+	log.Printf("oauth: server failure, answered 503: %v", err)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", oauthRetryAfter)
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable", "error_description": description})
+}
 
 // Userinfo returns claims for an authenticated access token.
 func (h *OAuthHandler) Userinfo(w http.ResponseWriter, r *http.Request) {
@@ -468,6 +484,10 @@ func (h *OAuthHandler) Userinfo(w http.ResponseWriter, r *http.Request) {
 
 	tokenString := strings.TrimPrefix(authHeader, "Bearer ")
 	claims, err := h.oauthEngine.GetUserinfo(tokenString)
+	if store.IsUnavailable(err) {
+		oauthUnavailable(w, err, "The server could not check the token. Keep it and try again shortly.")
+		return
+	}
 	if err != nil {
 		// err may name the exact failed check; echoing it back into the response would
 		// build an oracle out of the error string.
@@ -505,6 +525,10 @@ func (h *OAuthHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	if err := h.oauthEngine.RevokeToken(token, clientID, clientSecret); err != nil {
 		h.audit.Observe("oauth.revoke", "", "", clientID, "client", h.middleware.ClientIP(r), r.UserAgent(), "failure",
 			map[string]any{"error": err.Error()})
+		if store.IsUnavailable(err) {
+			oauthUnavailable(w, err, "The token may still be valid. Try again shortly.")
+			return
+		}
 		http.Error(w, `{"error":"invalid_client","error_description":"Client authentication failed"}`, http.StatusUnauthorized)
 		return
 	}

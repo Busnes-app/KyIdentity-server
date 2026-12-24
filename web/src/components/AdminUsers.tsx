@@ -5,23 +5,28 @@ import { ApiError, apiJson, apiRequest, errorMessage } from '../api';
 import { isCancelled, useStepUp } from './StepUpPrompt';
 import { Modal } from './Modal';
 import { describeInstant, instantFromLocal, localInputValue, localZone } from '../instant';
-import { parseAccountLink, parseMailSettings, parseSessionInventory, parseUserDirectory, parseUsers } from '../parsers';
-import type { AccountLink, MemberApp } from '../types';
+import { parseAccountLink, parseDeletedUsers, parseMailSettings, parseSessionInventory, parseUserDirectory, parseUsers } from '../parsers';
+import type { AccountLink, DeletedUser, MemberApp } from '../types';
+import { DeletedUsers, deletionQuestion } from './DeletedUsers';
 import { SessionList } from './SessionList';
 import { OffboardingView } from './OffboardingView';
 import { PageHead } from './PageHead';
 import { names } from '../brand';
 import { Users, Search, Plus, RefreshCw, KeyRound, LogOut, Trash2, Edit, CheckCircle, Monitor, UserX, Link, Clock, UserCog, MoreHorizontal, Mail } from 'lucide-react';
 
-export interface UserFilter { query: string; role: 'all' | 'admin' | 'user'; status: 'all' | 'active' | 'pending' | 'disabled' }
+export interface UserFilter { query: string; role: 'all' | 'admin' | 'user'; status: 'all' | 'active' | 'pending' | 'disabled' | 'deleted' }
 const NO_FILTER: UserFilter = { query: '', role: 'all', status: 'all' };
 
-/** The toolbar's view of the list: a case-insensitive match on account, name or email, plus role and status. */
-export function filterUsers(users: readonly User[], { query, role, status }: UserFilter): User[] {
+/** A case-insensitive match on account, name or email, plus the role. */
+const matches = (u: Pick<User, 'username' | 'displayName' | 'email' | 'role'>, { query, role }: UserFilter) => {
   const q = query.trim().toLowerCase();
-  return users.filter(u =>
-    (!q || [u.username, u.displayName, u.email].some(v => v?.toLowerCase().includes(q))) &&
-    (role === 'all' || u.role === role) &&
+  return (!q || [u.username, u.displayName, u.email].some(v => v?.toLowerCase().includes(q))) && (role === 'all' || u.role === role);
+};
+
+/** The toolbar's view of the list. Deleted accounts are a list of their own (DeletedUsers). */
+export function filterUsers(users: readonly User[], filter: UserFilter): User[] {
+  const { status } = filter;
+  return users.filter(u => matches(u, filter) &&
     (status === 'all' || (u.pending ? 'pending' : u.status === 'active' ? 'active' : 'disabled') === status));
 }
 
@@ -75,6 +80,8 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [memberApps, setMemberApps] = useState<MemberApp[] | undefined>(undefined);
   const [appsUnavailable, setAppsUnavailable] = useState(false);
   const [withheld, setWithheld] = useState<string[]>([]);
+  // Set only for a hosted server's staff: whose name must change, and that names can be edited.
+  const [staffNamesToChange, setStaffNamesToChange] = useState<string[] | undefined>(undefined);
   const [mailboxUser, setMailboxUser] = useState<User | null>(null);
   const [mailboxValue, setMailboxValue] = useState('');
   // Mail can't move a mailbox yet, so the server refuses a new sign-in email for somebody who
@@ -83,6 +90,9 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [mailConfirmed, setMailConfirmed] = useState(false);
   const [filter, setFilter] = useState<UserFilter>(NO_FILTER);
   const shown = users ? filterUsers(users, filter) : [];
+  const [deleted, setDeleted] = useState<{ users: DeletedUser[]; appsErase: boolean }>({ users: [], appsErase: false });
+  const showDeleted = filter.status === 'deleted';
+  const shownDeleted = deleted.users.filter(u => matches(u, filter));
 
   // Form State
   const [username, setUsername] = useState('');
@@ -101,6 +111,8 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       setMailboxDomains(directory.mailboxDomains);
       setMemberApps(directory.memberApps);
       setAppsUnavailable(directory.memberAppsUnavailable);
+      setStaffNamesToChange(directory.staffNamesToChange);
+      if (full) setDeleted(await apiJson('/api/admin/deleted-users', parseDeletedUsers));
       setListError(null);
     } catch (err) {
       setListError(errorMessage(err, 'Could not load users'));
@@ -183,7 +195,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
         `Changing '${selectedUser.username}' can alter their role or access.`, `PUT /api/admin/users/${selectedUser.id}`);
       await apiRequest(`/api/admin/users/${selectedUser.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '', mailAddressConfirmed: mailConfirmed }),
+        body: JSON.stringify({ ...(staffNamesToChange && { username }), displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '', mailAddressConfirmed: mailConfirmed }),
         stepUpToken: grant,
       });
       setShowEditModal(false);
@@ -249,7 +261,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleResetMFA = async (u: User) => {
-    if (!confirm(`Are you sure you want to reset MFA for '${u.username}'? This will revoke active sessions and require re-enrollment.`)) return;
+    if (!confirm(`Are you sure you want to reset MFA for '${u.username}'? This will revoke active sessions and require re-enrollment. Phone apps keep their data: if a phone was lost, use Revoke sessions as well.`)) return;
 
     // The server fails closed rather than reporting an unearned success, so a failure
     // message means nothing was changed.
@@ -310,10 +322,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleDeleteUser = async (u: User) => {
-    if (!confirm(`Permanently delete account '${u.username}'? This will also replicate deletion to paired products.`)) return;
+    if (!confirm(deletionQuestion(u.username, Boolean(u.pending), deleted.appsErase))) return;
 
     await rowAction(u.id, 'Failed to delete user', async () => {
-      const grant = await requestGrant(`Deleting '${u.username}' cannot be undone from here.`, `DELETE /api/admin/users/${u.id}`);
+      const grant = await requestGrant(`Deleting '${u.username}' ends their access to every app now.`, `DELETE /api/admin/users/${u.id}`);
       await apiRequest(`/api/admin/users/${u.id}`, { method: 'DELETE', stepUpToken: grant });
       fetchUsers();
       setOffboarding({ id: u.id, username: u.username });
@@ -356,11 +368,12 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
           <option value="active">Active</option>
           <option value="pending">Pending</option>
           <option value="disabled">Disabled</option>
+          {full && <option value="deleted">Deleted</option>}
         </select>
-        {users && <p className="list-toolbar-count" aria-live="polite">{shown.length === users.length ? `${users.length} users` : `${shown.length} of ${users.length} users`}</p>}
+        {users && <p className="list-toolbar-count" aria-live="polite">{showDeleted ? `${shownDeleted.length} of ${deleted.users.length} deleted accounts` : shown.length === users.length ? `${users.length} users` : `${shown.length} of ${users.length} users`}</p>}
       </div>
 
-      <div className="table-card">
+      {showDeleted ? <DeletedUsers users={shownDeleted} appsErase={deleted.appsErase} onChanged={fetchUsers} /> : <div className="table-card">
         <table className="admin-table users-table">
           <thead>
             <tr>
@@ -390,6 +403,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                   <td data-label="Email" className="text-muted">{u.email}{u.mailboxAddress && <span className="cell-meta">Mailbox {u.mailboxAddress}</span>}</td>
                   <td data-label="Role">
                     {u.role === 'admin' ? 'Administrator' : 'User'}
+                    {staffNamesToChange?.includes(u.id) && <span className="cell-meta">User name must start with adm_</span>}
                   </td>
                   <td data-label="Status">
                     {u.pending ? (
@@ -419,7 +433,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
             })}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       {issued && (
         <Modal title={`${issued.link.kind === 'activation' ? 'Activation link' : 'Password reset link'} for ${issued.user.username}`} onClose={() => setIssued(null)}>
@@ -586,6 +600,13 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
           <form onSubmit={handleUpdateUser} className="modal-body">
             {formError && <div className="alert-box error sm">{formError}</div>}
             {selectedUser.sourceConnectorId && <p className="text-muted">Name and email are managed by the upstream directory. Disabling here is an override the upstream cannot lift.</p>}
+
+            {staffNamesToChange && <div className="form-group">
+              <label className="form-label" htmlFor="edit-username">Username</label>
+              <input id="edit-username" type="text" className="form-input" value={username} onChange={(e) => setUsername(e.target.value)}
+                readOnly={Boolean(selectedUser.sourceConnectorId)} aria-describedby="edit-username-help" autoCapitalize="none" spellCheck={false} required />
+              <p id="edit-username-help" className="text-muted text-sm">An account with administrator rights needs a user name that starts with adm_. The person signs in with the new name; their password and second factors stay.</p>
+            </div>}
 
             <div className="form-group">
               <label className="form-label">Display name</label>

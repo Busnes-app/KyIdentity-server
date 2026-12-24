@@ -46,6 +46,13 @@ disabling a user, resetting their MFA, changing their password, or revoking thei
 invalidates all of theirs. Services that validate tokens offline against JWKS cannot see a
 revocation until expiry — call `/oauth/userinfo` where revocation must take effect at once.
 
+**When KyIdentity's database doesn't answer**, the code exchange, `/oauth/userinfo` and
+`/oauth/revoke` answer `503` `temporarily_unavailable` with `Retry-After: 5`, as the refresh
+does. That is no refusal: keep the session and send the same request again after the wait.
+Device sign-on answers the same way; there the phone signs a new assertion, as the first may
+already count as used.
+Only `invalid_grant` or `invalid_token` says that the code or the token is no longer good.
+
 **Refresh tokens** are off until an administrator turns them on for an app under
 **Authentication** (confidential clients only; a public client has no secret to protect
 them). The app then receives a `refresh_token` at code exchange and calls
@@ -55,8 +62,9 @@ whole family and every access token it minted (audited `oauth.refresh_reuse`). A
 lasts no longer than the browser session that signed in, the app's refresh lifetime
 (15 minutes to 7 days), its re-authentication ages and the user's access; each token must
 be used within the app's refresh idle limit (5 minutes to 24 hours). Logout, session
-revocation, disabling the user, SCIM deprovisioning, access or role changes, policy edits
-and client-secret rotation end it, as they end access tokens. A refresh counts as session
+revocation, disabling the user, SCIM deprovisioning, a change of the person's access
+or their own roles in the app, its claim settings, policy edits and client-secret rotation end
+it, as they end access tokens. Somebody else's role change doesn't. A refresh counts as session
 activity, so a user working in one app stays signed in for the others. Refreshed ID tokens
 keep the original `auth_time`, `amr` and `acr` and carry no `nonce`; `scope` may narrow but
 never widen. Tokens are stored hashed. `POST /oauth/revoke` accepts a refresh token and
@@ -131,8 +139,8 @@ and has or once had a receiver, in the same transaction as the revocation.
 An app's own session may last longer than the browser session it was opened from. When a
 browser session expires, KyIdentity tells the app nothing, but remembers which login the app
 saw for another 33 days: only the `sid`, the client, the account and the time. "Sign out other
-sessions", an administrator revoking sessions, a password change or reset, an MFA reset,
-revoking one app, a change of role, delegated permissions or account holder, and disabling or
+sessions", an administrator revoking sessions, a password change or reset, an MFA reset, a
+replaced authenticator app, revoking one app, a change of role, delegated permissions or account holder, and disabling or
 deleting the account end those logins too. Signing out of one browser ends only that browser's
 login. End every app session, and every device paired from one, at most 32 days after its last
 sign-in with KyIdentity, so that a logout can still reach it.
@@ -174,7 +182,8 @@ opened the app. No other event sends one: not an ordinary sign-out, not suspendi
 an organisation, scheduling its deletion or lifting that, not switching an app off, and not a restore.
 
 A disabled account's devices and tokens stay ended after the account is enabled again: the person
-links the devices and makes the tokens anew. A marker carries no `ky_reason`. If it reaches KyDrive
+links the devices and makes the tokens anew. A marker after a password
+change or reset carries `ky_reason: "sign_in_again"`, any other none. If it reaches KyDrive
 before the update that disables the account, KyDrive answers the person's phones as for that
 update.
 
@@ -249,11 +258,12 @@ login or is a marker.
 | Value | Cause | An app that knows it |
 |---|---|---|
 | `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
-| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, their password was changed or reset, their second factors were reset, they replaced their authenticator app, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
 
-A sign-out, "Revoke sessions", a removed browser, a password change, a disabled or removed
-account, one person losing the app, a reset and a deleted organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
-schema version 62.
+A sign-out, "Revoke sessions", a removed browser, a disabled or removed account, one person
+losing the app and a deleted organisation carry no `ky_reason`. Nor does any logout of somebody
+whose own access is over, for whatever cause it is sent, and neither does a token from a
+KyIdentity server older than schema version 62.
 
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to
   10 seconds until the app has confirmed the person's account update, so normally the update is
@@ -559,7 +569,8 @@ secret and recovery codes. Step-up requires your password plus an enrolled TOTP,
 or passkey factor whenever any factor is enrolled. Recovery codes authorize only
 enrolling a replacement TOTP or passkey; the recovery grant cannot directly authorize
 administrative actions, factor deletion, or the standalone recovery-code regeneration
-endpoint. TOTP enrollment itself reissues recovery codes and signs out other sessions.
+endpoint. TOTP enrollment itself reissues recovery codes. Replacing an authenticator app
+also signs out your other sessions; setting up a first one signs out nobody.
 A newly enrolled factor can authorize subsequent step-up operations.
 
 Grants last at most five minutes, are single-use, and bind to the current session and

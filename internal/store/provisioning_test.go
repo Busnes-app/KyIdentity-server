@@ -220,7 +220,7 @@ func TestDeleteUserNotifiesEveryConnector(t *testing.T) {
 	if err := s.SaveSCIMUserLink("legacy", u.ID, "remote"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := pendingFor(t, s, "target", u.ID); len(got) != 1 || got[0] != (queued{"user.deleted", 2, false}) {
@@ -508,7 +508,7 @@ func TestResyncReplaysRemovals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(deleted.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(deleted.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	deliverAll(t, s)

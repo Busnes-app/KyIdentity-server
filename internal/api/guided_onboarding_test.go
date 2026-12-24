@@ -21,6 +21,23 @@ import (
 	kysync "github.com/Busnes-app/kyidentity-server/internal/sync"
 )
 
+// Billing's deadline is 30 minutes from its own clock, which may run a little ahead.
+func TestGuidedDeadlineAllowsForAnotherClock(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	ps.noMail = true
+	for name, c := range map[string]struct {
+		in     time.Duration
+		status int
+	}{"ahead": {30*time.Minute + 50*time.Second, http.StatusCreated}, "longer": {32 * time.Minute, http.StatusBadRequest}, "over": {-time.Second, http.StatusBadRequest}} {
+		address := name + "@mail.example.test"
+		body := orgBody(name, address, 1, fmt.Sprintf(`,"holder_mailbox_address":%q,"onboarding_grant_hash":%q,"onboarding_deadline":%d`, address, crypto.HashSHA256(strings.Repeat("a", 60)+name[:4]), time.Now().Add(c.in).Unix()))
+		if status, _, response := ps.call(ps.billing, http.MethodPost, "/platform/v1/orgs/onboarding", "clock-"+name, body); status != c.status {
+			t.Errorf("%s: %d %s, want %d", name, status, response, c.status)
+		}
+	}
+}
+
 func TestGuidedHostedSetup(t *testing.T) {
 	t.Parallel()
 	ps := newPlatformSuite(t)

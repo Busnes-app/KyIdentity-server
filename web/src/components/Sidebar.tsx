@@ -1,5 +1,5 @@
 import React, { Fragment, useEffect, useState } from 'react';
-import { Access, User } from '../types';
+import { User } from '../types';
 import { LicenseFooter } from './LicenseFooter';
 import { useBranding } from '../branding';
 import { Shield, LayoutGrid, Settings, Users, UsersRound, RefreshCw, Key, FileText, Archive, LogOut, Mail, Database, Inbox, Bell, ChevronRight, AppWindow, Palette, Globe } from 'lucide-react';
@@ -66,16 +66,17 @@ const SignOut: React.FC<{ onLogout: () => void }> = ({ onLogout }) => (
 );
 
 /** Navigation is a convenience; the server enforces every route. */
-function adminSections(a: Access | undefined): Section[] {
+function adminSections({ access: a, keyringEligible }: User): Section[] {
   if (!a) return [];
-  if (a.admin || a.auditor) return ADMIN;
+  // Only a hosted server sends keyringEligible; its operator runs the backups there.
+  if (a.admin || a.auditor) return keyringEligible === undefined ? ADMIN : ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => tab !== 'admin-backup')]);
   const allowed = (tab: string) => (tab === 'admin-users' && a.helpdesk) || ((tab === 'admin-app-registry' || tab === 'admin-requests') && a.appOwner.length > 0);
   return ADMIN.map(([title, items]): Section => [title, items.filter(([tab]) => allowed(tab))]).filter(([, items]) => items.length > 0);
 }
 
 function roleLabel(user: User): string | null {
   if (user.role === 'admin') return 'Administrator';
-  if (adminSections(user.access).length > 0) return 'Delegated administrator';
+  if (adminSections(user).length > 0) return 'Delegated administrator';
   return profile === 'krotri' ? null : 'Everyday account';
 }
 
@@ -84,7 +85,7 @@ const navTab = (tab: string) => (tab === 'admin-launchers' ? 'admin-app-registry
 const sectionOf = (sections: Section[], tab: string) => sections.find(([, items]) => items.some(([t]) => t === navTab(tab)))?.[0];
 
 export const Sidebar: React.FC<SidebarProps> = ({ user, activeTab, setActiveTab, onLogout }) => {
-  const admin = adminSections(user.access);
+  const admin = adminSections(user);
   const role = roleLabel(user);
   // Fifteen rows do not fit 1440x900 with labels, so administration sections fold on desktop,
   // one open at a time (the current item's). Phones show every item in the tab row.

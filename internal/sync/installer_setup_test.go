@@ -82,7 +82,7 @@ func TestInstallerSCIMNativeDeliveryAndAccessLoss(t *testing.T) {
 					_, err = s.Platform().RunDueExpiries(time.Now())
 				}
 			case "delete":
-				err = s.DefaultOrg().DeleteUserWithSyncEvents(day.ID, nil)
+				err = s.DefaultOrg().DeleteUserAtOnceForTest(day.ID, nil)
 			case "expiry":
 				expiry := time.Now().Add(1100 * time.Millisecond)
 				err = s.DefaultOrg().SetAppAssignmentUntil(app.ID, "users", day.ID, &expiry, nil)

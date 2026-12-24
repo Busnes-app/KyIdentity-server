@@ -83,7 +83,7 @@ func TestHolderSurvivesDisableUser(t *testing.T) {
 	if o, _ := s.Platform().PlatformOrg(org.ID); o.AccountHolderUserID != holder.ID || !o.HolderActivated {
 		t.Fatalf("holder pointer: %+v", o)
 	}
-	if err := s.Org(holder.Org()).DeleteUserWithSyncEvents(holder.ID, nil); !errors.Is(erasureError(err), ErrAccountHolder) {
+	if err := s.Org(holder.Org()).DeleteUserAtOnceForTest(holder.ID, nil); !errors.Is(erasureError(err), ErrAccountHolder) {
 		t.Fatalf("delete of the holder: %v", err)
 	}
 }

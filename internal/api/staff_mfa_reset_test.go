@@ -39,6 +39,30 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	}
 	factor(victim)
 	path := "/api/admin/users/" + victim.ID + "/reset-mfa"
+	newClient(t, db, "kynotes", []string{"https://notes.example.com/callback"}, []string{"openid"})
+	c, _ := db.GetOAuthClientByID("kynotes")
+	c.BackchannelLogoutURI = "https://notes.example.com/backchannel"
+	if err := db.UpdateOAuthClient(c); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(u *store.User) {
+		t.Helper()
+		if _, err := db.EnsureClientSession("kynotes", sessionIDFor(t, db, newSession(t, db, u, exp)), u.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Either reset signs the person out of the app, which keeps what their phones hold.
+	signedOut := func(u *store.User) {
+		t.Helper()
+		d, err := db.Platform().ClaimLogoutDelivery(time.Minute)
+		if err != nil || d == nil || d.UserID != u.ID || d.Reason != store.LogoutSignInAgain {
+			t.Fatalf("logout %+v, %v", d, err)
+		}
+		if err := db.Platform().FinishLogoutDelivery(d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signIn(victim)
 
 	for _, who := range []string{first, first} {
 		if rr := staffCall(t, srv, http.MethodPost, path, who, customer.String(), ""); rr.Code != http.StatusAccepted {
@@ -54,6 +78,7 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	if factors(victim) != 0 {
 		t.Fatal("the approved reset left a factor")
 	}
+	signedOut(victim)
 	done := staffAudit(t, db, customer, "admin.user_mfa_reset")
 	if len(done) != 1 || !strings.Contains(done[0].DetailsJSON, `"requested_by"`) {
 		t.Fatalf("reset audit: %+v", done)
@@ -70,8 +95,69 @@ func TestStaffCustomerMFAResetNeedsTwoStaff(t *testing.T) {
 	// A staff member's own MFA reset stays one-person.
 	colleague := newOrgUser(t, db, staff, "user")
 	factor(colleague)
+	signIn(colleague)
 	if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users/"+colleague.ID+"/reset-mfa", first, staff.String(), ""); rr.Code != http.StatusOK || factors(colleague) != 0 {
 		t.Fatalf("staff reset: %d", rr.Code)
+	}
+	signedOut(colleague)
+}
+
+// The reset would delete the only thing a hosted account without a password signs in with:
+// neither a request nor the approval of an earlier one is taken, and nothing changes.
+func TestStaffMFAResetKeepsTheOnlyPasskey(t *testing.T) {
+	t.Parallel()
+	srv, db, customer, staff := staffCredentialOrgs(t)
+	exp := time.Now().Add(time.Hour)
+	first := newSession(t, db, eligibleApprover(t, srv, db, staff), exp)
+	second := newSession(t, db, eligibleApprover(t, srv, db, staff), exp)
+	raw, err := store.OpenRawForTest(srv.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(u *store.User, who string, org store.OrgID, want int, code string) {
+		t.Helper()
+		rr := staffCall(t, srv, http.MethodPost, "/api/admin/users/"+u.ID+"/reset-mfa", who, org.String(), "")
+		if rr.Code != want || !strings.Contains(rr.Body.String(), code) {
+			t.Fatalf("reset: %d %s, want %d %s", rr.Code, rr.Body, want, code)
+		}
+		if keys, err := db.ListUserWebAuthnCredentials(u.ID); err != nil || (len(keys) == 1) != (want != http.StatusOK) {
+			t.Fatalf("%d passkeys, %v", len(keys), err)
+		}
+	}
+	for _, org := range []store.OrgID{customer, staff} {
+		u := newOrgUser(t, db, org, "user")
+		ownPasskey(t, db, u, true)
+		if org == customer {
+			call(u, first, org, http.StatusAccepted, "approval_required")
+		}
+		exec(`DELETE FROM opaque_records WHERE user_id=?`, u.ID)
+		exec(`UPDATE users SET password_hash='',hosted_passkey=TRUE WHERE id=?`, u.ID)
+		call(u, second, org, http.StatusConflict, "only_passkey") // the approval
+		exec(`DELETE FROM mfa_reset_requests WHERE user_id=?`, u.ID)
+		call(u, second, org, http.StatusConflict, "only_passkey") // a request
+		var denied int
+		for _, action := range []string{"admin.user_mfa_reset", "admin.user_mfa_reset_requested"} {
+			for _, e := range staffAudit(t, db, org, action) {
+				if e.Outcome == "denied" && e.TargetID == u.ID && strings.Contains(e.DetailsJSON, "only_passkey") {
+					denied++
+				}
+			}
+		}
+		if denied != 2 {
+			t.Fatalf("%d denials in the audit", denied)
+		}
+		// With a password the passkey is a second factor like any other.
+		exec(`UPDATE users SET hosted_passkey=FALSE WHERE id=?`, u.ID)
+		if org == staff {
+			call(u, first, org, http.StatusOK, "success")
+		}
 	}
 }
 
@@ -225,7 +311,7 @@ func TestStaffMFAResetApproverEligibility(t *testing.T) {
 	created := func() *store.User {
 		n++
 		email := fmt.Sprintf("made%d@x.test", n)
-		if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), fmt.Sprintf(`{"username":"made%d","email":%q,"role":"admin"}`, n, email)); rr.Code != http.StatusOK {
+		if rr := staffCall(t, srv, http.MethodPost, "/api/admin/users", first, staff.String(), fmt.Sprintf(`{"username":"adm_made%d","email":%q,"role":"admin"}`, n, email)); rr.Code != http.StatusOK {
 			t.Fatalf("create staff admin: %d %s", rr.Code, rr.Body.String())
 		}
 		u, err := db.GetUserByEmail(email)

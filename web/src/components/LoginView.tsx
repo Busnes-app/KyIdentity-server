@@ -32,6 +32,7 @@ function parseLegacyStep(value: unknown) {
 }
 import { PoWCheck, heldButton } from './PoWCheck';
 import { names, suite } from '../brand';
+import { ForgotPassword } from './ForgotPassword';
 
 interface LoginViewProps {
   onLoginSuccess: (user: User) => void;
@@ -76,11 +77,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [authorizationRestarted, setAuthorizationRestarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hosted, setHosted] = useState(false);
+  // Some account on this server signs in with a passkey alone.
   const [hostedPasskey, setHostedPasskey] = useState(false);
   useEffect(() => {
     let active = true;
-    void apiJson('/api/auth/hosted-passkey/enabled', parseSuccess)
-      .then(() => { if (active) setHostedPasskey(true); })
+    void apiJson('/api/auth/hosted-passkey/enabled', value => isRecord(value) && value.inUse === true)
+      .then(inUse => { if (active) { setHosted(true); setHostedPasskey(inUse); } })
       .catch(() => {});
     return () => { active = false; };
   }, []);
@@ -107,7 +110,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
   // Proof of work for each form, solved while the user types (pow.ts).
   const loginPoW = usePoW('login', !mfaRequired && !forgot && !authorizationRestarted, username);
-  const forgotPoW = usePoW('forgot', forgot && !forgotSent, username);
+  const forgotPoW = usePoW('forgot', forgot && !forgotSent && !hosted, username);
   const recoveryPoW = usePoW('recovery', mfaRequired && mfaMode === 'recovery');
 
   // The answer is the same whether or not the account exists or mail is configured.
@@ -417,6 +420,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     </AuthFrame>
   );
 
+  // The recovery routes exist exactly where the hosted passkey routes do.
+  if (forgot && hosted) return <ForgotPassword address={username} onBack={() => { setForgot(false); setError(null); }} />;
+
   return (
     <AuthFrame>
       {error && (
@@ -485,7 +491,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             <button type="button" className="ky-auth-link" onClick={signInWithHostedPasskey}
               disabled={loading || Boolean(interaction && !interactionDetails)}>Sign in with a passkey</button>
           )}
-          {!interaction && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
+          {(!interaction || hosted) && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
         </form>
       )}
 

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -393,5 +395,68 @@ func TestBackchannelDeliveryIsTriedAgainAfterAnyRefusal(t *testing.T) {
 				t.Fatalf("%+v, next in %s", d, wait)
 			}
 		})
+	}
+}
+
+// Stopping the server lets the logout it is sending finish: the app gets it once, and the
+// delivery says what the app answered. A delivery is either finished or not begun: a loop that
+// asked for work just before the stop may still take the second logout, and finishes it too.
+func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
+	netguard.AllowPrivate, netguard.AllowLoopback = true, true
+	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
+	defer func(was time.Duration) { logoutPollInterval = was }(logoutPollInterval)
+	logoutPollInterval = 10 * time.Millisecond
+	e, db, cleanup := setupTestOAuthEngine(t)
+	defer cleanup()
+	received, answer := make(chan struct{}, 10), make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- struct{}{}
+		<-answer
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	defer release()
+	u, _ := queuedLogout(t, e, db, srv.URL+"/backchannel")
+	sess := oauthSession(t, db, u.ID)
+	if _, err := db.EnsureClientSession("app", sess, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DefaultOrg().RevokeSession(u.ID, sess, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); e.StartLogoutWorker(ctx) }()
+	select {
+	case <-received:
+	case <-time.After(30 * time.Second):
+		t.Fatal("nothing was sent")
+	}
+	cancel()
+	select {
+	case <-stopped:
+		t.Fatal("the worker returned without the outcome")
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-stopped:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the worker did not stop")
+	}
+	rows, err := db.DefaultOrg().ListLogoutDeliveries(u.ID, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	states := map[string]int{}
+	for _, d := range rows {
+		states[fmt.Sprintf("%s after %d %s", d.Status, d.Attempts, d.LastError)]++
+	}
+	delivered := states["delivered after 1 "]
+	if delivered < 1 || delivered+states["queued after 0 "] != 2 || len(received) != delivered-1 {
+		t.Fatalf("%v, %d requests", states, len(received)+1)
 	}
 }

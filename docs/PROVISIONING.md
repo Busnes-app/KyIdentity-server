@@ -44,7 +44,7 @@ whose answer was lost is resent rather than blocked. A removal queued behind ano
 write that is blocked waits with it, even past its recovery time: that write may still
 land and restore access, so it needs the operator recovery below. The alert stays open
 meanwhile. A removal goes ahead of an undelivered MFA reset for that connector, and the
-reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back.
+reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. The same holds for a reset that was being sent when the removal was queued, however it is sent again; if the receiver answered "later", the removal is due at once, not when the reset would have been. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back. **Retry** and **Resync directory** then send it as a new event with a new version and the person's data of that moment, since later updates have passed it; a refused deletion or erasure goes out as a new event too. One that only waits for its next try keeps its event ID and version, unless a higher version was given out for the person meanwhile. Once the person is deleted, a reset carries only their ID, and an update whose attempt has ended is stored without the profile.
 
 #### Sent again without an answer
 
@@ -53,7 +53,9 @@ the person, also after a removal or an erasure. An unanswered update changes not
 arrives twice or late, so KyIdentity sends it again by itself: same event ID, version and content,
 after the attempt's 60 seconds and with the usual pauses and attempt budget. If something newer for
 the person waits by then, that goes out in its place; an MFA reset follows a waiting removal as a
-new event. These connectors are treated so:
+new event. A role that has expired can still go out with such a repeat until the next expiry pass,
+at most a minute, like every expiry. A disabled connector, or one held after a restore, keeps its
+attempts until it is delivered to again. These connectors are treated so:
 
 - type `kypost` or `kynotes`
 - type `suite_webhook`, linked to the app `kydrive`, `kypost`, `kymessage`, `kymessages` or
@@ -151,6 +153,10 @@ targets don't get it.
 - The update normally arrives before the logout with the same `ky_reason`, which waits for it up
   to 10 seconds ([Back-channel logout](INTEGRATIONS.md)).
 - `user.deleted` and `user.erased` carry no `ky_reason`: they always end access.
+- After `user.deleted` or `user.erased` the username is free: it can come back under a new
+  `id`, for example when the same person is invited again. Match accounts by `id`, never by
+  username, and release the username at such a removal. Keep it on every other
+  `active: false`: that account still holds it.
 - A suspended organisation, or one whose deletion is scheduled, sends no update per person.
   Read its status from `GET /api/suite/orgs`.
 - An update without `ky_reason`, or with a value the app doesn't know, means what it always did.
@@ -199,9 +205,24 @@ the rest receive the identifier and `active=false`.
 **Resync** re-sends every in-scope account (and assigned group) and never provisions a
 user outside scope. It also replays every removal: each account the connector ever held
 or was meant to hold (a state row, delivered or not, or a remote ID mapping) that is now
-disabled, unassigned or deleted gets
-an inactive update again, so a target restored from an older backup cannot readmit it.
-Replays deactivate and never delete; repeating a resync queues nothing extra. A deletion or
+disabled, unassigned or deleted is sent as inactive again, so a target restored from an older
+backup cannot readmit it. A signed webhook hears of somebody whose account is gone as
+`user.deleted` (`user.erased` if that was sent), as it did the first time, because an app
+gives a username back only then. **On a self-hosted install KyDrive then removes the account with
+its files, and KyCalendar the personal calendars**, if a restore of the app had brought them back.
+Everybody who still has an account here, also disabled, out of scope or not yet activated, gets an
+inactive update and nothing more; so does everybody on generic SCIM and Active Directory, where
+nothing is ever deleted. Retrying somebody follows the same rule. Repeating a resync queues
+nothing extra.
+Removals go out first. Everybody else waits until the app has answered each removal queued before
+theirs once, in the same organisation. No answer within the time of the request (5 seconds for a suite
+app, 20 for SCIM and Active Directory) counts too. So an app that still holds a deleted
+person's username gives it up before it hears of the person who has it now. The same order holds for
+every other update. It costs a new person one round of about three seconds at most: the queue goes
+oldest first anyway, at 50 updates per round and server. If the app answers a create or update with 409 while a removal of
+somebody else is still not delivered, the update is tried again within the five attempts instead of
+being given up at once.
+A deletion or
 MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
 a new event with a new version.
 One that is being sent at that moment is left alone, and its repeat waits behind it: the
@@ -209,7 +230,7 @@ repeat goes out if the app refuses the first, and is dropped if the app accepts 
 A refusal stays in the connector's failing deliveries until a newer one is delivered.
 After upgrading from a release that numbered updates from 1, run one resync per suite
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
-is delivered at up to 50 accounts every three seconds per server, oldest first, and other
+is delivered at up to 50 accounts every three seconds per server, removals first, and other
 updates queue behind it: resync one connector at a time, at a quiet hour.
 While it is being queued, sign-ins, sign-outs, token refreshes and directory changes wait, for
 every organisation of the install; sessions that exist go on working. On PostgreSQL each of them
@@ -219,7 +240,7 @@ Installers run the same resync from inside the container with
 `kyidentity resync-system --client <client id> [--wait <duration>]`; see
 [Resyncing after a downstream restore](INSTALLER-SETUP.md#resyncing-after-a-downstream-restore).
 
-For native KyPost recovery, `POST /api/admin/systems/{id}/recovery-evidence`
+For KyPost recovery (type `kypost`, or a suite webhook linked to the client `kypost`), `POST /api/admin/systems/{id}/recovery-evidence`
 (global admin, operation-bound step-up) returns a nonce-bound complete signed
 snapshot for 1–256 requested restored subjects, including explicit inactive
 entries and known sync revisions. Version 2 of the same request signs up to 10,000 people in
@@ -278,14 +299,16 @@ Disabling an account, deleting it, and (when it ships) an account end date all r
 same transaction: every browser session ends and its back-channel logout is queued,
 every token, code and step-up grant is revoked, and an inactive desired state is
 recorded for every connector that holds the account, including a connector that only
-knows the user through a remote ID mapping and never had a tracked grant. Deletion sends
-`user.deleted` instead of an inactive profile and then removes the directory row; the
+knows the user through a remote ID mapping and never had a tracked grant. **A deleted account waits 30 days**
+([Deleting an account](ACCOUNTS-AND-ACCESS.md#deleting-an-account)): the apps hear an inactive
+profile with `access_ended`, and an ordinary active update if it is restored. Only its erasure,
+which nobody can take back, sends what apps treat as final, `user.erased` on the hosted platform and
+`user.deleted` on a self-hosted install, and then removes the directory row; the
 completion state, the remote ID mappings and the audit trail outlive it so retries and
 reconciliation still work. A connector with no recorded account still receives a bare
 deletion, in case it holds one from whole-directory delivery that predates tracking, and
 it appears in the completion view like any other target. Disabling does not send to such
-a connector: nothing shows it holds the account, and nothing is hidden from the view. Products are told to deactivate; nothing erases mail, notes
-or vaults. Re-enabling records a new desired-state revision, so a deactivation still in
+a connector: nothing shows it holds the account, and nothing is hidden from the view. Re-enabling records a new desired-state revision, so a deactivation still in
 flight cannot land after the reactivation, and the user must sign in again.
 
 **Users → Offboarding status** (also opened automatically after a delete) shows, per

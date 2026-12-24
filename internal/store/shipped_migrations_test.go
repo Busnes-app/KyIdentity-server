@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 var updateShipped = flag.Bool("update-shipped", false, "write testdata/shipped-migrations.txt from this build; run it only on origin/master")
@@ -17,11 +19,22 @@ var updateShipped = flag.Bool("update-shipped", false, "write testdata/shipped-m
 const shippedMigrationsFile = "testdata/shipped-migrations.txt"
 
 // schemaText is the database's schema as text: SQLite's stored DDL, or Postgres's
-// columns, constraints, indexes, views, trigger definitions and function bodies.
+// columns, constraints, indexes, views, trigger definitions and function bodies. It waits
+// for the indexes built outside the migrations: a transaction open in another test process
+// moves them to the background (startPostgresOnlineIndexRetry).
 func schemaText(t *testing.T, s *Store) string {
 	t.Helper()
 	qs := []string{`SELECT type||' '||name||' '||coalesce(sql,'') FROM sqlite_schema WHERE name<>'sqlite_sequence' ORDER BY type,name`}
 	if s.postgres {
+		for end := time.Now().Add(2 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+			err := s.ensurePostgresOnlineIndexes()
+			if err == nil {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("online indexes: ", err)
+			}
+		}
 		in := `IN (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace)`
 		qs = []string{
 			`SELECT table_name||' '||column_name||' '||data_type||' '||is_nullable||' '||coalesce(column_default,'') FROM information_schema.columns WHERE table_schema=current_schema() ORDER BY 1`,
@@ -49,7 +62,7 @@ func schemaText(t *testing.T, s *Store) string {
 			}
 			b.WriteString(line + "\n")
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			t.Fatal(err)
 		}
 	}

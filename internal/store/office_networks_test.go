@@ -679,7 +679,7 @@ func TestOfficeEvidenceLeavesWithTheUser(t *testing.T) {
 	if got := evidenceOf(f.members[0]); got != 0 {
 		t.Fatalf("an erased member keeps %d evidence rows", got)
 	}
-	if err := f.orgStore.DeleteUserWithSyncEvents(f.members[1], &AuditEvent{ID: uuid.NewString(), ActorID: f.holder, Action: "admin.user_deleted", TargetID: f.members[1], TargetType: "user", Outcome: "success"}); err != nil {
+	if err := f.orgStore.DeleteUserAtOnceForTest(f.members[1], &AuditEvent{ID: uuid.NewString(), ActorID: f.holder, Action: "admin.user_deleted", TargetID: f.members[1], TargetType: "user", Outcome: "success"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := evidenceOf(f.members[1]); got != 0 {

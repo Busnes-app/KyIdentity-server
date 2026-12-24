@@ -433,8 +433,10 @@ kyidentity resync-system --client <client id> [--wait <duration, max 24h>]
 
 It resyncs the connector that shares an app with that OAuth client, the same as **Resync**
 in the admin UI: held accounts are re-sent, and every account the connector ever held or was
-meant to hold that is now removed is deactivated again (never deleted), including one
-removed before its first delivery. An `admin.system_resynced` audit row
+meant to hold that is now removed is deactivated again, including one removed before its first
+delivery. Somebody whose account was deleted here is deleted again in an app with a signed
+webhook, with their files in KyDrive and their personal calendars in KyCalendar; generic SCIM
+targets only disable. An `admin.system_resynced` audit row
 (actor `kyidentity-cli`, `via: cli`) commits with the queued work. Repeating it is safe.
 The running server delivers; without `--wait` the command returns once the work is queued.
 With `--wait` it returns when the connector's outbox is empty, or earlier on a failure.

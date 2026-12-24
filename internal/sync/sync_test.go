@@ -545,6 +545,33 @@ func TestReconcileTickRepairsProvisioningOnce(t *testing.T) {
 	}
 }
 
+// The tick erases the accounts whose 30 days are over.
+func TestReconcileTickErasesDeletedAccounts(t *testing.T) {
+	e, s, _, cleanup := setupTestSyncEngine(t)
+	defer cleanup()
+	u := &store.User{ID: "leaver", Username: "leaver", DisplayName: "Leaver", Email: "leaver@test.invalid", Role: "user", Status: "active"}
+	if err := s.DefaultOrg().CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DefaultOrg().DeleteUser(u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := store.OpenRawForTest(syncTestDBs[s])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, q := range []string{`UPDATE users SET erase_after=1 WHERE id='leaver'`, `INSERT INTO system_settings(key,value) VALUES('user_erasure_clock',CAST(unixepoch() AS TEXT)||' 0')`} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.reconcileTick(context.Background())
+	if got, err := s.DefaultOrg().GetUserByID(u.ID); err != nil || got != nil {
+		t.Fatalf("still there: %+v %v", got, err)
+	}
+}
+
 // The tick ends the sign-ins an older replica's change of rights left open (a rolling
 // update; plain SQL stands for its write).
 func TestReconcileTickEndsAnOlderReplicasChangeOfRights(t *testing.T) {
