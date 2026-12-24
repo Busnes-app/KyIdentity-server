@@ -19,6 +19,7 @@ func setupTestStore(t *testing.T) (*Store, func()) {
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
+	s.logoutTurn = func() bool { return false }
 	return s, func() { _ = s.Close() }
 }
 

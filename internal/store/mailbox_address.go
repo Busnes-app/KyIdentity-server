@@ -43,7 +43,7 @@ type DomainInUseError struct {
 }
 
 func (e *DomainInUseError) Error() string {
-	return fmt.Sprintf("%d mailbox addresses use %s; move them to another domain first", e.Count, e.Domain)
+	return fmt.Sprintf("%d mailbox addresses use %s; the domain stays while they do", e.Count, e.Domain)
 }
 
 // The mailbox check: lowercase, a customer org, and no clash with another account's
@@ -213,6 +213,11 @@ func (s *Store) setMailboxAddressTx(tx *sql.Tx, org, userID, addr string, overwr
 	}
 	if old != "" && old != addr && !overwrite {
 		return nil, false, ErrMailboxAddressSet
+	}
+	if old != "" && old != addr {
+		if err := checkMailboxMoveTx(tx, org, userID); err != nil {
+			return nil, false, err
+		}
 	}
 	if err := s.checkNamesTx(tx, org, claim.target, claim.actor, NameClaim{Field: nameMailbox, Value: addr}); err != nil {
 		return nil, false, err

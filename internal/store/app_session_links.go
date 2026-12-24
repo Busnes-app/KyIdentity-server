@@ -70,11 +70,13 @@ const (
 )
 
 // everywhere holds for what the account's owner or an administrator means as "sign out
-// everywhere". A suspended or resumed organisation is never one: its members' devices stay
-// linked and their tokens stay.
+// everywhere", and for an account that is disabled, deleted or erased. A suspended or resumed
+// organisation and an app that is switched off are never one: devices stay linked and tokens
+// stay.
 func (e logoutEvent) everywhere() bool {
 	switch e {
-	case logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset:
+	case logoutOtherSessions, logoutAdminRevoke, logoutPasswordChange, logoutPasswordReset,
+		logoutAccountDisabled, logoutAccountDeleted:
 		return true
 	}
 	return false

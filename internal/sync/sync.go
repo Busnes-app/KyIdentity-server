@@ -367,7 +367,7 @@ func (e *Engine) CreateSystem(req *CreateSystemRequest, audit func(*store.Paired
 // tick until its attempt budget runs out.
 // Removals retry without limit, so the shift is capped before it can overflow.
 func retryDelay(attempts int) time.Duration {
-	return min(time.Duration(1<<min(attempts, 6))*30*time.Second, 30*time.Minute)
+	return store.RetryDelay(attempts)
 }
 
 // deliveryLease bounds unsent claims. Once delivery begins, its durable resource
@@ -511,9 +511,10 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 		delivery.httpClient = &client
 		if derr := delivery.deliver(ctx, sys, secret, ev.ID, ev.EventType, ev.UserID, payloadBytes); derr != nil {
 			if outcome.uncertain.Load() && !ev.Removal() {
-				// Keep the fence even after the lease expires. The remote may still
-				// commit this write after a newer write would otherwise be sent. A
-				// removal is safe to resend, so it backs off instead.
+				// Keep the fence: the remote may still commit this write after a newer one
+				// would otherwise be sent. The store releases it after the lease if the
+				// receiver applies by version. A removal is always safe to resend, so it
+				// backs off instead.
 				if err := e.store.MarkSyncDeliveryUncertain(ev); err != nil {
 					return err
 				}
@@ -800,6 +801,19 @@ func (e *Engine) runAlerts(ctx context.Context) {
 	}
 	if _, err := e.store.DeliverAlerts(ctx, now, alertSender(settings)); err != nil && ctx.Err() == nil {
 		log.Printf("alert delivery failed: %v", err)
+	}
+	if settings == nil {
+		return
+	}
+	send := alertSender(settings)
+	if err := e.store.DeliverHeldNotices(ctx, now, func(to, subject, body string) error {
+		err := send(to, subject, body)
+		if err != nil {
+			log.Printf("sending a held notice failed: %s", mail.SafeError(err))
+		}
+		return err
+	}); err != nil && ctx.Err() == nil {
+		log.Printf("held notices: %v", err)
 	}
 }
 

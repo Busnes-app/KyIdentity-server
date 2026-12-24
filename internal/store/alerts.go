@@ -118,9 +118,11 @@ func (s *Store) migrateAlerts() error {
 	return err
 }
 
-func (s *Store) AlertSettings() (AlertSettings, error) {
+func (s *Store) AlertSettings() (AlertSettings, error) { return readAlertSettings(s.db) }
+
+func readAlertSettings(q settingsQuerier) (AlertSettings, error) {
 	out := AlertSettings{LoginFailureThreshold: 10, LoginFailureWindowSeconds: 600, LoginSprayAccounts: defaultSprayAccounts, LoginSprayWindowSeconds: defaultSprayWindow, Recipients: []string{}}
-	raw, err := s.GetSetting(alertSettingsKey)
+	raw, err := getSetting(q, alertSettingsKey)
 	if errors.Is(err, ErrNotFound) {
 		return out, nil
 	}
@@ -140,12 +142,41 @@ func (s *Store) AlertSettings() (AlertSettings, error) {
 // unended administrator or auditor.
 const alertReaderSQL = `status='active' AND (ends_at IS NULL OR ends_at>unixepoch()) AND (role='admin' OR EXISTS (SELECT 1 FROM admin_delegations d WHERE d.user_id=users.id AND d.kind='auditor'))`
 
-func alertReaderTx(tx *sql.Tx, userID string) (email string, ok bool, err error) {
-	err = tx.QueryRow(`SELECT email, `+alertReaderSQL+` FROM users WHERE id=?`, userID).Scan(&email, &ok)
+// alertReaderTx returns the address of an alert reader, and whether it is unsettled
+// (User.EmailUnsettled): then it gets no mail for now.
+func alertReaderTx(tx *sql.Tx, userID string) (email string, ok, unsettled bool, err error) {
+	err = tx.QueryRow(`SELECT email, email_unsettled, `+alertReaderSQL+` FROM users WHERE id=?`, userID).Scan(&email, &unsettled, &ok)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", false, false, nil
 	}
-	return email, ok && email != "", err
+	return email, ok && email != "", unsettled, err
+}
+
+// AlertRecipientCount is how many of the configured recipients get alert mail right now. None
+// are configured on a new install, and one may have lost their role or email since.
+func (s *Store) AlertRecipientCount() (int, error) {
+	settings, err := readAlertSettings(s.rdb)
+	if err != nil || len(settings.Recipients) == 0 {
+		return 0, err
+	}
+	ids := make([]any, len(settings.Recipients))
+	for i, id := range settings.Recipients {
+		ids[i] = id
+	}
+	var n int
+	err = s.rdb.QueryRow(`SELECT COUNT(*) FROM users WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`) AND email<>'' AND NOT email_unsettled AND `+alertReaderSQL, ids...).Scan(&n)
+	return n, err
+}
+
+// StaffAlertsUnmailed reports whether org is the staff org of a hosted install that mails its
+// alerts to nobody.
+func (s *Store) StaffAlertsUnmailed(org OrgID) (bool, error) {
+	var staff bool
+	if err := s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='staff')`, org.id).Scan(&staff); err != nil || !staff {
+		return false, err
+	}
+	n, err := s.AlertRecipientCount()
+	return n == 0, err
 }
 
 func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
@@ -167,11 +198,19 @@ func (s *Store) SetAlertSettings(a AlertSettings, audit *AuditEvent) error {
 	}
 	a.Recipients = recipients
 	return s.auditedTx(audit, func(tx *sql.Tx) error {
+		// An unsettled email refuses only a new recipient: one already listed gets the alerts
+		// once it is settled, and must not hold up every other change.
+		before, err := readAlertSettings(tx)
+		if err != nil {
+			return err
+		}
 		for _, id := range a.Recipients {
-			if _, ok, err := alertReaderTx(tx, id); err != nil {
+			if _, ok, unsettled, err := alertReaderTx(tx, id); err != nil {
 				return err
 			} else if !ok {
 				return ErrAlertRecipient
+			} else if unsettled && !slices.Contains(before.Recipients, id) {
+				return ErrEmailUnsettled
 			}
 		}
 		raw, err := json.Marshal(a)
@@ -549,7 +588,8 @@ func queueDeliveriesTx(tx *sql.Tx, now time.Time, alertID, kind string, recipien
 
 // evaluateOutages keeps one alert per connector that is failing right now, resolves it
 // when the connector delivers again, and opens a fresh one if it fails later, so an
-// acknowledged outage never hides a new one.
+// acknowledged outage never hides a new one. While it lasts, its text follows the numbers in it,
+// without another mail.
 func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	// A paired system s in outage; it takes SyncAttemptBudget and now.
 	const outageSQL = `status<>'disabled' AND (status='failing'
@@ -568,7 +608,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	// No outage and none open: nothing to write. The transaction below decides.
 	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved')
  OR EXISTS(SELECT 1 FROM logout_deliveries WHERE `+logoutOutageSQL+`)
- OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, now.Add(-logoutBusyLimit), now.Add(-logoutOutageAfter), SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, now.Add(-logoutUntried), now.Add(-logoutOutageAfter), SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
 		return err
 	}
 	tx, err := s.db.BeginTx(alertScope, nil)
@@ -580,24 +620,32 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	var live []outage
 	// Failing, or holding work that needs attention: given up, a removal retrying past the
 	// attempt budget, or an attempt held past its recovery time with its outcome unknown.
-	rows, err := tx.Query(`SELECT id, name FROM paired_systems s WHERE `+outageSQL, SyncAttemptBudget, now)
+	// held counts the people and groups whose updates wait until an administrator resumes them.
+	rows, err := tx.Query(`SELECT id, name, (SELECT COUNT(*) FROM sync_delivery_attempts h WHERE h.system_id=s.id AND h.recover_after<=?
+  AND h.event_id NOT IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`) AND NOT `+appliesByVersionSQL("s.id")+`)
+ FROM paired_systems s WHERE `+outageSQL, now, SyncAttemptBudget, now)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var held int
+		if err := rows.Scan(&id, &name, &held); err != nil {
 			rows.Close()
 			return err
 		}
 		name = alertText(name)
-		live = append(live, outage{"provisioning_outage", id, "Provisioning failing: " + name, "Deliveries to " + name + " are failing, retrying or held; accounts there may be out of date. See its Deliveries."})
+		summary := "Deliveries to " + name + " are failing, retrying or held; accounts there may be out of date. See its Deliveries."
+		if held > 0 {
+			summary += fmt.Sprintf(" Held until an administrator resumes them: %d accounts or groups, removals included.", held)
+		}
+		live = append(live, outage{"provisioning_outage", id, "Provisioning failing: " + name, summary})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT id, client_name FROM oauth_clients WHERE id IN (SELECT client_id FROM logout_deliveries WHERE `+logoutOutageSQL+`)`, now.Add(-logoutBusyLimit), now.Add(-logoutOutageAfter))
+	rows, err = tx.Query(`SELECT id, client_name FROM oauth_clients WHERE id IN (SELECT client_id FROM logout_deliveries WHERE `+logoutOutageSQL+`)`, now.Add(-logoutUntried), now.Add(-logoutOutageAfter))
 	if err != nil {
 		return err
 	}
@@ -608,7 +656,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 			return err
 		}
 		name = alertText(name)
-		live = append(live, outage{"logout_outage", id, "Logout delivery failing: " + name, "Back-channel logouts to " + name + " are refused or have been given up; sessions there may outlive the sign-out."})
+		live = append(live, outage{"logout_outage", id, "Logout delivery failing: " + name, "Back-channel logouts to " + name + " are refused and are still tried; sessions there may outlive the sign-out."})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -639,7 +687,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 		case err != nil:
 			return err
 		default:
-			if _, err := tx.Exec(`UPDATE alerts SET last_seen=? WHERE id=?`, now, id); err != nil {
+			if _, err := tx.Exec(`UPDATE alerts SET last_seen=?, summary=? WHERE id=?`, now, o.summary, id); err != nil {
 				return err
 			}
 		}
@@ -755,8 +803,8 @@ func alertBackoff(attempts int) time.Duration {
 }
 
 // DeliverAlerts sends every due message through send, one attempt each, until ctx
-// ends, and returns how many were attempted. A recipient who can no longer read alerts is skipped, a
-// failed send is retried with growing delay, and a message that keeps failing is
+// ends, and returns how many were attempted. A recipient who can no longer read alerts is skipped, one
+// whose email is unsettled gets the message once it is settled, a failed send is retried with growing delay, and a message that keeps failing is
 // marked failed rather than retried forever. The message names the alert, never the
 // audit details behind it.
 func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, subject, body string) error) (int, error) {
@@ -816,13 +864,17 @@ func (s *Store) DeliverAlerts(ctx context.Context, now time.Time, send func(to, 
 		if err != nil {
 			return sent, err
 		}
-		email, ok, err := alertReaderTx(tx, d.userID)
+		email, ok, unsettled, err := alertReaderTx(tx, d.userID)
 		if err != nil {
 			tx.Rollback()
 			return sent, err
 		}
-		if !ok {
-			_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error='recipient may no longer read alerts', updated_at=? WHERE id=?`, now, d.id)
+		if !ok || unsettled {
+			if ok {
+				_, err = tx.Exec(`UPDATE alert_deliveries SET last_error='held back: the recipient''s email is not settled', next_attempt_at=?, lease_until_ms=0, updated_at=? WHERE id=?`, now.Add(heldMailWait), now, d.id)
+			} else {
+				_, err = tx.Exec(`UPDATE alert_deliveries SET status='skipped', last_error='recipient may no longer read alerts', updated_at=? WHERE id=?`, now, d.id)
+			}
 			if err == nil {
 				err = tx.Commit()
 			}

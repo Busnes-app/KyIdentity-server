@@ -1,0 +1,97 @@
+package sync
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
+)
+
+// An app that applies by version gets an unanswered update again without an operator, and what
+// comes after it. The lost answer may hide that the update was applied: the repeat has the same
+// event ID and content, so it is no second one.
+func TestUnansweredUpdateReachesAnAppThatAppliesByVersion(t *testing.T) {
+	e, s, u, sys, recv := suiteFixture(t)
+	execRaw(t, s, `UPDATE paired_systems SET system_type='kynotes'`)
+	recv.fence = true
+	dispatch(t, e)
+	answer := func(status ...int) {
+		recv.mu.Lock()
+		defer recv.mu.Unlock()
+		recv.script = status
+	}
+	answer(500)
+	if err := e.ResetUserMFAAndRevoke(s.DefaultOrg(), u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	dispatch(t, e)
+	if got := recv.seen(); len(got) != 2 {
+		t.Fatalf("sent again at once: %+v", got)
+	}
+	held, err := s.ListSyncDeliveryAttempts(sys.ID)
+	if err != nil || len(held) != 1 {
+		t.Fatalf("attempts %+v %v", held, err)
+	}
+	elapse(t, s)
+	dispatch(t, e) // released, and pauses
+	elapse(t, s)
+	dispatch(t, e)
+	want := []hit{{"user.created", true}, {"user.mfa_reset", true}, {"user.mfa_reset", true}}
+	if got := recv.seen(); !slices.Equal(got, want) {
+		t.Fatalf("receiver saw %+v", got)
+	}
+
+	// A lost update, then a disable: the disable goes out as soon as the attempt is over.
+	answer(502)
+	if _, err := s.DefaultOrg().EditUser(u.ID, nil, func(next *store.User) (bool, error) { next.DisplayName = "New Name"; return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	setStatus(t, s, u, "disabled")
+	elapse(t, s)
+	dispatch(t, e)
+	want = append(want, hit{"user.updated", true}, hit{"user.updated", false})
+	if got := recv.seen(); !slices.Equal(got, want) {
+		t.Fatalf("receiver saw %+v", got)
+	}
+	if left := outbox(t, s, sys.ID, u.ID); len(left) != 0 {
+		t.Fatalf("still waiting: %+v", left)
+	}
+	if outageOpen(t, s, sys.ID) {
+		t.Fatal("the alert stays open")
+	}
+}
+
+// Some apps refuse every reset. The person still gets what comes after it: here a disable and
+// the enable that lifts it.
+func TestAppThatRefusesResetsGetsLaterUpdates(t *testing.T) {
+	e, s, u, _, _ := suiteFixture(t)
+	var got []hit
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body SCIMUserResource
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		event := r.Header.Get("X-KySignOn-Event-Type")
+		if event == "user.mfa_reset" {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		got = append(got, hit{event, body.Active})
+	}))
+	t.Cleanup(srv.Close)
+	execRaw(t, s, `UPDATE paired_systems SET callback_url=?`, srv.URL)
+	dispatch(t, e)
+	if err := e.ResetUserMFAAndRevoke(s.DefaultOrg(), u.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(t, e)
+	for _, status := range []string{"disabled", "active"} {
+		setStatus(t, s, u, status)
+		dispatch(t, e)
+	}
+	if want := []hit{{"user.created", true}, {"user.mfa_reset", true}, {"user.updated", false}, {"user.updated", true}}; !slices.Equal(got, want) {
+		t.Fatalf("receiver saw %+v", got)
+	}
+}

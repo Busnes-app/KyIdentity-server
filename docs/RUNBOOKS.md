@@ -65,6 +65,7 @@ Access was removed here but the far end still has the account.
    bare 401/403, a suite app's bare 404, unlisted 4xx, 5xx, or a transport error) a removal keeps
    retrying at most 30 minutes apart, honouring `Retry-After`, so once the far end is back it
    arrives without a step from you, unless it is queued behind an uncertain attempt (step 4).
+   The alert says how many accounts or groups are held that way.
 2. `GET /api/admin/systems/{id}/provisioning` shows what this connector still believes.
    `GET /api/admin/systems/{id}/deliveries` shows the attempts whose outcome is unknown;
    `GET /api/admin/systems/{id}/deliveries/failing` shows given-up work, refused work and
@@ -99,7 +100,16 @@ Access was removed here but the far end still has the account.
    the old request finished) and an expired recovery time, and records
    `admin.sync_delivery_resumed` in the same transaction. Resume re-sends the held event
    and the queue behind it continues. Do not simply retry, which is how a second account
-   appears upstream. Nothing clears a hold automatically.
+   appears upstream. Nothing clears such a hold automatically.
+   Drive, Mail, Chat, Notes and the hosted Calendar need none of this: they apply updates by
+   version, and an unanswered update is sent again by itself
+   ([Sent again without an answer](PROVISIONING.md#sent-again-without-an-answer)). **Holds that
+   already exist for them when this version starts are released with the first delivery pass,
+   not silently:** each pass writes one `system.sync_holds_released` audit row with the released
+   attempts per connector, and the log line `unanswered_updates_released` with their number. The
+   held update is then sent again, or what is newer for that person instead. To look at the holds
+   first, open Deliveries before the upgrade. A connector you want to keep still during the
+   upgrade has to be disabled before it.
    When a stopped worker or outage left many expired attempts on one connector,
    `POST /api/admin/systems/{id}/deliveries/resume` with `{"confirmedQuiescent": true}`
    releases all of them under one step-up and one `admin.sync_deliveries_resumed` audit
@@ -123,8 +133,10 @@ have to act on now.
 
 Ending every login here is not something the relying parties can see, so the restore
 queues a back-channel logout for each login it ends, to the clients that registered a
-receiver, and keeps any logout it already owed. Expect those deliveries to go out
-shortly after the start; a client that is down raises the usual failed-delivery alert.
+receiver, and keeps any logout it already owed. A login that an app may have kept because its
+organisation wasn't active (`org_not_active`) ends too, as `sign_in_again`. Expect those
+deliveries to go out shortly after the start; a client that is down raises the usual
+failed-delivery alert.
 
 **These logouts erase phones.** They carry `ky_reason: "sign_in_again"`, which tells an app to
 end the session as expired. An app that doesn't know that value yet ends it as revoked, and its
@@ -242,8 +254,8 @@ Before:
 2. From now until step 5, nobody suspends an organisation, schedules its deletion or turns an
    app off, for one organisation or for everyone. Hosted: pause whatever does this through the
    platform API, billing included.
-3. No `logout_outage` alert is open. A logout that was given up is sent without a reason when
-   somebody retries it.
+3. No `logout_outage` alert is open. A logout from before the upgrade that is still tried is sent
+   without a reason.
 4. Note the time, then upgrade.
 
 After:
@@ -359,6 +371,15 @@ again need a new address each time, or should be kept and reset instead.
   in KyIdentity when you add one, so that nobody can sign up with it.
 - **Addresses left before schema version 63** are not recorded, and cannot be filled in later.
   KyPost still refuses them.
+- **Mail stopped after an address change** made before schema version 66. KyIdentity doesn't know
+  which address KyPost has and refuses every change (`mail_address_in_use`). Settle it by hand:
+  first look up the person's address in KyPost, and never take one from memory or from the
+  person. Then set `users.mailbox_address` of that account to exactly that address in
+  KyIdentity's database, and run **Resync directory** for KyPost.
+- **KyPost was set up again without its old mailboxes.** KyIdentity still keeps the addresses of
+  everybody the old one knew, because it can't tell. Stop KyIdentity, delete the rows of
+  `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no
+  record.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
   without recording their addresses.
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those

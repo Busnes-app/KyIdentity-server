@@ -1355,6 +1355,8 @@ func purgeExpired(s *store.Store, now time.Time) error {
 		{"forward-auth codes and sessions", s.DeleteExpiredForwardRows},
 		{"delivered sync events", func() error { return s.DeleteDeliveredSyncEvents(now.Add(-7 * 24 * time.Hour)) }},
 		{"logout deliveries", func() error { return s.Platform().DeleteLogoutDeliveriesOlderThan(now.Add(-7 * 24 * time.Hour)) }},
+		{"old untold logouts", func() error { return s.Platform().GiveUpOldLogouts(now) }},
+		{"failed logouts", func() error { return s.Platform().RequeueFailedLogouts(now) }},
 		{"app session links", func() error { return s.Platform().DeleteExpiredAppSessionLinks(now) }},
 		{"audit events", func() error { return s.DeleteAuditEventsOlderThan(now.Add(-auditRetention)) }},
 		{"alerts", func() error { return s.DeleteAlertsOlderThan(now.Add(-auditRetention)) }},

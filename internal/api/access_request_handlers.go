@@ -173,7 +173,14 @@ func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequ
 	if req.DecisionNote != "" {
 		body += "\r\n\r\nNote from the approver: " + req.DecisionNote
 	}
-	if err := settings.Send(u.Email, "KySignOn access request "+verdict, body+"\r\n"); err != nil {
+	subject := "KySignOn access request " + verdict
+	if u.EmailUnsettled {
+		if err := h.store.HoldNotice(u.ID, subject, body, time.Now()); err != nil {
+			log.Printf("holding the access request notice to %s failed: %v", u.ID, err)
+		}
+		return
+	}
+	if err := settings.Send(u.MailTo(), subject, body+"\r\n"); err != nil {
 		log.Printf("access request notice to %s failed: %s", u.ID, mail.SafeError(err))
 	}
 }

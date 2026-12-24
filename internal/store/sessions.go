@@ -195,7 +195,7 @@ func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, event lo
 	}
 	statements := sessionGrantStatements(theirs, now, args)
 	if event.reason() == "" { // earlier logouts of these logins lose theirs
-		statements = append(statements, sqlStatement{dropLogoutReasonSQL(theirs), append([]any{now, now}, args...)})
+		statements = append(statements, sqlStatement{dropLogoutReasonSQL(theirs), append([]any{now, now, now}, args...)})
 	}
 	if err := execStatements(tx, pipeline, statements); err != nil {
 		return 0, err

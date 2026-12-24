@@ -29,6 +29,8 @@ export function filterUsers(users: readonly User[], { query, role, status }: Use
 export const chosenApps = (apps: readonly MemberApp[], withheld: readonly string[]): string[] =>
   apps.filter(a => a.everyone || !withheld.includes(a.id)).map(a => a.id);
 
+const DISABLING_ENDS = 'Disabling signs this person out of every app, disconnects their computers and phones, and ends the tokens they made for AI agents, bots and services. Enabling the account again does not bring these back.';
+
 /** The apps a new member of a hosted organisation can open, all ticked to begin with. */
 export const MemberAppsField: React.FC<{ apps: readonly MemberApp[]; withheld: readonly string[]; unavailable: boolean; disabled: boolean; onChange: (withheld: string[]) => void }> = ({ apps, withheld, unavailable, disabled, onChange }) => (
   <fieldset className="form-group">
@@ -75,6 +77,10 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   const [withheld, setWithheld] = useState<string[]>([]);
   const [mailboxUser, setMailboxUser] = useState<User | null>(null);
   const [mailboxValue, setMailboxValue] = useState('');
+  // Mail can't move a mailbox yet, so the server refuses a new sign-in email for somebody who
+  // uses Mail. Offered is true once it said that this can be confirmed; confirmed is the checkbox.
+  const [mailOffered, setMailOffered] = useState(false);
+  const [mailConfirmed, setMailConfirmed] = useState(false);
   const [filter, setFilter] = useState<UserFilter>(NO_FILTER);
   const shown = users ? filterUsers(users, filter) : [];
 
@@ -177,7 +183,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
         `Changing '${selectedUser.username}' can alter their role or access.`, `PUT /api/admin/users/${selectedUser.id}`);
       await apiRequest(`/api/admin/users/${selectedUser.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '' }),
+        body: JSON.stringify({ displayName, email, role, status, endsAt: instantFromLocal(endsAt) ?? '', mailAddressConfirmed: mailConfirmed }),
         stepUpToken: grant,
       });
       setShowEditModal(false);
@@ -185,6 +191,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
       fetchUsers();
     } catch (err) {
       if (isCancelled(err)) return;
+      if (err instanceof ApiError && err.code === 'mail_address_in_use') setMailOffered(true);
       setFormError(errorMessage(err, 'Failed to update user'));
     } finally {
       setSubmitting(false);
@@ -204,6 +211,9 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
 
   const openEditModal = (u: User) => {
     setSelectedUser(u);
+    // The page can't change an upstream email otherwise; SCIM is refused with the same reason.
+    setMailOffered(Boolean(u.sourceConnectorId) && !mailboxDomains || Boolean(u.emailUnsettled));
+    setMailConfirmed(false);
     setUsername(u.username);
     setDisplayName(u.displayName || u.username);
     setEmail(u.email);
@@ -596,9 +606,15 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
                 className="form-input"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                readOnly={Boolean(selectedUser.sourceConnectorId)}
+                readOnly={Boolean(selectedUser.sourceConnectorId) && !mailConfirmed}
                 required
               />
+              {mailOffered && <label>
+                <input type="checkbox" checked={mailConfirmed} onChange={(e) => setMailConfirmed(e.target.checked)} />
+                <span>{selectedUser.emailUnsettled
+                  ? 'Another email was given for this person, and this one was kept. No links are mailed to it until you tick this: the email above is theirs.'
+                  : "Change the email of somebody who uses Mail: Mail doesn't host this mailbox, or it already has the new address."}</span>
+              </label>}
             </div>
 
             <div className="form-row">
@@ -626,10 +642,12 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
               </div>
             </div>
 
+            {status === 'disabled' && selectedUser.status === 'active' && <p className="text-muted text-sm">{DISABLING_ENDS}</p>}
+
             <div className="form-group">
               <label className="form-label" htmlFor="user-ends-at">Account end date (optional, {localZone()})</label>
               <input id="user-ends-at" type="datetime-local" className="form-input" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} />
-              {instantFromLocal(endsAt) && <p className="text-muted text-sm">Ends at {describeInstant(instantFromLocal(endsAt)!)}. Sessions and app access end then; the account is disabled, not deleted.</p>}
+              {instantFromLocal(endsAt) && <p className="text-muted text-sm">Ends at {describeInstant(instantFromLocal(endsAt)!)}. The account is then disabled, not deleted. {DISABLING_ENDS}</p>}
             </div>
 
             <div className="modal-footer">

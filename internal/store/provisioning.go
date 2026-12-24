@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,7 +116,7 @@ func scimGroupPayload(groupID string) []byte {
 	return b
 }
 
-const userColumns = `id, username, display_name, email, password_hash, role, status, pending, password_change_required, email_verified_at, source_connector_id, external_id, source_active, locally_disabled, ends_at, created_at, updated_at, org_id, mailbox_address,
+const userColumns = `id, username, display_name, email, password_hash, role, status, pending, password_change_required, email_verified_at, source_connector_id, external_id, source_active, locally_disabled, ends_at, created_at, updated_at, org_id, mailbox_address, email_unsettled, email_named,
  credential_version, COALESCE((SELECT a.version FROM user_authority a WHERE a.user_id=users.id), 0), (password_hash<>'' OR EXISTS(SELECT 1 FROM opaque_records r WHERE r.org_id=users.org_id AND r.user_id=users.id))`
 
 // scanUser reads a user row. An account past its end date reads as disabled, so every
@@ -125,7 +126,7 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var verified sql.NullTime
 	var source, external, mailbox sql.NullString
 	var endsAt sql.NullInt64
-	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.Pending, &u.PasswordChangeRequired, &verified, &source, &external, &u.SourceActive, &u.LocallyDisabled, &endsAt, &u.CreatedAt, &u.UpdatedAt, &u.orgID, &mailbox, &u.CredentialVersion, &u.AuthorityVersion, &u.HasPassword)
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &u.Pending, &u.PasswordChangeRequired, &verified, &source, &external, &u.SourceActive, &u.LocallyDisabled, &endsAt, &u.CreatedAt, &u.UpdatedAt, &u.orgID, &mailbox, &u.EmailUnsettled, &u.EmailNamed, &u.CredentialVersion, &u.AuthorityVersion, &u.HasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -164,10 +165,15 @@ const UpdateAccessEnded = "access_ended"
 func inactiveReasonTx(tx *sql.Tx, systemID, userID string) (string, error) {
 	var own bool
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM own_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&own)
+	return inactiveReason(own), err
+}
+
+// inactiveReason is the reason for somebody inactive; own is whether own_app_access has them.
+func inactiveReason(own bool) string {
 	if own {
-		return LogoutOrgNotActive, err
+		return LogoutOrgNotActive
 	}
-	return UpdateAccessEnded, err
+	return UpdateAccessEnded
 }
 
 func withReason(payload []byte, reason string) ([]byte, error) {
@@ -212,6 +218,7 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 		if resets, err = scanSyncEvents(rows); err != nil {
 			return err
 		}
+		resets, refusals = renewSentResets(resets, refusals)
 	}
 	if d.kind == "group" && !d.active && !provisioned && !fenced {
 		// A group never created is forgotten rather than deleted. A person may be known
@@ -266,6 +273,26 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// renewSentResets gives each moved reset that was sent before a new ID: its content and version
+// change, and a receiver that got the first one refuses the old ID with them. A renewed reset
+// is its own repeat.
+func renewSentResets(resets []AccountSyncEvent, refusals []refusal) ([]AccountSyncEvent, []refusal) {
+	drop := map[string]bool{}
+	for i, r := range resets {
+		if r.DeliveryRevision == 0 {
+			continue
+		}
+		drop[repeatID(r.ID)] = true
+		resets[i].ID = uuid.NewString()
+		for j := range refusals {
+			if refusals[j].id == r.ID {
+				refusals[j].id = resets[i].ID
+			}
+		}
+	}
+	return slices.DeleteFunc(resets, func(r AccountSyncEvent) bool { return drop[r.ID] }), refusals
 }
 
 // refusal is what a receiver last answered to an event that is sent again; at is set only

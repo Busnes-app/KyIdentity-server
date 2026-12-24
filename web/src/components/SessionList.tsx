@@ -8,9 +8,9 @@ const factorLabel: Record<string, string> = {
   totp: 'code', push: 'phone', webauthn: 'passkey', recovery: 'recovery code',
 };
 
-const logoutLabel: Record<LogoutDelivery['status'], string> = {
-  queued: 'Pending', delivered: 'Acknowledged', failed: 'Failed',
-};
+/** An attempt the app did not take is "Not told yet": it is tried again until it does. */
+const logoutLabel = (d: LogoutDelivery) => d.waiting ? 'Waiting until the app is on again'
+  : d.status === 'delivered' ? 'Acknowledged' : d.attempts === 0 ? 'Pending' : 'Not told yet';
 
 interface SessionListProps {
   sessions: BrowserSession[];
@@ -98,10 +98,10 @@ export const LogoutDeliveries: React.FC<{ logouts: LogoutDelivery[]; onRetryLogo
             <div className="device-info">
               <span className="device-name">
                 {d.clientName}
-                <span className="ky-status" data-ky-status={d.status === 'delivered' ? 'success' : d.status === 'failed' ? 'danger' : 'warning'}> {d.waiting ? 'Waiting until the app is on again' : logoutLabel[d.status]}</span>
+                <span className="ky-status" data-ky-status={d.status === 'delivered' ? 'success' : d.status === 'failed' ? 'danger' : 'warning'}> {logoutLabel(d)}</span>
               </span>
               <span className="device-id-mono">
-                {d.attempts} attempt{d.attempts === 1 ? '' : 's'} · {when(d.updatedAt)}
+                {d.attempts} attempt{d.attempts === 1 ? '' : 's'} {d.status !== 'delivered' && d.attempts > 0 ? 'since' : '·'} {when(d.updatedAt)}
                 {d.status === 'queued' && !d.waiting && d.nextAttemptAt ? ` · next ${when(d.nextAttemptAt)}` : ''}
                 {d.lastError ? ` · ${d.lastError}` : ''}
                 {d.status === 'delivered' ? ' · the app acknowledged the sign-out' : ''}

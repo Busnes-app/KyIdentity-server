@@ -30,7 +30,8 @@ Per connector/user, only the earliest pending event can begin delivery. Backoff 
 later events for that user; other users and connectors continue. A durable attempt
 survives process restart and local user deletion. Unsent claims may expire, but an
 attempt whose request was written stays blocked after a lost response, HTTP 408 or
-5xx other than 503, or asynchronous acceptance (202). A request that never left (DNS,
+5xx other than 503, or asynchronous acceptance (202), except where the receiver applies by
+version ([Sent again without an answer](#sent-again-without-an-answer)). A request that never left (DNS,
 refused connection, TLS failure) and 429/503 refusals back off without blocking. A response acknowledging completion
 and its event status are persisted atomically. These rules rely on the receiver honoring
 its synchronous success/rejection responses; they cannot fence a nonconforming receiver.
@@ -43,7 +44,26 @@ whose answer was lost is resent rather than blocked. A removal queued behind ano
 write that is blocked waits with it, even past its recovery time: that write may still
 land and restore access, so it needs the operator recovery below. The alert stays open
 meanwhile. A removal goes ahead of an undelivered MFA reset for that connector, and the
-reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery; it is never treated as an idempotent removal.
+reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back.
+
+#### Sent again without an answer
+
+Some receivers apply an update only if its `meta.version` is above the last one they applied for
+the person, also after a removal or an erasure. An unanswered update changes nothing there when it
+arrives twice or late, so KyIdentity sends it again by itself: same event ID, version and content,
+after the attempt's 60 seconds and with the usual pauses and attempt budget. If something newer for
+the person waits by then, that goes out in its place; an MFA reset follows a waiting removal as a
+new event. These connectors are treated so:
+
+- type `kypost` or `kynotes`
+- type `suite_webhook`, linked to the app `kydrive`, `kypost`, `kymessage`, `kymessages` or
+  `kynotes`
+- on the hosted platform also `suite_webhook` linked to `kycalendar`
+
+Every other connector holds the update for an operator, as described above: generic SCIM, Active
+Directory, other webhooks, and a self-hosted KyCalendar, which doesn't compare versions.
+**Self-hosted: update the apps before KyIdentity.** The rule needs KyDrive 0.6.1.1, KyPost 0.4.2,
+KyNotes 0.4.2 and a KyMessages from October 2026 or later.
 
 In **Suite sync → Deliveries**, inspect in-flight/blocked attempts and read remote state.
 **Failing deliveries** lists work given up after five attempts and removals or MFA resets still retrying

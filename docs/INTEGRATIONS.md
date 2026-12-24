@@ -138,7 +138,9 @@ login. End every app session, and every device paired from one, at most 32 days 
 sign-in with KyIdentity, so that a logout can still reach it.
 
 **Sign out everywhere.** After "sign out other sessions", an administrator's revoke sessions, or
-a password change or reset, three apps also get a marker: a logout token that names no login. Its
+a password change or reset, and when an account is disabled (by an administrator, a directory
+source or its end date), deleted or erased, three apps also get a marker: a logout token that names
+no login. Its
 `sid` is `<name>.<unix seconds>.<random>`. An ID token's `sid` never contains a dot.
 
 | `sid` starts with | Sent only to | What ends |
@@ -168,8 +170,13 @@ A receiver of a marker:
 
 The time comes from KyIdentity's clock (UTC). There is no allowance for a difference, so keep both
 servers on network time. The marker goes to every account the event is about, also one that never
-opened the app. No other event sends one: not an ordinary sign-out, and not suspending or resuming
-an organisation.
+opened the app. No other event sends one: not an ordinary sign-out, not suspending or resuming
+an organisation, scheduling its deletion or lifting that, not switching an app off, and not a restore.
+
+A disabled account's devices and tokens stay ended after the account is enabled again: the person
+links the devices and makes the tokens anew. A marker carries no `ky_reason`. If it reaches KyDrive
+before the update that disables the account, KyDrive answers the person's phones as for that
+update.
 
 **Update order.** Update KyMessages, and every KyDrive replica, before a KyIdentity release that
 sends the markers. This holds for self-hosted installs too. KyPost can be updated before or after.
@@ -185,28 +192,37 @@ With several KyIdentity replicas, stop those on an older release before the firs
 
 A worker POSTs
 `logout_token=<JWT>` as a form body with no redirects followed, a ten-second timeout and a
-fresh token per attempt; 200 or 204 acknowledges, anything else retries with exponential
-backoff (30 s doubling, 30 min cap) up to five attempts, then the delivery is marked failed.
-An app that is busy or away (429, any 5xx or no answer) costs none of the five: the
-delivery is tried again after a minute, then ever more slowly up to every 30 minutes, for
-24 hours from the first attempt. Such an answer also pauses that app's queue for its `Retry-After` (at most five
-minutes; 30 seconds without one), and then another delivery goes first. Logouts without a
-`ky_reason` go before those with one, so a sign-out doesn't wait behind a suspended
-organisation. Administrators get the logout alert once a delivery has been refused for 30
-minutes.
-Administrators see each delivery in the user's Sessions modal and can retry a stuck one,
-which restores the attempt budget; the retry is audited as `admin.logout_retry`. Only
-administrators see the transport error text, since it can name the receiver's host.
+fresh token per attempt; 200 or 204 acknowledges. After any other answer, or none, the delivery
+is tried again until the app takes it: after a minute, then ever more slowly, up to every 30
+minutes. 429, any 5xx and no answer also pause that app's queue for its `Retry-After` (at most
+five minutes; 30 seconds without one).
+
+In one app's queue, logouts without a `ky_reason` go before those with one, so a sign-out doesn't
+wait behind a suspended organisation, and logouts not tried yet go before those the app refused.
+One delivery in four, on average, is the one that has been due longest, so none waits for ever.
 Deliveries run on four workers with at most one in flight per client, so a receiver that
-never answers delays only its own queue. Delivered rows are pruned after seven days; a failed delivery stays until it succeeds
-or an administrator retries it, because its absence would read as success. One delivered with a
-`ky_reason` (below) is kept for 90 days.
+never answers delays only its own queue.
+
+Administrators get the logout alert once an app has refused a delivery for 15 minutes, and it
+stays open until the app takes it. They see each delivery in the user's Sessions modal, "Not told
+yet" with its last answer, and can retry one at once; the retry is audited as
+`admin.logout_retry`. Only administrators see the transport error text, since it can name the
+receiver's host.
+
+90 days after it was queued, a delivery the app never took is removed: no session, linked device or
+token from before the logout lasts longer. The audit log of the person's organisation then says so
+once per app (`system.logout_given_up`, with the app and the number of logouts), and the offboarding view
+says that the app was never told instead of showing the sign-out as acknowledged. Delivered rows are pruned after seven days; one
+delivered with a `ky_reason` (below) is kept for 90 days.
+
+Deliveries that an earlier release gave up after five attempts are tried again after the update,
+spread over some minutes for each app. After going back to such a release, retry the pending ones
+by hand: it leaves a delivery with five or more attempts alone.
 
 Nothing is sent to an app whose OAuth client is disabled, or whose logout URI was removed. Its
-deliveries stay pending, spend no attempt and go out once the app can be told again; until then the
+deliveries stay pending without an attempt and go out once the app can be told again; until then the
 Sessions view shows them as "Waiting until the app is on again" and the
-offboarding view of a removed account stays open. After 90 days they are dropped: nothing from
-before the logout lasts that long. An app that never had a logout URI is owed nothing.
+offboarding view of a removed account stays open. They end after 90 days like any other. An app that never had a logout URI is owed nothing.
 Disabling the client signs nobody out of the app by itself. Deleting an app drops the deliveries it has not received, and its
 receiver is no longer known: end the app's sessions first, and wait until the deliveries are
 acknowledged. That includes sessions it kept because of `ky_reason`: it hears nothing more about them.
@@ -252,6 +268,8 @@ schema version 62.
   token is sent again.
 - If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
   when the first token was acknowledged. End the session then.
+- After a restore of KyIdentity the same `sid` is sent again with `sign_in_again`. End the kept
+  session as expired then.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),

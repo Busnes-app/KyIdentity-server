@@ -366,9 +366,10 @@ func (s *Store) ApplyInstallerSetup(p InstallerSetup, inspect bool) (*InstallerR
 				return nil, fmt.Errorf("user %s has conflicting account lifecycle or delegated privileges", u.Username)
 			}
 			// The address is still the one this setup declared, so it counts as verified.
-			// Accounts created before installer verification existed gain it here.
+			// Accounts created before installer verification existed gain it here. An unsettled
+			// one waits for an administrator (User.EmailUnsettled).
 			if !inspect && !amendment {
-				res, err := tx.Exec(`UPDATE users SET email_verified_at=?, email_verified_source='installer' WHERE id=? AND email_verified_at IS NULL`, now, id)
+				res, err := tx.Exec(`UPDATE users SET email_verified_at=?, email_verified_source='installer' WHERE id=? AND email_verified_at IS NULL AND NOT email_unsettled`, now, id)
 				if err != nil {
 					return nil, err
 				}

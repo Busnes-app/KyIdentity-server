@@ -63,6 +63,8 @@ type Store struct {
 	recoveryTexts int
 	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.
 	recoveryCountry int
+	// logoutTurn replaces logoutLongestDueTurn's chance in tests.
+	logoutTurn func() bool
 
 	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
 	bgMu     sync.Mutex
@@ -1110,7 +1112,19 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		return nil, err
 	}
 	u.ApplySourceState()
-	oldRole, oldStatus, oldEmail := current.Role, current.Status, current.Email
+	if err := checkMailEmailTx(tx, org, audit, current, u); err != nil {
+		return nil, err
+	}
+	moved := current.Email != u.Email && !sameAccountRecipient(current.Email, u.Email)
+	if moved || u.MailAddressConfirmed {
+		u.EmailUnsettled = false
+	}
+	if current.EmailUnsettled && !u.EmailUnsettled {
+		if err := addAuditDetail(audit, "emailSettled"); err != nil {
+			return nil, err
+		}
+	}
+	oldRole, oldStatus := current.Role, current.Status
 	// A newly set end date is a schedule: it must lie ahead, and scheduling the last
 	// administrator's end is refused like removing them would be. An end date the row
 	// already carries is left alone so the account stays editable.
@@ -1126,7 +1140,13 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 		}
 	}
 	now := rowTime()
-	if _, err := tx.Exec(`UPDATE users SET username = ?, display_name = ?, email = ?, password_hash = ?, role = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, updated_at = ? WHERE org_id = ? AND id = ?`, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Role, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), now, org, u.ID); err != nil {
+	// The role is named only when it changes: the triggers on it refuse an account whose
+	// two-step rules share no factor, and that must not hold up a disable.
+	setRole, roleArgs := "", []any(nil)
+	if oldRole != u.Role {
+		setRole, roleArgs = `role = ?, `, []any{u.Role}
+	}
+	if _, err := tx.Exec(`UPDATE users SET `+setRole+`username = ?, display_name = ?, email = ?, password_hash = ?, status = ?, pending = ?, password_change_required = ?, source_active = ?, locally_disabled = ?, ends_at = ?, email_unsettled = ?, email_named = ?, updated_at = ? WHERE org_id = ? AND id = ?`, append(roleArgs, u.Username, u.DisplayName, u.Email, u.PasswordHash, u.Status, u.Pending, u.PasswordChangeRequired, u.SourceActive, u.LocallyDisabled, unixOrNil(u.EndsAt), u.EmailUnsettled, u.EmailNamed, now, org, u.ID)...); err != nil {
 		if org != DefaultOrgID && isUniqueViolation(err) {
 			return nil, ErrUserConflict
 		}
@@ -1138,8 +1158,9 @@ func (s *Store) updateUserTx(tx *sql.Tx, org, id string, audit *AuditEvent, edit
 			return nil, err
 		}
 	}
-	if oldEmail != u.Email && !sameAccountRecipient(oldEmail, u.Email) {
-		// A new address is unproven, and a link mailed to the old one must not act on it.
+	if moved || u.EmailUnsettled && !current.EmailUnsettled {
+		// A new address is unproven, and a link mailed to the old one must not act on it. One
+		// that the account may have left proves nothing any more either.
 		if _, err := tx.Exec(`UPDATE users SET email_verified_at = NULL, email_verified_source='' WHERE org_id = ? AND id = ?`, org, u.ID); err != nil {
 			return nil, err
 		}
@@ -1758,14 +1779,15 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
             WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
           AND NOT EXISTS (SELECT 1 FROM account_sync_events older
             WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
+            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<account_sync_events.rowid)
           AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
             AND (p.status='disabled' OR p.provisioning_hold
              OR p.system_type NOT IN ` + deliverableTypes + `))
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 		  AND (lease_until IS NULL OR lease_until <= ?)`
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
- SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`)`, now, now, now); err != nil || !ready {
+ SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`) OR EXISTS(
+ SELECT 1 FROM sync_delivery_attempts a WHERE a.recover_after<=? AND `+appliesByVersionSQL("a.system_id")+`)`, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1774,6 +1796,9 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	}
 	defer tx.Rollback()
 	if err := s.releaseFencesForRemovalsTx(tx, now); err != nil {
+		return nil, err
+	}
+	if err := releaseFencesByVersionTx(tx, now); err != nil {
 		return nil, err
 	}
 
@@ -1794,6 +1819,11 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil, err
 	}
 	for i := range events {
+		// The receiver may have applied an event that already has a version, and refuses that
+		// version with other content. A change of roles queues its own update behind it.
+		if events[i].DeliveryRevision != 0 {
+			continue
+		}
 		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
 			return nil, err
 		}
