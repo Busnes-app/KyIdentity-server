@@ -198,7 +198,7 @@ User names that start with `adm_` belong to the platform's staff. A customer's n
 | User name, sign-in address (any domain), mailbox address, alias, send-as address on a hosted domain | `adm` followed by `_`, `-`, `.` or a space, and what looks like them |
 | Organisation, display, sender and guest name | `adm_` and what looks like it; "ADM-Bau", "ADM GmbH" and "Adm. Smith" are allowed |
 
-"admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`); older staff accounts keep working, and the Users page marks them.
+"admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`); older staff accounts keep working, and the Users page marks them. After a rename the apps get the new name in an ordinary account update; sessions, passwords and second factors stay. Nobody else can take the earlier `adm_` name for 180 days (`409 user_exists`).
 
 ### Suite writers
 

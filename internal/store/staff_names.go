@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/text/cases"
@@ -127,6 +128,50 @@ func checkStaffGroupTx(tx *sql.Tx, org, groupID, userID string) error {
 		return err
 	}
 	return checkStaffNamesTx(tx, org, userID)
+}
+
+// staffNameKept is how long nobody else can take a staff name an account was renamed from:
+// people still know it as that person's.
+const staffNameKept = 180 * 24 * time.Hour
+
+// staffNameEntry is a staff name's value in retired_mailbox_addresses (retiredHash).
+func staffNameEntry(username string) string { return " staff-name:" + strings.ToLower(username) }
+
+// moveStaffNameTx runs after a staff account got the name next in place of old ("" when it is
+// new). It is ErrUserConflict, as for a taken name, while next is another account's earlier
+// staff name; the account itself can take its own back.
+func (s *Store) moveStaffNameTx(tx *sql.Tx, org, userID, old, next string, now time.Time) error {
+	if strings.EqualFold(old, next) || !IsStaffName(old) && !IsStaffName(next) {
+		return nil
+	}
+	if staff, err := isStaffOrgTx(tx, org); err != nil || !staff {
+		return err
+	}
+	if IsStaffName(old) {
+		hash, err := s.retiredHash(tx, staffNameEntry(old), true)
+		if err != nil {
+			return err
+		}
+		if err := s.retireHashTx(tx, hash, userID, now); err != nil {
+			return err
+		}
+	}
+	if !IsStaffName(next) {
+		return nil
+	}
+	hash, err := s.retiredHash(tx, staffNameEntry(next), false)
+	if err != nil {
+		return err
+	}
+	var kept bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM retired_mailbox_addresses WHERE hash=? AND retired_at>? AND (user_id IS NULL OR user_id<>?))`,
+		hash, now.Add(-staffNameKept).Unix(), userID).Scan(&kept); err != nil {
+		return err
+	}
+	if kept {
+		return ErrUserConflict
+	}
+	return nil
 }
 
 // StaffNamesToChange lists the staff org's accounts that have administrator rights and a name

@@ -3,7 +3,13 @@ package store
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,6 +319,191 @@ func TestStaffRightsWithAnOlderName(t *testing.T) {
 		err := f.o.CreateUserWithSyncEvents(&User{ID: uuid.NewString(), Username: name, Email: name + "@outside.example", DisplayName: "Dave", Role: "admin", Status: "disabled", Pending: true}, nil)
 		if !errors.Is(err, want) || want == nil && err != nil {
 			t.Errorf("create %s: %v", name, err)
+		}
+	}
+}
+
+// A staff name somebody was renamed from stays theirs for a while: nobody else gets it, by
+// any capitals, and the answer is the one for a taken name.
+func TestStaffNameStaysWithItsLastHolder(t *testing.T) {
+	t.Parallel()
+	f, boss, carol := staffRightsFixture(t, "staff")
+	rename := func(id, name string) error {
+		_, err := f.o.EditUser(id, nil, func(n *User) (bool, error) { n.Username = name; return false, nil })
+		return err
+	}
+	create := func(name string) error {
+		return f.o.CreateUserWithSyncEvents(&User{ID: uuid.NewString(), Username: name, Email: uuid.NewString() + "@outside.example", DisplayName: "New", Role: "user", Status: "disabled", Pending: true}, nil)
+	}
+	ok := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrUserConflict) {
+			t.Fatalf("%s: %v, want ErrUserConflict", what, err)
+		}
+	}
+	entries := func(want int) {
+		t.Helper()
+		if n := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`); n != want {
+			t.Fatalf("%d entries, want %d", n, want)
+		}
+	}
+	ok("an ordinary name", rename(carol.ID, "caroline"))
+	ok("the name it left", create("carol"))
+	ok("first staff name", rename(carol.ID, "adm_carol"))
+	ok("other capitals", rename(carol.ID, "ADM_Carol"))
+	entries(0)
+	ok("second staff name", rename(carol.ID, "adm_caroline"))
+	entries(1)
+	refused("created with the earlier name", create("Adm_carol"))
+	refused("renamed to the earlier name", rename(boss.ID, "adm_CAROL"))
+	source, err := f.o.CreateSCIMConnector("upstream", nil)
+	ok("connector", err)
+	refused("an inbound account", f.s.CreateUpstreamUser(&User{Username: "adm_carol", Email: "up@outside.example", ExternalID: "1", SourceConnectorID: source.ID, SourceActive: true}, nil))
+	entries(1)
+	ok("the holder takes it back", rename(carol.ID, "adm_carol"))
+	refused("the other one is kept now", create("adm_caroline"))
+	ok("an ordinary name again", rename(carol.ID, "carola"))
+	refused("kept without a staff name too", create("adm_carol"))
+	if n := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses WHERE length(hash)<>64 OR user_id<>'`+carol.ID+`'`); n != 0 {
+		t.Fatalf("%d entries hold something else", n)
+	}
+	// The account's deletion doesn't free the name.
+	ok("delete", f.o.DeleteUserWithSyncEvents(carol.ID, nil))
+	refused("after the deletion", create("adm_carol"))
+	age := func(d time.Duration) {
+		t.Helper()
+		if _, err := f.s.db.Exec(`UPDATE retired_mailbox_addresses SET retired_at=?`, time.Now().Add(-d).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(staffNameKept - time.Hour)
+	refused("an hour before the end", create("adm_carol"))
+	age(staffNameKept + time.Hour)
+	ok("after the end", create("adm_carol"))
+	// A customer has no staff names, so nothing is kept for one.
+	before := rowCount(t, f.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`)
+	c, _, dora := staffRightsFixture(t, customerKind)
+	if _, err := c.s.db.Exec(`UPDATE users SET username='adm_old' WHERE id=?`, dora.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.o.EditUser(dora.ID, nil, func(n *User) (bool, error) { n.Username = "dora"; return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if n := rowCount(t, c.s, `SELECT COUNT(*) FROM retired_mailbox_addresses`); n != 0 {
+		t.Fatalf("a customer's rename left %d entries", n)
+	}
+	entries(before)
+}
+
+// A rename reaches the apps as an ordinary account update and ends nothing, also for the
+// last administrator.
+func TestStaffRenameEndsNothing(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	org, boss := nameTestOrg(t, s, "staff", "old_boss")
+	o := s.Org(org)
+	if err := s.CreatePairedSystem(&PairedSystem{ID: "target", Name: "target", SystemType: "scim", CallbackURL: "https://example.com/scim", Status: "active"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var app string
+	if err := s.db.QueryRow(`SELECT id FROM app_registry WHERE system_id='target'`).Scan(&app); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE orgs SET all_apps=TRUE WHERE id=?`, o.org); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SetAppAssignment(app, "users", boss.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(deliverAll(t, s)); n != 1 {
+		t.Fatalf("%d events for the new account", n)
+	}
+	if err := s.CreateSession(&Session{ID: "session", UserID: boss.ID, SessionTokenHash: "hash", ExpiresAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM account_sync_events`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.EditUser(boss.ID, nil, func(n *User) (bool, error) { n.Username = "adm_boss"; return false, nil }); err != nil {
+		t.Fatalf("the last administrator's rename: %v", err)
+	}
+	events, err := scanStrings(s.db.Query(`SELECT event_type||' '||payload_json FROM account_sync_events`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || !strings.HasPrefix(events[0], "user.updated ") || !strings.Contains(events[0], `"userName":"adm_boss"`) || !strings.Contains(events[0], `"active":true`) {
+		t.Errorf("events: %q", events)
+	}
+	for _, table := range []string{"sessions", "logout_deliveries"} {
+		want := map[string]int{"sessions": 1}[table]
+		if n := rowCount(t, s, `SELECT COUNT(*) FROM `+table); n != want {
+			t.Errorf("%s: %d rows, want %d", table, n, want)
+		}
+	}
+}
+
+// Every function that writes a user name is known here, and calls moveStaffNameTx unless a
+// reason is given. A new one fails until it does too.
+func TestEveryPathThatNamesAnAccountIsKnown(t *testing.T) {
+	t.Parallel()
+	known := map[string]string{
+		"createUserWithSyncEvents": "",
+		"updateUserTx":             "",
+		"CreateUpstreamUser":       "",
+		"FinishHR":                 "",
+		"CreateUser":               "test fixtures only",
+		"addPendingMember":         "customers only",
+		"ApplyInstallerSetup":      "single-tenant only",
+	}
+	names := regexp.MustCompile(`(?is)INSERT\s+INTO\s+users\b|\bUPDATE\s+users\s+SET\b.*\busername\s*=\s*\?`)
+	files, err := filepath.Glob("../../*/*/*.go")
+	if err != nil || len(files) < 100 {
+		t.Fatalf("%d files, %v", len(files), err)
+	}
+	found := map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue // insertUserSQL: its users are found by its name
+			}
+			calls, writes := false, false
+			ast.Inspect(fn, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.Ident:
+					calls = calls || n.Name == "moveStaffNameTx"
+					writes = writes || n.Name == "insertUserSQL"
+				case *ast.BasicLit:
+					writes = writes || n.Kind == token.STRING && names.MatchString(n.Value)
+				}
+				return true
+			})
+			if !writes {
+				continue
+			}
+			found[fn.Name.Name] = true
+			if reason, ok := known[fn.Name.Name]; !ok || reason == "" && !calls {
+				t.Errorf("%s (%s) names an account without moveStaffNameTx", fn.Name.Name, name)
+			}
+		}
+	}
+	for fn := range known {
+		if !found[fn] {
+			t.Errorf("%s no longer names an account: remove it from the list", fn)
 		}
 	}
 }

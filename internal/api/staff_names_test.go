@@ -132,8 +132,10 @@ func TestRenamedAdministratorKeepsEveryFactor(t *testing.T) {
 	if res := staffCall(t, srv, "PUT", "/api/admin/users/"+u.ID, cookie, staffOrg.String(), `{"username":"adm_script"}`); res.Code != http.StatusOK {
 		t.Fatalf("rename: %d %s", res.Code, res.Body)
 	}
-	if res := anonPost(t, srv, "/api/auth/login", map[string]string{"username": "script", "password": password}); res.Code != http.StatusUnauthorized {
-		t.Errorf("the old name: %d %s", res.Code, res.Body)
+	old := anonPost(t, srv, "/api/auth/login", map[string]string{"username": "script", "password": password})
+	unknown := anonPost(t, srv, "/api/auth/login", map[string]string{"username": "nobody", "password": password})
+	if old.Code != http.StatusUnauthorized || old.Code != unknown.Code || old.Body.String() != unknown.Body.String() {
+		t.Errorf("the old name: %d %s, an unknown one: %d %s", old.Code, old.Body, unknown.Code, unknown.Body)
 	}
 	second := func(path string, body map[string]string) {
 		t.Helper()
@@ -144,6 +146,39 @@ func TestRenamedAdministratorKeepsEveryFactor(t *testing.T) {
 	second("/api/auth/mfa/totp/verify", map[string]string{"mfaToken": passwordLogin(t, srv, "adm_script", password), "code": code})
 	second("/api/auth/mfa/webauthn/verify", assertionFields(t, srv, passwordLogin(t, srv, "adm_script", password), key, true))
 	second("/api/auth/mfa/recovery/verify", map[string]string{"mfaToken": passwordLogin(t, srv, "adm_script", password), "code": codes[0]})
+}
+
+// An administrator renames their own account, also as the only one, and stays signed in.
+// The name they left is taken for everybody else.
+func TestAdministratorRenamesThemself(t *testing.T) {
+	t.Parallel()
+	srv, db, staffOrg, admin, cookie, cleanup := multiMailboxServer(t)
+	defer cleanup()
+	call := func(method, path, body string) (int, string) {
+		t.Helper()
+		res := staffCall(t, srv, method, path, cookie, staffOrg.String(), body)
+		return res.Code, res.Body.String()
+	}
+	self := "/api/admin/users/" + admin.ID
+	for _, name := range []string{"adm_first", "adm_second"} {
+		if code, body := call("PUT", self, `{"username":"`+name+`"}`); code != http.StatusOK {
+			t.Fatalf("rename to %s: %d %s", name, code, body)
+		}
+	}
+	if got, err := db.Org(staffOrg).GetUserByID(admin.ID); err != nil || got.Username != "adm_second" {
+		t.Fatalf("after the rename: %+v %v", got, err)
+	}
+	if code, body := call("PUT", self, `{"username":"second"}`); code != http.StatusBadRequest || !strings.Contains(body, `"staff_name_required"`) {
+		t.Errorf("renamed away: %d %s", code, body)
+	}
+	create := func(name string) (int, string) {
+		return call("POST", "/api/admin/users", `{"username":"`+name+`","email":"`+uuid.NewString()+`@x.test","displayName":"New","role":"user"}`)
+	}
+	kept, keptBody := create("adm_first")
+	taken, takenBody := create("adm_second")
+	if kept != http.StatusConflict || kept != taken || keptBody != takenBody {
+		t.Errorf("the earlier name: %d %s, a taken one: %d %s", kept, keptBody, taken, takenBody)
+	}
 }
 
 // Single-tenant installs keep their user names and their backup routes; a hosted server
