@@ -360,3 +360,26 @@ func TestDisconnectKeepsAccountsShut(t *testing.T) {
 		}
 	}
 }
+
+// The target's own ID for somebody proves it holds them, even if no update was ever confirmed.
+func TestDisablingRecordsWhomATargetHolds(t *testing.T) {
+	t.Parallel()
+	f := newBulkFixture(t, 2)
+	mapped, ghost := f.people["plain 0"], f.people["plain 1"]
+	mustExec(t, f.s, `DELETE FROM account_sync_events`)
+	mustExec(t, f.s, `DELETE FROM scim_user_links WHERE local_id IN (?,?)`, mapped, ghost)
+	mustExec(t, f.s, `UPDATE sync_resource_state SET provisioned=FALSE WHERE resource_id IN (?,?)`, mapped, ghost)
+	mustExec(t, f.s, `INSERT INTO scim_user_links(org_id,system_id,local_id,remote_id,kind) VALUES(?,'sys-app',?,'theirs','user')`, f.org.ID, mapped)
+	tx, err := f.s.db.Begin()
+	f.ok(err)
+	theirs, list := inListSQL(`id`, []string{mapped, ghost})
+	users, err := scanUsers(tx.Query(`SELECT `+userColumns+` FROM users WHERE `+theirs, list))
+	f.ok(err)
+	f.ok(offboardUsersTx(tx, users, false, time.Now().UTC()))
+	f.ok(tx.Commit())
+	for id, want := range map[string]int{mapped: 1, ghost: 0} {
+		if n := count(t, f.s, `SELECT COUNT(*) FROM sync_resource_state WHERE system_id='sys-app' AND resource_id=? AND provisioned AND NOT active`, id); n != want {
+			t.Errorf("%s: %d held, want %d", f.plain(id), n, want)
+		}
+	}
+}
