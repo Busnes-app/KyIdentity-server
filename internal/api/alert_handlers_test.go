@@ -241,6 +241,9 @@ func TestAlertsWithoutRecipientsAreNoticed(t *testing.T) {
 				}
 			}
 			want("new install", 0, tc.told)
+			if got, err := db.StaffAlertsUnmailed(org); err != nil || got != (tc.kind == "staff") {
+				t.Errorf("staff alerts unmailed: %v %v", got, err)
+			}
 			if role != "admin" {
 				return
 			}

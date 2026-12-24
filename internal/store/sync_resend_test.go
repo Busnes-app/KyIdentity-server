@@ -82,7 +82,8 @@ func userStatus(t *testing.T, s *Store, u *User, status string) {
 }
 
 // Exactly these connectors are sent an unanswered update again. Any other one holds it, a type
-// nobody has listed included.
+// nobody has listed included. A new one belongs here only once its receiver has passed the tests in
+// docs/PROVISIONING.md, Sent again without an answer.
 func TestOnlyReceiversThatApplyByVersionAreSentAgain(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -132,6 +133,10 @@ func TestUnansweredUpdateIsSentAgain(t *testing.T) {
 	rename(t, s, u, "New Name")
 	first := unanswered(t, s)
 	claimNone(t, s) // its write may still be under way
+	var id, state string
+	if err := s.db.QueryRow(recoveryOpenSQL, time.Now().UTC(), "target", "target").Scan(&id, &state); err != nil || id != u.ID || state != "unknown" {
+		t.Fatalf("the recovery page shows %q as %q %v, want unknown", id, state, err)
+	}
 	for attempt := 1; ; attempt++ {
 		if b, err := s.SyncBacklog("target"); err != nil || b.Failed != 0 || b.Pending != 1 {
 			t.Fatalf("attempt %d: backlog %+v %v", attempt, b, err)

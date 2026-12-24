@@ -453,7 +453,8 @@ const (
 // still arrives, it changes nothing. Every other connector holds such an update for an
 // operator, and so does a new type until it is listed here. A suite_webhook is known by the
 // app it is linked to. hosted: only with TenancySetting "multi"; the app's self-hosted
-// receiver does not compare versions. Before adding one, test its real receiver.
+// receiver does not compare versions. Before adding one, its receiver has to pass the tests in
+// docs/PROVISIONING.md, Sent again without an answer.
 var versionedReceivers = []struct {
 	systemType, client string
 	hosted             bool
