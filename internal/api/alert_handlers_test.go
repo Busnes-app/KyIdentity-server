@@ -174,7 +174,7 @@ func TestAlertSettings(t *testing.T) {
 		t.Fatalf("saved settings: %s %v", res.Body.String(), err)
 	}
 	rows := auditRows(t, db, "admin.alerts_configured")
-	if len(rows) != 1 || !strings.Contains(rows[0].DetailsJSON, auditor.Username) || !strings.Contains(rows[0].DetailsJSON, `"loginFailureThreshold":5`) {
+	if len(rows) != 1 || !strings.Contains(rows[0].DetailsJSON, `"`+auditor.ID+`"`) || strings.Contains(rows[0].DetailsJSON, auditor.Username) || !strings.Contains(rows[0].DetailsJSON, `"loginFailureThreshold":5`) {
 		t.Fatalf("settings audit: %+v", rows)
 	}
 	// The threshold is live: five failures for one name open an alert.
