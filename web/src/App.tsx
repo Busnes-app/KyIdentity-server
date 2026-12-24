@@ -211,7 +211,7 @@ export const App: React.FC = () => {
             {activeTab === 'admin-suite' && <AdminSuiteSettings />}
             {activeTab === 'admin-scim' && <AdminSCIM />}
             {activeTab === 'admin-requests' && <AdminAccessRequests />}
-            {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} />}
+            {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} onSaved={checkSession} />}
           </React.Fragment>
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />

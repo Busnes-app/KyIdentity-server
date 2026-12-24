@@ -44,7 +44,7 @@ whose answer was lost is resent rather than blocked. A removal queued behind ano
 write that is blocked waits with it, even past its recovery time: that write may still
 land and restore access, so it needs the operator recovery below. The alert stays open
 meanwhile. A removal goes ahead of an undelivered MFA reset for that connector, and the
-reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back.
+reset follows it with the inactive profile, so a re-grant never reactivates the account with its old factors. If that reset was sent before, it follows as a new event. The same holds for a reset that was being sent when the removal was queued, however it is sent again. MFA resets also retry past five attempts and hold later profile changes in order. An uncertain reset still needs operator recovery, except where the receiver applies by version; it is never treated as an idempotent removal. A reset that the receiver refuses for good (such as 400) stays listed as failing and holds nothing back. **Retry** and **Resync directory** then send it as a new event with a new version and the person's data of that moment, since later updates have passed it; a refused deletion or erasure goes out as a new event too. One that only waits for its next try keeps its event ID and version, unless a higher version was given out for the person meanwhile. Once the person is deleted, a reset carries only their ID, and an update whose attempt has ended is stored without the profile.
 
 #### Sent again without an answer
 
@@ -53,7 +53,9 @@ the person, also after a removal or an erasure. An unanswered update changes not
 arrives twice or late, so KyIdentity sends it again by itself: same event ID, version and content,
 after the attempt's 60 seconds and with the usual pauses and attempt budget. If something newer for
 the person waits by then, that goes out in its place; an MFA reset follows a waiting removal as a
-new event. These connectors are treated so:
+new event. A role that has expired can still go out with such a repeat until the next expiry pass,
+at most a minute, like every expiry. A disabled connector, or one held after a restore, keeps its
+attempts until it is delivered to again. These connectors are treated so:
 
 - type `kypost` or `kynotes`
 - type `suite_webhook`, linked to the app `kydrive`, `kypost`, `kymessage`, `kymessages` or
@@ -151,6 +153,10 @@ targets don't get it.
 - The update normally arrives before the logout with the same `ky_reason`, which waits for it up
   to 10 seconds ([Back-channel logout](INTEGRATIONS.md)).
 - `user.deleted` and `user.erased` carry no `ky_reason`: they always end access.
+- After `user.deleted` or `user.erased` the username is free: it can come back under a new
+  `id`, for example when the same person is invited again. Match accounts by `id`, never by
+  username, and release the username at such a removal. Keep it on every other
+  `active: false`: that account still holds it.
 - A suspended organisation, or one whose deletion is scheduled, sends no update per person.
   Read its status from `GET /api/suite/orgs`.
 - An update without `ky_reason`, or with a value the app doesn't know, means what it always did.

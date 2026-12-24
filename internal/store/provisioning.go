@@ -261,9 +261,13 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 	if err := insertResourceEventTx(tx, d.systemID, d.resourceID, eventType, d.payload, revision, now); err != nil {
 		return err
 	}
+	resetPayload := d.payload
+	if d.deleted {
+		resetPayload = scimInactivePayload(d.resourceID)
+	}
 	for _, r := range resets {
 		if _, err := tx.Exec(`INSERT INTO account_sync_events (`+syncEventColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			r.ID, r.UserID, r.SystemID, r.EventType, string(d.payload), r.Attempts, r.Status, r.LastError, r.NextAttempt, r.CreatedAt, now, "", revision, 0, org); err != nil {
+			r.ID, r.UserID, r.SystemID, r.EventType, string(resetPayload), r.Attempts, r.Status, r.LastError, r.NextAttempt, r.CreatedAt, now, "", revision, 0, org); err != nil {
 			return err
 		}
 	}
@@ -641,6 +645,11 @@ func (s *Store) ProvisioningRepairsForTest() int64 {
 // statelessEventSQL matches the events that the desired state does not replace.
 const statelessEventSQL = `event_type IN ('user.deleted','user.erased','user.mfa_reset')`
 
+// stateless is statelessEventSQL for one event.
+func (ev AccountSyncEvent) stateless() bool {
+	return ev.EventType == "user.deleted" || ev.EventType == "user.erased" || ev.EventType == "user.mfa_reset"
+}
+
 // sameWaitingSQL: another event of the same kind for the same account waits to be sent.
 const sameWaitingSQL = `EXISTS(SELECT 1 FROM account_sync_events w WHERE w.org_id=account_sync_events.org_id AND w.system_id=account_sync_events.system_id
  AND w.user_id=account_sync_events.user_id AND w.event_type=account_sync_events.event_type AND w.id<>account_sync_events.id AND w.status='pending')`
@@ -673,6 +682,76 @@ func undeliveredStatelessTx(tx *sql.Tx, systemID string) (map[string]bool, error
 	return fenced, rows.Err()
 }
 
+// renewEventTx makes a deletion, erasure or MFA reset that is sent again a new event: a new ID and,
+// from its next claim, a new version. With its old version, a receiver that has applied something
+// newer since takes it for old and drops it, and the event counts as delivered all the same. A
+// reset says what is true of the person today, as nothing newer may follow it. The event is its
+// own repeat. It returns the new ID.
+func renewEventTx(tx *sql.Tx, id string) (string, error) {
+	if err := dropRepeatTx(tx, id); err != nil {
+		return "", err
+	}
+	var systemID, userID, eventType, payload string
+	if err := tx.QueryRow(`SELECT system_id,user_id,event_type,payload_json FROM account_sync_events WHERE id=?`, id).Scan(&systemID, &userID, &eventType, &payload); err != nil {
+		return "", err
+	}
+	var err error
+	if eventType == "user.mfa_reset" {
+		if payload, err = resetPayloadTx(tx, systemID, userID); err != nil {
+			return "", err
+		}
+	}
+	renewed := uuid.NewString()
+	_, err = tx.Exec(`UPDATE account_sync_events SET id=?,payload_json=?,delivery_revision=0 WHERE id=?`, renewed, payload, id)
+	return renewed, err
+}
+
+// resetPayloadTx is what an MFA reset says about the person now: of a deleted person, only the ID.
+func resetPayloadTx(tx *sql.Tx, systemID, userID string) (string, error) {
+	u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, userID))
+	if err != nil {
+		return "", err
+	}
+	if u == nil {
+		return string(scimInactivePayload(userID)), nil
+	}
+	var desired bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=? AND e.user_id=?)`, systemID, userID).Scan(&desired); err != nil {
+		return "", err
+	}
+	payload, err := scimUserPayloadTx(tx, u, desired, systemID)
+	return string(payload), err
+}
+
+// renewOvertakenTx renews a claimed deletion, erasure or MFA reset if a higher version than its
+// own was given out for the person since: an update that passed it once it was refused, or the
+// number that ExportRecoveryPart reserves. A create or update needs none of this: whatever has a
+// higher version says at least as much.
+func renewOvertakenTx(tx *sql.Tx, ev *AccountSyncEvent) error {
+	if ev.DeliveryRevision == 0 || !ev.stateless() {
+		return nil
+	}
+	var overtaken bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_resource_state WHERE system_id=? AND resource_id=? AND delivery_revision>?)`,
+		ev.SystemID, ev.UserID, ev.DeliveryRevision).Scan(&overtaken); err != nil || !overtaken {
+		return err
+	}
+	id, err := renewEventTx(tx, ev.ID)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	renewed, err := scanSyncEvents(rows)
+	if err != nil || len(renewed) != 1 {
+		return errors.Join(err, errors.New("a renewed sync event is gone"))
+	}
+	*ev = renewed[0]
+	return nil
+}
+
 // renewStatelessEventsTx sends the connector's undelivered deletions, erasures and MFA resets
 // again as new events. A refusal stays on record until the new one is delivered. An event
 // whose attempt is under way keeps its ID and claim, as its outcome may come yet: a repeat
@@ -699,9 +778,12 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
 		if held || repeats[id] {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE account_sync_events SET id=lower(hex(randomblob(16))),status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',
+		if _, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',
  last_error=CASE WHEN refused_at IS NULL THEN '' ELSE last_error END,last_http_status=CASE WHEN refused_at IS NULL THEN NULL ELSE last_http_status END,
- last_error_body=CASE WHEN refused_at IS NULL THEN '' ELSE last_error_body END,updated_at=CASE WHEN refused_at IS NULL THEN ? ELSE updated_at END,delivery_revision=0 WHERE id=?`, now, id); err != nil {
+ last_error_body=CASE WHEN refused_at IS NULL THEN '' ELSE last_error_body END,updated_at=CASE WHEN refused_at IS NULL THEN ? ELSE updated_at END WHERE id=?`, now, id); err != nil {
+			return err
+		}
+		if _, err := renewEventTx(tx, id); err != nil {
 			return err
 		}
 	}
