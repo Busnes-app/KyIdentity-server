@@ -779,7 +779,7 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 		// because presenting the spent token again would be reuse and end the family.
 		return nil, userID, serverFault(err)
 	}
-	resp, err := e.tokenResponseWith(&family.Claims, family.User, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
+	resp, err := e.tokenResponseWith(family, family.User, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
 	if err != nil {
 		return nil, userID, err
 	}
@@ -793,8 +793,9 @@ func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope stri
 	return e.tokenResponseWith(nil, user, clientID, sessionID, scope, evidence, nonce, accessJTI, exp, now, keyring)
 }
 
-// tokenResponseWith is tokenResponse with the app's claims as already read; nil reads them now.
-func (e *Engine) tokenResponseWith(app *store.AppClaims, user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
+// tokenResponseWith is tokenResponse with the app's claims and the sid as the refresh rotation
+// read them; nil reads them now.
+func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
 	access := map[string]any{
 		"iss":       e.issuerURL,
 		"sub":       user.ID,
@@ -824,15 +825,16 @@ func (e *Engine) tokenResponseWith(app *store.AppClaims, user *store.User, clien
 
 	var idToken string
 	if hasScope(scope, "openid") {
-		sid, err := e.store.EnsureClientSession(clientID, sessionID, user.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to bind session to client: %w", err)
-		}
+		var sid string
 		var claims map[string]any
-		if app == nil {
+		if rotated == nil {
+			if sid, err = e.store.EnsureClientSession(clientID, sessionID, user.ID); err != nil {
+				return nil, fmt.Errorf("failed to bind session to client: %w", err)
+			}
 			claims, err = e.identityClaims(user, clientID, scope)
 		} else {
-			claims, err = e.identityClaimsFor(user, *app, scope)
+			sid = rotated.SID
+			claims, err = e.identityClaimsFor(user, rotated.Claims, scope)
 		}
 		if err != nil {
 			return nil, err

@@ -555,3 +555,41 @@ func TestRefreshStaysDeadAfterLimitsRelax(t *testing.T) {
 		t.Fatal("relaxing the limits revived a refresh family")
 	}
 }
+
+// A role that goes between the rotation and the signing leaves an ID token whose login a queued
+// logout names, so the app can end what it stores under it.
+func TestRefreshedIDTokenNamesALoginThatEndsWithTheRole(t *testing.T) {
+	f := newRefreshFixture(t)
+	f.exec(`UPDATE oauth_clients SET backchannel_logout_uri='https://app.example/bc' WHERE id=?`, f.client.ID)
+	role, err := f.db.CreateAppRole(f.appID, "editor", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(on bool) {
+		t.Helper()
+		if err := f.db.DefaultOrg().SetAppRoleAssignment(f.appID, role.ID, "users", f.user.ID, on, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true)
+	first := f.login("openid profile")
+	now := time.Now().UTC()
+	access := &store.IssuedToken{JTI: uuid.NewString(), ExpiresAt: now.Add(AccessTokenTTL)}
+	family, err := f.db.RotateRefreshToken(crypto.HashSHA256(first.RefreshToken), f.client.ID, "next", access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set(false)
+	resp, err := f.e.tokenResponseWith(family, family.User, f.client.ID, family.SessionID, "openid profile", family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := f.e.keyManager.VerifyJWT(resp.IDToken, "http://localhost:5867", "id_token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queued int
+	if err := f.raw.QueryRow(`SELECT COUNT(*) FROM logout_deliveries WHERE sid=? AND status='queued'`, claims["sid"]).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("%d logouts name sid %v: %v", queued, claims["sid"], err)
+	}
+}

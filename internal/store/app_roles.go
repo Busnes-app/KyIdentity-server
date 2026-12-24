@@ -294,10 +294,12 @@ func appRoleShapeChangeTx(tx *sql.Tx, app AppRecord, boundary int, now time.Time
 	return resendRolesTx(tx, app, users, now)
 }
 
-// roleHoldersTx lists every user who holds the role directly or through a group.
+// roleHoldersTx lists every user who holds the role directly or through a group, also through a
+// membership that has expired and is not cleaned up yet: what they were given under it is still
+// there, and the clean-up finds it only through the role.
 func roleHoldersTx(tx *sql.Tx, roleID string) ([]string, error) {
 	return scanStrings(tx.Query(`SELECT user_id FROM app_role_user_assignments WHERE role_id=?
- UNION SELECT m.user_id FROM app_role_group_assignments a JOIN live_group_memberships m ON m.group_id=a.group_id WHERE a.role_id=?`, roleID, roleID))
+ UNION SELECT m.user_id FROM app_role_group_assignments a JOIN group_memberships m ON m.group_id=a.group_id WHERE a.role_id=?`, roleID, roleID))
 }
 
 func (s *Store) DeleteAppRole(appID, roleID string, audit *AuditEvent) error {
@@ -372,8 +374,8 @@ func (o *OrgStore) SetAppRoleAssignment(appID, roleID, kind, principal string, a
 			return err
 		}
 		affected := []string{principal}
-		if kind == "groups" {
-			if affected, err = scanStrings(tx.Query(`SELECT user_id FROM live_group_memberships WHERE group_id=?`, principal)); err != nil {
+		if kind == "groups" { // expired members too: see roleHoldersTx
+			if affected, err = scanStrings(tx.Query(`SELECT user_id FROM group_memberships WHERE org_id=? AND group_id=?`, o.org, principal)); err != nil {
 				return err
 			}
 		}

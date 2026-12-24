@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SystemRowActions } from './AdminSystems';
+import { resyncQuestion, SystemRowActions } from './AdminSystems';
 import { RefusedRemovalsTable } from './RefusedRemovals';
 import { FailingDeliveriesTable } from './SyncDeliveries';
 import { UrlCell } from './UrlCell';
@@ -23,6 +23,16 @@ describe('suite sync row actions', () => {
   it('give every type the same menu shape, SCIM adding its connection items, Disconnect last', () => {
     expect(actions(row(system))).toEqual(['Connection settings', 'Deliveries', 'Provisioning', 'Test connection', 'Resync directory', 'Disconnect']);
     expect(actions(row({ ...system, systemType: 'suite_webhook' }))).toEqual(['Deliveries', 'Provisioning', 'Resync directory', 'Disconnect']);
+  });
+  it('say before a resync that a suite app deletes people again', () => {
+    const webhook: PairedSystem = { ...system, systemType: 'suite_webhook' };
+    const deletes = 'People deleted here are deleted in the app again, with their files in KyDrive and their personal calendars.';
+    expect(resyncQuestion(webhook)).toBe(`Resync 'KyDrive'? The app gets every account again. ${deletes}`);
+    expect(row(webhook)).toContain(`title="${deletes}"`);
+    for (const systemType of ['scim', 'active_directory'] as const) {
+      expect(resyncQuestion({ ...system, systemType })).toBeNull();
+      expect(row({ ...system, systemType })).not.toContain('deleted in the app');
+    }
   });
   it('offer Review connection for a legacy type and hold its resync', () => {
     const html = row({ ...system, systemType: 'custom' });

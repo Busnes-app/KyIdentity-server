@@ -543,6 +543,13 @@ func (e *Engine) dispatchSystem(ctx context.Context, events []store.AccountSyncE
 					ans.ErrorCode = store.NormalizeKnownErrorCode(remoteErr.ScimType)
 				}
 			}
+			if ans.HTTPStatus == http.StatusConflict && attempts < store.SyncAttemptBudget && !ev.Removal() && store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
+				if may, err := e.store.NameMayBeFreed(ev); err != nil {
+					return err
+				} else if may {
+					ans.ErrorCode = "retry_later"
+				}
+			}
 			refused := store.PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body)
 			if ev.Removal() && refused {
 				// The fleet's log alerting matches this event; IDs only, no remote text.

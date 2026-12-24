@@ -249,7 +249,7 @@ export const AdminUsers: React.FC<{ access?: Access; onManageGroups: (user: User
   };
 
   const handleResetMFA = async (u: User) => {
-    if (!confirm(`Are you sure you want to reset MFA for '${u.username}'? This will revoke active sessions and require re-enrollment.`)) return;
+    if (!confirm(`Are you sure you want to reset MFA for '${u.username}'? This will revoke active sessions and require re-enrollment. Phone apps keep their data: if a phone was lost, use Revoke sessions as well.`)) return;
 
     // The server fails closed rather than reporting an unearned success, so a failure
     // message means nothing was changed.

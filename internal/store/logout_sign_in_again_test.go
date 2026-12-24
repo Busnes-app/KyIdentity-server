@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // holderChange makes the user the account holder of the fixture's organisation.
@@ -39,6 +41,30 @@ func (f *reasonFixture) setRole(s *Store, role string) error {
 	return err
 }
 
+// resetPassword uses a reset link that an administrator hands out, or one the person has mailed.
+func (f *reasonFixture) resetPassword(mailed bool) error {
+	raw, err := f.o.IssueAccountToken(f.member.ID, "reset", "manual", time.Hour, nil)
+	if mailed {
+		raw, _, err = f.o.IssueAccountTokenToEmail(f.member.ID, "reset", time.Hour, nil)
+	}
+	if err == nil {
+		_, err = f.s.RedeemAccountToken(raw, "reset", 1, 0, []byte("record"), nil)
+	}
+	return err
+}
+
+// changePassword is by the person, in a browser that is signed in to no app and stays.
+func (f *reasonFixture) changePassword() error {
+	now := time.Now().UTC()
+	tenancyExec(f.t, f.s, `UPDATE users SET password_hash='x' WHERE id='`+f.member.ID+`'`)
+	return f.o.ChangePassword(f.member.ID, seedSession(f.t, f.s, f.member.ID, now.Add(time.Hour), now), 1, 0, []byte("record"), nil)
+}
+
+// enrollTOTP sets up an authenticator app in the browser session keep.
+func (f *reasonFixture) enrollTOTP(keep string, audit *AuditEvent) error {
+	return f.o.EnrollTOTP(&MFAMethod{ID: uuid.NewString(), UserID: f.member.ID, MethodType: "totp", EncryptedSecret: uuid.NewString()}, keep, audit)
+}
+
 // offForEveryone ends every login at "app" for the installation's sake, and turns it on again.
 func (f *reasonFixture) offForEveryone() {
 	f.t.Helper()
@@ -64,6 +90,14 @@ var rightsChanges = []struct {
 		f.ok(err)
 		f.ok(f.o.SetAppRoleAssignment(id, role.ID, "users", f.member.ID, true, nil))
 	}, false},
+	{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, true},
+	{"password reset by link", func(f *reasonFixture) { f.ok(f.resetPassword(false)) }, true},
+	{"password changed", func(f *reasonFixture) { f.ok(f.changePassword()) }, true},
+	{"authenticator app replaced", func(f *reasonFixture) {
+		other := uuid.NewString()
+		f.ok(f.enrollTOTP(other, nil))
+		f.ok(f.enrollTOTP(other, nil))
+	}, true},
 	{"tighter session limits", func(f *reasonFixture) {
 		_, err := f.s.db.Exec(`UPDATE sessions SET created_at=? WHERE id=?`, time.Now().UTC().Add(-2*time.Hour), f.session)
 		f.ok(err)
@@ -171,64 +205,69 @@ func TestHolderChangeAsksBothToSignInAgain(t *testing.T) {
 func TestSignOutWinsOverChangedRights(t *testing.T) {
 	t.Parallel()
 	type step func(f *reasonFixture, s *Store) error
-	demote := func(f *reasonFixture, s *Store) error { return f.setRole(s, "user") }
-	for name, signOut := range map[string]step{
-		"revoked": func(f *reasonFixture, s *Store) error { return s.DefaultOrg().RevokeUserAccess(f.member.ID, nil) },
-		"disabled": func(f *reasonFixture, s *Store) error {
-			_, err := s.DefaultOrg().EditUser(f.member.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil })
-			return err
-		},
-	} {
-		run := func(what string, fn func(t *testing.T, f *reasonFixture, a, b *Store)) {
-			t.Run(name+", "+what, func(t *testing.T) {
-				t.Parallel()
-				f := newRightsFixture(t)
-				b, err := NewTest(f.s.path)
-				f.ok(err)
-				t.Cleanup(func() { _ = b.Close() })
-				fn(t, f, f.s, b)
-				// The last word an app hears is the one without a reason.
-				if told := f.deliver(); told["app"] != "" || told["other"] != "" {
-					t.Fatalf("told %q", told)
-				}
-				f.want("app", "delivered:")
-				f.want("other", "delivered:")
-			})
-		}
-		for order, steps := range map[string][]step{"rights first": {demote, signOut}, "sign-out first": {signOut, demote}} {
-			run(order, func(t *testing.T, f *reasonFixture, a, b *Store) {
-				f.ok(steps[0](f, a))
-				f.ok(steps[1](f, b))
+	changes := map[string]step{
+		"demoted":       func(f *reasonFixture, s *Store) error { return f.setRole(s, "user") },
+		"factors reset": func(f *reasonFixture, s *Store) error { return s.DefaultOrg().ResetUserMFA(f.member.ID, nil) },
+	}
+	for changed, demote := range changes {
+		for name, signOut := range map[string]step{
+			"revoked": func(f *reasonFixture, s *Store) error { return s.DefaultOrg().RevokeUserAccess(f.member.ID, nil) },
+			"disabled": func(f *reasonFixture, s *Store) error {
+				_, err := s.DefaultOrg().EditUser(f.member.ID, nil, func(u *User) (bool, error) { u.Status = "disabled"; return true, nil })
+				return err
+			},
+		} {
+			run := func(what string, fn func(t *testing.T, f *reasonFixture, a, b *Store)) {
+				t.Run(changed+", "+name+", "+what, func(t *testing.T) {
+					t.Parallel()
+					f := newRightsFixture(t)
+					b, err := NewTest(f.s.path)
+					f.ok(err)
+					t.Cleanup(func() { _ = b.Close() })
+					fn(t, f, f.s, b)
+					// The last word an app hears is the one without a reason.
+					if told := f.deliver(); told["app"] != "" || told["other"] != "" {
+						t.Fatalf("told %q", told)
+					}
+					f.want("app", "delivered:")
+					f.want("other", "delivered:")
+				})
+			}
+			for order, steps := range map[string][]step{"rights first": {demote, signOut}, "sign-out first": {signOut, demote}} {
+				run(order, func(t *testing.T, f *reasonFixture, a, b *Store) {
+					f.ok(steps[0](f, a))
+					f.ok(steps[1](f, b))
+					f.want("app", "queued:")
+					f.want("other", "queued:")
+				})
+				run(order+", told in between", func(t *testing.T, f *reasonFixture, a, b *Store) {
+					f.ok(steps[0](f, a))
+					f.deliver()
+					f.ok(steps[1](f, b))
+					state := "queued:"
+					if order == "sign-out first" {
+						state = "delivered:" // it said all there is
+					}
+					f.want("app", state)
+					f.want("other", state)
+				})
+				run(order+", second while the first is told", func(t *testing.T, f *reasonFixture, a, b *Store) {
+					f.ok(steps[0](f, a))
+					d, err := b.Platform().ClaimLogoutDelivery(time.Minute)
+					if err != nil || d == nil {
+						t.Fatalf("claim: %+v %v", d, err)
+					}
+					f.ok(steps[1](f, a))
+					f.ok(b.Platform().FinishLogoutDelivery(d, errors.New("503")))
+					tenancyExec(t, f.s, `UPDATE logout_deliveries SET next_attempt_at='2020-01-01 00:00:00+00:00' WHERE last_error<>''`)
+				})
+			}
+			run("at the same time", func(t *testing.T, f *reasonFixture, a, b *Store) {
+				together(t, []*Store{a, b}, func(i int, s *Store) error { return []step{demote, signOut}[i](f, s) })
 				f.want("app", "queued:")
 				f.want("other", "queued:")
 			})
-			run(order+", told in between", func(t *testing.T, f *reasonFixture, a, b *Store) {
-				f.ok(steps[0](f, a))
-				f.deliver()
-				f.ok(steps[1](f, b))
-				state := "queued:"
-				if order == "sign-out first" {
-					state = "delivered:" // it said all there is
-				}
-				f.want("app", state)
-				f.want("other", state)
-			})
-			run(order+", second while the first is told", func(t *testing.T, f *reasonFixture, a, b *Store) {
-				f.ok(steps[0](f, a))
-				d, err := b.Platform().ClaimLogoutDelivery(time.Minute)
-				if err != nil || d == nil {
-					t.Fatalf("claim: %+v %v", d, err)
-				}
-				f.ok(steps[1](f, a))
-				f.ok(b.Platform().FinishLogoutDelivery(d, errors.New("503")))
-				tenancyExec(t, f.s, `UPDATE logout_deliveries SET next_attempt_at='2020-01-01 00:00:00+00:00' WHERE last_error<>''`)
-			})
 		}
-		run("at the same time", func(t *testing.T, f *reasonFixture, a, b *Store) {
-			together(t, []*Store{a, b}, func(i int, s *Store) error { return []step{demote, signOut}[i](f, s) })
-			f.want("app", "queued:")
-			f.want("other", "queued:")
-		})
 	}
 }
 
@@ -275,13 +314,58 @@ func TestLogoutsGoOutByHowMuchTheyEnd(t *testing.T) {
 	}
 }
 
-// The full list of what asks to sign in again. A browser somebody removed and a reset of the
-// second factor are not on it.
+// A first authenticator app ends nothing. A replacement ends every other login, also one whose
+// browser session is gone, sends no marker, and keeps the browser it was made in. If a part of
+// it can't be saved, nothing is.
+func TestReplacingAnAuthenticatorAppKeepsItsOwnBrowser(t *testing.T) {
+	t.Parallel()
+	f := newRightsFixture(t)
+	now := time.Now().UTC()
+	keep := seedSession(t, f.s, f.member.ID, now.Add(time.Hour), now)
+	kept, err := f.s.EnsureClientSession("app", keep, f.member.ID)
+	f.ok(err)
+	gone := f.signIn(f.member.ID)
+	purgeBrowserSessions(t, f.s, gone)
+	secret := func() (out string) {
+		f.ok(f.s.db.QueryRow(`SELECT encrypted_secret FROM mfa_methods WHERE user_id=? AND method_type='totp'`, f.member.ID).Scan(&out))
+		return out
+	}
+	sessions := func() (n int) { return count(t, f.s, `SELECT COUNT(*) FROM sessions WHERE user_id=?`, f.member.ID) }
+
+	f.ok(f.enrollTOTP(keep, nil))
+	f.want("app")
+	f.want("other")
+	if sessions() != 2 {
+		t.Fatalf("%d sessions after a first authenticator app, want 2", sessions())
+	}
+	first := secret()
+
+	taken := &AuditEvent{ID: uuid.NewString(), Action: "mfa.totp_enabled", Outcome: "success"}
+	f.ok(f.s.RecordAuditEvent(taken))
+	again := *taken
+	if f.enrollTOTP(keep, &again) == nil || secret() != first || sessions() != 2 {
+		t.Fatal("a part of a refused replacement was saved")
+	}
+	f.want("app")
+
+	f.ok(f.enrollTOTP(keep, nil))
+	f.want("app", "queued:"+LogoutSignInAgain, "queued:"+LogoutSignInAgain)
+	f.want("other", "queued:"+LogoutSignInAgain, "queued:"+LogoutSignInAgain)
+	if n := countDeliveries(t, f.s, `sid=?`, kept); n != 0 || sessions() != 1 || secret() == first {
+		t.Fatalf("own login told %d times, %d sessions", n, sessions())
+	}
+	if got := markers(t, f.s, f.member.ID); len(got) != 0 {
+		t.Fatalf("markers %v", got)
+	}
+}
+
+// The full list of what asks to sign in again. A browser somebody removed is not on it.
 func TestOnlyTheseEventsAskToSignInAgain(t *testing.T) {
 	t.Parallel()
 	want := map[logoutEvent]string{
+		logoutPasswordChange: LogoutSignInAgain, logoutPasswordReset: LogoutSignInAgain,
 		logoutRightsChanged: LogoutSignInAgain, logoutAppRole: LogoutSignInAgain,
-		logoutSessionLimits: LogoutSignInAgain, logoutLinkLimit: LogoutSignInAgain,
+		logoutMFAReset: LogoutSignInAgain, logoutTOTPReplaced: LogoutSignInAgain, logoutSessionLimits: LogoutSignInAgain, logoutLinkLimit: LogoutSignInAgain,
 		logoutOrgNotActive: LogoutOrgNotActive, logoutAppAccessLost: LogoutOrgNotActive,
 	}
 	for e := logoutEvent(0); e <= logoutLinkLimit+1; e++ {
@@ -308,13 +392,21 @@ func TestRightsChangedTwiceTellTheAppOnce(t *testing.T) {
 // The app may have kept a login longer than the browser session lasted.
 func TestChangedRightsReachAKeptLoginWithoutItsBrowser(t *testing.T) {
 	t.Parallel()
-	f := newRightsFixture(t)
-	f.offForEveryone()
-	f.deliverUpdates()
-	f.deliver()
-	purgeBrowserSessions(t, f.s, f.session)
-	f.ok(f.setRole(f.s, "user"))
-	f.want("app", "queued:"+LogoutSignInAgain)
+	for _, tc := range rightsChanges {
+		if tc.name == "tighter session limits" { // they end browser sessions, and this one is gone
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRightsFixture(t)
+			f.offForEveryone()
+			f.deliverUpdates()
+			f.deliver()
+			purgeBrowserSessions(t, f.s, f.session)
+			tc.end(f)
+			f.want("app", "queued:"+LogoutSignInAgain)
+		})
+	}
 }
 
 // A changed role in an app asks its holders to sign in again. Nobody else is signed out, not

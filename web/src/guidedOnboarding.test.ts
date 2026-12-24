@@ -65,6 +65,14 @@ describe('guided setup status', () => {
 });
 
 describe('guided steps', () => {
+  it('reads which factor a returning holder has to confirm', async () => {
+    const answer = (factor: string) => Response.json({ state: 'confirm_factor', csrfToken: 'c', factor, address: 'ada@mail.example.test' });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(answer('passkey')).mockResolvedValueOnce(answer('kyauth')).mockResolvedValueOnce(answer('other')));
+    expect(await checkGuidedSetup()).toEqual({ confirm: 'passkey' });
+    expect(await checkGuidedSetup()).toEqual({ confirm: 'kyauth' });
+    expect(await checkGuidedSetup()).toBe('unavailable');
+  });
+
   it('binds Voice fallback to the same recovery number and exposes the privacy cost', async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ completed: false, call: true }))
       .mockResolvedValueOnce(Response.json({ completed: false, call: false })).mockResolvedValueOnce(Response.json({ completed: false }));

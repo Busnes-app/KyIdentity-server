@@ -146,23 +146,39 @@ func ValidateTOTP(secretBase32, code string) bool {
 
 // SaveUserTOTP encrypts and saves a user's TOTP secret.
 func (e *Engine) SaveUserTOTP(userID, secretBase32 string, audit *store.AuditEvent) error {
+	method, err := e.totpMethod(userID, secretBase32)
+	if err != nil {
+		return err
+	}
+	return e.store.SetMFAMethod(method, audit)
+}
+
+// EnrollUserTOTP saves the authenticator app the owner of keepSessionID set up. Replacing one
+// ends the owner's other sessions (OrgStore.EnrollTOTP).
+func (e *Engine) EnrollUserTOTP(org store.OrgID, userID, secretBase32, keepSessionID string, audit *store.AuditEvent) error {
+	method, err := e.totpMethod(userID, secretBase32)
+	if err != nil {
+		return err
+	}
+	return e.store.Org(org).EnrollTOTP(method, keepSessionID, audit)
+}
+
+func (e *Engine) totpMethod(userID, secretBase32 string) (*store.MFAMethod, error) {
 	if _, err := totp.Code(secretBase32, time.Unix(0, 0)); err != nil {
-		return fmt.Errorf("invalid TOTP secret: %w", err)
+		return nil, fmt.Errorf("invalid TOTP secret: %w", err)
 	}
 	encrypted, err := crypto.Seal(e.encryptionKey, store.SealTOTP, userID, []byte(secretBase32))
 	if err != nil {
-		return fmt.Errorf("failed to encrypt TOTP secret: %w", err)
+		return nil, fmt.Errorf("failed to encrypt TOTP secret: %w", err)
 	}
 
-	method := &store.MFAMethod{
+	return &store.MFAMethod{
 		ID:              uuid.New().String(),
 		UserID:          userID,
 		MethodType:      "totp",
 		EncryptedSecret: encrypted,
 		IsPrimary:       true,
-	}
-
-	return e.store.SetMFAMethod(method, audit)
+	}, nil
 }
 
 // VerifyUserTOTP verifies a TOTP code for an enrolled user.

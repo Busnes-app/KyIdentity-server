@@ -242,8 +242,72 @@ type queuedState struct {
 	Revision int    `json:"revision"`
 }
 
-// queueStateBatchTx is queueDesiredStatesTx for people, or groups, of one connector.
+// accountsGoneTx says which of the inactive users a signed webhook must hear are gone, and
+// whether as an erasure, as it did the first time; waits are those of them whose event waits to
+// be sent already. Accounts are looked up by ID alone, never by access or state: disabled, out
+// of scope and not yet activated people are not gone. Generic SCIM and Active Directory only
+// ever disable, so they keep getting the inactive update.
+func accountsGoneTx(tx *sql.Tx, systemID string, users []string) (gone map[string]bool, waits map[string]bool, err error) {
+	rows, err := tx.Query(`SELECT r.value,EXISTS(SELECT 1 FROM erased_subjects WHERE subject=r.value),
+ EXISTS(SELECT 1 FROM account_sync_events e WHERE e.system_id=? AND e.user_id=r.value AND e.status='pending' AND e.event_type IN ('user.deleted','user.erased')
+  AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=e.id))
+ FROM json_each(?) r WHERE NOT EXISTS(SELECT 1 FROM users WHERE id=r.value) AND EXISTS(SELECT 1 FROM paired_systems WHERE id=? AND system_type NOT IN ('scim','active_directory'))`,
+		systemID, idList(users), systemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	gone, waits = map[string]bool{}, map[string]bool{}
+	for rows.Next() {
+		var id string
+		var erased, waiting bool
+		if err := rows.Scan(&id, &erased, &waiting); err != nil {
+			return nil, nil, err
+		}
+		gone[id], waits[id] = erased, waiting
+	}
+	return gone, waits, rows.Err()
+}
+
+// announceGoneTx turns the inactive states of people who are gone into deletions, and leaves
+// out those whose deletion waits already.
+func announceGoneTx(tx *sql.Tx, system string, states []desiredState) ([]desiredState, error) {
+	var inactive []string
+	for _, d := range states {
+		if !d.active && !d.deleted {
+			inactive = append(inactive, d.resourceID)
+		}
+	}
+	if inactive == nil {
+		return states, nil
+	}
+	gone, waits, err := accountsGoneTx(tx, system, inactive)
+	if err != nil || len(gone) == 0 {
+		return states, err
+	}
+	out := make([]desiredState, 0, len(states))
+	for _, d := range states {
+		if erased, ok := gone[d.resourceID]; ok && !d.active && !d.deleted {
+			if waits[d.resourceID] {
+				continue
+			}
+			d.deleted, d.erased = true, erased
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// queueStateBatchTx is queueDesiredStatesTx for people, or groups, of one connector. To a signed
+// webhook, somebody without an account any more is deleted, not only inactive, whoever asks: an
+// app gives a username back only at a deletion.
 func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, now time.Time) error {
+	if kind == "user" {
+		var err error
+		if states, err = announceGoneTx(tx, system, states); err != nil || len(states) == 0 {
+			return err
+		}
+	}
 	ids, removed, inactive := make([]string, len(states)), []string(nil), []string(nil)
 	for i, d := range states {
 		ids[i] = d.resourceID
@@ -916,6 +980,14 @@ func resetPayloadTx(tx *sql.Tx, systemID, userID string) (string, error) {
 	return string(payload), err
 }
 
+// overtakenTx says whether a deletion, erasure or MFA reset has a lower version than the last one
+// numbered for its person, by a later update or by recovery evidence.
+func overtakenTx(tx *sql.Tx, eventID string) (overtaken bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events JOIN sync_resource_state st ON st.system_id=account_sync_events.system_id AND st.resource_id=account_sync_events.user_id
+ WHERE account_sync_events.id=? AND st.delivery_revision>account_sync_events.delivery_revision AND `+statelessEventSQL+`)`, eventID).Scan(&overtaken)
+	return overtaken, err
+}
+
 // renewOvertakenTx renews a claimed deletion, erasure or MFA reset if a higher version than its
 // own was given out for the person since: an update that passed it once it was refused, or the
 // number that ExportRecoveryPart reserves. A create or update needs none of this: whatever has a
@@ -924,9 +996,7 @@ func renewOvertakenTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	if ev.DeliveryRevision == 0 || !ev.stateless() {
 		return nil
 	}
-	var overtaken bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sync_resource_state WHERE system_id=? AND resource_id=? AND delivery_revision>?)`,
-		ev.SystemID, ev.UserID, ev.DeliveryRevision).Scan(&overtaken); err != nil || !overtaken {
+	if overtaken, err := overtakenTx(tx, ev.ID); err != nil || !overtaken {
 		return err
 	}
 	id, err := renewEventTx(tx, ev.ID)
@@ -988,6 +1058,9 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
  SELECT org_id,?,user_id,system_id,event_type,payload_json,0,'pending',created_at,updated_at,revision FROM account_sync_events WHERE id=? AND NOT `+sameWaitingSQL, repeatID(id), id); err != nil {
 			return err
 		}
+		if err := forgetProfileTx(tx, repeatID(id), false); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1023,17 +1096,11 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 	if err := renewStatelessEventsTx(tx, systemID, now); err != nil {
 		return err
 	}
-	users, err := scanStrings(tx.Query(`SELECT id FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID))
-	if err != nil {
-		return err
-	}
-	if err := queueUserStatesTx(tx, systemID, users, true, now); err != nil {
-		return err
-	}
 	// Replay every removal too, or a target restored from an older backup readmits the
 	// account: every out-of-scope account the connector was ever meant to hold, through a
-	// state row or a remote mapping, delivered or not. The replay is an inactive update,
-	// never a deletion, so a repeat supersedes it.
+	// state row or a remote mapping, delivered or not. The replay is an inactive update, or
+	// a deletion for somebody whose account is gone (accountsGoneTx). Removals go before
+	// everybody else: a name they free may already belong to somebody new.
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision)
  SELECT l.org_id,l.system_id,l.local_id,'user',FALSE,TRUE,0 FROM scim_user_links l WHERE l.system_id=? AND l.kind='user' AND l.remote_id<>''
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=l.system_id AND e.user_id=l.local_id)`, systemID); err != nil {
@@ -1048,6 +1115,13 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 		return err
 	}
 	if err := queueUserStatesTx(tx, systemID, removed, false, now); err != nil {
+		return err
+	}
+	users, err := scanStrings(tx.Query(`SELECT id FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID))
+	if err != nil {
+		return err
+	}
+	if err := queueUserStatesTx(tx, systemID, users, true, now); err != nil {
 		return err
 	}
 	groups, err := desiredGroupsTx(tx, systemID, "")

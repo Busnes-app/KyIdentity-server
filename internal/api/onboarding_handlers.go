@@ -218,53 +218,60 @@ func (h *OnboardingHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	h.background.Add(1)
 	goDB(r.Context(), func() {
 		defer h.background.Done()
-		h.forgot(id, ip, ua)
+		h.forgot(id, "", ip, ua)
 	})
 }
 
-func (h *OnboardingHandler) forgot(id, ip, ua string) {
+// forgot mails a reset link to the account id names and reports whether it went out. A
+// contact, when given, must be the account's own email.
+func (h *OnboardingHandler) forgot(id, contact, ip, ua string) bool {
 	u, err := h.store.GetUserByUsername(id)
 	if err == nil && u == nil && strings.Contains(id, "@") {
 		u, err = h.store.GetUserByEmail(id)
 	}
 	if err != nil {
 		log.Printf("password reset lookup: %v", err)
-		return
+		return false
 	}
 	if u == nil || u.Status != "active" || u.Pending {
-		return
+		return false
+	}
+	if own, ok := canonicalRecoveryEmail(u.Email); contact != "" && (!ok || own != contact) {
+		return false
 	}
 	if !h.middleware.allowRateLimit("reset:"+u.ID, 3, 1.0/3600) {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "rate_limited"})
-		return
+		return false
 	}
 	// Only a proven address may receive a reset: an unverified one may belong to whoever
 	// typed it in, or to an upstream that renamed the account.
 	if u.EmailVerifiedAt == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "email_unverified"})
-		return
+		return false
 	}
 	// An address on a domain a customer org has bound is mail Krotri hosts or hosted: whoever
 	// holds that binding can read it, so it never receives a reset.
 	if hosted, err := h.store.EmailOnCustomDomain(u.Email); err != nil || hosted {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "denied", map[string]any{"reason": "custom_domain"})
-		return
+		return false
 	}
 	settings, err := h.mailSource()
 	if err != nil || settings == nil {
 		h.audit.Observe("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "failure", map[string]any{"reason": "mail_not_configured"})
-		return
+		return false
 	}
 	pending := h.audit.Prepare("auth.password_reset_requested", u.ID, u.Username, u.ID, "user", ip, ua, "success", map[string]any{"delivery": "email"})
 	raw, recipient, err := h.store.Org(u.Org()).IssueVerifiedResetTokenToEmail(u.ID, u.Email, ResetTTL, pending.Row)
 	if err != nil {
 		log.Printf("password reset for %s: %v", u.ID, err)
-		return
+		return false
 	}
 	pending.Committed()
 	if err := settings.Send(recipient, h.subject("reset"), h.body(u, "reset", raw)); err != nil {
 		h.audit.Observe("auth.password_reset_delivery", u.ID, "", u.ID, "user", ip, "", "failure", map[string]any{"reason": mail.SafeError(err)})
+		return false
 	}
+	return true
 }
 
 // ResendActivation is the self-service activation resend (tenancy design, "Self-service

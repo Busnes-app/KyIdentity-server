@@ -1774,21 +1774,18 @@ func (s *Store) GetPendingSyncEvents(limit int) ([]AccountSyncEvent, error) {
 func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyncEvent, error) {
 	now := time.Now().UTC()
 	// Removals and MFA resets can remain pending beyond the normal attempt budget.
-	const due = `
+	due := `
 		WHERE status = 'pending'
-          AND NOT EXISTS (SELECT 1 FROM sync_delivery_attempts a
-            WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
-          AND NOT EXISTS (SELECT 1 FROM account_sync_events older
-            WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<account_sync_events.rowid)
+          AND ` + firstOfItsPersonSQL("account_sync_events") + `
           AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
             AND (p.status='disabled' OR p.provisioning_hold
              OR p.system_type NOT IN ` + deliverableTypes + `))
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-		  AND (lease_until IS NULL OR lease_until <= ?)`
-	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
+		  AND (lease_until IS NULL OR lease_until <= ?)
+		  AND NOT ` + s.behindRemovalSQL()
+	if ready, err := s.pollHasWork(`SELECT EXISTS(`+s.waitingRemovalsSQL()+`SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
  SELECT 1 FROM account_sync_events WHERE id IN (`+expiredAttemptsSQL+`) AND `+s.removalSQL()+`) OR EXISTS(
- SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now); err != nil || !ready {
+ SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1813,8 +1810,8 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil
 	}
 
-	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
-		ORDER BY created_at ASC LIMIT ?`, now, now, limit)
+	rows, err := tx.Query(s.waitingRemovalsSQL()+`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
+		ORDER BY created_at, rowid LIMIT ?`, now, now, now, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2499,6 +2496,45 @@ func (s *Store) ClearNativeDevicePushToken(stale NativeDevice) error {
 }
 
 func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
+	tx, err := s.beginUserWrite(m.UserID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := setMFAMethodTx(tx, m); err != nil {
+		return err
+	}
+	if err := recordAuditTx(tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// EnrollTOTP stores the authenticator app a signed-in owner set up. A first one ends nothing.
+// Replacing one ends every other sign-in in the same transaction, since whoever held the old
+// app may have opened them; the owner's apps are told that signing in again is enough.
+func (o *OrgStore) EnrollTOTP(m *MFAMethod, keepSessionID string, audit *AuditEvent) error {
+	o.s.prepareAuditForWrite(audit)
+	tx, err := o.s.beginNarrowWrite(o.org, "user:"+m.UserID)
+	if err != nil {
+		return err
+	}
+	return commitAuditedWrite(tx, "", audit, func(tx *sql.Tx) error {
+		if err := requireOrgUserTx(tx, o.org, m.UserID); err != nil {
+			return err
+		}
+		var replaced bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mfa_methods WHERE user_id=? AND method_type='totp')`, m.UserID).Scan(&replaced); err != nil {
+			return err
+		}
+		if err := setMFAMethodTx(tx, m); err != nil || !replaced {
+			return err
+		}
+		return endOtherSessionsTx(tx, o.s.postgres, time.Now().UTC(), logoutTOTPReplaced, m.UserID, keepSessionID)
+	})
+}
+
+func setMFAMethodTx(tx *sql.Tx, m *MFAMethod) error {
 	query := `
 	INSERT INTO mfa_methods (id, user_id, method_type, encrypted_secret, is_primary, created_at)
 	VALUES (?, ?, ?, ?, ?, ?)
@@ -2507,18 +2543,8 @@ func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
 		is_primary = excluded.is_primary
 	`
 	m.CreatedAt = time.Now().UTC()
-	tx, err := s.beginUserWrite(m.UserID)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(query, m.ID, m.UserID, m.MethodType, m.EncryptedSecret, m.IsPrimary, m.CreatedAt); err != nil {
-		return err
-	}
-	if err := recordAuditTx(tx, audit); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := tx.Exec(query, m.ID, m.UserID, m.MethodType, m.EncryptedSecret, m.IsPrimary, m.CreatedAt)
+	return err
 }
 
 // ConsumeTOTPCounter records that a TOTP time-step has been used. It reports false if the

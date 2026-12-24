@@ -66,9 +66,14 @@ An app decides from the logout it is sent whether a phone keeps its copy of the 
 - **Taking away administrator rights alone no longer does that.** It signs the person out
   everywhere, as before, but asks them to sign in again (`ky_reason: "sign_in_again"`), and phones
   keep their data. The same goes for changed delegated permissions, a changed role in an app, a
-  new account holder and tighter session limits. If the phones have to be erased too, use "Revoke
-  sessions" as well. The order does not matter, and it also works after the apps were told.
-- An app that doesn't know `sign_in_again` erases in both cases.
+  new account holder and tighter session limits.
+- **"Reset MFA" doesn't do it either.** The person signs in again and sets up a second factor, and
+  phones keep their data. After a lost phone you need both.
+- **Nor does a new password,** whether the person changes it, uses a reset link or recovers the
+  account. Every other sign-in, linked device and agent token ends, and phones ask to sign in again.
+- If the phones have to be erased too, use "Revoke sessions" as well. The order does not matter,
+  and it also works after the apps were told.
+- An app that doesn't know `sign_in_again` erases in all these cases.
 
 ## An offboarding that did not reach a connector
 
@@ -138,6 +143,17 @@ Access was removed here but the far end still has the account.
 Removing the user here is not enough on its own: the far end is only converged by a
 delivery or a reconciliation.
 
+### Before you resync a suite app
+
+**Resync directory** tells a suite app again of everyone who was removed here. People deleted here
+are deleted in the app again. On a self-hosted install that takes their files in KyDrive and their
+personal calendars, so after restoring an app's backup, copy out what you still need of a deleted
+person before you resync. People who are only disabled, unassigned or not yet activated keep
+everything. Generic SCIM and Active Directory targets only disable, as before.
+
+A new person can't get the username of somebody deleted earlier? Older versions
+of the apps kept it. Update the app, then run **Resync directory** once on its connector.
+
 ## Reconciling after a restore
 
 `kyidentity restore` unpacks a capsule and marks the directory as restored. The next start
@@ -153,6 +169,13 @@ receiver, and keeps any logout it already owed. A login that an app may have kep
 organisation wasn't active (`org_not_active`) ends too, as `sign_in_again`. Expect those
 deliveries to go out shortly after the start; a client that is down raises the usual
 failed-delivery alert.
+
+After restoring KyIdentity itself, somebody deleted since the capsule was made is active here again,
+but a deletion is final in the apps: they never open that account again. Before you resume the
+connectors, delete these people again. Somebody who should have access after all needs a new account;
+deleting the old one first frees the username.
+
+A notice that waited for a settled email address when the capsule was made can go out a second time.
 
 **These logouts erase phones.** They carry `ky_reason: "sign_in_again"`, which tells an app to
 end the session as expired. An app that doesn't know that value yet ends it as revoked, and its

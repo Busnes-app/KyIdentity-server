@@ -35,6 +35,9 @@ type NativeFallbackState =
 
 const NATIVE_FALLBACK_TTL_SEC = 55;
 
+// A step-up grant lives five minutes on the server; an older one than this is taken again.
+const DELIVERY_GRANT_MS = 4 * 60_000;
+
 // Hosted builds create each app's first key silently and never rotate it (see docs/KEYRING.md).
 const hosted = profile !== 'ky';
 
@@ -162,20 +165,32 @@ export function KeyringHandoff({ user }: { user: User }) {
   const interactionDeadlineMsRef = useRef<number | null>(null);
   // This browser's device capability, once a device wrapper unlocked or was created here.
   const capabilityRef = useRef<string | undefined>(undefined);
+  const deliveryGrantRef = useRef<{ token: string; until: number } | undefined>(undefined);
   const stepUp = useStepUp();
+  // Hosted apps set up encryption only from a sign-in that proved the keyring. A browser
+  // with a device proves it by its capability; any other takes a step-up for this one
+  // completion. An export-only session cannot step up, and its trusted browser needs none.
+  const proveDelivery = async () => {
+    if (!hosted || exportOnly || capabilityRef.current) return;
+    if (deliveryGrantRef.current && deliveryGrantRef.current.until > Date.now()) return;
+    const token = await stepUp.requestGrant(`Unlock ${user.username}'s suite keyring in this browser once`, `POST ${ringPaths.handoffComplete(interaction)}`);
+    deliveryGrantRef.current = { token, until: Date.now() + DELIVERY_GRANT_MS };
+  };
   // A root opened from another browser's approval goes the way every other unlock does.
-  // Trusting this browser needs a step-up; it is taken before the claim, so cancelling it
-  // never spends the approval. A one-time unlock needs none.
+  // Trusting this browser needs a step-up, and so does a one-time unlock on hosted; it is
+  // taken before the claim, so cancelling it never spends the approval.
   const trustGrant = () => stepUp.requestGrant(`Trust this browser for ${user.username}'s suite keyring`, `POST ${ringPaths.wrappers}`);
-  const transfer = useTransferRequest<string>((root, grant) => run(async () => {
+  const transfer = useTransferRequest<string | undefined>((root, grant) => run(async () => {
     if (!details) {
       root.fill(0);
       return;
     }
     await handleUnlockedRoot(details, root, grant);
-  }), trustBrowser && !exportOnly ? async () => {
+  }), !exportOnly && (trustBrowser || hosted) ? async () => {
     try {
-      return await trustGrant();
+      if (trustBrowser) return await trustGrant();
+      await proveDelivery();
+      return undefined;
     } catch (err) {
       if (isCancelled(err)) throw new Error(TRANSFER_NOT_CONFIRMED);
       throw err;
@@ -191,6 +206,7 @@ export function KeyringHandoff({ user }: { user: User }) {
     setupRecoveryRef.current = undefined;
     nativeSubkeyRef.current?.fill(0);
     nativeSubkeyRef.current = undefined;
+    deliveryGrantRef.current = undefined;
   };
 
   useEffect(() => () => { clearSecrets(); }, []);
@@ -238,6 +254,12 @@ export function KeyringHandoff({ user }: { user: User }) {
     keyVersion: number,
     subkey: Uint8Array<ArrayBuffer>,
   ) => {
+    try {
+      await proveDelivery();
+    } catch (err) {
+      subkey.fill(0);
+      throw err;
+    }
     if (current.native_callback) {
       const deadline = interactionDeadlineMsRef.current ?? (Date.now() + current.expires_in_ms);
       if (deadline <= Date.now()) {
@@ -288,7 +310,9 @@ export function KeyringHandoff({ user }: { user: User }) {
     nativeCallback?: boolean,
   ) => {
     setStage('redirecting');
-    const outcome = await finishHandoff(() => completeHandoff(interaction, withCapability ? capabilityRef.current : undefined), build);
+    const outcome = await finishHandoff(() => withCapability
+      ? completeHandoff(interaction, capabilityRef.current, deliveryGrantRef.current?.token)
+      : completeHandoff(interaction), build);
     clearSecrets();
     setNativePending(null);
     if (outcome.kind === 'redirect') {
@@ -310,6 +334,7 @@ export function KeyringHandoff({ user }: { user: User }) {
     const subkeyCopy = new Uint8Array(held);
     void run(async () => {
       try {
+        await proveDelivery();
         await finish(async done => {
           const sealed = await sealHandoffKey({
             context: pending.context,
@@ -509,6 +534,7 @@ export function KeyringHandoff({ user }: { user: User }) {
           await handleUnlockedRoot(details, root);
           return;
         } catch (err) {
+          if (isCancelled(err)) throw err; // do not go on to ask for the next passkey
           lastErr = err;
         }
       }
@@ -575,6 +601,7 @@ export function KeyringHandoff({ user }: { user: User }) {
         await forgetKeyringDevice(createdDevice.device.id).catch(() => {});
         throw err;
       }
+      capabilityRef.current = createdDevice.device.capability;
       setupRecoveryRef.current?.fill(0);
       setupRecoveryRef.current = undefined;
       setSetupCode(null);
@@ -590,9 +617,16 @@ export function KeyringHandoff({ user }: { user: User }) {
         app_key: null,
       };
       setupRootRef.current = undefined;
-      rootRef.current = root;
       setDetails(updatedDetails);
-      setStage('provision_app');
+      setStage('loading');
+      try {
+        // On hosted the step-up just now covers this app's first key too: no second confirmation.
+        await deliverOrProvision(updatedDetails, root, context);
+      } catch (err) {
+        rootRef.current = root;
+        setStage('provision_app');
+        throw err;
+      }
     });
   };
 
@@ -607,6 +641,7 @@ export function KeyringHandoff({ user }: { user: User }) {
         root,
       );
       try {
+        await proveDelivery(); // first: cancelling it must not leave a key behind
         const token = await stepUp.requestGrant(
           `Create an encryption key for ${details.app_name}`,
           `PUT ${ringPaths.app(details.client_id)}`,

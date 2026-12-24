@@ -168,10 +168,15 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	// Their server went on to send them, and newer updates after them.
 	old := map[string]bool{}
 	sent, err := s.ClaimDueSyncEvents(50, time.Minute)
-	if err != nil || len(sent) != 3 {
+	if err != nil || len(sent) != 2 {
 		t.Fatal(sent, err)
 	}
-	for _, ev := range sent {
+	mustExec(t, s, `UPDATE account_sync_events SET lease_until=NULL,next_attempt_at=? WHERE user_id=?`, time.Now().UTC().Add(time.Hour), removed.ID)
+	later, err := s.ClaimDueSyncEvents(50, time.Minute)
+	if err != nil || len(later) != 1 {
+		t.Fatal(later, err)
+	}
+	for _, ev := range append(sent, later...) {
 		if ev.DeliveryRevision == 0 {
 			t.Fatal("not numbered", ev)
 		}
@@ -195,7 +200,7 @@ func TestDeliveryVersionsRiseAfterARestore(t *testing.T) {
 	check := func(what string, want map[string]bool) map[string]AccountSyncEvent {
 		t.Helper()
 		got := map[string]AccountSyncEvent{}
-		for _, ev := range deliverAll(t, s) {
+		for _, ev := range append(deliverAll(t, s), deliverAll(t, s)...) { // removals go first
 			if old[ev.ID] || ev.DeliveryRevision <= received || !want[ev.UserID] {
 				t.Fatalf("%s: want a new event above %d, got %+v", what, received, ev)
 			}
@@ -362,7 +367,7 @@ func TestResyncRepairsLowDeliveryVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := map[string][]AccountSyncEvent{}
-	for range 2 {
+	for range 3 { // removals, what waits for them, and what waits behind a reset
 		for _, ev := range deliverAll(t, s) {
 			if old[ev.ID] || ev.DeliveryRevision <= applied {
 				t.Fatalf("want a new event above %d, got %+v", applied, ev)

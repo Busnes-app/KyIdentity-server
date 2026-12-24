@@ -722,6 +722,48 @@ func TestAnOvertakenEventIsItsOwnRepeat(t *testing.T) {
 	}
 }
 
+// A reset that is on its way while recovery evidence is signed has a number below it. The restored
+// app takes it for old and says so with a success, so the repeat still has to reach it, once.
+func TestResetOnItsWayDuringTheEvidenceIsSentAgain(t *testing.T) {
+	t.Parallel()
+	for _, evidence := range []bool{true, false} {
+		s, app, u := resendFixture(t, "kypost")
+		if err := s.DefaultOrg().ResetUserMFA(u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		first := claimOne(t, s)
+		if ok, err := s.BeginSyncDelivery(first, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		var number int64
+		want := 0
+		if evidence {
+			number, want = evidenceNumber(t, s, app, u), 1
+		}
+		if err := s.ResyncSystem("target", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FinishSyncDelivery(first, "delivered", "", 1, nil); err != nil {
+			t.Fatal(err)
+		}
+		resets := 0
+		for range 4 {
+			allDue(t, s)
+			for _, ev := range deliverAll(t, s) {
+				if int64(ev.DeliveryRevision) <= number {
+					t.Errorf("sent %s %d after evidence %d", ev.EventType, ev.DeliveryRevision, number)
+				}
+				if ev.EventType == "user.mfa_reset" {
+					resets++
+				}
+			}
+		}
+		if resets != want {
+			t.Errorf("evidence signed %v: %d resets followed, want %d", evidence, resets, want)
+		}
+	}
+}
+
 // Resumed by an operator, a reset stays the same event for an app that applies by version: it
 // refuses a known ID with another version. Any other app gets a new version, as before.
 func TestResumedResetKeepsItsVersionWhereItCounts(t *testing.T) {
