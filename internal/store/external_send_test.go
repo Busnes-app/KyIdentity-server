@@ -68,7 +68,8 @@ func TestExternalSendPayment(t *testing.T) {
 	check(paid, "ramp")
 	check(paid.Add(externalSendRamp-time.Nanosecond), "ramp")
 	check(paid.Add(externalSendRamp), "plan")
-	check(paid.Add(-time.Second), "none")
+	check(paid.Add(-billingClockSkew), "ramp") // billing's clock runs a little ahead
+	check(paid.Add(-billingClockSkew-time.Second), "none")
 	changes := feed("kypost", paid, before.Revision)
 	if len(changes) != 1 || changes[0].Revision <= before.Revision || changes[0].ExternalSend != "ramp" {
 		t.Fatalf("first payment not published incrementally: %+v", changes)
@@ -99,6 +100,20 @@ func TestExternalSendPayment(t *testing.T) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields["external_send"] != nil || fields["external_send_since"] != nil || fields["externalSendPerHour"] != nil || fields["externalRecipientsPerDay"] != nil {
 		t.Fatalf("payment fields on another app: %s", raw)
+	}
+}
+
+// Billing's clock may run a little ahead: a payment just completed counts at once.
+func TestFirstPaymentAllowsForAnotherClock(t *testing.T) {
+	now := time.Now()
+	for ahead, ok := range map[time.Duration]bool{0: true, billingClockSkew: true, billingClockSkew + time.Second: false} {
+		at := now.Add(ahead).Unix()
+		if err := validFirstPayment(&at, now); (err == nil) != ok {
+			t.Errorf("%s ahead: %v", ahead, err)
+		}
+		if state, _ := externalSendState(sql.NullInt64{Int64: at, Valid: true}, now); (state == "ramp") != ok {
+			t.Errorf("%s ahead: %s", ahead, state)
+		}
 	}
 }
 
