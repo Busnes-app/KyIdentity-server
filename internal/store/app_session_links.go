@@ -197,34 +197,31 @@ func endKeptLinksTx(tx *sql.Tx, now time.Time, event logoutEvent, where string, 
 // session is already gone end with the sessions it names. It is a struct, not a string, so a
 // call that leaves the choice out does not compile. TestEverySessionEndingPathIsKnown lists
 // the paths that end none, and those that remove sessions without revokeSessionsTx.
-type keptLinks struct{ userID string }
+type keptLinks struct{ users []string }
 
 // noKeptLinks is for an event about one named session, one workstation app or an expiry. One
 // app's logins end by enqueueLogoutTx, which covers its kept links itself.
 var noKeptLinks keptLinks
 
-// keptLinksOf is for an event about a user's logins at large. Where the event keeps a
+// keptLinksOf is for an event about some users' logins at large. Where the event keeps a
 // session, none of the kept links can be that one's: its row still exists.
-func keptLinksOf(userID string) keptLinks { return keptLinks{userID} }
+func keptLinksOf(users ...string) keptLinks { return keptLinks{users} }
 
-// endEverywhereTx queues userID's markers when event means "everywhere". They need no login
+// endEverywhereTx queues the users' markers when event means "everywhere". They need no login
 // and no kept link. A marker is no login's logout: it never carries the event's reason. Its
 // time is read here, under the write lock, not the caller's now: that may be from before a
 // wait for the lock, and what the subject created meanwhile must end too.
-func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string) error {
+func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, users []string) error {
 	if !event.everywhere() {
 		return nil
 	}
+	where, ids := inListSQL(`u.id`, users)
 	before := strconv.FormatInt(max(now.Unix(), time.Now().Unix()), 10)
 	for _, m := range markerClients {
-		id, err := generateSID()
-		if err != nil {
-			return err
-		}
 		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
- SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, ?, 'queued', 0, ?, ?, ?
- FROM users u JOIN oauth_clients c ON c.id=? WHERE u.id=? AND c.had_logout_receiver`,
-			m.prefix+before+"."+id, now, now, now, m.client, userID); err != nil {
+ SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, CAST(? AS TEXT)||lower(hex(randomblob(16)))||lower(hex(randomblob(16))), 'queued', 0, ?, ?, ?
+ FROM users u JOIN oauth_clients c ON c.id=? WHERE `+where+` AND c.had_logout_receiver`,
+			m.prefix+before+".", now, now, now, m.client, ids); err != nil {
 			return err
 		}
 	}

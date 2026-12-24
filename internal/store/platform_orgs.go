@@ -655,10 +655,10 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 	if err := revokeSessionGrantsTx(tx, `user_id=?`, now, userID); err != nil {
 		return err
 	}
-	if err := spendMFATokensTx(tx, now, userID); err != nil {
+	if err := spendMFATokensTx(tx, now, []string{userID}); err != nil {
 		return err
 	}
-	return denyApprovedDeviceCodesTx(tx, userID, "")
+	return denyApprovedDeviceCodesTx(tx, []string{userID}, "")
 }
 
 // endOrgAccessTx ends every grant of every user of the org, queuing their back-channel
@@ -669,12 +669,7 @@ func endOrgAccessTx(tx *sql.Tx, org string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	for _, uid := range ids {
-		if err := revokeUserAccessTx(tx, uid, logoutOrgNotActive, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	return revokeUsersAccessTx(tx, ids, logoutOrgNotActive, now)
 }
 
 // SuspendOrg suspends an active or suspended org (payment or abuse) and ends every grant.

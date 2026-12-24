@@ -138,34 +138,35 @@ func (o *OrgStore) RevokeUserClientAccess(userID, clientID string, audit *AuditE
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		return endUserClientTx(tx, userID, clientID, logoutAppRevoked, time.Now().UTC())
+		return endUserClientTx(tx, []string{userID}, clientID, logoutAppRevoked, time.Now().UTC())
 	})
 }
 
-// endUserClientTx ends everything one app holds for a user: it queues the back-channel
+// endUserClientTx ends everything one app holds for each of users: it queues the back-channel
 // logout of each login the app saw and drops those sid mappings (a later sign-in gets a
 // new sid), revokes the app's tokens, ends its workstation sessions, withdraws approved
 // device codes and deletes pending codes. Browser sessions and other apps stay.
-func endUserClientTx(tx *sql.Tx, userID, clientID string, event logoutEvent, now time.Time) error {
-	if err := enqueueLogoutTx(tx, now, event, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
+func endUserClientTx(tx *sql.Tx, users []string, clientID string, event logoutEvent, now time.Time) error {
+	theirs, ids := inListSQL(`user_id`, users)
+	if err := enqueueLogoutTx(tx, now, event, `cs.`+theirs+` AND cs.client_id=?`, ids, clientID); err != nil {
 		return err
 	}
-	if err := settleLogoutReasonTx(tx, now, event, `user_id=? AND client_id=?`, userID, clientID); err != nil {
+	if err := settleLogoutReasonTx(tx, now, event, theirs+` AND client_id=?`, ids, clientID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE user_id=? AND client_id=?`, userID, clientID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE `+theirs+` AND client_id=?`, ids, clientID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL`, now, userID, clientID); err != nil {
+	if _, err := tx.Exec(`UPDATE issued_tokens SET revoked_at=? WHERE `+theirs+` AND client_id=? AND revoked_at IS NULL`, now, ids, clientID); err != nil {
 		return err
 	}
-	if _, err := revokeSessionsTx(tx, now, event, noKeptLinks, `user_id=? AND workstation_client_id=?`, userID, clientID); err != nil {
+	if _, err := revokeSessionsTx(tx, now, event, noKeptLinks, theirs+` AND workstation_client_id=?`, ids, clientID); err != nil {
 		return err
 	}
-	if err := denyApprovedDeviceCodesTx(tx, userID, clientID); err != nil {
+	if err := denyApprovedDeviceCodesTx(tx, users, clientID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM authorization_codes WHERE user_id=? AND client_id=?`, userID, clientID)
+	_, err := tx.Exec(`DELETE FROM authorization_codes WHERE `+theirs+` AND client_id=?`, ids, clientID)
 	return err
 }
 
@@ -185,11 +186,12 @@ func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, event lo
 	if err := enqueueLogoutFromTx(tx, now, event, "oidc_client_sessions", `cs.`+theirs, args...); err != nil {
 		return 0, err
 	}
-	if kept.userID != "" {
-		if err := endKeptLinksTx(tx, now, event, `cs.user_id=?`, kept.userID); err != nil {
+	if len(kept.users) > 0 {
+		where, ids := inListSQL(`cs.user_id`, kept.users)
+		if err := endKeptLinksTx(tx, now, event, where, ids); err != nil {
 			return 0, err
 		}
-		if err := endEverywhereTx(tx, now, event, kept.userID); err != nil {
+		if err := endEverywhereTx(tx, now, event, kept.users); err != nil {
 			return 0, err
 		}
 	}

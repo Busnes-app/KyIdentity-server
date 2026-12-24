@@ -899,7 +899,7 @@ func TestRemovalGoesAheadOfAResetSentAgain(t *testing.T) {
 		},
 		"erased": func(t *testing.T, s *Store, u *User) {
 			if err := s.inTx(func(tx *sql.Tx) error {
-				if err := offboardErasedTx(tx, s.DefaultOrg().org, u.ID, time.Now().UTC()); err != nil {
+				if err := offboardErasedTx(tx, s.DefaultOrg().org, []string{u.ID}, time.Now().UTC()); err != nil {
 					return err
 				}
 				_, err := tx.Exec(`DELETE FROM users WHERE id=?`, u.ID)

@@ -330,10 +330,10 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 		if err := revokeSessionGrantsPipelineTx(tx, o.s.postgres, `user_id=?`, now, userID); err != nil {
 			return err
 		}
-		if err := spendMFATokensTx(tx, now, userID); err != nil {
+		if err := spendMFATokensTx(tx, now, []string{userID}); err != nil {
 			return err
 		}
-		if err := denyApprovedDeviceCodesTx(tx, userID, ""); err != nil {
+		if err := denyApprovedDeviceCodesTx(tx, []string{userID}, ""); err != nil {
 			return err
 		}
 		return expireAccountTokensTx(tx, now, `user_id=?`, userID)

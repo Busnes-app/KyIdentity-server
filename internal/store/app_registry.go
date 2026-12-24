@@ -237,20 +237,7 @@ func announceAppRolesTx(tx *sql.Tx, app string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range held {
-		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, p.resourceID))
-		if err != nil {
-			return err
-		}
-		payload, err := scimUserPayloadTx(tx, u, true, p.systemID)
-		if err != nil {
-			return err
-		}
-		if err := queueDesiredStateTx(tx, desiredState{systemID: p.systemID, resourceID: p.resourceID, kind: "user", active: true, payload: payload}, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	return queuePairsTx(tx, held, true, now)
 }
 
 // Unlink creates a separate identity for one connection, making an accidental link

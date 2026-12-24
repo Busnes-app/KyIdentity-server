@@ -707,7 +707,7 @@ func TestMarkerTimeIsTakenUnderTheLock(t *testing.T) {
 	u := createTestUser(t, s)
 	before := time.Now().Unix()
 	if err := s.inTx(func(tx *sql.Tx) error {
-		return endEverywhereTx(tx, time.Now().UTC().Add(-time.Hour), logoutPasswordChange, u.ID)
+		return endEverywhereTx(tx, time.Now().UTC().Add(-time.Hour), logoutPasswordChange, []string{u.ID})
 	}); err != nil {
 		t.Fatal(err)
 	}
