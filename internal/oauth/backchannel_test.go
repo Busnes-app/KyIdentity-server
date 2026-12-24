@@ -399,7 +399,8 @@ func TestBackchannelDeliveryIsTriedAgainAfterAnyRefusal(t *testing.T) {
 }
 
 // Stopping the server lets the logout it is sending finish: the app gets it once, and the
-// delivery says what the app answered. Nothing new is begun.
+// delivery says what the app answered. A delivery is either finished or not begun: a loop that
+// asked for work just before the stop may still take the second logout, and finishes it too.
 func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
 	netguard.AllowPrivate, netguard.AllowLoopback = true, true
 	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
@@ -454,7 +455,8 @@ func TestStoppingFinishesTheLogoutItIsSending(t *testing.T) {
 	for _, d := range rows {
 		states[fmt.Sprintf("%s after %d %s", d.Status, d.Attempts, d.LastError)]++
 	}
-	if states["delivered after 1 "] != 1 || states["queued after 0 "] != 1 {
-		t.Fatalf("%v", states)
+	delivered := states["delivered after 1 "]
+	if delivered < 1 || delivered+states["queued after 0 "] != 2 || len(received) != delivered-1 {
+		t.Fatalf("%v, %d requests", states, len(received)+1)
 	}
 }

@@ -7,6 +7,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue tests each PR on top of the queue before it merges.
   merge_group:
+  workflow_dispatch:
 
 # Throwaway test servers must never register with production push relays.
 env:
@@ -22,10 +23,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  go-default:
+  go-checks:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: image and attestation coordinates match this repository
@@ -86,9 +87,6 @@ jobs:
       - run: scripts/check-test-gate.sh
       - run: scripts/check-pqc-tls.sh
       - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
-      # Go's default is 10 minutes per package, too tight for the api and store suites under
-      # -race on a runner. This is a hang detector, not a performance budget.
-      - run: go test -race -count=1 -timeout 50m ./...
       - name: profile preserves Compose configuration
         run: python3 docs/check-strong-crypto-compose.py
       # The release binary must not depend on where it is built: build it the way the
@@ -105,6 +103,46 @@ jobs:
           done
           sha256sum "$RUNNER_TEMP/a/kyidentity" "$RUNNER_TEMP/elsewhere/b/kyidentity"
           cmp "$RUNNER_TEMP/a/kyidentity" "$RUNNER_TEMP/elsewhere/b/kyidentity"
+
+  # Shard the -race SQLite suite across 4 runners so go-default completes in ~8-10m instead of ~28m.
+  go-default:
+    name: go-default (${{ matrix.leg }})
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [store-1, store-2, api, rest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run race shard
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          set -euo pipefail
+          case "$LEG" in
+            store-*)
+              scripts/test-pkg-shard.sh ./internal/store "${LEG#store-}" 2 -timeout 25m
+              ;;
+            api)
+              go test -race -count=1 -timeout 25m ./internal/api/...
+              ;;
+            rest)
+              # Exclude only the two sharded/dedicated exact packages so subpackages like internal/store/pgdialect stay raced.
+              mapfile -t rest < <(go list ./... | grep -vxE 'github\.com/Busnes-app/kyidentity-server/internal/(store|api)$')
+              [ "${#rest[@]}" -gt 0 ] || { echo "no rest packages found"; exit 1; }
+              go test -race -count=1 -timeout 25m "${rest[@]}"
+              ;;
+            *)
+              echo "unknown leg: $LEG" >&2
+              exit 1
+              ;;
+          esac
 
   # The same suite under the supported strong-key profile, in parallel with go-default.
   # It also runs off UTC (behind it, where a local time sorts as already past), so a
@@ -128,7 +166,7 @@ jobs:
 
   # The required check covers both SQLite profiles and all PostgreSQL legs.
   go:
-    needs: [go-default, go-strong-key, postgres, web, relay, samba-ad, docker]
+    needs: [go-checks, go-default, go-strong-key, postgres, web, relay, samba-ad, docker]
     if: (always()) && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -147,8 +185,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: store
-            packages: ./internal/store/...
+          - suite: store-1
+            packages: shard:./internal/store:1:2
+          - suite: store-2
+            packages: shard:./internal/store:2:2
+          - suite: store-sub
+            packages: store-subpackages
           - suite: api
             packages: ./internal/api/...
           - suite: integration
@@ -181,8 +223,19 @@ jobs:
           KYIDENTITY_TEST_FAILOVER_IMAGE: postgres:18.7-trixie@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
           PACKAGE_PATTERNS: ${{ matrix.packages }}
         run: |
-          read -r -a packages <<< "$PACKAGE_PATTERNS"
-          go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
+          set -euo pipefail
+          if [[ "$PACKAGE_PATTERNS" == shard:* ]]; then
+            IFS=: read -r _ pkg shard shards <<< "$PACKAGE_PATTERNS"
+            scripts/test-pkg-shard.sh "$pkg" "$shard" "$shards" -timeout 40m -p 2 -parallel 4
+          elif [[ "$PACKAGE_PATTERNS" == "store-subpackages" ]]; then
+            mapfile -t packages < <(go list ./internal/store/... | grep -vx 'github\.com/Busnes-app/kyidentity-server/internal/store')
+            if [ "${#packages[@]}" -gt 0 ]; then
+              go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
+            fi
+          else
+            read -r -a packages <<< "$PACKAGE_PATTERNS"
+            go test -race -count=1 -timeout 60m -p 2 -parallel 4 "${packages[@]}"
+          fi
 
   # Keep the existing check name for the Go, publish and tagged release gates.
   postgres:

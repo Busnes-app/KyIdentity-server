@@ -4,8 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/kyidentity-server/internal/crypto"
@@ -81,6 +83,27 @@ func (h *WebAuthnHandler) activateHostedPasskey(w http.ResponseWriter, r *http.R
 	}
 	enrolled.Committed()
 	writePlatformJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
+// passkeyOnlyCache holds whether the sign-in page offers a sign-in by passkey alone. The
+// page asks on every load, so the database is read at most once a minute.
+type passkeyOnlyCache struct {
+	mu   sync.Mutex
+	used bool
+	at   time.Time
+}
+
+func (c *passkeyOnlyCache) inUse(m *MiddlewareManager) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := m.now(); c.at.IsZero() || now.Sub(c.at) > time.Minute || now.Before(c.at) {
+		if used, err := m.store.HostedPasskeyInUse(); err != nil {
+			log.Printf("passkey sign-in: %v", err) // keep the last answer
+		} else {
+			c.used, c.at = used, now
+		}
+	}
+	return c.used
 }
 
 func (h *WebAuthnHandler) beginHostedPasskeyLogin(w http.ResponseWriter, r *http.Request) {

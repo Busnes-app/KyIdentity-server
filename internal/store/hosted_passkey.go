@@ -121,6 +121,12 @@ func (s *Store) HostedPasskeyUser(address string) (*User, error) {
 	return scanUser(s.db.QueryRow(`SELECT `+userColumns+` FROM users WHERE username=? AND `+hostedPasskeyLoginUser, address))
 }
 
+// HostedPasskeyInUse says whether any account on this server signs in with a passkey alone.
+func (s *Store) HostedPasskeyInUse() (used bool, err error) {
+	err = s.rdb.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE ` + hostedPasskeyLoginUser + `)`).Scan(&used)
+	return used, err
+}
+
 func (o *OrgStore) IsHostedPasskeyOnly(userID string) (bool, error) {
 	var enabled bool
 	err := o.s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE org_id=? AND id=? AND `+hostedPasskeyLoginUser+`)`, o.org, userID).Scan(&enabled)
