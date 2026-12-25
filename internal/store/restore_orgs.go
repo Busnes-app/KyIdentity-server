@@ -11,8 +11,22 @@ import (
 const restoreOrgReason = "restore_reconciliation"
 const RestoreGenerationSetting = "org_restore_generation"
 
+// The database itself keeps an organisation that a restore holds closed: orgs.restore_hold is
+// that restore, and only opening the organisation with its generation takes it off.
+const restoreHoldCheck = `CHECK (restore_hold='' OR status<>'active')`
+
+// holdEarlierRestoreTx holds what isn't open after a restore by an earlier release. Which of
+// these billing has confirmed since isn't recorded, so all stay closed for exports.
+func holdEarlierRestoreTx(tx *sql.Tx) error {
+	_, err := tx.Exec(`UPDATE orgs SET restore_hold=(SELECT value FROM system_settings WHERE key=?)
+ WHERE kind='customer' AND status IN ('suspended','deletion_scheduled') AND EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value<>'')`,
+		RestoreGenerationSetting, RestoreGenerationSetting)
+	return err
+}
+
 // A capsule cannot tell us about cancellations or erasures after it was taken. Billing
-// must reconcile against its live ledger before any restored customer is admitted.
+// must reconcile against its live ledger before any restored customer is admitted, if only
+// to export: every organisation that isn't deleted gets this restore's hold.
 func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, error) {
 	var multi bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_settings WHERE key=? AND value='multi')`, TenancySetting).Scan(&multi); err != nil || !multi {
@@ -72,10 +86,14 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 			return 0, err
 		}
 		if status == "active" {
-			if _, err := tx.Exec(`UPDATE orgs SET status='suspended',status_reason=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, restoreOrgReason, now, id); err != nil {
+			if _, err := tx.Exec(`UPDATE orgs SET status='suspended',status_reason=?,restore_hold=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, restoreOrgReason, generation, now, id); err != nil {
 				return 0, err
 			}
 			held++
+		} else if status != "deleted" {
+			if _, err := tx.Exec(`UPDATE orgs SET restore_hold=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, generation, now, id); err != nil {
+				return 0, err
+			}
 		}
 		// Include already suspended, scheduled and deleted orgs in billing reconciliation.
 		if err := queuePlatformEventTx(tx, id, "org.restore_reconciliation_required", "", "", now); err != nil {
