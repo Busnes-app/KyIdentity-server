@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // holderChange makes the user the account holder of the fixture's organisation.
@@ -58,6 +60,26 @@ func (f *reasonFixture) changePassword() error {
 	return f.o.ChangePassword(f.member.ID, seedSession(f.t, f.s, f.member.ID, now.Add(time.Hour), now), 1, 0, []byte("record"), nil)
 }
 
+// enrollTOTP sets up an authenticator app in the browser session keep, after a step-up with a
+// factor.
+func (f *reasonFixture) enrollTOTP(keep string, audit *AuditEvent) error {
+	return f.o.EnrollTOTP(newTOTPFor(f.member.ID), keep, stepUpFor(f.t, f.s, f.member.ID, keep, "totp"), audit)
+}
+
+func newTOTPFor(user string) *MFAMethod {
+	return &MFAMethod{ID: uuid.NewString(), UserID: user, MethodType: "totp", EncryptedSecret: uuid.NewString()}
+}
+
+// stepUpFor is the hash of a live grant for "op" that proved factor ("" the password alone).
+func stepUpFor(t *testing.T, s *Store, user, session, factor string) string {
+	t.Helper()
+	hash := uuid.NewString()
+	if err := s.CreateStepUpToken(&StepUpToken{ID: uuid.NewString(), UserID: user, SessionID: session, TokenHash: hash, Operation: "op", FactorMethod: factor, ExpiresAt: time.Now().UTC().Add(time.Minute)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
 // offForEveryone ends every login at "app" for the installation's sake, and turns it on again.
 func (f *reasonFixture) offForEveryone() {
 	f.t.Helper()
@@ -86,6 +108,12 @@ var rightsChanges = []struct {
 	{"factors reset", func(f *reasonFixture) { f.ok(f.o.ResetUserMFA(f.member.ID, nil)) }, true},
 	{"password reset by link", func(f *reasonFixture) { f.ok(f.resetPassword(false)) }, true},
 	{"password changed", func(f *reasonFixture) { f.ok(f.changePassword()) }, true},
+	{"authenticator app replaced", func(f *reasonFixture) {
+		now := time.Now().UTC()
+		other := seedSession(f.t, f.s, f.member.ID, now.Add(time.Hour), now)
+		f.ok(f.enrollTOTP(other, nil))
+		f.ok(f.enrollTOTP(other, nil))
+	}, true},
 	{"tighter session limits", func(f *reasonFixture) {
 		_, err := f.s.db.Exec(`UPDATE sessions SET created_at=? WHERE id=?`, time.Now().UTC().Add(-2*time.Hour), f.session)
 		f.ok(err)
@@ -302,13 +330,58 @@ func TestLogoutsGoOutByHowMuchTheyEnd(t *testing.T) {
 	}
 }
 
+// A first authenticator app ends nothing. A replacement ends every other login, also one whose
+// browser session is gone, sends no marker, and keeps the browser it was made in. If a part of
+// it can't be saved, nothing is.
+func TestReplacingAnAuthenticatorAppKeepsItsOwnBrowser(t *testing.T) {
+	t.Parallel()
+	f := newRightsFixture(t)
+	now := time.Now().UTC()
+	keep := seedSession(t, f.s, f.member.ID, now.Add(time.Hour), now)
+	kept, err := f.s.EnsureClientSession("app", keep, f.member.ID)
+	f.ok(err)
+	gone := f.signIn(f.member.ID)
+	purgeBrowserSessions(t, f.s, gone)
+	secret := func() (out string) {
+		f.ok(f.s.db.QueryRow(`SELECT encrypted_secret FROM mfa_methods WHERE user_id=? AND method_type='totp'`, f.member.ID).Scan(&out))
+		return out
+	}
+	sessions := func() (n int) { return count(t, f.s, `SELECT COUNT(*) FROM sessions WHERE user_id=?`, f.member.ID) }
+
+	f.ok(f.enrollTOTP(keep, nil))
+	f.want("app")
+	f.want("other")
+	if sessions() != 2 {
+		t.Fatalf("%d sessions after a first authenticator app, want 2", sessions())
+	}
+	first := secret()
+
+	taken := &AuditEvent{ID: uuid.NewString(), Action: "mfa.totp_enabled", Outcome: "success"}
+	f.ok(f.s.RecordAuditEvent(taken))
+	again := *taken
+	if f.enrollTOTP(keep, &again) == nil || secret() != first || sessions() != 2 {
+		t.Fatal("a part of a refused replacement was saved")
+	}
+	f.want("app")
+
+	f.ok(f.enrollTOTP(keep, nil))
+	f.want("app", "queued:"+LogoutSignInAgain, "queued:"+LogoutSignInAgain)
+	f.want("other", "queued:"+LogoutSignInAgain, "queued:"+LogoutSignInAgain)
+	if n := countDeliveries(t, f.s, `sid=?`, kept); n != 0 || sessions() != 1 || secret() == first {
+		t.Fatalf("own login told %d times, %d sessions", n, sessions())
+	}
+	if got := markers(t, f.s, f.member.ID); len(got) != 0 {
+		t.Fatalf("markers %v", got)
+	}
+}
+
 // The full list of what asks to sign in again. A browser somebody removed is not on it.
 func TestOnlyTheseEventsAskToSignInAgain(t *testing.T) {
 	t.Parallel()
 	want := map[logoutEvent]string{
 		logoutPasswordChange: LogoutSignInAgain, logoutPasswordReset: LogoutSignInAgain,
 		logoutRightsChanged: LogoutSignInAgain, logoutAppRole: LogoutSignInAgain,
-		logoutMFAReset: LogoutSignInAgain, logoutSessionLimits: LogoutSignInAgain, logoutLinkLimit: LogoutSignInAgain,
+		logoutMFAReset: LogoutSignInAgain, logoutTOTPReplaced: LogoutSignInAgain, logoutSessionLimits: LogoutSignInAgain, logoutLinkLimit: LogoutSignInAgain,
 		logoutOrgNotActive: LogoutOrgNotActive, logoutAppAccessLost: LogoutOrgNotActive,
 	}
 	for e := logoutEvent(0); e <= logoutLinkLimit+1; e++ {

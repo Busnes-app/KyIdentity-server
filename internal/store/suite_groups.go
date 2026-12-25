@@ -72,7 +72,21 @@ func suiteGroupDefault(clientID string) (bool, bool) {
 	return false, false
 }
 
-func suiteGroupAppsTx(tx *sql.Tx, groupID string) ([]SuiteGroupApp, error) {
+// noGroupFolders reports an app that offers its groups nothing in this kind of organisation:
+// hosted KyDrive has no group folders yet. Stored switches stay, without effect.
+func noGroupFolders(clientID, orgKind string) bool {
+	return clientID == "kydrive" && orgKind != "default"
+}
+
+func orgKindTx(tx *sql.Tx, org string) (kind string, err error) {
+	return kind, tx.QueryRow(`SELECT kind FROM orgs WHERE id=?`, org).Scan(&kind)
+}
+
+func suiteGroupAppsTx(tx *sql.Tx, org, groupID string) ([]SuiteGroupApp, error) {
+	kind, err := orgKindTx(tx, org)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`SELECT client_id,enabled FROM suite_group_apps WHERE group_id=?`, groupID)
 	if err != nil {
 		return nil, err
@@ -92,6 +106,9 @@ func suiteGroupAppsTx(tx *sql.Tx, groupID string) ([]SuiteGroupApp, error) {
 	}
 	out := []SuiteGroupApp{}
 	for _, a := range SuiteGroupApps {
+		if noGroupFolders(a.ID, kind) {
+			continue
+		}
 		on, ok := set[a.ID]
 		if !ok {
 			on = a.Default
@@ -119,7 +136,7 @@ func (o *OrgStore) GetSuiteGroup(groupID string) (SuiteGroupSettings, error) {
 		return settings, err
 	}
 	settings.Enabled, settings.Slug = enabled.Bool, slug.String
-	if settings.Apps, err = suiteGroupAppsTx(tx, groupID); err != nil {
+	if settings.Apps, err = suiteGroupAppsTx(tx, o.org, groupID); err != nil {
 		return settings, err
 	}
 	return settings, tx.Commit()
@@ -138,6 +155,15 @@ func (o *OrgStore) SetSuiteGroup(groupID string, enabled bool, apps map[string]b
 		return SuiteGroupSettings{}, err
 	}
 	defer tx.Rollback()
+	kind, err := orgKindTx(tx, o.org)
+	if err != nil {
+		return SuiteGroupSettings{}, err
+	}
+	for id := range apps {
+		if noGroupFolders(id, kind) {
+			return SuiteGroupSettings{}, InputError(id + " has no group folders on this server")
+		}
+	}
 	var name string
 	if err = tx.QueryRow(`SELECT name FROM directory_groups WHERE org_id=? AND id=?`, o.org, groupID).Scan(&name); errors.Is(err, sql.ErrNoRows) {
 		return SuiteGroupSettings{}, ErrGroupTargetMissing
@@ -153,7 +179,7 @@ func (o *OrgStore) SetSuiteGroup(groupID string, enabled bool, apps map[string]b
 		if !enabled && len(apps) == 0 {
 			// Off and never on: nothing to remember.
 			settings := SuiteGroupSettings{}
-			settings.Apps, err = suiteGroupAppsTx(tx, groupID)
+			settings.Apps, err = suiteGroupAppsTx(tx, o.org, groupID)
 			return settings, err
 		}
 		if slug, err = uniqueSuiteSlugTx(tx, name); err != nil {
@@ -184,7 +210,7 @@ func (o *OrgStore) SetSuiteGroup(groupID string, enabled bool, apps map[string]b
 		}
 	}
 	settings := SuiteGroupSettings{Enabled: enabled, Slug: slug}
-	if settings.Apps, err = suiteGroupAppsTx(tx, groupID); err != nil {
+	if settings.Apps, err = suiteGroupAppsTx(tx, o.org, groupID); err != nil {
 		return settings, err
 	}
 	if err = recordAuditInOrgTx(tx, o.org, audit); err != nil {
@@ -256,9 +282,9 @@ func (o *OrgStore) SuiteGroupsFor(clientID string) ([]SuiteGroup, error) {
 	}
 	defer tx.Rollback()
 	rows, err := tx.Query(`SELECT s.group_id,COALESCE(g.name,s.name),s.slug,`+suiteGroupActiveSQL+`
- FROM suite_groups s LEFT JOIN directory_groups g ON g.id=s.group_id
+ FROM suite_groups s JOIN orgs o ON o.id=s.org_id LEFT JOIN directory_groups g ON g.id=s.group_id
  LEFT JOIN suite_group_apps a ON a.group_id=s.group_id AND a.client_id=?
- WHERE s.org_id=? ORDER BY s.group_id`, def, clientID, o.org)
+ WHERE s.org_id=? ORDER BY s.group_id`, clientID, def, clientID, o.org)
 	if err != nil {
 		return nil, err
 	}
@@ -292,9 +318,9 @@ func (o *OrgStore) SuiteGroupsFor(clientID string) ([]SuiteGroup, error) {
 	return out, tx.Commit()
 }
 
-// suiteGroupActiveSQL is whether a suite group s (directory group g, app switch a, the
-// client's default as the one parameter) is active for the client.
-const suiteGroupActiveSQL = `(s.enabled AND s.deleted_at IS NULL AND g.id IS NOT NULL AND COALESCE(a.enabled,?))`
+// suiteGroupActiveSQL is whether a suite group s (organisation o, directory group g, app switch
+// a) is active for the client. Its parameters are the client (noGroupFolders) and its default.
+const suiteGroupActiveSQL = `(s.enabled AND s.deleted_at IS NULL AND g.id IS NOT NULL AND (?<>'kydrive' OR o.kind='default') AND COALESCE(a.enabled,?))`
 
 // suiteGroupMembersTx lists an active group's members for the client: active everyday
 // accounts of the org with live membership and access to the client, sorted.

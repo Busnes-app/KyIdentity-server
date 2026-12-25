@@ -54,6 +54,7 @@ const (
 	logoutPasswordReset                          // by a reset link or a recovery contact
 	logoutActivation                             // a new account's first password
 	logoutMFAReset                               // factors reset by an administrator
+	logoutTOTPReplaced                           // another authenticator app, by the signed-in owner
 	logoutBrowserRemoved                         // a trusted browser removed with "sign out others"
 	logoutRightsChanged                          // role, delegations, account holder
 	logoutAppRole                                // a role in one app
@@ -90,7 +91,7 @@ func (e logoutEvent) reason() string {
 	switch e {
 	case logoutOrgNotActive, logoutAppAccessLost:
 		return LogoutOrgNotActive
-	case logoutPasswordChange, logoutPasswordReset, logoutMFAReset, logoutRightsChanged, logoutAppRole, logoutSessionLimits, logoutLinkLimit:
+	case logoutPasswordChange, logoutPasswordReset, logoutMFAReset, logoutTOTPReplaced, logoutRightsChanged, logoutAppRole, logoutSessionLimits, logoutLinkLimit:
 		return LogoutSignInAgain
 	}
 	return ""

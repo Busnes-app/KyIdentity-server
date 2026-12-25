@@ -275,6 +275,21 @@ to the app or plaintext keys to the server.
    approval from another browser, or `KYR1` Emergency Kit), first-time keyring
    setup, first-time app key provisioning, or continuing without an encryption
    key.
+
+   On hosted, KyIdentity tells the app that the key was delivered only on one of
+   two proofs. A browser that the account trusts sends its device capability: a
+   trusted browser at once, and one that has just been trusted, or has just set
+   up the keyring, straight afterwards. Whoever unlocks without trusting the
+   browser confirms it with a second factor instead: a step-up grant for exactly
+   `POST /api/user/keyring/handoff/{id}/complete`, asked for before the key is
+   sent. Cancelling that confirmation completes nothing. Continuing without a key
+   sends no proof.
+
+   Right after a first-time setup on hosted, the page makes the first key of this
+   sign-in's app through `.../provision-app` without another confirmation, in the
+   same page run as the setup and its step-up. An app whose key exists or was
+   revoked, a later visit, and every self-hosted install keep the ordinary way:
+   the page offers **Enable encryption**.
 4. Once the plaintext app subkey is ready, the KyIdentity page calls
    `POST /api/user/keyring/handoff/{id}/complete`, which rechecks app access
    and atomically deletes the interaction while inserting a fresh single-use
