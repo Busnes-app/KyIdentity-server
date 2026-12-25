@@ -15,8 +15,19 @@ Version 1 stays as it is, byte for byte, for every KyPost that asks for it.
 `POST /api/admin/systems/{id}/recovery-evidence` requires a global administrator,
 a live session, CSRF protection, and a single-use operation-bound step-up grant.
 The grant binds the HTTP method and path, **not the request body**. Existing
-`X-KyIdentity-StepUp` authentication applies. This is an API export; there is no
-new UI, scheduled delivery, or outgoing callback.
+`X-KyIdentity-StepUp` authentication applies. There is no scheduled delivery or
+outgoing callback.
+
+In the browser: Administration › Suite sync › ⋯ at KyPost's connection › **Sign for a recovery**,
+for global administrators. Its first page shows the connection's ID, which KyPost's first step
+needs. Paste one request from KyPost. The dialog shows the connection, the
+server, the run, the part and the number of people. For a request of a run in parts it also
+has **Start the resync of this run** ([why](#a-run-starts-with-a-resync)). It asks for one
+confirmation for each answer, and offers the answer to copy or to save as a file, in the form KyPost takes: `bodyBase64`, `signature`,
+`timestamp`, `eventType` and `eventId`. It signs evidence of both versions and the
+[statement for the release](#statement-for-the-release). It keeps nothing: closing it forgets
+the request and the answer. A request doesn't name its connection, so compare the server shown
+with the one you restore; KyPost refuses an answer from another connection.
 
 ```json
 {"nonce":"64 lowercase hexadecimal characters","subjects":["restored-subject-id"]}
@@ -160,7 +171,8 @@ them, and their update counts as delivered here. So a run starts with
 global administrator. It opens an update for everybody with a record again, and in the same
 transaction KyIdentity records the nonce. If the resync fails, neither is there. Only the last
 nonce counts. A restore of KyIdentity ends it, and a held or disabled connection is refused
-with 409. Without a body the route is the ordinary resync.
+with 409. Without a body the route is the ordinary resync. "Resync directory" in the menu
+is that one too and doesn't count for a run; the button in the dialog sends the nonce.
 
 **Start a large run at a quiet hour, one connection at a time.** While a resync is being queued,
 sign-ins and token refreshes wait, for every organisation of the install, and fail after 5
