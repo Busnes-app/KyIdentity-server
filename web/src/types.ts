@@ -1,4 +1,6 @@
-export interface EnrollmentStatus { required: boolean; allowedMethods: string[]; deadline: number; enrolled: boolean; restricted: boolean; exportOnly?: boolean; paymentPaused?: boolean; accountHolder?: boolean; exportUntil?: number }
+export interface EnrollmentStatus { required: boolean; allowedMethods: string[]; deadline: number; enrolled: boolean; restricted: boolean; exportOnly?: boolean; paymentPaused?: boolean; accountHolder?: boolean; exportUntil?: number; endReason?: EndReason }
+/** Why the organisation is being deleted; absent when the server doesn't know. */
+export type EndReason = 'holder' | 'trial' | 'payment' | 'plan'
 export interface EnrollmentPolicy { scope: 'organization' | 'administrators' | `group:${string}` | `org:${string}`; required: boolean; allowedMethods: string[]; graceSeconds: number; revision: number }
 export interface EnrollmentPreview { affected: number; missingFactor: number; restrictedSessions: number; canActivate: boolean }
 
@@ -180,6 +182,8 @@ export interface Application {
   description?: string;
   sortOrder?: number;
   enabled: boolean;
+  /** The billing portal: a way to keep a plan, never something to export from. */
+  portal?: boolean;
 }
 
 /** How one user arranges their own launcher. Cosmetic: it never grants or removes access. */
