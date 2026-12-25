@@ -95,7 +95,7 @@ func TestPurgeOrders(t *testing.T) {
 	other, _ := eraseMember(t, srv, db, orgA, "a-kid")
 	// Deleted while no connector exists, so no delivery record keeps the ID.
 	early, _ := eraseMember(t, srv, db, orgB, "b-early")
-	if err := db.Org(orgB).DeleteUserWithSyncEvents(early.ID, nil); err != nil {
+	if err := db.Org(orgB).DeleteUserAtOnceForTest(early.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.CreatePairedSystem(&store.PairedSystem{ID: "mail", Name: "Mail", SystemType: "kypost", CallbackURL: "https://mail.example.test/hook", Status: "active"}, nil); err != nil {
@@ -162,7 +162,11 @@ func TestPurgeOrders(t *testing.T) {
 	}
 
 	// The whole org, with everybody who was ever deleted from it.
-	if err := db.Org(orgB).DeleteUserWithSyncEvents(gone.ID, nil); err != nil {
+	if _, err := db.Org(orgB).DeleteUser(gone.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused("a deleted member who can still come back", request(orgB, gone.ID, list(gone.ID)), 409, "current_account")
+	if err := db.Org(orgB).EraseDeletedUser(gone.ID, gone.Username, nil); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := erasePost(t, srv, holderCookie, holder.Email, eraseGrant(t, srv, holderCookie, "totp")); code != 200 || out["deleted"] != true {
@@ -201,7 +205,7 @@ func TestPurgeOrders(t *testing.T) {
 			t.Errorf("an audit row with an address or another app's client ID, or that goes with its org: %s", last)
 		}
 	}
-	if err := rows.Err(); err != nil || outcomes["success"] != 2 || outcomes["denied"] != 19 {
+	if err := rows.Err(); err != nil || outcomes["success"] != 2 || outcomes["denied"] != 20 {
 		t.Errorf("audit rows: %v, %v", outcomes, err)
 	}
 	if !strings.HasPrefix(last, "success"+orgB.String()) || !strings.Contains(last, `"unlisted":1`) || !strings.Contains(last, `"order":"`) {
@@ -211,7 +215,7 @@ func TestPurgeOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	var alerts, count int
-	if err := raw.QueryRow(`SELECT COUNT(*),COALESCE(SUM(count),0) FROM alerts WHERE rule='purge_refused' AND key=? AND org_id IS NULL AND severity='critical'`, orgB.String()).Scan(&alerts, &count); err != nil || alerts != 1 || count != 7 {
+	if err := raw.QueryRow(`SELECT COUNT(*),COALESCE(SUM(count),0) FROM alerts WHERE rule='purge_refused' AND key=? AND org_id IS NULL AND severity='critical'`, orgB.String()).Scan(&alerts, &count); err != nil || alerts != 1 || count != 8 {
 		t.Errorf("%d alerts for %d refusals, %v", alerts, count, err)
 	}
 	// Whatever org a request names, the ones nothing confirms share an alert.
