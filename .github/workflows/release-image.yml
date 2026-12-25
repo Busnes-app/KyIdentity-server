@@ -120,6 +120,7 @@ jobs:
             postgres-store-sub
             postgres-api
             postgres-integration
+            pgbouncer
             samba-ad
         run: |
           set -euo pipefail
