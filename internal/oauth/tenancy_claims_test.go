@@ -54,13 +54,24 @@ func goldenJWT(t *testing.T, token string) string {
 // and a back-channel logout token through the delivery worker.
 func tenancyTokens(t *testing.T, e *Engine, db *store.Store, org *store.OrgStore) map[string]string {
 	t.Helper()
+	return tenancyTokensFor(t, e, db, org, "golden-app", "", "openid profile email")
+}
+
+// tenancyTokensFor is tenancyTokens for another client, scope and mailbox address (none if "").
+func tenancyTokensFor(t *testing.T, e *Engine, db *store.Store, org *store.OrgStore, clientID, mailbox, scope string) map[string]string {
+	t.Helper()
 	netguard.AllowPrivate, netguard.AllowLoopback = true, true
 	t.Cleanup(func() { netguard.AllowPrivate, netguard.AllowLoopback = false, false })
 	user := &store.User{ID: "golden-user", Username: "golden", DisplayName: "Golden", Email: "golden@example.com", PasswordHash: "x", Role: "user", Status: "active"}
 	if err := org.CreateUser(user); err != nil {
 		t.Fatal(err)
 	}
-	client := testClient(t, db, "golden-app", "public", []string{"https://golden.example/cb"}, []string{"openid", "profile", "email"})
+	if mailbox != "" {
+		if _, _, err := org.SetMailboxAddress(user.ID, mailbox, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := testClient(t, db, clientID, "public", []string{"https://golden.example/cb"}, strings.Fields(scope))
 	if org.ID().String() != store.DefaultOrgID {
 		apps, _, err := db.ListAppRecords(client.ID, 1, 0)
 		if err != nil || len(apps) != 1 {
@@ -79,7 +90,7 @@ func tenancyTokens(t *testing.T, e *Engine, db *store.Store, org *store.OrgStore
 		t.Fatal(err)
 	}
 	verifier, challenge := pkcePair()
-	code, err := e.CreateAuthorizationCode(client.ID, sess.ID, "https://golden.example/cb", "openid profile email", challenge, "S256")
+	code, err := e.CreateAuthorizationCode(client.ID, sess.ID, "https://golden.example/cb", scope, challenge, "S256")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,8 +196,62 @@ func TestMultiTenantTokensCarryTheOrg(t *testing.T) {
 			t.Errorf("%s: more than org_id changed:\n got %s\nwant %s", name, got, want)
 		}
 	}
-	if supported := e.GetOIDCConfiguration().ClaimsSupported; !slices.Contains(supported, "org_id") {
+	if supported := e.GetOIDCConfiguration().ClaimsSupported; !slices.Contains(supported, "org_id") || !slices.Contains(supported, "mailbox_address") {
 		t.Fatalf("claims_supported %v", supported)
+	}
+}
+
+var mailboxClaim = regexp.MustCompile(`"mailbox_address":"([^"]*)",`)
+
+// The hosted Calendar's ID tokens, from a browser and from a phone, name the member's mailbox
+// address beside the unchanged sign-in email. Nothing else carries it: no access token,
+// UserInfo or logout token, no other app, no sign-in without the email scope, no
+// single-tenant token, and nothing for a member who has none.
+func TestCalendarIDTokensNameTheMailbox(t *testing.T) {
+	const address, all = "golden@mail.example", "openid profile email"
+	for name, c := range map[string]struct {
+		client, mailbox, scope string
+		single, want           bool
+	}{
+		"Calendar":                 {client: "kycalendar", mailbox: address, scope: all, want: true},
+		"no mailbox yet":           {client: "kycalendar", scope: all},
+		"another app":              {client: "kydrive", mailbox: address, scope: all},
+		"without the email scope":  {client: "kycalendar", mailbox: address, scope: "openid profile"},
+		"not a multi-tenant token": {client: "kycalendar", mailbox: address, scope: all, single: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, db, cleanup := setupTestOAuthEngine(t)
+			defer cleanup()
+			e.SetMultiTenant(!c.single)
+			if _, _, err := db.SetSuiteEmailDomains([]string{"mail.example"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			org, err := store.CreateOrgForTest(db, "customer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for kind, text := range tenancyTokensFor(t, e, db, db.Org(org), c.client, c.mailbox, c.scope) {
+				found := mailboxClaim.FindAllStringSubmatch(text, -1)
+				if !c.want || !strings.HasSuffix(kind, "_id") {
+					if strings.Contains(text, "mailbox_address") || strings.Contains(text, address) {
+						t.Errorf("%s names the mailbox: %s", kind, text)
+					}
+				} else if len(found) != 1 || found[0][1] != address {
+					t.Errorf("%s: mailbox_address %v, want %s: %s", kind, found, address, text)
+				}
+				if c.scope != all {
+					continue
+				}
+				want, err := os.ReadFile(filepath.Join("testdata", "tenancy-golden", kind+".txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := orgClaim.ReplaceAllString(mailboxClaim.ReplaceAllString(text, ""), "")
+				if got = strings.ReplaceAll(got, `"`+c.client+`"`, `"golden-app"`); got != string(want) {
+					t.Errorf("%s: more than org_id and mailbox_address changed:\n got %s\nwant %s", kind, got, want)
+				}
+			}
+		})
 	}
 }
 
