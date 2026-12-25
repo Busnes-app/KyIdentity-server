@@ -207,7 +207,7 @@ func queueDesiredStateTx(tx *sql.Tx, d desiredState, now time.Time) error {
 }
 
 // queueDesiredStatesTx records the new desired states and the outbox work that delivers them,
-// each resource of a connector at most once. Unfenced desired-state work for a resource is
+// each resource of a connector once: it refuses a list that names one twice. Unfenced desired-state work for a resource is
 // superseded; a fenced attempt keeps its place and the new event queues behind it. The number
 // of statements depends on the connectors, not on the people, but for their waiting MFA
 // resets. Rows are written by connector and ID.
@@ -216,6 +216,11 @@ func queueDesiredStatesTx(tx *sql.Tx, states []desiredState, now time.Time) erro
 	slices.SortStableFunc(states, func(a, b desiredState) int {
 		return cmp.Or(cmp.Compare(a.systemID, b.systemID), cmp.Compare(a.kind, b.kind), cmp.Compare(a.resourceID, b.resourceID))
 	})
+	for i, d := range states[min(1, len(states)):] {
+		if before := states[i]; d.systemID == before.systemID && d.kind == before.kind && d.resourceID == before.resourceID {
+			return errors.New("store: two states for resource " + d.resourceID)
+		}
+	}
 	for len(states) > 0 {
 		n := slices.IndexFunc(states, func(d desiredState) bool { return d.systemID != states[0].systemID || d.kind != states[0].kind })
 		if n < 0 {
@@ -342,7 +347,7 @@ func queueStateBatchTx(tx *sql.Tx, system, kind string, states []desiredState, n
 			return err
 		}
 	}
-	orgs, err := resourceOrgsTx(tx, ids)
+	orgs, err := resourceOrgsTx(tx, system, ids)
 	if err != nil {
 		return err
 	}
