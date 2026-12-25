@@ -366,15 +366,18 @@ func offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) err
 	if err := revokeUsersAccessTx(tx, users, logoutAccountDeleted, now); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT id,system_type FROM paired_systems WHERE status<>'disabled' ORDER BY id`)
+	rows, err := tx.Query(`SELECT id,system_type IN ` + signedWebhookTypes + ` FROM paired_systems WHERE status<>'disabled' ORDER BY id`)
 	if err != nil {
 		return err
 	}
-	type system struct{ id, kind string }
+	type system struct {
+		id      string
+		webhook bool
+	}
 	var systems []system
 	for rows.Next() {
 		var s system
-		if err := rows.Scan(&s.id, &s.kind); err != nil {
+		if err := rows.Scan(&s.id, &s.webhook); err != nil {
 			rows.Close()
 			return err
 		}
@@ -387,7 +390,7 @@ func offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) err
 		states := make([]desiredState, len(users))
 		for i, id := range users {
 			states[i] = desiredState{systemID: s.id, resourceID: id, kind: "user", payload: scimInactivePayload(id), deleted: true,
-				erased: s.kind != "scim" && s.kind != "active_directory"}
+				erased: s.webhook}
 		}
 		if err := queueDesiredStatesTx(tx, states, now); err != nil {
 			return err

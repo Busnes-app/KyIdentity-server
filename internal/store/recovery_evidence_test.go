@@ -70,7 +70,7 @@ func TestRecoveryEvidenceIncludesAcknowledgedLossAndDeletion(t *testing.T) {
 			if len(deliverAll(t, s)) != 1 {
 				t.Fatal("loss acknowledgement missing")
 			}
-			if err := s.ResyncSystem("mail", nil); err != nil {
+			if _, err := s.ResyncSystem("mail", nil); err != nil {
 				t.Fatal(err)
 			}
 			again := map[bool]string{false: "user.updated", true: "user.deleted"}[deleted]

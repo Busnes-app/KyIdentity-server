@@ -299,7 +299,8 @@ func TestExportOnlyTokensCarryTheClaim(t *testing.T) {
 
 // KyDrive's token from an export-only sign-in lasts as long as the session, since an export
 // takes longer than one access token and gets no refresh token. Everybody else's token, and
-// every ID token, keeps its 15 minutes, and an age set for the sign-in still ends it.
+// every ID token, keeps its 15 minutes, and an age set for the sign-in still ends it. None
+// outlives the session or the organisation's deletion date.
 func TestExportOnlyTokenLastsThroughAnExport(t *testing.T) {
 	t.Parallel()
 	const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -309,6 +310,7 @@ func TestExportOnlyTokenLastsThroughAnExport(t *testing.T) {
 		left    time.Duration // of the session
 		age     time.Duration // since it began
 		maxAge  int           // the app's password age, signed in 5 minutes ago
+		going   time.Duration // until the organisation's deletion, or paused
 		active  bool
 		want    time.Duration
 		refresh bool
@@ -317,7 +319,10 @@ func TestExportOnlyTokenLastsThroughAnExport(t *testing.T) {
 		"ten minutes into the session":  {client: "kydrive", left: 50 * time.Minute, age: 10 * time.Minute, want: 50 * time.Minute},
 		"a session cut short":           {client: "kydrive", left: 30 * time.Minute, want: 30 * time.Minute},
 		"never past an hour":            {client: "kydrive", left: 5 * time.Hour, age: 20 * time.Minute, want: 40 * time.Minute},
-		"a session about to end":        {client: "kydrive", left: 5 * time.Minute, age: 55 * time.Minute, want: AccessTokenTTL},
+		"a session about to end":        {client: "kydrive", left: 5 * time.Minute, age: 55 * time.Minute, want: 5 * time.Minute},
+		"another app at minute 55":      {client: "kynotes", left: 5 * time.Minute, age: 55 * time.Minute, want: 5 * time.Minute},
+		"before the deletion":           {client: "kydrive", left: time.Hour, going: 40 * time.Minute, want: 40 * time.Minute},
+		"another app before it":         {client: "kynotes", left: time.Hour, going: 6 * time.Minute, want: 6 * time.Minute},
 		"a password at most 40 min old": {client: "kydrive", left: time.Hour, maxAge: 2400, want: 35 * time.Minute},
 		"another app":                   {client: "kynotes", left: time.Hour, want: AccessTokenTTL},
 		"an ordinary sign-in":           {client: "kydrive", left: time.Hour, active: true, want: AccessTokenTTL, refresh: true},
@@ -341,6 +346,9 @@ func TestExportOnlyTokenLastsThroughAnExport(t *testing.T) {
 			if !c.active {
 				f.exec(`UPDATE sessions SET export_only=TRUE WHERE id=?`, f.session)
 				f.exec(`UPDATE orgs SET status='suspended',status_reason='payment' WHERE id=?`, store.DefaultOrgID)
+			}
+			if c.going > 0 {
+				f.exec(`UPDATE orgs SET status='deletion_scheduled',delete_after=? WHERE id=?`, now.Add(c.going).Unix(), store.DefaultOrgID)
 			}
 			code, err := f.e.CreateAuthorizationCodeWithNonce(c.client, f.session, "https://app.example/cb", "openid profile", base64.RawURLEncoding.EncodeToString(h[:]), "S256", "n")
 			if err != nil {
@@ -367,7 +375,7 @@ func TestExportOnlyTokenLastsThroughAnExport(t *testing.T) {
 				}
 				want := c.want
 				if kind == "id_token" {
-					want = AccessTokenTTL
+					want = min(want, AccessTokenTTL)
 				}
 				near(kind, time.Unix(int64(claims["exp"].(float64)), 0).Sub(now), want)
 				if kind != "access_token" {

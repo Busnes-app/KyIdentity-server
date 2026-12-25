@@ -107,7 +107,8 @@ Access was removed here but the far end still has the account.
    only) for log alerting. Fix the cause at the far end; for example, KyPost answers 422
    to a removal of its only active administrator, so give it a second administrator that
    KyIdentity provisions. Then click Retry in Refused removals (or `POST
-   /api/admin/systems/{id}/provisioning/{userId}/retry`) to deliver and clear the task.
+   /api/admin/systems/{id}/provisioning/{userId}/retry`) to deliver and clear the task. It
+   asks for your password and second factor.
 4. An "uncertain write" hold: when a create or update wrote its request but got no
    definitive answer (lost response, timeout, 202, 408, a 5xx other than 503), the worker
    keeps its `sync_delivery_attempts` row and never resends it on its own, because the far
@@ -146,10 +147,11 @@ delivery or a reconciliation.
 ### Before you resync a suite app
 
 **Resync directory** tells a suite app again of everyone who was removed here. People deleted here
-are deleted in the app again. On a self-hosted install that takes their files in KyDrive and their
+are deleted in the app too, and that can't be undone. On a self-hosted install that takes their files in KyDrive and their
 personal calendars, so after restoring an app's backup, copy out what you still need of a deleted
 person before you resync. People who are only disabled, unassigned or not yet activated keep
-everything. Generic SCIM and Active Directory targets only disable, as before.
+everything. Generic SCIM and Active Directory targets only disable, as before. It asks for your
+password and second factor, and says afterwards how many people it named as deleted.
 
 A new person can't get the username of somebody deleted earlier? Older versions
 of the apps kept it. Update the app, then run **Resync directory** once on its connector.
