@@ -56,6 +56,8 @@ func TestExportOnlySessions(t *testing.T) {
 		{"operator", `status='suspended',status_reason='operator'`, false},
 		{"operatorgoing", `status='deletion_scheduled',status_reason='operator',delete_after=` + later, false},
 		{"held", `status='suspended',status_reason='restore_reconciliation'`, false},
+		{"heldunpaid", `status='suspended',status_reason='payment',restore_hold='g'`, false},
+		{"heldgoing", `status='deletion_scheduled',restore_hold='g',delete_after=` + later, false},
 		{"due", `status='deletion_scheduled',delete_after=` + past, false},
 	} {
 		erasureOrg(t, s, c.org, members)

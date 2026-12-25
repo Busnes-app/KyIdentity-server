@@ -137,8 +137,8 @@ func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *Aud
 	switch {
 	case r.Status == "deletion_scheduled":
 		reason = o.StatusReason
-	case reason == "payment" && o.StatusReason == "abuse": // as in SuspendOrg
-		reason = "abuse"
+	case reason == "payment" && (o.StatusReason == "abuse" || o.StatusReason == "operator"): // as in SuspendOrg
+		reason = o.StatusReason
 	}
 	switch {
 	case o.RestoreHold == "" && r.RestoreGeneration != "" && r.RestoreGeneration == o.RestoreGeneration && r.Status == o.Status && reason == o.StatusReason:
