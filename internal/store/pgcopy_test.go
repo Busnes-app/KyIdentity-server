@@ -223,12 +223,20 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		}
 	}
 	o := s.DefaultOrg()
+	// The fixture's user has a second step, so a grant must have proved it.
+	grant := func(p KeyringSession, op string) KeyringGrant {
+		g := keyringTestGrant(t, s, p, op)
+		if _, err := s.db.Exec(`UPDATE step_up_tokens SET factor_method='totp' WHERE token_hash=?`, g.Hash); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
 	sender := keyringTestSession(t, s, userID)
 	recipient := keyringTestSession(t, s, userID)
 	version := uuid.NewString()
 	device := keyringTestWrapper("device")
 	recovery := keyringTestWrapper("recovery")
-	if err := o.InitializeKeyring(sender, version, device, recovery, keyringTestGrant(t, s, sender, "initialize"), nil); err != nil {
+	if err := o.InitializeKeyring(sender, version, device, recovery, grant(sender, "initialize"), nil); err != nil {
 		t.Fatal(err)
 	}
 	var appID string
@@ -239,7 +247,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 		t.Fatal(err)
 	}
 	app := KeyringAppKey{Version: 1, Sealed: device.Sealed}
-	if err := o.PutKeyringAppKey(sender, version, "client-1", app, keyringTestGrant(t, s, sender, "app key"), nil); err != nil {
+	if err := o.PutKeyringAppKey(sender, version, "client-1", app, grant(sender, "app key"), nil); err != nil {
 		t.Fatal(err)
 	}
 	id := uuid.NewString()
@@ -252,7 +260,7 @@ func copyCurrentFixture(t *testing.T, s *Store, userID string) {
 	if err := o.RevealKeyringTransfer(recipient, id, testRequesterNonce, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.ApproveKeyringTransfer(sender, id, device.DeviceHash, testTransferPacket, keyringTestGrant(t, s, sender, "approve"), nil); err != nil {
+	if err := o.ApproveKeyringTransfer(sender, id, device.DeviceHash, testTransferPacket, grant(sender, "approve"), nil); err != nil {
 		t.Fatal(err)
 	}
 }
