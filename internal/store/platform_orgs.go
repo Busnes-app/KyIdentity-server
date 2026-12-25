@@ -303,6 +303,12 @@ type NewOrg struct {
 	FirstPaymentCompletedAt *int64            `json:"first_payment_completed_at,omitempty"`
 }
 
+// guidedSetupTime is how far ahead billing sets a guided holder's deadline.
+const guidedSetupTime = 30 * time.Minute
+
+// billingClockSkew is how far billing's clock may run ahead of this server's.
+const billingClockSkew = time.Minute
+
 type NewGuidedOrg struct {
 	NewOrg
 	OnboardingGrantHash string `json:"onboarding_grant_hash"`
@@ -358,7 +364,7 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	}
 	if guided != nil {
 		if req.PasskeyGrantHash != "" || req.HolderMailboxAddress != email || !validPasskeyGrant(guided.OnboardingGrantHash) ||
-			guided.OnboardingDeadline <= now.Unix() || guided.OnboardingDeadline > now.Add(30*time.Minute).Unix() {
+			guided.OnboardingDeadline <= now.Unix() || guided.OnboardingDeadline > now.Add(guidedSetupTime+billingClockSkew).Unix() {
 			return 0, nil, nil, ErrInvalidOrg
 		}
 		switch req.Plan {
@@ -409,7 +415,7 @@ func (p *PlatformStore) createOrg(tx *sql.Tx, now time.Time, c PlatformCaller, r
 	}
 	details := map[string]any{"billing_ref": req.BillingRef, "plan": req.Plan, "max_seats": req.MaxSeats, "home_region": req.HomeRegion, "revision": req.Revision}
 	if req.FirstPaymentCompletedAt != nil {
-		details["first_payment_completed_at"] = *req.FirstPaymentCompletedAt
+		details["first_payment_completed_at"] = firstPayment(*req.FirstPaymentCompletedAt, now)
 	}
 	if len(apps) > 0 {
 		details["apps"] = apps
@@ -555,7 +561,7 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 	}
 	details := map[string]any{"revision": req.Revision}
 	if req.FirstPaymentCompletedAt != nil && o.FirstPaymentCompletedAt == nil {
-		details["first_payment_completed_at"] = *req.FirstPaymentCompletedAt
+		details["first_payment_completed_at"] = firstPayment(*req.FirstPaymentCompletedAt, now)
 	}
 	name, plan := o.Name, o.Plan
 	if req.Name != nil {

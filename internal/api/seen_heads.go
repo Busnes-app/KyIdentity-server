@@ -39,7 +39,8 @@ const (
 	// SeenHeadsRequestLabel is the hybridsig domain of a device's request signature.
 	SeenHeadsRequestLabel = "kyidentity/1/seen-heads-request"
 	seenHeadsSkew         = 5 * time.Minute
-	seenHeadsMaxBody      = store.SeenHeadsMaxSealed + 4096
+	// A sealed entry with the record key and its signature (about 7 KiB as text).
+	seenHeadsMaxBody = store.SeenHeadsMaxSealed + 16<<10
 	// receiptDomain is KyDrive's vault.SignReceipt domain: the seen-heads witness is an
 	// unchanged vault-witness with this server's publisher key.
 	seenHeadsReceiptDomain = "kydrive-vault-receipt-v1"
@@ -391,6 +392,9 @@ func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Re
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, seenHeadsMaxBody))
 		if err != nil {
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "invalid_request", "The request body is too large.")
+			return
+		}
+		if refusedPassword(w, body) {
 			return
 		}
 		keyText, ok1 := singleHeader(r, "KyIdentity-Device-Key")
