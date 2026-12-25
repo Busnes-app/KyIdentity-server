@@ -292,7 +292,8 @@ each accepted request is audited. Deleting a group or user removes its membershi
 **Suite groups.** "Create shared resources for this group" (off by default) makes every
 suite app that supports it give the group one shared resource: a KyDrive workspace, a
 KyCalendar group calendar, a KyMessages room and, opt-in per group, a KyPost distribution
-list. Members are the group's active everyday members who also have access to that app;
+list. Hosted KyDrive has no group folders yet, so it isn't offered there and a request for it is
+refused. Members are the group's active everyday members who also have access to that app;
 dedicated administrator accounts never are. Turning the group or one app off, or deleting
 the group, archives the resource in the app (read-only, kept, no members); nothing is ever
 deleted. A deleted group's slug is never reused. Apps read the state from

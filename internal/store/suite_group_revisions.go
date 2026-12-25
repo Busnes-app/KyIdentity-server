@@ -172,7 +172,7 @@ func (p *PlatformStore) SuiteGroupChanges(clientID string, afterRevision int64, 
  FROM suite_groups s JOIN orgs o ON o.id=s.org_id LEFT JOIN directory_groups g ON g.id=s.group_id
  LEFT JOIN suite_group_apps a ON a.group_id=s.group_id AND a.client_id=?
  WHERE `+suiteOrgVisibleSQL+` AND (s.revision,s.group_id)>(?,?) AND (?<>'' OR s.revision>?)
- ORDER BY s.revision,s.group_id LIMIT ?`, def, clientID, app, afterRevision, afterID, afterID, afterRevision, limit)
+ ORDER BY s.revision,s.group_id LIMIT ?`, clientID, def, clientID, app, afterRevision, afterID, afterID, afterRevision, limit)
 	if err != nil {
 		return nil, err
 	}
