@@ -347,7 +347,7 @@ func TestAccountRecipientLocalCaseUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	takeBack := lendLogoutReason(t, s)
-	// Address checks read retired_mailbox_addresses (version 63), and users have email_unsettled and email_named (66), and deleted_at and erase_after (70).
+	// Address checks read retired_mailbox_addresses (version 63), and users have email_unsettled and email_named (66), and deleted_at and erase_after (71).
 	if err := s.inTx(migrateRetiredAddresses); err != nil {
 		t.Fatal(err)
 	}

@@ -423,7 +423,7 @@ again need a new address each time, or should be kept and reset instead.
   `mail_users`, start it and pair KyPost. Connectors deleted before schema version 66 left no
   record.
 - **During an upgrade,** stop every older replica first. One that still runs deletes accounts
-  without recording their addresses, and at once instead of after 30 days (schema version 70).
+  without recording their addresses, and at once instead of after 30 days (schema version 71).
 - **After a restore,** entries made since the capsule are gone. KyPost still refuses those
   addresses, so nobody receives another person's mail, but a new account could be given one
   and get no mailbox. Reapplying the deletions, as a restore asks for anyway, records them again.
