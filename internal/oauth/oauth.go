@@ -371,6 +371,7 @@ func (e *Engine) CreateKeyringAuthorizationCodeFor(pre CodePreload, clientID, se
 		CodeChallengeMethod:    method,
 		Nonce:                  nonce,
 		Keyring:                keyring,
+		ExportOnly:             exportOnly,
 		ExpiresAt:              time.Now().UTC().Add(AuthorizationCodeTTL),
 	}
 	if requirements.MaxAge != nil {
@@ -493,18 +494,26 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 	if err != nil {
 		return nil, err
 	}
-	if exportOnly && clientID == longExportClient {
+	if exportOnly {
+		// No token outlives the export; KyDrive's lasts as long as it does.
 		end, err := e.store.ExportOnlySessionEnd(authCode.SessionID)
 		if err != nil {
 			return nil, err
 		}
-		// A sign-in the app or this request wants renewed sooner keeps its shorter end.
-		for _, at := range []*time.Time{authCode.AuthenticationExpiresAt, policy.Deadline(authCode.AuthenticationEvidence)} {
-			if at != nil && at.Before(end) {
-				end = *at
+		if clientID == longExportClient && end.After(exp) {
+			// A sign-in the app or this request wants renewed sooner keeps its shorter end,
+			// but no less than an ordinary token's life.
+			long := end
+			for _, at := range []*time.Time{authCode.AuthenticationExpiresAt, policy.Deadline(authCode.AuthenticationEvidence)} {
+				if at != nil && at.Before(long) {
+					long = *at
+				}
+			}
+			if long.After(exp) {
+				exp = long
 			}
 		}
-		if end.After(exp) {
+		if end.Before(exp) {
 			exp = end
 		}
 	}
@@ -554,7 +563,7 @@ func (e *Engine) ExchangeAuthorizationCode(codeStr, clientID, clientSecret, redi
 	if err := e.store.RecordIssuedTokenWithRefresh(issued, family, refreshHash); err != nil {
 		return nil, fmt.Errorf("failed to record issued token: %w", err)
 	}
-	resp, err := e.tokenResponse(user, clientID, authCode.SessionID, authCode.Scope, authCode.AuthenticationEvidence, authCode.Nonce, accessJTI, exp, now, e.keyringClaim(user, authCode.Keyring))
+	resp, err := e.tokenResponseWith(nil, &exportOnly, user, clientID, authCode.SessionID, authCode.Scope, authCode.AuthenticationEvidence, authCode.Nonce, accessJTI, exp, now, e.keyringClaim(user, authCode.Keyring))
 	if err != nil {
 		return nil, err
 	}
@@ -800,7 +809,7 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 		// because presenting the spent token again would be reuse and end the family.
 		return nil, userID, serverFault(err)
 	}
-	resp, err := e.tokenResponseWith(family, family.User, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
+	resp, err := e.tokenResponseWith(family, nil, family.User, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
 	if err != nil {
 		return nil, userID, err
 	}
@@ -811,12 +820,13 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 // tokenResponse signs an access token already registered under accessJTI and, for the
 // openid scope, an ID token describing the login that established sessionID.
 func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
-	return e.tokenResponseWith(nil, user, clientID, sessionID, scope, evidence, nonce, accessJTI, exp, now, keyring)
+	return e.tokenResponseWith(nil, nil, user, clientID, sessionID, scope, evidence, nonce, accessJTI, exp, now, keyring)
 }
 
 // tokenResponseWith is tokenResponse with the app's claims and the sid as the refresh rotation
-// read them; nil reads them now.
-func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
+// read them; nil reads them now. export is what the grant found about its session, so a resume
+// in between never leaves a token with an export's scope unmarked; nil reads it now.
+func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, export *bool, user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
 	access := map[string]any{
 		"iss":       e.issuerURL,
 		"sub":       user.ID,
@@ -828,8 +838,10 @@ func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, user *store.Use
 		"token_use": "access_token",
 	}
 	e.addOrg(access, user.Org().String())
-	exportOnly, err := e.exportOnly(sessionID)
-	if err != nil {
+	exportOnly, err := false, error(nil)
+	if export != nil {
+		exportOnly = *export
+	} else if exportOnly, err = e.exportOnly(sessionID); err != nil {
 		return nil, err
 	}
 	if exportOnly {

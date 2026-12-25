@@ -936,6 +936,11 @@ func TestPostgresRecoveryCountryMigrationDoesNotHoldUpSends(t *testing.T) {
 	migrationDoesNotHoldUpSignIns(t, 67, "recovery_sends")
 }
 
+// Migration 68 adds a column to the organisations, which every sign-in reads.
+func TestPostgresExportFeedMigrationDoesNotHoldUpSignIns(t *testing.T) {
+	migrationDoesNotHoldUpSignIns(t, 68, "orgs")
+}
+
 func migrationDoesNotHoldUpSignIns(t *testing.T, version int, tables ...string) {
 	t.Helper()
 	requirePostgres(t)

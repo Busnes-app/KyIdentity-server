@@ -134,14 +134,17 @@ describe('the sign-in page after a phone approval that could not finish', () => 
     afterAll(() => { search = ''; });
 
     it.each([
-      [true, 'Your plan is paused because of an open payment. You can export your data or settle the payment.'],
-      [undefined, 'Your organisation is being deleted. Until then you can export your data.'],
-    ])('tells an export-only sign-in why before it goes on (payment open: %s)', async (paymentPaused, text) => {
-      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { exportOnly: true, paymentPaused } } });
+      [{ paymentPaused: true, accountHolder: true }, 'You can export your data or settle the payment.'],
+      [{ paymentPaused: true }, 'Ask the person who manages your plan about the payment.'],
+      [{ exportUntil: 4102444800 }, `You can export your data until ${new Date(4102444800_000).toLocaleString()}.`],
+    ])('tells an export-only sign-in why before it goes on (%o)', async (why, text) => {
+      finish = () => ({ success: true, user: { id: 'u1', username: 'alice', enrollment: { exportOnly: true, ...why } } });
       await vi.advanceTimersByTimeAsync(2000);
       expect(html()).toContain(text);
-      expect(html()).toContain('href="/oauth/authorize?client_id=kypost"');
+      expect(html()).toContain('This sign-in lasts one hour.');
       expect(window.location.href).toBe('/');
+      (find(tree, el => el.type === 'button' && el.props.children === 'Continue')!.props.onClick as () => void)();
+      expect(window.location.href).toBe('/oauth/authorize?client_id=kypost');
       expect(onLoginSuccess).not.toHaveBeenCalled();
     });
 
