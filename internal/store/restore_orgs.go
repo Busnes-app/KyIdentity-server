@@ -91,8 +91,8 @@ func holdRestoredOrgsTx(tx *sql.Tx, now time.Time, audit *AuditEvent) (int, erro
 				return 0, err
 			}
 			held++
-		} else if status != "deleted" {
-			if _, err := tx.Exec(`UPDATE orgs SET restore_hold=?,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, generation, now, id); err != nil {
+		} else if status != "deleted" { // raiseFeedRevisionsTx gives each its new number
+			if _, err := tx.Exec(`UPDATE orgs SET restore_hold=?,updated_at=? WHERE id=?`, generation, now, id); err != nil {
 				return 0, err
 			}
 		}
