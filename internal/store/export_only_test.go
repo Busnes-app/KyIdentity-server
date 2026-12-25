@@ -226,8 +226,8 @@ func TestRestoredOrgsExportOnlyOnceConfirmed(t *testing.T) {
 		}
 		return n
 	}
-	since := newest()
-	if _, err := s.ApplyRestoredState(time.Now().UTC(), nil); err != nil {
+	since, restored := newest(), time.Now().UTC()
+	if _, err := s.ApplyRestoredState(restored, nil); err != nil {
 		t.Fatal(err)
 	}
 	check("restored", map[string]bool{"paused": false, "going": false, "running": false}, since)
@@ -281,9 +281,13 @@ func TestRestoredOrgsExportOnlyOnceConfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("confirmed", map[string]bool{"paused": true, "going": true}, since)
-	// The next restore starts over.
+	// The same restore marker again changes nothing. The next restore starts over.
+	if _, err := s.ApplyRestoredState(restored, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("the same restore again", map[string]bool{"paused": true, "going": true}, since)
 	since = newest()
-	if _, err := s.ApplyRestoredState(time.Now().UTC().Add(time.Second), nil); err != nil {
+	if _, err := s.ApplyRestoredState(restored.Add(time.Second), nil); err != nil {
 		t.Fatal(err)
 	}
 	check("restored again", map[string]bool{"paused": false, "going": false, "running": false}, since)
