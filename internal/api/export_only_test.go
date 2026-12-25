@@ -61,10 +61,11 @@ func TestExportOnlySessionOverHTTP(t *testing.T) {
 	me := adminRequestNoStepUp(t, srv, "GET", "/api/auth/me", cookie, "")
 	var who struct {
 		Enrollment struct {
-			ExportOnly bool `json:"exportOnly"`
+			ExportOnly bool   `json:"exportOnly"`
+			EndReason  string `json:"endReason"`
 		} `json:"enrollment"`
 	}
-	if me.Code != 200 || json.Unmarshal(me.Body.Bytes(), &who) != nil || !who.Enrollment.ExportOnly {
+	if me.Code != 200 || json.Unmarshal(me.Body.Bytes(), &who) != nil || !who.Enrollment.ExportOnly || who.Enrollment.EndReason != store.EndReasonHolder {
 		t.Fatalf("me: %d %s", me.Code, me.Body.String())
 	}
 	if rr := adminRequestNoStepUp(t, srv, "GET", "/api/user/applications", cookie, ""); rr.Code != 200 {
