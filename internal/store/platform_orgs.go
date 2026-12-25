@@ -705,12 +705,17 @@ func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, 
 
 // ResumeOrg makes a suspended org, or one scheduled for deletion before delete_after,
 // active again. Sessions do not come back; pending members need a new invite.
+// It lifts only what the platform closed itself: a block for abuse or by an operator, and any
+// reason added later, are staff's to lift.
 func (p *PlatformStore) ResumeOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64) (*PlatformOrg, error) {
 	o, err := lifecycleOrgTx(tx, id, revision)
 	if err != nil {
 		return nil, err
 	}
 	if o.Status != "suspended" && !(o.Status == "deletion_scheduled" && o.DeleteAfter != nil && *o.DeleteAfter > now.Unix()) {
+		return nil, ErrOrgState
+	}
+	if o.StatusReason != "" && o.StatusReason != "payment" {
 		return nil, ErrOrgState
 	}
 	return p.setOrgStatusTx(tx, now, c, o, "active", "", nil, "org.resumed", revision)

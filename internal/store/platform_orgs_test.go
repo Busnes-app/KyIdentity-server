@@ -182,14 +182,30 @@ func TestOrgLifecycleStates(t *testing.T) {
 	if _, err := step("delete", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) { return p.DeleteOrg(tx, now, testCaller, org.ID) }); !errors.Is(err, ErrOrgState) {
 		t.Fatalf("delete before delete_after: %v", err)
 	}
-	// A resume before delete_after works; scheduling again, then the window passes.
+	// Only staff lift a block for abuse, one by an operator, or any reason added later.
+	for _, reason := range []string{"abuse", "operator", restoreOrgReason} {
+		for _, status := range []string{"deletion_scheduled", "suspended"} {
+			if _, err := s.db.Exec(`UPDATE orgs SET status=?,status_reason=?,delete_after=CASE WHEN ?='suspended' THEN NULL ELSE CAST(? AS BIGINT) END WHERE id=?`, status, reason, status, *o.DeleteAfter, org.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := step("resume", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+				return p.ResumeOrg(tx, now, testCaller, org.ID, next())
+			}); !errors.Is(err, ErrOrgState) {
+				t.Fatalf("resume of an org that is %s for %q: %v", status, reason, err)
+			}
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE orgs SET status='deletion_scheduled',status_reason='payment',delete_after=? WHERE id=?`, *o.DeleteAfter, org.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Without such a block, a resume before delete_after works; scheduling again, then the window passes.
 	if o, err := step("resume", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ResumeOrg(tx, now, testCaller, org.ID, next())
 	}); err != nil || o.Status != "active" || o.DeleteAfter != nil {
 		t.Fatalf("resume: %+v %v", o, err)
 	}
 	// An open payment replaces no other reason, and a scheduled deletion keeps each: either
-	// would otherwise open the export-only sign-in. Only a resume lifts it.
+	// would otherwise open the export-only sign-in.
 	for _, reason := range []string{"operator", restoreOrgReason} {
 		if _, err := s.db.Exec(`UPDATE orgs SET status='suspended',status_reason=? WHERE id=?`, reason, org.ID); err != nil {
 			t.Fatal(err)
@@ -228,10 +244,8 @@ func TestOrgLifecycleStates(t *testing.T) {
 	}); err != nil || o.StatusReason != "abuse" {
 		t.Fatalf("schedule after abuse: %+v %v", o, err)
 	}
-	if o, err := step("resume", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-		return p.ResumeOrg(tx, now, testCaller, org.ID, next())
-	}); err != nil || o.StatusReason != "" {
-		t.Fatalf("resume after abuse: %+v %v", o, err)
+	if _, err := s.db.Exec(`UPDATE orgs SET status='active',status_reason='',delete_after=NULL WHERE id=?`, org.ID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := step("schedule", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 7, next())

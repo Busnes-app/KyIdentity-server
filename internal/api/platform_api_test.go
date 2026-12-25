@@ -559,6 +559,12 @@ func TestPlatformSuspensionSignIn(t *testing.T) {
 	if err := raw.QueryRow(`SELECT COUNT(*) FROM account_tokens WHERE user_id=? AND kind='reset'`, u.ID).Scan(&resets); err != nil || resets != 0 {
 		t.Fatalf("forgot-password in a suspended org issued %d links (%v)", resets, err)
 	}
+	if code, _, body := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/resume", "r1", `{"revision":3}`); code != 409 || !strings.Contains(body, "org_state") {
+		t.Fatalf("resume of an org blocked for abuse: %d %s", code, body)
+	}
+	if _, err := raw.Exec(`UPDATE orgs SET status_reason='payment' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
 	if code, _, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/resume", "r", `{"revision":3}`); code != 200 {
 		t.Fatalf("resume: %d %s", code, raw)
 	}

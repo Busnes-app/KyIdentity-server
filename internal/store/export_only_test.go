@@ -202,6 +202,14 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 	resume := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ResumeOrg(tx, now, testCaller, org.ID, billing)
 	})
+	// A block for abuse is staff's to lift.
+	unblock := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		o, err := lifecycleOrgTx(tx, org.ID, billing)
+		if err != nil {
+			return nil, err
+		}
+		return p.setOrgStatusTx(tx, now, testCaller, o, "active", "", nil, "org.resumed", billing)
+	})
 	schedule := write(func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 30, billing)
 	})
@@ -222,10 +230,10 @@ func TestExportChangesReachTheFeed(t *testing.T) {
 		{"paid again", resume, org.ID, false},
 		{"paused once more", suspend("payment"), org.ID, true},
 		{"blocked for abuse", suspend("abuse"), org.ID, false},
-		{"unblocked", resume, org.ID, false},
+		{"unblocked", unblock, org.ID, false},
 		{"deletion scheduled", schedule, org.ID, true},
 		{"blocked while it waits", suspend("abuse"), org.ID, false},
-		{"deletion cancelled", resume, org.ID, false},
+		{"unblocked, its deletion cancelled", unblock, org.ID, false},
 		{"deletion scheduled again", schedule, org.ID, true},
 		{"the date comes", dateComes, org.ID, false},
 		{"the holder asks for the deletion", func() error { _, err := erase(t, s, "asked", "asked-holder", "totp"); return err }, "asked", true},
