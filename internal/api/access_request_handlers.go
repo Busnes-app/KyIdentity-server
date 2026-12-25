@@ -20,6 +20,7 @@ type AccessRequestHandler struct {
 	audit      *audit.Logger
 	middleware *MiddlewareManager
 	mailSource mail.Source
+	hosted     bool
 }
 
 func NewAccessRequestHandler(s *store.Store, audit *audit.Logger, mm *MiddlewareManager, mailSource mail.Source) *AccessRequestHandler {
@@ -173,7 +174,7 @@ func (h *AccessRequestHandler) notify(org *store.OrgStore, req *store.AccessRequ
 	if req.DecisionNote != "" {
 		body += "\r\n\r\nNote from the approver: " + req.DecisionNote
 	}
-	subject := "KySignOn access request " + verdict
+	subject := identityBrandName(h.hosted) + " access request " + verdict
 	if u.EmailUnsettled {
 		if err := h.store.HoldNotice(u.ID, subject, body, time.Now()); err != nil {
 			log.Printf("holding the access request notice to %s failed: %v", u.ID, err)
