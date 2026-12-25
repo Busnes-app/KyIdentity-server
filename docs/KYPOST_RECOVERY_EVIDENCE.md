@@ -15,8 +15,17 @@ Version 1 stays as it is, byte for byte, for every KyPost that asks for it.
 `POST /api/admin/systems/{id}/recovery-evidence` requires a global administrator,
 a live session, CSRF protection, and a single-use operation-bound step-up grant.
 The grant binds the HTTP method and path, **not the request body**. Existing
-`X-KyIdentity-StepUp` authentication applies. This is an API export; there is no
-new UI, scheduled delivery, or outgoing callback.
+`X-KyIdentity-StepUp` authentication applies. There is no scheduled delivery or
+outgoing callback.
+
+In the browser: Administration › Suite sync › ⋯ at KyPost's connection › **Sign for a recovery**,
+for global administrators. Paste one request from KyPost. The dialog shows the connection, the
+server, the run, the part and the number of people, asks for one confirmation, and offers the
+answer to copy or to save as a file, in the form KyPost takes: `bodyBase64`, `signature`,
+`timestamp`, `eventType` and `eventId`. It signs evidence of both versions and the
+[statement for the release](#statement-for-the-release). It keeps nothing: closing it forgets
+the request and the answer. A request doesn't name its connection, so compare the server shown
+with the one you restore; KyPost refuses an answer from another connection.
 
 ```json
 {"nonce":"64 lowercase hexadecimal characters","subjects":["restored-subject-id"]}
