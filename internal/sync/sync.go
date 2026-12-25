@@ -851,6 +851,9 @@ func (e *Engine) reconcileTick(ctx context.Context) {
 		if _, err := e.store.Platform().FinishDueErasures(); err != nil && ctx.Err() == nil {
 			log.Printf("erasure follow-up failed: %v", err)
 		}
+		if _, err := e.store.Platform().EndDueExports(); err != nil && ctx.Err() == nil {
+			log.Printf("export follow-up failed: %v", err)
+		}
 	}
 	if n, err := e.store.Platform().EraseDueUsers(ctx, e.eraseEarlier); err != nil && ctx.Err() == nil {
 		log.Printf("erasure of deleted accounts failed: %v", err)

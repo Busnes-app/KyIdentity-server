@@ -502,9 +502,10 @@ func TestPlatformCallsAreAudited(t *testing.T) {
 	}
 }
 
-// A suspended org's member: a wrong password gets the usual answer, the right one reaches
-// the second factor, and only after it does sign-in answer org_suspended, with no session.
-// Sessions from before end; forgot-password mails nothing. A resume lets sign-in back in.
+// The member of an org blocked for abuse: a wrong password gets the usual answer, the right
+// one reaches the second factor, and only after it does sign-in answer org_suspended, with
+// no session. Sessions from before end; forgot-password mails nothing. A resume lets sign-in
+// back in.
 func TestPlatformSuspensionSignIn(t *testing.T) {
 	t.Parallel()
 	ps := newPlatformSuite(t)
@@ -524,7 +525,7 @@ func TestPlatformSuspensionSignIn(t *testing.T) {
 	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/auth/me", before, ""); rr.Code != 200 {
 		t.Fatalf("me before: %d", rr.Code)
 	}
-	if code, _, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/suspend", "s", `{"reason":"payment","revision":2}`); code != 200 {
+	if code, _, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+"/suspend", "s", `{"reason":"abuse","revision":2}`); code != 200 {
 		t.Fatalf("suspend: %d %s", code, raw)
 	}
 	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/auth/me", before, ""); rr.Code != http.StatusUnauthorized {
@@ -569,6 +570,41 @@ func TestPlatformSuspensionSignIn(t *testing.T) {
 	token = passwordLogin(t, ps.srv, u.Username, "correct-horse-battery")
 	if rr := anonPost(t, ps.srv, "/api/auth/mfa/recovery/verify", map[string]string{"mfaToken": token, "code": codes[0]}); rr.Code != 200 || !hasSessionCookie(rr) {
 		t.Fatalf("sign-in after resume: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// While a plan is paused for an open payment, its members sign in to export: the session is
+// export-only, says why, and gets no directory export of the organisation, which has no
+// deletion date. A block for abuse then ends it.
+func TestPausedPlanSignsInToExport(t *testing.T) {
+	t.Parallel()
+	ps := newPlatformSuite(t)
+	id := ps.create("p1", "p1@example.test")["id"].(string)
+	u := ps.activate("p1@example.test")
+	post := func(path, key, body string) {
+		t.Helper()
+		if code, _, raw := ps.call(ps.billing, "POST", "/platform/v1/orgs/"+id+path, key, body); code != 200 {
+			t.Fatalf("%s: %d %s", path, code, raw)
+		}
+	}
+	post("/suspend", "s", `{"reason":"payment","revision":2}`)
+	cookie := newSession(t, ps.db, u, time.Now().UTC().Add(time.Hour))
+	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/auth/me", cookie, ""); rr.Code != 200 || !strings.Contains(rr.Body.String(), `"exportOnly":true,"paymentPaused":true`) {
+		t.Fatalf("me: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/user/applications", cookie, ""); rr.Code != 200 {
+		t.Fatalf("applications: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/user/sessions", cookie, ""); rr.Code != http.StatusForbidden ||
+		!strings.Contains(rr.Body.String(), `"export_only"`) || !strings.Contains(rr.Body.String(), "open payment") {
+		t.Fatalf("another route: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/user/org-export/status", cookie, ""); rr.Code != http.StatusNotFound {
+		t.Fatalf("directory export of a paused plan: %d %s", rr.Code, rr.Body.String())
+	}
+	post("/suspend", "s2", `{"reason":"abuse","revision":3}`)
+	if rr := adminRequestNoStepUp(t, ps.srv, "GET", "/api/auth/me", cookie, ""); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("the session after a block for abuse: %d", rr.Code)
 	}
 }
 

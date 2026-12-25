@@ -163,6 +163,10 @@ var browserKeyringReader = browserKeyringFrom + keyringBinding + readingKeyringS
 // exist and writes nothing. A dedicated Calendar admin never has one (calendarAdminSQL).
 var readingKeyringSession = ` AND (o.status='active' AND NOT s.export_only OR s.export_only AND ` + exportOnlySQL("u", "o") + `)`
 
+// exportPrincipalSQL is keyringPrincipalSQL that also admits an export-only session, for a
+// bearer route that only reads.
+var exportPrincipalSQL = keyringAccountFrom + ` AND u.role='user'` + keyringBinding + readingKeyringSession
+
 // Only Calendar's key is open to its dedicated admins (browserKeyringFrom).
 func keyringAppScope(client string) string {
 	if client == "kycalendar" {

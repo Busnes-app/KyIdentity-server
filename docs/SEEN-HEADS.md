@@ -18,7 +18,12 @@ the `kydrive` client. Access tokens last 15 minutes, so the KyDrive server keeps
 the record with refresh tokens: on by default for a confidential `kydrive` in hosted
 installs, and turned on by an administrator in KyDrive's sign-in policy otherwise
 ([refresh-tokens-and-reauth.md](refresh-tokens-and-reauth.md), including what happens
-when two refreshes race). The token must be signed, unrevoked and not export-only. Inside
+when two refreshes race). The token must be signed and unrevoked. An export-only sign-in may
+`GET` the record, which the export of encrypted folders needs, and is refused everywhere
+else (`401`). It gets no refresh token, so its KyDrive access token lasts as long as its
+session: one hour at most, for these reads and userinfo only. The ID token still lasts 15
+minutes. Signing out of KyIdentity, a block for abuse, a passed deletion date and a plan
+that is active again each stop these reads at once. Inside
 the store transaction KyIdentity checks again, as for `GET /api/keyring/app`:
 
 - the issued token;
