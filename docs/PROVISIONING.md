@@ -183,8 +183,8 @@ Directory don't have it.
 - **After `user.mfa_reset`,** end the sessions, devices, app passwords and tokens made at or before
   `ky_event_at`, and keep what is newer: the person signed in again since. For a sign-in through KyIdentity
   compare the `iat` of its ID token, which comes from the same clock.
-- **After `active: false`, `user.deleted` or `user.erased`** the person has no access, whatever
-  the time says: refuse them until `active: true`. The time only says since when.
+- **After `active: false`, `user.deleted` or `user.erased`** the person has no access: do what the
+  update always meant, whatever the time says. It only tells since when.
 - An update without the field was queued by an older KyIdentity. End everything then, as before.
 - An app that doesn't know the field ignores it. KyIdentity and the apps can be updated in any
   order for it.
