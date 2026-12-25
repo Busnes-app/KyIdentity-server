@@ -160,6 +160,7 @@ func TestOrgSQLNamesOrgID(t *testing.T) {
 // PR 3) goes when that step scopes it. The test fails on an entry with nothing left to allow.
 var orgSQLAllowlist = map[string]string{
 	"Store.AccountTokenUser":                  "pre-org registration: the hashed token identifies its own user; compare only that user's current primary",
+	"appUsernameSQL":                          "the outer user is its caller's; it asks only whether an older account of any org has an ID that begins the same",
 	"issueActivationTx":                       "keyed by the user its caller admitted in the owning org",
 	"migrateAccountTokenRecipients":           "migration: installs row-local token expiry for every org, keyed by the triggering user's unique id",
 	"migrateAccountTokenRecipientsPostgres":   "migration: installs row-local token expiry for every org, keyed by the triggering user's unique id",
