@@ -545,6 +545,7 @@ func (o *OrgStore) DeleteSCIMConnector(id string, disableUsers bool, audit *Audi
 		var shut []string
 		for _, u := range owned {
 			if disableUsers && u.Status == "active" {
+				u.UpdatedAt = now // as recorded below, before the update is queued
 				active = append(active, u)
 			}
 			// Once local, a pending account's link would activate it outright, so one

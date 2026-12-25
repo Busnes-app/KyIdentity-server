@@ -190,13 +190,19 @@ func resourceOrgTx(q interface {
 	return org.String, nil
 }
 
-const resourceOrgSQL = `COALESCE((SELECT org_id FROM users WHERE id=r.value),(SELECT org_id FROM directory_groups WHERE id=r.value),
+const (
+	ownOrgSQL      = `(SELECT org_id FROM users WHERE id=r.value),(SELECT org_id FROM directory_groups WHERE id=r.value)`
+	resourceOrgSQL = `COALESCE(` + ownOrgSQL + `,
  (SELECT org_id FROM sync_resource_state WHERE resource_id=r.value LIMIT 1),(SELECT org_id FROM account_sync_events WHERE user_id=r.value LIMIT 1),
  (SELECT org_id FROM scim_user_links WHERE local_id=r.value LIMIT 1),(SELECT id FROM orgs WHERE id='` + DefaultOrgID + `'))`
+)
 
-// resourceOrgsTx is resourceOrgTx for each of resources; one without an org is missing.
-func resourceOrgsTx(tx *sql.Tx, resources []string) (map[string]string, error) {
-	found, err := scanPairs(tx.Query(`SELECT r.value,COALESCE(`+resourceOrgSQL+`,'') FROM json_each(?) r`, idList(resources)))
+// resourceOrgsTx is resourceOrgTx for each of resources, which system knows; one without an org
+// is missing. Of somebody deleted it asks for the system's own rows first: they have an index.
+func resourceOrgsTx(tx *sql.Tx, system string, resources []string) (map[string]string, error) {
+	found, err := scanPairs(tx.Query(`SELECT r.value,COALESCE(`+ownOrgSQL+`,
+ (SELECT org_id FROM sync_resource_state WHERE system_id=? AND resource_id=r.value),(SELECT org_id FROM scim_user_links WHERE system_id=? AND local_id=r.value),
+ `+resourceOrgSQL+`,'') FROM json_each(?) r`, system, system, idList(resources)))
 	if err != nil {
 		return nil, err
 	}
