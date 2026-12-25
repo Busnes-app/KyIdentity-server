@@ -374,6 +374,9 @@ it keeps that state, but its members' export stays closed, and the apps read it 
    organisation with the generation and then suspends it or schedules the deletion again.
    Only then can its members export. An organisation that is never resumed stays closed for
    exports until it is deleted, also one whose holder requested the erasure.
+   On a server restored by a version that didn't have this yet (before schema version 68), the
+   upgrade closes the exports of every organisation that is suspended or waits for its deletion
+   at that moment, also one confirmed since the restore: resume it in the same way.
 
 ## Step 5: decide what to trust
 
