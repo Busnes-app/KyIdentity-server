@@ -57,6 +57,24 @@ func rowCount(t *testing.T, s *Store, q string, args ...any) int {
 	return n
 }
 
+// An older replica deletes accounts with its own SQL and knows nothing of deleted_accounts: the
+// trigger records them, and nobody who was erased.
+func TestDeletedAccountsSurviveAnOlderReplicasDelete(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	erasureOrg(t, s, "home", map[string]string{"kid": "active", "erased": "active", "stays": "active"})
+	tenancyExec(t, s, `INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES('home-erased','home',1,CURRENT_TIMESTAMP)`,
+		`DELETE FROM users WHERE id IN ('home-kid','home-erased')`)
+	var got string
+	if err := s.db.QueryRow(`SELECT user_id||' '||org_id FROM deleted_accounts`).Scan(&got); err != nil || got != "home-kid home" {
+		t.Errorf("recorded %q, %v", got, err)
+	}
+	if n := rowCount(t, s, `SELECT COUNT(*) FROM deleted_accounts`); n != 1 {
+		t.Errorf("%d records, want 1", n)
+	}
+}
+
 // The new trigger paths, and every refusal around them.
 func TestErasureTriggers(t *testing.T) {
 	s, cleanup := setupTestStore(t)

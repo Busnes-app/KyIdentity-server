@@ -3,6 +3,8 @@ package api
 import (
 	"strings"
 	"testing"
+
+	"github.com/Busnes-app/kyidentity-server/internal/store"
 )
 
 // An org billing creates requires a second factor with no grace, whatever its plan (owner,
@@ -64,6 +66,19 @@ func TestPlatformHolderChangeMailsTheOldHolder(t *testing.T) {
 	last = ps.mail[len(ps.mail)-1]
 	ps.mu.Unlock()
 	if last.to != "new@example.test" || !strings.Contains(last.body, "third@mail.example.test was made the account holder in your place") || strings.Contains(last.body, "third@example.test") {
+		t.Fatalf("notice: %+v", last)
+	}
+	// One with neither a mailbox address nor a name isn't named at all.
+	if _, err := ps.db.Org(next.Org()).EditUser(next.ID, nil, func(u *store.User) (bool, error) { u.DisplayName = ""; return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, raw = ps.call(ps.billing, "PATCH", "/platform/v1/orgs/"+id, "p3", `{"revision":4,"account_holder_user_id":"`+next.ID+`"}`); code != 200 {
+		t.Fatalf("patch: %d %s", code, raw)
+	}
+	ps.mu.Lock()
+	last = ps.mail[len(ps.mail)-1]
+	ps.mu.Unlock()
+	if last.to != "third@example.test" || !strings.Contains(last.body, "changed: another member was made the account holder in your place") || strings.Contains(last.body, "new@") {
 		t.Fatalf("notice: %+v", last)
 	}
 }

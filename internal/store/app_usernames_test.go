@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/scim"
+	"github.com/google/uuid"
 )
 
 // namesFor asks for the username that apps know each of ids by.
@@ -114,4 +115,83 @@ func TestFeedTellsTheAppUsername(t *testing.T) {
 			t.Errorf("a target that has %q: %d stale, want %d: %v", name, report.StaleCount, stale, err)
 		}
 	}
+}
+
+// An update that waits in the queue since before the username changed goes out with the present
+// one, whether or not its connector has an app. One without a username stays without, and one that
+// a receiver may already have applied under its version isn't changed.
+func TestQueuedUpdatesTellTheAppUsername(t *testing.T) {
+	t.Parallel()
+	s, org, u := mailboxFixture(t, "example.com")
+	if _, _, err := org.SetMailboxAddress(u.ID, "alex@example.com", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"reset", "update", "sent"} {
+		provisioningFixture(t, s, id)
+	}
+	provisioningFixture(t, s, "bare")
+	mustExec(t, s, `DELETE FROM app_registry WHERE system_id='update'`)
+	mustExec(t, s, `UPDATE paired_systems SET system_type='kypost' WHERE id='sent'`)
+	mustExec(t, s, `DELETE FROM account_sync_events`)
+	old := `{"active":false,"userName":"` + u.Username + `","roles":[]}`
+	for _, ev := range []AccountSyncEvent{
+		{SystemID: "reset", EventType: "user.mfa_reset", PayloadJSON: old},
+		{SystemID: "update", EventType: "user.updated", PayloadJSON: old},
+		{SystemID: "sent", EventType: "user.updated", PayloadJSON: old},
+		{SystemID: "bare", EventType: "user.updated", PayloadJSON: `{"active":false,"roles":[]}`},
+	} {
+		ev.ID, ev.UserID, ev.Status = ev.SystemID, u.ID, "pending"
+		if err := s.CreateAccountSyncEvent(&ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec(t, s, `UPDATE account_sync_events SET delivery_revision=5 WHERE id='sent'`)
+	got, err := s.ClaimDueSyncEvents(10, time.Minute)
+	if err != nil || len(got) != 4 {
+		t.Fatalf("%d updates: %v", len(got), err)
+	}
+	want := map[string]string{"reset": "alex@example.com", "update": "alex@example.com", "sent": u.Username, "bare": ""}
+	for _, ev := range got {
+		var p map[string]any
+		if err := json.Unmarshal([]byte(ev.PayloadJSON), &p); err != nil {
+			t.Fatal(err)
+		}
+		if name, _ := p["userName"].(string); name != want[ev.ID] {
+			t.Errorf("%s: told %q, want %q", ev.ID, name, want[ev.ID])
+		}
+	}
+}
+
+// A proxied app is told the same username as every other app.
+func TestForwardSessionsHaveTheAppUsername(t *testing.T) {
+	t.Parallel()
+	s, org, member := mailboxFixture(t, "example.com")
+	staff := testOrgUser(t, testOrg(t, s, "staff"), "user")
+	card := &Application{ID: uuid.NewString(), Name: "Grafana", URL: "https://grafana.test/", IconName: "favicon", Enabled: true}
+	if err := s.CreateProxyApp(card, &ProxyApp{ID: card.ID, Host: "grafana.test", LoginHeader: "X-Ky-User", Bypass: []string{}, SessionSeconds: 3600, SecretHash: "h"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users',auth_factor='password' WHERE launcher_id=?`, card.ID)
+	mustExec(t, s, `INSERT INTO org_apps(org_id,app_id,enabled) SELECT o.id,r.id,TRUE FROM orgs o,app_registry r WHERE r.launcher_id=? AND o.id IN (?,?) ON CONFLICT DO NOTHING`, card.ID, org.ID().String(), staff.Org().String())
+	for _, u := range []*User{member, staff} {
+		sess := mustSession(t, s, u.ID)
+		if err := s.CreateForwardCode(&ForwardCode{Hash: "c" + u.ID, AppID: card.ID, Host: "grafana.test", SessionID: sess.ID, UserID: u.ID, NonceHash: "n", Path: "/"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.RedeemForwardCode("c"+u.ID, "grafana.test", "n", "s"+u.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func(u *User, want string) {
+		t.Helper()
+		if fs, err := s.ForwardSessionFor("s"+u.ID, "grafana.test"); err != nil || fs == nil || fs.Username != want || fs.Email != u.Email {
+			t.Errorf("told %+v, want %q: %v", fs, want, err)
+		}
+	}
+	told(member, "member-"+member.ID[:8])
+	told(staff, staff.Username)
+	if _, _, err := org.SetMailboxAddress(member.ID, "alex@example.com", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	told(member, "alex@example.com")
 }
