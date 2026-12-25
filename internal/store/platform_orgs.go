@@ -739,8 +739,12 @@ func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCall
 			return nil, err
 		}
 	}
-	if err := queuePlatformEventTx(tx, o.ID, event, "", "", now); err != nil {
-		return nil, err
+	// The end of a hold leaves a scheduled deletion as it was: billing takes this event as a new
+	// cancellation, so it hears nothing and sees restore_hold gone.
+	if o.RestoreHold == "" || status != "deletion_scheduled" {
+		if err := queuePlatformEventTx(tx, o.ID, event, "", "", now); err != nil {
+			return nil, err
+		}
 	}
 	action := "platform." + strings.TrimPrefix(event, "org.")
 	details := map[string]any{"from": o.Status, "to": status, "reason": reason, "revision": revision}

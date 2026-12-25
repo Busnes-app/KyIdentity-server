@@ -893,10 +893,11 @@ member calls) answers `409 restore_reconciliation_required` and changes nothing,
 included. No date from the backup deletes or ends anything meanwhile.
 
 Staff end the hold on their page, one organisation at a time ([RESTORE.md](RESTORE.md)), and
-there is no platform call for it. The caller then gets `org.resumed`, `org.suspended` (with
-`payment`, `abuse` or `operator` as the reason in the organisation's record) or
-`org.deletion_scheduled`, and the record no longer has `restore_hold`. `revision` stays the
-caller's own number. A deletion date that has passed or falls in the next 7 days becomes 7
+there is no platform call for it. The caller then gets `org.resumed`, also for one that was
+active in the backup, or `org.suspended`, with `payment`, `abuse` or `operator` as the reason
+in the organisation's record. A deletion that was already scheduled goes on without an event.
+In each case the record no longer has `restore_hold`. The caller's own `revision` in the
+record stays; the `revision` in the event is above every earlier one. A deletion date that has passed or falls in the next 7 days becomes 7
 days from then, and so do the end dates of accounts, app access and group memberships that
 passed meanwhile. After that the ordinary calls work again. An organisation that isn't held
 never answers `restore_reconciliation_required`; `restore_generation` on `resume` is still
