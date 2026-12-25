@@ -90,7 +90,7 @@ func TestSuspendEndsEveryGrant(t *testing.T) {
 		}
 	}
 	if _, err := lifecycle(s, "suspend", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
-		return s.Platform().SuspendOrg(tx, now, testCaller, org.ID, "payment", 2)
+		return s.Platform().SuspendOrg(tx, now, testCaller, org.ID, "abuse", 2)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +180,25 @@ func TestOrgLifecycleStates(t *testing.T) {
 		return p.ResumeOrg(tx, now, testCaller, org.ID, next())
 	}); err != nil || o.Status != "active" || o.DeleteAfter != nil {
 		t.Fatalf("resume: %+v %v", o, err)
+	}
+	// Abuse replaces an open payment, never the other way round, and a scheduled deletion
+	// keeps it: each would otherwise open the export-only sign-in. Only a resume lifts it.
+	for _, c := range []struct{ reason, want string }{{"payment", "payment"}, {"abuse", "abuse"}, {"payment", "abuse"}} {
+		if o, err := step("suspend", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+			return p.SuspendOrg(tx, now, testCaller, org.ID, c.reason, next())
+		}); err != nil || o.StatusReason != c.want {
+			t.Fatalf("suspend for %s: %+v %v, want reason %s", c.reason, o, err, c.want)
+		}
+	}
+	if o, err := step("schedule", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 7, next())
+	}); err != nil || o.StatusReason != "abuse" {
+		t.Fatalf("schedule after abuse: %+v %v", o, err)
+	}
+	if o, err := step("resume", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
+		return p.ResumeOrg(tx, now, testCaller, org.ID, next())
+	}); err != nil || o.StatusReason != "" {
+		t.Fatalf("resume after abuse: %+v %v", o, err)
 	}
 	if _, err := step("schedule", func(tx *sql.Tx, now time.Time) (*PlatformOrg, error) {
 		return p.ScheduleDeletion(tx, now, testCaller, org.ID, 7, next())

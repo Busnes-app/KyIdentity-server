@@ -166,6 +166,7 @@ func TestLeftAddressReadsLikeOneInUse(t *testing.T) {
 func TestPlatformEmailAvailableRateLimit(t *testing.T) {
 	t.Parallel()
 	ps := newPlatformSuite(t)
+	freeze(ps.srv) // a slow run must not refill the bucket
 	secret := strings.Repeat("e", 40)
 	if err := ps.db.SetPlatformEventsSecret(secret, ps.srv.cfg.EncryptionKey, nil); err != nil {
 		t.Fatal(err)

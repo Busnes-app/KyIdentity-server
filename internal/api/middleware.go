@@ -514,7 +514,11 @@ func (m *MiddlewareManager) RequireAuth(next http.Handler) http.Handler {
 		if status.ExportOnly && !exportRouteAllowed(r.Method, r.Pattern) &&
 			!(user.PasswordChangeRequired && passwordChangeRouteAllowed(r.Method, r.URL.Path)) &&
 			!(status.Restricted && enrollmentRouteAllowed(r.Method, r.URL.Path)) {
-			writeAPIError(w, http.StatusForbidden, "export_only", "This organisation is being deleted. You can only export your data and sign out.")
+			why := "This organisation is being deleted. You can only export your data and sign out."
+			if status.PaymentPaused {
+				why = "This organisation's plan is paused because of an open payment. You can only export your data and sign out."
+			}
+			writeAPIError(w, http.StatusForbidden, "export_only", why)
 			return
 		}
 		if status.Restricted && !enrollmentRouteAllowed(r.Method, r.URL.Path) {

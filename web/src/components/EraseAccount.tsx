@@ -191,20 +191,28 @@ export const EraseAccount: React.FC = () => {
 };
 
 /**
- * The export-only session (an organisation being deleted): each app to export from, and
- * sign out. The server refuses everything else for this session.
+ * What an export-only sign-in is told: on the sign-in page before it goes on to an app,
+ * and on its own page.
  */
-export const ExportOnly: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
+export const EXPORT_PAUSED = 'Your plan is paused because of an open payment. You can export your data or settle the payment.';
+export const EXPORT_DELETION = 'Your organisation is being deleted. Until then you can export your data.';
+
+/**
+ * The export-only session (an organisation being deleted, or its plan paused for an open
+ * payment): each app to export from, and sign out. The server refuses everything else for this session.
+ */
+export const ExportOnly: React.FC<{ paused: boolean; onLogout: () => void }> = ({ paused, onLogout }) => {
   const [apps, retry] = useExportApps(true);
   return (
     <>
-      <PageHead title="Your organisation is being deleted" lede="Export your own data from each app below before your organisation and its data are deleted." />
+      {paused ? <PageHead title="Your plan is paused" lede={EXPORT_PAUSED} />
+        : <PageHead title="Your organisation is being deleted" lede="Export your own data from each app below before your organisation and its data are deleted." />}
       <div className="settings-page security-page"><div className="settings-section">
         <div className="section-header">
           <div className="section-title-wrap"><h2>Export your data</h2></div>
           <button className="secondary-btn sm" onClick={onLogout}><span>Sign out</span></button>
         </div>
-        <HolderOrgExport />
+        {!paused && <HolderOrgExport />}
         <ExportLinks apps={apps} retry={retry} />
       </div></div>
     </>
