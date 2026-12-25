@@ -184,6 +184,7 @@ export const App: React.FC = () => {
             user={currentUser}
             onNavigateToDevices={() => setActiveTab('settings/account')}
             onNavigateToConnections={currentUser.access?.admin || currentUser.access?.appOwner.length ? () => setActiveTab('admin-app-registry') : undefined}
+            onNavigateToAlerts={() => setActiveTab('admin-alerts')}
           />
         )}
 
@@ -210,7 +211,7 @@ export const App: React.FC = () => {
             {activeTab === 'admin-suite' && <AdminSuiteSettings />}
             {activeTab === 'admin-scim' && <AdminSCIM />}
             {activeTab === 'admin-requests' && <AdminAccessRequests />}
-            {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} />}
+            {activeTab === 'admin-alerts' && <AdminAlerts access={currentUser.access} onSaved={checkSession} />}
           </React.Fragment>
         )}
         <LicenseFooter version={currentUser.version} className="ky-content-foot" />

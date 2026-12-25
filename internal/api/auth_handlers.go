@@ -314,9 +314,7 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 		return
 	}
 	if refusal(user, false) == "user_pending" {
-		if h.passwordAlone(w, r, user) {
-			h.resumeGuided(w, r, user)
-		}
+		h.resumeGuided(w, r, user)
 		return
 	}
 	h.afterPrimary(w, r, user, facts, req.Interaction, "")
@@ -324,8 +322,17 @@ func (h *AuthHandler) LoginFinish(w http.ResponseWriter, r *http.Request, p *opa
 
 // resumeGuided answers a proven password of a pending guided holder: a fresh setup
 // credential for the setup page and nothing else. It never creates a session, MFA token
-// or app token. Any other pending account is refused like a wrong password.
+// or app token. Any other pending account is refused like a wrong password. Once a factor is
+// proved the password alone opens nothing, so a password attack doesn't stop the holder.
 func (h *AuthHandler) resumeGuided(w http.ResponseWriter, r *http.Request, user *store.User) {
+	proved, err := h.store.GuidedFactorProved(r.Context(), user.ID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if !proved && !h.passwordAlone(w, r, user) {
+		return
+	}
 	setup, err := h.store.ResumeGuided(r.Context(), user.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "user_pending"})
@@ -361,7 +368,11 @@ func (h *AuthHandler) passwordAlone(w http.ResponseWriter, r *http.Request, user
 	}
 	if hit {
 		h.audit.Observe("auth.login", user.ID, user.Username, user.ID, "user", h.middleware.ClientIP(r), r.UserAgent(), "denied", map[string]any{"reason": "second_factor_required"})
-		writeAPIError(w, http.StatusForbidden, "second_factor_required", "Too many wrong passwords were tried on this account from other places. Sign in with a passkey, or reset your password, to continue.")
+		next := "Sign in with a passkey, or reset your password, to continue."
+		if user.Pending { // an unfinished sign-up has neither
+			next = "Continue in the browser where you started signing up."
+		}
+		writeAPIError(w, http.StatusForbidden, "second_factor_required", "Too many wrong passwords were tried on this account from other places. "+next)
 		return false
 	}
 	return true
@@ -768,18 +779,23 @@ const (
 // loginPush sends a login push unless one is already live or the user's hourly allowance
 // is spent. The outcome lands in the challenge audit row.
 func (h *AuthHandler) loginPush(r *http.Request, user *store.User) (*store.MFAChallenge, string) {
-	pending, err := h.store.HasPendingLoginPush(user.ID)
+	return h.loginPushTo(r, user.ID, user.Username, "")
+}
+
+// loginPushTo is loginPush that rings only the device deviceID ("" for every one).
+func (h *AuthHandler) loginPushTo(r *http.Request, userID, username, deviceID string) (*store.MFAChallenge, string) {
+	pending, err := h.store.HasPendingLoginPush(userID)
 	if err != nil {
 		return nil, "error"
 	}
 	if pending {
 		return nil, "pending"
 	}
-	if !h.middleware.allowRateLimit("login_push:"+user.ID, loginPushesPerHour, loginPushesPerHour/3600.0) {
+	if !h.middleware.allowRateLimit("login_push:"+userID, loginPushesPerHour, loginPushesPerHour/3600.0) {
 		return nil, "capped"
 	}
-	h.auditPushFatigue(r, user.ID, user.Username)
-	challenge, err := h.mfaEngine.CreatePushChallenge(user.ID, "login")
+	h.auditPushFatigue(r, userID, username)
+	challenge, err := h.mfaEngine.CreatePushChallengeTo(userID, "login", deviceID)
 	if errors.Is(err, mfa.ErrPushPending) {
 		return nil, "pending"
 	}
@@ -1113,6 +1129,14 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.multiTenant {
 		response["keyringEligible"] = facts.KeyringEligible
+		if user.Role == "admin" {
+			// A notice only: a failed lookup omits it, never /me.
+			if unmailed, err := h.store.StaffAlertsUnmailed(user.Org()); err != nil {
+				log.Print("me: cannot read the alert recipients")
+			} else if unmailed {
+				response["alertsUnmailed"] = true
+			}
+		}
 	}
 	if notice != "" {
 		response["securityNotice"] = notice

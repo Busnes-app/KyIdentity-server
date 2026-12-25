@@ -101,6 +101,24 @@ func accountTokenRecipientMatches(recipient, primary string) bool {
 }
 
 func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Duration, audit *AuditEvent, accept func(string) bool, verifiedReset bool) (string, string, error) {
+	raw, err := crypto.GenerateRandomHex(32)
+	if err != nil {
+		return "", "", err
+	}
+	var email string
+	err = o.auditedOrgWrite(audit, func(tx *sql.Tx) (err error) {
+		email, err = issueAccountTokenTx(tx, o.org, userID, kind, delivery, raw, ttl, accept, verifiedReset)
+		return err
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return raw, email, nil
+}
+
+// issueAccountTokenTx stores raw as userID's only link of kind and returns the address it is
+// for. The caller holds the org's write lock.
+func issueAccountTokenTx(tx *sql.Tx, org, userID, kind, delivery, raw string, ttl time.Duration, accept func(string) bool, verifiedReset bool) (string, error) {
 	// An owned account the upstream marks inactive, or a local override holds down, gets
 	// no activation link: redeeming it could only produce a disabled account.
 	eligible := `SELECT email,email_unsettled FROM users WHERE org_id=? AND id=? AND pending AND NOT hosted_passkey AND NOT hosted_guided AND (source_connector_id IS NULL OR (source_active AND NOT locally_disabled)) AND ` + orgActiveSQL("users")
@@ -110,53 +128,43 @@ func (o *OrgStore) issueAccountToken(userID, kind, delivery string, ttl time.Dur
 	if verifiedReset {
 		eligible += ` AND email_verified_at IS NOT NULL`
 	}
-	raw, err := crypto.GenerateRandomHex(32)
-	if err != nil {
-		return "", "", err
-	}
 	var email string
 	var unsettled bool
-	err = o.auditedOrgWrite(audit, func(tx *sql.Tx) error {
-		err := tx.QueryRow(eligible, o.org, userID).Scan(&email, &unsettled)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if delivery == "email" {
-			if unsettled {
-				return ErrEmailUnsettled
-			}
-			email, err = canonicalAccountRecipient(email)
-			if err != nil {
-				return ErrAddressChanged
-			}
-		}
-		if verifiedReset {
-			hosted, err := customHostedTx(tx, email)
-			if err != nil {
-				return err
-			}
-			if hosted {
-				return ErrAddressChanged
-			}
-		}
-		if accept != nil && !accept(email) {
-			return ErrAddressChanged
-		}
-		now := time.Now().UTC()
-		if err := expireAccountTokensTx(tx, now, `user_id=? AND kind=?`, userID, kind); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`INSERT INTO account_tokens (id, user_id, kind, token_hash, delivery, recipient, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?)`,
-			uuid.NewString(), userID, kind, crypto.HashSHA256(raw), delivery, recipientForDelivery(delivery, email), now.Add(ttl), now)
-		return err
-	})
-	if err != nil {
-		return "", "", err
+	err := tx.QueryRow(eligible, org, userID).Scan(&email, &unsettled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
 	}
-	return raw, email, nil
+	if err != nil {
+		return "", err
+	}
+	if delivery == "email" {
+		if unsettled {
+			return "", ErrEmailUnsettled
+		}
+		email, err = canonicalAccountRecipient(email)
+		if err != nil {
+			return "", ErrAddressChanged
+		}
+	}
+	if verifiedReset {
+		hosted, err := customHostedTx(tx, email)
+		if err != nil {
+			return "", err
+		}
+		if hosted {
+			return "", ErrAddressChanged
+		}
+	}
+	if accept != nil && !accept(email) {
+		return "", ErrAddressChanged
+	}
+	now := time.Now().UTC()
+	if err := expireAccountTokensTx(tx, now, `user_id=? AND kind=?`, userID, kind); err != nil {
+		return "", err
+	}
+	_, err = tx.Exec(`INSERT INTO account_tokens (id, user_id, kind, token_hash, delivery, recipient, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?)`,
+		uuid.NewString(), userID, kind, crypto.HashSHA256(raw), delivery, recipientForDelivery(delivery, email), now.Add(ttl), now)
+	return email, err
 }
 
 func recipientForDelivery(delivery, email string) string {
@@ -321,7 +329,7 @@ func (o *OrgStore) ChangePassword(userID, keepSessionID string, version int, nex
 		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutPasswordChange, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
-		if err := dropOtherLogoutReasonsTx(tx, userID, keepSessionID); err != nil {
+		if err := settleLogoutReasonTx(tx, now, logoutPasswordChange, `user_id=? AND session_id<>?`, userID, keepSessionID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL`, now, userID); err != nil {

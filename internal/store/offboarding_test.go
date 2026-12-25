@@ -290,8 +290,8 @@ func TestExhaustedLogoutOutlivesPruningAndKeepsCompletionFalse(t *testing.T) {
 	if err := s.Platform().FinishLogoutDelivery(d, errors.New("receiver down")); err != nil {
 		t.Fatal(err)
 	}
-	if n := countDeliveries(t, s, `user_id=? AND status='failed'`, u.ID); n != 1 {
-		t.Fatalf("failed rows = %d", n)
+	if n := countDeliveries(t, s, `user_id=? AND status='queued' AND last_error<>''`, u.ID); n != 1 {
+		t.Fatalf("refused rows = %d", n)
 	}
 	if _, err := s.db.Exec(`UPDATE logout_deliveries SET updated_at=? WHERE user_id=?`, now.Add(-8*24*time.Hour), u.ID); err != nil {
 		t.Fatal(err)
@@ -303,7 +303,7 @@ func TestExhaustedLogoutOutlivesPruningAndKeepsCompletionFalse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if off.Acknowledged || off.Verified || len(off.Logouts) != 1 || off.Logouts[0].Status != "failed" {
+	if off.Acknowledged || off.Verified || len(off.Logouts) != 1 || off.Logouts[0].Status != "queued" {
 		t.Fatalf("a pruned failure was read as success: %+v", off)
 	}
 }

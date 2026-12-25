@@ -670,7 +670,7 @@ func (o *OrgStore) SeenHeadsResetKey(p KeyringSession, grant KeyringGrant, newKe
 	}
 	return o.keyringTxAs(browserKeyringWriter, p, nil, audit, func(tx *sql.Tx, now time.Time) error {
 		res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=? AND operation=?
- AND used_at IS NULL AND expires_at>? AND created_at>?`+factorGrantSQL,
+ AND used_at IS NULL AND expires_at>? AND created_at>? AND `+grantHasFactorSQL+factorGrantSQL,
 			now, grant.Hash, p.UserID, p.SessionID, grant.Operation, now, now.Add(-seenHeadsResetGrantAge))
 		if err := keyringAffected(res, err, ErrKeyringStepUp); err != nil {
 			return err

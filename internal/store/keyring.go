@@ -222,7 +222,7 @@ func (o *OrgStore) keyringTxAs(principal string, p KeyringSession, grant *Keyrin
 			// does: never the password alone, whatever the org's enrollment policy says.
 			res, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND session_id=?
  AND operation=? AND used_at IS NULL AND expires_at>?
- AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`'))`,
+ AND (factor_method IN ('totp','push','webauthn') OR NOT EXISTS(SELECT 1 FROM orgs WHERE id=? AND kind='`+customerKind+`')) AND `+grantHasFactorSQL,
 				now, grant.Hash, p.UserID, p.SessionID, grant.Operation, now, o.org)
 			if err := keyringAffected(res, err, ErrKeyringStepUp); err != nil {
 				return err

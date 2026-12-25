@@ -61,7 +61,7 @@ opening mail follows the same one-per-four-hours bound as login failures; both n
 are in the alert settings, 5 to 10,000 accounts within 1 minute to 1 day), push fatigue (three denied or unanswered sign-in pushes for one
 account within an hour),
 failed or refused scheduled access removal, and outages (a connector whose deliveries are failing,
-given up, a removal still retrying after five attempts or blocked past recovery, a client whose back-channel logouts were given up). Every audit insert
+given up, a removal still retrying after five attempts or blocked past recovery, a client that has refused a back-channel logout for 15 minutes). Every audit insert
 queues its id through a trigger, the evaluator writes alerts and drains the queue in one
 transaction, and a worker goroutine of its own runs it every few seconds with a bounded
 pass, so a crash can repeat work but never skip a trigger, a stuck relay never delays
@@ -75,7 +75,10 @@ else: the audit details behind it, and any recovery code or credential, never re
 alert, the mail or the page. Recipients (`PUT /api/admin/alerts/settings`, administrators
 with step-up, usernames on the wire) must be administrators or auditors when configured
 and are checked again before each message; anyone who has since lost that access is
-skipped and the skip is shown. Mail goes through the existing relay when one is
+skipped and the skip is shown. A new install has no recipients. On a multi-tenant server
+staff administrators see a standing notice on Applications until one of them gets the mail,
+and `kyidentity_alert_recipients` on the metrics listener counts those who do; nothing is
+refused meanwhile. Mail goes through the existing relay when one is
 configured, with growing retry delays and a visible failure after eight attempts, so a
 broken relay or a missing configuration shows on the alert rather than silently
 dropping it. Administrators and auditors read the inbox (`GET /api/admin/alerts`), only

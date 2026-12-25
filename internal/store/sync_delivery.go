@@ -4,8 +4,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // No event/user foreign key: deleting a user replaces its outbox rows, but must
@@ -127,7 +130,8 @@ func (s *Store) removalSQL() string {
 }
 
 // BeginSyncDelivery turns a valid unsent claim into a durable resource fence.
-// Expiration is a diagnostic/recovery threshold, never permission to send again.
+// Expiration is a diagnostic/recovery threshold, never permission to send again, except for a
+// removal and for a receiver that applies by version.
 // On Postgres it takes the exclusive writer lock, so whatever renews or removes unsent
 // events under a writer lock (a resync, a retry, a restore) sees every attempt that began.
 func (s *Store) BeginSyncDelivery(ev AccountSyncEvent, duration time.Duration) (bool, error) {
@@ -211,6 +215,12 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	if err = settleRepeatsTx(tx, ev.ID, status); err != nil {
 		return err
 	}
+	if status == "pending" && ev.EventType == "user.mfa_reset" {
+		// A removal queued during the attempt is due now, not when the reset is.
+		if _, err = letRemovalGoFirstTx(tx, ev, now); err != nil {
+			return err
+		}
+	}
 	if status == "delivered" {
 		if err = provisionedTx(tx, ev, now); err != nil {
 			return err
@@ -222,7 +232,38 @@ func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message st
 	if err != nil {
 		return err
 	}
+	if err = forgetProfileTx(tx, ev.ID, false); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// forgetProfileTx takes the name and addresses out of an event whose attempt has ended, once the
+// person is deleted. An undelivered reset becomes a new event, as a receiver refuses a known ID with
+// other content; a create or update that something newer waits behind is dropped. A deletion keeps
+// its profile until it is delivered. unknown says that nobody knows whether the attempt arrived: then
+// a create stays as it is, for its answer names the account.
+func forgetProfileTx(tx *sql.Tx, eventID string, unknown bool) error {
+	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events WHERE id=? AND event_type LIKE 'user.%' AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=account_sync_events.user_id)`, eventID)
+	if err != nil {
+		return err
+	}
+	events, err := scanSyncEvents(rows)
+	if err != nil || len(events) == 0 {
+		return err
+	}
+	ev, bare := events[0], string(scimInactivePayload(events[0].UserID))
+	switch {
+	case ev.PayloadJSON == bare:
+	case ev.Status == "delivered":
+		_, err = tx.Exec(`UPDATE account_sync_events SET payload_json=? WHERE id=?`, bare, ev.ID)
+	case ev.EventType == "user.mfa_reset":
+		_, err = renewEventTx(tx, ev.ID)
+	case ev.EventType == "user.updated" || ev.EventType == "user.created" && !unknown:
+		_, err = tx.Exec(`DELETE FROM account_sync_events WHERE id=? AND EXISTS(SELECT 1 FROM account_sync_events w
+ WHERE w.system_id=account_sync_events.system_id AND w.user_id=account_sync_events.user_id AND w.status='pending' AND w.event_type<>'user.mfa_reset' AND w.rowid>account_sync_events.rowid)`, ev.ID)
+	}
+	return err
 }
 
 // settleRepeatsTx keeps a deletion, erasure or MFA reset from being applied twice, or not at
@@ -312,11 +353,13 @@ func (s *Store) ResumeSyncDelivery(systemID, token string, allowCreateRetry bool
 	return tx.Commit()
 }
 
-// releaseAttemptEventTx sends the attempt's event again. A reset gets a new version for it, so
-// it is its own repeat; a deletion keeps its version, and its repeat still waits behind it.
+// releaseAttemptEventTx sends the attempt's event again. Where the receiver applies by version, it
+// stays the same event: one that got the first refuses its ID with another version. Elsewhere a
+// reset gets a new version, so it is its own repeat; a deletion keeps its version, and its repeat
+// still waits behind it.
 func releaseAttemptEventTx(tx *sql.Tx, eventID string) error {
 	var reset bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE id=? AND event_type='user.mfa_reset')`, eventID).Scan(&reset); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_sync_events WHERE id=? AND event_type='user.mfa_reset' AND NOT `+appliesByVersionSQL("account_sync_events.system_id")+`)`, eventID).Scan(&reset); err != nil {
 		return err
 	}
 	if reset {
@@ -324,12 +367,15 @@ func releaseAttemptEventTx(tx *sql.Tx, eventID string) error {
 			return err
 		}
 	}
-	_, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',delivery_revision=CASE WHEN event_type='user.mfa_reset' THEN 0 ELSE delivery_revision END,updated_at=? WHERE id=?`, time.Now().UTC(), eventID)
-	return err
+	_, err := tx.Exec(`UPDATE account_sync_events SET status='pending',attempts=0,next_attempt_at=NULL,lease_until=NULL,claim_token='',last_error='',delivery_revision=CASE WHEN ? THEN 0 ELSE delivery_revision END,updated_at=? WHERE id=?`, reset, time.Now().UTC(), eventID)
+	if err != nil {
+		return err
+	}
+	return forgetProfileTx(tx, eventID, true)
 }
 
 // ResumeSyncDeliveries is ResumeSyncDelivery for every expired attempt of one
-// connector under one audit, whose details gain the released tokens. It never clears
+// connector under one audit, whose details gain the tokens as releasedAttempts. It never clears
 // an uncertain-create guard; that stays a per-attempt decision.
 func (s *Store) ResumeSyncDeliveries(systemID string, audit *AuditEvent) (int, error) {
 	tx, err := s.db.Begin()
@@ -368,7 +414,7 @@ func (s *Store) ResumeSyncDeliveries(systemID string, audit *AuditEvent) (int, e
 			return 0, err
 		}
 	}
-	details["attemptTokens"] = tokens
+	details[releasedAttempts] = tokens
 	body, err := json.Marshal(details)
 	if err != nil {
 		return 0, err
@@ -380,18 +426,32 @@ func (s *Store) ResumeSyncDeliveries(systemID string, audit *AuditEvent) (int, e
 	return len(tokens), tx.Commit()
 }
 
+// receivingSQL is true of an attempt a whose connector is sent something now: one that is disabled, or
+// held after a restore, keeps its attempts.
+const receivingSQL = `NOT EXISTS(SELECT 1 FROM paired_systems p WHERE p.id=a.system_id AND (p.status='disabled' OR p.provisioning_hold))`
+
+// expiredAttemptsSQL selects the events whose attempt is past its recovery time. Argument: now.
+const expiredAttemptsSQL = `SELECT a.event_id FROM sync_delivery_attempts a WHERE a.recover_after<=? AND ` + receivingSQL
+
 // releaseFencesForRemovalsTx releases a removal's own fence past its recovery time, so
 // a removal never waits on an operator for itself. A fence on any other write stays:
 // an expired deadline does not prove that write cannot still land after the removal.
+// releaseFencesByVersionTx releases it where that does no harm.
 func (s *Store) releaseFencesForRemovalsTx(tx *sql.Tx, now time.Time) error {
-	expired := `SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?`
-	if _, err := tx.Exec(`UPDATE account_sync_events SET status='pending',next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=?
- WHERE id IN (`+expired+`) AND `+s.removalSQL(), now, now); err != nil {
+	released, err := scanStrings(tx.Query(`DELETE FROM sync_delivery_attempts WHERE event_id IN (`+expiredAttemptsSQL+`)
+ AND event_id IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`) RETURNING event_id`, now))
+	if err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM sync_delivery_attempts WHERE recover_after<=?
- AND event_id IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`)`, now)
-	return err
+	for _, id := range released {
+		if _, err := tx.Exec(`UPDATE account_sync_events SET status='pending',next_attempt_at=NULL,lease_until=NULL,claim_token='',updated_at=? WHERE id=?`, now, id); err != nil {
+			return err
+		}
+		if err := forgetProfileTx(tx, id, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // FailingSyncEvent is an outbox event that needs attention: given up, refused by the
@@ -433,16 +493,223 @@ func (s *Store) ListFailingSyncEvents(systemID string) ([]FailingSyncEvent, erro
 	return out, rows.Err()
 }
 
-// uncertainOutcome is the last_error of an event whose attempt ended without a known outcome.
-const uncertainOutcome = "remote write outcome uncertain; operator recovery required"
+// An event whose attempt ended without a known outcome has one of these as its last_error:
+// uncertainOutcome where only an operator may send again, unansweredOutcome where the receiver
+// applies by version and releaseFencesByVersionTx does.
+const (
+	uncertainOutcome  = "remote write outcome uncertain; operator recovery required"
+	unansweredOutcome = "no answer from the receiver; sent again automatically"
+)
 
+// versionedReceivers are the connectors whose receiver applies an update only if its version
+// (meta.version) is above the last one it applied for the person, also after a removal and an
+// erasure. An update without an answer is sent to them again: if the first one arrived, or
+// still arrives, it changes nothing. Every other connector holds such an update for an
+// operator, and so does a new type until it is listed here. A suite_webhook is known by the
+// app it is linked to. hosted: only with TenancySetting "multi"; the app's self-hosted
+// receiver does not compare versions. Before adding one, its receiver has to pass the tests in
+// docs/PROVISIONING.md, Sent again without an answer.
+var versionedReceivers = []struct {
+	systemType, client string
+	hosted             bool
+}{
+	{systemType: "kypost"},
+	{systemType: "kynotes"},
+	{systemType: "suite_webhook", client: "kydrive"},
+	{systemType: "suite_webhook", client: "kypost"},
+	{systemType: "suite_webhook", client: "kymessage"},
+	{systemType: "suite_webhook", client: "kymessages"},
+	{systemType: "suite_webhook", client: "kynotes"},
+	{systemType: "suite_webhook", client: "kycalendar", hosted: true},
+}
+
+// appliesByVersionSQL holds when the connector with the ID system is one of versionedReceivers.
+func appliesByVersionSQL(system string) string {
+	var any []string
+	for _, r := range versionedReceivers {
+		is := `vs.system_type='` + r.systemType + `'`
+		if r.client != "" {
+			is += ` AND EXISTS(SELECT 1 FROM app_registry va WHERE va.system_id=vs.id AND va.client_id='` + r.client + `')`
+		}
+		if r.hosted {
+			is += ` AND ` + orgEnrollmentEnabled
+		}
+		any = append(any, "("+is+")")
+	}
+	return `EXISTS(SELECT 1 FROM paired_systems vs WHERE vs.id=` + system + ` AND (` + strings.Join(any, " OR ") + `))`
+}
+
+// RetryDelay is how long to wait after the given number of attempts: exponential with a
+// ceiling, so a system that is down is not hammered every tick.
+func RetryDelay(attempts int) time.Duration {
+	return min(time.Duration(1<<min(attempts, 6))*30*time.Second, 30*time.Minute)
+}
+
+// releasedAttempts names the attempts in an audit row. RedactAuditDetails blanks a key that says
+// "token", and these are opaque IDs.
+const releasedAttempts = "releasedAttempts"
+
+// releasableByVersionSQL matches the attempts a that releaseFencesByVersionTx releases.
+// Argument: now.
+func releasableByVersionSQL() string {
+	return `a.recover_after<=? AND a.event_type LIKE 'user.%' AND ` + appliesByVersionSQL("a.system_id") + ` AND ` + receivingSQL
+}
+
+// maxVersionReleases bounds the fences one claim releases; the next one takes the rest.
+const maxVersionReleases = 200
+
+// releaseFencesByVersionTx releases expired fences of connectors that apply by version, and
+// sends their events again with the same ID, version and content. Like an answer that says "try
+// later", it spends an attempt. A create or update that something newer waits behind is
+// dropped instead. A reset that a removal waits behind goes after it, as in
+// queueDesiredStateTx, with a new ID: the receiver may know the old one.
+//
+// A fence that this version of the server did not leave (a hold from an earlier version, or an
+// attempt that a stopped process never finished) is audited; the caller logs all of them once
+// they are committed.
+func releaseFencesByVersionTx(tx *sql.Tx, now time.Time) (released, audited int, err error) {
+	type fence struct {
+		token, systemID, userID, eventID string
+	}
+	rows, err := tx.Query(`SELECT a.token,a.system_id,a.user_id,a.event_id FROM sync_delivery_attempts a
+ WHERE `+releasableByVersionSQL()+` ORDER BY a.started_at LIMIT ?`, now, maxVersionReleases)
+	if err != nil {
+		return 0, 0, err
+	}
+	var fences []fence
+	for rows.Next() {
+		var f fence
+		if err := rows.Scan(&f.token, &f.systemID, &f.userID, &f.eventID); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		fences = append(fences, f)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, 0, err
+	}
+	if len(fences) == 0 {
+		return 0, 0, nil
+	}
+	left := map[string][]string{} // tokens to audit, by connector
+	for _, f := range fences {
+		if _, err := tx.Exec(`DELETE FROM sync_delivery_attempts WHERE token=?`, f.token); err != nil {
+			return 0, 0, err
+		}
+		waiting, err := queuedForTx(tx, f.systemID, f.userID)
+		if err != nil {
+			return 0, 0, err
+		}
+		at := slices.IndexFunc(waiting, func(ev AccountSyncEvent) bool { return ev.ID == f.eventID })
+		if at < 0 || waiting[at].LastError != unansweredOutcome {
+			left[f.systemID] = append(left[f.systemID], f.token)
+			audited++
+		}
+		if at >= 0 { // else the person was deleted, and the event with them
+			if err := sendAgainTx(tx, waiting[at], waiting[at+1:], now); err != nil {
+				return 0, 0, err
+			}
+			if err := forgetProfileTx(tx, f.eventID, false); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if audited == 0 {
+		return len(fences), 0, nil
+	}
+	details, err := json.Marshal(map[string]any{releasedAttempts: left})
+	if err != nil {
+		return 0, 0, err
+	}
+	return len(fences), audited, recordAuditTx(tx, &AuditEvent{ID: uuid.NewString(), Action: "system.sync_holds_released", ActorID: "system", ActorUsername: "system",
+		TargetType: "system", Outcome: "success", DetailsJSON: string(details)})
+}
+
+// queuedForTx returns what is undelivered for one person at one connector, in order.
+func queuedForTx(tx *sql.Tx, systemID, userID string) ([]AccountSyncEvent, error) {
+	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events WHERE system_id=? AND user_id=? AND status IN ('pending','failed') ORDER BY rowid`, systemID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return scanSyncEvents(rows)
+}
+
+// newestState is the last create, update or removal in events that waits to be sent. What has failed
+// itself takes nobody's place.
+func newestState(events []AccountSyncEvent) *AccountSyncEvent {
+	for i := range slices.Backward(events) {
+		if events[i].EventType != "user.mfa_reset" && events[i].Status == "pending" {
+			return &events[i]
+		}
+	}
+	return nil
+}
+
+// letRemovalGoFirstTx is followRemovalTx with what waits behind the reset now.
+func letRemovalGoFirstTx(tx *sql.Tx, reset AccountSyncEvent, now time.Time) (bool, error) {
+	waiting, err := queuedForTx(tx, reset.SystemID, reset.UserID)
+	if err != nil {
+		return false, err
+	}
+	at := slices.IndexFunc(waiting, func(ev AccountSyncEvent) bool { return ev.ID == reset.ID })
+	return followRemovalTx(tx, reset, waiting[at+1:], now)
+}
+
+// followRemovalTx puts an MFA reset that no attempt holds behind the removal that waits among newer,
+// if there is one, and reports whether it did. The reset becomes a new event, as in
+// queueDesiredStateTx. Ahead of the removal it would hold that back, and get a version above one the
+// removal may already have: the receiver would then take the removal for old.
+func followRemovalTx(tx *sql.Tx, reset AccountSyncEvent, newer []AccountSyncEvent, now time.Time) (bool, error) {
+	n := newestState(newer)
+	if n == nil || !n.Removal() {
+		return false, nil
+	}
+	payload := n.PayloadJSON
+	if n.EventType != "user.updated" {
+		payload = string(scimInactivePayload(n.UserID))
+	}
+	if err := dropRepeatTx(tx, reset.ID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO account_sync_events(org_id,id,user_id,system_id,event_type,payload_json,attempts,status,created_at,updated_at,revision,last_http_status,last_error_body,refused_at)
+ SELECT org_id,?,user_id,system_id,event_type,?,0,'pending',created_at,?,?,last_http_status,last_error_body,refused_at FROM account_sync_events WHERE id=?`,
+		uuid.NewString(), payload, now, n.Revision, reset.ID); err != nil {
+		return false, err
+	}
+	_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, reset.ID)
+	return true, err
+}
+
+// sendAgainTx queues ev, whose attempt had no answer; newer is what was queued after it. What has
+// failed itself takes nobody's place.
+func sendAgainTx(tx *sql.Tx, ev AccountSyncEvent, newer []AccountSyncEvent, now time.Time) error {
+	reset := ev.EventType == "user.mfa_reset"
+	if reset {
+		if moved, err := followRemovalTx(tx, ev, newer, now); err != nil || moved {
+			return err
+		}
+	} else if newestState(newer) != nil {
+		_, err := tx.Exec(`DELETE FROM account_sync_events WHERE id=?`, ev.ID)
+		return err
+	}
+	attempts, status, next := ev.Attempts+1, "pending", any(now.Add(RetryDelay(ev.Attempts)))
+	if attempts >= SyncAttemptBudget && !reset && !ev.Removal() {
+		status, next = "failed", nil
+	}
+	_, err := tx.Exec(`UPDATE account_sync_events SET status=?,last_error=?,attempts=?,next_attempt_at=?,lease_until=NULL,claim_token='',updated_at=? WHERE id=?`,
+		status, unansweredOutcome, attempts, next, now, ev.ID)
+	return err
+}
+
+// MarkSyncDeliveryUncertain keeps the attempt, as its write may still be under way: until its
+// recovery time for a receiver that applies by version, else until an operator resumes it.
 func (s *Store) MarkSyncDeliveryUncertain(ev AccountSyncEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`UPDATE account_sync_events SET last_error='`+uncertainOutcome+`',updated_at=? WHERE id=? AND claim_token=?`, time.Now().UTC(), ev.ID, ev.ClaimToken)
+	_, err = tx.Exec(`UPDATE account_sync_events SET last_error=CASE WHEN `+appliesByVersionSQL("account_sync_events.system_id")+` THEN '`+unansweredOutcome+`' ELSE '`+uncertainOutcome+`' END,updated_at=? WHERE id=? AND claim_token=?`, time.Now().UTC(), ev.ID, ev.ClaimToken)
 	if err != nil {
 		return err
 	}
@@ -469,8 +736,8 @@ func (s *Store) SystemForClient(clientID string) (string, error) {
 
 // SyncBacklog is one connector's undelivered outbox. Failed is work that cannot finish
 // without an operator: exhausted retries, an uncertain remote write, or work behind an
-// attempt past its recovery time that releaseFencesForRemovalsTx keeps (one a stopped
-// process left without an outcome). Blocked names why the worker sends nothing at all:
+// attempt past its recovery time that neither releaseFencesForRemovalsTx nor
+// releaseFencesByVersionTx releases (one a stopped process left without an outcome). Blocked names why the worker sends nothing at all:
 // disabled, held or unsupported.
 type SyncBacklog struct {
 	Pending, Failed int
@@ -482,10 +749,10 @@ func (s *Store) SyncBacklog(systemID string) (SyncBacklog, error) {
 	err := s.db.QueryRow(`SELECT
  (SELECT COUNT(*) FROM account_sync_events e WHERE e.system_id=p.id AND e.status='pending'),
  (SELECT COUNT(*) FROM account_sync_events e WHERE e.system_id=p.id AND (e.status='failed'
-   OR (e.last_error<>'' AND EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=e.id))
+   OR (NOT `+appliesByVersionSQL("e.system_id")+` AND ((e.last_error<>'' AND EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=e.id))
    OR (e.status='pending' AND EXISTS(SELECT 1 FROM sync_delivery_attempts a
      WHERE a.system_id=e.system_id AND a.user_id=e.user_id AND a.recover_after<=?
-     AND a.event_id NOT IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`))))),
+     AND a.event_id NOT IN (SELECT id FROM account_sync_events WHERE `+s.removalSQL()+`))))))),
  CASE WHEN p.status='disabled' THEN 'disabled' WHEN p.provisioning_hold THEN 'held'
   WHEN p.system_type NOT IN `+deliverableTypes+` THEN 'unsupported' ELSE '' END
  FROM paired_systems p WHERE p.id=?`, time.Now().UTC(), systemID).Scan(&b.Pending, &b.Failed, &b.Blocked)
@@ -510,7 +777,15 @@ func prepareSyncDeliveryTx(tx *sql.Tx, ev *AccountSyncEvent, now time.Time) erro
 	}
 	if ev.EventType == "user.mfa_reset" {
 		// Historical reset snapshots must never reactivate a lost/deleted account. An
-		// inactive reset moved behind a removal stays inactive even after a regrant.
+		// inactive reset moved behind a removal stays inactive even after a regrant, whose
+		// update follows it. Behind a restored one nothing need follow: the app may have had the
+		// regrant before the backup. It says what is true now.
+		if ev.LastError == restoredReason {
+			var err error
+			if ev.PayloadJSON, err = resetPayloadTx(tx, ev.SystemID, ev.UserID); err != nil {
+				return err
+			}
+		}
 		var profile map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(ev.PayloadJSON), &profile); err != nil {
 			return err

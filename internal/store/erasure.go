@@ -394,7 +394,7 @@ func offboardErasedTx(tx *sql.Tx, org, userID string, now time.Time) error {
 		return err
 	}
 	// Delivered profiles hold the name and email. An attempt in flight keeps its payload:
-	// held evidence is never rewritten.
+	// held evidence is never rewritten. forgetProfileTx takes them out once it ends.
 	_, err = tx.Exec(`DELETE FROM account_sync_events WHERE org_id=? AND user_id=? AND status='delivered'`, org, userID)
 	return err
 }

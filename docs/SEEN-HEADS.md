@@ -231,7 +231,7 @@ clears or moves a hold, so devices that follow the protocol fail closed.
 
 | Limit | Value |
 |---|---|
-| Sealed entry | 2 MiB (base64) |
+| Sealed entry | 2 MiB (base64); the append's body has 16 KiB more for the rest |
 | Entries per log | 1,024 (the client rolls over at 512) |
 | Retained sealed bytes per account | 512 MiB |
 | Live device pins | 64 |

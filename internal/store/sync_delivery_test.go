@@ -278,10 +278,10 @@ func TestResumeSyncDeliveriesReleasesOnlyExpiredAttempts(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	var details struct {
-		SystemName    string
-		AttemptTokens []string
+		SystemName       string
+		ReleasedAttempts []string
 	}
-	if err := json.Unmarshal([]byte(audit.DetailsJSON), &details); err != nil || details.SystemName != "target" || len(details.AttemptTokens) != 2 {
+	if err := json.Unmarshal([]byte(audit.DetailsJSON), &details); err != nil || details.SystemName != "target" || len(details.ReleasedAttempts) != 2 {
 		t.Fatal(audit.DetailsJSON, err)
 	}
 	left := map[string]bool{}

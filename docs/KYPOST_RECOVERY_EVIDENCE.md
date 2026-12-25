@@ -31,8 +31,10 @@ JSON and bodies exceeding 64 KiB are rejected with 400. The whole set is one
 snapshot: do not split a larger recovery into independently trusted pages. Version 2 is
 the way to do that, because its parts name the set they belong to.
 
-The connection must have type `kypost`, status `active`, no provisioning hold and
-a decryptable pairing secret accepted by syncauth. Disabled/failing, restored/held,
+The connection must be KyPost's: type `kypost`, or a `suite_webhook` linked to the app with
+the client ID `kypost`, which is how hosted installs and installers connect it. A suite webhook
+linked to another app, or to none, is refused. It must have status `active`, no provisioning
+hold and a decryptable pairing secret accepted by syncauth. Disabled/failing, restored/held,
 generic SCIM and other connection types are refused with 409. A missing connection
 returns 404. Missing linkage, storage or audit failures fail without evidence.
 A missing linkage currently returns 404 too. Complete output over 256 KiB returns
@@ -169,6 +171,10 @@ that happened for its nonce, and names everybody whose update is still open. KyP
 release when it is `false`, or when somebody is named who isn't in the set of the run. The
 updates of the resync have higher numbers than evidence signed before their first attempt, so
 they don't make the evidence invalid.
+
+An MFA reset that KyPost applied without its answer arriving can take effect a second time in
+such a run: the evidence reserves a newer number for the person, so the reset is sent again as
+a new event. The person's sessions in KyPost then end once more; nothing else changes.
 
 ### Statement for the release
 

@@ -55,6 +55,26 @@ and the server deletes it once that account has signed in.
 Enrollment policy still applies: an administrator who owes a second factor is restricted
 to enrolling one until they do, which is deliberate and not a lockout.
 
+## Making someone's phones erase their copies
+
+An app decides from the logout it is sent whether a phone keeps its copy of the person's data
+(`docs/INTEGRATIONS.md`, Back-channel logout).
+
+- **"Revoke sessions" (Users) or disabling the account** tells every app to end the sign-ins as
+  revoked, and phone apps then erase their copies. Use one of them when a phone is lost, or when
+  someone must not keep what they had.
+- **Taking away administrator rights alone no longer does that.** It signs the person out
+  everywhere, as before, but asks them to sign in again (`ky_reason: "sign_in_again"`), and phones
+  keep their data. The same goes for changed delegated permissions, a changed role in an app, a
+  new account holder and tighter session limits.
+- **"Reset MFA" doesn't do it either.** The person signs in again and sets up a second factor, and
+  phones keep their data. After a lost phone you need both.
+- **Nor does a new password,** whether the person changes it, uses a reset link or recovers the
+  account. Every other sign-in, linked device and agent token ends, and phones ask to sign in again.
+- If the phones have to be erased too, use "Revoke sessions" as well. The order does not matter,
+  and it also works after the apps were told.
+- An app that doesn't know `sign_in_again` erases in all these cases.
+
 ## An offboarding that did not reach a connector
 
 Access was removed here but the far end still has the account.
@@ -65,6 +85,7 @@ Access was removed here but the far end still has the account.
    bare 401/403, a suite app's bare 404, unlisted 4xx, 5xx, or a transport error) a removal keeps
    retrying at most 30 minutes apart, honouring `Retry-After`, so once the far end is back it
    arrives without a step from you, unless it is queued behind an uncertain attempt (step 4).
+   The alert says how many accounts or groups are held that way.
 2. `GET /api/admin/systems/{id}/provisioning` shows what this connector still believes.
    `GET /api/admin/systems/{id}/deliveries` shows the attempts whose outcome is unknown;
    `GET /api/admin/systems/{id}/deliveries/failing` shows given-up work, refused work and
@@ -99,15 +120,25 @@ Access was removed here but the far end still has the account.
    the old request finished) and an expired recovery time, and records
    `admin.sync_delivery_resumed` in the same transaction. Resume re-sends the held event
    and the queue behind it continues. Do not simply retry, which is how a second account
-   appears upstream. Nothing clears a hold automatically.
+   appears upstream. Nothing clears such a hold automatically.
+   Drive, Mail, Chat, Notes and the hosted Calendar need none of this: they apply updates by
+   version, and an unanswered update is sent again by itself
+   ([Sent again without an answer](PROVISIONING.md#sent-again-without-an-answer)). **Holds that
+   already exist for them when this version starts are released with the first delivery pass,
+   not silently:** each pass writes one `system.sync_holds_released` audit row with the released
+   attempts per connector, and the log line `unanswered_updates_released` with their number. The
+   held update is then sent again, or what is newer for that person instead. To look at the holds
+   first, open Deliveries before the upgrade, and settle there what must not be sent again by
+   itself. No switch keeps a single connector still during the upgrade.
    When a stopped worker or outage left many expired attempts on one connector,
    `POST /api/admin/systems/{id}/deliveries/resume` with `{"confirmedQuiescent": true}`
    releases all of them under one step-up and one `admin.sync_deliveries_resumed` audit
    listing the released tokens. It refuses `allowCreateRetry` and never clears an
    uncertain-create guard; resume those one attempt at a time after a read-back.
-5. If the connector is broken rather than slow, disable it. Delivery stops, the
-   directory keeps recording what should happen, and a repair reconciliation catches up
-   when it is fixed.
+5. If the connector is broken rather than slow, repair the far end. No switch pauses a single
+   connector, and none is needed: tries get rarer, the directory keeps recording what should
+   happen, and a repair reconciliation or **Resync directory** catches up. **Disconnect** is only
+   for an app that is gone: it also drops what was not delivered yet.
 
 Removing the user here is not enough on its own: the far end is only converged by a
 delivery or a reconciliation.
@@ -244,8 +275,8 @@ Before:
 2. From now until step 5, nobody suspends an organisation, schedules its deletion or turns an
    app off, for one organisation or for everyone. Hosted: pause whatever does this through the
    platform API, billing included.
-3. No `logout_outage` alert is open. A logout that was given up is sent without a reason when
-   somebody retries it.
+3. No `logout_outage` alert is open. A logout from before the upgrade that is still tried is sent
+   without a reason.
 4. Note the time, then upgrade.
 
 After:

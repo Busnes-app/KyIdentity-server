@@ -15,6 +15,9 @@ not a normal sign-in. The OPAQUE client is not built yet, so the page shows the 
 step as a placeholder. A verified recovery contact, a working passkey or KyAuth factor,
 and Emergency Kit setup are still required before activation. Leave billing admission
 closed. Passkey-first reservations use their existing routes and activation clock.
+Until the setup deadline the holder can come back by signing in: without a second factor that
+continues the setup, with one the same passkey or phone must confirm first. Coming back never
+moves the deadline; after it the holder signs up again.
 
 The platform org read identifies this lane with `hosted_signup_mode: "guided"`.
 When a setup commits all requirements, the same write activates the holder, records
@@ -157,6 +160,19 @@ mails a 30-minute reset link when it can. Redeeming a reset link signs the accou
 everywhere and clears the lockout counter; it never removes a second factor. Losing a
 factor is a recovery-code sign-in or an administrator MFA reset, not a password reset.
 
+On a hosted server the same link opens a form for the sign-in address and the recovery
+contact. A plan holder who signed up alone gets a 15-minute link to `/recover` by email, or a
+five-minute code by text or call; a passkey works too. Either leads to a new password within
+ten minutes, and the next sign-in uses the factor already set up. An invited member enters the
+verified email address they sign in with as the contact and gets a 15-minute reset link; the
+passkey way is not for them. The answer is always the same and is written before any lookup. At
+most three messages a day go to one contact, one a minute, whoever asked. A reset ends every
+session and does not bring back encrypted data; the reset page says both.
+
+An unfinished sign-up continues after signing in again. Once the passkey or phone is set up, that
+same one has to confirm. When the sign-up completes, any other passkey or phone that was begun and
+never confirmed is removed.
+
 **Signing out everywhere.** Settings → "Sign out other sessions" signs out every other browser
 and closes the sessions your apps opened from any earlier sign-in, also when that browser
 session has already expired. A password change or reset and an administrator's Revoke sessions
@@ -279,7 +295,8 @@ each accepted request is audited. Deleting a group or user removes its membershi
 **Suite groups.** "Create shared resources for this group" (off by default) makes every
 suite app that supports it give the group one shared resource: a KyDrive workspace, a
 KyCalendar group calendar, a KyMessages room and, opt-in per group, a KyPost distribution
-list. Members are the group's active everyday members who also have access to that app;
+list. Hosted KyDrive has no group folders yet, so it isn't offered there and a request for it is
+refused. Members are the group's active everyday members who also have access to that app;
 dedicated administrator accounts never are. Turning the group or one app off, or deleting
 the group, archives the resource in the app (read-only, kept, no members); nothing is ever
 deleted. A deleted group's slug is never reused. Apps read the state from

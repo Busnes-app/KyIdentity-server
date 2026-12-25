@@ -288,6 +288,7 @@ func TestRecoveryCountriesAndCalls(t *testing.T) {
 	}
 	for i, tc := range [][2]string{{"+32470123456", "sms"}, {"+299221234", "call"}, {"+4915123456789", "sms"}} {
 		w := anonPostFrom(t, ps.srv, fmt.Sprintf("192.0.2.%d", 80+i), "/api/auth/recovery/start", map[string]string{"address": b.address, "kind": "sms", "contact": tc[0], "delivery": tc[1]})
+		ps.srv.onboarding.background.Wait() // before the configuration changes below
 		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != recoveryStartAnswer {
 			t.Errorf("reset to %s by %s: %d %s", tc[0], tc[1], w.Code, w.Body)
 		}

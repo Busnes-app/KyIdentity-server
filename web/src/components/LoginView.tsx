@@ -32,7 +32,8 @@ function parseLegacyStep(value: unknown) {
 }
 import { EXPORT_DELETION, EXPORT_PAUSED } from './EraseAccount';
 import { PoWCheck, heldButton } from './PoWCheck';
-import { names, suite } from '../brand';
+import { names, profile, suite } from '../brand';
+import { ForgotPassword } from './ForgotPassword';
 
 interface LoginViewProps {
   onLoginSuccess: (user: User) => void;
@@ -79,12 +80,20 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [error, setError] = useState<string | null>(null);
   // An export-only sign-in is told why before it goes on to the app.
   const [exportNotice, setExportNotice] = useState<{ text: string; next: string } | null>(null);
+  const [hosted, setHosted] = useState(false);
+  // Some account on this server signs in with a passkey alone.
   const [hostedPasskey, setHostedPasskey] = useState(false);
   useEffect(() => {
     let active = true;
-    void apiJson('/api/auth/hosted-passkey/enabled', parseSuccess)
-      .then(() => { if (active) setHostedPasskey(true); })
-      .catch(() => {});
+    void apiJson('/api/auth/hosted-passkey/enabled', value => isRecord(value) && value.inUse === true)
+      .then(inUse => { if (active) { setHosted(true); setHostedPasskey(inUse); } })
+      // A server for one organisation has no such route. Any other failure says nothing, so the
+      // button shows: an account without a password has no other way in.
+      .catch(err => {
+        if (!active || (err instanceof ApiError && err.status === 404)) return;
+        setHostedPasskey(true);
+        if (profile === 'krotri') setHosted(true);
+      });
     return () => { active = false; };
   }, []);
 
@@ -110,7 +119,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
   // Proof of work for each form, solved while the user types (pow.ts).
   const loginPoW = usePoW('login', !mfaRequired && !forgot && !authorizationRestarted, username);
-  const forgotPoW = usePoW('forgot', forgot && !forgotSent, username);
+  const forgotPoW = usePoW('forgot', forgot && !forgotSent && !hosted, username);
   const recoveryPoW = usePoW('recovery', mfaRequired && mfaMode === 'recovery');
 
   // The answer is the same whether or not the account exists or mail is configured.
@@ -424,6 +433,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       <a className="ky-auth-submit" href={exportNotice.next}>Continue</a>
     </AuthFrame>
   );
+  // The recovery routes exist exactly where the hosted passkey routes do.
+  if (forgot && hosted) return <ForgotPassword address={username} onBack={() => { setForgot(false); setError(null); }} />;
 
   return (
     <AuthFrame>
@@ -493,7 +504,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             <button type="button" className="ky-auth-link" onClick={signInWithHostedPasskey}
               disabled={loading || Boolean(interaction && !interactionDetails)}>Sign in with a passkey</button>
           )}
-          {!interaction && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
+          {(!interaction || hosted) && <button type="button" className="ky-auth-link" onClick={() => { setForgot(true); setError(null); }}>Forgot your password?</button>}
         </form>
       )}
 

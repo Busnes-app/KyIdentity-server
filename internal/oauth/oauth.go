@@ -800,14 +800,7 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 		// because presenting the spent token again would be reuse and end the family.
 		return nil, userID, serverFault(err)
 	}
-	user, err := e.store.PrincipalByID(family.UserID)
-	if err != nil {
-		return nil, userID, err
-	}
-	if user == nil || user.Status != "active" {
-		return nil, userID, errors.New("user not found or inactive")
-	}
-	resp, err := e.tokenResponse(user, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
+	resp, err := e.tokenResponseWith(family, family.User, clientID, family.SessionID, granted, family.AuthenticationEvidence, "", access.JTI, access.ExpiresAt, now, nil)
 	if err != nil {
 		return nil, userID, err
 	}
@@ -818,6 +811,12 @@ func (e *Engine) ExchangeRefreshToken(raw, clientID, clientSecret, scope string)
 // tokenResponse signs an access token already registered under accessJTI and, for the
 // openid scope, an ID token describing the login that established sessionID.
 func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
+	return e.tokenResponseWith(nil, user, clientID, sessionID, scope, evidence, nonce, accessJTI, exp, now, keyring)
+}
+
+// tokenResponseWith is tokenResponse with the app's claims and the sid as the refresh rotation
+// read them; nil reads them now.
+func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, user *store.User, clientID, sessionID, scope string, evidence store.AuthenticationEvidence, nonce, accessJTI string, exp, now time.Time, keyring map[string]any) (*TokenResponse, error) {
 	access := map[string]any{
 		"iss":       e.issuerURL,
 		"sub":       user.ID,
@@ -847,11 +846,17 @@ func (e *Engine) tokenResponse(user *store.User, clientID, sessionID, scope stri
 
 	var idToken string
 	if hasScope(scope, "openid") {
-		sid, err := e.store.EnsureClientSession(clientID, sessionID, user.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to bind session to client: %w", err)
+		var sid string
+		var claims map[string]any
+		if rotated == nil {
+			if sid, err = e.store.EnsureClientSession(clientID, sessionID, user.ID); err != nil {
+				return nil, fmt.Errorf("failed to bind session to client: %w", err)
+			}
+			claims, err = e.identityClaims(user, clientID, scope)
+		} else {
+			sid = rotated.SID
+			claims, err = e.identityClaimsFor(user, rotated.Claims, scope)
 		}
-		claims, err := e.identityClaims(user, clientID, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -1025,6 +1030,14 @@ var ErrClaimsTooLarge = errors.New("identity claims exceed the token size limit;
 // roles (plus its assigned groups when it asks) and the legacy global role only while
 // the app keeps it on. Nothing about another app ever appears.
 func (e *Engine) identityClaims(user *store.User, clientID, scope string) (map[string]any, error) {
+	app, err := e.store.UserAppClaims(user.ID, clientID)
+	if err != nil {
+		return nil, err
+	}
+	return e.identityClaimsFor(user, app, scope)
+}
+
+func (e *Engine) identityClaimsFor(user *store.User, app store.AppClaims, scope string) (map[string]any, error) {
 	claims := map[string]any{"sub": user.ID}
 	e.addOrg(claims, user.Org().String())
 	if hasScope(scope, "profile") {
@@ -1035,10 +1048,6 @@ func (e *Engine) identityClaims(user *store.User, clientID, scope string) (map[s
 	if hasScope(scope, "email") {
 		claims["email"] = user.Email
 		claims["email_verified"] = user.EmailVerifiedAt != nil
-	}
-	app, err := e.store.UserAppClaims(user.ID, clientID)
-	if err != nil {
-		return nil, err
 	}
 	if app.Roles == nil {
 		app.Roles = []string{}

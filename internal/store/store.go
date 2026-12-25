@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"runtime"
 	"slices"
@@ -63,6 +64,8 @@ type Store struct {
 	recoveryTexts int
 	// recoveryCountry is SetRecoveryCountryLimit's; 0 is the default.
 	recoveryCountry int
+	// logoutTurn replaces logoutLongestDueTurn's chance in tests.
+	logoutTurn func() bool
 
 	// Background retry loop for deferred PostgreSQL CONCURRENTLY index builds.
 	bgMu     sync.Mutex
@@ -1777,14 +1780,15 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
             WHERE a.system_id=account_sync_events.system_id AND a.user_id=account_sync_events.user_id)
           AND NOT EXISTS (SELECT 1 FROM account_sync_events older
             WHERE older.system_id=account_sync_events.system_id AND older.user_id=account_sync_events.user_id
-            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset')) AND older.rowid<account_sync_events.rowid)
+            AND (older.status='pending' OR (older.status='failed' AND older.event_type='user.mfa_reset' AND older.refused_at IS NULL)) AND older.rowid<account_sync_events.rowid)
           AND NOT EXISTS (SELECT 1 FROM paired_systems p WHERE p.id=account_sync_events.system_id
             AND (p.status='disabled' OR p.provisioning_hold
              OR p.system_type NOT IN ` + deliverableTypes + `))
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 		  AND (lease_until IS NULL OR lease_until <= ?)`
 	if ready, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM account_sync_events `+due+`) OR EXISTS(
- SELECT 1 FROM account_sync_events WHERE id IN (SELECT event_id FROM sync_delivery_attempts WHERE recover_after<=?) AND `+s.removalSQL()+`)`, now, now, now); err != nil || !ready {
+ SELECT 1 FROM account_sync_events WHERE id IN (`+expiredAttemptsSQL+`) AND `+s.removalSQL()+`) OR EXISTS(
+ SELECT 1 FROM sync_delivery_attempts a WHERE `+releasableByVersionSQL()+`)`, now, now, now, now); err != nil || !ready {
 		return nil, err
 	}
 	tx, err := s.db.Begin()
@@ -1794,6 +1798,19 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 	defer tx.Rollback()
 	if err := s.releaseFencesForRemovalsTx(tx, now); err != nil {
 		return nil, err
+	}
+	released, audited, err := releaseFencesByVersionTx(tx, now)
+	if err != nil {
+		return nil, err
+	}
+	commit := func() error {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if released > 0 {
+			log.Printf(`{"level":"INFO","component":"sync","event":"unanswered_updates_released","count":%d,"audited":%d}`, released, audited)
+		}
+		return nil
 	}
 
 	rows, err := tx.Query(`SELECT `+syncEventColumns+` FROM account_sync_events `+due+`
@@ -1806,19 +1823,49 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 		return nil, err
 	}
 	if len(events) == 0 {
-		return nil, tx.Commit()
+		return nil, commit()
 	}
 	dbNow, err := s.databaseClock(tx)
 	if err != nil {
 		return nil, err
 	}
-	for i := range events {
-		if err := prepareSyncDeliveryTx(tx, &events[i], dbNow); err != nil {
+	picked := events
+	events = events[:0]
+	appliesByVersion := map[string]bool{}
+	for _, ev := range picked {
+		if ev.EventType == "user.mfa_reset" {
+			// The next claim takes the removal it now waits behind.
+			if moved, err := letRemovalGoFirstTx(tx, ev, now); err != nil {
+				return nil, err
+			} else if moved {
+				continue
+			}
+		}
+		if err := renewOvertakenTx(tx, &ev); err != nil {
 			return nil, err
 		}
-		if err := refreshSyncEventRolesTx(tx, &events[i]); err != nil {
+		// A receiver that applies by version may have applied an event that already has one, and
+		// refuses that version with other content. A change of roles queues its own update.
+		if ev.DeliveryRevision != 0 {
+			byVersion, known := appliesByVersion[ev.SystemID]
+			if !known {
+				if err := tx.QueryRow(`SELECT `+appliesByVersionSQL("?"), ev.SystemID).Scan(&byVersion); err != nil {
+					return nil, err
+				}
+				appliesByVersion[ev.SystemID] = byVersion
+			}
+			if byVersion {
+				events = append(events, ev)
+				continue
+			}
+		}
+		if err := prepareSyncDeliveryTx(tx, &ev, dbNow); err != nil {
 			return nil, err
 		}
+		if err := refreshSyncEventRolesTx(tx, &ev); err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
 	}
 
 	until := now.Add(lease)
@@ -1841,7 +1888,7 @@ func (s *Store) ClaimDueSyncEvents(limit int, lease time.Duration) ([]AccountSyn
 			claimed = append(claimed, ev)
 		}
 	}
-	return claimed, tx.Commit()
+	return claimed, commit()
 }
 
 // GetDueSyncEvents returns pending events whose backoff has elapsed, without claiming them.
@@ -2452,6 +2499,67 @@ func (s *Store) ClearNativeDevicePushToken(stale NativeDevice) error {
 }
 
 func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
+	tx, err := s.beginUserWrite(m.UserID)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := setMFAMethodTx(tx, m); err != nil {
+		return err
+	}
+	if err := recordAuditTx(tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// EnrollTOTP stores the authenticator app a signed-in owner set up with the spent step-up grant
+// of that hash. Replacing one ends every other sign-in in the same transaction, since whoever
+// held the old app may have opened them; so does one set up with a recovery code, since something
+// was lost. The owner's apps are told that signing in again is enough.
+//
+// A first one leaves ordinary sign-ins alone. What the password alone opened before it ends:
+// unspent grants, pairing codes and other sessions that may only enrol a factor. A grant without
+// a factor sets up nothing once there is one (ErrStepUpNeedsFactor).
+func (o *OrgStore) EnrollTOTP(m *MFAMethod, keepSessionID, grantHash string, audit *AuditEvent) error {
+	o.s.prepareAuditForWrite(audit)
+	tx, err := o.s.beginNarrowWrite(o.org, "user:"+m.UserID)
+	if err != nil {
+		return err
+	}
+	return commitAuditedWrite(tx, "", audit, func(tx *sql.Tx) error {
+		if err := requireOrgUserTx(tx, o.org, m.UserID); err != nil {
+			return err
+		}
+		var replaced, recovered, proved bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mfa_methods WHERE user_id=? AND method_type='totp'),
+ factor_method='recovery' OR EXISTS(SELECT 1 FROM sessions s WHERE s.id=step_up_tokens.session_id AND s.factor_method='recovery'),
+ `+grantHasFactorSQL+`
+ FROM step_up_tokens WHERE token_hash=? AND user_id=? AND session_id=?`, m.UserID, grantHash, m.UserID, keepSessionID).Scan(&replaced, &recovered, &proved); err != nil {
+			return err
+		}
+		if !proved {
+			return ErrStepUpNeedsFactor
+		}
+		if err := setMFAMethodTx(tx, m); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if replaced || recovered {
+			return endOtherSessionsTx(tx, o.s.postgres, now, logoutTOTPReplaced, m.UserID, keepSessionID)
+		}
+		if _, err := tx.Exec(`UPDATE step_up_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL AND factor_method=''`, now, m.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE device_pairing_tokens SET expires_at=? WHERE user_id=? AND used_at IS NULL`, now, m.UserID); err != nil {
+			return err
+		}
+		_, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutTOTPReplaced, noKeptLinks, `user_id=? AND id<>? AND enrollment_only`, m.UserID, keepSessionID)
+		return err
+	})
+}
+
+func setMFAMethodTx(tx *sql.Tx, m *MFAMethod) error {
 	query := `
 	INSERT INTO mfa_methods (id, user_id, method_type, encrypted_secret, is_primary, created_at)
 	VALUES (?, ?, ?, ?, ?, ?)
@@ -2460,18 +2568,8 @@ func (s *Store) SetMFAMethod(m *MFAMethod, audit *AuditEvent) error {
 		is_primary = excluded.is_primary
 	`
 	m.CreatedAt = time.Now().UTC()
-	tx, err := s.beginUserWrite(m.UserID)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(query, m.ID, m.UserID, m.MethodType, m.EncryptedSecret, m.IsPrimary, m.CreatedAt); err != nil {
-		return err
-	}
-	if err := recordAuditTx(tx, audit); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := tx.Exec(query, m.ID, m.UserID, m.MethodType, m.EncryptedSecret, m.IsPrimary, m.CreatedAt)
+	return err
 }
 
 // ConsumeTOTPCounter records that a TOTP time-step has been used. It reports false if the
@@ -2760,6 +2858,14 @@ func (s *Store) CreateWebAuthnChallenge(ch *WebAuthnChallenge) error {
 		`INSERT INTO webauthn_challenges (id, user_id, challenge, purpose, expires_at, created_at, authority)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		ch.ID, ch.UserID, ch.Challenge, ch.Purpose, ch.ExpiresAt, ch.CreatedAt, ch.Authority)
+	return err
+}
+
+// RecordDecoyChallenge is the write a passkey ceremony begun for an unknown address makes in
+// place of CreateWebAuthnChallenge, so the two take the same work. Nothing reads the row and
+// the sweep of login_decoys drops it.
+func (s *Store) RecordDecoyChallenge(id string) error {
+	_, err := s.atomicDB().Exec(`INSERT INTO login_decoys (decoy_id, source, failures, last_failure_at) VALUES (?, 'passkey', 0, ?)`, id, time.Now().UTC())
 	return err
 }
 
@@ -3939,8 +4045,8 @@ func (o *OrgStore) RevokeUserAccess(userID string, audit *AuditEvent) error {
 }
 
 func revokeUserAccessTx(tx *sql.Tx, userID string, event logoutEvent, now time.Time) error {
-	if event.reason() == "" {
-		if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+	if event.reason() != LogoutOrgNotActive {
+		if err := settleLogoutReasonTx(tx, now, event, `user_id=?`, userID); err != nil {
 			return err
 		}
 	}
