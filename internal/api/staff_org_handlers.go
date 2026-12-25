@@ -119,10 +119,16 @@ func (h *AdminHandler) OrgLimits(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		block, err := h.store.Platform().StaffBlock(orgStore(r).ID())
+		if err != nil {
+			staffPlatformError(w, err)
+			return
+		}
 		writeGroupJSON(w, struct {
 			*store.PlatformOrg
 			*store.HeldFacts
-		}{org, facts})
+			Block *store.StaffBlock `json:"block,omitempty"`
+		}{org, facts, block})
 		return
 	}
 	var req struct {
@@ -188,6 +194,44 @@ func (h *AdminHandler) SettleRestore(w http.ResponseWriter, r *http.Request) {
 		staffPlatformError(w, err)
 		return
 	}
+	writeGroupJSON(w, org)
+}
+
+// BlockOrg closes the selected org for abuse, with a reason for staff's own record.
+func (h *AdminHandler) BlockOrg(w http.ResponseWriter, r *http.Request) {
+	var req store.OrgBlock
+	h.decideOrg(w, r, "staff.org_blocked", &req, func(e *store.AuditEvent) (*store.PlatformOrg, error) {
+		return h.store.Platform().BlockOrg(orgStore(r).ID(), req, e)
+	})
+}
+
+// LiftOrgBlock takes a block for abuse or by staff off the selected org.
+func (h *AdminHandler) LiftOrgBlock(w http.ResponseWriter, r *http.Request) {
+	var req store.OrgBlockLift
+	h.decideOrg(w, r, "staff.org_block_lifted", &req, func(e *store.AuditEvent) (*store.PlatformOrg, error) {
+		return h.store.Platform().LiftOrgBlock(orgStore(r).ID(), req, e)
+	})
+}
+
+func (h *AdminHandler) decideOrg(w http.ResponseWriter, r *http.Request, action string, req any, decide func(*store.AuditEvent) (*store.PlatformOrg, error)) {
+	if !h.multiTenant {
+		http.NotFound(w, r)
+		return
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	d.DisallowUnknownFields()
+	if d.Decode(req) != nil || d.Decode(new(any)) != io.EOF {
+		writeAPIError(w, 400, "invalid_request", "")
+		return
+	}
+	u := GetUserFromContext(r.Context())
+	event := h.audit.Prepare(action, u.ID, u.Username, orgStore(r).ID().String(), "org", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
+	org, err := decide(event.Row)
+	if err != nil {
+		staffPlatformError(w, err)
+		return
+	}
+	event.Committed()
 	writeGroupJSON(w, org)
 }
 

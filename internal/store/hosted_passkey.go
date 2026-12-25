@@ -136,6 +136,7 @@ func (o *OrgStore) IsHostedPasskeyOnly(userID string) (bool, error) {
 // ExpireHostedOrg schedules a hosted account for deletion at the caller's absolute
 // deadline. An activation between the caller's read and this write invalidates the
 // request, so the cleanup of abandoned signups cannot erase a newly activated account.
+// One that staff closed gets the date as well, and stays closed for their reason.
 func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id string, revision int64, activatedAt, completedAt *int64, deleteAfter int64) (*PlatformOrg, error) {
 	if deleteAfter <= 0 || deleteAfter > now.Add(hostedExpiryMaxGrace).Unix() {
 		return nil, InputError("invalid delete_after")
@@ -144,7 +145,7 @@ func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 	if err != nil {
 		return nil, err
 	}
-	if o.Status != "active" || o.AccountHolderUserID == "" {
+	if o.Status != "active" && !(o.Status == "suspended" && staffClosed(o.StatusReason)) || o.AccountHolderUserID == "" {
 		return nil, ErrOrgState
 	}
 	if o.onboardingDeadline != nil {
@@ -156,7 +157,7 @@ func (p *PlatformStore) ExpireHostedOrg(tx *sql.Tx, now time.Time, c PlatformCal
 	} else if err := checkPasskeyExpiry(tx, now, o, activatedAt, deleteAfter); err != nil {
 		return nil, err
 	}
-	o, err = p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", "", &deleteAfter, "org.hosted_expired", revision)
+	o, err = p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", o.StatusReason, &deleteAfter, "org.hosted_expired", revision)
 	if err != nil {
 		return nil, err
 	}

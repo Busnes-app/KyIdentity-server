@@ -12,4 +12,4 @@ Changed
 - **`resume` lifts only what the platform closed itself (multi-tenant).** An organisation closed
   for an open payment, or with a scheduled deletion and no other reason, opens again as before.
   One blocked for abuse or closed by an operator answers `409 org_state` and stays closed; staff
-  lift such a block.
+  lift such a block on the staff page.
