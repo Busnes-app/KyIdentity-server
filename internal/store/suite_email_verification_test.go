@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -71,8 +72,17 @@ func TestSuiteMailboxVerificationFollowsBindingAndPrimary(t *testing.T) {
 	if got, changed, err := org.SetMailboxAddress(u.ID, u.Email, false, nil); err != nil || changed || !got.EmailVerifiedAt.Equal(first) {
 		t.Fatal("retry changed verification", changed, err)
 	}
-	got, _, err = org.SetMailboxAddress(u.ID, "moved@suite.example", true, nil)
-	if err != nil || got.EmailVerifiedAt != nil {
+	if _, _, err := org.SetMailboxAddress(u.ID, "moved@suite.example", true, nil); !errors.Is(err, ErrMailboxSignsIn) {
+		t.Fatal("the mailbox that confirms the sign-in address moved", err)
+	}
+	if got, err = org.GetUserByID(u.ID); err != nil || got.MailboxAddress != u.Email || !got.EmailVerifiedAt.Equal(first) {
+		t.Fatal("a refused move changed the account", err)
+	}
+	// An older writer still moves it.
+	if _, err := s.db.Exec(`UPDATE users SET mailbox_address='moved@suite.example' WHERE id=?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = org.GetUserByID(u.ID); err != nil || got.EmailVerifiedAt != nil {
 		t.Fatal("former allocation stayed verified", err)
 	}
 	// The old address is now merely typed; another identity can own its mailbox only
@@ -81,10 +91,7 @@ func TestSuiteMailboxVerificationFollowsBindingAndPrimary(t *testing.T) {
 	if err := changeSuiteTestEmail(org, got); err != nil {
 		t.Fatal(err)
 	}
-	// An address left before schema version 63 has no entry, so it can still move.
-	if _, err := s.db.Exec(`DELETE FROM retired_mailbox_addresses`); err != nil {
-		t.Fatal(err)
-	}
+	// Written past the store, the move left no entry, so the address can still move.
 	other := testOrgUser(t, org, "user")
 	other.Email = u.Email
 	if err := changeSuiteTestEmail(org, other); err != nil {
@@ -312,7 +319,14 @@ func TestSuiteMailboxProofSourceRevocation(t *testing.T) {
 				}
 				switch write {
 				case "mailbox API":
-					if _, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil); err != nil {
+					_, _, err := org.SetMailboxAddress(u.ID, "other@suite.example", true, nil)
+					if source == "suite_allocation" {
+						if !errors.Is(err, ErrMailboxSignsIn) {
+							t.Fatal(err)
+						}
+						return // nothing changed (TestSuiteMailboxVerificationFollowsBindingAndPrimary)
+					}
+					if err != nil {
 						t.Fatal(err)
 					}
 				case "mailbox old writer":
