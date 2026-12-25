@@ -426,6 +426,7 @@ func (e *Engine) ExchangeDeviceAssertion(compact, clientID, ip, userAgent string
 	if err != nil {
 		return nil, who, err
 	}
+	e.addMailbox(claims, user, clientID, scope)
 	claims["sid"] = sid
 	claims["iss"] = e.issuerURL
 	claims["aud"] = clientID
