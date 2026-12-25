@@ -867,8 +867,9 @@ erasure covers, one line per entry: kind (`mailbox`, `subject` or `user`), tab, 
 for a `subject`), tab, ID, line feed. The lines ascend in byte order and none comes twice.
 
 KyIdentity signs only what it recorded as erased itself: the organisation is `deleted` (so
-its export window is over), or the member used Delete everything. Every listed subject must be
-one of that organisation's erased or deleted accounts. The answer:
+its export window is over), or the member is erased: they used Delete everything, or an
+administrator deleted them and the 30 days are over. Every listed subject must be one of that
+organisation's erased or deleted accounts. The answer:
 
 ```json
 {"order": "<base64>", "key_id": 1, "ed25519": "<base64, 64 bytes>", "slhdsa": "<base64, 16224 bytes>"}
@@ -891,7 +892,7 @@ A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
 | Reason | Meaning |
 |---|---|
 | `not_erased` | KyIdentity has not recorded this organisation or member as erased |
-| `current_account` | the list has somebody who has an account now |
+| `current_account` | the list has somebody who has an account now, also a deleted one that can still be restored |
 | `unknown_member` | the list has somebody this organisation never had |
 | `other_members` | a member's list has another person, or not the member |
 | `other_issuer` | an issuer that is not this install |
