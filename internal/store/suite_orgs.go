@@ -17,15 +17,22 @@ const nextOrgRevisionSQL = `(SELECT COALESCE(MAX(revision),0)+1 FROM orgs)`
 // told about (EndDueExports). Every org that isn't active takes a new revision, so that apps
 // which saw it before the feed carried export read it again, and so does every org KyDrive is
 // told about, whose entries now carry the first payment (external_send).
+//
+// orgs.restore_hold is the restore whose data nobody has confirmed yet (restore_orgs.go).
 func migrateOrgExportFeed(tx *sql.Tx) error {
-	var exists bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('orgs') WHERE name='export_ended_for')`).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN export_ended_for BIGINT`); err != nil {
+	for _, c := range [][2]string{{"export_ended_for", `BIGINT`}, {"restore_hold", `TEXT NOT NULL DEFAULT '' ` + restoreHoldCheck}} {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('orgs') WHERE name=?)`, c[0]).Scan(&exists); err != nil {
 			return err
 		}
+		if !exists {
+			if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN ` + c[0] + ` ` + c[1]); err != nil {
+				return err
+			}
+		}
+	}
+	if err := holdEarlierRestoreTx(tx); err != nil {
+		return err
 	}
 	return replayOrgExportFeedTx(tx)
 }
@@ -34,7 +41,11 @@ func migrateOrgExportFeedPostgres(tx *sql.Tx) error {
 	if _, err := tx.Exec(`SET LOCAL lock_timeout = '` + pgMigration52LockTimeout + `'`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS export_ended_for BIGINT`); err != nil {
+	if _, err := tx.Exec(`ALTER TABLE orgs ADD COLUMN IF NOT EXISTS export_ended_for BIGINT,
+ ADD COLUMN IF NOT EXISTS restore_hold TEXT NOT NULL DEFAULT '' CONSTRAINT orgs_restore_hold_check ` + restoreHoldCheck); err != nil {
+		return err
+	}
+	if err := holdEarlierRestoreTx(tx); err != nil {
 		return err
 	}
 	return replayOrgExportFeedTx(tx)

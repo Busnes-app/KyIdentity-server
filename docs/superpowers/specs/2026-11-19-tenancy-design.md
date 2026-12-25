@@ -995,7 +995,8 @@ Views (*widened 23 Dec 2026, owner decision*):
 
 - When (`orgExportSQL`): the org is suspended for `payment`, or it is `deletion_scheduled`
   and `delete_after` has not passed. Never for `abuse`, whichever came first, never while it
-  is held after a restore, and never for a reason the rule does not name.
+  is held after a restore (`orgs.restore_hold`, taken off only by a resume that names the
+  restore), and never for a reason the rule does not name.
 - A resume makes the session an ordinary one, for the keyring too, and deletes its unused
   codes: their scope was cut for the export.
 - No access token outlives the session (one hour at most) or `delete_after`.
@@ -1022,7 +1023,8 @@ the same transactions, as for billing's own calls. A billing `DELETE /orgs/{id}`
 holder's request finds the org already `deleted`, or still inside its grace (`409`).
 
 **Restore.** A KyIdentity capsule taken before the click brings back the old directory,
-but active customer orgs are held as `suspended` / `restore_reconciliation`. Live billing
+but active customer orgs are held as `suspended` / `restore_reconciliation`, and every
+other one keeps its state with `orgs.restore_hold`, which closes its export. Live billing
 and erasure records must be reconciled before resume; never resume an org that those
 records say was erased. Apps replace org caches and reset erased-subject cursors before
 customer traffic reopens (`docs/RESTORE.md`). The apps' own restores retain the `deleted`
