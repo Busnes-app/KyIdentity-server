@@ -87,6 +87,15 @@ func (e *Engine) addOrg(claims map[string]any, org string) {
 	}
 }
 
+// addMailbox sets mailbox_address in the hosted Calendar's ID token: the address colleagues
+// know the member by, while email stays the sign-in address, which may be a private one. It
+// is left out when the member has none, or without the email scope.
+func (e *Engine) addMailbox(claims map[string]any, user *store.User, clientID, scope string) {
+	if e.multiTenant && clientID == "kycalendar" && hasScope(scope, "email") && user.MailboxAddress != "" {
+		claims["mailbox_address"] = user.MailboxAddress
+	}
+}
+
 func NewEngine(s *store.Store, km *crypto.JWTKeyManager, issuerURL string) *Engine {
 	return &Engine{
 		store:      s,
@@ -145,7 +154,7 @@ func (e *Engine) GetOIDCConfiguration() OIDCConfiguration {
 			"preferred_username", "name", "email", "email_verified", "roles", "groups", "role"},
 	}
 	if e.multiTenant {
-		cfg.ClaimsSupported = append(cfg.ClaimsSupported, "org_id", "export_only")
+		cfg.ClaimsSupported = append(cfg.ClaimsSupported, "org_id", "export_only", "mailbox_address")
 	}
 	if e.SupportsRevocation() {
 		cfg.RevocationEndpoint = e.issuerURL + "/oauth/revoke"
@@ -873,6 +882,7 @@ func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, export *bool, u
 		if err != nil {
 			return nil, err
 		}
+		e.addMailbox(claims, user, clientID, scope)
 		claims["sid"] = sid
 		claims["iss"] = e.issuerURL
 		claims["aud"] = clientID

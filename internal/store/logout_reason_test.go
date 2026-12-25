@@ -329,7 +329,7 @@ func TestLogoutReasonGoesWithEverySignOut(t *testing.T) {
 			// The reset is KyDrive's; here "app" stands in for it.
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='`+seenHeadsClient+`' WHERE client_id='app'`)
 			tx(f, func(tx *sql.Tx) error {
-				return endUserClientTx(tx, f.member.ID, seenHeadsClient, logoutAppReset, time.Now().UTC())
+				return endUserClientTx(tx, []string{f.member.ID}, seenHeadsClient, logoutAppReset, time.Now().UTC())
 			})
 			tenancyExec(f.t, f.s, `UPDATE logout_deliveries SET client_id='app' WHERE client_id='`+seenHeadsClient+`'`)
 		}, false, ""},

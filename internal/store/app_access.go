@@ -129,7 +129,7 @@ func revokeUsersLostAppAccessTx(tx *sql.Tx, users []string) error {
 		return err
 	}
 	scope, args = repairScopeSQL("sessions.user_id", users)
-	if _, err := revokeSessionsTx(tx, now, logoutAppAccessLost, noKeptLinks, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
+	if err := endWorkstationsTx(tx, now, logoutAppAccessLost, `workstation_client_id IS NOT NULL AND `+lostAppAccessSQL("sessions.user_id", "sessions.workstation_client_id")+scope, args...); err != nil {
 		return err
 	}
 	// Whoever has no access of their own is the cause, also of a logout queued earlier.

@@ -405,8 +405,8 @@ routes.
 
 A member of a hosted org may have a **mailbox address**, separate from their sign-in email:
 the address KyPost provisions their mailbox from (tenancy design, "Mailbox address"). It is
-sent only in the body of a signed suite webhook, in a multi-tenant install, as a second
-`emails` entry:
+sent only in a multi-tenant install: to KyCalendar in its ID tokens (below), and to every app
+in the body of a signed suite webhook, as a second `emails` entry:
 
 ```json
 {"emails": [{"value": "alice@gmail.example", "type": "work", "primary": true},
@@ -425,6 +425,11 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   date, never the address, and answers a new claim exactly as for an address in use:
   `available: false`, `email_in_use` or `mailbox_address_taken`. Only the account that left it
   by a change may take it back. An account that was never activated leaves nothing behind.
+- KyCalendar's ID tokens (client `kycalendar`, browser and phone sign-in) carry it as
+  `mailbox_address` when the `email` scope is granted, so the calendar of a new member never
+  starts with the sign-in email, which can be a private one. It is left out when there is
+  none. `email` stays the sign-in email. Access tokens, UserInfo and other apps' tokens don't
+  have it. A token shows the address of that moment: the webhook brings later changes.
 - Absent means the member has none yet. A change arrives as `user.updated` with the new value.
   It is never cleared while the account exists.
 - **It stays while Mail has the member.** KyPost can't move a mailbox to another address yet:

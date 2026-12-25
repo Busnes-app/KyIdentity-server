@@ -70,12 +70,14 @@ type EnrollmentStatus struct {
 	// 0 without one. AccountHolder: this export-only session can settle an open payment.
 	ExportUntil   int64 `json:"exportUntil,omitempty"`
 	AccountHolder bool  `json:"accountHolder,omitempty"`
+	// EndReason: why the org waits for its deletion (EndReason constants), "" when unknown.
+	EndReason string `json:"endReason,omitempty"`
 }
 
 func enrollmentStatus(row interface{ Scan(...any) error }) (EnrollmentStatus, error) {
 	var s EnrollmentStatus
 	var mask int
-	err := row.Scan(&s.Required, &mask, &s.Deadline, &s.Enrolled, &s.Restricted, &s.ExportOnly, &s.PaymentPaused, &s.ExportUntil, &s.AccountHolder)
+	err := row.Scan(&s.Required, &mask, &s.Deadline, &s.Enrolled, &s.Restricted, &s.ExportOnly, &s.PaymentPaused, &s.ExportUntil, &s.AccountHolder, &s.EndReason)
 	s.AllowedMethods = factorNames(mask)
 	return s, err
 }
@@ -84,10 +86,11 @@ var enrollmentStatusSQL = `SELECT r.required,r.allowed_mask,r.due_at,EXISTS(SELE
  COALESCE((SELECT ` + exportOnlyNowSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE),
  COALESCE((SELECT xs.export_only AND ` + paymentPausedSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE),
  COALESCE((SELECT ` + exportUntilSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id AND xs.export_only),0),
- COALESCE((SELECT xs.export_only AND ` + orgHolderSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE) FROM enrollment_requirements r WHERE r.user_id=?`
+ COALESCE((SELECT xs.export_only AND ` + orgHolderSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id),FALSE),
+ COALESCE((SELECT ` + endReasonSQL("xs") + ` FROM sessions xs WHERE xs.id=? AND xs.user_id=r.user_id AND xs.export_only),'') FROM enrollment_requirements r WHERE r.user_id=?`
 
 func (s *Store) SessionEnrollmentStatus(userID, sessionID string) (EnrollmentStatus, error) {
-	return enrollmentStatus(s.rdb.QueryRow(enrollmentStatusSQL, sessionID, sessionID, sessionID, sessionID, sessionID, userID))
+	return enrollmentStatus(s.rdb.QueryRow(enrollmentStatusSQL, sessionID, sessionID, sessionID, sessionID, sessionID, sessionID, userID))
 }
 func (s *Store) ListEnrollmentPolicies() ([]EnrollmentPolicy, error) {
 	rows, err := s.db.Query(`SELECT scope,required,allowed_mask,grace_seconds,revision FROM enrollment_policies WHERE scope IN ('organization','administrators') ORDER BY scope`)
@@ -212,14 +215,12 @@ func (s *Store) SetEnrollmentPolicy(p EnrollmentPolicy, sessionID string, audit 
 		return ErrEmergencyAdministrator
 	}
 	if strings.HasPrefix(p.Scope, "org:") {
-		ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=?`, strings.TrimPrefix(p.Scope, "org:")))
+		ids, err := scanStrings(tx.Query(`SELECT id FROM users WHERE org_id=? ORDER BY id`, strings.TrimPrefix(p.Scope, "org:")))
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			if err := invalidateUserEnrollmentTx(tx, id); err != nil {
-				return err
-			}
+		if err := invalidateUserEnrollmentTx(tx, ids...); err != nil {
+			return err
 		}
 	} else {
 		if _, err = tx.Exec(`DELETE FROM authorization_codes; DELETE FROM authorization_interactions; DELETE FROM forward_codes; DELETE FROM forward_sessions; UPDATE issued_tokens SET revoked_at=? WHERE revoked_at IS NULL`, time.Now().UTC()); err != nil {

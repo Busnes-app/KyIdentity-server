@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,14 +63,13 @@ func uniqueStrings(in []string) []string {
 // membersOwnedTx checks that every id is an account this connector owns. A group id, a
 // local account or another connector's account all fail the same way.
 func membersOwnedTx(tx *sql.Tx, connectorID string, members []string) error {
-	for _, id := range members {
-		var owned bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND source_connector_id=?)`, id, connectorID).Scan(&owned); err != nil {
-			return err
-		}
-		if !owned {
-			return ErrGroupMemberForeign
-		}
+	theirs, ids := inListSQL(`id`, members)
+	var owned int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE source_connector_id=? AND `+theirs, connectorID, ids).Scan(&owned); err != nil {
+		return err
+	}
+	if owned != len(members) {
+		return ErrGroupMemberForeign
 	}
 	return nil
 }
@@ -133,10 +133,8 @@ func (s *Store) CreateUpstreamGroup(g *Group, members []string, audit *AuditEven
 			org, g.ID, g.Name, g.Description, g.SourceConnectorID, nullIfEmpty(g.ExternalID), now, now); err != nil {
 			return groupWriteError(err)
 		}
-		for _, uid := range members {
-			if _, _, err := applyGroupMembershipTx(tx, org, g.ID, uid, true, nil, ""); err != nil {
-				return err
-			}
+		if _, _, err := applyGroupMembersTx(tx, org, g.ID, members, true, nil, ""); err != nil {
+			return err
 		}
 		if len(members) > 0 {
 			if err := reconcileAccessTx(tx); err != nil {
@@ -326,23 +324,14 @@ func (s *Store) ReplaceUpstreamGroup(connectorID, id string, audit *AuditEvent, 
 		for _, uid := range members {
 			want[uid] = true
 		}
-		changed := false
-		for _, uid := range have {
-			if !want[uid] {
-				if _, _, err := applyGroupMembershipTx(tx, org, g.ID, uid, false, nil, ""); err != nil {
-					return err
-				}
-				changed = true
-			}
-			delete(want, uid)
+		dropped := slices.DeleteFunc(slices.Clone(have), func(uid string) bool { return want[uid] })
+		if _, _, err := applyGroupMembersTx(tx, org, g.ID, dropped, false, nil, ""); err != nil {
+			return err
 		}
-		for uid := range want {
-			if _, _, err := applyGroupMembershipTx(tx, org, g.ID, uid, true, nil, ""); err != nil {
-				return err
-			}
-			changed = true
+		if _, _, err := applyGroupMembersTx(tx, org, g.ID, added, true, nil, ""); err != nil {
+			return err
 		}
-		if changed {
+		if len(dropped)+len(added) > 0 {
 			if err := reconcileAccessTx(tx); err != nil {
 				return err
 			}
