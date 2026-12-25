@@ -16,9 +16,9 @@ vi.mock('react', async () => ({
 vi.mock('./AuthFrame', () => ({ AuthFrame: ({ children }: { children?: ReactNode }) => children }));
 vi.mock('./AccountLinkView', () => ({ AccountLinkView: () => null }));
 vi.mock('../api', async () => ({ ...await vi.importActual<typeof import('../api')>('../api'), apiJson }));
-const held = vi.hoisted(() => ({ blocked: false }));
-vi.mock('../pow', () => ({ usePoW: (purpose: string) => ({ state: {}, take: async () => purpose, retry: () => {}, blocked: held.blocked }) }));
-vi.mock('./PoWCheck', () => ({ PoWCheck: () => null, heldButton: () => ({}) }));
+const held = vi.hoisted(() => ({ blocked: false, call: false }));
+vi.mock('../pow', () => ({ usePoW: (purpose: string) => ({ state: { purpose }, take: async () => purpose, retry: () => {}, blocked: held.blocked || (held.call && purpose === 'forgot') }) }));
+vi.mock('./PoWCheck', () => ({ PoWCheck: ({ id, state }: { id?: string; state: { purpose: string } }) => `[${id ?? 'main'}:${state.purpose}]`, heldButton: (blocked: boolean, id = 'main') => (blocked ? { 'aria-describedby': id } : {}) }));
 vi.mock('../webauthn', async () => ({
   ...await vi.importActual<typeof import('../webauthn')>('../webauthn'),
   isPasskeySupported: () => true,
@@ -27,6 +27,7 @@ vi.mock('../webauthn', async () => ({
 
 import { AccountLinkView } from './AccountLinkView';
 import { ForgotPassword, RecoverLink } from './ForgotPassword';
+import { dropTicket, keptTicket } from '../recoveryTicket';
 
 type Element = ReactElement<Record<string, unknown>>;
 
@@ -78,7 +79,8 @@ const reset = () => find(tree, (el) => el.type === AccountLinkView)?.props;
 
 beforeEach(() => {
   hooks.reset();
-  held.blocked = false;
+  dropTicket();
+  Object.assign(held, { blocked: false, call: false });
   back.mockReset();
   sent = [];
   answers = { options: { sms: true, voice: true, countries: ['US'] }, start: { success: true }, redeem: { ticket: 'tick', notice: 'Not your encrypted data.' }, 'passkey/begin': { publicKey: { challenge: 'c' } }, 'passkey/finish': { ticket: 'key', notice: 'n' } };
@@ -129,6 +131,19 @@ describe('a forgotten password on the hosted sign-in', () => {
     expect(reset()).toMatchObject({ kind: 'recovery_ticket', token: 'tick', notice: 'Not your encrypted data.' });
   });
 
+  it('says why a call has to wait', async () => {
+    await open(form);
+    (find(tree, (el) => el.type === 'input' && el.props.name === 'recovery-kind' && el.props.checked === false)!.props.onChange as () => void)();
+    await settle();
+    await type('recovery-contact', '+1 202 555 0143');
+    await submit();
+    held.call = true;
+    await type('recovery-code', '1');
+    expect(html()).toContain('[main:recovery]');
+    expect(html()).toContain('[ky-pow-call:forgot]');
+    expect(find(tree, (el) => el.props.children === 'Call this number instead')!.props['aria-describedby']).toBe('ky-pow-call');
+  });
+
   it('offers only what the server can send', async () => {
     answers.options = { sms: false, voice: false, countries: [] };
     await open(form);
@@ -163,6 +178,30 @@ describe('the page a mailed recovery link opens', () => {
     await submit();
     expect(sent).toEqual([{ path: 'redeem', body: { token: 'link' }, proof: 'recovery' }]);
     expect(reset()).toMatchObject({ kind: 'recovery_ticket', token: 'tick' });
+  });
+
+  it('goes on after a reload with what the link bought, until that is used up', async () => {
+    const replaceState = vi.fn();
+    vi.stubGlobal('window', { history: { replaceState } });
+    await open(() => RecoverLink({ token: 'link' }));
+    await submit();
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/recover');
+    hooks.reset();
+    sent = [];
+    await open(() => RecoverLink({ token: '' }));
+    expect(reset()).toMatchObject({ kind: 'recovery_ticket', token: 'tick', notice: 'Not your encrypted data.' });
+    expect(sent).toEqual([]);
+    vi.useFakeTimers({ now: Date.now() + 10 * 60_000 });
+    expect(keptTicket()).toBeNull();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    // A new link counts before anything kept.
+    hooks.reset();
+    await open(() => RecoverLink({ token: 'link' }));
+    await submit();
+    hooks.reset();
+    await open(() => RecoverLink({ token: 'newer' }));
+    expect(reset()).toBeUndefined();
   });
 
   it('says when a link no longer works, and when there is none', async () => {

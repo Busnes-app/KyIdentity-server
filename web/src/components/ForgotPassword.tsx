@@ -6,11 +6,11 @@ import { parseBeginLogin, parseSuccess } from '../parsers';
 import { usePoW } from '../pow';
 import { getPasskeyAssertion, isPasskeySupported } from '../webauthn';
 import { names } from '../brand';
+import { keepTicket, keptTicket } from '../recoveryTicket';
+import type { Ticket } from '../recoveryTicket';
 import { AccountLinkView } from './AccountLinkView';
 import { AuthFrame } from './AuthFrame';
 import { PoWCheck, heldButton } from './PoWCheck';
-
-type Ticket = { ticket: string; notice: string };
 
 function parseTicket(value: unknown): Ticket {
   if (!isRecord(value) || typeof value.ticket !== 'string' || !value.ticket || typeof value.notice !== 'string') throw new Error('The server sent an unreadable answer.');
@@ -73,7 +73,7 @@ export function ForgotPassword({ address: typed, onBack }: { address: string; on
 
   const redeem = () => run(async () => {
     const { path, init } = post('redeem', { address: address.trim(), code: code.trim() }, codePoW.take);
-    setTicket(await apiJson(path, parseTicket, init));
+    setTicket(keepTicket(await apiJson(path, parseTicket, init)));
   }, 'Could not check the code.');
 
   const passkey = () => run(async () => {
@@ -81,7 +81,7 @@ export function ForgotPassword({ address: typed, onBack }: { address: string; on
     const begin = post('passkey/begin', { address: address.trim() });
     const assertion = await getPasskeyAssertion(await apiJson(begin.path, parseBeginLogin, begin.init), undefined, 'required');
     const finish = post('passkey/finish', { address: address.trim(), ...assertion });
-    setTicket(await apiJson(finish.path, parseTicket, finish.init));
+    setTicket(keepTicket(await apiJson(finish.path, parseTicket, finish.init)));
   }, 'Could not use this passkey.');
 
   const submit = (fn: () => Promise<void>) => (e: FormEvent) => { e.preventDefault(); void fn(); };
@@ -114,7 +114,8 @@ export function ForgotPassword({ address: typed, onBack }: { address: string; on
         <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(codePoW.blocked)}>Continue</button>
         {options.voice && <>
           <p className="ky-auth-note">No text? Wait a minute, then ask for a call. One call a day is possible, and not in every country.</p>
-          <button type="button" className="secondary-btn" disabled={busy} {...heldButton(startPoW.blocked)} onClick={() => { if (!startPoW.blocked) void start('call'); }}>Call this number instead</button>
+          <PoWCheck id="ky-pow-call" state={startPoW.state} onRetry={startPoW.retry} action="ask for a call" />
+          <button type="button" className="secondary-btn" disabled={busy} {...heldButton(startPoW.blocked, 'ky-pow-call')} onClick={() => { if (!startPoW.blocked) void start('call'); }}>Call this number instead</button>
         </>}
         <button type="button" className="secondary-btn" disabled={busy} onClick={() => setSent(false)}>Check the details</button>
         <button type="button" className="ky-auth-link" onClick={onBack}>Back to sign in</button>
@@ -146,7 +147,10 @@ export function ForgotPassword({ address: typed, onBack }: { address: string; on
         <p className="ky-auth-note">We send at most three messages a day to one contact, one a minute.</p>
         <PoWCheck state={startPoW.state} onRetry={startPoW.retry} action="send the message" />
         <button type="submit" className="ky-auth-submit" disabled={busy} {...heldButton(startPoW.blocked)}>{kind === 'email' ? 'Send link' : 'Send code'}</button>
-        {isPasskeySupported() && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void passkey()}>Use a passkey instead</button>}
+        {isPasskeySupported() && <>
+          <button type="button" className="secondary-btn" disabled={busy} onClick={() => void passkey()}>Use a passkey instead</button>
+          <p className="ky-auth-note">A passkey resets the password only of an account you signed up for yourself, not of one you were invited to.</p>
+        </>}
         <button type="button" className="ky-auth-link" onClick={onBack}>Back to sign in</button>
       </form>
     </AuthFrame>
@@ -155,15 +159,16 @@ export function ForgotPassword({ address: typed, onBack }: { address: string; on
 
 /**
  * /recover, which the mailed link opens. Opening it spends nothing, so a mail scanner that
- * follows the link changes nothing: only Continue sends the token.
+ * follows the link changes nothing: only Continue sends the token. Reloaded without a link, it
+ * goes on with the ticket this tab already has.
  */
 export function RecoverLink({ token }: { token: string }) {
   const { busy, run, alert } = useRun();
-  const [ticket, setTicket] = useState<Ticket | null>(null);
+  const [ticket, setTicket] = useState<Ticket | null>(() => (token ? null : keptTicket()));
   const pow = usePoW('recovery', Boolean(token) && !ticket);
   const redeem = () => run(async () => {
     const { path, init } = post('redeem', { token }, pow.take);
-    setTicket(await apiJson(path, parseTicket, init));
+    setTicket(keepTicket(await apiJson(path, parseTicket, init)));
   }, 'This link could not be used.');
 
   if (ticket) return <AccountLinkView kind="recovery_ticket" token={ticket.ticket} notice={ticket.notice} />;
