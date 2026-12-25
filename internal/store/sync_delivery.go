@@ -215,24 +215,7 @@ func (s *Store) FinishSyncDelivery(ev AccountSyncEvent, status, message string, 
 // answer (status 0: none) and a bounded sanitised body. A delivery sets the connector
 // active only while it holds no stuck work (stuckWorkSQL), so an unrelated success cannot
 // hide a refused or overdue removal.
-//
-// While the database is unavailable, as behind another writer's lock, it tries again: the
-// receiver has already answered, and a lost answer would hold the person's next update at a
-// receiver that does not count versions.
 func (s *Store) FinishSyncDeliveryAnswer(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, ans DeliveryAnswer) error {
-	for deadline := time.Now().Add(finishBusyWait); ; time.Sleep(100 * time.Millisecond) {
-		err := s.finishSyncDelivery(ev, status, message, attempts, next, ans)
-		if !IsUnavailable(err) || time.Now().After(deadline) {
-			return err
-		}
-	}
-}
-
-// finishBusyWait may outlast the attempt's 60 s after a slow request. The attempt's token then
-// refuses the late answer. A stopping server does not wait for it (gracefulStop).
-const finishBusyWait = 30 * time.Second
-
-func (s *Store) finishSyncDelivery(ev AccountSyncEvent, status, message string, attempts int, next *time.Time, ans DeliveryAnswer) error {
 	if status == "pending" && PermanentRefusal(ans.HTTPStatus, ans.ErrorCode, ans.Body) {
 		status, next = "failed", nil
 	} else if status == "pending" && attempts >= SyncAttemptBudget && !ev.Removal() && ev.EventType != "user.mfa_reset" {
@@ -268,7 +251,7 @@ func (s *Store) finishSyncDelivery(ev AccountSyncEvent, status, message string, 
 	if err = recordAnswerTx(tx, ev.ID, ans, status == "delivered", now); err != nil {
 		return err
 	}
-	if err = settleRepeatsTx(tx, ev.ID, status); err != nil {
+	if err = settleRepeatsTx(tx, ev.ID, ev.EventType, status); err != nil {
 		return err
 	}
 	if status == "pending" && ev.EventType == "user.mfa_reset" {
@@ -323,14 +306,16 @@ func forgetProfileTx(tx *sql.Tx, eventID string, unknown bool) error {
 }
 
 // settleRepeatsTx keeps a deletion, erasure or MFA reset from being applied twice, or not at
-// all, when another waits behind its attempt. Delivered, the repeat that ResyncSystem queued
-// is dropped: a second reset would remove factors set up since. It stays if a higher version was
-// given out meanwhile, as the app may then have dropped the first one for old. Refused, it
+// all, when another waits behind its attempt. Delivered, the repeat of a reset that ResyncSystem
+// queued is dropped: a second one would remove factors set up since. It stays if a higher version
+// was given out meanwhile, as the app may then have dropped the first one for old. The repeat of a
+// deletion or erasure always goes out: it changes nothing twice, and the app may have been
+// restored to a state before the first one. Refused, an event
 // gives way to the next of its kind, which takes the refusal over until it is delivered.
-func settleRepeatsTx(tx *sql.Tx, eventID, status string) error {
+func settleRepeatsTx(tx *sql.Tx, eventID, eventType, status string) error {
 	switch status {
 	case "delivered":
-		if overtaken, err := overtakenTx(tx, eventID); err != nil || overtaken {
+		if overtaken, err := overtakenTx(tx, eventID); eventType != "user.mfa_reset" || err != nil || overtaken {
 			return err
 		}
 		return dropRepeatTx(tx, eventID)
@@ -780,6 +765,9 @@ func (s *Store) MarkSyncDeliveryUncertain(ev AccountSyncEvent) error {
 	}
 	return tx.Commit()
 }
+
+// signedWebhookTypes get signed suite webhooks: they hear of a deletion and an erasure.
+const signedWebhookTypes = `('suite_webhook','kypost','kypasswords','kybookmarks','kynotes')`
 
 // deliverableTypes are the connector types the worker sends to; others pause.
 const deliverableTypes = `('scim','suite_webhook','kypost','kypasswords','kybookmarks','kynotes','active_directory')`

@@ -5,6 +5,8 @@ import { LogoutDeliveries } from './SessionList';
 import { RefreshCw } from 'lucide-react';
 import type { Offboarding, OffboardingTarget } from '../types';
 import { Modal } from './Modal';
+import { isCancelled, useStepUp } from './StepUpPrompt';
+import { retryDelivery } from '../resend';
 
 const observedLabel: Record<OffboardingTarget['observed'], string> = {
   '': 'Not listed yet', present_active: 'Still active at target', present_inactive: 'Inactive at target', absent: 'Absent at target', unsupported: 'Verification unsupported',
@@ -28,6 +30,7 @@ function targetBadge(t: OffboardingTarget): { status: 'success' | 'warning' | 'd
 export const OffboardingView: React.FC<{ userId: string; username: string; onClose: () => void }> = ({ userId, username, onClose }) => {
   const [off, setOff] = useState<Offboarding | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { requestGrant, stepUpPrompt } = useStepUp();
 
   const load = async () => {
     try {
@@ -39,11 +42,12 @@ export const OffboardingView: React.FC<{ userId: string; username: string; onClo
   };
   useEffect(() => { load(); }, [userId]);
 
-  const retry = async (path: string, failure: string) => {
+  const retry = async (send: () => Promise<unknown>, failure: string) => {
     try {
-      await apiRequest(path, { method: 'POST' });
+      await send();
       load();
     } catch (err) {
+      if (isCancelled(err)) return;
       alert(errorMessage(err, failure));
     }
   };
@@ -58,6 +62,7 @@ export const OffboardingView: React.FC<{ userId: string; username: string; onClo
 
   return (
     <Modal title={`Offboarding ${username}`} onClose={onClose}>
+      {stepUpPrompt}
       <div className="modal-body">
         {error && <div className="form-error" role="alert">{error}</div>}
         {off && (
@@ -89,7 +94,7 @@ export const OffboardingView: React.FC<{ userId: string; username: string; onClo
                         </span>
                       </div>
                       {t.recorded && !t.acknowledged && !t.blocked && (
-                        <button className="icon-btn" onClick={() => retry(`/api/admin/systems/${encodeURIComponent(t.systemId)}/provisioning/${userId}/retry`, 'Failed to retry delivery')} title="Retry now" aria-label={`Retry delivery to ${t.systemName}`}>
+                        <button className="icon-btn" onClick={() => retry(() => retryDelivery({ id: t.systemId, name: t.systemName }, userId, requestGrant), 'Failed to retry delivery')} title="Retry now" aria-label={`Retry delivery to ${t.systemName}`}>
                           <RefreshCw size={16} />
                         </button>
                       )}
@@ -104,7 +109,7 @@ export const OffboardingView: React.FC<{ userId: string; username: string; onClo
             {untold.map((g) => (
               <p key={`${g.app}-${g.at}`}>{g.app} was never told of {g.count === 1 ? 'a sign-out' : `${g.count} sign-outs`}. It was tried for 90 days, until {when(g.at)}; no session from before the sign-out lasts longer.</p>
             ))}
-            <LogoutDeliveries logouts={off.logouts} onRetryLogout={(d) => retry(`/api/admin/users/${userId}/logouts/${d.id}/retry`, 'Failed to retry sign-out notification')} />
+            <LogoutDeliveries logouts={off.logouts} onRetryLogout={(d) => retry(() => apiRequest(`/api/admin/users/${userId}/logouts/${d.id}/retry`, { method: 'POST' }), 'Failed to retry sign-out notification')} />
           </>
         )}
       </div>
