@@ -108,11 +108,17 @@ func (r RestoreSettlement) valid() bool {
 	return false
 }
 
+// restoreOpensSQL: staff may open the held org o. The restore alone closes it, or billing did in
+// the backup and may have opened it since, which it doesn't repeat: unpaid, or due for
+// deletion. Never one closed for abuse or by an operator, nor one whose holder confirmed the
+// deletion. The reasons are listed, so one added later stays closed.
+const restoreOpensSQL = `(o.status_reason IN ('` + restoreOrgReason + `','payment') OR o.status='deletion_scheduled' AND o.status_reason='')
+ AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id)`
+
 // SettleRestore ends the restore's hold on one organisation and makes it what staff decided.
-// It opens only what nothing but the restore closes: one that the backup already had
-// suspended or due for deletion stays closed, and billing's next ordinary call opens it. A
-// scheduled deletion stays scheduled and keeps at least restoreHoldGrace. The same decision
-// again changes nothing and answers the same. billing_revision stays billing's alone.
+// Only the explicit active opens one (restoreOpensSQL). A scheduled deletion that isn't
+// opened stays scheduled and keeps at least restoreHoldGrace. The same decision again changes
+// nothing and answers the same. billing_revision stays billing's alone.
 func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *AuditEvent) (*PlatformOrg, error) {
 	if !r.valid() {
 		return nil, InputError("status must be active, suspended with status_reason payment, abuse or operator, or deletion_scheduled")
@@ -143,8 +149,16 @@ func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *Aud
 		return nil, ErrRestoreReconciliation
 	case r.OrgRevision != o.OrgRevision:
 		return nil, &StaleRevisionError{Current: o.OrgRevision}
-	case r.Status == "active" && o.StatusReason != restoreOrgReason, (r.Status == "deletion_scheduled") != (o.Status == "deletion_scheduled"):
+	case r.Status != "active" && (r.Status == "deletion_scheduled") != (o.Status == "deletion_scheduled"):
 		return nil, ErrOrgState
+	case r.Status == "active":
+		var opens bool
+		if err := tx.QueryRow(`SELECT `+restoreOpensSQL+` FROM orgs o WHERE o.id=?`, o.ID).Scan(&opens); err != nil {
+			return nil, err
+		}
+		if !opens {
+			return nil, ErrOrgState
+		}
 	}
 	if err := endRestoreHoldTx(tx, now, o.ID); err != nil {
 		return nil, err
@@ -171,23 +185,33 @@ func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *Aud
 	return out, tx.Commit()
 }
 
-// LastSignIn is when somebody in org last signed in, as far as the activity log goes back;
-// nil if it knows none.
-func (p *PlatformStore) LastSignIn(org OrgID) (*time.Time, error) {
-	rows, err := p.s.rdb.Query(`SELECT a.created_at FROM users u JOIN audit_events a ON a.id=(SELECT l.id FROM audit_events l
- WHERE l.actor_id=u.id AND l.action='auth.login' AND l.outcome='success' ORDER BY l.created_at DESC,l.id DESC LIMIT 1) WHERE u.org_id=? ORDER BY a.created_at DESC LIMIT 1`, org.id)
+// HeldFacts is what KyIdentity can tell staff about a held organisation beside its record.
+type HeldFacts struct {
+	// LastSignIn is of anybody in it, as far as the activity log goes back.
+	LastSignIn *time.Time `json:"last_sign_in,omitempty"`
+	// CanOpen says that staff may open it (restoreOpensSQL).
+	CanOpen bool `json:"can_open,omitempty"`
+}
+
+func (p *PlatformStore) HeldFacts(org OrgID) (*HeldFacts, error) {
+	tx, err := p.s.rdb.Begin()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var last *time.Time
-	if rows.Next() {
-		last = new(time.Time)
-		if err := rows.Scan(last); err != nil {
-			return nil, err
-		}
+	defer tx.Rollback()
+	var f HeldFacts
+	if err := tx.QueryRow(`SELECT `+restoreOpensSQL+` FROM orgs o WHERE o.id=?`, org.id).Scan(&f.CanOpen); err != nil {
+		return nil, err
 	}
-	return last, rows.Err()
+	var last time.Time
+	switch err := tx.QueryRow(`SELECT a.created_at FROM users u JOIN audit_events a ON a.id=(SELECT l.id FROM audit_events l
+ WHERE l.actor_id=u.id AND l.action='auth.login' AND l.outcome='success' ORDER BY l.created_at DESC,l.id DESC LIMIT 1) WHERE u.org_id=? ORDER BY a.created_at DESC LIMIT 1`, org.id).Scan(&last); {
+	case err == nil:
+		f.LastSignIn = &last
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	}
+	return &f, nil
 }
 
 // endRestoreHoldTx takes the hold off. A date that passed meanwhile counts from now on, not at

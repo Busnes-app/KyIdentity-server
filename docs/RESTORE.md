@@ -411,11 +411,14 @@ all customer organisations, including deleted ones.
    backup and the last sign-in in the activity log, and knows nothing newer. Select the
    organisation, open **Organisation seats, storage and restore hold** and choose, each with a
    step-up and an entry in the activity log:
-   - **Open**, for one that only the restore closes.
-   - **Keep closed** because of an open payment, abuse or your own decision. An organisation
-     that was suspended before the restore can only stay closed here; billing opens it with
-     an ordinary `resume` once the hold has ended. An open payment never replaces abuse.
-   - **End the hold, keep the deletion**, for one that was scheduled for deletion.
+   - **Open**, for one that only the restore closes. Also for one that the backup has as unpaid
+     or due for deletion, if billing shows it as paid now: billing may have opened it between
+     the backup and the restore, and won't do so again. That takes the deletion back.
+   - **Keep closed** because of an open payment, abuse or your own decision. One that was
+     suspended for abuse or by your own decision before the restore can only stay closed here;
+     open it afterwards in the ordinary way. An open payment never replaces abuse.
+   - **End the hold, keep the deletion**, for one that was scheduled for deletion. It is the only
+     choice when the account holder confirmed the deletion.
 
    Until then every changing platform call for it answers
    `409 restore_reconciliation_required` and changes nothing, so a saved request from before

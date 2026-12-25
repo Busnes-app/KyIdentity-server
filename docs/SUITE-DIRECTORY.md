@@ -894,7 +894,7 @@ included. No date from the backup deletes or ends anything meanwhile.
 
 Staff end the hold on their page, one organisation at a time ([RESTORE.md](RESTORE.md)), and
 there is no platform call for it. The caller then gets `org.resumed`, also for one that was
-active in the backup, or `org.suspended`, with `payment`, `abuse` or `operator` as the reason
+active in the backup or whose suspension for payment or scheduled deletion staff took back, or `org.suspended`, with `payment`, `abuse` or `operator` as the reason
 in the organisation's record. A deletion that was already scheduled goes on without an event.
 In each case the record no longer has `restore_hold`. The caller's own `revision` in the
 record stays; the `revision` in the event is above every earlier one. A deletion date that has passed or falls in the next 7 days becomes 7
