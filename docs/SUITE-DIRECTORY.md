@@ -446,8 +446,9 @@ second `emails` entry:
   have it. A token shows the address of that moment: the webhook brings later changes.
 - **The username is the mailbox address too.** A hosted customer's member signs in with an
   email that can be private, and it is their username in KyIdentity. Apps show usernames to
-  colleagues, so `username` and `preferred_username` (ID tokens and UserInfo) and `userName`
-  (webhooks and KyPost's recovery parts) are the mailbox address instead. A member without
+  colleagues, so `username` and `preferred_username` (ID tokens and UserInfo), `userName`
+  (webhooks and KyPost's recovery parts) and the login header of a proxied app
+  ([forward-auth](FORWARD-AUTH.md)) are the mailbox address instead. A member without
   one is `member-` and the first 8 characters of their `sub`, or the whole `sub` if an older
   account's begins the same, so no two members ever have the same username. It changes when the
   mailbox address is set or moved, so find people by `sub`, never by username. The staff

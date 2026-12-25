@@ -394,7 +394,7 @@ var orgSQLAllowlist = map[string]string{
 	"raiseAlertTx":                                  "platform: the alert worker over every org; each alert carries its org_id",
 	"reconcileGroupsTx":                             "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"recordIssuedTokenTx":                           "principal: keyed by the user a session, code, token or verified credential names (PR 4 names these checks credential_principals/active_principals)",
-	"refreshSyncEventRolesTx":                       "platform: keyed by a queued event's user, in the provisioning worker",
+	"refreshSyncEventProfileTx":                     "platform: keyed by a queued event's user, in the provisioning worker",
 	"rejectCrossIdentityTx":                         "connector: keyed by the inbound connector its token names, whose org owns the rows (inbound SCIM and HR are off in multi-tenant v1)",
 	"dropRepeatTx":                                  "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",
 	"resyncCountsTx":                                "platform: the provisioning worker and its admin views (platform routes), over every org; their rows carry org_id",

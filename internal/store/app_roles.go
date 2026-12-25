@@ -565,31 +565,17 @@ func scimRoles(names []string) []scim.MultiValue {
 	return roles
 }
 
-// refreshSyncEventRolesTx runs only for unfenced events selected by ClaimDueSyncEvents.
-// Old persisted profiles must not reintroduce a global role after an upgrade or a
-// manual recovery. Preserve event identity, revision and effects (especially MFA
-// resets); a held uncertain attempt is never selected or rewritten here.
-func refreshSyncEventRolesTx(tx *sql.Tx, ev *AccountSyncEvent) error {
+// refreshSyncEventProfileTx runs only for unfenced events selected by ClaimDueSyncEvents.
+// Old persisted profiles must not reintroduce a global role, or a username that apps are no
+// longer told (appUsernameSQL), after an upgrade or a manual recovery. A profile without a
+// username stays without one, and so does everything about somebody who is gone. Preserve event
+// identity, revision and effects (especially MFA resets); a held uncertain attempt is never
+// selected or rewritten here.
+func refreshSyncEventProfileTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	switch ev.EventType {
 	case "user.created", "user.updated", "user.deleted", "user.mfa_reset":
 	default:
 		return nil
-	}
-	var appID string
-	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, ev.SystemID).Scan(&appID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	held, err := appRoleNamesTx(tx, appID, []string{ev.UserID})
-	if err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(scimRoles(held[ev.UserID]))
-	if err != nil {
-		return err
 	}
 	var profile map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(ev.PayloadJSON), &profile); err != nil {
@@ -598,10 +584,43 @@ func refreshSyncEventRolesTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	if profile == nil {
 		return errors.New("sync user profile must be a JSON object")
 	}
-	if string(profile["roles"]) == string(encoded) {
+	changed := false
+	set := func(key string, value any) error {
+		encoded, err := json.Marshal(value)
+		if err == nil && string(profile[key]) != string(encoded) {
+			profile[key], changed = encoded, true
+		}
+		return err
+	}
+	if _, named := profile["userName"]; named {
+		names, err := appUsernamesTx(tx, []string{ev.UserID})
+		if err != nil {
+			return err
+		}
+		if name := names[ev.UserID]; name != "" {
+			if err := set("userName", name); err != nil {
+				return err
+			}
+		}
+	}
+	// An unmapped system keeps its roles (scimUserPayloadTx).
+	var appID string
+	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, ev.SystemID).Scan(&appID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		held, err := appRoleNamesTx(tx, appID, []string{ev.UserID})
+		if err != nil {
+			return err
+		}
+		if err := set("roles", scimRoles(held[ev.UserID])); err != nil {
+			return err
+		}
+	}
+	if !changed {
 		return nil
 	}
-	profile["roles"] = encoded
 	payload, err := json.Marshal(profile)
 	if err != nil {
 		return err
