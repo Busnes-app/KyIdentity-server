@@ -155,13 +155,13 @@ describe('the sign-in page after a phone approval that could not finish', () => 
 
 describe('the way to a forgotten password', () => {
   const link = () => find(tree, el => el.type === 'button' && el.props.children === 'Forgot your password?');
-  const open = async (search: string, hosted: boolean, inUse = false) => {
+  const open = async (search: string, hosted: boolean, inUse = false, refusal = new ApiError(404, { error: 'not_found' })) => {
     vi.useFakeTimers();
     vi.stubGlobal('window', { location: { search, href: '/' }, PublicKeyCredential: class {} });
     hooks.reset();
     apiJson.mockReset().mockImplementation(async (path: string, parse: (value: unknown) => unknown) => {
       if (path === '/api/auth/hosted-passkey/enabled' && hosted) return parse({ success: true, inUse });
-      throw new ApiError(404, { error: 'not_found' });
+      throw refusal;
     });
     hooks.setRerender(render);
     render();
@@ -191,6 +191,11 @@ describe('the way to a forgotten password', () => {
     expect(button()).toBeUndefined();
     await open('', true, true);
     expect(button()).toBeDefined();
+    // Not knowing is no reason to hide the only way in somebody may have.
+    await open('', false, false, new ApiError(503, { error: 'unavailable' }));
+    expect(button()).toBeDefined();
+    await open('', false);
+    expect(button()).toBeUndefined();
   });
 
   it('stays the emailed link on a server without recovery contacts', async () => {

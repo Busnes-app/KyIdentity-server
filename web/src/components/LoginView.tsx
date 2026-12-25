@@ -32,7 +32,7 @@ function parseLegacyStep(value: unknown) {
 }
 import { EXPORT_DELETION, EXPORT_PAUSED } from './EraseAccount';
 import { PoWCheck, heldButton } from './PoWCheck';
-import { names, suite } from '../brand';
+import { names, profile, suite } from '../brand';
 import { ForgotPassword } from './ForgotPassword';
 
 interface LoginViewProps {
@@ -87,7 +87,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
     let active = true;
     void apiJson('/api/auth/hosted-passkey/enabled', value => isRecord(value) && value.inUse === true)
       .then(inUse => { if (active) { setHosted(true); setHostedPasskey(inUse); } })
-      .catch(() => {});
+      // A server for one organisation has no such route. Any other failure says nothing, so the
+      // button shows: an account without a password has no other way in.
+      .catch(err => {
+        if (!active || (err instanceof ApiError && err.status === 404)) return;
+        setHostedPasskey(true);
+        if (profile === 'krotri') setHosted(true);
+      });
     return () => { active = false; };
   }, []);
 
