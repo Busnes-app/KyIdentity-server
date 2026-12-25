@@ -250,6 +250,7 @@ var orgSQLAllowlist = map[string]string{
 	"mailboxUsersSQL":                               "an address is unique across orgs (D5): another org's account can have its mailbox",
 	"PlatformStore.AddMember":                       "an email is unique across orgs (D5): the lookup finds it anywhere, so another org's is email_in_use",
 	"Store.DeleteExpiredAccountTokens":              "platform: retention over every org; the holder_invite_expired event names each org",
+	"PlatformStore.CheckPurge":                      "a listed person with an account in any org stops the erasure: the lookup is a question about every org",
 	"PlatformStore.CountAdmins":                     "platform: the first-start bootstrap counts every org's administrators; only the default or staff org has any (D8)",
 	"Store.ADGroupMembers":                          "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
 	"Store.ADPasswordBehind":                        "platform: the AD connector (ad_connectors is platform) and its agent, over every org",
