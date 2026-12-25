@@ -301,7 +301,13 @@ function FactorStep({ setup, onDone }: { setup: Setup; onDone: (completed: boole
   // Registration, then a fresh user-verified assertion: only the second makes it the factor.
   const passkey = () => run(async () => {
     if (!enrolled.current) {
-      await guided.passkeyFinish(await createPasskey(await guided.passkeyBegin()));
+      const options = await guided.passkeyBegin();
+      try {
+        await guided.passkeyFinish(await createPasskey(options));
+      } catch (err) {
+        // This device already holds a passkey of this sign-up: use that one.
+        if (!(err instanceof DOMException && err.name === 'InvalidStateError')) throw err;
+      }
       enrolled.current = true;
     }
     onDone(await guided.assertFinish(await getPasskeyAssertion(await guided.assertBegin(), undefined, 'required')));

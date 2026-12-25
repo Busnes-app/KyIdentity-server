@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"io"
 	"log"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -49,7 +51,7 @@ var ErrBadURL = errors.New("the database URL cannot be parsed (check KYIDENTITY_
 // Config parses a postgres:// URL and applies the store's connection rules: a 5 s connect
 // timeout, a writable primary (target_session_attrs=read-write unless the URL sets it),
 // lock_timeout 5 s (SQLite's busy timeout) and idle_in_transaction_session_timeout 30 s
-// unless the URL sets them, and timestamps read back in UTC.
+// unless the URL sets them, and timestamps read back in UTC. sessionSettings sends the settings.
 func Config(rawURL string) (*pgx.ConnConfig, error) {
 	cfg, err := pgx.ParseConfig(rawURL)
 	if err != nil {
@@ -120,11 +122,43 @@ func newConnector(rawURL string, readOnly, unlocked bool) (driver.Connector, err
 		cfg.Tracer = tracer{poolNames[pool]}
 	}
 	writer, _ := LockKeys(cfg.RuntimeParams["search_path"])
-	base := stdlib.GetConnector(*cfg, stdlib.OptionAfterConnect(func(_ context.Context, c *pgx.Conn) error {
+	set := sessionSettings(cfg)
+	base := stdlib.GetConnector(*cfg, stdlib.OptionAfterConnect(func(ctx context.Context, c *pgx.Conn) error {
+		if err := set(ctx, c); err != nil {
+			_ = c.PgConn().Close(ctx) // stdlib leaves it open
+			return err
+		}
 		c.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
 		return nil
 	}))
 	return &connector{base: base, readOnly: readOnly, unlocked: unlocked, lockKey: writer, pool: pool}, nil
+}
+
+// sessionSettings takes the settings the store relies on out of cfg's startup parameters, which
+// PgBouncer drops without a word, and returns what sets them on a new connection instead, for no
+// longer than the connect timeout. A later connection gets them again, also when the pooler hands
+// it a session it has reset.
+func sessionSettings(cfg *pgx.ConnConfig) func(context.Context, *pgx.Conn) error {
+	var calls []string
+	var args [][]byte
+	for _, name := range []string{"search_path", "lock_timeout", "idle_in_transaction_session_timeout", "statement_timeout", "default_transaction_read_only"} {
+		v, ok := cfg.RuntimeParams[name]
+		if !ok {
+			continue
+		}
+		delete(cfg.RuntimeParams, name)
+		args = append(args, []byte(v))
+		calls = append(calls, fmt.Sprintf("set_config('%s',$%d,false)", name, len(args)))
+	}
+	query, timeout := "SELECT "+strings.Join(calls, ","), cfg.ConnectTimeout
+	return func(ctx context.Context, c *pgx.Conn) error {
+		if timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		return c.PgConn().ExecParams(ctx, query, args, nil, nil, nil).Read().Err
+	}
 }
 
 // SlowLockWait is how long a writer lock wait runs before it is logged.
