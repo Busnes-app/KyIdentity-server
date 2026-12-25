@@ -135,14 +135,27 @@ func TestHostedHolderPasskeySignupAndLogin(t *testing.T) {
 	if rec := anonPost(t, ps.srv, route+"enroll/finish", register); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("registration replay: %d %s", rec.Code, rec.Body)
 	}
-	if offered() {
-		t.Fatal("the answer was read again within the minute")
-	}
-	ps.srv.middleware.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
 	if !offered() {
-		t.Fatal("sign-in by passkey alone not offered to the account that has it")
+		t.Fatal("sign-in by passkey alone not offered to the account that has just got it")
 	}
-	ps.srv.middleware.now = time.Now
+	// Another server learns of it within seconds, and one that can't read offers the button.
+	var other passkeyOnlyCache
+	at := time.Now()
+	other.set(false, at)
+	m := &MiddlewareManager{store: ps.db, now: func() time.Time { return at }}
+	if other.inUse(m) {
+		t.Fatal("a fresh answer was read again")
+	}
+	at = at.Add(6 * time.Second)
+	if !other.inUse(m) {
+		t.Fatal("a no was kept for longer than seconds")
+	}
+	_, closed, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	closed.Close()
+	if !new(passkeyOnlyCache).inUse(&MiddlewareManager{store: closed, now: time.Now}) {
+		t.Fatal("a failed read hid the button")
+	}
 	rec = anonPost(t, ps.srv, route+"login/begin", map[string]string{"address": address})
 	var login beginLoginResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &login) != nil {

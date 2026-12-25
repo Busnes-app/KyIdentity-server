@@ -402,6 +402,41 @@ func (s *Store) StartRecoveryReset(address, digest string, p RecoveryProof, send
 	return issued, err
 }
 
+// StartMemberReset queues the ordinary reset link for somebody without a recovery contact, an
+// invited member: raw goes to userID's own verified address, which must still be email. The
+// link, its send budgets (as for a recovery contact) and its message commit together; m
+// builds the message for the address the link was issued for. ErrRecoveryBudget is a spent
+// budget; ErrNotFound, ErrAddressChanged and ErrEmailUnsettled an account that gets no link.
+func (s *Store) StartMemberReset(org OrgID, userID, email, raw string, ttl time.Duration, send RecoverySend, m func(recipient string) (RecoveryMessage, error), audit *AuditEvent) error {
+	expected, err := canonicalAccountRecipient(email)
+	if err != nil {
+		return ErrAddressChanged
+	}
+	s.prepareAuditForWrite(audit)
+	return s.recoveryWrite(func(tx *sql.Tx, now time.Time) error {
+		recipient, err := issueAccountTokenTx(tx, org.id, userID, "reset", "email", raw, ttl, func(email string) bool { return email == expected }, true)
+		if err != nil {
+			return err
+		}
+		msg, err := m(recipient)
+		if err != nil {
+			return err
+		}
+		msg.User, send.User, send.ID = userID, userID, msg.ID
+		if err := s.reserveRecoverySendTx(tx, now, send); err != nil {
+			return err
+		}
+		// The replaced link's message must not go out after this one.
+		if _, err := tx.Exec(`DELETE FROM recovery_outbox WHERE user_id=? AND NOT notice`, userID); err != nil {
+			return err
+		}
+		if err := queueRecoveryMessageTx(tx, now, msg); err != nil {
+			return err
+		}
+		return recordAuditInOrgTx(tx, org.id, audit)
+	})
+}
+
 func recoveryHolderAs(alias string) string {
 	return `EXISTS(SELECT 1 FROM users WHERE users.id=` + alias + `.id AND users.org_id=` + alias + `.org_id AND ` + recoveryHolder + `)`
 }
