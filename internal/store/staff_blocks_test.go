@@ -60,9 +60,9 @@ func TestStaffBlockAndLift(t *testing.T) {
 	}{
 		{"active", ``, "suspended", "active", "active", "", false, "org.suspended org.resumed"},
 		{"unpaid", `status='suspended',status_reason='payment'`, "suspended", "suspended", "suspended", "payment", true, "org.suspended org.suspended"},
-		{"due for deletion", due(future, ""), "deletion_scheduled", "deletion_scheduled", "deletion_scheduled", "", true, "org.suspended"},
-		{"due and unpaid", due(future, ",status_reason='payment'"), "deletion_scheduled", "deletion_scheduled", "deletion_scheduled", "", true, "org.suspended"},
-		{"a trial's end", fmt.Sprintf(due(future, ",hosted_expiry_at=%d"), future), "deletion_scheduled", "deletion_scheduled", "deletion_scheduled", "", true, "org.suspended"},
+		{"due for deletion", due(future, ""), "deletion_scheduled", "deletion_scheduled", "deletion_scheduled", "", true, "org.suspended org.suspended"},
+		{"due and unpaid", due(future, ",status_reason='payment'"), "deletion_scheduled", "deletion_scheduled", "deletion_scheduled", "", true, "org.suspended org.suspended"},
+		{"a trial's end", fmt.Sprintf(due(future, ",hosted_expiry_at=%d"), future), "deletion_scheduled", "deletion_scheduled", "deletion_scheduled", "", true, "org.suspended org.suspended"},
 	} {
 		org := f.org(c.set)
 		before := f.read(org)
@@ -87,9 +87,9 @@ func TestStaffBlockAndLift(t *testing.T) {
 		if trial := strings.Contains(c.set, "hosted_expiry_at"); trial != (count(t, f.s, `SELECT COUNT(*) FROM orgs WHERE id=? AND hosted_expiry_at=delete_after`, org) == 1) {
 			t.Fatalf("%s: the trial's end is lost", c.name)
 		}
-		// The platform acts on what it reads then: an organisation kept closed for an open
-		// payment may have been paid during the block.
-		if last := f.lastEvent(org); last.Revision > o.OrgRevision || last.Revision == o.OrgRevision && last.Status != o.Status || c.status == "suspended" && (last.Type != "org.suspended" || last.Revision != o.OrgRevision) {
+		// The platform acts on what it reads then: an organisation that stays closed for an
+		// open payment or waits for its deletion may have been paid during the block.
+		if last := f.lastEvent(org); last.Revision != o.OrgRevision || last.Status != o.Status || last.Type != c.events[strings.LastIndex(c.events, " ")+1:] {
 			t.Fatalf("%s: event %+v, record %+v", c.name, last, o)
 		}
 		if _, err := f.lift(org, c.lift); !errors.Is(err, ErrOrgState) {

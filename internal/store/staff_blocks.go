@@ -71,8 +71,9 @@ func (p *PlatformStore) LiftOrgBlock(org OrgID, l OrgBlockLift, audit *AuditEven
 			if o.DeleteAfter == nil || *o.DeleteAfter <= now.Unix() {
 				return "", "", "", ErrOrgState
 			}
-			// Billing would take an event as a new cancellation; it reads the reason.
-			return o.Status, "", "", nil
+			// Not org.deletion_scheduled, which is a new cancellation. An organisation that was
+			// paid during the block is billing's to resume, so it has to read it again.
+			return o.Status, "", "org.suspended", nil
 		case o.Status == "suspended" && l.Status == "active":
 			return "active", "", "org.resumed", nil
 		case o.Status == "suspended":
