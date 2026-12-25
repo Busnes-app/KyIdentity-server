@@ -324,7 +324,8 @@ func TestHeldErasureWaits(t *testing.T) {
 	if n, err := f.s.Platform().FinishDueErasures(); err != nil || n != 0 {
 		t.Fatal("deleted in the moment the hold ended", n, err)
 	}
-	if n := mails(time.Now()); n != 1 {
+	// The date may be a new one, so everybody hears it, the holder too.
+	if n := mails(time.Now()); n != 2 {
 		t.Fatal("notices after the hold", n)
 	}
 }
