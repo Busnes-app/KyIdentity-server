@@ -396,7 +396,7 @@ func TestARepeatOfADeletionIsSentAfterTheFirstAnswer(t *testing.T) {
 		t.Run(c.eventType, func(t *testing.T) {
 			t.Parallel()
 			s, _, u := resendFixture(t, "suite_webhook")
-			change := s.DefaultOrg().DeleteUserWithSyncEvents
+			change := s.DefaultOrg().DeleteUserAtOnceForTest
 			if c.eventType == "user.mfa_reset" {
 				change = s.DefaultOrg().ResetUserMFA
 			}
@@ -461,7 +461,7 @@ func TestRetryTakesAWaitingDeletion(t *testing.T) {
 	t.Parallel()
 	for _, underWay := range []bool{false, true} {
 		s, _, u := resendFixture(t, "suite_webhook")
-		if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+		if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		first := claimOne(t, s)
@@ -503,7 +503,7 @@ func TestRetryOfAResetTellsTheDeletionToo(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuseOne(t, s, "user.mfa_reset")
-	if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+	if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	deliverAll(t, s)
@@ -538,7 +538,7 @@ func TestResyncCountsPeopleAndKeepsToItsConnector(t *testing.T) {
 	deliverAll(t, s)
 	userStatus(t, s, users[1], "disabled")
 	for _, u := range users[2:] {
-		if err := s.DefaultOrg().DeleteUserWithSyncEvents(u.ID, nil); err != nil {
+		if err := s.DefaultOrg().DeleteUserAtOnceForTest(u.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
