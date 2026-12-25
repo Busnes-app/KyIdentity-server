@@ -838,7 +838,8 @@ func (e *Engine) tokenResponseWith(rotated *store.RefreshFamily, export *bool, u
 		"token_use": "access_token",
 	}
 	e.addOrg(access, user.Org().String())
-	exportOnly, err := false, error(nil)
+	var exportOnly bool
+	var err error
 	if export != nil {
 		exportOnly = *export
 	} else if exportOnly, err = e.exportOnly(sessionID); err != nil {

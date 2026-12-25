@@ -391,6 +391,11 @@ cleared. Snapshot-era billing idempotency answers are removed and queued platfor
 are failed; fresh `org.restore_reconciliation_required` events and per-org audit rows name
 all customer organisations, including deleted ones.
 
+Nobody in a restored customer organisation can sign in before step 4, not even to export. That
+includes an organisation whose plan was paused or whose deletion was scheduled in the capsule:
+it keeps that state, but its members' export stays closed, and the apps read it without
+`export`.
+
 1. Reconcile the restored directory against **live billing and erasure records**, including
    changes after the capsule, in the order of [What you reapply by hand](#what-you-reapply-by-hand). Reapply cancellations, erasures, limits, entitlements and
    membership removals before admitting any restored customer. A restore cannot recover
@@ -409,14 +414,14 @@ all customer organisations, including deleted ones.
 4. Staff settle each organisation on the staff organisation page, which lists what is still
    held. Take billing's own report beside it: KyIdentity shows the plan, the status in the
    backup and the last sign-in in the activity log, and knows nothing newer. Select the
-   organisation, open **Organisation seats, storage and restore hold** and choose, each with a
+   organisation, open **Organisation seats, storage, restore hold and block** and choose, each with a
    step-up and an entry in the activity log:
    - **Open**, for one that only the restore closes. Also for one that the backup has as unpaid
      or due for deletion, if billing shows it as paid now: billing may have opened it between
      the backup and the restore, and won't do so again. That takes the deletion back.
    - **Keep closed** because of an open payment, abuse or your own decision. One that was
      suspended for abuse or by your own decision before the restore can only stay closed here;
-     open it afterwards in the ordinary way. An open payment never replaces abuse.
+     lift the block afterwards on the same page. An open payment never replaces abuse.
    - **End the hold, keep the deletion**, for one that was scheduled for deletion. It is the only
      choice when the account holder confirmed the deletion.
 
