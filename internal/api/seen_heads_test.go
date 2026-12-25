@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -289,15 +290,29 @@ func TestSeenHeadsBodyLimit(t *testing.T) {
 	l2 := seenLink(2, l1.Hash(), usual)
 	c.want(c.do(dev, "PUT", seenHeadsPath, l1.Hash(), c.appendBody(account, 0, false, 0, l2, usual)), 200)
 
-	send := func(method, path string, body []byte) *httptest.ResponseRecorder {
+	bearer := "Bearer " + c.token
+	send := func(method, path, authorization string, body io.Reader) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		srv.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(method, path, bytes.NewReader(body)))
+		req := httptest.NewRequest(method, path, body)
+		req.Header.Set("Authorization", authorization)
+		srv.httpServer.Handler.ServeHTTP(w, req)
 		return w
 	}
-	c.want(send("PUT", seenHeadsPath, bytes.Repeat([]byte(" "), seenHeadsMaxBody+1)), http.StatusRequestEntityTooLarge)
+	c.want(send("PUT", seenHeadsPath, bearer, bytes.NewReader(bytes.Repeat([]byte(" "), seenHeadsMaxBody+1))), http.StatusRequestEntityTooLarge)
 	last := append(first[:len(first)-1:len(first)-1], `,"password":"x"}`...)
-	if got := c.want(send("PUT", seenHeadsPath, last), 400); !strings.Contains(got, "password_not_accepted") {
+	if got := c.want(send("PUT", seenHeadsPath, bearer, bytes.NewReader(last)), 400); !strings.Contains(got, "password_not_accepted") {
 		t.Fatalf("a password field: %s", got)
+	}
+	// Nobody else's is read at all.
+	newClient(t, db, "other", []string{"https://other.example/cb"}, []string{"openid"})
+	for name, a := range map[string]struct {
+		authorization string
+		code          int
+	}{"none": {"", 401}, "invalid": {"Bearer x", 401}, "another app's": {"Bearer " + newSeenHTTP(t, srv, db, "other").token, 403}} {
+		body := &countingReader{Reader: bytes.NewReader(last)}
+		if w := send("PUT", seenHeadsPath, a.authorization, body); w.Code != a.code || body.n != 0 {
+			t.Errorf("token %s: %d after %d bytes, want %d after none", name, w.Code, body.n, a.code)
+		}
 	}
 
 	big := bytes.Repeat([]byte(" "), maxRequestBody+1)
@@ -305,10 +320,21 @@ func TestSeenHeadsBodyLimit(t *testing.T) {
 		{"POST", seenHeadsPath}, {"DELETE", seenHeadsPath}, {"PUT", seenHeadsPath + "/"},
 		{"PUT", seenHeadsPath + "/pins/" + seenTestDevice}, {"POST", seenHeadsPath + "/record-key"}, {"PUT", "/api/user/profile"},
 	} {
-		if w := send(r[0], r[1], big); w.Code != http.StatusRequestEntityTooLarge {
+		if w := send(r[0], r[1], "", bytes.NewReader(big)); w.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("%s %s takes %d bytes: %d", r[0], r[1], len(big), w.Code)
 		}
 	}
+}
+
+type countingReader struct {
+	io.Reader
+	n int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.n += n
+	return n, err
 }
 
 // The cancellation reserve tier is signed as the append's fifth field, as KyDrive's

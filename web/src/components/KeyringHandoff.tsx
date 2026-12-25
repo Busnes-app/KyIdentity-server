@@ -207,6 +207,7 @@ export function KeyringHandoff({ user }: { user: User }) {
     nativeSubkeyRef.current?.fill(0);
     nativeSubkeyRef.current = undefined;
     deliveryGrantRef.current = undefined;
+    capabilityRef.current = undefined;
   };
 
   useEffect(() => () => { clearSecrets(); }, []);
