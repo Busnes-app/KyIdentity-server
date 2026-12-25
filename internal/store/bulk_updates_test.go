@@ -45,9 +45,28 @@ func TestAListLeavesWhatOnePersonAtATimeLeaves(t *testing.T) {
 			return offboardUsersTx(tx, users, deleted, now)
 		}
 	}
+	// A group whose members need two-step sign-in, with a role in the app.
+	strict := map[string]func(f *bulkFixture){"joins and leaves a two-step group": func(f *bulkFixture) {
+		f.administrator()
+		f.ok(f.o.CreateGroup(&Group{ID: "strict", Name: "Strict"}, nil))
+		f.ok(f.o.SetAppRoleAssignment(f.app, f.role, "groups", "strict", true, nil))
+		mustExec(t, f.s, `UPDATE enrollment_policies SET required=TRUE WHERE group_id='strict'`)
+	}}
 	for name, do := range map[string]change{
-		"active":   queue(true),
-		"inactive": queue(false),
+		"joins and leaves a two-step group": func(f *bulkFixture, tx *sql.Tx, ids []string, _ time.Time) error {
+			for _, member := range []bool{true, false} {
+				if _, _, err := applyGroupMembersTx(tx, f.org.ID, "strict", ids, member, nil, "admin-session"); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"two-step rule changed": func(_ *bulkFixture, tx *sql.Tx, ids []string, _ time.Time) error {
+			return invalidateUserEnrollmentTx(tx, ids...)
+		},
+		"app role changed": endApp(logoutAppRole),
+		"active":           queue(true),
+		"inactive":         queue(false),
 		"roles": func(f *bulkFixture, tx *sql.Tx, ids []string, now time.Time) error {
 			return resendRolesTx(tx, AppRecord{ID: f.app, SystemID: "sys-app"}, ids, now)
 		},
@@ -89,6 +108,9 @@ func TestAListLeavesWhatOnePersonAtATimeLeaves(t *testing.T) {
 			t.Parallel()
 			run := func(size int) (changed, after []string) {
 				f := newBulkFixture(t, 0)
+				if set := strict[name]; set != nil {
+					set(f)
+				}
 				before := f.dump()
 				tx, err := f.s.db.Begin()
 				f.ok(err)
@@ -237,6 +259,35 @@ func TestPostgresOnePersonChangesBesideEverybody(t *testing.T) {
 	f.ok(f.s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 AS one FROM account_sync_events WHERE event_type<>'user.mfa_reset' AND status<>'delivered' GROUP BY system_id,user_id,revision HAVING COUNT(*)>1) d`).Scan(&doubled))
 	if doubled > 0 {
 		t.Errorf("%d versions were given twice", doubled)
+	}
+}
+
+// People erased together are numbered in the order of their IDs, without a gap. A list that names
+// somebody twice counts once, and one for the queue is refused.
+func TestErasedPeopleAreNumberedInOrder(t *testing.T) {
+	t.Parallel()
+	f := newBulkFixture(t, 4)
+	mustExec(t, f.s, `INSERT INTO erased_subjects(subject,org_id,revision,erased_at) VALUES('earlier',?,41,?)`, f.org.ID, time.Now().UTC())
+	ids := f.ids()
+	tx, err := f.s.db.Begin()
+	f.ok(err)
+	defer tx.Rollback()
+	state := desiredState{systemID: "sys-app", resourceID: ids[0], kind: "user", payload: scimInactivePayload(ids[0])}
+	if err := queueDesiredStatesTx(tx, []desiredState{state, {systemID: "sys-app", resourceID: ids[1], kind: "user", payload: scimInactivePayload(ids[1])}, state}, time.Now().UTC()); err == nil {
+		t.Error("two states for one person were queued")
+	}
+	backwards := slices.Clone(ids)
+	slices.Reverse(backwards)
+	f.ok(f.s.offboardErasedTx(tx, f.org.ID, backwards, time.Now().UTC()))
+	f.ok(f.s.tombstoneTx(tx, f.org.ID, []string{"twice", ids[0], "twice"}, time.Now().UTC()))
+	got, err := scanStrings(tx.Query(`SELECT revision||' '||subject FROM erased_subjects ORDER BY revision`))
+	f.ok(err)
+	want := []string{"41 earlier"}
+	for i, id := range append(ids, "twice") {
+		want = append(want, fmt.Sprint(42+i, " ", id))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("erased %s, want %s", f.plain(strings.Join(got, ", ")), f.plain(strings.Join(want, ", ")))
 	}
 }
 
@@ -420,8 +471,19 @@ func TestDisconnectNamesTheCauseAtOnce(t *testing.T) {
 		return revision, reason
 	}
 	before, _ := state()
+	mustExec(t, f.s, `UPDATE users SET updated_at=? WHERE id=?`, time.Now().UTC().Add(-time.Hour), f.people["plain 0"])
 	_, err := f.o.DeleteSCIMConnector(source, true, nil)
 	f.ok(err)
+	var payload string
+	var changed time.Time
+	f.ok(f.s.db.QueryRow(`SELECT e.payload_json,u.updated_at FROM account_sync_events e JOIN users u ON u.id=e.user_id WHERE e.system_id='sys-app' AND e.user_id=? AND e.status='pending'`, f.people["plain 0"]).Scan(&payload, &changed))
+	var body struct {
+		Meta struct{ LastModified time.Time }
+	}
+	f.ok(json.Unmarshal([]byte(payload), &body))
+	if !body.Meta.LastModified.Equal(changed) {
+		t.Errorf("the update is from %v, the account from %v", body.Meta.LastModified, changed)
+	}
 	if revision, reason := state(); revision != before+1 || reason != UpdateAccessEnded {
 		t.Errorf("number %d and cause %q, want %d and %q", revision, reason, before+1, UpdateAccessEnded)
 	}

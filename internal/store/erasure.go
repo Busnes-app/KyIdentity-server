@@ -358,6 +358,9 @@ func namedPeople(details string, who map[string]string) []string {
 // (docs/PROVISIONING.md): they get user.deleted, and nobody is listed. The provisioning and logout rows stay, as
 // for any deleted user, so delivery and its evidence outlive the account.
 func (s *Store) offboardErasedTx(tx *sql.Tx, org string, users []string, now time.Time) error {
+	if len(users) == 0 {
+		return nil
+	}
 	if err := revokeUsersAccessTx(tx, users, logoutAccountDeleted, now); err != nil {
 		return err
 	}
@@ -419,7 +422,7 @@ func (s *Store) tombstoneTx(tx *sql.Tx, org string, subjects []string, now time.
 	}
 	_, err := tx.Exec(`INSERT INTO erased_subjects(subject,org_id,revision,erased_at)
  SELECT r.value,?,(SELECT COALESCE(MAX(revision),0) FROM erased_subjects)+ROW_NUMBER() OVER (ORDER BY r.value),?
- FROM json_each(?) r WHERE NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=r.value)`, org, now, idList(subjects))
+ FROM (SELECT DISTINCT value FROM json_each(?)) r WHERE NOT EXISTS(SELECT 1 FROM erased_subjects e WHERE e.subject=r.value)`, org, now, idList(subjects))
 	return err
 }
 
