@@ -67,7 +67,7 @@ const (
 	logoutAccountDeleted                         // also erased, and with its organisation
 	logoutOrgNotActive                           // organisation suspended or scheduled for deletion
 	logoutSessionLimits                          // past new session limits
-	logoutReplayedCode                           // a device code presented twice
+	logoutReplayedCode                           // a device code presented twice, as after a lost answer
 	logoutLinkLimit                              // past maxAppSessionLinks
 )
 
@@ -92,7 +92,7 @@ func (e logoutEvent) reason() string {
 	case logoutOrgNotActive, logoutAppAccessLost:
 		return LogoutOrgNotActive
 	case logoutSessionRevoked, logoutOtherSessions, logoutAdminRevoke, logoutBrowserRemoved, logoutAppRevoked,
-		logoutReplayedCode, logoutAccountDisabled, logoutAccountDeleted:
+		logoutAccountDisabled, logoutAccountDeleted:
 		return LogoutAccessRevoked
 	}
 	return LogoutSignInAgain

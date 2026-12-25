@@ -393,7 +393,7 @@ func TestEveryLogoutEventHasItsReason(t *testing.T) {
 		logoutMFAReset: LogoutSignInAgain, logoutTOTPReplaced: LogoutSignInAgain, logoutSessionLimits: LogoutSignInAgain, logoutLinkLimit: LogoutSignInAgain,
 		logoutOrgNotActive: LogoutOrgNotActive, logoutAppAccessLost: LogoutOrgNotActive,
 		logoutSessionRevoked: LogoutAccessRevoked, logoutOtherSessions: LogoutAccessRevoked, logoutAdminRevoke: LogoutAccessRevoked,
-		logoutBrowserRemoved: LogoutAccessRevoked, logoutAppRevoked: LogoutAccessRevoked, logoutReplayedCode: LogoutAccessRevoked,
+		logoutBrowserRemoved: LogoutAccessRevoked, logoutAppRevoked: LogoutAccessRevoked, logoutReplayedCode: LogoutSignInAgain,
 		logoutAccountDisabled: LogoutAccessRevoked, logoutAccountDeleted: LogoutAccessRevoked,
 	}
 	for e := logoutSignOut; e <= logoutLinkLimit; e++ {
