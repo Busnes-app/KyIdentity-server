@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const hooks = await vi.hoisted(async () => (await import('../hookHarness')).hookHarness());
 const { requestGrant, fetchCSRF, cancelStepUp, verifyStepUp, prompt } = vi.hoisted(() => ({ requestGrant: vi.fn(), fetchCSRF: vi.fn(), cancelStepUp: vi.fn(), verifyStepUp: vi.fn(), prompt: { real: false } }));
-vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>('react'), useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect, useCallback: (fn: unknown) => fn }));
+vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>('react'), useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect, useCallback: (fn: unknown) => hooks.useRef(fn).current }));
 vi.mock('../api', async () => ({ ...await vi.importActual<typeof import('../api')>('../api'), fetchCSRF }));
 vi.mock('../stepUp', async () => ({ ...await vi.importActual<typeof import('../stepUp')>('../stepUp'), cancelStepUp, verifyStepUp }));
 vi.mock('./StepUpPrompt', async () => {
@@ -229,12 +229,12 @@ describe('the dialog', () => {
       await press('Sign');
       expect(words(tree)).toContain("Sign for the recovery of 'Mail EU' at https://mail.example.com/api/sync/events?");
       (all(tree).find(el => el.props.id === 'admin-stepup-password')!.props.onChange as (e: unknown) => void)({ target: { value: 'secret' } });
-      await settle();
-      (all(tree).filter(el => el.type === 'form').at(-1)!.props.onSubmit as (e: unknown) => void)({ preventDefault: () => {} });
-      await settle(); await settle();
+      const confirm = () => all(tree).filter(el => el.type === 'form').at(-1)!;
+      await vi.waitFor(() => expect(all(confirm()).find(el => el.props.type === 'submit')!.props.disabled).toBe(false));
+      (confirm().props.onSubmit as (e: unknown) => void)({ preventDefault: () => {} });
+      await vi.waitFor(() => expect(button('Save as file')).toBeDefined());
       expect(verifyStepUp.mock.calls[0][0]).toMatchObject({ password: 'secret', method: 'webauthn', operation: 'POST /api/admin/systems/s1/recovery-release' });
       expect((fetched.mock.calls.at(-1)![1] as RequestInit).headers).toMatchObject({ 'X-KyIdentity-StepUp': 'the-grant' });
-      expect(button('Save as file')).toBeDefined();
     } finally { prompt.real = false; }
   });
   it('starts the resync with the number of the run, once', async () => {
