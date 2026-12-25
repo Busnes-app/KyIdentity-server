@@ -98,7 +98,6 @@ func (h *PlatformHandler) routes() http.Handler {
 	route("PATCH /platform/v1/orgs/{id}", store.ScopeOrgsWrite, h.nameWrite(h.patchOrg))
 	route("POST /platform/v1/orgs/{id}/suspend", store.ScopeOrgsWrite, h.suspendOrg)
 	route("POST /platform/v1/orgs/{id}/resume", store.ScopeOrgsWrite, h.resumeOrg)
-	route("POST /platform/v1/orgs/{id}/settle-restore", store.ScopeOrgsWrite, h.settleRestore)
 	route("POST /platform/v1/orgs/{id}/schedule-deletion", store.ScopeOrgsWrite, h.scheduleDeletion)
 	route("POST /platform/v1/orgs/{id}/expire-hosted", store.ScopeOrgsWrite, h.expireHosted)
 	route("POST /platform/v1/orgs/{id}/resume-hosted", store.ScopeOrgsWrite, h.resumeHosted)
@@ -214,12 +213,8 @@ func (h *PlatformHandler) write(w http.ResponseWriter, r *http.Request, req any,
 }
 
 // writeBound refuses an organisation that a restore holds before anything else in the
-// transaction, so that nothing in it changes until settleRestore, which alone calls writeAny.
+// transaction, so that nothing in it changes until staff settle it (AdminHandler.SettleRestore).
 func (h *PlatformHandler) writeBound(w http.ResponseWriter, r *http.Request, req any, binding string, orgScoped func() bool, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
-	return h.writeAny(w, r, req, binding, orgScoped, false, fn)
-}
-
-func (h *PlatformHandler) writeAny(w http.ResponseWriter, r *http.Request, req any, binding string, orgScoped func() bool, settles bool, fn func(tx *sql.Tx, now time.Time) (int, any, error)) bool {
 	tok := platformTokenFrom(r)
 	org := r.PathValue("id")
 	key := r.Header.Get("Idempotency-Key")
@@ -257,7 +252,7 @@ func (h *PlatformHandler) writeAny(w http.ResponseWriter, r *http.Request, req a
 			return inner(tx, now)
 		}
 	}
-	if !settles && org != "" {
+	if org != "" {
 		inner := fn
 		fn = func(tx *sql.Tx, now time.Time) (int, any, error) {
 			if err := h.store.Platform().RestoreHeld(tx, org); err != nil {
@@ -497,18 +492,10 @@ func (h *PlatformHandler) suspendOrg(w http.ResponseWriter, r *http.Request) {
 func (h *PlatformHandler) resumeOrg(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Revision          int64  `json:"revision"`
-		RestoreGeneration string `json:"restore_generation,omitempty"`
+		RestoreGeneration string `json:"restore_generation,omitempty"` // accepted from older callers, no effect
 	}
 	h.write(w, r, &req, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().ResumeOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision, req.RestoreGeneration)
-		return http.StatusOK, o, err
-	})
-}
-
-func (h *PlatformHandler) settleRestore(w http.ResponseWriter, r *http.Request) {
-	var req store.RestoreSettlement
-	h.writeAny(w, r, &req, "", nil, true, func(tx *sql.Tx, now time.Time) (int, any, error) {
-		o, err := h.store.Platform().SettleRestore(tx, now, h.caller(r), r.PathValue("id"), req)
+		o, err := h.store.Platform().ResumeOrg(tx, now, h.caller(r), r.PathValue("id"), req.Revision)
 		return http.StatusOK, o, err
 	})
 }

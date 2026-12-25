@@ -11,8 +11,7 @@ import (
 // it came from (RestoreGenerationSetting). It stands beside billing's own suspension or deletion
 // date. While it is there no changing platform call reaches the organisation (RestoreHeld), no
 // date in it is acted on, and the apps hear only that the organisation is closed.
-// SettleRestore ends it with what billing's staff decided; ResumeOrgForStaff opens one that
-// nothing else closes when billing can't be asked.
+// SettleRestore ends it with what staff decided on the staff page.
 
 // restoreHoldGrace is what a date from the backup that has passed still leaves when a hold ends.
 const restoreHoldGrace = 7 * 24 * time.Hour
@@ -90,18 +89,13 @@ func (p *PlatformStore) RestoreHeld(tx *sql.Tx, id string) error {
 	return nil
 }
 
-// RestoreSettlement is POST /platform/v1/orgs/{id}/settle-restore: what one held organisation
-// is from now on. StatusReason belongs to suspended alone. A nil plan or limit stays as it is.
+// RestoreSettlement is what staff decided about one held organisation. OrgRevision and
+// RestoreGeneration are what they saw. StatusReason belongs to suspended alone.
 type RestoreSettlement struct {
-	RestoreGeneration   string  `json:"restore_generation"`
-	Revision            int64   `json:"revision"`
-	Status              string  `json:"status"`
-	StatusReason        string  `json:"status_reason"`
-	Plan                *string `json:"plan"`
-	MaxSeats            *int64  `json:"max_seats"`
-	StorageBytes        *int64  `json:"storage_bytes"`
-	StoragePerSeatBytes *int64  `json:"storage_per_seat_bytes"`
-	StorageOverPoolAck  bool    `json:"storage_over_pool_ack"`
+	OrgRevision       int64  `json:"org_revision"`
+	RestoreGeneration string `json:"restore_generation"`
+	Status            string `json:"status"`
+	StatusReason      string `json:"status_reason"`
 }
 
 func (r RestoreSettlement) valid() bool {
@@ -114,76 +108,86 @@ func (r RestoreSettlement) valid() bool {
 	return false
 }
 
-// reasonFor is the reason o is suspended for. A payment suspension never replaces one for
-// abuse, as in SuspendOrg.
-func (r RestoreSettlement) reasonFor(o *PlatformOrg) string {
-	if r.StatusReason == "payment" && o.StatusReason == "abuse" {
-		return "abuse"
-	}
-	return r.StatusReason
-}
-
-// settled says that o already is what r asks for.
-func (r RestoreSettlement) settled(o *PlatformOrg) bool {
-	same := func(want *int64, have int64) bool { return want == nil || *want == have }
-	return o.RestoreHold == "" && r.RestoreGeneration != "" && r.RestoreGeneration == o.RestoreGeneration && r.Revision == o.Revision &&
-		r.Status == o.Status && (r.Status != "suspended" || r.reasonFor(o) == o.StatusReason) &&
-		(r.Plan == nil || *r.Plan == o.Plan) && same(r.MaxSeats, o.MaxSeats) && same(r.StorageBytes, o.StorageBytes) && same(r.StoragePerSeatBytes, o.StoragePerSeatBytes)
-}
-
-// SettleRestore ends the restore's hold on one organisation and makes it what billing's staff
-// decided, with a number above both sides', all in tx. An organisation is due for deletion only
-// if the backup had it so, and keeps at least restoreHoldGrace. The same call again changes
-// nothing and answers the same.
-func (p *PlatformStore) SettleRestore(tx *sql.Tx, now time.Time, c PlatformCaller, id string, r RestoreSettlement) (*PlatformOrg, error) {
+// SettleRestore ends the restore's hold on one organisation and makes it what staff decided.
+// It opens only what nothing but the restore closes: one that the backup already had
+// suspended or due for deletion stays closed, and billing's next ordinary call opens it. A
+// scheduled deletion stays scheduled and keeps at least restoreHoldGrace. The same decision
+// again changes nothing and answers the same. billing_revision stays billing's alone.
+func (p *PlatformStore) SettleRestore(org OrgID, r RestoreSettlement, audit *AuditEvent) (*PlatformOrg, error) {
 	if !r.valid() {
 		return nil, InputError("status must be active, suspended with status_reason payment, abuse or operator, or deletion_scheduled")
 	}
-	o, err := platformOrgTx(tx, id)
+	tx, err := p.s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	o, err := platformOrgTx(tx, org.id)
+	if err != nil {
+		return nil, err
+	}
+	reason := r.StatusReason
 	switch {
-	case r.settled(o):
+	case r.Status == "deletion_scheduled":
+		reason = o.StatusReason
+	case reason == "payment" && o.StatusReason == "abuse": // as in SuspendOrg
+		reason = "abuse"
+	}
+	switch {
+	case o.RestoreHold == "" && r.RestoreGeneration != "" && r.RestoreGeneration == o.RestoreGeneration && r.Status == o.Status && reason == o.StatusReason:
 		return o, nil
 	case o.RestoreHold == "":
 		return nil, ErrOrgState
 	case r.RestoreGeneration != o.RestoreHold:
 		return nil, ErrRestoreReconciliation
-	case r.Revision <= o.Revision:
-		return nil, &StaleRevisionError{Current: o.Revision}
-	case r.Status == "deletion_scheduled" && o.Status != r.Status:
+	case r.OrgRevision != o.OrgRevision:
+		return nil, &StaleRevisionError{Current: o.OrgRevision}
+	case r.Status == "active" && o.StatusReason != restoreOrgReason, (r.Status == "deletion_scheduled") != (o.Status == "deletion_scheduled"):
 		return nil, ErrOrgState
 	}
-	if err := endRestoreHoldTx(tx, now, id); err != nil {
+	if err := endRestoreHoldTx(tx, now, o.ID); err != nil {
 		return nil, err
 	}
-	if r.Plan != nil || r.MaxSeats != nil || r.StorageBytes != nil || r.StoragePerSeatBytes != nil {
-		_, _, err = p.PatchOrg(tx, now, c, id, OrgPatch{Revision: r.Revision, Plan: r.Plan, MaxSeats: r.MaxSeats, StorageBytes: r.StorageBytes,
-			StoragePerSeatBytes: r.StoragePerSeatBytes, StorageOverPoolAck: r.StorageOverPoolAck})
-	} else {
-		_, err = lifecycleOrgTx(tx, id, r.Revision)
+	event := map[string]string{"active": "org.resumed", "suspended": "org.suspended", "deletion_scheduled": "org.deletion_scheduled"}[r.Status]
+	var after *int64
+	var hosted bool
+	if r.Status == "deletion_scheduled" {
+		if err := tx.QueryRow(`SELECT delete_after,hosted_expiry_at IS NOT NULL FROM orgs WHERE id=?`, o.ID).Scan(&after, &hosted); err != nil {
+			return nil, err
+		}
 	}
+	c := PlatformCaller{TokenID: audit.ActorID, IP: audit.IPAddress, UserAgent: audit.UserAgent, ActorUsername: audit.ActorUsername}
+	out, err := p.setOrgStatusTx(tx, now, c, o, r.Status, reason, after, event, o.Revision)
 	if err != nil {
 		return nil, err
 	}
-	switch r.Status {
-	case "active":
-		return p.setOrgStatusTx(tx, now, c, o, "active", "", nil, "org.resumed", r.Revision)
-	case "suspended":
-		return p.setOrgStatusTx(tx, now, c, o, "suspended", r.reasonFor(o), nil, "org.suspended", r.Revision)
-	}
 	// A trial's end (ResumeHostedOrg) stays tied to the date, which may be a new one.
-	var after int64
-	var hosted bool
-	if err := tx.QueryRow(`SELECT delete_after,hosted_expiry_at IS NOT NULL FROM orgs WHERE id=?`, id).Scan(&after, &hosted); err != nil {
+	if hosted {
+		if _, err := tx.Exec(`UPDATE orgs SET hosted_expiry_at=delete_after WHERE id=?`, o.ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, tx.Commit()
+}
+
+// LastSignIn is when somebody in org last signed in, as far as the activity log goes back;
+// nil if it knows none.
+func (p *PlatformStore) LastSignIn(org OrgID) (*time.Time, error) {
+	rows, err := p.s.rdb.Query(`SELECT a.created_at FROM users u JOIN audit_events a ON a.id=(SELECT l.id FROM audit_events l
+ WHERE l.actor_id=u.id AND l.action='auth.login' AND l.outcome='success' ORDER BY l.created_at DESC,l.id DESC LIMIT 1) WHERE u.org_id=? ORDER BY a.created_at DESC LIMIT 1`, org.id)
+	if err != nil {
 		return nil, err
 	}
-	out, err := p.setOrgStatusTx(tx, now, c, o, "deletion_scheduled", o.StatusReason, &after, "org.deletion_scheduled", r.Revision)
-	if err == nil && hosted {
-		_, err = tx.Exec(`UPDATE orgs SET hosted_expiry_at=delete_after WHERE id=?`, id)
+	defer rows.Close()
+	var last *time.Time
+	if rows.Next() {
+		last = new(time.Time)
+		if err := rows.Scan(last); err != nil {
+			return nil, err
+		}
 	}
-	return out, err
+	return last, rows.Err()
 }
 
 // endRestoreHoldTx takes the hold off. A date that passed meanwhile counts from now on, not at
@@ -204,50 +208,6 @@ func endRestoreHoldTx(tx *sql.Tx, now time.Time, id string) error {
 		}
 	}
 	return nil
-}
-
-// ResumeOrgForStaff opens an organisation that only the restore's hold keeps closed, without
-// asking billing: the way out while billing is down. It names the restore and uses the
-// organisation's own revision, so billing_revision stays billing's alone.
-func (p *PlatformStore) ResumeOrgForStaff(org OrgID, expectedRevision int64, audit *AuditEvent, generation string) (*PlatformOrg, error) {
-	tx, err := p.s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	now := time.Now().UTC()
-	o, err := platformOrgTx(tx, org.id)
-	if err != nil {
-		return nil, err
-	}
-	if o.RestoreHold == "" || o.Status != "suspended" || o.StatusReason != restoreOrgReason {
-		return nil, ErrOrgState
-	}
-	if generation != o.RestoreHold {
-		return nil, ErrRestoreReconciliation
-	}
-	if expectedRevision != o.OrgRevision {
-		return nil, &StaleRevisionError{Current: o.OrgRevision}
-	}
-	if err := endRestoreHoldTx(tx, now, o.ID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(`UPDATE orgs SET status='active',status_reason='',delete_after=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, o.ID); err != nil {
-		return nil, erasureError(err)
-	}
-	if err := queuePlatformEventTx(tx, o.ID, "org.resumed", "", "", now); err != nil {
-		return nil, err
-	}
-	c := PlatformCaller{TokenID: audit.ActorID, IP: audit.IPAddress, UserAgent: audit.UserAgent, ActorUsername: audit.ActorUsername}
-	details := map[string]any{"from": o.Status, "to": "active", "reason": "", "org_revision": o.OrgRevision, "restore_generation": generation}
-	if err := orgAuditTx(tx, o.ID, c.audit("platform.resumed", o.ID, "org", now), details, now); err != nil {
-		return nil, err
-	}
-	out, err := platformOrgTx(tx, o.ID)
-	if err != nil {
-		return nil, err
-	}
-	return out, tx.Commit()
 }
 
 // maxHeldOrgs bounds the organisations RestoreHolds names.

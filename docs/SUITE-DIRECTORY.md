@@ -892,32 +892,15 @@ hold. While it lasts, every changing platform call for the organisation (`PATCH`
 member calls) answers `409 restore_reconciliation_required` and changes nothing, `revision`
 included. No date from the backup deletes or ends anything meanwhile.
 
-`POST /platform/v1/orgs/{id}/settle-restore` (`orgs:write`, `Idempotency-Key`) ends the hold
-and says how the organisation goes on, in one step:
-
-| Field | |
-|---|---|
-| `restore_generation` | The value of `restore_hold`. |
-| `revision` | Above the one KyIdentity has and the caller's own. |
-| `status` | `active`; `suspended`; or `deletion_scheduled`, only for an organisation that is scheduled already. |
-| `status_reason` | With `suspended` only, and then required: `payment`, `abuse` or `operator`. `payment` doesn't replace `abuse`. |
-| `plan`, `max_seats`, `storage_bytes`, `storage_per_seat_bytes`, `storage_over_pool_ack` | Optional, as in `PATCH`. |
-
-The answer is the organisation without `restore_hold`. A deletion date that has passed or falls
-in the next 7 days becomes 7 days from the call, and so do the end dates of accounts, app
-access and group memberships that passed meanwhile. The same call again, with the same
-`restore_generation`, `revision` and values, changes nothing and gives the same answer.
-Refusals, all without effect:
-
-| Answer | Meaning |
-|---|---|
-| `409 restore_reconciliation_required` | `restore_generation` isn't the present restore. |
-| `409 stale_revision` | `revision` isn't above the stored one, which the answer carries. |
-| `409 org_state` | The organisation isn't held, or `deletion_scheduled` for one that isn't scheduled. |
-| `409 org_erased` | Its holder confirmed the deletion: only `deletion_scheduled` fits. |
-
-After that the ordinary calls work again. `restore_generation` on `resume` is optional then; a
-value of an earlier restore is refused.
+Staff end the hold on their page, one organisation at a time ([RESTORE.md](RESTORE.md)), and
+there is no platform call for it. The caller then gets `org.resumed`, `org.suspended` (with
+`payment`, `abuse` or `operator` as the reason in the organisation's record) or
+`org.deletion_scheduled`, and the record no longer has `restore_hold`. `revision` stays the
+caller's own number. A deletion date that has passed or falls in the next 7 days becomes 7
+days from then, and so do the end dates of accounts, app access and group memberships that
+passed meanwhile. After that the ordinary calls work again. An organisation that isn't held
+never answers `restore_reconciliation_required`; `restore_generation` on `resume` is still
+accepted and has no effect.
 
 The platform org read/list also exposes `used_bytes` (the sum of last reports) and
 `storage_usage`, keyed by OAuth client ID, each with `used_bytes`, `seq`,

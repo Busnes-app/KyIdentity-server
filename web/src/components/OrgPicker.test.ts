@@ -42,9 +42,9 @@ describe('org picker', () => {
     const html = renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds, error: null }));
     expect(html).toContain('7 organisations are held after a restore');
     expect(html).toContain('First 4 of 7');
-    expect(html).toMatch(/Org a <code>a<\/code>: held by the restore only/);
-    expect(html).toMatch(/Org b <code>b<\/code>: was already suspended for payment/);
-    expect(html).toMatch(/Org c <code>c<\/code>: was already scheduled for deletion/);
+    expect(html).toMatch(/Org a <code>a<\/code>: active in the backup/);
+    expect(html).toMatch(/Org b <code>b<\/code>: suspended: open payment in the backup/);
+    expect(html).toMatch(/Org c <code>c<\/code>: scheduled for deletion in the backup/);
     expect(html).not.toContain('<button');
 
     expect(renderToStaticMarkup(createElement(RestoreHoldsNotice, { holds: { held: 0, orgs: [], unknown: 0, unknownOrgs: [] }, error: null }))).toBe('');
