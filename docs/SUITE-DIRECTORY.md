@@ -588,6 +588,10 @@ for a paused plan. An organisation in `deletion_scheduled` without `export` also
 `enabled` `false`, so an app that goes by the status closes too. Treat that as a pause:
 erase and revoke nothing for it.
 
+With `export` before a deletion the entry also has `delete_after` (Unix seconds): until then
+members can sign in to export, and then everything is deleted. Show it on the export page. A
+paused plan has no such date, and the entry then lacks the field.
+
 A pause, a block or a scheduled deletion turns no app off for a person: the directory
 updates stay `active: true`, and only the organisation's entry tells of it. An `active: false`
 update has another cause: the app was turned off, or the person's account or access ended.
