@@ -48,9 +48,11 @@ export const OffboardingView: React.FC<{ userId: string; username: string; onClo
     }
   };
 
+  const untold = off?.logoutsGivenUp ?? [];
   const summary = !off ? '' : off.active ? 'The account is active; nothing has been removed.'
     : off.verified ? 'Complete: every target verified the removal.'
     : off.acknowledged ? 'Acknowledged by every target; not yet verified by a listing.'
+    : untold.length > 0 && off.targets.every((t) => t.acknowledged) && off.logouts.every((d) => d.status === 'delivered') ? 'An app was never told of a sign-out.'
     : 'Removal still pending on at least one target.';
   const badge = !off ? '' : off.active ? 'Not offboarded' : off.verified ? 'Complete' : off.acknowledged ? 'Acknowledged' : 'Pending';
 
@@ -99,6 +101,9 @@ export const OffboardingView: React.FC<{ userId: string; username: string; onClo
             <div className="section-header">
               <div className="section-title-wrap"><h3>Sign-out notifications</h3></div>
             </div>
+            {untold.map((g) => (
+              <p key={`${g.app}-${g.at}`}>{g.app} was never told of {g.count === 1 ? 'a sign-out' : `${g.count} sign-outs`}. It was tried for 90 days, until {when(g.at)}; no session from before the sign-out lasts longer.</p>
+            ))}
             <LogoutDeliveries logouts={off.logouts} onRetryLogout={(d) => retry(`/api/admin/users/${userId}/logouts/${d.id}/retry`, 'Failed to retry sign-out notification')} />
           </>
         )}

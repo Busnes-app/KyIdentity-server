@@ -138,7 +138,8 @@ apps issue no token at all, so they receive no claims. Any role, mapping or clai
 setting change revokes the affected users' live tokens and pending codes for that app,
 bumps the app's role revision so a code issued before the change cannot be exchanged
 after it, and re-sends the users' profiles to the app's provisioning connection with
-the new roles. Every app-backed SCIM or signed-webhook connection receives only that
+the new roles. Those users sign in to the app again; its phone apps keep their data
+(`docs/RUNBOOKS.md`, Making someone's phones erase their copies). Every app-backed SCIM or signed-webhook connection receives only that
 app's explicit roles, including `roles: []` when no roles are defined or assigned.
 A KyIdentity global administrator is not automatically an application administrator.
 KyMessages, KyPulse and ky-server-base require an explicit per-app `admin` role;
@@ -170,7 +171,9 @@ Group membership changes, including deletion of a mapped group and changes arriv
 over inbound SCIM, count as role changes for every app that maps the group, and a
 provisioned account whose roles are revoked receives an explicit empty `roles` list. An
 app's first role, and its last one going, re-send every account provisioned through its
-connection, with an explicit empty role list when no assigned roles remain.
+connection, with an explicit empty role list when no assigned roles remain. That alone signs
+nobody out: only the people who held the last role sign in again. A role cannot be renamed;
+remove it and define a new one.
 
 **Per-app switches.** *Legacy global role claim* keeps the directory-wide `role`
 (`user` or `admin`) in the app's tokens; apps that existed before app roles keep it on,

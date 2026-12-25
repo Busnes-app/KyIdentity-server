@@ -605,10 +605,16 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
  OR EXISTS(SELECT 1 FROM recovery_outbox WHERE (queued_at>0 AND queued_at<=unixepoch()-300 AND expires_at>unixepoch()) OR (notice AND expires_at<=unixepoch() AND expires_at>unixepoch()-604800))`
 	textLimit, textAlertAt := s.recoveryTextLimit()
 	countryLimit, countryAlertAt := s.recoveryCountryLimit()
+	// Their times are the database's (ClaimLogoutDelivery), so this server's clock must not judge them.
+	logoutNow, err := s.logoutClock()
+	if err != nil {
+		return err
+	}
+	untried, refusedSince := logoutNow.Add(-logoutUntried), logoutNow.Add(-logoutOutageAfter)
 	// No outage and none open: nothing to write. The transaction below decides.
 	if work, err := s.pollHasWork(`SELECT EXISTS(SELECT 1 FROM alerts WHERE rule IN ('provisioning_outage','logout_outage','recovery_outage') AND status<>'resolved')
- OR EXISTS(SELECT 1 FROM logout_deliveries WHERE status='failed')
- OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
+ OR EXISTS(SELECT 1 FROM logout_deliveries WHERE `+logoutOutageSQL+`)
+ OR EXISTS(SELECT 1 FROM paired_systems s WHERE `+outageSQL+`) OR (`+recoveryOutageSQL+`)`, untried, refusedSince, SyncAttemptBudget, now, textAlertAt, countryAlertAt); err != nil || !work {
 		return err
 	}
 	tx, err := s.db.BeginTx(alertScope, nil)
@@ -645,7 +651,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = tx.Query(`SELECT DISTINCT c.id, c.client_name FROM logout_deliveries d JOIN oauth_clients c ON c.id=d.client_id WHERE d.status='failed'`)
+	rows, err = tx.Query(`SELECT id, client_name FROM oauth_clients WHERE id IN (SELECT client_id FROM logout_deliveries WHERE `+logoutOutageSQL+`)`, untried, refusedSince)
 	if err != nil {
 		return err
 	}
@@ -656,7 +662,7 @@ func (s *Store) evaluateOutages(now time.Time, settings AlertSettings) error {
 			return err
 		}
 		name = alertText(name)
-		live = append(live, outage{"logout_outage", id, "Logout delivery failing: " + name, "Back-channel logouts to " + name + " have been given up; sessions there may outlive the sign-out."})
+		live = append(live, outage{"logout_outage", id, "Logout delivery failing: " + name, "Back-channel logouts to " + name + " are refused and are still tried; sessions there may outlive the sign-out."})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

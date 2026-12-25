@@ -646,7 +646,7 @@ func endSignInsTx(tx *sql.Tx, userID string, now time.Time) error {
 	if userID == "" {
 		return nil
 	}
-	if err := dropLogoutReasonTx(tx, now, `user_id=?`, userID); err != nil {
+	if err := settleLogoutReasonTx(tx, now, logoutRightsChanged, `user_id=?`, userID); err != nil {
 		return err
 	}
 	if _, err := revokeSessionsTx(tx, now, logoutRightsChanged, keptLinksOf(userID), `user_id=?`, userID); err != nil {

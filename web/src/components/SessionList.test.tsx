@@ -16,3 +16,13 @@ it('shows a logout that waits for its app without a due time or a retry', () => 
   expect(waiting).not.toContain(' · next ');
   expect(waiting).not.toContain('Retry now');
 });
+
+it('says that an app was not told yet, however often it was tried', () => {
+  for (const status of ['queued', 'failed'] as const) {
+    const refused = render({ ...queued, status, attempts: 7, lastError: 'receiver answered 503' });
+    expect(refused).toContain('Not told yet');
+    expect(refused).toContain('7 attempts since ');
+    expect(refused).toContain('Retry now');
+  }
+  expect(render({ ...queued, status: 'delivered', attempts: 7 })).toContain('Acknowledged');
+});

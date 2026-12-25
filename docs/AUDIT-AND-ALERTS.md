@@ -61,7 +61,7 @@ opening mail follows the same one-per-four-hours bound as login failures; both n
 are in the alert settings, 5 to 10,000 accounts within 1 minute to 1 day), push fatigue (three denied or unanswered sign-in pushes for one
 account within an hour),
 failed or refused scheduled access removal, and outages (a connector whose deliveries are failing,
-given up, a removal still retrying after five attempts or blocked past recovery, a client whose back-channel logouts were given up). Every audit insert
+given up, a removal still retrying after five attempts or blocked past recovery, a client that has refused a back-channel logout for 15 minutes). Every audit insert
 queues its id through a trigger, the evaluator writes alerts and drains the queue in one
 transaction, and a worker goroutine of its own runs it every few seconds with a bounded
 pass, so a crash can repeat work but never skip a trigger, a stuck relay never delays

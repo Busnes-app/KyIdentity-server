@@ -82,13 +82,16 @@ func (e logoutEvent) everywhere() bool {
 	return false
 }
 
-// reason is what the event's logout tokens say about the cause (ky_reason), or empty when the
-// person is the cause. Losing an app starts as the organisation's doing;
+// reason is what the event's logout tokens say about the cause (ky_reason), or empty when
+// somebody ended the sign-ins themselves or the person's access is gone: apps then erase what the
+// login's phone keeps. Losing an app starts as the organisation's doing;
 // revokeUsersLostAppAccessTx takes the reason from everyone whose own access is gone.
 func (e logoutEvent) reason() string {
 	switch e {
 	case logoutOrgNotActive, logoutAppAccessLost:
 		return LogoutOrgNotActive
+	case logoutPasswordChange, logoutPasswordReset, logoutMFAReset, logoutRightsChanged, logoutAppRole, logoutSessionLimits, logoutLinkLimit:
+		return LogoutSignInAgain
 	}
 	return ""
 }
@@ -205,12 +208,16 @@ var noKeptLinks keptLinks
 func keptLinksOf(userID string) keptLinks { return keptLinks{userID} }
 
 // endEverywhereTx queues userID's markers when event means "everywhere". They need no login
-// and no kept link. A marker is no login's logout: it never carries the event's reason. Its
-// time is read here, under the write lock, not the caller's now: that may be from before a
+// and no kept link. It carries LogoutSignInAgain where that is the event's reason: KyDrive then
+// ends linked phones as expired, and they keep their data. Its time is read here, under the write lock, not the caller's now: that may be from before a
 // wait for the lock, and what the subject created meanwhile must end too.
 func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string) error {
 	if !event.everywhere() {
 		return nil
+	}
+	reason := `''`
+	if event.reason() == LogoutSignInAgain {
+		reason = signInAgainSQL("u.id", "c.id")
 	}
 	before := strconv.FormatInt(max(now.Unix(), time.Now().Unix()), 10)
 	for _, m := range markerClients {
@@ -218,8 +225,8 @@ func endEverywhereTx(tx *sql.Tx, now time.Time, event logoutEvent, userID string
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, status, attempts, next_attempt_at, created_at, updated_at)
- SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, ?, 'queued', 0, ?, ?, ?
+		if _, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, reason, status, attempts, next_attempt_at, created_at, updated_at)
+ SELECT u.org_id, lower(hex(randomblob(16))), c.id, u.id, ?, `+reason+`, 'queued', 0, ?, ?, ?
  FROM users u JOIN oauth_clients c ON c.id=? WHERE u.id=? AND c.had_logout_receiver`,
 			m.prefix+before+"."+id, now, now, now, m.client, userID); err != nil {
 			return err

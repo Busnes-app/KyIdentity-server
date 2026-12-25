@@ -88,8 +88,8 @@ func endKeptLoginsTx(tx *sql.Tx, now time.Time) (int64, error) {
  WHERE o.client_id=logout_deliveries.client_id AND o.sid=logout_deliveries.sid AND (o.reason<>'` + LogoutOrgNotActive + `' OR o.id<logout_deliveries.id))`); err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec(`UPDATE logout_deliveries SET reason='`+LogoutSignInAgain+`', status='queued', attempts=0, last_error='', claim_token='', lease_until=NULL, next_attempt_at=?, updated_at=?
- WHERE reason='`+LogoutOrgNotActive+`'`, now, now)
+	res, err := tx.Exec(`UPDATE logout_deliveries SET reason=`+signInAgainSQL("logout_deliveries.user_id", "logout_deliveries.client_id")+`, status='queued', attempts=0, last_error='', claim_token='', lease_until=NULL, next_attempt_at=?, created_at=?, updated_at=?
+ WHERE reason='`+LogoutOrgNotActive+`'`, now, now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -150,7 +150,7 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 			return err
 		}
 		res, err := tx.Exec(`INSERT INTO logout_deliveries (org_id, id, client_id, user_id, sid, reason, session_id, status, attempts, next_attempt_at, created_at, updated_at)
- SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, '`+LogoutSignInAgain+`', cs.session_id, 'queued', 0, ?, ?, ?
+ SELECT u.org_id, lower(hex(randomblob(16))), cs.client_id, cs.user_id, cs.sid, `+signInAgainSQL("cs.user_id", "cs.client_id")+`, cs.session_id, 'queued', 0, ?, ?, ?
  FROM oidc_client_sessions cs JOIN oauth_clients c ON c.id=cs.client_id JOIN users u ON u.id=cs.user_id
  WHERE c.had_logout_receiver
  AND NOT EXISTS (SELECT 1 FROM logout_deliveries d WHERE d.client_id=cs.client_id AND d.sid=cs.sid AND d.status<>'delivered')`, now, now, now)
@@ -164,7 +164,7 @@ func (s *Store) applyRestoredStateTx(tx *sql.Tx, now time.Time, audit *AuditEven
 		report.LogoutsQueued = int(paused + queued)
 		// A delivery that was in flight when the snapshot was taken is owed by a process
 		// that no longer exists: release the lease and let it go out again.
-		if _, err := tx.Exec(`UPDATE logout_deliveries SET claim_token='', lease_until=NULL, attempts=0, next_attempt_at=?, updated_at=? WHERE status='queued'`, now, now); err != nil {
+		if _, err := tx.Exec(`UPDATE logout_deliveries SET claim_token='', lease_until=NULL, attempts=0, last_error='', next_attempt_at=?, updated_at=? WHERE status='queued'`, now, now); err != nil {
 			return err
 		}
 		// Claims the capsule's server held are not this server's: every capsule is taken

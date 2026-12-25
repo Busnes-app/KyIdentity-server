@@ -503,6 +503,81 @@ func TestWorkstationSessionsEndWithAccess(t *testing.T) {
 	}
 }
 
+// A workstation follows the same rules as a server's refresh: other people's roles leave it alone,
+// the person's own role, the sign-in rule and the claim settings end it, and the next sign-in says
+// what is true then.
+func TestWorkstationRefreshAndRoles(t *testing.T) {
+	t.Parallel()
+	f, done := newWSFixture(t)
+	defer done()
+	u, cookie := f.assignedUser()
+	other, _ := f.assignedUser()
+	role, err := f.db.CreateAppRole(f.appID, "admins", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	give := func(id string, assigned bool) {
+		t.Helper()
+		if err := f.db.DefaultOrg().SetAppRoleAssignment(f.appID, role.ID, "users", id, assigned, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roles := func(tokens map[string]any) string {
+		t.Helper()
+		status, info := userinfo(t, f.srv, tokens["access_token"].(string))
+		if status != http.StatusOK {
+			t.Fatalf("userinfo: %d %v", status, info)
+		}
+		return fmt.Sprint(info["roles"])
+	}
+	refused := func(tokens map[string]any, what string) {
+		t.Helper()
+		if status, body := f.refresh(tokens["refresh_token"].(string)); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+			t.Fatalf("refresh after %s: %d %v", what, status, body)
+		}
+	}
+	give(u.ID, true)
+	tokens := f.login(cookie)
+	for _, assigned := range []bool{true, false} {
+		give(other.ID, assigned)
+		status, body := f.refresh(tokens["refresh_token"].(string))
+		if status != http.StatusOK {
+			t.Fatalf("refresh after somebody else's role changed: %d %v", status, body)
+		}
+		if tokens = body; roles(tokens) != "[admins]" {
+			t.Fatalf("roles %s", roles(tokens))
+		}
+	}
+
+	give(u.ID, false)
+	refused(tokens, "the role went")
+	if f.workstationSessions(u.ID) != 0 {
+		t.Fatal("the workstation session survived the person's own role")
+	}
+	if tokens = f.login(cookie); roles(tokens) != "[]" {
+		t.Fatalf("roles %s after the role went", roles(tokens))
+	}
+
+	if _, err := f.raw.Exec(`UPDATE app_registry SET auth_revision=auth_revision+1 WHERE id=?`, f.appID); err != nil {
+		t.Fatal(err)
+	}
+	refused(tokens, "the sign-in rule changed")
+
+	tokens = f.login(cookie)
+	a, err := f.db.GetAppRecord(f.appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetAppClaimSettings(f.appID, a.LegacyRoleClaim, !a.GroupsClaim, a.Revision, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused(tokens, "the claim settings changed")
+	_, info := userinfo(t, f.srv, f.login(cookie)["access_token"].(string))
+	if _, has := info["groups"]; has == a.GroupsClaim {
+		t.Fatalf("the next sign-in still says %v", info)
+	}
+}
+
 // SCIM deprovisioning (active=false from the upstream directory).
 func TestWorkstationSessionEndsOnSCIMDeprovision(t *testing.T) {
 	t.Parallel()
