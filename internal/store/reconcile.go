@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -401,6 +403,14 @@ func (s *Store) ReconcileDrift(systemID string, listing RemoteListing, repair bo
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	var clientID string
+	if err = tx.QueryRow(`SELECT COALESCE(client_id,'') FROM app_registry WHERE system_id=?`, systemID).Scan(&clientID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	names, err := appUsernamesTx(tx, clientID, slices.Collect(maps.Keys(desired)))
+	if err != nil {
+		return nil, err
+	}
 	wantedGroups := map[string]bool{}
 	var groups []desiredGroup
 	if listing.GroupsListed {
@@ -527,7 +537,7 @@ func (s *Store) ReconcileDrift(systemID string, listing RemoteListing, repair bo
 		case !linked:
 			// Written through a disputed mapping, a repair could reach the wrong account.
 		// The listing is bounded, so compare against equally bounded local values.
-		case wanted && (!remote.Active || remote.UserName != boundRemoteText(u.Username) || remote.DisplayName != boundRemoteText(u.DisplayName) || remote.Email != boundRemoteText(u.Email)):
+		case wanted && (!remote.Active || remote.UserName != boundRemoteText(names[u.ID]) || remote.DisplayName != boundRemoteText(u.DisplayName) || remote.Email != boundRemoteText(u.Email)):
 			appendDrift(&report.Stale, &report.StaleCount, DriftEntry{ID: u.ID, Username: u.Username, Reason: "attributes differ"})
 			if repair {
 				payload, err := scimUserPayloadTx(tx, u, true, systemID)

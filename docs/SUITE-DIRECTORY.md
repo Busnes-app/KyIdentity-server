@@ -61,6 +61,11 @@ or to resolve addresses. Same authentication, rate limit and `no-store` as the a
   accounts (role `admin`) are never listed and get an empty list as `sub`; delegated
   administrators are everyday accounts and are listed. Pending invitations are left out.
   Ordered by display name. `name` is the display name, or the username when it is empty.
+- For a user of a hosted customer organisation, `email` is the colleague's
+  [mailbox address](#mailbox-address), and so is `name` when the display name is empty. `q`
+  and `email` match the display name and that address only. The sign-in email, which can be a
+  private one, and the username find nobody, as an answer would confirm a guess. Members without
+  a mailbox address are left out.
 
 ```json
 {"people": [{"sub": "…", "name": "Alice Example", "email": "alice@example.com"}]}
@@ -404,8 +409,9 @@ routes.
 
 A member of a hosted org may have a **mailbox address**, separate from their sign-in email:
 the address KyPost provisions their mailbox from (tenancy design, "Mailbox address"). It is
-sent only in a multi-tenant install: to KyCalendar in its ID tokens (below), and to every app
-in the body of a signed suite webhook, as a second `emails` entry:
+sent only in a multi-tenant install: to KyCalendar in its ID tokens, as the username (both
+below), in `/api/suite/people`, and to every app in the body of a signed suite webhook, as a
+second `emails` entry:
 
 ```json
 {"emails": [{"value": "alice@gmail.example", "type": "work", "primary": true},
@@ -429,6 +435,17 @@ in the body of a signed suite webhook, as a second `emails` entry:
   starts with the sign-in email, which can be a private one. It is left out when there is
   none. `email` stays the sign-in email. Access tokens, UserInfo and other apps' tokens don't
   have it. A token shows the address of that moment: the webhook brings later changes.
+- **The username is the mailbox address too.** A hosted customer's member signs in with an
+  email that can be private, and it is their username in KyIdentity. Apps show usernames to
+  colleagues, so `username` and `preferred_username` (ID tokens and UserInfo) and `userName`
+  (webhooks and KyPost's recovery parts) are the mailbox address instead. A member without
+  one is `member-` and the first 8 characters of their `sub`, or the whole `sub` if an older
+  account's begins the same, so no two members ever have the same username. It changes when the
+  mailbox address is set or moved, so find people by `sub`, never by username. The staff
+  organisation and single-tenant installs keep the username. KyVault (client `kyvault`) is still told
+  the sign-in email, because an account's keys there belong to it.
+- `email` and the primary `emails` entry are for the member and for matching an invitation. Don't
+  show them to colleagues.
 - Absent means the member has none yet. A change arrives as `user.updated` with the new value.
   It is never cleared while the account exists.
 - **It stays while Mail has the member.** KyPost can't move a mailbox to another address yet:
@@ -460,8 +477,8 @@ in the body of a signed suite webhook, as a second `emails` entry:
   An administrator's confirmation changes an email that an upstream owns only if KyPost has the
   account or the email is unsettled (else `source_owned`), and the audit entry mentions it only then.
   The sign-in email of a hosted member is not their mailbox and stays free.
-- Never in single-tenant webhooks, generic SCIM or Active Directory bodies, tokens, UserInfo
-  or `/api/suite/people`.
+- The `mailbox` entry is never in single-tenant webhooks, generic SCIM or Active Directory bodies,
+  and `mailbox_address` never in other tokens or UserInfo.
 
 KyPost allocates a hosted mailbox only from this entry, never from the primary email.
 

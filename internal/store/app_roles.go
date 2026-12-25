@@ -419,6 +419,8 @@ func (s *Store) SetAppClaimSettings(appID string, legacyRole, groupsClaim bool, 
 // AppClaims is what one app's token may say about a user beyond identity: the app's
 // roles the user holds, and, when the app asks for it, the assigned groups they are in.
 type AppClaims struct {
+	// Username is what this app knows the user by (appUsernameSQL).
+	Username    string
 	Roles       []string
 	Groups      []string
 	LegacyRole  bool
@@ -483,10 +485,14 @@ func (s *Store) UserAppClaims(userID, clientID string) (AppClaims, error) {
 		return AppClaims{}, err
 	}
 	defer tx.Rollback()
+	names, err := appUsernamesTx(tx, clientID, []string{userID})
+	if err != nil {
+		return AppClaims{}, err
+	}
 	var appID string
 	err = tx.QueryRow(`SELECT id FROM app_registry WHERE client_id=?`, clientID).Scan(&appID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return AppClaims{LegacyRole: true}, tx.Commit()
+		return AppClaims{Username: names[userID], LegacyRole: true}, tx.Commit()
 	}
 	if err != nil {
 		return AppClaims{}, err
@@ -495,6 +501,7 @@ func (s *Store) UserAppClaims(userID, clientID string) (AppClaims, error) {
 	if err != nil {
 		return AppClaims{}, err
 	}
+	c.Username = names[userID]
 	return c, tx.Commit()
 }
 
@@ -512,27 +519,31 @@ func scimUserPayloadsTx(tx *sql.Tx, users []*User, active bool, systemID string)
 	if len(users) == 0 {
 		return profiles, nil
 	}
-	var appID string
-	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, systemID).Scan(&appID)
+	var appID, clientID string
+	err := tx.QueryRow(`SELECT id,COALESCE(client_id,'') FROM app_registry WHERE system_id=?`, systemID).Scan(&appID, &clientID)
 	unmapped := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !unmapped {
 		return nil, err
 	}
+	ids := make([]string, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	names, err := appUsernamesTx(tx, clientID, ids)
+	if err != nil {
+		return nil, err
+	}
 	var roles map[string][]string
 	if !unmapped {
-		ids := make([]string, len(users))
-		for i, u := range users {
-			ids[i] = u.ID
-		}
 		if roles, err = appRoleNamesTx(tx, appID, ids); err != nil {
 			return nil, err
 		}
 	}
 	for _, u := range users {
 		if unmapped {
-			profiles[u.ID], err = scimUserPayload(u, active)
+			profiles[u.ID], err = scimUserPayload(u, names[u.ID], active)
 		} else {
-			profiles[u.ID], err = scimUserPayloadWithRoles(u, active, scimRoles(roles[u.ID]))
+			profiles[u.ID], err = scimUserPayloadWithRoles(u, names[u.ID], active, scimRoles(roles[u.ID]))
 		}
 		if err != nil {
 			return nil, err
