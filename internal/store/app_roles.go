@@ -419,6 +419,8 @@ func (s *Store) SetAppClaimSettings(appID string, legacyRole, groupsClaim bool, 
 // AppClaims is what one app's token may say about a user beyond identity: the app's
 // roles the user holds, and, when the app asks for it, the assigned groups they are in.
 type AppClaims struct {
+	// Username is what apps know the user by (appUsernameSQL).
+	Username    string
 	Roles       []string
 	Groups      []string
 	LegacyRole  bool
@@ -483,10 +485,14 @@ func (s *Store) UserAppClaims(userID, clientID string) (AppClaims, error) {
 		return AppClaims{}, err
 	}
 	defer tx.Rollback()
+	names, err := appUsernamesTx(tx, []string{userID})
+	if err != nil {
+		return AppClaims{}, err
+	}
 	var appID string
 	err = tx.QueryRow(`SELECT id FROM app_registry WHERE client_id=?`, clientID).Scan(&appID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return AppClaims{LegacyRole: true}, tx.Commit()
+		return AppClaims{Username: names[userID], LegacyRole: true}, tx.Commit()
 	}
 	if err != nil {
 		return AppClaims{}, err
@@ -495,6 +501,7 @@ func (s *Store) UserAppClaims(userID, clientID string) (AppClaims, error) {
 	if err != nil {
 		return AppClaims{}, err
 	}
+	c.Username = names[userID]
 	return c, tx.Commit()
 }
 
@@ -518,21 +525,25 @@ func scimUserPayloadsTx(tx *sql.Tx, users []*User, active bool, systemID string)
 	if err != nil && !unmapped {
 		return nil, err
 	}
+	ids := make([]string, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	names, err := appUsernamesTx(tx, ids)
+	if err != nil {
+		return nil, err
+	}
 	var roles map[string][]string
 	if !unmapped {
-		ids := make([]string, len(users))
-		for i, u := range users {
-			ids[i] = u.ID
-		}
 		if roles, err = appRoleNamesTx(tx, appID, ids); err != nil {
 			return nil, err
 		}
 	}
 	for _, u := range users {
 		if unmapped {
-			profiles[u.ID], err = scimUserPayload(u, active)
+			profiles[u.ID], err = scimUserPayload(u, names[u.ID], active)
 		} else {
-			profiles[u.ID], err = scimUserPayloadWithRoles(u, active, scimRoles(roles[u.ID]))
+			profiles[u.ID], err = scimUserPayloadWithRoles(u, names[u.ID], active, scimRoles(roles[u.ID]))
 		}
 		if err != nil {
 			return nil, err
@@ -549,31 +560,17 @@ func scimRoles(names []string) []scim.MultiValue {
 	return roles
 }
 
-// refreshSyncEventRolesTx runs only for unfenced events selected by ClaimDueSyncEvents.
-// Old persisted profiles must not reintroduce a global role after an upgrade or a
-// manual recovery. Preserve event identity, revision and effects (especially MFA
-// resets); a held uncertain attempt is never selected or rewritten here.
-func refreshSyncEventRolesTx(tx *sql.Tx, ev *AccountSyncEvent) error {
+// refreshSyncEventProfileTx runs only for unfenced events selected by ClaimDueSyncEvents.
+// Old persisted profiles must not reintroduce a global role, or a username that apps are no
+// longer told (appUsernameSQL), after an upgrade or a manual recovery. A profile without a
+// username stays without one, and so does everything about somebody who is gone. Preserve event
+// identity, revision and effects (especially MFA resets); a held uncertain attempt is never
+// selected or rewritten here.
+func refreshSyncEventProfileTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	switch ev.EventType {
 	case "user.created", "user.updated", "user.deleted", "user.mfa_reset":
 	default:
 		return nil
-	}
-	var appID string
-	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, ev.SystemID).Scan(&appID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	held, err := appRoleNamesTx(tx, appID, []string{ev.UserID})
-	if err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(scimRoles(held[ev.UserID]))
-	if err != nil {
-		return err
 	}
 	var profile map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(ev.PayloadJSON), &profile); err != nil {
@@ -582,10 +579,43 @@ func refreshSyncEventRolesTx(tx *sql.Tx, ev *AccountSyncEvent) error {
 	if profile == nil {
 		return errors.New("sync user profile must be a JSON object")
 	}
-	if string(profile["roles"]) == string(encoded) {
+	changed := false
+	set := func(key string, value any) error {
+		encoded, err := json.Marshal(value)
+		if err == nil && string(profile[key]) != string(encoded) {
+			profile[key], changed = encoded, true
+		}
+		return err
+	}
+	if _, named := profile["userName"]; named {
+		names, err := appUsernamesTx(tx, []string{ev.UserID})
+		if err != nil {
+			return err
+		}
+		if name := names[ev.UserID]; name != "" {
+			if err := set("userName", name); err != nil {
+				return err
+			}
+		}
+	}
+	// An unmapped system keeps its roles (scimUserPayloadTx).
+	var appID string
+	err := tx.QueryRow(`SELECT id FROM app_registry WHERE system_id=?`, ev.SystemID).Scan(&appID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		held, err := appRoleNamesTx(tx, appID, []string{ev.UserID})
+		if err != nil {
+			return err
+		}
+		if err := set("roles", scimRoles(held[ev.UserID])); err != nil {
+			return err
+		}
+	}
+	if !changed {
 		return nil
 	}
-	profile["roles"] = encoded
 	payload, err := json.Marshal(profile)
 	if err != nil {
 		return err

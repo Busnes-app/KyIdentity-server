@@ -635,7 +635,15 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 			return nil, err
 		}
 		if old != nil && next != nil {
-			*notice = &HolderNotice{Email: old.Email, Name: old.DisplayName, Change: "made the account holder in your place", Member: next.Email}
+			// The old holder is a member like any other now, and never learns the sign-in address.
+			member := next.MailboxAddress
+			if member == "" {
+				member = next.DisplayName
+			}
+			if member == "" {
+				member = "another member"
+			}
+			*notice = &HolderNotice{Email: old.Email, Name: old.DisplayName, Change: "made the account holder in your place", Member: member}
 		}
 	}
 	if apps, err := setOrgAppsTx(tx, id, req.Apps); err != nil {
