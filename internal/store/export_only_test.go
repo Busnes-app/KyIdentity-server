@@ -440,7 +440,7 @@ func TestExportFeedReplayOnUpgrade(t *testing.T) {
 	}
 	// Its number is above the ones before it, so an older build refuses the upgraded database.
 	migrations = before
-	if old, err := New(path); err == nil || !strings.Contains(err.Error(), "version 68") {
+	if old, err := New(path); err == nil || !strings.Contains(err.Error(), "knows only up to 67") {
 		if old != nil {
 			old.Close()
 		}
