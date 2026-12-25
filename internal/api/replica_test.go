@@ -162,6 +162,7 @@ func TestLongRoutesAreExactlyTheNamedExemptions(t *testing.T) {
 		"POST /api/admin/backup/drill",
 		"POST /api/admin/backup/pair-remote",
 		"POST /api/admin/mail/test",
+		"POST /api/admin/systems/{id}/resync",
 		"POST /api/admin/users/{id}/activation-link",
 		"POST /api/admin/users/{id}/reset-link",
 	}

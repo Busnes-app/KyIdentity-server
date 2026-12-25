@@ -442,7 +442,8 @@ The running server delivers; without `--wait` the command returns once the work 
 With `--wait` it returns when the connector's outbox is empty, or earlier on a failure.
 
 The only output is one line:
-`{"schema":"kyidentity.resync-system/1","clientId":"…","systemId":"…","status":"…","pending":N,"failed":N,"blocked":"…"}`.
+`{"schema":"kyidentity.resync-system/1","clientId":"…","systemId":"…","status":"…","pending":N,"failed":N,"blocked":"…","accounts":{"active":N,"inactive":N,"deleted":N,"erased":N}}`.
+`accounts` is how many people the resync names to the app, by what it says of them.
 
 | status | exit | meaning |
 |---|---|---|

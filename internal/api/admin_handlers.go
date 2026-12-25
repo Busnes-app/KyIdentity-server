@@ -610,9 +610,12 @@ func (h *AdminHandler) ResyncSystem(w http.ResponseWriter, r *http.Request) {
 	resynced := h.audit.Prepare("admin.system_resynced", admin.ID, admin.Username, systemID, "system", h.middleware.ClientIP(r), r.UserAgent(), "success", nil)
 	resync := h.syncEngine.ResyncAllAccounts
 	if req.Nonce != nil {
-		resync = func(id string, row *store.AuditEvent) error { return h.store.ResyncForRecovery(id, nonce, row) }
+		resync = func(id string, row *store.AuditEvent) (store.ResyncCounts, error) {
+			return h.store.ResyncForRecovery(id, nonce, row)
+		}
 	}
-	if err := resync(systemID, resynced.Row); err != nil {
+	counts, err := resync(systemID, resynced.Row)
+	if err != nil {
 		if errors.Is(err, store.ErrRecoveryEvidenceUnavailable) {
 			http.Error(w, recoveryUnavailable, http.StatusConflict)
 			return
@@ -626,9 +629,13 @@ func (h *AdminHandler) ResyncSystem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resynced.Committed()
+	log.Printf("resync of system %s queued: active=%d inactive=%d deleted=%d erased=%d", systemID, counts.Active, counts.Inactive, counts.Deleted, counts.Erased)
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
+	_ = json.NewEncoder(w).Encode(struct {
+		Success bool `json:"success"`
+		store.ResyncCounts
+	}{true, counts})
 }
 
 // DeletePairedSystem removes a connected KySecurity product.

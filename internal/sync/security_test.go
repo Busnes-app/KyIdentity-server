@@ -104,7 +104,7 @@ func TestEventsAreScopedToTheirSystem(t *testing.T) {
 	}
 	hitsA, hitsB = 0, 0
 
-	if err := e.ResyncAllAccounts(idA, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(idA, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.DispatchPendingEvents(context.Background()); err != nil {
@@ -259,7 +259,7 @@ func TestConcurrentDispatchDeliversEachEventOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	grantAllUsers(t, e.store, ps.ID)
-	if err := e.ResyncAllAccounts(ps.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(ps.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 

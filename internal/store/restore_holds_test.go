@@ -100,9 +100,10 @@ func TestSettleRestore(t *testing.T) {
 	far := time.Now().Add(60 * 24 * time.Hour).Unix()
 	open, closed, unpaid, abuse, due, late := f.org(""), f.org(""), f.org(`status='suspended',status_reason='payment'`), f.org(`status='suspended',status_reason='abuse'`),
 		f.org(`status='deletion_scheduled',delete_after=1700000000,hosted_expiry_at=1700000000`), f.org(`status='deletion_scheduled'`)
+	operator := f.org(`status='suspended',status_reason='operator'`)
 	mustExec(t, f.s, `UPDATE orgs SET delete_after=? WHERE id=?`, far, late)
 	f.hold(time.Now())
-	for _, org := range []string{open, closed, unpaid, abuse, due, late} {
+	for _, org := range []string{open, closed, unpaid, abuse, operator, due, late} {
 		if o := f.read(org); o.RestoreHold != f.generation || o.Status == "active" {
 			t.Fatalf("%+v", o)
 		}
@@ -111,7 +112,7 @@ func TestSettleRestore(t *testing.T) {
 		t.Fatal("the hold replaced billing's own reason", o.StatusReason)
 	}
 	holds, err := f.s.Platform().RestoreHolds()
-	if err != nil || holds.Held != 6 || len(holds.Orgs) != 6 || holds.RestoreGeneration != f.generation {
+	if err != nil || holds.Held != 7 || len(holds.Orgs) != 7 || holds.RestoreGeneration != f.generation {
 		t.Fatal(holds, err)
 	}
 
@@ -165,6 +166,11 @@ func TestSettleRestore(t *testing.T) {
 		}
 		f.want(o, "suspended", "abuse")
 	}
+	// Nor one an operator closed: that would open its export.
+	if o, err = f.settle(operator, RestoreSettlement{Status: "suspended", StatusReason: "payment"}); err != nil {
+		t.Fatal(err)
+	}
+	f.want(o, "suspended", "operator")
 
 	// A date that has passed leaves seven days from the call; a later one stays.
 	soon := time.Now().Add(restoreHoldGrace - time.Minute).Unix()

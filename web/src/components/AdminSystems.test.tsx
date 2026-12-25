@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { resyncQuestion, SystemRowActions } from './AdminSystems';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SystemRowActions } from './AdminSystems';
+import { resyncApp, resyncQuestion, retryDelivery } from '../resend';
 import { RefusedRemovalsTable } from './RefusedRemovals';
 import { FailingDeliveriesTable } from './SyncDeliveries';
 import { UrlCell } from './UrlCell';
@@ -24,13 +25,13 @@ describe('suite sync row actions', () => {
     expect(actions(row(system))).toEqual(['Connection settings', 'Deliveries', 'Provisioning', 'Test connection', 'Resync directory', 'Disconnect']);
     expect(actions(row({ ...system, systemType: 'suite_webhook' }))).toEqual(['Deliveries', 'Provisioning', 'Resync directory', 'Disconnect']);
   });
-  it('say before a resync that a suite app deletes people again', () => {
+  it('say before a resync that a suite app deletes people, for good', () => {
     const webhook: PairedSystem = { ...system, systemType: 'suite_webhook' };
-    const deletes = 'People deleted here are deleted in the app again, with their files in KyDrive and their personal calendars.';
+    const deletes = 'People deleted here are deleted in the app too, with their files in KyDrive and their personal calendars, and that can’t be undone.';
     expect(resyncQuestion(webhook)).toBe(`Resync 'KyDrive'? The app gets every account again. ${deletes}`);
     expect(row(webhook)).toContain(`title="${deletes}"`);
     for (const systemType of ['scim', 'active_directory'] as const) {
-      expect(resyncQuestion({ ...system, systemType })).toBeNull();
+      expect(resyncQuestion({ ...system, systemType })).toBe("Resync 'KyDrive'? The app gets every account again.");
       expect(row({ ...system, systemType })).not.toContain('deleted in the app');
     }
   });
@@ -82,5 +83,29 @@ describe('failing deliveries table', () => {
     expect(html).toContain('group.updated');
     expect(html).toContain('Stopped (permanent refusal)');
     expect(html).toMatch(/<button type="button" class="secondary-btn sm">Retry<\/button>/);
+  });
+});
+
+describe('a resync and every retry', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const answering = (body: unknown) => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json(body));
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  };
+  it('ask for the password and second factor, and send nothing without them', async () => {
+    const fetch = answering({ csrfToken: 'c', success: true, active: 3, inactive: 2, deleted: 1, erased: 0 });
+    const refused = async () => { throw new Error('cancelled'); };
+    await expect(resyncApp(system, refused)).rejects.toThrow('cancelled');
+    await expect(retryDelivery(system, 'u 1', refused)).rejects.toThrow('cancelled');
+    expect(fetch).not.toHaveBeenCalled();
+
+    const requestGrant = vi.fn(async (_reason: string, _operation: string) => 'grant');
+    expect(await resyncApp(system, requestGrant)).toEqual({ active: 3, inactive: 2, deleted: 1, erased: 0 });
+    await retryDelivery(system, 'u 1', requestGrant);
+    expect(requestGrant.mock.calls.map((c) => c[1])).toEqual(['POST /api/admin/systems/s1/resync', 'POST /api/admin/systems/s1/provisioning/u%201/retry']);
+    expect(requestGrant.mock.calls[1][0]).toContain('that can’t be undone');
+    const sent = fetch.mock.calls.filter(([url]) => /resync|retry/.test(url));
+    expect(sent.map(([, init]) => new Headers(init.headers).get('X-KyIdentity-StepUp'))).toEqual(['grant', 'grant']);
   });
 });

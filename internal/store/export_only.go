@@ -30,10 +30,11 @@ func orgActiveSQL(u string) string {
 
 // orgExportSQL: org o is open for exports: suspended for payment, or waiting for its
 // deletion until that date. The reasons are listed, not excluded, so an org blocked for
-// abuse and any reason added later stay closed.
+// abuse and any reason added later stay closed. While a restore holds it (restore_holds.go) it is
+// closed too, whatever the backup says.
 func orgExportSQL(o string) string {
-	return `(` + o + `.status='suspended' AND ` + o + `.status_reason='payment'
- OR ` + o + `.status='deletion_scheduled' AND ` + o + `.status_reason IN ('','payment','` + restoreOrgReason + `') AND COALESCE(` + o + `.delete_after,0)>unixepoch())`
+	return `(` + o + `.restore_hold='' AND (` + o + `.status='suspended' AND ` + o + `.status_reason='payment'
+ OR ` + o + `.status='deletion_scheduled' AND ` + o + `.status_reason IN ('','payment') AND COALESCE(` + o + `.delete_after,0)>unixepoch()))`
 }
 
 // exportOnlySQL: user u of org o may hold an export-only session: every activated member
@@ -62,18 +63,35 @@ func exportOnlyNowSQL(s string) string {
 	return `(` + s + `.export_only AND EXISTS(SELECT 1 FROM users eu JOIN orgs eo ON eo.id=eu.org_id WHERE eu.id=` + s + `.user_id AND eo.status<>'active'))`
 }
 
+// endExportCodesTx deletes the codes of an org's export-only sessions when it is active
+// again. Their scope was cut for the export, and their session is now an ordinary one.
+func endExportCodesTx(tx *sql.Tx, org string) error {
+	_, err := tx.Exec(`DELETE FROM authorization_codes WHERE session_id IN (SELECT s.id FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.org_id=? AND s.export_only)`, org)
+	return err
+}
+
+// exportUntilSQL is when the exports of session s's org end (Unix seconds), 0 without a date:
+// a pause for payment has none.
+func exportUntilSQL(s string) string {
+	return `COALESCE((SELECT dorg.delete_after FROM users du JOIN orgs dorg ON dorg.id=du.org_id WHERE du.id=` + s + `.user_id AND dorg.status='deletion_scheduled'),0)`
+}
+
+// orgHolderSQL: session s is its org's account holder's, who can settle an open payment.
+func orgHolderSQL(s string) string {
+	return `EXISTS(SELECT 1 FROM users hu JOIN orgs ho ON ho.id=hu.org_id WHERE hu.id=` + s + `.user_id AND ho.account_holder_user_id=hu.id)`
+}
+
 // paymentPausedSQL: the org of session s is suspended, not waiting for its deletion.
 func paymentPausedSQL(s string) string {
 	return `EXISTS(SELECT 1 FROM users pu JOIN orgs po ON po.id=pu.org_id WHERE pu.id=` + s + `.user_id AND po.status='suspended')`
 }
 
-// exportUntilSQL and planEndedSQL: when the org of session xs is deleted, and whether billing
-// scheduled that. Neither for an org that isn't waiting for its deletion.
-const (
-	exportUntilSQL = `(SELECT po.delete_after FROM users pu JOIN orgs po ON po.id=pu.org_id WHERE pu.id=xs.user_id AND po.status='deletion_scheduled')`
-	planEndedSQL   = `EXISTS(SELECT 1 FROM users pu JOIN orgs po ON po.id=pu.org_id WHERE pu.id=xs.user_id AND po.status='deletion_scheduled'
- AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=po.id))`
-)
+// planEndedSQL: the org of session s waits for its deletion because billing scheduled it, not
+// because its account holder asked for Delete everything.
+func planEndedSQL(s string) string {
+	return `EXISTS(SELECT 1 FROM users eu JOIN orgs eo ON eo.id=eu.org_id WHERE eu.id=` + s + `.user_id AND eo.status='deletion_scheduled'
+ AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=eo.id))`
+}
 
 // exportOnlyAgeSQL enforces the 1-hour absolute cap on active export-only sessions.
 func exportOnlyAgeSQL(s string) string {
@@ -103,16 +121,21 @@ func orgRefusedTx(tx *sql.Tx, userID string) (bool, error) {
 	return refused, err
 }
 
-// ExportOnlySessionEnd is when an export-only session ends at the latest.
+// ExportOnlySessionEnd is when an export-only session ends at the latest: with itself, an
+// hour after it began, or with its org's deletion date.
 func (s *Store) ExportOnlySessionEnd(sessionID string) (time.Time, error) {
-	var expires, created time.Time
-	if err := s.rdb.QueryRow(`SELECT expires_at,created_at FROM sessions WHERE id=?`, sessionID).Scan(&expires, &created); err != nil {
+	var end, created time.Time
+	var until int64
+	if err := s.rdb.QueryRow(`SELECT expires_at,created_at,`+exportUntilSQL("sessions")+` FROM sessions WHERE id=?`, sessionID).Scan(&end, &created, &until); err != nil {
 		return time.Time{}, err
 	}
-	if end := created.Add(ExportOnlySessionTTL); end.Before(expires) {
-		return end, nil
+	if at := created.Add(ExportOnlySessionTTL); at.Before(end) {
+		end = at
 	}
-	return expires, nil
+	if at := time.Unix(until, 0).UTC(); until > 0 && at.Before(end) {
+		end = at
+	}
+	return end, nil
 }
 
 // SessionExportOnly reports whether the session is export-only now.
