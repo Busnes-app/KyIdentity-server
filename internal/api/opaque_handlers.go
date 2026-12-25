@@ -370,8 +370,8 @@ var passwordFields = map[string]bool{"password": true, "currentpassword": true, 
 
 // refusePasswordFields answers 400 password_not_accepted to any API request whose JSON body
 // carries a password field, before any handler can read it (spec §2.4). It leaves two alone: the
-// SMTP relay setting, a service credential and not a user's password, and the one large request
-// (requestBodyLimit), whose handler asks refusedPassword once it knows the sender.
+// SMTP relay setting, a service credential and not a user's password, and the large requests
+// (largeRequest), whose handlers ask refusedPassword once they know the sender.
 func refusePasswordFields(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Method == http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api/admin/mail" || largeRequest(r) {
