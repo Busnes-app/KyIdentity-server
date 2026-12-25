@@ -158,7 +158,7 @@ export const App: React.FC = () => {
   // After enrollment and a required password change, which an export-only session may
   // also need before it can get a code.
   if (currentUser.enrollment?.exportOnly) {
-    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly paused={currentUser.enrollment.paymentPaused === true} onLogout={handleLogout} /><LegalFooter /></main>);
+    return exportOnlyPage(currentUser, window.location.pathname, <main className="ky-content">{logoutAlert}<ExportOnly enrollment={currentUser.enrollment} onLogout={handleLogout} /><LegalFooter /></main>);
   }
 
   // Workstation sign-in (RFC 8628): approve a code a computer shows.

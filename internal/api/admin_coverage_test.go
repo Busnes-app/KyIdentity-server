@@ -279,7 +279,14 @@ func TestAdminPairedSystemLifecycleRefusals(t *testing.T) {
 		t.Fatalf("connection test audit: %+v", rows)
 	}
 
-	if rr := adminRequest(t, srv, "POST", "/api/admin/systems/hook/resync", admin, ""); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"success":true`) {
+	// Both can send deletions that an app can't undo.
+	for _, path := range []string{"/resync", "/provisioning/somebody/retry"} {
+		covRefused(t, adminRequestNoStepUp(t, srv, "POST", "/api/admin/systems/hook"+path, admin, ""), 403, "step_up_required")
+	}
+	if n := countAudit(t, db, "admin.system_resynced"); n != 0 {
+		t.Fatalf("a refused resync was audited %d times as done", n)
+	}
+	if rr := adminRequest(t, srv, "POST", "/api/admin/systems/hook/resync", admin, ""); rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"success":true,"active":0,"inactive":0,"deleted":0,"erased":0}` {
 		t.Fatalf("resync: %d %s", rr.Code, rr.Body.String())
 	}
 	if n := countAudit(t, db, "admin.system_resynced"); n != 1 {

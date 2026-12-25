@@ -679,7 +679,8 @@ func endOrgAccessTx(tx *sql.Tx, org string, now time.Time) error {
 }
 
 // SuspendOrg suspends an active or suspended org (payment or abuse) and ends every grant.
-// A payment suspension never replaces one for abuse, because it opens the export-only sign-in.
+// A payment suspension opens the export-only sign-in, so it never replaces another reason.
+// An org that waits for its deletion can still be closed for abuse: its status and date stay.
 func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id, reason string, revision int64) (*PlatformOrg, error) {
 	if reason != "payment" && reason != "abuse" {
 		return nil, InputError("reason must be payment or abuse")
@@ -688,13 +689,16 @@ func (p *PlatformStore) SuspendOrg(tx *sql.Tx, now time.Time, c PlatformCaller, 
 	if err != nil {
 		return nil, err
 	}
-	if o.Status != "active" && o.Status != "suspended" {
+	status, deleteAfter := "suspended", (*int64)(nil)
+	switch {
+	case o.Status == "deletion_scheduled" && reason == "abuse":
+		status, deleteAfter = o.Status, o.DeleteAfter
+	case o.Status != "active" && o.Status != "suspended":
 		return nil, ErrOrgState
+	case reason == "payment" && o.StatusReason != "":
+		reason = o.StatusReason
 	}
-	if o.StatusReason == "abuse" {
-		reason = "abuse"
-	}
-	return p.setOrgStatusTx(tx, now, c, o, "suspended", reason, nil, "org.suspended", revision)
+	return p.setOrgStatusTx(tx, now, c, o, status, reason, deleteAfter, "org.suspended", revision)
 }
 
 // ResumeOrg makes a suspended org, or one scheduled for deletion before delete_after,
@@ -744,6 +748,8 @@ func (p *PlatformStore) setOrgStatusTx(tx *sql.Tx, now time.Time, c PlatformCall
 		if err := endOrgAccessTx(tx, o.ID, now); err != nil {
 			return nil, err
 		}
+	} else if err := endExportCodesTx(tx, o.ID); err != nil {
+		return nil, err
 	}
 	if err := queuePlatformEventTx(tx, o.ID, event, "", "", now); err != nil {
 		return nil, err

@@ -283,7 +283,7 @@ func TestGenericSCIMFollowsAssignments(t *testing.T) {
 	if _, ok := remote.userByExternal(other.ID); ok {
 		t.Fatal("unassigned user provisioned")
 	}
-	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, e)
@@ -818,7 +818,7 @@ func TestResyncDeactivatesAccountsARestoredTargetReadmits(t *testing.T) {
 		remote.users[id] = ru
 	}
 	remote.mu.Unlock()
-	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, e)
@@ -860,7 +860,7 @@ func TestGenericSCIMRemovalBeforeCreate(t *testing.T) {
 	ru.Active = true
 	remote.users["held"] = ru
 	remote.mu.Unlock()
-	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, e)
@@ -906,7 +906,7 @@ func TestSuiteRemovalWhileCreateRetries(t *testing.T) {
 	}
 	setStatus(t, s, u, "disabled")
 	drain(t, e)
-	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, e)

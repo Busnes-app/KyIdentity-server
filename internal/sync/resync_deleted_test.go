@@ -91,7 +91,7 @@ func TestResyncTellsAHostedAppAgainOfADeletion(t *testing.T) {
 		if c.restore {
 			held[u.ID] = true
 		}
-		if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+		if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		dispatch(t, e)
@@ -125,7 +125,7 @@ func TestADResyncOnlyDisablesDeletedPeople(t *testing.T) {
 		t.Fatal("not disabled by the deletion", got)
 	}
 	enabled().Attrs["userAccountControl"] = []string{"512"}
-	if err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
+	if _, err := e.ResyncAllAccounts(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, e)

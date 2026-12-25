@@ -349,7 +349,8 @@ func TestReadOnlyListingsDoNotWaitForWriter(t *testing.T) {
 }
 
 // A writer that keeps the database's lock past the 5 s limit costs neither a claim nor an answer:
-// a refused claim took nothing, so the next one takes the event, and an answer waits.
+// a refused claim took nothing, so the next one takes the event, and the same answer can be given
+// again (internal/sync, TestAnAnswerWaitsForABusyDatabase).
 func TestDeliveryWaitsOutABusyDatabase(t *testing.T) {
 	t.Parallel()
 	s, cleanup := setupTestStore(t)
@@ -398,19 +399,16 @@ func TestDeliveryWaitsOutABusyDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Rollback()
-	done := make(chan error, 1)
-	go func() {
-		done <- s.FinishSyncDeliveryAnswer(events[0], "delivered", "", 1, nil, DeliveryAnswer{HTTPStatus: 200})
-	}()
-	select {
-	case err := <-done:
-		t.Fatalf("the answer did not wait for the other writer: %v", err)
-	case <-time.After(300 * time.Millisecond):
+	finish := func() error {
+		return s.FinishSyncDeliveryAnswer(events[0], "delivered", "", 1, nil, DeliveryAnswer{HTTPStatus: 200})
+	}
+	if err := finish(); !IsUnavailable(err) {
+		t.Fatalf("answered beside another writer: %v", err)
 	}
 	if err := lock.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if err := finish(); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM sync_delivery_attempts`); n != 0 {
