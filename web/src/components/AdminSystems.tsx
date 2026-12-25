@@ -74,6 +74,9 @@ const needsReview = (s: PairedSystem) => !['scim', 'active_directory', 'suite_we
 /** The connections a restored KyPost can ask for signed evidence: its own type, or the webhook linked to its app. */
 export const signsRecovery = (s: PairedSystem, mailSystemId: string) => s.systemType === 'kypost' || s.systemType === 'suite_webhook' && s.id === mailSystemId;
 
+/** Why the server would refuse to sign for this connection whatever is asked; '' when it wouldn't. */
+export const recoveryRefusal = (s: PairedSystem) => s.provisioningHold ? 'held after a restore' : s.status === 'disabled' ? 'connection disabled' : '';
+
 export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false }) => {
   const [recoverySystem, setRecoverySystem] = useState<PairedSystem | null>(null);
   const [mailSystemId, setMailSystemId] = useState('');
@@ -102,24 +105,22 @@ export const AdminSystems: React.FC<{ canSign?: boolean }> = ({ canSign = false 
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  // The connections, and for who may sign the one that belongs to the mail app. What loads is shown.
   const fetchSystems = async () => {
-    try {
-      setSystems(await apiJson('/api/admin/systems', parsePairedSystems));
-      setListError(null);
-    } catch (err) {
-      setListError(errorMessage(err, 'Could not load connected services'));
-    }
+    const [list, linked] = await Promise.allSettled([
+      apiJson('/api/admin/systems', parsePairedSystems),
+      canSign ? apiJson('/api/admin/app-registry?q=kypost&limit=100&offset=0', parseAppRecordPage) : null,
+    ]);
+    if (list.status === 'fulfilled') setSystems(list.value);
+    if (linked.status === 'fulfilled') setMailSystemId(linked.value?.items.find(a => a.clientId === 'kypost')?.systemId ?? '');
+    setListError([
+      list.status === 'rejected' && errorMessage(list.reason, 'Could not load connected services'),
+      linked.status === 'rejected' && `Could not load the linked applications: ${errorMessage(linked.reason)}`,
+    ].filter(Boolean).join(' ') || null);
   };
 
   useEffect(() => {
     fetchSystems();
-  }, []);
-
-  useEffect(() => {
-    if (!canSign) return;
-    apiJson('/api/admin/app-registry?q=kypost&limit=100&offset=0', parseAppRecordPage)
-      .then(page => setMailSystemId(page.items.find(a => a.clientId === 'kypost')?.systemId ?? ''))
-      .catch(err => setListError(errorMessage(err, 'Could not load the linked applications')));
   }, [canSign]);
 
   const handleTypeChange = (newType: string) => {
@@ -521,6 +522,7 @@ export const SystemRowActions: React.FC<{
 }> = ({ system: s, onConnection, onDeliveries, onProvisioning, onTest, onResync, onRecovery, onDelete }) => {
   const menuId = useId();
   const review = needsReview(s);
+  const refusal = recoveryRefusal(s);
   return (
     <div className="row-actions">
       <button type="button" className="icon-btn sm" popoverTarget={menuId} aria-label={`More actions for ${s.name}`}>
@@ -544,8 +546,8 @@ export const SystemRowActions: React.FC<{
         <button type="button" className="row-action" disabled={review} onClick={onResync} title="Re-replicate all accounts via SCIM">
           <Send size={15} aria-hidden="true" />Resync directory
         </button>
-        {onRecovery && <button type="button" className="row-action" onClick={onRecovery}>
-          <FileKey size={15} aria-hidden="true" />Sign for a recovery
+        {onRecovery && <button type="button" className="row-action" disabled={refusal !== ''} onClick={onRecovery}>
+          <FileKey size={15} aria-hidden="true" />{refusal ? `Sign for a recovery: ${refusal}` : 'Sign for a recovery'}
         </button>}
         <button type="button" className="row-action danger" onClick={onDelete}>
           <Trash2 size={15} aria-hidden="true" />Disconnect

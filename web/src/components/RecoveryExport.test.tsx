@@ -4,13 +4,18 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const hooks = await vi.hoisted(async () => (await import('../hookHarness')).hookHarness());
-const { requestGrant, fetchCSRF } = vi.hoisted(() => ({ requestGrant: vi.fn(), fetchCSRF: vi.fn() }));
-vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>('react'), useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect }));
+const { requestGrant, fetchCSRF, cancelStepUp, verifyStepUp, prompt } = vi.hoisted(() => ({ requestGrant: vi.fn(), fetchCSRF: vi.fn(), cancelStepUp: vi.fn(), verifyStepUp: vi.fn(), prompt: { real: false } }));
+vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>('react'), useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect, useCallback: (fn: unknown) => fn }));
 vi.mock('../api', async () => ({ ...await vi.importActual<typeof import('../api')>('../api'), fetchCSRF }));
-vi.mock('./StepUpPrompt', async () => ({ ...await vi.importActual<typeof import('./StepUpPrompt')>('./StepUpPrompt'), useStepUp: () => ({ requestGrant, stepUpPrompt: null }) }));
+vi.mock('../stepUp', async () => ({ ...await vi.importActual<typeof import('../stepUp')>('../stepUp'), cancelStepUp, verifyStepUp }));
+vi.mock('./StepUpPrompt', async () => {
+  const actual = await vi.importActual<typeof import('./StepUpPrompt')>('./StepUpPrompt');
+  return { ...actual, useStepUp: () => prompt.real ? actual.useStepUp() : { requestGrant, stepUpPrompt: null } };
+});
 
-import { exportRecovery, parseRecoveryRequest } from '../recoveryExport';
-import { signsRecovery, SystemRowActions } from './AdminSystems';
+import { ApiError } from '../api';
+import { exportError, exportRecovery, parseRecoveryRequest } from '../recoveryExport';
+import { AdminSystems, recoveryRefusal, signsRecovery, SystemRowActions } from './AdminSystems';
 import { RecoveryExport } from './RecoveryExport';
 import type { PairedSystem } from '../types';
 
@@ -46,6 +51,16 @@ describe("KyPost's request", () => {
     ['an ID with other characters', json(part({ subjects: ['a b'], setCount: 2 }))],
     ['too many without parts', json({ nonce, subjects: ids(257) })],
   ])('is refused with %s', (_, text) => expect(() => parseRecoveryRequest(text, 's1')).toThrow());
+  it('says what to copy instead when more than the request was pasted', () => {
+    expect(() => parseRecoveryRequest(json({ run: { nonce, requests: [part()] }, restoreHeld: true }), 's1')).toThrow('one entry of run.requests');
+    expect(() => parseRecoveryRequest(json({ challenge: { nonce, epoch: 'e', subjects: ['a'] } }), 's1')).toThrow('only its nonce and its subjects');
+    expect(() => parseRecoveryRequest(json({ epoch: 'e', nonce, subjects: ['a'] }), 's1')).toThrow('only its nonce and its subjects');
+  });
+  it('keeps the limits that would cost a confirmation', () => {
+    expect(() => parseRecoveryRequest(`{"version":2,${' '.repeat(1100)}"nonce":"${nonce}"}`, 's1')).toThrow('too long');
+    expect(() => parseRecoveryRequest(json({ nonce, subjects: ['a'] }), 's1', true)).toThrow('connection is failing');
+    expect(parseRecoveryRequest(json(part()), 's1', true).kind).toBe('evidence');
+  });
   it('is refused when it names another connection', () => expect(() => parseRecoveryRequest(json({ systemId: 's2', nonce, subjects: ['a'] }), 's1')).toThrow('another connection'));
 });
 
@@ -55,9 +70,12 @@ function answer(type: string, id: string, bytes: Uint8Array | string, status = 2
   return new Response(bytes as BodyInit, { status, headers: { 'X-KySignOn-Signature': 'v1=sig', 'X-KySignOn-Timestamp': issuedAt, 'X-KySignOn-Event-Type': type, 'X-KySignOn-Event-ID': id } });
 }
 
+const live = () => new AbortController().signal;
+
 describe('the signed export', () => {
   const fetched = vi.fn();
-  beforeEach(() => { fetched.mockReset(); fetchCSRF.mockReset().mockResolvedValue('csrf'); vi.stubGlobal('fetch', fetched); });
+  const announced = vi.fn();
+  beforeEach(() => { fetched.mockReset(); announced.mockReset(); cancelStepUp.mockReset().mockResolvedValue(undefined); fetchCSRF.mockReset().mockResolvedValue('csrf'); vi.stubGlobal('fetch', fetched); vi.stubGlobal('window', { dispatchEvent: announced }); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it('sends the pasted text and keeps the exact bytes of a large part', async () => {
@@ -66,7 +84,7 @@ describe('the signed export', () => {
     expect(bytes.length).toBeGreaterThan(4 << 20);
     const text = `{ "nonce":"${nonce}",${json(part()).slice(1).replace(`"nonce":"${nonce}",`, '')}`; // spelled differently from what we would write
     fetched.mockResolvedValue(answer('recovery.evidence.part', `${nonce}.1`, bytes));
-    const got = await exportRecovery('/x', parseRecoveryRequest(text, 's1'), 'grant');
+    const got = await exportRecovery('/x', parseRecoveryRequest(text, 's1'), 'grant', live());
     expect(fetched).toHaveBeenCalledTimes(1);
     expect(fetched.mock.calls[0][1]).toMatchObject({ method: 'POST', body: text, headers: { 'X-CSRF-Token': 'csrf', 'X-KyIdentity-StepUp': 'grant' } });
     const sent = JSON.parse(got.text) as Record<string, string>;
@@ -76,14 +94,38 @@ describe('the signed export', () => {
   });
   it('gives a release statement five minutes', async () => {
     fetched.mockResolvedValue(answer('recovery.release', `${nonce}.release`, json({ issuedAt })));
-    expect((await exportRecovery('/x', parseRecoveryRequest(json({ version: 2, nonce }), 's1'), 'grant')).validFor).toBe(300_000);
+    expect((await exportRecovery('/x', parseRecoveryRequest(json({ version: 2, nonce }), 's1'), 'grant', live())).validFor).toBe(300_000);
   });
   it('refuses an answer to another request, and says why the server refused one', async () => {
     const request = parseRecoveryRequest(json({ version: 2, nonce }), 's1');
     fetched.mockResolvedValueOnce(answer('recovery.release', `${'00'.repeat(32)}.release`, json({ issuedAt })));
-    await expect(exportRecovery('/x', request, 'grant')).rejects.toThrow('another request');
+    await expect(exportRecovery('/x', request, 'grant', live())).rejects.toThrow('another request');
     fetched.mockResolvedValueOnce(answer('', '', json({ error: 'recovery_evidence_unavailable', error_description: 'Review pairing first' }), 409));
-    await expect(exportRecovery('/x', request, 'grant')).rejects.toThrow('Review pairing first');
+    await expect(exportRecovery('/x', request, 'grant', live())).rejects.toThrow('Review pairing first');
+  });
+  it('gives the confirmation back when it is not used', async () => {
+    const request = parseRecoveryRequest(json({ version: 2, nonce }), 's1');
+    fetchCSRF.mockRejectedValueOnce(new Error('offline'));
+    await expect(exportRecovery('/x', request, 'grant-1', live())).rejects.toThrow('offline');
+    const closed = new AbortController();
+    closed.abort();
+    await expect(exportRecovery('/x', request, 'grant-2', closed.signal)).rejects.toThrow();
+    expect(cancelStepUp.mock.calls.map(c => c[0] as string)).toEqual(['grant-1', 'grant-2']);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+  it('tells the app when the session has ended', async () => {
+    fetched.mockResolvedValueOnce(answer('', '', json({ error: 'unauthorized' }), 401));
+    await expect(exportRecovery('/x', parseRecoveryRequest(json({ version: 2, nonce }), 's1'), 'grant', live())).rejects.toThrow();
+    expect((announced.mock.calls[0][0] as Event).type).toBe('kyidentity:unauthorized');
+  });
+  it('blames the proxy when the signature is missing, and says what each refusal means', async () => {
+    fetched.mockResolvedValueOnce(new Response(json({ issuedAt })));
+    await expect(exportRecovery('/x', parseRecoveryRequest(json({ version: 2, nonce }), 's1'), 'grant', live())).rejects.toThrow('proxy');
+    const said = (status: number, code = 'x') => exportError(new ApiError(status, { error: code, error_description: 'the server says' }));
+    expect(said(403, 'step_up_required')).toContain('confirmation has run out');
+    expect(said(404)).toContain('this connection is gone');
+    expect(said(500)).toContain('fault on this server');
+    expect(said(409)).toBe('the server says');
   });
 });
 
@@ -108,8 +150,8 @@ describe('the dialog', () => {
   };
   beforeEach(() => {
     hooks.reset(); hooks.setRerender(render);
-    fetched.mockReset(); fetchCSRF.mockReset().mockResolvedValue('csrf'); requestGrant.mockReset().mockResolvedValue('grant');
-    vi.stubGlobal('fetch', fetched);
+    fetched.mockReset(); cancelStepUp.mockReset().mockResolvedValue(undefined); fetchCSRF.mockReset().mockResolvedValue('csrf'); requestGrant.mockReset().mockResolvedValue('grant');
+    vi.stubGlobal('fetch', fetched); vi.stubGlobal('window', { dispatchEvent: () => true });
     render();
   });
   afterEach(() => { hooks.reset(); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -123,7 +165,7 @@ describe('the dialog', () => {
   it('shows what is signed, then confirms exactly that operation once', async () => {
     await paste(json(part()));
     const shown = words(tree);
-    for (const text of ['Mail EU', 'https://mail.example.com/api/sync/events', 'part 1 of 2', '1,000 people in this part', '1,050 people in all parts', nonce]) expect(shown).toContain(text);
+    for (const text of ['Mail EU', 'https://mail.example.com/api/sync/events', 'part 1 of 2', '1,000 people in this part', '1,050 people in all parts', nonce, 's1', "doesn't say which connection"]) expect(shown).toContain(text);
     expect(requestGrant).not.toHaveBeenCalled();
     fetched.mockResolvedValue(answer('recovery.evidence.part', `${nonce}.1`, json({ issuedAt, expiresAt: '2026-12-25T01:00:00Z' })));
     await press('Sign');
@@ -145,6 +187,62 @@ describe('the dialog', () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(button('Copy')).toBeUndefined();
     expect(words(tree)).toContain('has run out');
+    expect(hooks.state().some(value => json(value ?? null).includes('bodyBase64'))).toBe(false);
+  });
+  it('runs one attempt at a time', async () => {
+    await paste(json(part()));
+    let grant = (_: string) => {};
+    requestGrant.mockImplementation(() => new Promise<string>(resolve => { grant = resolve; }));
+    fetched.mockResolvedValue(answer('recovery.evidence.part', `${nonce}.1`, json({ issuedAt, expiresAt: '2026-12-25T01:00:00Z' })));
+    const twice = button('Sign')!.props.onClick as () => void;
+    twice();
+    twice();
+    await settle();
+    expect(requestGrant).toHaveBeenCalledTimes(1);
+    expect(button('Back')!.props.disabled).toBe(true);
+    grant('grant');
+    await settle(); await settle();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(button('Back')).toBeUndefined();
+    expect(button('Next request')!.props.disabled).toBe(false);
+  });
+  it('signs nothing once it is closed, and gives the confirmation back', async () => {
+    await paste(json({ version: 2, nonce }));
+    let grant = (_: string) => {};
+    requestGrant.mockImplementation(() => new Promise<string>(resolve => { grant = resolve; }));
+    (button('Sign')!.props.onClick as () => void)();
+    hooks.unmount();
+    grant('late');
+    await settle(); await settle();
+    expect(fetched).not.toHaveBeenCalled();
+    expect(cancelStepUp).toHaveBeenCalledWith('late');
+  });
+  it('asks with the real confirmation dialog, which names the server, and signs with its grant', async () => {
+    prompt.real = true;
+    vi.stubGlobal('document', { activeElement: null });
+    try {
+      hooks.reset(); hooks.setRerender(render); render();
+      fetched.mockImplementation(async (path: string) => path.startsWith('/api/auth/step-up/methods') ? new Response(json({ methods: ['webauthn'] }))
+        : answer('recovery.release', `${nonce}.release`, json({ issuedAt })));
+      verifyStepUp.mockReset().mockResolvedValue('the-grant');
+      await paste(json({ version: 2, nonce }));
+      await press('Sign');
+      expect(words(tree)).toContain("Sign for the recovery of 'Mail EU' at https://mail.example.com/api/sync/events?");
+      (all(tree).find(el => el.props.id === 'admin-stepup-password')!.props.onChange as (e: unknown) => void)({ target: { value: 'secret' } });
+      await settle();
+      (all(tree).filter(el => el.type === 'form').at(-1)!.props.onSubmit as (e: unknown) => void)({ preventDefault: () => {} });
+      await settle(); await settle();
+      expect(verifyStepUp.mock.calls[0][0]).toMatchObject({ password: 'secret', method: 'webauthn', operation: 'POST /api/admin/systems/s1/recovery-release' });
+      expect((fetched.mock.calls.at(-1)![1] as RequestInit).headers).toMatchObject({ 'X-KyIdentity-StepUp': 'the-grant' });
+      expect(button('Save as file')).toBeDefined();
+    } finally { prompt.real = false; }
+  });
+  it('starts the resync with the number of the run, once', async () => {
+    await paste(json(part()));
+    fetched.mockImplementation(async (path: string) => new Response(json(path === '/api/auth/csrf' ? { csrfToken: 'csrf' } : { success: true })));
+    await press('Start the resync of this run');
+    expect(fetched.mock.calls.filter(c => c[0] !== '/api/auth/csrf').map(c => [c[0], (c[1] as RequestInit).body])).toEqual([['/api/admin/systems/s1/resync', json({ nonce })]]);
+    expect(button('Start the resync of this run')).toBeUndefined();
   });
   it('stays on the request when the confirmation is cancelled', async () => {
     await paste(json({ version: 2, nonce }));
@@ -165,8 +263,56 @@ describe('the menu item', () => {
     expect(signsRecovery(system, '')).toBe(false);
     expect(signsRecovery({ ...system, systemType: 'scim' }, 's1')).toBe(false);
   });
+  it('is off, with the reason, where the server always refuses', () => {
+    expect(recoveryRefusal(system)).toBe('');
+    expect(recoveryRefusal({ ...system, status: 'disabled' })).toBe('connection disabled');
+    expect(recoveryRefusal({ ...system, provisioningHold: true })).toBe('held after a restore');
+    const html = renderToStaticMarkup(<SystemRowActions system={{ ...system, provisioningHold: true }} onConnection={none} onDeliveries={none} onProvisioning={none} onTest={none} onResync={none} onRecovery={none} onDelete={none} />);
+    expect(html).toMatch(/disabled=""[^>]*>(?:<svg[\s\S]*?<\/svg>)?Sign for a recovery: held after a restore/);
+  });
   it('is absent for whoever may not sign', () => {
     expect(row()).not.toContain('Sign for a recovery');
     expect(row(none)).toContain('Sign for a recovery');
+  });
+});
+
+describe('the page', () => {
+  const fetched = vi.fn();
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  let tree: ReactNode;
+  const render = (canSign: boolean) => () => { hooks.beginRender(); tree = (AdminSystems as (p: object) => ReactNode)({ canSign }); hooks.commitEffects(); };
+  const record = { id: 'a1', revision: 1, authentication: { mode: 'reuse', primaryMaxAge: 0, factor: 'password', factorMaxAge: 0, refreshIdle: 0, refreshLifetime: 0 }, authenticationRevision: 1, roleRevision: 1, legacyRoleClaim: false, groupsClaim: false,
+    accessMode: 'assigned_only', enabled: true, requestable: false, clientId: 'kypost', clientName: 'Mail', launcherId: '', launcherName: '', systemId: 's1', systemName: 'Mail EU' };
+  const open = async (canSign: boolean) => { const draw = render(canSign); hooks.setRerender(draw); draw(); await settle(); await settle(); };
+  const row = () => all(tree).find(el => el.type === SystemRowActions)!;
+  beforeEach(() => {
+    hooks.reset();
+    fetched.mockReset().mockImplementation(async (path: string) => new Response(path.startsWith('/api/admin/app-registry')
+      ? json({ records: [record], total: 1, limit: 100, offset: 0 }) : json({ systems: [system] })));
+    vi.stubGlobal('fetch', fetched); vi.stubGlobal('window', { dispatchEvent: () => true });
+  });
+  afterEach(() => { hooks.reset(); vi.unstubAllGlobals(); });
+
+  it('offers the signing at the connection of the mail app and opens the dialog for it', async () => {
+    await open(true);
+    (row().props.onRecovery as () => void)();
+    await settle();
+    expect(all(tree).find(el => el.type === RecoveryExport)!.props.system).toMatchObject({ id: 's1', name: 'Mail EU' });
+  });
+  it('offers and asks nothing for somebody who may not sign', async () => {
+    await open(false);
+    expect(row().props.onRecovery).toBeUndefined();
+    expect(fetched.mock.calls.map(c => c[0] as string)).toEqual(['/api/admin/systems']);
+  });
+  it('shows what did not load, beside what did, and Retry loads both', async () => {
+    fetched.mockImplementationOnce(async () => new Response(json({ systems: [system] }))).mockImplementationOnce(async () => new Response(json({ error: 'x', error_description: 'no answer' }), { status: 503 }));
+    await open(true);
+    const alert = () => all(tree).find(el => el.props.role === 'alert');
+    expect(json(alert()!.props.children)).toContain('linked applications');
+    expect(row().props.onRecovery).toBeUndefined();
+    (all(alert()!.props.children as ReactNode).find(el => el.type === 'button')!.props.onClick as () => void)();
+    await settle(); await settle();
+    expect(alert()).toBeUndefined();
+    expect(row().props.onRecovery).toBeDefined();
   });
 });
