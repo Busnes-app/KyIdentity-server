@@ -433,7 +433,8 @@ func (s *Store) RedeemForwardCode(codeHash, host, nonceHash, sessionHash string,
 	return c.Path, app, tx.Commit()
 }
 
-// ForwardSession is a live forward session with its user's identity.
+// ForwardSession is a live forward session with its user's identity. Username is the one that
+// apps know the user by (appUsernameSQL).
 type ForwardSession struct {
 	AppID, UserID, Username, Email string
 	ExpiresAt                      time.Time
@@ -449,8 +450,8 @@ func (s *Store) ForwardSessionFor(hash, host string) (*ForwardSession, error) {
 	fs := &ForwardSession{}
 	var primary, factor sql.NullInt64
 	var expires int64
-	err := s.db.QueryRow(`SELECT f.application_id,f.user_id,u.username,u.email,f.expires_at,f.primary_at,f.factor_at,f.factor_method
- FROM forward_sessions f JOIN proxy_apps p ON p.application_id=f.application_id JOIN users u ON u.id=f.user_id
+	err := s.db.QueryRow(`SELECT f.application_id,f.user_id,`+appUsernameSQL+`,u.email,f.expires_at,f.primary_at,f.factor_at,f.factor_method
+ FROM forward_sessions f JOIN proxy_apps p ON p.application_id=f.application_id JOIN users u ON u.id=f.user_id JOIN orgs o ON o.id=u.org_id
  WHERE f.hash=? AND f.host=? AND p.host=? AND f.expires_at>? AND (NOT `+orgEnrollmentEnabled+` OR f.created_at>?) AND `+forwardAuthoritySQL("f"), hash, host, host, now, now-HostedMaxForwardSession).
 		Scan(&fs.AppID, &fs.UserID, &fs.Username, &fs.Email, &expires, &primary, &factor, &fs.Evidence.FactorMethod)
 	if errors.Is(err, sql.ErrNoRows) {

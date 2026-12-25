@@ -52,6 +52,7 @@ type Server struct {
 	work         *backupWork
 	admission    *dbAdmission
 	powAdmission *dbAdmission
+	purge        purgeQueue
 	mux          *http.ServeMux
 	// answerMinimum is the least time a route that takes a name needs for its answer
 	// (holdAnswers); answers counts them, lateAnswers those that took longer.
@@ -123,6 +124,7 @@ func NewServer(
 		hosted:      config.HostedBuild,
 	}
 	srv.answerMinimum = answerMinimum
+	srv.purge = newPurgeQueue(srv.admission)
 	srv.sweptAt.Store(time.Now().UnixNano())
 
 	email, err := mail.DeploymentEmail(cfg.Email)
@@ -204,20 +206,25 @@ func NewServer(
 	return srv
 }
 
-// maxRequestBody caps any single request body but one (requestBodyLimit). Every other handler
+// maxRequestBody caps any single request body but two (requestBodyLimit). Every other handler
 // here decodes small JSON documents; nothing legitimate approaches this.
 const maxRequestBody = 256 << 10 // 256 KiB
 
-// requestBodyLimit is larger for exactly one request: a sealed KyDrive record entry.
+// requestBodyLimit is larger for exactly two requests: a sealed KyDrive record entry and the
+// list of an erasure.
 func requestBodyLimit(r *http.Request) int64 {
-	if largeRequest(r) {
-		return seenHeadsMaxBody
+	switch {
+	case !largeRequest(r):
+		return maxRequestBody
+	case r.URL.Path == purgeOrderPath:
+		return maxPurgeOrderBody
 	}
-	return maxRequestBody
+	return seenHeadsMaxBody
 }
 
+// largeRequest marks the requests whose body is read only once the sender is known.
 func largeRequest(r *http.Request) bool {
-	return r.Method == http.MethodPut && r.URL.Path == seenHeadsPath
+	return r.Method == http.MethodPut && r.URL.Path == seenHeadsPath || r.Method == http.MethodPost && r.URL.Path == purgeOrderPath
 }
 
 func limitRequestBody(next http.Handler) http.Handler {
@@ -418,7 +425,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("POST /oauth/revoke", oauthH.clientRateLimit("oauth_revoke", 30, 1.0)(http.HandlerFunc(oauthH.Revoke)))
 
 	// Suite directory: server-to-server, HTTP Basic client credentials (docs/SUITE-DIRECTORY.md).
-	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi"}
+	suiteH := &SuiteHandler{store: s.store, oauthEngine: s.oauthEngine, audit: s.audit, middleware: s.middleware, encryptionKey: s.cfg.EncryptionKey, issuerURL: s.cfg.IssuerURL, multiTenant: s.cfg.Tenancy == "multi", purgeKeys: s.cfg.PurgeKeys, purge: s.purge}
 	mux.Handle("GET /api/suite/apps", suiteH.Authenticate(suiteH.Apps))
 	mux.Handle("GET /api/suite/peer", suiteH.Authenticate(suiteH.Peer))
 	mux.Handle("GET /api/suite/people", suiteH.Authenticate(suiteH.People))
@@ -429,6 +436,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.Handle("PUT /api/suite/v1/org-domains/{id}/mail-status", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("POST /api/suite/v1/org-domains/{id}/miss", suiteH.Authenticate(suiteH.SuiteDomainReport))
 	mux.Handle("GET /api/suite/erased", suiteH.Authenticate(suiteH.Erased))
+	mux.Handle("POST "+purgeOrderPath, http.HandlerFunc(suiteH.PurgeOrder))
 	mux.Handle("POST /api/suite/storage", suiteH.Authenticate(suiteH.Storage))
 	mux.Handle("GET /api/suite/storage", suiteH.Authenticate(suiteH.StorageRead))
 
