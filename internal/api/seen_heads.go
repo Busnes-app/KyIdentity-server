@@ -51,7 +51,7 @@ const (
 type seenHeadsHandler struct {
 	s         *Server
 	publisher *hybridsig.PrivateKey
-	verify    func(raw string) (sub, client, jti, org string, valid bool)
+	verify    func(raw string) (sub, client, jti, org string, exportOnly, valid bool)
 	known     knownTokens
 }
 
@@ -67,7 +67,7 @@ func seenHeadsPublisher(encryptionKey []byte) *hybridsig.PrivateKey {
 }
 
 func (s *Server) registerSeenHeads(mux *http.ServeMux) {
-	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey), verify: s.oauthEngine.KeyringAccessToken}
+	h := &seenHeadsHandler{s: s, publisher: seenHeadsPublisher(s.cfg.EncryptionKey), verify: s.oauthEngine.ReadingAccessToken}
 	h.routes(mux)
 }
 
@@ -161,13 +161,16 @@ func (h *seenHeadsHandler) rateLimit(bucket string, burst, refill float64) func(
 
 // seenToken is what a validly signed access token says; rateLimit leaves it in the request's
 // context, so each request's token is checked once.
-type seenToken struct{ raw, sub, client, jti, org string }
+type seenToken struct {
+	raw, sub, client, jti, org string
+	exportOnly                 bool
+}
 
 type seenTokenKey struct{}
 
 // checkToken verifies a bearer token. An address has a budget of checks that did not end in a
 // KyDrive token (authenticateApp's numbers), looked at before the check and spent after a failed
-// one, so KyDrive's own calls never use it up. While it is spent only tokens that passed here
+// one, so KyDrive's own calls, export-only ones included, never use it up. While it is spent only tokens that passed here
 // before are checked; for any other, checked is false. An expired KyDrive token costs nothing:
 // browsers that wake up send those, and they must not hold up the renewed ones.
 func (h *seenHeadsHandler) checkToken(address, raw string) (token seenToken, valid, checked bool) {
@@ -176,7 +179,7 @@ func (h *seenHeadsHandler) checkToken(address, raw string) (token seenToken, val
 		return seenToken{}, false, false
 	}
 	token.raw = raw
-	token.sub, token.client, token.jti, token.org, valid = h.verify(raw)
+	token.sub, token.client, token.jti, token.org, token.exportOnly, valid = h.verify(raw)
 	if valid && token.client == seenHeadsClient {
 		h.known.add(hash)
 		return token, true, true
@@ -373,9 +376,9 @@ func singleHeader(r *http.Request, name string) (string, bool) {
 func (h *seenHeadsHandler) authenticated(next func(http.ResponseWriter, *http.Request, seenHeadsRequest)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
-		// rateLimit checked the signature and the purpose.
+		// rateLimit checked the signature and the purpose. An export-only sign-in only reads.
 		t, ok := r.Context().Value(seenTokenKey{}).(seenToken)
-		if !ok {
+		if !ok || t.exportOnly && r.Method != http.MethodGet {
 			seenHeadsUnauthorized(w)
 			return
 		}

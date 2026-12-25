@@ -355,9 +355,9 @@ func VerifyGuidedRecoveryTx(tx *sql.Tx, now time.Time, org OrgID, user string, c
 		map[string]any{"kind": p.Kind}, now)
 }
 
-// recoveryHolder is a completed guided holder who can recover sign-in.
-const recoveryHolder = `hosted_guided AND NOT pending AND status='active' AND role='user' AND NOT locally_disabled AND (ends_at IS NULL OR ends_at>unixepoch())
- AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.kind='customer' AND o.status='active' AND o.status_reason=''
+// recoveryHolder is a completed guided holder who can recover sign-in, if only to export.
+var recoveryHolder = `hosted_guided AND NOT pending AND status='active' AND role='user' AND NOT locally_disabled AND (ends_at IS NULL OR ends_at>unixepoch())
+ AND EXISTS(SELECT 1 FROM orgs o WHERE o.id=users.org_id AND o.kind='customer' AND (o.status='active' AND o.status_reason='' OR ` + orgExportSQL("o") + `)
  AND o.account_holder_user_id=users.id AND o.onboarding_completed_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM org_erasures e WHERE e.org_id=o.id))`
 
 // recoveryWrite is a write transaction under the global writer lock: the send budgets are
