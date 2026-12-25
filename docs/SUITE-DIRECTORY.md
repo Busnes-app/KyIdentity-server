@@ -3,7 +3,8 @@
 KyIdentity tells suite apps about each other, so cross-app features work without an
 operator copying URLs or secrets between servers. Four read-only service endpoints, called
 server to server by a registered app with its own OAuth client credentials. A multi-tenant
-install adds `/api/suite/orgs`, `/api/suite/erased` and `POST /api/suite/storage`, and
+install adds `/api/suite/orgs`, `/api/suite/erased`, `POST /api/suite/purge-orders` (KyPost
+only) and `POST /api/suite/storage`, and
 scopes people and groups by organisation (see Multi-tenant installs). The people route
 is contract A2 of the wave-1 suite integrations (`ky-redesign/integrations/suite-integrations-contracts.md`);
 this file is the durable copy.
@@ -205,7 +206,7 @@ User names that start with `adm_` belong to the platform's staff. A customer's n
 | User name, mailbox address, alias; sign-in and send-as address on a hosted domain | `adm` followed by `_`, `-`, `.` or a space, and what looks like them |
 | Organisation, display, sender and guest name; sign-in address on another domain; every address on the organisation's own domain | `adm_` and what looks like it; "ADM-Bau", "ADM GmbH", "Adm. Smith" and `adm.smith@` on such a domain are allowed |
 
-"admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`; a connected directory's group change gets a 409); older staff accounts keep working, and the Users page marks them. After a rename the apps get the new name in an ordinary account update; sessions, passwords and second factors stay. Nobody else can take the earlier `adm_` name of an activated account, or that of a deleted one, for 180 days (`409 user_exists`).
+"admiral" and "admin-free" are not caught by this rule. An existing name stays and appears in the report below. A staff account needs such a user name before it can become an administrator, get delegated rights or an app's administrator role (`400 staff_name_required`; a connected directory's group change gets a 409); older staff accounts keep working, and the Users page marks them. After a rename the apps get the new name in an ordinary account update; sessions, passwords and second factors stay. Nobody else can take the earlier `adm_` name of an activated account, or that of a deleted one, for 180 days (`409 user_exists`). No staff account, with or without rights, can get a name like a member's without a mailbox (`member-…`; the same answer).
 
 ### Suite writers
 
@@ -446,8 +447,9 @@ second `emails` entry:
   have it. A token shows the address of that moment: the webhook brings later changes.
 - **The username is the mailbox address too.** A hosted customer's member signs in with an
   email that can be private, and it is their username in KyIdentity. Apps show usernames to
-  colleagues, so `username` and `preferred_username` (ID tokens and UserInfo) and `userName`
-  (webhooks and KyPost's recovery parts) are the mailbox address instead. A member without
+  colleagues, so `username` and `preferred_username` (ID tokens and UserInfo), `userName`
+  (webhooks and KyPost's recovery parts) and the login header of a proxied app
+  ([forward-auth](FORWARD-AUTH.md)) are the mailbox address instead. A member without
   one is `member-` and the first 8 characters of their `sub`, or the whole `sub` if an older
   account's begins the same, so no two members ever have the same username. It changes when the
   mailbox address is set or moved, so find people by `sub`, never by username. The staff
@@ -845,6 +847,60 @@ limit and `no-store`. `404 {"error":"not_found"}` in a single-tenant install.
 
 Delete the data of each listed subject. Re-read the list from `since=0`, with
 `/api/suite/orgs`, after restoring a backup, before serving again.
+
+### `POST /api/suite/purge-orders`
+
+Signs the erasure of stored mail for one KyPost database. KyPost's servers cannot erase mail
+with their own rights: its database accepts only an order that this route signed, and checks
+it against its own list. Same authentication, rate limit and `no-store`; client ID `kypost`
+only, multi-tenant only, `404 {"error":"not_found"}` otherwise. The body is at most 8 MiB.
+
+```json
+{"org_id": "…", "issuer": "", "subject": "", "database": "<32 hex digits>", "list": "<base64>"}
+```
+
+`issuer` and `subject` name an erased member (`subject` is their KyIdentity ID, `issuer` this
+install's issuer URL); both empty means the whole organisation. `list` is everything the
+erasure covers, one line per entry: kind (`mailbox`, `subject` or `user`), tab, issuer (only
+for a `subject`), tab, ID, line feed. The lines ascend in byte order and none comes twice.
+
+KyIdentity signs only what it recorded as erased itself: the organisation is `deleted` (so
+its export window is over), or the member used Delete everything. Every listed subject must be
+one of that organisation's erased or deleted accounts. The answer:
+
+```json
+{"order": "<base64>", "key_id": 1, "ed25519": "<base64, 64 bytes>", "slhdsa": "<base64, 16224 bytes>"}
+```
+
+`order` is the line `kypost-purge-order/2`, a line feed and a JSON object with exactly the keys
+`kind` (`org` or `member`), `org_id`, `issuer`, `subject`, `database`, `cell` (the
+organisation's `home_region`), `list_sha256`, `list_count`, `nonce` and `issued_at` (unix
+seconds). Ed25519 signs these bytes, and so does SLH-DSA-SHA2-192s (FIPS 205, pure, empty
+context); both signatures are required. The receiver accepts an order for five minutes and
+each nonce once. `internal/purgeorder/testdata/order.json` is a signed example that both
+products test against. Signing takes about a second, one order at a time in each replica.
+Each replica takes three of KyPost's requests at once, from the moment it reads their body; two
+of them wait for the third for up to ten seconds. Any other gets `503` with `Retry-After` at
+once, and `503` never means a refusal. Requests that aren't KyPost's never take one of the
+three places.
+
+A refusal is `409 {"error":"<reason>"}`, and nothing is signed:
+
+| Reason | Meaning |
+|---|---|
+| `not_erased` | KyIdentity has not recorded this organisation or member as erased |
+| `current_account` | the list has somebody who has an account now |
+| `unknown_member` | the list has somebody this organisation never had |
+| `other_members` | a member's list has another person, or not the member |
+| `other_issuer` | an issuer that is not this install |
+| `unknown_org` | no organisation this app is told about |
+| `no_signing_key` | no key for the organisation's cell ([Keys](RUNNING.md#erasure-signing-keys-hosted)) |
+
+A malformed request is `400 invalid_request`. Erased people KyPost does not list are no
+refusal: it never had them. Every order and every refusal is audited as `suite.purge_order`
+with opaque IDs, the hash of the list and of the order, and counts; an order whose audit row
+cannot be stored is not sent. Each refusal also raises the `purge_refused` alert
+([one per organisation](AUDIT-AND-ALERTS.md)).
 
 ### `user.erased`
 

@@ -636,6 +636,9 @@ func (p *PlatformStore) patchOrg(tx *sql.Tx, now time.Time, c PlatformCaller, id
 			if member == "" {
 				member = next.DisplayName
 			}
+			if member == "" {
+				member = "another member"
+			}
 			*notice = &HolderNotice{Email: old.Email, Name: old.DisplayName, Change: "made the account holder in your place", Member: member}
 		}
 	}
