@@ -112,17 +112,22 @@ func (o *OrgStore) RevokeOtherSessions(userID, keepSessionID string, audit *Audi
 		if err := requireOrgUserTx(tx, o.org, userID); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		if _, err := revokeSessionsPipelineTx(tx, o.s.postgres, now, logoutOtherSessions, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keepSessionID); err != nil {
-			return err
-		}
-		if err := dropOtherLogoutReasonsTx(tx, userID, keepSessionID); err != nil {
-			return err
-		}
-		// Forward sessions outlive their login row; end those whose login is already gone.
-		_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, userID, keepSessionID)
-		return err
+		return endOtherSessionsTx(tx, o.s.postgres, time.Now().UTC(), logoutOtherSessions, userID, keepSessionID)
 	})
+}
+
+// endOtherSessionsTx ends every sign-in of userID except keep, also those whose browser session
+// is already gone, and gives their earlier logouts event's reason.
+func endOtherSessionsTx(tx *sql.Tx, pipeline bool, now time.Time, event logoutEvent, userID, keep string) error {
+	if _, err := revokeSessionsPipelineTx(tx, pipeline, now, event, keptLinksOf(userID), `user_id=? AND id<>?`, userID, keep); err != nil {
+		return err
+	}
+	if err := settleLogoutReasonTx(tx, now, event, `user_id=? AND session_id<>?`, userID, keep); err != nil {
+		return err
+	}
+	// Forward sessions outlive their login row; end those whose login is already gone.
+	_, err := tx.Exec(`DELETE FROM forward_sessions WHERE user_id=? AND session_id<>?`, userID, keep)
+	return err
 }
 
 // dropOtherLogoutReasonsTx takes the reason from the logouts of a user's logins other than
@@ -150,7 +155,7 @@ func endUserClientTx(tx *sql.Tx, userID, clientID string, event logoutEvent, now
 	if err := enqueueLogoutTx(tx, now, event, `cs.user_id=? AND cs.client_id=?`, userID, clientID); err != nil {
 		return err
 	}
-	if err := dropLogoutReasonTx(tx, now, `user_id=? AND client_id=?`, userID, clientID); err != nil {
+	if err := settleLogoutReasonTx(tx, now, event, `user_id=? AND client_id=?`, userID, clientID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM oidc_client_sessions WHERE user_id=? AND client_id=?`, userID, clientID); err != nil {
@@ -194,8 +199,8 @@ func revokeSessionsPipelineTx(tx *sql.Tx, pipeline bool, now time.Time, event lo
 		}
 	}
 	statements := sessionGrantStatements(theirs, now, args)
-	if event.reason() == "" { // earlier logouts of these logins lose theirs
-		statements = append(statements, sqlStatement{dropLogoutReasonSQL(theirs), append([]any{now, now}, args...)})
+	if event.reason() != LogoutOrgNotActive { // an app may have kept these logins for the organisation's sake
+		statements = append(statements, sqlStatement{settleLogoutReasonSQL(event, theirs), append([]any{now, now, now}, args...)})
 	}
 	if err := execStatements(tx, pipeline, statements); err != nil {
 		return 0, err

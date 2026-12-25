@@ -288,6 +288,51 @@ for (const hosted of [false, true]) {
     await p.waitFor(p.text('Your password was reset on'), 'the committed account security notice');
     await p.capture(`${brand}-7-account-notice`);
     check(`${brand}: the account displays its committed reset notice`, await p.evaluate(`!!document.querySelector('[aria-label="Security notice"]')`));
+
+    // 6. The first sign-in to an app sets up encryption: the app's token says the key arrived.
+    const forget = `new Promise((done, failed) => { const r = indexedDB.deleteDatabase('kyidentity-keyring'); r.onsuccess = () => done(true); r.onerror = r.onblocked = () => failed(new Error('not deleted')); })`;
+    const openApp = async (query) => {
+      const { url } = await (await control('first-app' + query, 'POST')).json();
+      await p.evaluate(`location.href = ${JSON.stringify(url)}`);
+    };
+    const confirm = async () => {
+      await p.waitFor(`!!document.querySelector('#admin-stepup-password') && !document.querySelector('.step-up-card [role=status]')`, 'the confirmation');
+      await p.type('#admin-stepup-password', password);
+      await p.click('Continue');
+    };
+    const grants = () => p.all().filter((r) => r.method === 'POST' && r.url.endsWith('/api/auth/step-up') && r.status === 200).length;
+    const signedIn = async (what) => {
+      await p.waitFor(p.text('Signed in to the app'), what, 60_000);
+      return { key: await p.evaluate(`new URLSearchParams(location.hash.slice(1)).has('kh')`), claim: await (await control('first-app')).json() };
+    };
+    await openApp('?keyring=none');
+    await p.waitFor(p.text('Set up suite keyring'), 'the encryption set-up');
+    await p.click('Set up suite keyring');
+    await p.waitFor(`!!document.querySelector('#handoff-kit-confirm')`, 'the Emergency Kit');
+    const appKit = await p.evaluate(`document.querySelector('.alert-box code').textContent`);
+    await p.type('#handoff-kit-confirm', appKit);
+    await p.capture(`${brand}-8-first-app-kit`);
+    const before = grants();
+    await p.click('Save keyring & continue');
+    await confirm();
+    const first = await signedIn('the first sign-in to an app');
+    check(`${brand}: the first sign-in to an app delivers its key`, first.key && first.claim.delivered === true && first.claim.key_version === 1, JSON.stringify(first));
+    check(`${brand}: setting up encryption asks for one confirmation`, grants() === before + 1, String(grants() - before));
+
+    // 7. A browser that is not trusted unlocks once with the kit: one confirmation proves it.
+    await p.evaluate(`location.href = '/'`);
+    await p.waitFor(`!!document.querySelector('.ky-sidebar')`, 'the account');
+    await p.evaluate(forget);
+    await openApp('');
+    await p.waitFor(`!!document.querySelector('#handoff-recovery')`, 'the unlock page');
+    await p.evaluate(`document.querySelector('.form-checkbox input').click()`);
+    await p.type('#handoff-recovery', appKit);
+    const wrappers = (await (await control('done')).json()).wrappers;
+    await p.evaluate(`document.querySelector('#handoff-recovery').form.requestSubmit()`);
+    await confirm();
+    const once = await signedIn('a sign-in with the Emergency Kit');
+    check(`${brand}: a one-time unlock delivers the key too`, once.key && once.claim.delivered === true, JSON.stringify(once));
+    check(`${brand}: a one-time unlock trusts nothing`, (await (await control('done')).json()).wrappers === wrappers);
   }
   await p.close();
   await fetch(fx.origin + '/__fixture/stop', { method: 'POST', headers: { Authorization: 'Bearer ' + fx.control } });

@@ -55,8 +55,9 @@ whole family and every access token it minted (audited `oauth.refresh_reuse`). A
 lasts no longer than the browser session that signed in, the app's refresh lifetime
 (15 minutes to 7 days), its re-authentication ages and the user's access; each token must
 be used within the app's refresh idle limit (5 minutes to 24 hours). Logout, session
-revocation, disabling the user, SCIM deprovisioning, access or role changes, policy edits
-and client-secret rotation end it, as they end access tokens. A refresh counts as session
+revocation, disabling the user, SCIM deprovisioning, a change of the person's access
+or their own roles in the app, its claim settings, policy edits and client-secret rotation end
+it, as they end access tokens. Somebody else's role change doesn't. A refresh counts as session
 activity, so a user working in one app stays signed in for the others. Refreshed ID tokens
 keep the original `auth_time`, `amr` and `acr` and carry no `nonce`; `scope` may narrow but
 never widen. Tokens are stored hashed. `POST /oauth/revoke` accepts a refresh token and
@@ -131,8 +132,8 @@ and has or once had a receiver, in the same transaction as the revocation.
 An app's own session may last longer than the browser session it was opened from. When a
 browser session expires, KyIdentity tells the app nothing, but remembers which login the app
 saw for another 33 days: only the `sid`, the client, the account and the time. "Sign out other
-sessions", an administrator revoking sessions, a password change or reset, an MFA reset,
-revoking one app, a change of role, delegated permissions or account holder, and disabling or
+sessions", an administrator revoking sessions, a password change or reset, an MFA reset, a
+replaced authenticator app, revoking one app, a change of role, delegated permissions or account holder, and disabling or
 deleting the account end those logins too. Signing out of one browser ends only that browser's
 login. End every app session, and every device paired from one, at most 32 days after its last
 sign-in with KyIdentity, so that a logout can still reach it.
@@ -174,7 +175,8 @@ opened the app. No other event sends one: not an ordinary sign-out, not suspendi
 an organisation, scheduling its deletion or lifting that, not switching an app off, and not a restore.
 
 A disabled account's devices and tokens stay ended after the account is enabled again: the person
-links the devices and makes the tokens anew. A marker carries no `ky_reason`. If it reaches KyDrive
+links the devices and makes the tokens anew. A marker after a password
+change or reset carries `ky_reason: "sign_in_again"`, any other none. If it reaches KyDrive
 before the update that disables the account, KyDrive answers the person's phones as for that
 update.
 
@@ -192,21 +194,37 @@ With several KyIdentity replicas, stop those on an older release before the firs
 
 A worker POSTs
 `logout_token=<JWT>` as a form body with no redirects followed, a ten-second timeout and a
-fresh token per attempt; 200 or 204 acknowledges, anything else retries with exponential
-backoff (30 s doubling, 30 min cap) up to five attempts, then the delivery is marked failed.
-Administrators see each delivery in the user's Sessions modal and can retry a stuck one,
-which restores the attempt budget; the retry is audited as `admin.logout_retry`. Only
-administrators see the transport error text, since it can name the receiver's host.
+fresh token per attempt; 200 or 204 acknowledges. After any other answer, or none, the delivery
+is tried again until the app takes it: after a minute, then ever more slowly, up to every 30
+minutes. 429, any 5xx and no answer also pause that app's queue for its `Retry-After` (at most
+five minutes; 30 seconds without one).
+
+In one app's queue, logouts without a `ky_reason` go before those with one, so a sign-out doesn't
+wait behind a suspended organisation, and logouts not tried yet go before those the app refused.
+One delivery in four, on average, is the one that has been due longest, so none waits for ever.
 Deliveries run on four workers with at most one in flight per client, so a receiver that
-never answers delays only its own queue. Delivered rows are pruned after seven days; a failed delivery stays until it succeeds
-or an administrator retries it, because its absence would read as success. One delivered with a
-`ky_reason` (below) is kept for 90 days.
+never answers delays only its own queue.
+
+Administrators get the logout alert once an app has refused a delivery for 15 minutes, and it
+stays open until the app takes it. They see each delivery in the user's Sessions modal, "Not told
+yet" with its last answer, and can retry one at once; the retry is audited as
+`admin.logout_retry`. Only administrators see the transport error text, since it can name the
+receiver's host.
+
+90 days after it was queued, a delivery the app never took is removed: no session, linked device or
+token from before the logout lasts longer. The audit log of the person's organisation then says so
+once per app (`system.logout_given_up`, with the app and the number of logouts), and the offboarding view
+says that the app was never told instead of showing the sign-out as acknowledged. Delivered rows are pruned after seven days; one
+delivered with a `ky_reason` (below) is kept for 90 days.
+
+Deliveries that an earlier release gave up after five attempts are tried again after the update,
+spread over some minutes for each app. After going back to such a release, retry the pending ones
+by hand: it leaves a delivery with five or more attempts alone.
 
 Nothing is sent to an app whose OAuth client is disabled, or whose logout URI was removed. Its
-deliveries stay pending, spend no attempt and go out once the app can be told again; until then the
+deliveries stay pending without an attempt and go out once the app can be told again; until then the
 Sessions view shows them as "Waiting until the app is on again" and the
-offboarding view of a removed account stays open. After 90 days they are dropped: nothing from
-before the logout lasts that long. An app that never had a logout URI is owed nothing.
+offboarding view of a removed account stays open. They end after 90 days like any other. An app that never had a logout URI is owed nothing.
 Disabling the client signs nobody out of the app by itself. Deleting an app drops the deliveries it has not received, and its
 receiver is no longer known: end the app's sessions first, and wait until the deliveries are
 acknowledged. That includes sessions it kept because of `ky_reason`: it hears nothing more about them.
@@ -228,16 +246,17 @@ ended a session; "Acknowledged" in the UI carries exactly that meaning. Subject-
 (a token with `sub` and no `sid`) is not sent by this server today: every delivery names one
 login or is a marker.
 
-`ky_reason` says that the person is not the cause:
+`ky_reason` says that nothing was taken from the person:
 
 | Value | Cause | An app that knows it |
 |---|---|---|
 | `org_not_active` | the organisation was suspended, its deletion was scheduled, or the app was turned off for the organisation or for everyone | may keep the session |
-| `sign_in_again` | KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
+| `sign_in_again` | the person's administrator role, delegated permissions or role in an app changed, they became or stopped being the account holder, their password was changed or reset, their second factors were reset, they replaced their authenticator app, the session limits were tightened, an app held more than 1,000 sign-ins of the account, or KyIdentity was restored from a backup | ends the session as expired, not as revoked: devices keep their data and ask for a new sign-in |
 
-A sign-out, a disabled or removed account, one person losing the app, a reset and a deleted
-organisation carry no `ky_reason`, and neither does a token from a KyIdentity server older than
-schema version 62.
+A sign-out, "Revoke sessions", a removed browser, a disabled or removed account, one person
+losing the app and a deleted organisation carry no `ky_reason`. Nor does any logout of somebody
+whose own access is over, for whatever cause it is sent, and neither does a token from a
+KyIdentity server older than schema version 62.
 
 - When an app with a suite connector is turned off, its `org_not_active` logout waits up to
   10 seconds until the app has confirmed the person's account update, so normally the update is
@@ -250,10 +269,11 @@ schema version 62.
   ([Why an account is inactive](PROVISIONING.md#why-an-account-is-inactive)), and
   acknowledges the token. If it can't read the organisation's status it answers 503, and the
   token is sent again.
-- If the person's own access ends later, the same `sid` is sent again without `ky_reason`, also
-  when the first token was acknowledged. End the session then.
-- After a restore of KyIdentity the same `sid` is sent again with `sign_in_again`. End the kept
-  session as expired then.
+- If the person's own access ends later, or somebody signs them out, the same `sid` is sent again
+  without `ky_reason`, also when the first token was acknowledged. End the session as revoked
+  then, also one you have ended as expired. A `sid` once sent without `ky_reason` never gets one.
+- When one of the causes of `sign_in_again` follows an `org_not_active`, the same `sid` is sent
+  again with `sign_in_again`. End the kept session as expired then.
 
 **Authorization re-authentication (PR05a).** Ordinary requests reuse SSO. Following
 [OpenID Connect authentication requests](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest),
@@ -542,7 +562,11 @@ secret and recovery codes. Step-up requires your password plus an enrolled TOTP,
 or passkey factor whenever any factor is enrolled. Recovery codes authorize only
 enrolling a replacement TOTP or passkey; the recovery grant cannot directly authorize
 administrative actions, factor deletion, or the standalone recovery-code regeneration
-endpoint. TOTP enrollment itself reissues recovery codes and signs out other sessions.
+endpoint. TOTP enrollment itself reissues recovery codes. Replacing an authenticator app,
+or setting one up with a recovery code, also signs out your other sessions. Setting up a
+first one ends only what the password alone had opened: unused grants and pairing codes, and
+other sessions that may only enroll a factor. From then on no grant for the password alone
+counts.
 A newly enrolled factor can authorize subsequent step-up operations.
 
 Grants last at most five minutes, are single-use, and bind to the current session and

@@ -55,6 +55,26 @@ and the server deletes it once that account has signed in.
 Enrollment policy still applies: an administrator who owes a second factor is restricted
 to enrolling one until they do, which is deliberate and not a lockout.
 
+## Making someone's phones erase their copies
+
+An app decides from the logout it is sent whether a phone keeps its copy of the person's data
+(`docs/INTEGRATIONS.md`, Back-channel logout).
+
+- **"Revoke sessions" (Users) or disabling the account** tells every app to end the sign-ins as
+  revoked, and phone apps then erase their copies. Use one of them when a phone is lost, or when
+  someone must not keep what they had.
+- **Taking away administrator rights alone no longer does that.** It signs the person out
+  everywhere, as before, but asks them to sign in again (`ky_reason: "sign_in_again"`), and phones
+  keep their data. The same goes for changed delegated permissions, a changed role in an app, a
+  new account holder and tighter session limits.
+- **"Reset MFA" doesn't do it either.** The person signs in again and sets up a second factor, and
+  phones keep their data. After a lost phone you need both.
+- **Nor does a new password,** whether the person changes it, uses a reset link or recovers the
+  account. Every other sign-in, linked device and agent token ends, and phones ask to sign in again.
+- If the phones have to be erased too, use "Revoke sessions" as well. The order does not matter,
+  and it also works after the apps were told.
+- An app that doesn't know `sign_in_again` erases in all these cases.
+
 ## An offboarding that did not reach a connector
 
 Access was removed here but the far end still has the account.
@@ -255,8 +275,8 @@ Before:
 2. From now until step 5, nobody suspends an organisation, schedules its deletion or turns an
    app off, for one organisation or for everyone. Hosted: pause whatever does this through the
    platform API, billing included.
-3. No `logout_outage` alert is open. A logout that was given up is sent without a reason when
-   somebody retries it.
+3. No `logout_outage` alert is open. A logout from before the upgrade that is still tried is sent
+   without a reason.
 4. Note the time, then upgrade.
 
 After:

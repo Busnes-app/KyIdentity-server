@@ -695,7 +695,7 @@ func (e *Engine) postWebhook(ctx context.Context, sys *store.PairedSystem, secre
 		status:     resp.StatusCode,
 		code:       code,
 		body:       sanitizeAnswerBody(raw),
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		retryAfter: netguard.RetryAfter(resp.Header.Get("Retry-After")),
 	}
 }
 

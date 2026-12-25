@@ -146,6 +146,7 @@ export interface LogoutDelivery {
   attempts: number;
   lastError: string;
   nextAttemptAt: string;
+  /** While queued after an attempt: since when the app has not taken it. */
   updatedAt: string;
 }
 
@@ -416,6 +417,8 @@ export interface OffboardingTarget {
 }
 export interface Offboarding {
   userId: string; active: boolean; deleted: boolean; targets: OffboardingTarget[]; logouts: LogoutDelivery[]; acknowledged: boolean; verified: boolean;
+  /** Sign-outs an app never took and that are too old to be tried on. */
+  logoutsGivenUp: { app: string; count: number; at: string }[];
 }
 
 /** An app a new member of a hosted organisation can open; `everyone` marks one no grant or removal affects. */

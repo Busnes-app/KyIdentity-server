@@ -213,7 +213,7 @@ describe('KeyringHandoff native tap-to-continue component flow (0b)', () => {
     await flushMicrotasks();
 
     expect(mocks.completeHandoff).toHaveBeenCalledTimes(1);
-    expect(mocks.completeHandoff).toHaveBeenCalledWith('ix-native', 'dev-cap');
+    expect(mocks.completeHandoff).toHaveBeenCalledWith('ix-native', 'dev-cap', undefined);
     expect(mocks.sealHandoffKey).toHaveBeenCalledTimes(1);
     expect(replaceSpy).toHaveBeenCalledTimes(1);
     const target = replaceSpy.mock.calls[0][0] as string;

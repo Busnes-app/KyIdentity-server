@@ -180,7 +180,7 @@ func NewServer(
 	srv.mux = mux
 
 	// Keep admission inside the deadline and ahead of middleware that can read the body.
-	handler := withDeadline(limitRequestBody(refusePasswordFields(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, mm.CSRFValidate(mux))))), mux, requestDeadline)
+	handler := withDeadline(limitRequestBody(mm.SecurityHeaders(srv.admission.wrapPublic(srv.powAdmission, mux, refusePasswordFields(mm.CSRFValidate(mux))))), mux, requestDeadline)
 
 	srv.httpServer = &http.Server{
 		Addr:    net.JoinHostPort(cfg.ListenHost, cfg.Port),
@@ -199,14 +199,26 @@ func NewServer(
 	return srv
 }
 
-// maxRequestBody caps any single request body. Every handler here decodes small JSON
-// documents; nothing legitimate approaches this.
+// maxRequestBody caps any single request body but one (requestBodyLimit). Every other handler
+// here decodes small JSON documents; nothing legitimate approaches this.
 const maxRequestBody = 256 << 10 // 256 KiB
+
+// requestBodyLimit is larger for exactly one request: a sealed KyDrive record entry.
+func requestBodyLimit(r *http.Request) int64 {
+	if largeRequest(r) {
+		return seenHeadsMaxBody
+	}
+	return maxRequestBody
+}
+
+func largeRequest(r *http.Request) bool {
+	return r.Method == http.MethodPut && r.URL.Path == seenHeadsPath
+}
 
 func limitRequestBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+			r.Body = http.MaxBytesReader(w, r.Body, requestBodyLimit(r))
 		}
 		next.ServeHTTP(w, r)
 	})

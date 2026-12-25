@@ -435,7 +435,7 @@ func TestLogoutsWaitNinetyDays(t *testing.T) {
 	age := func(d time.Duration) int {
 		t.Helper()
 		mustExec(t, f.s, `UPDATE logout_deliveries SET created_at=?, updated_at=?`, time.Now().UTC().Add(-d), time.Now().UTC().Add(-d))
-		if err := f.s.Platform().DeleteLogoutDeliveriesOlderThan(time.Now().UTC().Add(-7 * 24 * time.Hour)); err != nil {
+		if err := f.s.Platform().GiveUpOldLogouts(time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
 		return countDeliveries(t, f.s, `status='queued' AND attempts=0`)
@@ -449,9 +449,6 @@ func TestLogoutsWaitNinetyDays(t *testing.T) {
 			t.Fatalf("%s: %d left before the limit, want 1", off, n)
 		}
 		mustExec(t, f.s, `UPDATE oauth_clients SET enabled=TRUE, backchannel_logout_uri='https://post.example/bc' WHERE id='kypost'`)
-		if n := age(logoutWaitLimit + time.Hour); n != 1 {
-			t.Fatalf("%d left past the limit at an app that can be told, want 1", n)
-		}
 	}
 	mustExec(t, f.s, `UPDATE oauth_clients SET enabled=FALSE WHERE id='kypost'`)
 	if n := age(logoutWaitLimit + time.Hour); n != 0 {
@@ -753,6 +750,7 @@ func TestRecoveryResetSendsMarkers(t *testing.T) {
 	seedLogoutClient(t, s, "kydrive", "https://drive.example/bc")
 	seedLogoutClient(t, s, "kypost", "https://post.example/bc")
 	seedLogoutClient(t, s, "kymessages", "https://messages.example/bc")
+	mustExec(t, s, `UPDATE app_registry SET access_mode='all_active_users'`)
 	now := time.Now().UTC()
 	user, raw := guidedHolder(t, s, now).AccountHolderUserID, strings.Repeat("b", 64)
 	if err := s.IssuePasskeyTicket(user, RecoveryProof{ID: "ticket", Proof: crypto.HashSHA256(raw), Expires: now.Add(time.Hour)}); err != nil {
@@ -763,6 +761,9 @@ func TestRecoveryResetSendsMarkers(t *testing.T) {
 	}
 	if got := markers(t, s, user); !slices.Equal(got, everywhereMarkers) {
 		t.Fatalf("markers %v", got)
+	}
+	if n := countDeliveries(t, s, `user_id=? AND reason=?`, user, LogoutSignInAgain); n != len(everywhereMarkers) {
+		t.Fatalf("%d markers ask to sign in again", n)
 	}
 }
 
@@ -848,6 +849,7 @@ func TestEverySessionEndingPathIsKnown(t *testing.T) {
 		"UpdateWorkstationApp":       "one workstation app's sessions",
 		"invalidateAppGrantsTx":      "one app for everybody; enqueueLogoutTx covers its links",
 		"EndReplayedDeviceCode":      "one named workstation session",
+		"EnrollTOTP":                 "sessions that may only enroll a factor; they opened no app",
 		// Deletions outside revokeSessionsTx
 		"revokeSessionsPipelineTx":     "revokeSessionsTx itself",
 		"DeleteSession":                "a sign-in that failed half-way; it told no app",
