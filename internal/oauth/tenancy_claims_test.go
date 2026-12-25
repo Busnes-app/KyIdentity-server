@@ -173,8 +173,14 @@ func TestSingleTenantTokensAreUnchanged(t *testing.T) {
 
 var orgClaim = regexp.MustCompile(`"org_id":"([^"]*)",`)
 
+// plainUsername gives the golden user's username back where text has the one that apps are told.
+func plainUsername(text, told string) string {
+	return strings.ReplaceAll(text, `username":"`+told+`"`, `username":"golden"`)
+}
+
 // In multi-tenant mode every token, UserInfo and the logout token carry the user's org as
-// org_id, read from the user row, and nothing else changes; discovery lists the claim.
+// org_id, read from the user row, a customer's member without a mailbox address has a username
+// made from the ID, and nothing else changes; discovery lists the claim.
 func TestMultiTenantTokensCarryTheOrg(t *testing.T) {
 	e, db, cleanup := setupTestOAuthEngine(t)
 	defer cleanup()
@@ -192,8 +198,8 @@ func TestMultiTenantTokensCarryTheOrg(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := orgClaim.ReplaceAllString(text, ""); got != string(want) {
-			t.Errorf("%s: more than org_id changed:\n got %s\nwant %s", name, got, want)
+		if got := plainUsername(orgClaim.ReplaceAllString(text, ""), "member-golden-u"); got != string(want) {
+			t.Errorf("%s: more than org_id and the username changed:\n got %s\nwant %s", name, got, want)
 		}
 	}
 	if supported := e.GetOIDCConfiguration().ClaimsSupported; !slices.Contains(supported, "org_id") || !slices.Contains(supported, "mailbox_address") {
@@ -206,18 +212,20 @@ var mailboxClaim = regexp.MustCompile(`"mailbox_address":"([^"]*)",`)
 // The hosted Calendar's ID tokens, from a browser and from a phone, name the member's mailbox
 // address beside the unchanged sign-in email. Nothing else carries it: no access token,
 // UserInfo or logout token, no other app, no sign-in without the email scope, no
-// single-tenant token, and nothing for a member who has none.
+// single-tenant token, and nothing for a member who has none. The username is the mailbox
+// address in every multi-tenant app.
 func TestCalendarIDTokensNameTheMailbox(t *testing.T) {
 	const address, all = "golden@mail.example", "openid profile email"
 	for name, c := range map[string]struct {
 		client, mailbox, scope string
 		single, want           bool
+		username               string
 	}{
-		"Calendar":                 {client: "kycalendar", mailbox: address, scope: all, want: true},
-		"no mailbox yet":           {client: "kycalendar", scope: all},
-		"another app":              {client: "kydrive", mailbox: address, scope: all},
-		"without the email scope":  {client: "kycalendar", mailbox: address, scope: "openid profile"},
-		"not a multi-tenant token": {client: "kycalendar", mailbox: address, scope: all, single: true},
+		"Calendar":                 {client: "kycalendar", mailbox: address, scope: all, want: true, username: address},
+		"no mailbox yet":           {client: "kycalendar", scope: all, username: "member-golden-u"},
+		"another app":              {client: "kydrive", mailbox: address, scope: all, username: address},
+		"without the email scope":  {client: "kycalendar", mailbox: address, scope: "openid profile", username: address},
+		"not a multi-tenant token": {client: "kycalendar", mailbox: address, scope: all, single: true, username: "golden"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, db, cleanup := setupTestOAuthEngine(t)
@@ -231,6 +239,10 @@ func TestCalendarIDTokensNameTheMailbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			for kind, text := range tenancyTokensFor(t, e, db, db.Org(org), c.client, c.mailbox, c.scope) {
+				if n := strings.Count(text, `username":"`+c.username+`"`); n != 2 && (kind == "userinfo" || strings.HasSuffix(kind, "_id")) {
+					t.Errorf("%s: the username isn't %s: %s", kind, c.username, text)
+				}
+				text = plainUsername(text, c.username)
 				found := mailboxClaim.FindAllStringSubmatch(text, -1)
 				if !c.want || !strings.HasSuffix(kind, "_id") {
 					if strings.Contains(text, "mailbox_address") || strings.Contains(text, address) {
@@ -248,7 +260,7 @@ func TestCalendarIDTokensNameTheMailbox(t *testing.T) {
 				}
 				got := orgClaim.ReplaceAllString(mailboxClaim.ReplaceAllString(text, ""), "")
 				if got = strings.ReplaceAll(got, `"`+c.client+`"`, `"golden-app"`); got != string(want) {
-					t.Errorf("%s: more than org_id and mailbox_address changed:\n got %s\nwant %s", kind, got, want)
+					t.Errorf("%s: more than org_id, mailbox_address and the username changed:\n got %s\nwant %s", kind, got, want)
 				}
 			}
 		})
@@ -345,9 +357,9 @@ func TestExportOnlyTokensCarryTheClaim(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := orgClaim.ReplaceAllString(exportClaim.ReplaceAllString(text, ""), "")
+		got := plainUsername(orgClaim.ReplaceAllString(exportClaim.ReplaceAllString(text, ""), ""), "member-golden-u")
 		if got != string(want) {
-			t.Errorf("%s: more than org_id and export_only changed:\n got %s\nwant %s", name, got, want)
+			t.Errorf("%s: more than org_id, export_only and the username changed:\n got %s\nwant %s", name, got, want)
 		}
 	}
 	now := time.Now().Unix()
@@ -462,6 +474,77 @@ func TestExportOnlyTokenLastsThroughAnExport(t *testing.T) {
 			f.exec(`UPDATE orgs SET status_reason='abuse' WHERE id=?`, store.DefaultOrgID)
 			if _, err := f.e.GetUserinfo(resp.AccessToken); err == nil {
 				t.Error("the token still works after a block for abuse")
+			}
+		})
+	}
+}
+
+// A refreshed token names a customer's member as the first one does, so the sign-in address
+// doesn't come back an hour later, and follows a mailbox address given meanwhile. The staff
+// organisation's people keep their username.
+func TestRefreshedTokensKeepTheAppUsername(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[string][2]string{"customer": {"member-", "alice@mail.example"}, "staff": {"alice", "alice"}} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newRefreshFixture(t)
+			f.e.SetMultiTenant(true)
+			if _, _, err := f.db.SetSuiteEmailDomains([]string{"mail.example"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			id, err := store.CreateOrgForTest(f.db, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.EnableOrgAppForTest(f.db, id, f.appID, "{}"); err != nil {
+				t.Fatal(err)
+			}
+			f.user = &store.User{ID: uuid.NewString(), Username: "alice", DisplayName: "Alice", Email: "alice@private.example", PasswordHash: "x", Role: "user", Status: "active"}
+			f.exec(`UPDATE users SET username='somebody-else'`)
+			if err := f.db.Org(id).CreateUser(f.user); err != nil {
+				t.Fatal(err)
+			}
+			f.session = f.newSession(time.Now().UTC())
+			named := func(token string, info bool) string {
+				claims, err := f.e.keyManager.VerifyJWT(token, f.e.issuerURL, "id_token")
+				if info {
+					claims, err = f.e.GetUserinfo(token)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if claims["username"] != claims["preferred_username"] {
+					t.Errorf("two usernames: %v", claims)
+				}
+				return claims["username"].(string)
+			}
+			first := want[0]
+			if kind == "customer" {
+				first += f.user.ID[:8]
+			}
+			resp := f.login("openid profile")
+			if got := named(resp.IDToken, false); got != first {
+				t.Errorf("signed in as %q, want %q", got, first)
+			}
+			if resp, err = f.refresh(resp.RefreshToken); err != nil {
+				t.Fatal(err)
+			}
+			if got := named(resp.IDToken, false); got != first {
+				t.Errorf("refreshed as %q, want %q", got, first)
+			}
+			if kind == "customer" {
+				if _, _, err := f.db.Org(id).SetMailboxAddress(f.user.ID, want[1], false, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if resp, err = f.refresh(resp.RefreshToken); err != nil {
+				t.Fatal(err)
+			}
+			if got := named(resp.IDToken, false); got != want[1] {
+				t.Errorf("refreshed later as %q, want %q", got, want[1])
+			}
+			if got := named(resp.AccessToken, true); got != want[1] {
+				t.Errorf("UserInfo says %q, want %q", got, want[1])
 			}
 		})
 	}

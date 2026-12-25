@@ -1305,6 +1305,8 @@ dialog.modal-backdrop::backdrop {
 .erase-step { margin: 1rem 0 0.5rem; font-size: 0.9rem; }
 .erase-apps { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.35rem; }
 .erase-apps a { overflow-wrap: anywhere; }
+.keep-plan { margin: 0 0 1.5rem; }
+.keep-plan a { text-decoration: none; }
 
 .icon-danger-btn {
   background: transparent;

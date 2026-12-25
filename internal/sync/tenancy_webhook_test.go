@@ -112,7 +112,8 @@ func TestSingleTenantWebhookBodiesAreUnchanged(t *testing.T) {
 }
 
 // In multi-tenant mode a signed suite webhook body carries the user's org as org_id,
-// covered by the syncauth signature the receiver checks, and nothing else changes.
+// covered by the syncauth signature the receiver checks, a customer's member without a mailbox
+// address has a username made from the ID, and nothing else changes.
 func TestMultiTenantWebhookCarriesTheOrg(t *testing.T) {
 	e, s, _, cleanup := setupTestSyncEngine(t)
 	defer cleanup()
@@ -132,8 +133,9 @@ func TestMultiTenantWebhookCarriesTheOrg(t *testing.T) {
 			t.Errorf("org_id %v, want %s: %s", m, org, b)
 		}
 	}
-	if got := claim.ReplaceAllString(strings.Join(bodies, "\n")+"\n", ""); got != string(want) {
-		t.Errorf("more than org_id changed:\n got %s\nwant %s", got, want)
+	got := strings.ReplaceAll(claim.ReplaceAllString(strings.Join(bodies, "\n")+"\n", ""), `"userName":"member-golden-u"`, `"userName":"golden"`)
+	if got != string(want) {
+		t.Errorf("more than org_id and userName changed:\n got %s\nwant %s", got, want)
 	}
 }
 
@@ -200,7 +202,7 @@ func mailboxBodies(t *testing.T, e *Engine, s *store.Store) []string {
 }
 
 // A hosted member's mailbox address is a second emails entry of type "mailbox" in the
-// org's signed events, beside the sign-in email, and follows a staff change.
+// org's signed events, beside the sign-in email, and the username. Both follow a staff change.
 func TestMultiTenantWebhookCarriesTheMailboxAddress(t *testing.T) {
 	e, s, _, cleanup := setupTestSyncEngine(t)
 	defer cleanup()
@@ -223,12 +225,13 @@ func TestMultiTenantWebhookCarriesTheMailboxAddress(t *testing.T) {
 }
 
 // Outside a multi-tenant suite webhook (generic SCIM, AD, or an engine not in multi-tenant
-// mode) the mailbox entry is dropped from the body.
+// mode) the mailbox entry is dropped from the body. The username names the address alone.
 func TestMailboxAddressStaysOffOtherBodies(t *testing.T) {
 	e, s, _, cleanup := setupTestSyncEngine(t)
 	defer cleanup()
 	for _, b := range mailboxBodies(t, e, s) {
-		if strings.Contains(b, `"mailbox"`) || strings.Contains(b, "xn--") || strings.Contains(b, "org_id") {
+		b = regexp.MustCompile(`"userName":"(golden|post)@xn--bcher-kva.example",`).ReplaceAllString(b, "")
+		if strings.Contains(b, "userName") || strings.Contains(b, `"mailbox"`) || strings.Contains(b, "xn--") || strings.Contains(b, "org_id") {
 			t.Errorf("body carries the mailbox address or org: %s", b)
 		}
 	}

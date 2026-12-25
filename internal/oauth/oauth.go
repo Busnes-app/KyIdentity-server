@@ -1064,8 +1064,12 @@ func (e *Engine) identityClaimsFor(user *store.User, app store.AppClaims, scope 
 	claims := map[string]any{"sub": user.ID}
 	e.addOrg(claims, user.Org().String())
 	if hasScope(scope, "profile") {
-		claims["username"] = user.Username
-		claims["preferred_username"] = user.Username
+		username := user.Username
+		if e.multiTenant {
+			username = app.Username // never the sign-in address of a customer's member
+		}
+		claims["username"] = username
+		claims["preferred_username"] = username
 		claims["name"] = user.DisplayName
 	}
 	if hasScope(scope, "email") {

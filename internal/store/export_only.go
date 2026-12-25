@@ -76,6 +76,24 @@ func exportUntilSQL(s string) string {
 	return `COALESCE((SELECT dorg.delete_after FROM users du JOIN orgs dorg ON dorg.id=du.org_id WHERE du.id=` + s + `.user_id AND dorg.status='deletion_scheduled'),0)`
 }
 
+// Why an org waits for its deletion, as far as the server knows it (EnrollmentStatus.EndReason).
+const (
+	EndReasonHolder  = "holder"  // the account holder chose Delete everything
+	EndReasonTrial   = "trial"   // the trial ended without a plan (ExpireHostedOrg)
+	EndReasonPayment = "payment" // the plan ended while suspended for an open payment
+	EndReasonPlan    = "plan"    // a plan that was paid for has ended
+)
+
+// endReasonSQL is why the org of session s waits for its deletion; ” when it doesn't, or
+// when nothing recorded says why. An expired setup that was never finished had no trial.
+func endReasonSQL(s string) string {
+	return `COALESCE((SELECT CASE WHEN EXISTS(SELECT 1 FROM org_erasures re WHERE re.org_id=ro.id) THEN '` + EndReasonHolder + `'
+ WHEN ro.hosted_expiry_at IS NOT NULL THEN CASE WHEN ro.onboarding_deadline IS NULL OR ro.onboarding_completed_at IS NOT NULL THEN '` + EndReasonTrial + `' ELSE '' END
+ WHEN ro.status_reason='payment' THEN '` + EndReasonPayment + `'
+ WHEN ro.first_payment_completed_at IS NOT NULL THEN '` + EndReasonPlan + `' ELSE '' END
+ FROM users ru JOIN orgs ro ON ro.id=ru.org_id WHERE ru.id=` + s + `.user_id AND ro.status='deletion_scheduled'),'')`
+}
+
 // orgHolderSQL: session s is its org's account holder's, who can settle an open payment.
 func orgHolderSQL(s string) string {
 	return `EXISTS(SELECT 1 FROM users hu JOIN orgs ho ON ho.id=hu.org_id WHERE hu.id=` + s + `.user_id AND ho.account_holder_user_id=hu.id)`
