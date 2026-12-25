@@ -188,13 +188,13 @@ func withReason(payload []byte, reason string) ([]byte, error) {
 // accountGoneTx reports whether a signed webhook must hear that the account is gone, whether as
 // an erasure, as it did the first time, and whether such an event waits to be sent already.
 // Accounts are looked up by ID alone, never by access or state: disabled, out of scope and not
-// yet activated people are not gone. Generic SCIM and Active Directory only ever disable, so
-// they keep getting the inactive update.
+// yet activated people are not gone. Every other type only ever disables, so it keeps getting the
+// inactive update; so does an unknown one, which may become generic SCIM later.
 func accountGoneTx(tx *sql.Tx, systemID, userID string) (gone, erased, waits bool, err error) {
 	err = tx.QueryRow(`SELECT g.gone, g.gone AND EXISTS(SELECT 1 FROM erased_subjects WHERE subject=?),
  g.gone AND EXISTS(SELECT 1 FROM account_sync_events e WHERE e.system_id=? AND e.user_id=? AND e.status='pending' AND e.event_type IN ('user.deleted','user.erased')
   AND NOT EXISTS(SELECT 1 FROM sync_delivery_attempts a WHERE a.event_id=e.id))
- FROM (SELECT NOT EXISTS(SELECT 1 FROM users WHERE id=?) AND EXISTS(SELECT 1 FROM paired_systems WHERE id=? AND system_type NOT IN ('scim','active_directory')) AS gone) g`,
+ FROM (SELECT NOT EXISTS(SELECT 1 FROM users WHERE id=?) AND EXISTS(SELECT 1 FROM paired_systems WHERE id=? AND system_type IN `+signedWebhookTypes+`) AS gone) g`,
 		userID, systemID, userID, userID, systemID).Scan(&gone, &erased, &waits)
 	return gone, erased, waits, err
 }
@@ -837,30 +837,50 @@ func renewStatelessEventsTx(tx *sql.Tx, systemID string, now time.Time) error {
 // not replace, go out again as new events with new versions, a refused one included; one
 // whose attempt is under way gets a repeat behind it. The audit row commits with the queued
 // work.
-func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) error {
+func (s *Store) ResyncSystem(systemID string, audit *AuditEvent) (ResyncCounts, error) {
 	return s.resyncSystem(systemID, audit, nil)
 }
 
+// ResyncCounts is how many people a resync names to the app, by what it says of them.
+type ResyncCounts struct {
+	Active   int `json:"active"`
+	Inactive int `json:"inactive"`
+	Deleted  int `json:"deleted"`
+	Erased   int `json:"erased"`
+}
+
+// resyncCountsTx follows accountGoneTx.
+func resyncCountsTx(tx *sql.Tx, systemID string) (c ResyncCounts, err error) {
+	var gone int
+	err = tx.QueryRow(`SELECT COALESCE(SUM(CASE WHEN g.active THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN NOT g.active AND NOT g.gone THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN NOT g.active AND g.gone THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN NOT g.active AND g.gone AND g.erased THEN 1 ELSE 0 END),0)
+ FROM (SELECT st.active,p.system_type IN `+signedWebhookTypes+` AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=st.resource_id) AS gone,
+  EXISTS(SELECT 1 FROM erased_subjects x WHERE x.subject=st.resource_id) AS erased
+  FROM sync_resource_state st JOIN paired_systems p ON p.id=st.system_id WHERE st.system_id=? AND st.kind='user') g`, systemID).Scan(&c.Active, &c.Inactive, &gone, &c.Erased)
+	c.Deleted = gone - c.Erased
+	return c, err
+}
+
 // resyncSystem calls queued once all the work is queued, in the same transaction.
-func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sql.Tx) error) error {
+func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sql.Tx) error) (counts ResyncCounts, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return counts, err
 	}
 	defer tx.Rollback()
 	var exists bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM paired_systems WHERE id=?)`, systemID).Scan(&exists); err != nil {
-		return err
+		return counts, err
 	}
 	if !exists {
-		return ErrNotFound
+		return counts, ErrNotFound
 	}
 	now := time.Now().UTC()
-	if err := reconcileProvisioningTx(tx, now); err != nil {
-		return err
+	if err := reconcileResourcesTx(tx, now, "", systemID, nil); err != nil {
+		return counts, err
 	}
 	if err := renewStatelessEventsTx(tx, systemID, now); err != nil {
-		return err
+		return counts, err
 	}
 	// Replay every removal too, or a target restored from an older backup readmits the
 	// account: every out-of-scope account the connector was ever meant to hold, through a
@@ -870,78 +890,81 @@ func (s *Store) resyncSystem(systemID string, audit *AuditEvent, queued func(*sq
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_resource_state(org_id,system_id,resource_id,kind,active,provisioned,revision)
  SELECT l.org_id,l.system_id,l.local_id,'user',FALSE,TRUE,0 FROM scim_user_links l WHERE l.system_id=? AND l.kind='user' AND l.remote_id<>''
  AND NOT EXISTS(SELECT 1 FROM effective_app_access e JOIN app_registry a ON a.id=e.app_id WHERE a.system_id=l.system_id AND e.user_id=l.local_id)`, systemID); err != nil {
-		return err
+		return counts, err
 	}
 	if _, err := tx.Exec(`UPDATE sync_resource_state SET provisioned=TRUE WHERE system_id=? AND kind='user' AND NOT active AND NOT provisioned
  AND EXISTS(SELECT 1 FROM scim_user_links l WHERE l.system_id=sync_resource_state.system_id AND l.local_id=sync_resource_state.resource_id AND l.kind='user' AND l.remote_id<>'')`, systemID); err != nil {
-		return err
+		return counts, err
 	}
 	removed, err := scanStrings(tx.Query(`SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND NOT active ORDER BY resource_id`, systemID))
 	if err != nil {
-		return err
+		return counts, err
 	}
 	for _, id := range removed {
 		u, err := scanUser(tx.QueryRow(`SELECT `+userColumns+` FROM users WHERE id=?`, id))
 		if err != nil {
-			return err
+			return counts, err
 		}
 		payload := scimInactivePayload(id)
 		if u != nil {
 			if payload, err = scimUserPayloadTx(tx, u, false, systemID); err != nil {
-				return err
+				return counts, err
 			}
 		}
 		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: id, kind: "user", active: false, payload: payload}, now); err != nil {
-			return err
+			return counts, err
 		}
 	}
 	rows, err := tx.Query(`SELECT `+userColumns+` FROM users WHERE id IN (SELECT resource_id FROM sync_resource_state WHERE system_id=? AND kind='user' AND active) ORDER BY id`, systemID)
 	if err != nil {
-		return err
+		return counts, err
 	}
 	var users []*User
 	for rows.Next() {
 		u, err := scanUser(rows)
 		if err != nil {
 			rows.Close()
-			return err
+			return counts, err
 		}
 		users = append(users, u)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return counts, err
 	}
 	for _, u := range users {
 		payload, err := scimUserPayloadTx(tx, u, true, systemID)
 		if err != nil {
-			return err
+			return counts, err
 		}
 		if err := queueDesiredStateTx(tx, desiredState{systemID: systemID, resourceID: u.ID, kind: "user", active: true, payload: payload}, now); err != nil {
-			return err
+			return counts, err
 		}
 	}
 	groups, err := desiredGroupsTx(tx, systemID, "")
 	if err != nil {
-		return err
+		return counts, err
 	}
 	for _, g := range groups {
 		hash, err := groupMembersHashTx(tx, g)
 		if err != nil {
-			return err
+			return counts, err
 		}
 		if err := queueDesiredStateTx(tx, desiredState{systemID: g.systemID, resourceID: g.groupID, kind: "group", active: true, payload: scimGroupPayload(g.groupID), members: hash, force: true}, now); err != nil {
-			return err
+			return counts, err
 		}
 	}
 	if queued != nil {
 		if err := queued(tx); err != nil {
-			return err
+			return counts, err
 		}
 	}
-	if err := recordAuditTx(tx, audit); err != nil {
-		return err
+	if counts, err = resyncCountsTx(tx, systemID); err != nil {
+		return counts, err
 	}
-	return tx.Commit()
+	if err := recordAuditTx(tx, audit); err != nil {
+		return counts, err
+	}
+	return counts, tx.Commit()
 }
 
 // SCIMMember is a group member that already exists at the target, by both IDs.

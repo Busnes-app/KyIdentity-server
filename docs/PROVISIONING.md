@@ -213,7 +213,9 @@ its files, and KyCalendar the personal calendars**, if a restore of the app had 
 Everybody who still has an account here, also disabled, out of scope or not yet activated, gets an
 inactive update and nothing more; so does everybody on generic SCIM and Active Directory, where
 nothing is ever deleted. Retrying somebody follows the same rule. Repeating a resync queues
-nothing extra.
+nothing extra. Both ask for your password and second factor, because a deletion in an app can't be
+undone. The answer, the server's log and the command below say how many people go out as active,
+inactive, deleted and erased. **Retry** also sends a deletion at once that waits for its next attempt.
 Removals go out first. Everybody else waits until the app has answered each removal queued before
 theirs once, in the same organisation. No answer within the time of the request (5 seconds for a suite
 app, 20 for SCIM and Active Directory) counts too. So an app that still holds a deleted
@@ -225,8 +227,9 @@ being given up at once.
 A deletion or
 MFA reset that is still undelivered, also one the app refused, goes out again ahead of them as
 a new event with a new version.
-One that is being sent at that moment is left alone, and its repeat waits behind it: the
-repeat goes out if the app refuses the first, and is dropped if the app accepts it.
+One that is being sent at that moment is left alone, and its repeat waits behind it. The repeat of
+a deletion always goes out, in case the app was restored meanwhile; the repeat of an MFA reset is
+dropped if the app accepts the first.
 A refusal stays in the connector's failing deliveries until a newer one is delivered.
 After upgrading from a release that numbered updates from 1, run one resync per suite
 connector that was ever paired again, or on each if KyIdentity was ever restored. A resync
