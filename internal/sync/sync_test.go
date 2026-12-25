@@ -427,7 +427,7 @@ func TestAppWebhookGlobalAdminRequiresExplicitRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(`"roles":[]`, false)
-	if err := s.ResyncSystem(sys.ID, nil); err != nil {
+	if _, err := s.ResyncSystem(sys.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	check(`"roles":[]`, false)

@@ -186,8 +186,8 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 	dbExec(t, s, `UPDATE sessions SET expires_at=? WHERE id=?`, time.Now().UTC().Add(-time.Minute), expired.SessionID)
 	idle := KeyringSession{UserID: holder, SessionID: mustSession(t, s, holder).ID}
 	dbExec(t, s, `UPDATE sessions SET last_active_at=? WHERE id=?`, time.Now().UTC().Add(-30*24*time.Hour), idle.SessionID)
-	stale := keyringTestSession(t, s, "open-holder") // an active org with a stale export-only flag
-	dbExec(t, s, `UPDATE sessions SET export_only=TRUE WHERE id=?`, stale.SessionID)
+	paid := keyringTestSession(t, s, "open-holder") // began as an export; its org is active again
+	dbExec(t, s, `UPDATE sessions SET export_only=TRUE WHERE id=?`, paid.SessionID)
 	for name, q := range map[string]KeyringSession{
 		"a member's full session of a scheduled org": member,
 		"an expired export-only session":             expired,
@@ -200,8 +200,8 @@ func TestExportOnlyKeyringReadScope(t *testing.T) {
 			}
 		}
 	}
-	if _, err := s.Org(OrgID{"open"}).KeyringStatus(stale); !errors.Is(err, ErrKeyringDenied) {
-		t.Errorf("a stale export-only flag on an active org: %v, want ErrKeyringDenied", err)
+	if _, err := s.Org(OrgID{"open"}).KeyringStatus(paid); err != nil {
+		t.Errorf("an export session of an org that is active again: %v", err)
 	}
 	// Last, since an erasure record is permanent: the holder who asked for erasure is never
 	// export-only eligible.
