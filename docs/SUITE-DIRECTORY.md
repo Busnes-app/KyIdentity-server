@@ -582,7 +582,8 @@ unchanged content.
 `export` is `true` while the organisation is not active but its members may sign in to
 export: its plan is paused for an open payment, or its deletion is scheduled and the date
 has not come. It is absent otherwise, and always for an organisation blocked for abuse,
-whether the block or the deletion came first. Decide by `export`, never by `status`
+whether the block or the deletion came first, and for one restored from a backup until
+billing has confirmed it. Decide by `export`, never by `status`
 alone: only a JSON `true` opens the export. An app that doesn't know the field stays closed
 for a paused plan. An organisation in `deletion_scheduled` without `export` also has
 `enabled` `false`, so an app that goes by the status closes too. Treat that as a pause:

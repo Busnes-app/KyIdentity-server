@@ -433,7 +433,7 @@ func (s *Store) deleteOrgTx(tx *sql.Tx, org string, audit *AuditEvent, now time.
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
+	if _, err := tx.Exec(`UPDATE orgs SET status='deleted',name='',restore_hold='',account_holder_user_id=NULL,revision=`+nextOrgRevisionSQL+`,updated_at=? WHERE id=?`, now, org); err != nil {
 		return erasureError(err)
 	}
 	boundDomains, err := scanStrings(tx.Query(`SELECT domain FROM org_domains WHERE org_id=? AND state IN ('verified','lapsed','releasing') ORDER BY domain`, org))

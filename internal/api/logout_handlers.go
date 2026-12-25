@@ -96,14 +96,15 @@ func (h *OAuthHandler) EndSession(w http.ResponseWriter, r *http.Request) {
 			if target, err := url.Parse(redirect); err == nil && redirect != "" {
 				w.Header().Set("Content-Security-Policy", strings.Replace(w.Header().Get("Content-Security-Policy"), "form-action 'self';", "form-action 'self' "+target.Scheme+"://"+target.Host+";", 1))
 			}
+			brand := identityBrandName(h.hosted)
 			logoutPage(w, http.StatusOK, logoutView{
-				Title: "Sign out of KySignOn?", Message: name + " asked to sign you out of KySignOn in this browser.",
+				Brand: brand, Title: "Sign out of " + brand + "?", Message: name + " asked to sign you out of " + brand + " in this browser.",
 				Confirm: h.middleware.IssueCSRFToken(cookie.Value), Fields: map[string]string{"client_id": clientID, "post_logout_redirect_uri": redirect, "state": state},
 			})
 			return
 		}
 		if !h.middleware.csrfTokenMatchesSession(cookie.Value, confirm) {
-			logoutPage(w, http.StatusForbidden, logoutView{Title: "Sign-out request rejected", Message: "The confirmation was not issued for this session. Nothing was changed."})
+			logoutPage(w, http.StatusForbidden, logoutView{Brand: identityBrandName(h.hosted), Title: "Sign-out request rejected", Message: "The confirmation was not issued for this session. Nothing was changed."})
 			return
 		}
 	}
@@ -135,7 +136,8 @@ func (h *OAuthHandler) hintNamesSession(hint *oauth.IDTokenHint, userID, session
 // signed-out page when the relying party did not ask for one.
 func (h *OAuthHandler) finishLogout(w http.ResponseWriter, r *http.Request, redirect, state string) {
 	if redirect == "" {
-		logoutPage(w, http.StatusOK, logoutView{Title: "Signed out", Message: "You are signed out of KySignOn in this browser."})
+		brand := identityBrandName(h.hosted)
+		logoutPage(w, http.StatusOK, logoutView{Brand: brand, Title: "Signed out", Message: "You are signed out of " + brand + " in this browser."})
 		return
 	}
 	target, err := url.Parse(redirect)
@@ -152,11 +154,14 @@ func (h *OAuthHandler) finishLogout(w http.ResponseWriter, r *http.Request, redi
 }
 
 type logoutView struct {
-	Title, Message, Confirm string
-	Fields                  map[string]string
+	Brand, Title, Message, Confirm string
+	Fields                         map[string]string
 }
 
 func logoutPage(w http.ResponseWriter, status int, v logoutView) {
+	if v.Brand == "" {
+		v.Brand = identityBrandName(false)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
@@ -168,7 +173,7 @@ func logoutPage(w http.ResponseWriter, status int, v logoutView) {
 // used for a border, never for text.
 var logoutTemplate = template.Must(template.New("logout").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}} · KySignOn</title>
+<title>{{.Title}} · {{.Brand}}</title>
 <style>
 :root{color-scheme:light dark;--bg:#f6f7f9;--card:#ffffff;--ink:#1c2230;--muted:#4b5563;--line:#d5dae2;--accent:#0e7c86;--btn:#1c2230;--btn-ink:#ffffff}
 @media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1a2029;--ink:#e6e9ee;--muted:#aab2bf;--line:#2c3542;--accent:#5ad0da;--btn:#e6e9ee;--btn-ink:#12161c}}
