@@ -440,7 +440,8 @@ sent only in the body of a signed suite webhook, in a multi-tenant install, as a
   record of the member, also a disabled one or one who lost the app, and also after that connector
   was deleted or changed to another type (kept until the account is deleted), KyIdentity answers a change
   with `409 mail_address_in_use`. Setting the first address and correcting one before that
-  works. The runbook says how to settle a change from before schema version 66.
+  works, unless the member signs in with that address and nothing else confirms it
+  (`409 mailbox_signs_in`): the sign-in address stays and would turn unverified. The runbook says how to settle a change from before schema version 66.
 - KyPost of a single-tenant install makes the mailbox at the sign-in email instead. There, once
   its connector has a record of the account, a new email is refused with `mail_address_in_use`
   until an administrator sends `"mailAddressConfirmed": true`: KyIdentity can't tell whether
