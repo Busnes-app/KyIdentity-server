@@ -57,10 +57,10 @@ func (s *Server) addGuidedRoutes(mux *http.ServeMux, wh *WebAuthnHandler) {
 		mux.Handle("POST /api/onboarding/"+path, step(g.setup(false, fn)))
 	}
 	for path, fn := range map[string]guidedStep{
-		"passkey/assert/begin":  g.extending(g.assertBegin),
-		"passkey/assert/finish": g.assertFinish,
-		"kyauth/challenge":      g.extending(g.kyauthChallenge),
-		"kyauth/finish":         g.kyauthFinish,
+		"passkey/assert/begin":  onlyFactor("passkey", g.extending(g.assertBegin)),
+		"passkey/assert/finish": onlyFactor("passkey", g.assertFinish),
+		"kyauth/challenge":      onlyFactor("kyauth", g.extending(g.kyauthChallenge)),
+		"kyauth/finish":         onlyFactor("kyauth", g.kyauthFinish),
 	} {
 		mux.Handle("POST /api/onboarding/"+path, step(g.setup(true, fn)))
 	}
@@ -174,6 +174,17 @@ func (g guidedHandler) factorOpen(fn guidedStep) guidedStep {
 	}
 }
 
+// onlyFactor refuses proving a factor of kind once one of the other kind is proved.
+func onlyFactor(kind string, fn guidedStep) guidedStep {
+	return func(w http.ResponseWriter, r *http.Request, setup string, st *store.GuidedState) {
+		if st.FactorKind != "" && st.FactorKind != kind {
+			guidedStepError(w, store.ErrGuidedFactor)
+			return
+		}
+		fn(w, r, setup, st)
+	}
+}
+
 // extending slides the setup credential's expiry before a step that creates a challenge
 // (a passkey ceremony, the pairing code, the approval push) and refreshes the cookie.
 // A confirming credential keeps its own ten minutes.
@@ -248,6 +259,8 @@ func guidedStepError(w http.ResponseWriter, err error) bool {
 		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Too many codes were sent. Try again later.")
 	case errors.Is(err, store.ErrGuidedOrder):
 		writeAPIError(w, http.StatusConflict, "step_order", "Finish the earlier steps first.")
+	case errors.Is(err, store.ErrGuidedFactor):
+		writeAPIError(w, http.StatusConflict, "wrong_factor", "Use the passkey or the phone you already set up here, not another one.")
 	case errors.Is(err, store.ErrKeyringConflict):
 		writeAPIError(w, http.StatusConflict, "keyring_conflict", "")
 	default:
@@ -352,6 +365,19 @@ func (g guidedHandler) recoveryVerify(w http.ResponseWriter, r *http.Request, se
 }
 
 func (g guidedHandler) passkeyBegin(w http.ResponseWriter, _ *http.Request, _ string, st *store.GuidedState) {
+	known, err := g.s.store.ListUserWebAuthnCredentials(st.UserID)
+	if err != nil {
+		stepUpInternalError(w)
+		return
+	}
+	if len(known) >= maxPasskeysPerUser {
+		writeAPIError(w, http.StatusConflict, "too_many_passkeys", "This sign-up already has too many passkeys. Use one of them, or your phone.")
+		return
+	}
+	exclude := []string{}
+	for _, c := range known {
+		exclude = append(exclude, c.CredentialID)
+	}
 	challenge, err := g.wh.issueChallenge(st.UserID, guidedRegistration)
 	if err != nil {
 		stepUpInternalError(w)
@@ -359,7 +385,7 @@ func (g guidedHandler) passkeyBegin(w http.ResponseWriter, _ *http.Request, _ st
 	}
 	writePlatformJSON(w, http.StatusOK, beginRegistrationResponse{
 		Challenge: challenge, RPID: g.wh.rpID, RPName: "KyIdentity", Username: st.Address,
-		UserHandle: passkeyB64.EncodeToString([]byte(st.UserID)), Exclude: []string{}, SignIn: true,
+		UserHandle: passkeyB64.EncodeToString([]byte(st.UserID)), Exclude: exclude, SignIn: true,
 	})
 }
 
@@ -444,8 +470,10 @@ func (g guidedHandler) kyauthPair(w http.ResponseWriter, r *http.Request, _ stri
 	writePlatformJSON(w, http.StatusOK, map[string]any{"pairingToken": token, "pinCode": pin, "expiresAt": expiresAt, "qrPayload": string(qr)})
 }
 
-// kyauthChallenge sends a number-matching push to the holder's paired KyAuth.
-func (g guidedHandler) kyauthChallenge(w http.ResponseWriter, _ *http.Request, _ string, st *store.GuidedState) {
+// kyauthChallenge sends a number-matching push to the holder's paired KyAuth. Coming back
+// proves only the password first, so it is a sign-in's push: to the phone that is the factor,
+// one open at a time, under the sign-in's hourly limit and push fatigue alert.
+func (g guidedHandler) kyauthChallenge(w http.ResponseWriter, r *http.Request, _ string, st *store.GuidedState) {
 	devices, err := g.s.store.ListUserNativeDevices(st.UserID)
 	if err != nil {
 		stepUpInternalError(w)
@@ -453,21 +481,36 @@ func (g guidedHandler) kyauthChallenge(w http.ResponseWriter, _ *http.Request, _
 	}
 	paired := false
 	for _, d := range devices {
-		paired = paired || (d.IsMFAApprover && d.PublicKey != "")
+		paired = paired || (d.IsMFAApprover && d.PublicKey != "" && (st.FactorID == "" || d.ID == st.FactorID))
 	}
 	if !paired {
-		writeAPIError(w, http.StatusConflict, "not_paired", "Pair KyAuth first.")
+		message := "Pair KyAuth first."
+		if st.FactorID != "" {
+			message = "The phone you set up is no longer paired. Continue in the browser where you started signing up."
+		}
+		writeAPIError(w, http.StatusConflict, "not_paired", message)
 		return
 	}
-	// Only the password is proved here, so these count as the sign-in pushes they stand for.
-	if st.Confirm != "" && !g.s.middleware.allowRateLimit("login_push:"+st.UserID, loginPushesPerHour, loginPushesPerHour/3600.0) {
-		writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests were sent to your phone. Wait a few minutes, then try again.")
-		return
-	}
-	challenge, err := g.s.mfaEngine.CreatePushChallenge(st.UserID, "step_up")
-	if err != nil {
-		stepUpInternalError(w)
-		return
+	var challenge *store.MFAChallenge
+	if st.Confirm == "" {
+		if challenge, err = g.s.mfaEngine.CreatePushChallengeTo(st.UserID, "step_up", st.FactorID); err != nil {
+			stepUpInternalError(w)
+			return
+		}
+	} else {
+		var outcome string
+		switch challenge, outcome = g.s.auth.loginPushTo(r, st.UserID, st.Address, st.FactorID); outcome {
+		case "sent":
+		case "pending":
+			writeAPIError(w, http.StatusConflict, "push_pending", "A request is already open on your phone. Decline it there or wait five minutes, then send a new one.")
+			return
+		case "capped":
+			writeAPIError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests were sent to your phone. Wait a few minutes, then try again.")
+			return
+		default:
+			stepUpInternalError(w)
+			return
+		}
 	}
 	writePlatformJSON(w, http.StatusOK, map[string]any{"challengeId": challenge.ID, "matchDigits": challenge.MatchDigits, "expiresAt": challenge.ExpiresAt})
 }
@@ -481,8 +524,12 @@ func (g guidedHandler) kyauthFinish(w http.ResponseWriter, r *http.Request, setu
 	if !guidedJSON(w, r, &req) {
 		return
 	}
+	purpose := "step_up"
+	if st.Confirm != "" {
+		purpose = "login"
+	}
 	g.apply(w, r, setup, st, func(tx *sql.Tx, now time.Time, org store.OrgID) error {
-		return store.GuidedKyAuthProvedTx(tx, now, org, st.UserID, req.ChallengeID)
+		return store.GuidedKyAuthProvedTx(tx, now, org, st.UserID, req.ChallengeID, purpose)
 	}, nil)
 }
 

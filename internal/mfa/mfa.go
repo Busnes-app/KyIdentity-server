@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -506,6 +507,12 @@ var ErrPushPending = errors.New("a login push is already pending")
 // CreatePushChallenge creates a push challenge with a 2-digit match and 3 decoys. A user
 // has at most one pending login push (ErrPushPending).
 func (e *Engine) CreatePushChallenge(userID, purpose string) (*store.MFAChallenge, error) {
+	return e.CreatePushChallengeTo(userID, purpose, "")
+}
+
+// CreatePushChallengeTo is CreatePushChallenge that rings only the device deviceID, or every
+// device when it is "". Which device answered is for the caller to check.
+func (e *Engine) CreatePushChallengeTo(userID, purpose, deviceID string) (*store.MFAChallenge, error) {
 	if purpose != "login" && purpose != "step_up" {
 		return nil, errors.New("unknown push purpose")
 	}
@@ -563,16 +570,19 @@ func (e *Engine) CreatePushChallenge(userID, purpose string) (*store.MFAChalleng
 		return nil, err
 	}
 
-	e.dispatchPushChallenge(challenge, decoys)
+	e.dispatchPushChallenge(challenge, decoys, deviceID)
 
 	return challenge, nil
 }
 
-func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []string) {
+func (e *Engine) dispatchPushChallenge(challenge *store.MFAChallenge, decoys []string, deviceID string) {
 	devices, err := e.store.ListUserNativeDevices(challenge.UserID)
 	if err != nil {
 		log.Printf("mfa push relay: failed to list devices for challenge %s user %s: %v", challenge.ID, challenge.UserID, err)
 		return
+	}
+	if deviceID != "" {
+		devices = slices.DeleteFunc(devices, func(d store.NativeDevice) bool { return d.ID != deviceID })
 	}
 	push := MFAChallengePush{
 		ChallengeID: challenge.ID,
